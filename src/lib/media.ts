@@ -1,10 +1,35 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { thumbHashToDataURL } from "thumbhash";
+import type { MediaKind } from "./api";
 
 /** Route a remote image through the Rust disk cache (thumb:// protocol). */
 export function cached(url: string | null | undefined): string | undefined {
   if (!url) return undefined;
   return convertFileSrc(url, "thumb");
+}
+
+let mediaBase = "";
+
+/** Fetch the local playback server's address; call once before rendering. */
+export async function initMediaBase(): Promise<void> {
+  try {
+    mediaBase = await invoke<string>("media_base");
+  } catch {
+    mediaBase = "";
+  }
+}
+
+/** URL that streams a finished download from disk via the local media server. */
+export function localSrc(downloadId: number): string {
+  return `${mediaBase}/${downloadId}`;
+}
+
+export function kindFromName(name: string): MediaKind {
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  if (["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "jfif"].includes(ext)) return "image";
+  if (["mp4", "m4v", "webm", "mov", "mkv"].includes(ext)) return "video";
+  if (["mp3", "m4a", "wav", "flac", "ogg", "opus", "aac"].includes(ext)) return "audio";
+  return "other";
 }
 
 const hashCache = new Map<string, string>();

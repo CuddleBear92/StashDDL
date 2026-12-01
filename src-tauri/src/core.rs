@@ -39,6 +39,8 @@ pub struct Core {
     pub active: Mutex<HashMap<i64, Arc<AtomicBool>>>,
     pub dl_wake: Notify,
     pub sync_wake: Notify,
+    /// Base URL of the local playback server (set once at startup).
+    pub media_base: std::sync::OnceLock<String>,
     index_busy: Mutex<HashSet<SiteId>>,
     creator_jobs: Mutex<HashSet<String>>,
 }
@@ -87,6 +89,18 @@ pub struct PostDownloadState {
     pub failed: i64,
 }
 
+/// A finished download that still exists on disk, playable via `media://`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFile {
+    pub id: i64,
+    /// Remote URL of the file (matches `MediaFile.url`).
+    pub url: String,
+    pub name: String,
+    pub dest: String,
+    pub size: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct JobEvent<'a> {
@@ -111,6 +125,7 @@ impl Core {
             active: Mutex::new(HashMap::new()),
             dl_wake: Notify::new(),
             sync_wake: Notify::new(),
+            media_base: std::sync::OnceLock::new(),
             index_busy: Mutex::new(HashSet::new()),
             creator_jobs: Mutex::new(HashSet::new()),
         }
@@ -492,6 +507,26 @@ impl Core {
                     done: done.unwrap_or(0),
                     failed: failed.unwrap_or(0),
                 });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Downloaded files of a post that are still on disk.
+    pub fn local_files(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Vec<LocalFile>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT id, url, name, dest, total_bytes FROM downloads
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND status = 'done' ORDER BY id",
+        )?;
+        let rows = st.query_map(params![site.as_str(), service, creator_id, post_id], |r| {
+            Ok(LocalFile { id: r.get(0)?, url: r.get(1)?, name: r.get(2)?, dest: r.get(3)?, size: r.get(4)? })
+        })?;
+        let mut out = Vec::new();
+        for f in rows {
+            let f = f?;
+            if std::path::Path::new(&f.dest).is_file() {
+                out.push(f);
             }
         }
         Ok(out)

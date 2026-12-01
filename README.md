@@ -25,6 +25,10 @@ a location you choose.
   - Resume via HTTP Range, `.part` files, sha256 verification when the site provides a hash, and
     retries with backoff.
   - Per-file pause, resume and remove, plus pause-all.
+- **Local playback**: downloaded files play from disk in the built-in viewer, with seeking. This works
+  from the post page (files on disk get a "✓ local" badge) and from the Downloads page (▶ button).
+  Files not yet downloaded stream from the site. The viewer can also open a file in your default app or
+  show it in its folder.
 - **Following**: follow a creator with or without its back catalogue. A scheduler checks followed
   creators every N minutes, pages back until it reaches posts it has already handled, and queues the
   new ones.
@@ -75,6 +79,26 @@ npm run tauri build
 
 Installers end up in `src-tauri/target/release/bundle/`.
 
+On Linux, video playback in the app uses GStreamer. Install `gstreamer1.0-plugins-good` and
+`gstreamer1.0-libav` (or your distro's equivalents) for MP4/H.264.
+
+### Prebuilt builds
+
+[`.github/workflows/build.yml`](.github/workflows/build.yml) builds installers for Windows (`.msi`,
+`.exe`), macOS (universal `.dmg`) and Linux (`.deb`, `.rpm`, `.AppImage`):
+
+- **Every push to `main`** uploads the installers as workflow artifacts and refreshes the
+  [**nightly** pre-release](../../releases/tag/nightly).
+- **Pushing a tag like `v0.2.0`** builds the same installers into a draft release, which you can
+  review and then publish. Bump `version` in `src-tauri/tauri.conf.json` first.
+- **Pull requests** get built as a check; nothing is published.
+
+The builds are unsigned. The first time you run one, macOS needs right-click → Open, and Windows
+SmartScreen may warn about an unknown publisher.
+
+This repository uses SHA-256 git object IDs, which `actions/checkout` doesn't support yet. The
+workflows check out with plain `git` instead.
+
 ### Tests
 
 ```bash
@@ -107,6 +131,7 @@ src-tauri/src/
   download.rs            queue supervisor and workers (Range resume, sha256, retries)
   sync.rs                scheduler for followed creators
   thumbs.rs              thumb:// protocol with disk cache and pruning
+  media.rs               localhost server (random port + secret token) for playing downloaded files
   paths.rs               folder/file templates with cross-platform sanitising
 ```
 
@@ -122,7 +147,6 @@ Data lives in the OS app-data directory (`stashddl.db`); thumbnails are in the a
   announcements aren't downloaded either.
 - In large backfills (more than 25 new posts), `post.json` holds the feed preview text, not the full
   post body. This keeps request counts low.
-- Videos play by streaming from the site. Files you have already downloaded don't play locally yet.
 - Kemono and Coomer file servers (`nX.` hosts) couldn't be reached from the cloud sandbox this was
   built in. The download path was verified end to end against cum.st, and the Kemono file URLs were
   checked to redirect correctly.

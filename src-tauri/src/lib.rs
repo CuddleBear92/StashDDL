@@ -4,6 +4,7 @@ mod db;
 mod download;
 mod error;
 mod http;
+mod media;
 mod paths;
 mod settings;
 mod sites;
@@ -53,6 +54,9 @@ pub fn run() {
             core.restore_sessions()?;
             app.manage(core.clone());
 
+            let media_base = tauri::async_runtime::block_on(media::start(core.clone()))?;
+            let _ = core.media_base.set(media_base);
+
             download::spawn_supervisor(core.clone());
             sync::spawn_scheduler(core.clone());
 
@@ -78,6 +82,9 @@ pub fn run() {
             commands::get_posts,
             commands::get_post,
             commands::get_post_download_states,
+            commands::get_local_files,
+            commands::open_local_file,
+            commands::media_base,
             commands::get_index_status,
             commands::refresh_index,
             commands::download_post,

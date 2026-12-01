@@ -1,0 +1,230 @@
+//! Local playback of downloaded files.
+//!
+//! A tiny HTTP server on 127.0.0.1 (random port) streams finished downloads to
+//! the webview's `<video>`, `<audio>` and `<img>` elements. Media players load
+//! through their own stacks (GStreamer, AVFoundation, Media Foundation), and
+//! custom URL schemes don't reach them reliably on every platform, so plain
+//! HTTP is used instead.
+//!
+//! URLs look like `http://127.0.0.1:<port>/<token>/<download id>`. The random
+//! token keeps other local programs and web pages out, and only `done` rows of
+//! the downloads table can be served, so no arbitrary paths are exposed.
+//! HTTP Range is supported so playback can seek.
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::io::SeekFrom;
+use std::path::Path;
+use std::sync::Arc;
+
+use r2d2_sqlite::rusqlite::OptionalExtension;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::core::Core;
+
+pub fn mime_for(path: &Path) -> &'static str {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "jfif" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "ogg" | "opus" => "audio/ogg",
+        "aac" => "audio/aac",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Parse a single `bytes=start-end` / `bytes=start-` / `bytes=-suffix` range.
+pub fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
+    let spec = value.trim().strip_prefix("bytes=")?.split(',').next()?.trim();
+    let (a, b) = spec.split_once('-')?;
+    if len == 0 {
+        return None;
+    }
+    let (start, end) = if a.is_empty() {
+        let suffix: u64 = b.parse().ok()?;
+        (len.saturating_sub(suffix), len - 1)
+    } else {
+        let start: u64 = a.parse().ok()?;
+        let end = if b.is_empty() { len - 1 } else { b.parse::<u64>().ok()?.min(len - 1) };
+        (start, end)
+    };
+    (start <= end && start < len).then_some((start, end))
+}
+
+pub fn dest_for_id(core: &Core, id: i64) -> Option<String> {
+    let conn = core.db.conn().ok()?;
+    conn.query_row("SELECT dest FROM downloads WHERE id = ?1 AND status = 'done'", [id], |r| r.get(0))
+        .optional()
+        .ok()
+        .flatten()
+}
+
+fn random_token() -> String {
+    // RandomState is seeded from OS randomness; two of them give 128 bits.
+    let a = RandomState::new().build_hasher().finish();
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(a);
+    format!("{:016x}{:016x}", a, h.finish())
+}
+
+/// Start the server and return its base URL (`http://127.0.0.1:<port>/<token>`).
+pub async fn start(core: Arc<Core>) -> std::io::Result<String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = listener.local_addr()?.port();
+    let token = random_token();
+    let base = format!("http://127.0.0.1:{port}/{token}");
+    log::info!("local media server on 127.0.0.1:{port}");
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((sock, _)) => {
+                    let (core, token) = (core.clone(), token.clone());
+                    tauri::async_runtime::spawn(async move {
+                        let _ = serve_conn(core, sock, &token).await;
+                    });
+                }
+                Err(e) => {
+                    log::warn!("media server accept: {e}");
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            }
+        }
+    });
+    Ok(base)
+}
+
+struct Req {
+    method: String,
+    path: String,
+    range: Option<String>,
+    close: bool,
+}
+
+async fn read_request(r: &mut BufReader<tokio::net::tcp::OwnedReadHalf>) -> std::io::Result<Option<Req>> {
+    let mut line = String::new();
+    if r.read_line(&mut line).await? == 0 {
+        return Ok(None);
+    }
+    let mut parts = line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts.next().unwrap_or("").to_string();
+    let mut range = None;
+    let mut close = false;
+    let mut total = line.len();
+    loop {
+        let mut h = String::new();
+        let n = r.read_line(&mut h).await?;
+        total += n;
+        if n == 0 || total > 32 * 1024 {
+            return Ok(None);
+        }
+        let h = h.trim_end();
+        if h.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            match k.trim().to_ascii_lowercase().as_str() {
+                "range" => range = Some(v.trim().to_string()),
+                "connection" => close = v.trim().eq_ignore_ascii_case("close"),
+                _ => {}
+            }
+        }
+    }
+    Ok(Some(Req { method, path, range, close }))
+}
+
+async fn simple(w: &mut tokio::net::tcp::OwnedWriteHalf, status: &str, extra: &str) -> std::io::Result<()> {
+    w.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n{extra}\r\n").as_bytes()).await
+}
+
+async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::Result<()> {
+    let (rd, mut w) = sock.into_split();
+    let mut rd = BufReader::new(rd);
+    while let Some(req) = read_request(&mut rd).await? {
+        let head = req.method == "HEAD";
+        if req.method != "GET" && !head {
+            simple(&mut w, "405 Method Not Allowed", "Allow: GET, HEAD\r\n").await?;
+            continue;
+        }
+        let mut segs = req.path.trim_start_matches('/').split('/');
+        let ok_token = segs.next() == Some(token);
+        let id = segs.next().and_then(|s| s.split('?').next()).and_then(|s| s.parse::<i64>().ok());
+        let dest = match (ok_token, id) {
+            (true, Some(id)) => dest_for_id(&core, id),
+            _ => None,
+        };
+        let Some(dest) = dest else {
+            simple(&mut w, "404 Not Found", "").await?;
+            continue;
+        };
+        let path = Path::new(&dest);
+        let Ok(mut file) = tokio::fs::File::open(path).await else {
+            simple(&mut w, "404 Not Found", "").await?;
+            continue;
+        };
+        let len = file.metadata().await?.len();
+        let (status, start, end) = match &req.range {
+            Some(r) => match parse_range(r, len) {
+                Some((s, e)) => ("206 Partial Content", s, e),
+                None => {
+                    simple(&mut w, "416 Range Not Satisfiable", &format!("Content-Range: bytes */{len}\r\n")).await?;
+                    continue;
+                }
+            },
+            None => ("200 OK", 0, len.saturating_sub(1)),
+        };
+        let size = if len == 0 { 0 } else { end - start + 1 };
+        let mut headers = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {size}\r\nAccept-Ranges: bytes\r\n\
+             Cache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\n",
+            mime_for(path)
+        );
+        if status.starts_with("206") {
+            headers.push_str(&format!("Content-Range: bytes {start}-{end}/{len}\r\n"));
+        }
+        if req.close {
+            headers.push_str("Connection: close\r\n");
+        }
+        headers.push_str("\r\n");
+        w.write_all(headers.as_bytes()).await?;
+        if !head && size > 0 {
+            file.seek(SeekFrom::Start(start)).await?;
+            // Streams straight from disk; a seek in the player simply drops
+            // this connection and opens a new range request.
+            tokio::io::copy(&mut (&mut file).take(size), &mut w).await?;
+        }
+        w.flush().await?;
+        if req.close {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_range;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(parse_range("bytes=0-", 100), Some((0, 99)));
+        assert_eq!(parse_range("bytes=10-19", 100), Some((10, 19)));
+        assert_eq!(parse_range("bytes=90-200", 100), Some((90, 99)));
+        assert_eq!(parse_range("bytes=-10", 100), Some((90, 99)));
+        assert_eq!(parse_range("bytes=100-", 100), None);
+        assert_eq!(parse_range("items=0-1", 100), None);
+    }
+}

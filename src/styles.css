@@ -162,6 +162,8 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .gallery-item:hover { border-color: var(--accent); }
 .gallery-item .thumb { aspect-ratio: 1; }
 .gallery-item.kind-video .thumb::after { content: "▶"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 34px; color: #fff; text-shadow: 0 2px 8px #000; }
+.gallery-item { position: relative; }
+.local-badge { position: absolute; top: 6px; right: 6px; z-index: 1; }
 .gallery-caption { padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .file-icon { font-size: 34px; }
 .post-body { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 20px; line-height: 1.6; overflow-wrap: anywhere; }
@@ -172,11 +174,13 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .tags .badge { margin: 0; background: var(--bg-3); }
 
 .viewer { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.92); display: flex; flex-direction: column; }
-.viewer-stage { flex: 1; display: grid; place-items: center; min-height: 0; padding: 20px; }
-.viewer-stage video, .viewer-stage audio { max-width: 100%; max-height: 100%; }
+.viewer-stage { flex: 1; display: grid; place-items: center; min-height: 0; padding: 20px; overflow: hidden; }
+.viewer-stage video { max-width: 100%; max-height: calc(100vh - 100px); }
+.viewer-stage audio { width: min(600px, 100%); }
 .viewer-img { width: 100%; height: 100%; background-size: contain; background-color: transparent; }
 .viewer-img img { object-fit: contain; }
 .viewer-bar { display: flex; gap: 12px; align-items: center; justify-content: center; padding: 10px; background: var(--bg-2); }
+.viewer-bar > span { max-width: 50vw; }
 .viewer-bar button { background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 .viewer-bar button:disabled { opacity: .4; }
 
@@ -195,7 +199,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 }
 .dl-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .dl-size { width: 190px; text-align: right; }
-.dl-actions { width: 90px; display: flex; justify-content: flex-end; }
+.dl-actions { width: 120px; display: flex; justify-content: flex-end; }
 .bar { height: 3px; background: var(--bg-3); border-radius: 2px; overflow: hidden; }
 .bar-fill { height: 100%; background: var(--accent); transition: width .4s; }
 .bar-fill.done { background: var(--ok); }

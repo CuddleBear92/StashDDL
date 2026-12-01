@@ -4,10 +4,11 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, ref } from "../lib/api";
 import { isSiteId, siteUrl, useSite } from "../lib/site";
-import { formatBytes, formatDate, formatDuration } from "../lib/media";
+import { formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
+import { useTauriEvent } from "../lib/events";
 import { sanitizePostHtml } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
-import { MediaViewer } from "../components/MediaViewer";
+import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { notify } from "../components/Toasts";
 
 export function PostPage() {
@@ -24,6 +25,15 @@ export function PostPage() {
     queryKey: ["postStates", site, service, creatorId, "single", postId],
     queryFn: () => api.postStates(r, [postId]),
   });
+  const local = useQuery({
+    queryKey: ["localFiles", site, service, creatorId, postId],
+    queryFn: () => api.localFiles(r, postId),
+  });
+  // Pick up files as soon as their downloads finish.
+  useTauriEvent("download-status", () => {
+    local.refetch();
+    states.refetch();
+  });
   const dl = useMutation({
     mutationFn: () => api.downloadPost(r, postId),
     onSuccess: (n) => {
@@ -39,6 +49,13 @@ export function PostPage() {
     [p?.html, info?.baseUrl],
   );
   const st = states.data?.[0];
+  const localByUrl = useMemo(() => new Map((local.data ?? []).map((l) => [l.url, l])), [local.data]);
+  const items: ViewerItem[] = (p?.files ?? []).map((f) => {
+    const l = localByUrl.get(f.url);
+    return l
+      ? { src: localSrc(l.id), name: f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest }
+      : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash };
+  });
   const postLink = (id: string) => `/p/${site}/${service}/${encodeURIComponent(creatorId)}/${encodeURIComponent(id)}`;
 
   return (
@@ -91,6 +108,7 @@ export function PostPage() {
                     thumbhash={f.thumbhash}
                     fallback={<span className="file-icon">{f.kind === "video" ? "▶" : f.kind === "audio" ? "♪" : "📄"}</span>}
                   />
+                  {localByUrl.has(f.url) && <span className="badge ok local-badge">✓ local</span>}
                   <div className="gallery-caption">
                     <span className="ellipsis" title={f.name}>{f.name}</span>
                     <span className="muted small">
@@ -131,7 +149,7 @@ export function PostPage() {
         </>
       )}
       {p && viewing != null && (
-        <MediaViewer files={p.files} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />
+        <MediaViewer items={items} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />
       )}
     </div>
   );

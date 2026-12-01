@@ -129,6 +129,26 @@ mod e2e {
             .any(|e| e.file_name() == "post.json");
         assert!(meta, "post.json missing");
 
+        // Local playback server: full file, a byte range, and the token check.
+        let base = crate::media::start(core.clone()).await.unwrap();
+        let row = &crate::download::list(&core, None, 1, 0).unwrap()[0];
+        let bytes = std::fs::read(&row.dest).unwrap();
+        let client = reqwest::Client::new();
+        let full = client.get(format!("{base}/{}", row.id)).send().await.unwrap();
+        assert_eq!(full.status(), 200);
+        assert_eq!(full.bytes().await.unwrap().len(), bytes.len());
+        let part = client.get(format!("{base}/{}", row.id)).header("Range", "bytes=100-199").send().await.unwrap();
+        assert_eq!(part.status(), 206);
+        assert_eq!(
+            part.headers()["content-range"].to_str().unwrap(),
+            format!("bytes 100-199/{}", bytes.len())
+        );
+        assert_eq!(&part.bytes().await.unwrap()[..], &bytes[100..200]);
+        let port_base = base.rsplit_once('/').unwrap().0;
+        let bad = client.get(format!("{port_base}/wrongtoken/{}", row.id)).send().await.unwrap();
+        assert_eq!(bad.status(), 404);
+        println!("media server ok: {base}");
+
         // Re-queueing the same post is a no-op.
         assert_eq!(core.download_post(site, &c.service, &c.id, &p.id).await.unwrap(), 0);
 

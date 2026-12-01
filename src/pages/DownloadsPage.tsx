@@ -1,10 +1,12 @@
 import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, type DownloadRow, type DownloadStatus, type Progress } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
-import { formatBytes } from "../lib/media";
+import { formatBytes, kindFromName, localSrc } from "../lib/media";
+import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 
 const TABS: { id: DownloadStatus | undefined; label: string }[] = [
   { id: undefined, label: "All" },
@@ -19,6 +21,7 @@ export function DownloadsPage() {
   const qc = useQueryClient();
   const [tab, setTab] = useState<DownloadStatus | undefined>(undefined);
   const [progress, setProgress] = useState<Record<number, Progress>>({});
+  const [viewing, setViewing] = useState<number | null>(null);
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const summary = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, refetchInterval: 3000 });
   const rows = useQuery({ queryKey: ["downloads", tab], queryFn: () => api.downloads(tab, 2000), refetchInterval: 4000 });
@@ -45,6 +48,14 @@ export function DownloadsPage() {
     .filter((p) => list.some((r) => r.id === p.id && r.status === "active"))
     .reduce((a, p) => a + p.speed, 0);
   const s = summary.data;
+  // Everything finished in the current list can be played, with prev/next.
+  const playable: ViewerItem[] = list
+    .filter((r) => r.status === "done" && kindFromName(r.name) !== "other")
+    .map((r) => ({ src: localSrc(r.id), name: r.name, kind: kindFromName(r.name), localId: r.id, dest: r.dest }));
+  const play = (id: number) => {
+    const i = playable.findIndex((p) => p.localId === id);
+    if (i >= 0) setViewing(i);
+  };
 
   return (
     <div className="page downloads-page">
@@ -82,17 +93,30 @@ export function DownloadsPage() {
             const r = list[v.index];
             return (
               <div key={r.id} className="dl-row" style={{ transform: `translateY(${v.start}px)`, height: v.size }}>
-                <Row r={r} p={progress[r.id]} act={(f) => act.mutate(f)} />
+                <Row r={r} p={progress[r.id]} act={(f) => act.mutate(f)} play={play} />
               </div>
             );
           })}
         </div>
       </div>
+      {viewing != null && (
+        <MediaViewer items={playable} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />
+      )}
     </div>
   );
 }
 
-function Row({ r, p, act }: { r: DownloadRow; p?: Progress; act: (f: () => Promise<unknown>) => void }) {
+function Row({
+  r,
+  p,
+  act,
+  play,
+}: {
+  r: DownloadRow;
+  p?: Progress;
+  act: (f: () => Promise<unknown>) => void;
+  play: (id: number) => void;
+}) {
   const done = r.status === "active" && p ? p.doneBytes : r.doneBytes;
   const total = (r.status === "active" && p?.totalBytes) || r.totalBytes;
   const pct = r.status === "done" ? 100 : total ? Math.min(100, (done / total) * 100) : 0;
@@ -103,7 +127,10 @@ function Row({ r, p, act }: { r: DownloadRow; p?: Progress; act: (f: () => Promi
           <span className={`status-dot ${r.status}`} /> {r.name}
         </div>
         <div className="muted small ellipsis">
-          {r.creatorName} · {r.postTitle ?? r.postId}
+          {r.creatorName} ·{" "}
+          <Link to={`/p/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}/${encodeURIComponent(r.postId)}`}>
+            {r.postTitle ?? r.postId}
+          </Link>
           {r.error && r.status !== "done" && <span className="err"> · {r.error}</span>}
         </div>
         <div className="bar">
@@ -122,6 +149,11 @@ function Row({ r, p, act }: { r: DownloadRow; p?: Progress; act: (f: () => Promi
         )}
         {(r.status === "paused" || r.status === "failed") && (
           <button className="icon-btn" title="Resume" onClick={() => act(() => api.resumeDownload(r.id))}>
+            ▶
+          </button>
+        )}
+        {r.status === "done" && kindFromName(r.name) !== "other" && (
+          <button className="icon-btn" title="Play" onClick={() => play(r.id)}>
             ▶
           </button>
         )}

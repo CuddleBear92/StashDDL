@@ -171,6 +171,15 @@ export interface PostDownloadState {
   failed: number;
 }
 
+export interface LocalFile {
+  id: number;
+  /** Remote URL, matches MediaFile.url */
+  url: string;
+  name: string;
+  dest: string;
+  size: number | null;
+}
+
 export interface JobEvent {
   kind: string;
   key: string;
@@ -193,6 +202,8 @@ export const api = {
   post: (r: Ref, postId: string) => invoke<Post>("get_post", { ...r, postId }),
   postStates: (r: Ref, postIds: string[]) =>
     invoke<PostDownloadState[]>("get_post_download_states", { ...r, postIds }),
+  localFiles: (r: Ref, postId: string) => invoke<LocalFile[]>("get_local_files", { ...r, postId }),
+  openLocalFile: (id: number) => invoke<void>("open_local_file", { id }),
   indexStatus: () => invoke<IndexStatus[]>("get_index_status"),
   refreshIndex: (siteId: SiteId) => invoke<number>("refresh_index", { siteId }),
 

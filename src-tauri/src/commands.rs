@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::State;
 
-use crate::core::{AccountInfo, Core, IndexStatus, PostDownloadState, Subscription};
+use crate::core::{AccountInfo, Core, IndexStatus, LocalFile, PostDownloadState, Subscription};
 use crate::download::{self, DownloadRow, QueueSummary};
 use crate::error::Result;
 use crate::settings::Settings;
@@ -83,6 +83,33 @@ pub fn get_post_download_states(
     post_ids: Vec<String>,
 ) -> Result<Vec<PostDownloadState>> {
     core.post_download_states(site(&site_id)?, &service, &creator_id, &post_ids)
+}
+
+#[tauri::command]
+pub fn get_local_files(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<Vec<LocalFile>> {
+    core.local_files(site(&site_id)?, &service, &creator_id, &post_id)
+}
+
+/// Open a finished download in the system's default app.
+#[tauri::command]
+pub fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: i64) -> Result<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let dest = crate::media::dest_for_id(&core, id).ok_or(crate::error::Error::NotFound)?;
+    app.opener()
+        .open_path(dest, None::<&str>)
+        .map_err(|e| crate::error::Error::other(e.to_string()))
+}
+
+/// Base URL for local playback: `<base>/<download id>`.
+#[tauri::command]
+pub fn media_base(core: S<'_>) -> String {
+    core.media_base.get().cloned().unwrap_or_default()
 }
 
 #[tauri::command]
