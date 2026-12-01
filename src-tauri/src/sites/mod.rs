@@ -1,0 +1,264 @@
+//! Site adapters. kemono.cr and coomer.st run the Kemono API; cum.st runs a
+//! different backend ("OnlyHaven"). Both are mapped onto the shared model
+//! below so the rest of the app doesn't care which one it is talking to.
+
+pub mod kemono;
+pub mod onlyhaven;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SiteId {
+    Kemono,
+    Coomer,
+    Cumst,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    Kemono,
+    OnlyHaven,
+}
+
+impl SiteId {
+    pub const ALL: [SiteId; 3] = [SiteId::Kemono, SiteId::Coomer, SiteId::Cumst];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SiteId::Kemono => "kemono",
+            SiteId::Coomer => "coomer",
+            SiteId::Cumst => "cumst",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "kemono" => Ok(SiteId::Kemono),
+            "coomer" => Ok(SiteId::Coomer),
+            "cumst" => Ok(SiteId::Cumst),
+            _ => Err(Error::other(format!("unknown site '{s}'"))),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SiteId::Kemono => "Kemono",
+            SiteId::Coomer => "Coomer",
+            SiteId::Cumst => "cum.st",
+        }
+    }
+
+    pub fn default_base(self) -> &'static str {
+        match self {
+            SiteId::Kemono => "https://kemono.cr",
+            SiteId::Coomer => "https://coomer.st",
+            SiteId::Cumst => "https://cum.st",
+        }
+    }
+
+    pub fn family(self) -> Family {
+        match self {
+            SiteId::Kemono | SiteId::Coomer => Family::Kemono,
+            SiteId::Cumst => Family::OnlyHaven,
+        }
+    }
+
+    /// Whether the site publishes its full creator list (cached locally for search).
+    pub fn has_creator_index(self) -> bool {
+        self.family() == Family::Kemono
+    }
+
+    pub fn services(self) -> &'static [&'static str] {
+        match self {
+            SiteId::Kemono => &[
+                "patreon", "fanbox", "fantia", "afdian", "boosty", "dlsite", "gumroad", "subscribestar", "discord",
+            ],
+            SiteId::Coomer => &["onlyfans", "fansly", "candfans"],
+            SiteId::Cumst => &["onlyfans", "fansly", "patreon"],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteInfo {
+    pub id: SiteId,
+    pub label: String,
+    pub base_url: String,
+    pub services: Vec<String>,
+    pub has_creator_index: bool,
+    pub supports_favorites: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Creator {
+    pub site: SiteId,
+    pub service: String,
+    pub id: String,
+    pub name: String,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+    pub banner_url: Option<String>,
+    pub avatar_thumbhash: Option<String>,
+    pub indexed: i64,
+    pub updated: i64,
+    pub favorited: i64,
+    pub post_count: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaKind {
+    Image,
+    Video,
+    Audio,
+    Archive,
+    Other,
+}
+
+impl MediaKind {
+    pub fn from_name(name: &str) -> Self {
+        let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        match ext.as_str() {
+            "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "bmp" | "jfif" | "heic" => MediaKind::Image,
+            "mp4" | "m4v" | "webm" | "mov" | "mkv" | "avi" | "wmv" | "flv" | "ts" => MediaKind::Video,
+            "mp3" | "m4a" | "wav" | "flac" | "ogg" | "opus" | "aac" => MediaKind::Audio,
+            "zip" | "rar" | "7z" | "tar" | "gz" | "psd" | "clip" | "pdf" => MediaKind::Archive,
+            _ => MediaKind::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaFile {
+    pub url: String,
+    pub name: String,
+    pub kind: MediaKind,
+    pub thumb_url: Option<String>,
+    pub thumbhash: Option<String>,
+    pub sha256: Option<String>,
+    pub size: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Post {
+    pub site: SiteId,
+    pub service: String,
+    pub creator_id: String,
+    pub creator_name: Option<String>,
+    pub id: String,
+    pub title: String,
+    /// Plain-text preview (lists) or full body (detail).
+    pub text: String,
+    /// Untrusted HTML from the site; the UI sanitizes before rendering.
+    pub html: Option<String>,
+    pub published: i64,
+    pub added: i64,
+    pub files: Vec<MediaFile>,
+    pub tags: Vec<String>,
+    /// True when fetched from the post-detail endpoint (full text).
+    pub is_detail: bool,
+    pub prev_id: Option<String>,
+    pub next_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub offset: i64,
+    pub total: Option<i64>,
+    pub has_more: bool,
+}
+
+/// Query for any post feed (global or per creator).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PostQuery {
+    pub offset: i64,
+    pub q: Option<String>,
+    pub service: Option<String>,
+    /// OnlyHaven only: photos|videos|audio|text|media
+    pub media_type: Option<String>,
+    /// OnlyHaven only: recent|oldest|popular|...
+    pub sort: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CreatorQuery {
+    pub offset: i64,
+    pub limit: i64,
+    pub q: Option<String>,
+    pub service: Option<String>,
+    /// favorited|updated|name|indexed
+    pub sort: Option<String>,
+}
+
+// ---- small JSON helpers shared by adapters ----------------------------------
+
+pub(crate) fn s(v: &serde_json::Value, k: &str) -> Option<String> {
+    match v.get(k)? {
+        serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+pub(crate) fn i(v: &serde_json::Value, k: &str) -> Option<i64> {
+    match v.get(k)? {
+        serde_json::Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        serde_json::Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+/// Timestamps come back as unix seconds or as naive ISO strings (UTC) depending
+/// on the endpoint.
+pub(crate) fn ts(v: &serde_json::Value, k: &str) -> i64 {
+    match v.get(k) {
+        Some(serde_json::Value::Number(n)) => n.as_f64().unwrap_or(0.0) as i64,
+        Some(serde_json::Value::String(s)) => parse_iso(s).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+pub(crate) fn parse_iso(s: &str) -> Option<i64> {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Some(dt.timestamp());
+    }
+    for fmt in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
+            return Some(dt.and_utc().timestamp());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_timestamps() {
+        assert_eq!(parse_iso("2026-01-07T17:20:52"), Some(1767806452));
+        assert_eq!(parse_iso("2026-04-04T23:09:57.010211"), Some(1775344197));
+        assert_eq!(parse_iso("garbage"), None);
+    }
+
+    #[test]
+    fn media_kinds() {
+        assert_eq!(MediaKind::from_name("a.MP4"), MediaKind::Video);
+        assert_eq!(MediaKind::from_name("a.jpeg"), MediaKind::Image);
+        assert_eq!(MediaKind::from_name("noext"), MediaKind::Other);
+    }
+}

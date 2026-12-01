@@ -1,0 +1,107 @@
+import { useState } from "react";
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, type SiteId } from "./lib/api";
+import { CurrentSiteContext, SITE_IDS, isSiteId, useCurrentSite, useSites } from "./lib/site";
+import { useTauriEvent } from "./lib/events";
+import { Notifier, Toasts } from "./components/Toasts";
+import { BrowsePage } from "./pages/BrowsePage";
+import { FeedPage } from "./pages/FeedPage";
+import { CreatorPage } from "./pages/CreatorPage";
+import { PostPage } from "./pages/PostPage";
+import { FollowingPage } from "./pages/FollowingPage";
+import { DownloadsPage } from "./pages/DownloadsPage";
+import { AccountsPage } from "./pages/AccountsPage";
+import { SettingsPage } from "./pages/SettingsPage";
+
+function loadSite(): SiteId {
+  try {
+    const s = localStorage.getItem("site") ?? undefined;
+    return isSiteId(s) ? s : "kemono";
+  } catch {
+    return "kemono";
+  }
+}
+
+export function App() {
+  const [site, setSiteState] = useState<SiteId>(loadSite);
+  const setSite = (s: SiteId) => {
+    setSiteState(s);
+    try {
+      localStorage.setItem("site", s);
+    } catch {
+      /* ignore */
+    }
+  };
+  return (
+    <CurrentSiteContext.Provider value={{ site, setSite }}>
+      <BrowserRouter>
+        <div className="shell">
+          <Sidebar />
+          <main className="content">
+            <Routes>
+              <Route path="/" element={<Navigate to={`/browse/${site}`} replace />} />
+              <Route path="/browse/:site" element={<BrowsePage />} />
+              <Route path="/feed/:site" element={<FeedPage />} />
+              <Route path="/c/:site/:service/:id" element={<CreatorPage />} />
+              <Route path="/p/:site/:service/:creatorId/:postId" element={<PostPage />} />
+              <Route path="/following" element={<FollowingPage />} />
+              <Route path="/downloads" element={<DownloadsPage />} />
+              <Route path="/accounts" element={<AccountsPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </main>
+          <Toasts />
+          <Notifier />
+        </div>
+      </BrowserRouter>
+    </CurrentSiteContext.Provider>
+  );
+}
+
+function Sidebar() {
+  const { site, setSite } = useCurrentSite();
+  const sites = useSites();
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const summary = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, refetchInterval: 5000 });
+  useTauriEvent("downloads-changed", () => qc.invalidateQueries({ queryKey: ["dlSummary"] }));
+  const s = summary.data;
+  const pending = s ? s.active + s.queued : 0;
+
+  return (
+    <nav className="sidebar">
+      <div className="brand">
+        Stash<span>DDL</span>
+      </div>
+      <div className="site-switch">
+        {SITE_IDS.map((id) => (
+          <button
+            key={id}
+            className={site === id ? "active" : ""}
+            onClick={() => {
+              setSite(id);
+              nav(`/browse/${id}`);
+            }}
+          >
+            {sites.data?.find((x) => x.id === id)?.label ?? id}
+          </button>
+        ))}
+      </div>
+      <div className="nav-group">Browse</div>
+      <NavLink to={`/browse/${site}`}>Creators</NavLink>
+      <NavLink to={`/feed/${site}`}>Posts</NavLink>
+      <div className="nav-group">Library</div>
+      <NavLink to="/following">Following</NavLink>
+      <NavLink to="/downloads">
+        Downloads
+        {pending > 0 && <span className="count">{pending}</span>}
+        {s && s.failed > 0 && <span className="count err">{s.failed}</span>}
+      </NavLink>
+      <div className="nav-group">App</div>
+      <NavLink to="/accounts">Accounts</NavLink>
+      <NavLink to="/settings">Settings</NavLink>
+    </nav>
+  );
+}

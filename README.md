@@ -1,0 +1,128 @@
+# StashDDL
+
+A desktop download manager and follow/sync tool for **kemono.cr**, **coomer.st** and **cum.st**.
+
+Browse creators and posts in a fast native gallery, download a single post or a whole creator, and
+follow creators so new posts download automatically. Files are sorted into per-creator folders under
+a location you choose.
+
+> Status: early but working (v0.1). See [Known gaps](#known-gaps).
+
+## Features
+
+- **Native gallery**: creators, post feeds, post detail with an image/video viewer. It is built on the
+  sites' JSON APIs, not by embedding the websites.
+- **Instant creator search** for Kemono and Coomer. Their full creator lists (about 108k and 220k
+  creators) are mirrored into SQLite with a trigram FTS index, so searches return in milliseconds.
+  The mirror refreshes daily in the background.
+- **Caching everywhere**:
+  - Thumbnails, avatars and banners go through a `thumb://` protocol backed by a size-capped disk
+    cache.
+  - API responses are cached in SQLite and served stale when a site is unreachable.
+  - Posts you have browsed are stored locally.
+- **Downloads**:
+  - A persistent queue with N parallel workers.
+  - Resume via HTTP Range, `.part` files, sha256 verification when the site provides a hash, and
+    retries with backoff.
+  - Per-file pause, resume and remove, plus pause-all.
+- **Following**: follow a creator with or without its back catalogue. A scheduler checks followed
+  creators every N minutes, pages back until it reaches posts it has already handled, and queues the
+  new ones.
+- **Accounts**: log in to each site. On Kemono and Coomer you can import your site favorites as
+  follows.
+- **Folder templates** (defaults):
+  - Creator folder: `{site}/{service}/{creator}`
+  - Post folder: `{date} {title} [{post_id}]`
+  - File name: `{index} {filename}`
+
+  A `post.json` with the title, text, tags, date and file list is written next to each post's files,
+  which is handy for Stash scrapers.
+- **Site addresses are configurable**, because these sites move domains every so often.
+
+## Sites
+
+| Site       | Backend          | Creator search            | Login                           | Favorites import |
+|------------|------------------|---------------------------|---------------------------------|------------------|
+| kemono.cr  | Kemono API       | local index (full mirror) | `/api/v1/authentication/login`  | yes              |
+| coomer.st  | Kemono API       | local index (full mirror) | `/api/v1/authentication/login`  | yes              |
+| cum.st     | OnlyHaven API    | live API search           | Better Auth `/api/auth/...`     | not yet          |
+
+cum.st does **not** run the Kemono framework. It has its own public, read-only API
+([OpenAPI spec](https://cum.st/swagger/openapi.yaml)) with a different data model. Both are mapped to
+one internal model. See [docs/API-NOTES.md](docs/API-NOTES.md).
+
+cum.st asks API users not to crawl the whole catalogue. StashDDL only requests what you browse,
+download or follow, and every site goes through a rate gate (350 ms between API calls by default).
+
+## Building
+
+Requirements: Rust (stable), Node 20+, and the
+[Tauri 2 system dependencies](https://v2.tauri.app/start/prerequisites/). On Linux these are
+`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`, `librsvg2-dev` and
+`libayatana-appindicator3-dev`.
+
+```bash
+npm install
+```
+
+```bash
+npm run tauri dev
+```
+
+```bash
+npm run tauri build
+```
+
+Installers end up in `src-tauri/target/release/bundle/`.
+
+### Tests
+
+```bash
+cd src-tauri && cargo test
+```
+
+The tests that hit the real sites are ignored by default:
+
+```bash
+cd src-tauri && cargo test -- --ignored --nocapture
+```
+
+`e2e_cumst_download_and_follow` runs the whole pipeline (search, queue, download with checksum
+verification, `post.json`, de-duplication, then follow with a baseline and a sync) against the live
+cum.st API. `e2e_kemono_index_search` mirrors both Kemono creator lists and times the searches.
+
+## Architecture
+
+```
+src/                     React 19 + TypeScript UI (Vite, TanStack Query)
+  lib/api.ts             typed wrappers for every Rust command
+  pages/                 Browse, Feed, Creator, Post, Following, Downloads, Accounts, Settings
+src-tauri/src/
+  sites/kemono.rs        Kemono API adapter (kemono.cr, coomer.st)
+  sites/onlyhaven.rs     cum.st adapter
+  sites/mod.rs           shared model: Creator, Post, MediaFile, Page
+  http.rs                reqwest client: per-site rate gate, retries, session cookies, JSON cache
+  db.rs, schema.sql      SQLite (WAL, r2d2 pool); creators + FTS5, posts, subscriptions, downloads, cache
+  core.rs                browsing, queueing, follow/sync and accounts logic
+  download.rs            queue supervisor and workers (Range resume, sha256, retries)
+  sync.rs                scheduler for followed creators
+  thumbs.rs              thumb:// protocol with disk cache and pruning
+  paths.rs               folder/file templates with cross-platform sanitising
+```
+
+Data lives in the OS app-data directory (`stashddl.db`); thumbnails are in the app cache directory.
+
+## Known gaps
+
+- **cum.st bookmark import**: the bookmark endpoints aren't in the public API. It needs a logged-in
+  account to work them out.
+- **Login** has been checked only against each site's "wrong password" response. A real login and
+  favorites import still need testing with real accounts.
+- Kemono **Discord** "creators" use a separate channel API and aren't supported. DMs, fancards and
+  announcements aren't downloaded either.
+- In large backfills (more than 25 new posts), `post.json` holds the feed preview text, not the full
+  post body. This keeps request counts low.
+- Videos play by streaming from the site. Files you have already downloaded don't play locally yet.
+- Kemono and Coomer file servers (`nX.` hosts) couldn't be reached from the cloud sandbox this was
+  built in. The download path was verified end to end against cum.st, and the Kemono file URLs were
+  checked to redirect correctly.

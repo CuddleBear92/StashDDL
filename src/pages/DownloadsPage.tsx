@@ -1,0 +1,139 @@
+import { useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { api, type DownloadRow, type DownloadStatus, type Progress } from "../lib/api";
+import { useTauriEvent } from "../lib/events";
+import { formatBytes } from "../lib/media";
+
+const TABS: { id: DownloadStatus | undefined; label: string }[] = [
+  { id: undefined, label: "All" },
+  { id: "active", label: "Active" },
+  { id: "queued", label: "Queued" },
+  { id: "paused", label: "Paused" },
+  { id: "failed", label: "Failed" },
+  { id: "done", label: "Done" },
+];
+
+export function DownloadsPage() {
+  const qc = useQueryClient();
+  const [tab, setTab] = useState<DownloadStatus | undefined>(undefined);
+  const [progress, setProgress] = useState<Record<number, Progress>>({});
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const summary = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, refetchInterval: 3000 });
+  const rows = useQuery({ queryKey: ["downloads", tab], queryFn: () => api.downloads(tab, 2000), refetchInterval: 4000 });
+
+  useTauriEvent<Progress>("download-progress", (p) => setProgress((m) => ({ ...m, [p.id]: p })));
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["downloads"] });
+    qc.invalidateQueries({ queryKey: ["dlSummary"] });
+  };
+  useTauriEvent("download-status", refresh);
+  useTauriEvent("downloads-changed", refresh);
+
+  const act = useMutation({ mutationFn: (f: () => Promise<unknown>) => f(), onSettled: refresh });
+  const paused = settings.data?.paused;
+  const togglePause = useMutation({
+    mutationFn: () => api.setPaused(!paused),
+    onSuccess: (s) => qc.setQueryData(["settings"], s),
+  });
+
+  const list = rows.data ?? [];
+  const parent = useRef<HTMLDivElement>(null);
+  const virt = useVirtualizer({ count: list.length, getScrollElement: () => parent.current, estimateSize: () => 58, overscan: 12 });
+  const speed = Object.values(progress)
+    .filter((p) => list.some((r) => r.id === p.id && r.status === "active"))
+    .reduce((a, p) => a + p.speed, 0);
+  const s = summary.data;
+
+  return (
+    <div className="page downloads-page">
+      <header className="page-head">
+        <h1>Downloads</h1>
+        <div className="row gap wrap">
+          <button className={`btn ${paused ? "primary" : ""}`} onClick={() => togglePause.mutate()}>
+            {paused ? "▶ Resume all" : "❚❚ Pause all"}
+          </button>
+          <button className="btn" onClick={() => act.mutate(api.retryFailed)} disabled={!s?.failed}>
+            Retry failed
+          </button>
+          <button className="btn ghost" onClick={() => act.mutate(api.clearFinished)} disabled={!s?.done}>
+            Clear finished
+          </button>
+          {s && (
+            <span className="muted small">
+              {s.active} active · {s.queued} queued · {s.failed} failed · {s.done} done ({formatBytes(s.bytesDone)})
+              {speed > 0 && <> · {formatBytes(speed)}/s</>}
+            </span>
+          )}
+        </div>
+        <div className="tabs">
+          {TABS.map((t) => (
+            <button key={t.label} className={tab === t.id ? "active" : ""} onClick={() => setTab(t.id)}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </header>
+      {list.length === 0 && <div className="empty">Nothing here.</div>}
+      <div ref={parent} className="dl-scroll">
+        <div style={{ height: virt.getTotalSize(), position: "relative" }}>
+          {virt.getVirtualItems().map((v) => {
+            const r = list[v.index];
+            return (
+              <div key={r.id} className="dl-row" style={{ transform: `translateY(${v.start}px)`, height: v.size }}>
+                <Row r={r} p={progress[r.id]} act={(f) => act.mutate(f)} />
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Row({ r, p, act }: { r: DownloadRow; p?: Progress; act: (f: () => Promise<unknown>) => void }) {
+  const done = r.status === "active" && p ? p.doneBytes : r.doneBytes;
+  const total = (r.status === "active" && p?.totalBytes) || r.totalBytes;
+  const pct = r.status === "done" ? 100 : total ? Math.min(100, (done / total) * 100) : 0;
+  return (
+    <>
+      <div className="dl-main">
+        <div className="ellipsis" title={r.dest}>
+          <span className={`status-dot ${r.status}`} /> {r.name}
+        </div>
+        <div className="muted small ellipsis">
+          {r.creatorName} · {r.postTitle ?? r.postId}
+          {r.error && r.status !== "done" && <span className="err"> · {r.error}</span>}
+        </div>
+        <div className="bar">
+          <div className={`bar-fill ${r.status}`} style={{ width: `${pct}%` }} />
+        </div>
+      </div>
+      <div className="dl-size muted small">
+        {r.status === "active" && p ? `${formatBytes(p.speed)}/s · ` : ""}
+        {formatBytes(done)} / {formatBytes(total)}
+      </div>
+      <div className="dl-actions">
+        {(r.status === "queued" || r.status === "active") && (
+          <button className="icon-btn" title="Pause" onClick={() => act(() => api.pauseDownload(r.id))}>
+            ❚❚
+          </button>
+        )}
+        {(r.status === "paused" || r.status === "failed") && (
+          <button className="icon-btn" title="Resume" onClick={() => act(() => api.resumeDownload(r.id))}>
+            ▶
+          </button>
+        )}
+        {r.status === "done" && (
+          <button className="icon-btn" title="Show in folder" onClick={() => revealItemInDir(r.dest)}>
+            📂
+          </button>
+        )}
+        <button className="icon-btn" title="Remove from list" onClick={() => act(() => api.removeDownload(r.id))}>
+          ×
+        </button>
+      </div>
+    </>
+  );
+}

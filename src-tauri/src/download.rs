@@ -1,0 +1,412 @@
+//! Download queue. A supervisor task keeps up to `max_concurrent_downloads`
+//! workers busy, pulling `queued` rows from SQLite. Files stream to
+//! `<dest>.part`, resume with HTTP Range, get a sha256 check when the site
+//! gives one, and are renamed into place when complete.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+use r2d2_sqlite::rusqlite::{params, OptionalExtension};
+use reqwest::header::RANGE;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use tauri::Emitter;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::core::Core;
+use crate::db::now;
+use crate::error::{Error, Result};
+
+const MAX_ATTEMPTS: i64 = 6;
+
+#[derive(Debug, Clone)]
+struct Job {
+    id: i64,
+    url: String,
+    dest: PathBuf,
+    sha256: Option<String>,
+    attempts: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub id: i64,
+    pub done_bytes: i64,
+    pub total_bytes: Option<i64>,
+    pub speed: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadRow {
+    pub id: i64,
+    pub site: String,
+    pub service: String,
+    pub creator_id: String,
+    pub creator_name: String,
+    pub post_id: String,
+    pub post_title: Option<String>,
+    pub url: String,
+    pub dest: String,
+    pub name: String,
+    pub total_bytes: Option<i64>,
+    pub done_bytes: i64,
+    pub status: String,
+    pub error: Option<String>,
+    pub attempts: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueSummary {
+    pub queued: i64,
+    pub active: i64,
+    pub paused: i64,
+    pub done: i64,
+    pub failed: i64,
+    pub bytes_done: i64,
+}
+
+pub fn spawn_supervisor(core: Arc<Core>) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            if let Err(e) = fill_slots(&core) {
+                log::error!("download supervisor: {e}");
+            }
+            tokio::select! {
+                _ = core.dl_wake.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+            }
+        }
+    });
+}
+
+fn fill_slots(core: &Arc<Core>) -> Result<()> {
+    let s = core.settings();
+    if s.paused {
+        return Ok(());
+    }
+    while core.active.lock().len() < s.max_concurrent_downloads {
+        let Some(job) = claim_next(core)? else { break };
+        let cancel = Arc::new(AtomicBool::new(false));
+        core.active.lock().insert(job.id, cancel.clone());
+        let core = core.clone();
+        tauri::async_runtime::spawn(async move {
+            let id = job.id;
+            let result = run(&core, &job, &cancel).await;
+            core.active.lock().remove(&id);
+            if let Err(e) = finish(&core, &job, result, cancel.load(Ordering::Relaxed)) {
+                log::error!("download {id}: could not record result: {e}");
+            }
+            core.dl_wake.notify_one();
+        });
+    }
+    Ok(())
+}
+
+fn claim_next(core: &Core) -> Result<Option<Job>> {
+    let conn = core.db.conn()?;
+    let job = conn
+        .query_row(
+            "UPDATE downloads SET status = 'active', updated_at = ?1
+             WHERE id = (SELECT id FROM downloads WHERE status = 'queued' AND next_attempt_at <= ?1
+                         ORDER BY priority DESC, id LIMIT 1)
+             RETURNING id, url, dest, sha256, attempts",
+            [now()],
+            |r| {
+                Ok(Job {
+                    id: r.get(0)?,
+                    url: r.get(1)?,
+                    dest: PathBuf::from(r.get::<_, String>(2)?),
+                    sha256: r.get(3)?,
+                    attempts: r.get(4)?,
+                })
+            },
+        )
+        .optional()?;
+    if let Some(j) = &job {
+        emit_status(core, j.id);
+    }
+    Ok(job)
+}
+
+fn emit_status(core: &Core, id: i64) {
+    let _ = core.app.emit("download-status", id);
+}
+
+fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result<()> {
+    let conn = core.db.conn()?;
+    match result {
+        Ok(()) => {
+            conn.execute(
+                "UPDATE downloads SET status = 'done', error = NULL, done_bytes = COALESCE(total_bytes, done_bytes),
+                   updated_at = ?2 WHERE id = ?1",
+                params![job.id, now()],
+            )?;
+        }
+        // Paused or removed by the user: the command already set the status.
+        Err(_) if cancelled => {}
+        Err(e) => {
+            let attempts = job.attempts + 1;
+            let permanent = matches!(e, Error::NotFound | Error::Api { status: 403 | 410, .. } | Error::Unauthorized(_));
+            if attempts >= MAX_ATTEMPTS || permanent {
+                conn.execute(
+                    "UPDATE downloads SET status = 'failed', error = ?2, attempts = ?3, updated_at = ?4 WHERE id = ?1",
+                    params![job.id, e.to_string(), attempts, now()],
+                )?;
+            } else {
+                let delay = 30 * 2i64.pow(attempts as u32 - 1); // 30s, 1m, 2m, 4m, 8m
+                conn.execute(
+                    "UPDATE downloads SET status = 'queued', error = ?2, attempts = ?3, next_attempt_at = ?4, updated_at = ?5
+                     WHERE id = ?1",
+                    params![job.id, e.to_string(), attempts, now() + delay, now()],
+                )?;
+            }
+            log::warn!("download {} failed (attempt {attempts}): {e}", job.id);
+        }
+    }
+    emit_status(core, job.id);
+    Ok(())
+}
+
+fn part_path(dest: &Path) -> PathBuf {
+    let mut p = dest.as_os_str().to_owned();
+    p.push(".part");
+    PathBuf::from(p)
+}
+
+async fn hash_file(path: &Path, hasher: &mut Sha256) -> Result<()> {
+    let mut f = tokio::fs::File::open(path).await?;
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(())
+}
+
+async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
+    if let Some(dir) = job.dest.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    if tokio::fs::metadata(&job.dest).await.is_ok_and(|m| m.len() > 0) {
+        return Ok(()); // already there
+    }
+    let part = part_path(&job.dest);
+    let mut start = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+
+    let mut req = core.http.client.get(&job.url);
+    if start > 0 {
+        req = req.header(RANGE, format!("bytes={start}-"));
+    }
+    let resp = req.send().await?;
+    let status = resp.status();
+    if status.as_u16() == 416 && start > 0 {
+        // Range not satisfiable: the part file is already complete.
+        return finalize(job, &part, None).await;
+    }
+    if !status.is_success() {
+        return Err(match status.as_u16() {
+            404 => Error::NotFound,
+            s => Error::Api { site: "file server".into(), status: s, message: status.to_string() },
+        });
+    }
+    if status.as_u16() == 200 {
+        start = 0; // server ignored the Range header
+    }
+    let total = resp.content_length().map(|l| (l + start) as i64);
+    core.db.conn()?.execute(
+        "UPDATE downloads SET total_bytes = COALESCE(?2, total_bytes), done_bytes = ?3 WHERE id = ?1",
+        params![job.id, total, start as i64],
+    )?;
+
+    let mut hasher = job.sha256.as_ref().map(|_| Sha256::new());
+    if let (Some(h), true) = (hasher.as_mut(), start > 0) {
+        hash_file(&part, h).await?;
+    }
+    let file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(start > 0)
+        .truncate(start == 0)
+        .open(&part)
+        .await?;
+    let mut out = tokio::io::BufWriter::with_capacity(1 << 20, file);
+    let mut stream = resp.bytes_stream();
+    let mut done = start as i64;
+    let (mut last_emit, mut last_save) = (Instant::now(), Instant::now());
+    let mut window = (Instant::now(), done);
+    while let Some(chunk) = stream.next().await {
+        if cancel.load(Ordering::Relaxed) {
+            out.flush().await?;
+            return Err(Error::other("cancelled"));
+        }
+        let chunk = chunk?;
+        out.write_all(&chunk).await?;
+        if let Some(h) = hasher.as_mut() {
+            h.update(&chunk);
+        }
+        done += chunk.len() as i64;
+        if last_emit.elapsed() >= Duration::from_millis(500) {
+            let secs = window.0.elapsed().as_secs_f64().max(0.001);
+            let speed = (done - window.1) as f64 / secs;
+            window = (Instant::now(), done);
+            last_emit = Instant::now();
+            let _ = core.app.emit("download-progress", Progress { id: job.id, done_bytes: done, total_bytes: total, speed });
+        }
+        if last_save.elapsed() >= Duration::from_secs(3) {
+            last_save = Instant::now();
+            let _ = core.db.conn().map(|c| {
+                c.execute("UPDATE downloads SET done_bytes = ?2 WHERE id = ?1", params![job.id, done])
+            });
+        }
+    }
+    out.flush().await?;
+    drop(out);
+    if let Some(t) = total {
+        if done < t {
+            return Err(Error::other(format!("connection closed early ({done} of {t} bytes)")));
+        }
+    }
+    finalize(job, &part, hasher).await
+}
+
+async fn finalize(job: &Job, part: &Path, hasher: Option<Sha256>) -> Result<()> {
+    if let (Some(expected), Some(h)) = (&job.sha256, hasher) {
+        let got = hex::encode(h.finalize());
+        if !got.eq_ignore_ascii_case(expected) {
+            let _ = tokio::fs::remove_file(part).await;
+            return Err(Error::other(format!("checksum mismatch (expected {expected}, got {got})")));
+        }
+    }
+    tokio::fs::rename(part, &job.dest).await?;
+    Ok(())
+}
+
+// ---- queue management used by commands -----------------------------------------
+
+const ROW_COLS: &str = "id, site, service, creator_id, creator_name, post_id, post_title, url, dest, name,
+                        total_bytes, done_bytes, status, error, attempts, created_at, updated_at";
+
+pub fn list(core: &Core, status: Option<&str>, limit: i64, offset: i64) -> Result<Vec<DownloadRow>> {
+    let conn = core.db.conn()?;
+    let order = match status {
+        Some("done") | Some("failed") => "updated_at DESC",
+        _ => "CASE status WHEN 'active' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END, priority DESC, id",
+    };
+    let sql = format!(
+        "SELECT {ROW_COLS} FROM downloads WHERE (?1 IS NULL OR status = ?1) ORDER BY {order} LIMIT ?2 OFFSET ?3"
+    );
+    let mut st = conn.prepare(&sql)?;
+    let rows = st.query_map(params![status, limit, offset], |r| {
+        Ok(DownloadRow {
+            id: r.get(0)?,
+            site: r.get(1)?,
+            service: r.get(2)?,
+            creator_id: r.get(3)?,
+            creator_name: r.get(4)?,
+            post_id: r.get(5)?,
+            post_title: r.get(6)?,
+            url: r.get(7)?,
+            dest: r.get(8)?,
+            name: r.get(9)?,
+            total_bytes: r.get(10)?,
+            done_bytes: r.get(11)?,
+            status: r.get(12)?,
+            error: r.get(13)?,
+            attempts: r.get(14)?,
+            created_at: r.get(15)?,
+            updated_at: r.get(16)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+pub fn summary(core: &Core) -> Result<QueueSummary> {
+    let conn = core.db.conn()?;
+    let mut s = QueueSummary::default();
+    let mut st = conn.prepare("SELECT status, COUNT(*), SUM(done_bytes) FROM downloads GROUP BY status")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?)))?;
+    for row in rows {
+        let (status, n, bytes) = row?;
+        match status.as_str() {
+            "queued" => s.queued = n,
+            "active" => s.active = n,
+            "paused" => s.paused = n,
+            "done" => {
+                s.done = n;
+                s.bytes_done = bytes.unwrap_or(0);
+            }
+            "failed" => s.failed = n,
+            _ => {}
+        }
+    }
+    Ok(s)
+}
+
+fn cancel_active(core: &Core, id: i64) {
+    if let Some(flag) = core.active.lock().get(&id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+}
+
+pub fn pause(core: &Core, id: i64) -> Result<()> {
+    core.db.conn()?.execute(
+        "UPDATE downloads SET status = 'paused', updated_at = ?2 WHERE id = ?1 AND status IN ('queued', 'active')",
+        params![id, now()],
+    )?;
+    cancel_active(core, id);
+    emit_status(core, id);
+    Ok(())
+}
+
+pub fn resume(core: &Core, id: i64) -> Result<()> {
+    core.db.conn()?.execute(
+        "UPDATE downloads SET status = 'queued', next_attempt_at = 0, attempts = CASE WHEN status = 'failed' THEN 0 ELSE attempts END,
+           updated_at = ?2 WHERE id = ?1 AND status IN ('paused', 'failed')",
+        params![id, now()],
+    )?;
+    core.dl_wake.notify_one();
+    emit_status(core, id);
+    Ok(())
+}
+
+pub fn retry_failed(core: &Core) -> Result<usize> {
+    let n = core.db.conn()?.execute(
+        "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0, updated_at = ?1 WHERE status = 'failed'",
+        [now()],
+    )?;
+    core.dl_wake.notify_one();
+    Ok(n)
+}
+
+pub fn remove(core: &Core, id: i64, delete_file: bool) -> Result<()> {
+    cancel_active(core, id);
+    let conn = core.db.conn()?;
+    let dest: Option<String> = conn
+        .query_row("SELECT dest FROM downloads WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?;
+    conn.execute("DELETE FROM downloads WHERE id = ?1", [id])?;
+    if let Some(dest) = dest {
+        let dest = PathBuf::from(dest);
+        let _ = std::fs::remove_file(part_path(&dest));
+        if delete_file {
+            let _ = std::fs::remove_file(&dest);
+        }
+    }
+    emit_status(core, id);
+    Ok(())
+}
+
+pub fn clear_finished(core: &Core) -> Result<usize> {
+    Ok(core.db.conn()?.execute("DELETE FROM downloads WHERE status = 'done'", [])?)
+}

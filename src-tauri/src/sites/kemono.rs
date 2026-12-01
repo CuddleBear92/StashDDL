@@ -1,0 +1,271 @@
+//! Kemono API adapter (kemono.cr, coomer.st).
+//!
+//! Endpoints (all under {base}/api/v1, `Accept: text/css` required):
+//!   GET  /creators                               full creator list (~MBs)
+//!   GET  /{service}/user/{id}/profile
+//!   GET  /{service}/user/{id}/posts?o=N[&q=]      50 per page, array
+//!   GET  /{service}/user/{id}/post/{post_id}      {post, attachments, previews, videos}
+//!   GET  /posts?o=N[&q=]                          {count, true_count, posts}
+//!   POST /authentication/login {username,password} -> `session` cookie
+//!   GET  /account/favorites?type=artist|post
+//!   POST/DELETE /favorites/creator/{service}/{id}
+//! Files: {base}/data{path} (302 to an nX. file server).
+//! Thumbnails: https://img.{host}/thumbnail/data{path}
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use reqwest::Method;
+use serde_json::{json, Value};
+
+use super::{i, s, ts, Creator, MediaFile, MediaKind, Page, Post, PostQuery, SiteId};
+use crate::error::{Error, Result};
+use crate::http::Http;
+
+pub const PAGE_SIZE: i64 = 50;
+
+fn api(http: &Http, site: SiteId, path: &str) -> String {
+    format!("{}/api/v1{}", http.base(site), path)
+}
+
+fn enc(s: &str) -> String {
+    urlencoding::encode(s).into_owned()
+}
+
+pub fn avatar_url(http: &Http, site: SiteId, service: &str, id: &str) -> String {
+    format!("https://img.{}/icons/{}/{}", http.host(site), service, enc(id))
+}
+
+pub fn banner_url(http: &Http, site: SiteId, service: &str, id: &str) -> String {
+    format!("https://img.{}/banners/{}/{}", http.host(site), service, enc(id))
+}
+
+fn parse_creator(http: &Http, site: SiteId, v: &Value) -> Option<Creator> {
+    let id = s(v, "id")?;
+    let service = s(v, "service")?;
+    Some(Creator {
+        avatar_url: Some(avatar_url(http, site, &service, &id)),
+        banner_url: Some(banner_url(http, site, &service, &id)),
+        name: s(v, "name").unwrap_or_else(|| id.clone()),
+        // `name` is the display name; `public_id` is only a URL slug.
+        display_name: None,
+        avatar_thumbhash: None,
+        indexed: ts(v, "indexed"),
+        updated: ts(v, "updated"),
+        favorited: i(v, "favorited").unwrap_or(0),
+        post_count: i(v, "post_count"),
+        site,
+        service,
+        id,
+    })
+}
+
+fn parse_file(http: &Http, site: SiteId, f: &Value) -> Option<MediaFile> {
+    let path = s(f, "path")?;
+    let name = s(f, "name").unwrap_or_else(|| path.rsplit('/').next().unwrap_or("file").to_string());
+    let kind = MediaKind::from_name(&name).max_with(MediaKind::from_name(&path));
+    // Kemono stores files under their sha256: /ab/cd/<sha256>.<ext>
+    let stem = path.rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("");
+    let sha256 = (stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit())).then(|| stem.to_ascii_lowercase());
+    let thumb_url = (kind == MediaKind::Image).then(|| format!("https://img.{}/thumbnail/data{}", http.host(site), path));
+    Some(MediaFile {
+        url: format!("{}/data{}?f={}", http.base(site), path, enc(&name)),
+        name,
+        kind,
+        thumb_url,
+        thumbhash: None,
+        sha256,
+        size: None,
+        width: None,
+        height: None,
+        duration_ms: None,
+    })
+}
+
+impl MediaKind {
+    /// Prefer a known kind when the display name has no useful extension.
+    fn max_with(self, other: MediaKind) -> MediaKind {
+        if self == MediaKind::Other { other } else { self }
+    }
+}
+
+fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<Post> {
+    let id = s(v, "id")?;
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    let candidates = std::iter::once(v.get("file")).chain(
+        v.get("attachments").and_then(|a| a.as_array()).into_iter().flatten().map(Some),
+    );
+    for f in candidates.flatten() {
+        if let Some(mf) = parse_file(http, site, f) {
+            if seen.insert(mf.url.clone()) {
+                files.push(mf);
+            }
+        }
+    }
+    let html = s(v, "content");
+    let text = match &html {
+        Some(h) => strip_html(h),
+        None => s(v, "substring").map(|t| strip_html(&t)).unwrap_or_default(),
+    };
+    let tags = v
+        .get("tags")
+        .and_then(|t| t.as_array())
+        .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let published = ts(v, "published");
+    Some(Post {
+        site,
+        service: s(v, "service").unwrap_or_default(),
+        creator_id: s(v, "user").unwrap_or_default(),
+        creator_name: None,
+        title: s(v, "title").unwrap_or_default(),
+        text,
+        html: if is_detail { html } else { None },
+        published: if published > 0 { published } else { ts(v, "added") },
+        added: ts(v, "added"),
+        files,
+        tags,
+        is_detail,
+        prev_id: s(v, "prev"),
+        next_id: s(v, "next"),
+        id,
+    })
+}
+
+/// Minimal HTML → text for previews and metadata (the UI renders real HTML).
+pub fn strip_html(h: &str) -> String {
+    let mut out = String::with_capacity(h.len());
+    let mut in_tag = false;
+    let mut tag = String::new();
+    for c in h.chars() {
+        match (in_tag, c) {
+            (false, '<') => {
+                in_tag = true;
+                tag.clear();
+            }
+            (true, '>') => {
+                in_tag = false;
+                let closing = tag.starts_with('/');
+                let t = tag.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                let t = t.trim_end_matches('/');
+                let block = matches!(t, "p" | "div" | "li" | "h1" | "h2" | "h3" | "h4" | "tr" | "blockquote");
+                if t == "br" || (closing && block) {
+                    out.push('\n');
+                }
+            }
+            (true, c) => tag.push(c),
+            (false, c) => out.push(c),
+        }
+    }
+    let out = out
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'");
+    let mut lines: Vec<&str> = out.lines().map(str::trim).collect();
+    lines.dedup_by(|a, b| a.is_empty() && b.is_empty());
+    lines.join("\n").trim().to_string()
+}
+
+pub async fn creator_index(http: &Http, site: SiteId) -> Result<Vec<Creator>> {
+    // Not cached in http_cache: it is large and goes straight into the creators table.
+    let v = http.get_json(site, &api(http, site, "/creators"), None).await?;
+    let arr = v.as_array().ok_or_else(|| Error::other("unexpected creators response"))?;
+    Ok(arr.iter().filter_map(|c| parse_creator(http, site, c)).collect())
+}
+
+pub async fn profile(http: &Http, site: SiteId, service: &str, id: &str) -> Result<Creator> {
+    let url = api(http, site, &format!("/{}/user/{}/profile", service, enc(id)));
+    let v = http.get_json(site, &url, Some(Duration::from_secs(600))).await?;
+    parse_creator(http, site, &v).ok_or(Error::NotFound)
+}
+
+pub async fn creator_posts(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    id: &str,
+    q: &PostQuery,
+    ttl: Option<Duration>,
+) -> Result<Page<Post>> {
+    let mut url = api(http, site, &format!("/{}/user/{}/posts?o={}", service, enc(id), q.offset));
+    if let Some(term) = q.q.as_deref().filter(|t| !t.trim().is_empty()) {
+        url.push_str(&format!("&q={}", enc(term.trim())));
+    }
+    let v = match http.get_json(site, &url, ttl).await {
+        Ok(v) => v,
+        // Past the last page the API answers 400 "Offset N is bigger than total count".
+        Err(Error::Api { status: 400, message, .. }) if message.contains("Offset") => Value::Array(vec![]),
+        Err(e) => return Err(e),
+    };
+    let items: Vec<Post> = v
+        .as_array()
+        .map(|a| a.iter().filter_map(|p| parse_post(http, site, p, false)).collect())
+        .unwrap_or_default();
+    Ok(Page { has_more: items.len() as i64 >= PAGE_SIZE, offset: q.offset, total: None, items })
+}
+
+pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post>> {
+    let mut url = api(http, site, &format!("/posts?o={}", q.offset));
+    if let Some(term) = q.q.as_deref().filter(|t| !t.trim().is_empty()) {
+        url.push_str(&format!("&q={}", enc(term.trim())));
+    }
+    let v = http.get_json(site, &url, Some(Duration::from_secs(300))).await?;
+    let items: Vec<Post> = v
+        .get("posts")
+        .and_then(|a| a.as_array())
+        .map(|a| a.iter().filter_map(|p| parse_post(http, site, p, false)).collect())
+        .unwrap_or_default();
+    let total = i(&v, "count");
+    Ok(Page {
+        has_more: items.len() as i64 >= PAGE_SIZE && total.is_none_or(|t| q.offset + PAGE_SIZE < t),
+        offset: q.offset,
+        total,
+        items,
+    })
+}
+
+pub async fn post(http: &Http, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Post> {
+    let url = api(http, site, &format!("/{}/user/{}/post/{}", service, enc(creator_id), enc(post_id)));
+    let v = http.get_json(site, &url, Some(Duration::from_secs(3600))).await?;
+    let p = v.get("post").unwrap_or(&v);
+    parse_post(http, site, p, true).ok_or(Error::NotFound)
+}
+
+pub async fn login(http: &Http, site: SiteId, username: &str, password: &str) -> Result<String> {
+    let url = api(http, site, "/authentication/login");
+    let cookies = http
+        .post_for_cookies(site, &url, &json!({ "username": username, "password": password }))
+        .await?;
+    if !cookies.contains("session=") {
+        return Err(Error::other("login succeeded but no session cookie was returned"));
+    }
+    Ok(cookies)
+}
+
+pub async fn favorite_creators(http: &Http, site: SiteId) -> Result<Vec<Creator>> {
+    let v = http.get_json(site, &api(http, site, "/account/favorites?type=artist"), None).await?;
+    Ok(v.as_array()
+        .map(|a| a.iter().filter_map(|c| parse_creator(http, site, c)).collect())
+        .unwrap_or_default())
+}
+
+pub async fn set_favorite(http: &Http, site: SiteId, service: &str, id: &str, fav: bool) -> Result<()> {
+    let url = api(http, site, &format!("/favorites/creator/{}/{}", service, enc(id)));
+    let method = if fav { Method::POST } else { Method::DELETE };
+    http.api(site, method, &url, None).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_html() {
+        assert_eq!(strip_html("<p>Hello &amp; <b>bye</b></p><p>x</p>"), "Hello & bye\nx");
+    }
+}

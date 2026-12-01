@@ -1,0 +1,114 @@
+import { useEffect, useMemo, useState } from "react";
+import { useParams } from "react-router-dom";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "../lib/api";
+import { isSiteId, useSite } from "../lib/site";
+import { formatRelative } from "../lib/media";
+import { CreatorCard } from "../components/CreatorCard";
+import { InfiniteSentinel } from "../components/InfiniteSentinel";
+
+function useDebounced<T>(v: T, ms = 250): T {
+  const [d, setD] = useState(v);
+  useEffect(() => {
+    const t = setTimeout(() => setD(v), ms);
+    return () => clearTimeout(t);
+  }, [v, ms]);
+  return d;
+}
+
+export function BrowsePage() {
+  const { site: raw } = useParams();
+  const site = isSiteId(raw) ? raw : "kemono";
+  const info = useSite(site);
+  const [q, setQ] = useState("");
+  const [service, setService] = useState("");
+  const [sort, setSort] = useState("favorited");
+  const dq = useDebounced(q);
+  const qc = useQueryClient();
+
+  const subs = useQuery({ queryKey: ["subscriptions"], queryFn: api.subscriptions });
+  const followed = useMemo(
+    () => new Set((subs.data ?? []).map((s) => `${s.site}:${s.service}:${s.creatorId}`)),
+    [subs.data],
+  );
+  const index = useQuery({
+    queryKey: ["indexStatus"],
+    queryFn: api.indexStatus,
+    enabled: !!info?.hasCreatorIndex,
+  });
+  const idx = index.data?.find((i) => i.site === site);
+  const refresh = useMutation({
+    mutationFn: () => api.refreshIndex(site),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["indexStatus"] }),
+  });
+
+  const creators = useInfiniteQuery({
+    queryKey: ["creators", site, dq, service, sort],
+    queryFn: ({ pageParam }) =>
+      api.searchCreators(site, { q: dq, service: service || undefined, sort, offset: pageParam, limit: 60 }),
+    initialPageParam: 0,
+    getNextPageParam: (last) => (last.hasMore ? last.offset + last.items.length : undefined),
+  });
+  const items = creators.data?.pages.flatMap((p) => p.items) ?? [];
+  const total = creators.data?.pages[0]?.total;
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <h1>{info?.label ?? site} creators</h1>
+        <div className="toolbar">
+          <input
+            className="search"
+            placeholder="Search name or id…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            autoFocus
+          />
+          <select value={service} onChange={(e) => setService(e.target.value)}>
+            <option value="">All services</option>
+            {info?.services.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+          <select value={sort} onChange={(e) => setSort(e.target.value)}>
+            <option value="favorited">Most favorited</option>
+            <option value="updated">Recently updated</option>
+            <option value="indexed">Recently added</option>
+            <option value="name">Name</option>
+          </select>
+        </div>
+        <div className="muted small row gap">
+          {total != null && <span>{total.toLocaleString()} matches</span>}
+          {info?.hasCreatorIndex && idx && (
+            <>
+              <span>
+                · local index: {idx.creators.toLocaleString()} creators, updated {formatRelative(idx.refreshedAt)}
+              </span>
+              <button className="link" onClick={() => refresh.mutate()} disabled={idx.refreshing || refresh.isPending}>
+                {idx.refreshing || refresh.isPending ? "updating…" : "update now"}
+              </button>
+            </>
+          )}
+        </div>
+      </header>
+      {creators.isError && <div className="error">{String(creators.error)}</div>}
+      {creators.isLoading && (
+        <div className="muted pad">
+          <span className="spinner" />{" "}
+          {info?.hasCreatorIndex ? "Downloading the creator list (first run only)…" : "Loading…"}
+        </div>
+      )}
+      <div className="grid creators">
+        {items.map((c) => (
+          <CreatorCard key={`${c.service}:${c.id}`} c={c} followed={followed.has(`${c.site}:${c.service}:${c.id}`)} />
+        ))}
+      </div>
+      <InfiniteSentinel
+        onVisible={() => creators.hasNextPage && !creators.isFetchingNextPage && creators.fetchNextPage()}
+        disabled={!creators.hasNextPage}
+      />
+    </div>
+  );
+}

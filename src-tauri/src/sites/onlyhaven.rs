@@ -1,0 +1,242 @@
+//! cum.st ("OnlyHaven") adapter. Public read-only API documented at
+//! {base}/swagger/openapi.yaml.
+//!
+//!   GET /api/v1/creators?o&n&q&service&sort      {total, creators}
+//!   GET /api/v1/{service}/user/{id}/profile
+//!   GET /api/v1/{service}/user/{id}/posts?o&n&q&type&sort   {total, posts}
+//!   GET /api/v1/{service}/user/{id}/post/{postId}
+//!   GET /api/v1/posts?o&n&q&service&type&sort    {total, posts}
+//! Media:  https://cdn.{host}/media/{sha256}/{variant}   (variant e.g. original.mp4)
+//! Thumbs: https://img.{host}/thumbnail/{sha256}/preview.webp
+//! Login:  POST /api/auth/sign-in/username (Better Auth) -> session cookie
+//!
+//! The site asks API users not to crawl the whole catalogue, so there is no
+//! creator index here: search goes to the API and only what the user views or
+//! follows is fetched.
+
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use super::{i, s, Creator, MediaFile, MediaKind, Page, Post, PostQuery, SiteId};
+use crate::error::{Error, Result};
+use crate::http::Http;
+
+pub const PAGE_SIZE: i64 = 50;
+
+fn api(http: &Http, site: SiteId, path: &str) -> String {
+    format!("{}/api/v1{}", http.base(site), path)
+}
+
+fn enc(s: &str) -> String {
+    urlencoding::encode(s).into_owned()
+}
+
+fn push_param(url: &mut String, k: &str, v: Option<&str>) {
+    if let Some(v) = v.map(str::trim).filter(|v| !v.is_empty()) {
+        url.push_str(&format!("&{k}={}", enc(v)));
+    }
+}
+
+fn parse_creator(site: SiteId, v: &Value) -> Option<Creator> {
+    Some(Creator {
+        site,
+        service: s(v, "service")?,
+        id: s(v, "id")?,
+        name: s(v, "name").unwrap_or_default(),
+        display_name: s(v, "displayName"),
+        avatar_url: None,
+        banner_url: None,
+        avatar_thumbhash: s(v, "avatarThumbhash"),
+        indexed: i(v, "indexed").unwrap_or(0),
+        updated: i(v, "contentUpdated").filter(|t| *t > 0).or_else(|| i(v, "updated")).unwrap_or(0),
+        favorited: i(v, "bookmarked").unwrap_or(0),
+        post_count: i(v, "postCount"),
+    })
+}
+
+fn ext_from_mime(m: &str) -> &str {
+    match m {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" => "m4a",
+        _ => "bin",
+    }
+}
+
+fn parse_file(http: &Http, site: SiteId, a: &Value) -> Option<MediaFile> {
+    let sha = s(a, "sha256").or_else(|| s(a, "storageKey"))?;
+    let mime = s(a, "mimeType").unwrap_or_default();
+    let variants = a.get("variants").and_then(|v| v.as_array());
+    let variant = variants
+        .and_then(|vs| {
+            vs.iter()
+                .find(|v| s(v, "name").is_some_and(|n| n.starts_with("original")))
+                .or_else(|| vs.first())
+        })
+        .and_then(|v| s(v, "name"))
+        .unwrap_or_else(|| format!("original.{}", ext_from_mime(&mime)));
+    let size = variants
+        .and_then(|vs| vs.iter().find(|v| s(v, "name").as_deref() == Some(variant.as_str())))
+        .and_then(|v| i(v, "bytes"))
+        .or_else(|| i(a, "bytes"));
+    let ext = variant.rsplit('.').next().unwrap_or("bin").to_string();
+    let name = s(a, "originalFilename").unwrap_or_else(|| format!("{sha}.{ext}"));
+    let kind = match s(a, "kind").as_deref() {
+        Some("image" | "gif") => MediaKind::Image,
+        Some("video") => MediaKind::Video,
+        Some("audio") => MediaKind::Audio,
+        _ => MediaKind::from_name(&name),
+    };
+    let host = http.host(site);
+    Some(MediaFile {
+        url: format!("https://cdn.{host}/media/{sha}/{variant}"),
+        thumb_url: matches!(kind, MediaKind::Image | MediaKind::Video)
+            .then(|| format!("https://img.{host}/thumbnail/{sha}/preview.webp")),
+        thumbhash: s(a, "previewThumbhash"),
+        sha256: Some(sha),
+        size,
+        width: i(a, "width"),
+        height: i(a, "height"),
+        duration_ms: i(a, "durationMs"),
+        name,
+        kind,
+    })
+}
+
+fn parse_post(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, is_detail: bool) -> Option<Post> {
+    let files = v
+        .get("attachments")
+        .and_then(|a| a.as_array())
+        .map(|a| a.iter().filter_map(|f| parse_file(http, site, f)).collect())
+        .unwrap_or_default();
+    let tags = v
+        .get("tags")
+        .and_then(|t| t.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t.as_str().map(str::to_string).or_else(|| s(t, "label")))
+                .collect()
+        })
+        .unwrap_or_default();
+    let creator_name = s(v, "creatorName").or_else(|| v.get("creator").and_then(|c| s(c, "name")));
+    Some(Post {
+        site,
+        service: s(v, "service")?,
+        creator_id: s(v, "creatorId").or_else(|| creator_id.map(str::to_string))?,
+        creator_name,
+        id: s(v, "id")?,
+        title: s(v, "title").unwrap_or_default(),
+        text: s(v, "caption").or_else(|| s(v, "captionText")).unwrap_or_default(),
+        html: if is_detail { s(v, "captionHtml") } else { None },
+        published: i(v, "published").unwrap_or(0),
+        added: i(v, "added").unwrap_or(0),
+        files,
+        tags,
+        is_detail,
+        prev_id: v.get("prev").and_then(|p| s(p, "id")),
+        next_id: v.get("next").and_then(|p| s(p, "id")),
+    })
+}
+
+fn post_page(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, offset: i64) -> Page<Post> {
+    let items: Vec<Post> = v
+        .get("posts")
+        .and_then(|a| a.as_array())
+        .map(|a| a.iter().filter_map(|p| parse_post(http, site, p, creator_id, false)).collect())
+        .unwrap_or_default();
+    let total = i(v, "total");
+    let approximate = v.get("approximate").and_then(|a| a.as_bool()).unwrap_or(false);
+    Page {
+        has_more: items.len() as i64 >= PAGE_SIZE || (approximate && !items.is_empty()),
+        offset,
+        total: if approximate { None } else { total },
+        items,
+    }
+}
+
+pub async fn search_creators(
+    http: &Http,
+    site: SiteId,
+    q: &super::CreatorQuery,
+) -> Result<Page<Creator>> {
+    let n = if q.limit > 0 { q.limit.min(PAGE_SIZE) } else { PAGE_SIZE };
+    let mut url = api(http, site, &format!("/creators?o={}&n={}", q.offset, n));
+    push_param(&mut url, "q", q.q.as_deref());
+    push_param(&mut url, "service", q.service.as_deref());
+    let sort = match q.sort.as_deref() {
+        Some("updated") => "updated",
+        Some("name") => "name",
+        Some("indexed") => "indexed",
+        _ => "bookmarked",
+    };
+    push_param(&mut url, "sort", Some(sort));
+    let v = http.get_json(site, &url, Some(Duration::from_secs(600))).await?;
+    let items: Vec<Creator> = v
+        .get("creators")
+        .and_then(|a| a.as_array())
+        .map(|a| a.iter().filter_map(|c| parse_creator(site, c)).collect())
+        .unwrap_or_default();
+    let total = i(&v, "total");
+    Ok(Page {
+        has_more: total.map_or(items.len() as i64 >= n, |t| q.offset + (items.len() as i64) < t),
+        offset: q.offset,
+        total,
+        items,
+    })
+}
+
+pub async fn profile(http: &Http, site: SiteId, service: &str, id: &str) -> Result<Creator> {
+    let url = api(http, site, &format!("/{}/user/{}/profile", service, enc(id)));
+    let v = http.get_json(site, &url, Some(Duration::from_secs(600))).await?;
+    parse_creator(site, &v).ok_or(Error::NotFound)
+}
+
+pub async fn creator_posts(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    id: &str,
+    q: &PostQuery,
+    ttl: Option<Duration>,
+) -> Result<Page<Post>> {
+    let mut url = api(http, site, &format!("/{}/user/{}/posts?o={}&n={}", service, enc(id), q.offset, PAGE_SIZE));
+    push_param(&mut url, "q", q.q.as_deref());
+    push_param(&mut url, "type", q.media_type.as_deref());
+    push_param(&mut url, "sort", q.sort.as_deref());
+    let v = http.get_json(site, &url, ttl).await?;
+    Ok(post_page(http, site, &v, Some(id), q.offset))
+}
+
+pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post>> {
+    let mut url = api(http, site, &format!("/posts?o={}&n={}", q.offset, PAGE_SIZE));
+    push_param(&mut url, "q", q.q.as_deref());
+    push_param(&mut url, "service", q.service.as_deref());
+    push_param(&mut url, "type", q.media_type.as_deref());
+    push_param(&mut url, "sort", q.sort.as_deref());
+    let v = http.get_json(site, &url, Some(Duration::from_secs(300))).await?;
+    Ok(post_page(http, site, &v, None, q.offset))
+}
+
+pub async fn post(http: &Http, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Post> {
+    let url = api(http, site, &format!("/{}/user/{}/post/{}", service, enc(creator_id), enc(post_id)));
+    let v = http.get_json(site, &url, Some(Duration::from_secs(3600))).await?;
+    parse_post(http, site, &v, Some(creator_id), true).ok_or(Error::NotFound)
+}
+
+pub async fn login(http: &Http, site: SiteId, username: &str, password: &str) -> Result<String> {
+    let url = format!("{}/api/auth/sign-in/username", http.base(site));
+    let cookies = http
+        .post_for_cookies(site, &url, &json!({ "username": username, "password": password, "rememberMe": true }))
+        .await?;
+    if cookies.is_empty() {
+        return Err(Error::other("login succeeded but no session cookie was returned"));
+    }
+    Ok(cookies)
+}

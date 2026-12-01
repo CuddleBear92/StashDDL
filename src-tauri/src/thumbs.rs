@@ -1,0 +1,139 @@
+//! `thumb://` protocol: serves remote thumbnails/avatars through a disk cache
+//! so grids load instantly on revisit and work offline.
+//!
+//! The UI requests `convertFileSrc(remoteUrl, "thumb")`, so the remote URL
+//! arrives percent-encoded as the request path.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use sha2::{Digest, Sha256};
+use tauri::http::{header, Request, Response, StatusCode};
+
+use crate::core::Core;
+
+const MAX_BYTES: usize = 25 * 1024 * 1024;
+
+fn cache_path(dir: &Path, url: &str) -> PathBuf {
+    let key = hex::encode(Sha256::digest(url.as_bytes()));
+    dir.join(&key[..2]).join(&key)
+}
+
+fn sniff(b: &[u8]) -> &'static str {
+    match b {
+        [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [b'G', b'I', b'F', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        [_, _, _, _, b'f', b't', b'y', b'p', b'a', b'v', b'i', b'f', ..] => "image/avif",
+        _ if b.starts_with(b"<svg") || b.starts_with(b"<?xml") => "image/svg+xml",
+        _ => "application/octet-stream",
+    }
+}
+
+fn respond(status: StatusCode, body: Vec<u8>) -> Response<Vec<u8>> {
+    let ct = if status.is_success() { sniff(&body) } else { "text/plain" };
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, ct)
+        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(body)
+        .unwrap()
+}
+
+pub async fn handle(core: Arc<Core>, req: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let raw = req.uri().path().trim_start_matches('/');
+    let url = match urlencoding::decode(raw) {
+        Ok(u) => u.into_owned(),
+        Err(_) => return respond(StatusCode::BAD_REQUEST, b"bad url".to_vec()),
+    };
+    if !url.starts_with("https://") || !core.http.is_known_host(&url) {
+        return respond(StatusCode::FORBIDDEN, b"host not allowed".to_vec());
+    }
+    let path = cache_path(&core.thumbs_dir, &url);
+    if let Ok(bytes) = tokio::fs::read(&path).await {
+        return respond(StatusCode::OK, bytes);
+    }
+    match fetch(&core, &url).await {
+        Ok(bytes) => {
+            if let Some(dir) = path.parent() {
+                let _ = tokio::fs::create_dir_all(dir).await;
+            }
+            let tmp = path.with_extension("tmp");
+            if tokio::fs::write(&tmp, &bytes).await.is_ok() {
+                let _ = tokio::fs::rename(&tmp, &path).await;
+            }
+            respond(StatusCode::OK, bytes)
+        }
+        Err(code) => respond(code, Vec::new()),
+    }
+}
+
+async fn fetch(core: &Core, url: &str) -> Result<Vec<u8>, StatusCode> {
+    let r = core.http.client.get(url).send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    if !r.status().is_success() {
+        return Err(StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY));
+    }
+    if r.content_length().is_some_and(|l| l as usize > MAX_BYTES) {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let bytes = r.bytes().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    Ok(bytes.to_vec())
+}
+
+/// Trim the cache to 80% of the cap, oldest files first.
+pub fn prune(dir: &Path, cap_mb: u64) -> std::io::Result<(u64, usize)> {
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total = 0u64;
+    if !dir.exists() {
+        return Ok((0, 0));
+    }
+    for sub in std::fs::read_dir(dir)?.flatten() {
+        if !sub.path().is_dir() {
+            continue;
+        }
+        for f in std::fs::read_dir(sub.path())?.flatten() {
+            if let Ok(m) = f.metadata() {
+                total += m.len();
+                files.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), f.path()));
+            }
+        }
+    }
+    let cap = cap_mb * 1024 * 1024;
+    if total <= cap {
+        return Ok((total, 0));
+    }
+    files.sort_by_key(|f| f.0);
+    let target = cap / 10 * 8;
+    let mut removed = 0;
+    for (_, len, p) in files {
+        if total <= target {
+            break;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            total -= len;
+            removed += 1;
+        }
+    }
+    Ok((total, removed))
+}
+
+pub fn size_bytes(dir: &Path) -> u64 {
+    walk_size(dir)
+}
+
+fn walk_size(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| match e.metadata() {
+                    Ok(m) if m.is_dir() => walk_size(&e.path()),
+                    Ok(m) => m.len(),
+                    Err(_) => 0,
+                })
+                .sum()
+        })
+        .unwrap_or(0)
+}

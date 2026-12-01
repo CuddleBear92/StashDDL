@@ -1,0 +1,963 @@
+//! Application core: everything the UI commands, the download workers and the
+//! sync scheduler share.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
+
+use parking_lot::{Mutex, RwLock};
+use r2d2_sqlite::rusqlite::{params, OptionalExtension, Row};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+use tokio::sync::Notify;
+
+use crate::db::{json_col, now, Db};
+use crate::error::{Error, Result};
+use crate::http::Http;
+use crate::paths;
+use crate::settings::Settings;
+use crate::sites::{kemono, onlyhaven, Creator, CreatorQuery, Family, Page, Post, PostQuery, SiteId, SiteInfo};
+
+/// Tauri runtime; tests swap in the mock runtime.
+#[cfg(not(test))]
+pub type Rt = tauri::Wry;
+#[cfg(test)]
+pub type Rt = tauri::test::MockRuntime;
+
+/// The Kemono creator list is refreshed when older than this.
+const INDEX_MAX_AGE: i64 = 24 * 3600;
+
+pub struct Core {
+    pub app: AppHandle<Rt>,
+    pub db: Db,
+    pub http: Arc<Http>,
+    pub settings: RwLock<Settings>,
+    pub thumbs_dir: PathBuf,
+    /// Download ids currently running -> cancel flag.
+    pub active: Mutex<HashMap<i64, Arc<AtomicBool>>>,
+    pub dl_wake: Notify,
+    pub sync_wake: Notify,
+    index_busy: Mutex<HashSet<SiteId>>,
+    creator_jobs: Mutex<HashSet<String>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Subscription {
+    pub site: SiteId,
+    pub service: String,
+    pub creator_id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub auto_download: bool,
+    pub created_at: i64,
+    pub last_checked: i64,
+    pub last_new_at: i64,
+    pub last_new_count: i64,
+    pub last_error: Option<String>,
+    pub avatar_url: Option<String>,
+    pub avatar_thumbhash: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountInfo {
+    pub site: SiteId,
+    pub username: Option<String>,
+    pub logged_in_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexStatus {
+    pub site: SiteId,
+    pub creators: i64,
+    pub refreshed_at: i64,
+    pub refreshing: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostDownloadState {
+    pub post_id: String,
+    pub total: i64,
+    pub done: i64,
+    pub failed: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JobEvent<'a> {
+    kind: &'a str,
+    key: String,
+    message: String,
+    done: bool,
+}
+
+const CREATOR_COLS: &str =
+    "c.site, c.service, c.id, c.name, c.display_name, c.indexed, c.updated, c.favorited, c.post_count, c.avatar_thumbhash";
+
+impl Core {
+    pub fn new(app: AppHandle<Rt>, db: Db, http: Arc<Http>, settings: Settings, thumbs_dir: PathBuf) -> Self {
+        http.apply_settings(&settings);
+        Core {
+            app,
+            db,
+            http,
+            settings: RwLock::new(settings),
+            thumbs_dir,
+            active: Mutex::new(HashMap::new()),
+            dl_wake: Notify::new(),
+            sync_wake: Notify::new(),
+            index_busy: Mutex::new(HashSet::new()),
+            creator_jobs: Mutex::new(HashSet::new()),
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.read().clone()
+    }
+
+    pub fn update_settings(&self, s: Settings) -> Result<Settings> {
+        s.save(&self.db)?;
+        self.http.apply_settings(&s);
+        *self.settings.write() = s.clone();
+        self.dl_wake.notify_one();
+        self.sync_wake.notify_one();
+        Ok(s)
+    }
+
+    fn emit_job(&self, kind: &str, key: String, message: String, done: bool) {
+        let _ = self.app.emit("job", JobEvent { kind, key, message, done });
+    }
+
+    pub fn site_infos(&self) -> Vec<SiteInfo> {
+        SiteId::ALL
+            .iter()
+            .map(|s| SiteInfo {
+                id: *s,
+                label: s.label().to_string(),
+                base_url: self.http.base(*s),
+                services: s.services().iter().map(|x| x.to_string()).collect(),
+                has_creator_index: s.has_creator_index(),
+                supports_favorites: s.family() == Family::Kemono,
+            })
+            .collect()
+    }
+
+    pub fn post_url(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> String {
+        format!("{}/{}/user/{}/post/{}", self.http.base(site), service, creator_id, post_id)
+    }
+
+    // ---- creators -----------------------------------------------------------
+
+    fn row_to_creator(&self, r: &Row) -> r2d2_sqlite::rusqlite::Result<Creator> {
+        let site = SiteId::parse(&r.get::<_, String>(0)?).unwrap_or(SiteId::Kemono);
+        let service: String = r.get(1)?;
+        let id: String = r.get(2)?;
+        let (avatar_url, banner_url) = if site.family() == Family::Kemono {
+            (
+                Some(kemono::avatar_url(&self.http, site, &service, &id)),
+                Some(kemono::banner_url(&self.http, site, &service, &id)),
+            )
+        } else {
+            (None, None)
+        };
+        Ok(Creator {
+            site,
+            service,
+            id,
+            name: r.get(3)?,
+            display_name: r.get(4)?,
+            indexed: r.get(5)?,
+            updated: r.get(6)?,
+            favorited: r.get(7)?,
+            post_count: r.get(8)?,
+            avatar_thumbhash: r.get(9)?,
+            avatar_url,
+            banner_url,
+        })
+    }
+
+    pub fn upsert_creators(&self, creators: &[Creator]) -> Result<()> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        {
+            let mut st = tx.prepare_cached(
+                "INSERT INTO creators (site, service, id, name, display_name, indexed, updated, favorited, post_count, avatar_thumbhash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(site, service, id) DO UPDATE SET
+                   name = excluded.name,
+                   display_name = COALESCE(excluded.display_name, display_name),
+                   indexed = CASE WHEN excluded.indexed > 0 THEN excluded.indexed ELSE indexed END,
+                   updated = MAX(updated, excluded.updated),
+                   favorited = CASE WHEN excluded.favorited > 0 THEN excluded.favorited ELSE favorited END,
+                   post_count = COALESCE(excluded.post_count, post_count),
+                   avatar_thumbhash = COALESCE(excluded.avatar_thumbhash, avatar_thumbhash)",
+            )?;
+            for c in creators {
+                st.execute(params![
+                    c.site.as_str(),
+                    c.service,
+                    c.id,
+                    c.name,
+                    c.display_name,
+                    c.indexed,
+                    c.updated,
+                    c.favorited,
+                    c.post_count,
+                    c.avatar_thumbhash
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn local_creator(&self, site: SiteId, service: &str, id: &str) -> Result<Option<Creator>> {
+        let conn = self.db.conn()?;
+        let sql = format!("SELECT {CREATOR_COLS} FROM creators c WHERE c.site = ?1 AND c.service = ?2 AND c.id = ?3");
+        Ok(conn
+            .query_row(&sql, params![site.as_str(), service, id], |r| self.row_to_creator(r))
+            .optional()?)
+    }
+
+    pub fn index_status(&self) -> Result<Vec<IndexStatus>> {
+        let conn = self.db.conn()?;
+        let mut out = Vec::new();
+        for site in SiteId::ALL.iter().filter(|s| s.has_creator_index()) {
+            let creators: i64 =
+                conn.query_row("SELECT COUNT(*) FROM creators WHERE site = ?1", [site.as_str()], |r| r.get(0))?;
+            out.push(IndexStatus {
+                site: *site,
+                creators,
+                refreshed_at: self.index_refreshed_at(*site)?,
+                refreshing: self.index_busy.lock().contains(site),
+            });
+        }
+        Ok(out)
+    }
+
+    fn index_refreshed_at(&self, site: SiteId) -> Result<i64> {
+        Ok(self
+            .db
+            .get_setting(&format!("index.{}.at", site.as_str()))?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0))
+    }
+
+    /// Download the site's full creator list into the local index.
+    pub async fn refresh_index(&self, site: SiteId) -> Result<usize> {
+        if !site.has_creator_index() {
+            return Ok(0);
+        }
+        if !self.index_busy.lock().insert(site) {
+            return Ok(0); // already running
+        }
+        let key = format!("index:{}", site.as_str());
+        self.emit_job("index", key.clone(), format!("Updating {} creator list…", site.label()), false);
+        let result = async {
+            let creators = kemono::creator_index(&self.http, site).await?;
+            let n = creators.len();
+            self.upsert_creators(&creators)?;
+            self.db.set_setting(&format!("index.{}.at", site.as_str()), &now().to_string())?;
+            Ok::<usize, Error>(n)
+        }
+        .await;
+        self.index_busy.lock().remove(&site);
+        match &result {
+            Ok(n) => self.emit_job("index", key, format!("{} creator list updated ({n} creators)", site.label()), true),
+            Err(e) => self.emit_job("index", key, format!("{} creator list failed: {e}", site.label()), true),
+        }
+        result
+    }
+
+    /// Make sure the local index exists; refresh in the background when stale.
+    async fn ensure_index(self: &Arc<Self>, site: SiteId) -> Result<()> {
+        let at = self.index_refreshed_at(site)?;
+        if at == 0 {
+            self.refresh_index(site).await?;
+        } else if now() - at > INDEX_MAX_AGE {
+            let me = self.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = me.refresh_index(site).await;
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn search_creators(self: &Arc<Self>, site: SiteId, q: CreatorQuery) -> Result<Page<Creator>> {
+        if !site.has_creator_index() {
+            let page = onlyhaven::search_creators(&self.http, site, &q).await?;
+            self.upsert_creators(&page.items)?;
+            return Ok(page);
+        }
+        self.ensure_index(site).await?;
+        let limit = if q.limit > 0 { q.limit.min(200) } else { 60 };
+        let term = q.q.as_deref().map(str::trim).unwrap_or("");
+        let order = match q.sort.as_deref() {
+            Some("updated") => "c.updated DESC",
+            Some("name") => "c.name COLLATE NOCASE ASC",
+            Some("indexed") => "c.indexed DESC",
+            _ => "c.favorited DESC",
+        };
+        let service = q.service.as_deref().filter(|s| !s.is_empty() && *s != "all");
+
+        // Every branch narrows to a rowid set first so SQLite can use the
+        // FTS/NOCASE indexes instead of scanning the whole site.
+        let (filter, term_param, upper): (&str, String, String) = if term.chars().count() >= 3 {
+            (
+                "c.rowid IN (SELECT rowid FROM creators_fts WHERE creators_fts MATCH ?3
+                             UNION ALL SELECT rowid FROM creators WHERE id = ?4) AND ?5 = ?5",
+                format!("\"{}\"", term.replace('"', "\"\"")),
+                String::new(),
+            )
+        } else if !term.is_empty() {
+            (
+                "c.rowid IN (SELECT rowid FROM creators WHERE site = ?1
+                               AND name COLLATE NOCASE >= ?3 AND name COLLATE NOCASE < ?5
+                             UNION ALL SELECT rowid FROM creators WHERE id = ?4)",
+                term.to_string(),
+                format!("{term}\u{10FFFF}"),
+            )
+        } else {
+            ("(?3 = ?3 AND ?4 = ?4 AND ?5 = ?5)", String::new(), String::new())
+        };
+        let where_ = format!("c.site = ?1 AND (?2 IS NULL OR c.service = ?2) AND {filter}");
+        let rank = if term.is_empty() { String::new() } else { "(lower(c.name) = lower(?4)) DESC, ".into() };
+        let conn = self.db.conn()?;
+        let total: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) FROM creators c WHERE {where_}"),
+            params![site.as_str(), service, term_param, term, upper],
+            |r| r.get(0),
+        )?;
+        let sql = format!(
+            "SELECT {CREATOR_COLS} FROM creators c WHERE {where_}
+             ORDER BY {rank}{order} LIMIT ?6 OFFSET ?7"
+        );
+        let mut st = conn.prepare(&sql)?;
+        let items = st
+            .query_map(params![site.as_str(), service, term_param, term, upper, limit, q.offset], |r| {
+                self.row_to_creator(r)
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(Page { has_more: q.offset + (items.len() as i64) < total, offset: q.offset, total: Some(total), items })
+    }
+
+    pub async fn creator(&self, site: SiteId, service: &str, id: &str) -> Result<Creator> {
+        let fetched = match site.family() {
+            Family::Kemono => kemono::profile(&self.http, site, service, id).await,
+            Family::OnlyHaven => onlyhaven::profile(&self.http, site, service, id).await,
+        };
+        match fetched {
+            Ok(c) => {
+                self.upsert_creators(std::slice::from_ref(&c))?;
+                // Merge in fields only the index carries (e.g. favorite count).
+                Ok(self.local_creator(site, service, id)?.map(|mut l| {
+                    l.post_count = c.post_count.or(l.post_count);
+                    l
+                }).unwrap_or(c))
+            }
+            Err(e) => self.local_creator(site, service, id)?.ok_or(e),
+        }
+    }
+
+    pub async fn creator_name(&self, site: SiteId, service: &str, id: &str) -> String {
+        if let Ok(Some(c)) = self.local_creator(site, service, id) {
+            return c.name;
+        }
+        match self.creator(site, service, id).await {
+            Ok(c) => c.name,
+            Err(_) => id.to_string(),
+        }
+    }
+
+    // ---- posts --------------------------------------------------------------
+
+    fn store_posts(&self, posts: &[Post]) -> Result<()> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        {
+            let mut st = tx.prepare_cached(
+                "INSERT INTO posts (site, service, creator_id, id, title, published, has_detail, data, fetched_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(site, service, creator_id, id) DO UPDATE SET
+                   title = excluded.title, published = excluded.published, fetched_at = excluded.fetched_at,
+                   data = CASE WHEN excluded.has_detail >= has_detail THEN excluded.data ELSE data END,
+                   has_detail = MAX(has_detail, excluded.has_detail)",
+            )?;
+            for p in posts {
+                st.execute(params![
+                    p.site.as_str(),
+                    p.service,
+                    p.creator_id,
+                    p.id,
+                    p.title,
+                    p.published,
+                    p.is_detail as i64,
+                    serde_json::to_string(p)?,
+                    now()
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn cached_post(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Option<Post>> {
+        Ok(self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT data FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
+                params![site.as_str(), service, creator_id, post_id],
+                |r| json_col::<Post>(r.get(0)?),
+            )
+            .optional()?)
+    }
+
+    pub async fn creator_posts(
+        &self,
+        site: SiteId,
+        service: &str,
+        id: &str,
+        q: &PostQuery,
+        ttl: Option<Duration>,
+    ) -> Result<Page<Post>> {
+        let page = match site.family() {
+            Family::Kemono => kemono::creator_posts(&self.http, site, service, id, q, ttl).await?,
+            Family::OnlyHaven => onlyhaven::creator_posts(&self.http, site, service, id, q, ttl).await?,
+        };
+        self.store_posts(&page.items)?;
+        Ok(page)
+    }
+
+    pub async fn posts(&self, site: SiteId, q: &PostQuery) -> Result<Page<Post>> {
+        let page = match site.family() {
+            Family::Kemono => kemono::posts(&self.http, site, q).await?,
+            Family::OnlyHaven => onlyhaven::posts(&self.http, site, q).await?,
+        };
+        self.store_posts(&page.items)?;
+        let mut page = page;
+        // The Kemono feed has no creator names; fill them from the local index.
+        for p in page.items.iter_mut().filter(|p| p.creator_name.is_none()) {
+            p.creator_name = self.local_creator(site, &p.service, &p.creator_id)?.map(|c| c.name);
+        }
+        Ok(page)
+    }
+
+    pub async fn post(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Post> {
+        let fetched = match site.family() {
+            Family::Kemono => kemono::post(&self.http, site, service, creator_id, post_id).await,
+            Family::OnlyHaven => onlyhaven::post(&self.http, site, service, creator_id, post_id).await,
+        };
+        let mut p = match fetched {
+            Ok(p) => {
+                self.store_posts(std::slice::from_ref(&p))?;
+                p
+            }
+            Err(e) => self.cached_post(site, service, creator_id, post_id)?.ok_or(e)?,
+        };
+        if p.creator_name.is_none() {
+            p.creator_name = self.local_creator(site, service, creator_id)?.map(|c| c.name);
+        }
+        Ok(p)
+    }
+
+    /// Download state for a batch of posts (for badges in grids).
+    pub fn post_download_states(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_ids: &[String],
+    ) -> Result<Vec<PostDownloadState>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT COUNT(*), SUM(status = 'done'), SUM(status = 'failed') FROM downloads
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+        )?;
+        let mut out = Vec::new();
+        for pid in post_ids {
+            let (total, done, failed): (i64, Option<i64>, Option<i64>) =
+                st.query_row(params![site.as_str(), service, creator_id, pid], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+            if total > 0 {
+                out.push(PostDownloadState {
+                    post_id: pid.clone(),
+                    total,
+                    done: done.unwrap_or(0),
+                    failed: failed.unwrap_or(0),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    // ---- queueing downloads -----------------------------------------------------
+
+    fn is_handled(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .conn()?
+            .prepare_cached(
+                "SELECT 1 FROM handled_posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+            )?
+            .exists(params![site.as_str(), service, creator_id, post_id])?)
+    }
+
+    fn mark_handled(&self, posts: &[Post]) -> Result<()> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        {
+            let mut st = tx.prepare_cached(
+                "INSERT OR IGNORE INTO handled_posts (site, service, creator_id, post_id, handled_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for p in posts {
+                st.execute(params![p.site.as_str(), p.service, p.creator_id, p.id, now()])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Queue every file of a post. Returns the number of new queue entries.
+    pub fn enqueue_post(&self, post: &Post, creator_name: &str, priority: i64) -> Result<usize> {
+        let s = self.settings();
+        let pp = paths::post_paths(&s, post, creator_name);
+        if s.write_metadata {
+            if let Err(e) = self.write_metadata(post, creator_name, &pp.metadata) {
+                log::warn!("could not write {}: {e}", pp.metadata.display());
+            }
+        }
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        let mut added = 0;
+        {
+            let mut st = tx.prepare_cached(
+                "INSERT OR IGNORE INTO downloads
+                   (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, sha256, total_bytes,
+                    status, priority, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+            )?;
+            let count = post.files.len();
+            for (idx, f) in post.files.iter().enumerate() {
+                let dest = pp.post_dir.join(paths::file_name(&s, post, f, idx, count));
+                // Already on disk with the expected size: record it as done.
+                let status = match (std::fs::metadata(&dest), f.size) {
+                    (Ok(m), Some(sz)) if m.len() as i64 == sz => "done",
+                    (Ok(m), None) if m.len() > 0 => "done",
+                    _ => "queued",
+                };
+                added += st.execute(params![
+                    post.site.as_str(),
+                    post.service,
+                    post.creator_id,
+                    creator_name,
+                    post.id,
+                    paths::post_title(post),
+                    f.url,
+                    dest.to_string_lossy(),
+                    f.name,
+                    f.sha256,
+                    f.size,
+                    status,
+                    priority,
+                    now()
+                ])?;
+            }
+        }
+        tx.commit()?;
+        self.mark_handled(std::slice::from_ref(post))?;
+        if added > 0 {
+            self.dl_wake.notify_one();
+            let _ = self.app.emit("downloads-changed", ());
+        }
+        Ok(added)
+    }
+
+    fn write_metadata(&self, post: &Post, creator_name: &str, path: &std::path::Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let iso = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|d| d.to_rfc3339());
+        let meta = serde_json::json!({
+            "site": post.site.as_str(),
+            "service": post.service,
+            "creator": { "id": post.creator_id, "name": creator_name },
+            "id": post.id,
+            "url": self.post_url(post.site, &post.service, &post.creator_id, &post.id),
+            "title": post.title,
+            "text": post.text,
+            "html": post.html,
+            "published": iso(post.published),
+            "added": iso(post.added),
+            "tags": post.tags,
+            "files": post.files.iter().map(|f| serde_json::json!({
+                "name": f.name, "url": f.url, "sha256": f.sha256, "size": f.size,
+                "width": f.width, "height": f.height, "durationMs": f.duration_ms,
+            })).collect::<Vec<_>>(),
+            "savedBy": concat!("StashDDL ", env!("CARGO_PKG_VERSION")),
+        });
+        std::fs::write(path, serde_json::to_vec_pretty(&meta)?)?;
+        Ok(())
+    }
+
+    pub async fn download_post(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<usize> {
+        let post = self.post(site, service, creator_id, post_id).await?;
+        let name = match &post.creator_name {
+            Some(n) => n.clone(),
+            None => self.creator_name(site, service, creator_id).await,
+        };
+        // Manual single-post downloads jump the queue.
+        self.enqueue_post(&post, &name, 10)
+    }
+
+    /// Page through a creator's posts newest-first. With `stop_at_handled`,
+    /// paging stops at the first page made up entirely of handled posts and
+    /// only unhandled posts are returned.
+    pub async fn collect_posts(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        stop_at_handled: bool,
+        progress: impl Fn(usize),
+    ) -> Result<Vec<Post>> {
+        let mut out = Vec::new();
+        let mut q = PostQuery::default();
+        loop {
+            let page = self.creator_posts(site, service, creator_id, &q, None).await?;
+            let n = page.items.len() as i64;
+            let mut all_known = n > 0;
+            for p in page.items {
+                if stop_at_handled && self.is_handled(site, service, creator_id, &p.id)? {
+                    continue;
+                }
+                all_known = false;
+                out.push(p);
+            }
+            progress(out.len());
+            if (stop_at_handled && all_known) || !page.has_more || n == 0 {
+                break;
+            }
+            q.offset += n;
+        }
+        Ok(out)
+    }
+
+    /// Queue every post of a creator (runs in the background).
+    pub fn download_creator(self: &Arc<Self>, site: SiteId, service: String, creator_id: String) -> Result<()> {
+        let key = format!("{}:{}:{}", site.as_str(), service, creator_id);
+        if !self.creator_jobs.lock().insert(key.clone()) {
+            return Err(Error::other("this creator is already being queued"));
+        }
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let name = me.creator_name(site, &service, &creator_id).await;
+            let result = async {
+                let posts = me
+                    .collect_posts(site, &service, &creator_id, false, |n| {
+                        me.emit_job("creator", key.clone(), format!("{name}: found {n} posts…"), false)
+                    })
+                    .await?;
+                let mut files = 0;
+                for p in &posts {
+                    files += me.enqueue_post(p, &name, 0)?;
+                }
+                Ok::<(usize, usize), Error>((posts.len(), files))
+            }
+            .await;
+            me.creator_jobs.lock().remove(&key);
+            match result {
+                Ok((p, f)) => me.emit_job("creator", key, format!("{name}: queued {f} files from {p} posts"), true),
+                Err(e) => me.emit_job("creator", key, format!("{name}: {e}"), true),
+            }
+        });
+        Ok(())
+    }
+
+    // ---- subscriptions ----------------------------------------------------------
+
+    pub fn subscriptions(&self) -> Result<Vec<Subscription>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare(
+            "SELECT s.site, s.service, s.creator_id, COALESCE(c.name, s.name), s.enabled, s.auto_download, s.created_at,
+                    s.last_checked, s.last_new_at, s.last_new_count, s.last_error, c.avatar_thumbhash
+             FROM subscriptions s
+             LEFT JOIN creators c ON c.site = s.site AND c.service = s.service AND c.id = s.creator_id
+             ORDER BY s.last_new_at DESC, COALESCE(c.name, s.name) COLLATE NOCASE",
+        )?;
+        let rows = st.query_map([], |r| {
+            let site = SiteId::parse(&r.get::<_, String>(0)?).unwrap_or(SiteId::Kemono);
+            let service: String = r.get(1)?;
+            let creator_id: String = r.get(2)?;
+            let avatar_url = (site.family() == Family::Kemono)
+                .then(|| kemono::avatar_url(&self.http, site, &service, &creator_id));
+            Ok(Subscription {
+                site,
+                service,
+                creator_id,
+                name: r.get(3)?,
+                enabled: r.get(4)?,
+                auto_download: r.get(5)?,
+                created_at: r.get(6)?,
+                last_checked: r.get(7)?,
+                last_new_at: r.get(8)?,
+                last_new_count: r.get(9)?,
+                last_error: r.get(10)?,
+                avatar_thumbhash: r.get(11)?,
+                avatar_url,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn is_subscribed(&self, site: SiteId, service: &str, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .conn()?
+            .prepare_cached("SELECT 1 FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3")?
+            .exists(params![site.as_str(), service, id])?)
+    }
+
+    /// Follow a creator. `backfill` downloads the existing posts too; otherwise
+    /// only posts that appear from now on are downloaded.
+    pub async fn subscribe(
+        self: &Arc<Self>,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        backfill: bool,
+        auto_download: bool,
+    ) -> Result<()> {
+        let name = self.creator_name(site, service, creator_id).await;
+        let inserted = self.db.conn()?.execute(
+            "INSERT OR IGNORE INTO subscriptions (site, service, creator_id, name, auto_download, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![site.as_str(), service, creator_id, name, auto_download, now()],
+        )?;
+        if inserted == 0 {
+            return Ok(());
+        }
+        let me = self.clone();
+        let (service, creator_id) = (service.to_string(), creator_id.to_string());
+        tauri::async_runtime::spawn(async move {
+            if !backfill {
+                // Baseline: everything that exists now counts as handled.
+                let key = format!("baseline:{}:{}:{}", site.as_str(), service, creator_id);
+                match me.collect_posts(site, &service, &creator_id, true, |_| {}).await {
+                    Ok(posts) => {
+                        let _ = me.mark_handled(&posts);
+                        let _ = me.db.conn().and_then(|c| {
+                            c.execute(
+                                "UPDATE subscriptions SET last_checked = ?4 WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                                params![site.as_str(), service, creator_id, now()],
+                            )
+                            .map_err(Into::into)
+                        });
+                        me.emit_job("follow", key, format!("Following {name} ({} existing posts skipped)", posts.len()), true);
+                    }
+                    Err(e) => me.emit_job("follow", key, format!("Following {name}, but the first check failed: {e}"), true),
+                }
+            } else {
+                let _ = me.sync_subscription(site, &service, &creator_id).await;
+            }
+            let _ = me.app.emit("subscriptions-changed", ());
+        });
+        Ok(())
+    }
+
+    pub fn unsubscribe(&self, site: SiteId, service: &str, creator_id: &str) -> Result<()> {
+        self.db.conn()?.execute(
+            "DELETE FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            params![site.as_str(), service, creator_id],
+        )?;
+        let _ = self.app.emit("subscriptions-changed", ());
+        Ok(())
+    }
+
+    pub fn update_subscription(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        enabled: Option<bool>,
+        auto_download: Option<bool>,
+    ) -> Result<()> {
+        self.db.conn()?.execute(
+            "UPDATE subscriptions SET enabled = COALESCE(?4, enabled), auto_download = COALESCE(?5, auto_download)
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            params![site.as_str(), service, creator_id, enabled, auto_download],
+        )?;
+        Ok(())
+    }
+
+    /// Check one followed creator for new posts and queue them.
+    pub async fn sync_subscription(&self, site: SiteId, service: &str, creator_id: &str) -> Result<usize> {
+        let key = format!("sync:{}:{}:{}", site.as_str(), service, creator_id);
+        let (name, auto_download): (String, bool) = self.db.conn()?.query_row(
+            "SELECT name, auto_download FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            params![site.as_str(), service, creator_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        self.emit_job("sync", key.clone(), format!("Checking {name}…"), false);
+        let result = async {
+            let new_posts = self.collect_posts(site, service, creator_id, true, |_| {}).await?;
+            let fresh_name = self.creator_name(site, service, creator_id).await;
+            if auto_download {
+                // Small batches get full post text for post.json; big backfills
+                // use the list data to keep request counts polite.
+                let fetch_detail = self.settings().write_metadata && new_posts.len() <= 25;
+                for p in &new_posts {
+                    let post = if fetch_detail && !p.is_detail {
+                        self.post(site, service, creator_id, &p.id).await.unwrap_or_else(|_| p.clone())
+                    } else {
+                        p.clone()
+                    };
+                    self.enqueue_post(&post, &fresh_name, 0)?;
+                }
+            } else {
+                self.mark_handled(&new_posts)?;
+            }
+            Ok::<(usize, String), Error>((new_posts.len(), fresh_name))
+        }
+        .await;
+        let conn = self.db.conn()?;
+        match &result {
+            Ok((n, fresh_name)) => {
+                conn.execute(
+                    "UPDATE subscriptions SET last_checked = ?4, last_error = NULL, name = ?5,
+                       last_new_count = CASE WHEN ?6 > 0 THEN ?6 ELSE last_new_count END,
+                       last_new_at = CASE WHEN ?6 > 0 THEN ?4 ELSE last_new_at END
+                     WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                    params![site.as_str(), service, creator_id, now(), fresh_name, *n as i64],
+                )?;
+                let msg = if *n > 0 { format!("{name}: {n} new posts") } else { format!("{name}: up to date") };
+                self.emit_job("sync", key, msg, true);
+            }
+            Err(e) => {
+                conn.execute(
+                    "UPDATE subscriptions SET last_checked = ?4, last_error = ?5
+                     WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                    params![site.as_str(), service, creator_id, now(), e.to_string()],
+                )?;
+                self.emit_job("sync", key, format!("{name}: {e}"), true);
+            }
+        }
+        let _ = self.app.emit("subscriptions-changed", ());
+        result.map(|(n, _)| n)
+    }
+
+    /// Subscriptions whose last check is older than the sync interval.
+    pub fn due_subscriptions(&self, force: bool) -> Result<Vec<(SiteId, String, String)>> {
+        let interval = self.settings().sync_interval_minutes as i64 * 60;
+        let cutoff = if force { i64::MAX } else { now() - interval };
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare(
+            "SELECT site, service, creator_id FROM subscriptions WHERE enabled = 1 AND last_checked <= ?1 ORDER BY last_checked",
+        )?;
+        let rows = st.query_map([cutoff], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (site, service, id) = row?;
+            if let Ok(site) = SiteId::parse(&site) {
+                out.push((site, service, id));
+            }
+        }
+        Ok(out)
+    }
+
+    // ---- accounts -----------------------------------------------------------------
+
+    pub fn restore_sessions(&self) -> Result<()> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare("SELECT site, cookies FROM accounts")?;
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (site, cookies) = row?;
+            if let Ok(site) = SiteId::parse(&site) {
+                self.http.set_cookies(site, Some(cookies));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn accounts(&self) -> Result<Vec<AccountInfo>> {
+        let conn = self.db.conn()?;
+        let mut out = Vec::new();
+        for site in SiteId::ALL {
+            let row: Option<(String, i64)> = conn
+                .query_row("SELECT username, logged_in_at FROM accounts WHERE site = ?1", [site.as_str()], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
+            out.push(AccountInfo {
+                site,
+                username: row.as_ref().map(|r| r.0.clone()),
+                logged_in_at: row.map(|r| r.1),
+            });
+        }
+        Ok(out)
+    }
+
+    pub async fn login(&self, site: SiteId, username: &str, password: &str) -> Result<()> {
+        let cookies = match site.family() {
+            Family::Kemono => kemono::login(&self.http, site, username, password).await?,
+            Family::OnlyHaven => onlyhaven::login(&self.http, site, username, password).await?,
+        };
+        self.db.conn()?.execute(
+            "INSERT INTO accounts (site, username, cookies, logged_in_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(site) DO UPDATE SET username = excluded.username, cookies = excluded.cookies,
+               logged_in_at = excluded.logged_in_at",
+            params![site.as_str(), username, cookies, now()],
+        )?;
+        self.http.set_cookies(site, Some(cookies));
+        Ok(())
+    }
+
+    pub fn logout(&self, site: SiteId) -> Result<()> {
+        self.db.conn()?.execute("DELETE FROM accounts WHERE site = ?1", [site.as_str()])?;
+        self.http.set_cookies(site, None);
+        Ok(())
+    }
+
+    pub async fn favorite_creators(&self, site: SiteId) -> Result<Vec<Creator>> {
+        match site.family() {
+            Family::Kemono => {
+                if !self.http.has_session(site) {
+                    return Err(Error::Unauthorized(site.label().into()));
+                }
+                let favs = kemono::favorite_creators(&self.http, site).await?;
+                self.upsert_creators(&favs)?;
+                Ok(favs)
+            }
+            Family::OnlyHaven => Err(Error::other(
+                "importing bookmarks from cum.st is not supported yet (its bookmark API is not public)",
+            )),
+        }
+    }
+
+    /// Follow every creator in the account's site favorites.
+    pub async fn import_favorites(self: &Arc<Self>, site: SiteId, backfill: bool) -> Result<usize> {
+        let favs = self.favorite_creators(site).await?;
+        let mut added = 0;
+        for c in &favs {
+            if !self.is_subscribed(site, &c.service, &c.id)? {
+                self.subscribe(site, &c.service, &c.id, backfill, true).await?;
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
+    pub async fn set_site_favorite(&self, site: SiteId, service: &str, id: &str, fav: bool) -> Result<()> {
+        match site.family() {
+            Family::Kemono => kemono::set_favorite(&self.http, site, service, id, fav).await,
+            Family::OnlyHaven => Err(Error::other("not supported on this site")),
+        }
+    }
+}
+

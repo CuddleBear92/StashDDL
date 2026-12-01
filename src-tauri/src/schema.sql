@@ -1,0 +1,128 @@
+-- StashDDL schema. Statements are idempotent; migrations append below with
+-- a bump of `PRAGMA user_version` in db.rs.
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- Session cookies per site (from the site's own login endpoint).
+CREATE TABLE IF NOT EXISTS accounts (
+    site         TEXT PRIMARY KEY,
+    username     TEXT NOT NULL,
+    cookies      TEXT NOT NULL,
+    logged_in_at INTEGER NOT NULL
+);
+
+-- Creator directory. Kemono-family sites publish their whole creator list, so
+-- this is a full local mirror that makes search instant. For cum.st it only
+-- holds creators the user has seen.
+CREATE TABLE IF NOT EXISTS creators (
+    rowid            INTEGER PRIMARY KEY,
+    site             TEXT NOT NULL,
+    service          TEXT NOT NULL,
+    id               TEXT NOT NULL,
+    name             TEXT NOT NULL,
+    display_name     TEXT,
+    indexed          INTEGER NOT NULL DEFAULT 0,
+    updated          INTEGER NOT NULL DEFAULT 0,
+    favorited        INTEGER NOT NULL DEFAULT 0,
+    post_count       INTEGER,
+    avatar_thumbhash TEXT,
+    UNIQUE (site, service, id)
+);
+CREATE INDEX IF NOT EXISTS creators_site_fav ON creators (site, favorited DESC);
+CREATE INDEX IF NOT EXISTS creators_site_upd ON creators (site, updated DESC);
+CREATE INDEX IF NOT EXISTS creators_site_idx ON creators (site, indexed DESC);
+CREATE INDEX IF NOT EXISTS creators_site_name ON creators (site, name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS creators_id ON creators (id);
+
+-- Trigram FTS gives fast substring search on names.
+CREATE VIRTUAL TABLE IF NOT EXISTS creators_fts USING fts5 (
+    name, display_name,
+    content = 'creators', content_rowid = 'rowid', tokenize = 'trigram'
+);
+CREATE TRIGGER IF NOT EXISTS creators_ai AFTER INSERT ON creators BEGIN
+    INSERT INTO creators_fts (rowid, name, display_name) VALUES (new.rowid, new.name, new.display_name);
+END;
+CREATE TRIGGER IF NOT EXISTS creators_ad AFTER DELETE ON creators BEGIN
+    INSERT INTO creators_fts (creators_fts, rowid, name, display_name) VALUES ('delete', old.rowid, old.name, old.display_name);
+END;
+CREATE TRIGGER IF NOT EXISTS creators_au AFTER UPDATE ON creators
+    WHEN old.name IS NOT new.name OR old.display_name IS NOT new.display_name BEGIN
+    INSERT INTO creators_fts (creators_fts, rowid, name, display_name) VALUES ('delete', old.rowid, old.name, old.display_name);
+    INSERT INTO creators_fts (rowid, name, display_name) VALUES (new.rowid, new.name, new.display_name);
+END;
+
+-- Normalised posts seen through the API (offline cache + sync bookkeeping).
+CREATE TABLE IF NOT EXISTS posts (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    id         TEXT NOT NULL,
+    title      TEXT,
+    published  INTEGER NOT NULL DEFAULT 0,
+    has_detail INTEGER NOT NULL DEFAULT 0,
+    data       TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id, id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS posts_by_creator ON posts (site, service, creator_id, published DESC);
+
+-- Posts that were handed to the downloader (or baselined when following with
+-- "only new posts"). Sync stops paging once it reaches posts listed here.
+CREATE TABLE IF NOT EXISTS handled_posts (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    handled_at INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id, post_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+    site            TEXT NOT NULL,
+    service         TEXT NOT NULL,
+    creator_id      TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    auto_download   INTEGER NOT NULL DEFAULT 1,
+    created_at      INTEGER NOT NULL,
+    last_checked    INTEGER NOT NULL DEFAULT 0,
+    last_new_at     INTEGER NOT NULL DEFAULT 0,
+    last_new_count  INTEGER NOT NULL DEFAULT 0,
+    last_error      TEXT,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS downloads (
+    id              INTEGER PRIMARY KEY,
+    site            TEXT NOT NULL,
+    service         TEXT NOT NULL,
+    creator_id      TEXT NOT NULL,
+    creator_name    TEXT NOT NULL,
+    post_id         TEXT NOT NULL,
+    post_title      TEXT,
+    url             TEXT NOT NULL,
+    dest            TEXT NOT NULL UNIQUE,
+    name            TEXT NOT NULL,
+    sha256          TEXT,
+    total_bytes     INTEGER,
+    done_bytes      INTEGER NOT NULL DEFAULT 0,
+    status          TEXT NOT NULL DEFAULT 'queued', -- queued|active|paused|done|failed
+    error           TEXT,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL DEFAULT 0,
+    priority        INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS downloads_queue ON downloads (status, priority DESC, id);
+CREATE INDEX IF NOT EXISTS downloads_post ON downloads (site, service, creator_id, post_id);
+
+-- Raw API response cache (stale-while-offline).
+CREATE TABLE IF NOT EXISTS http_cache (
+    key        TEXT PRIMARY KEY,
+    body       BLOB NOT NULL,
+    fetched_at INTEGER NOT NULL
+) WITHOUT ROWID;

@@ -1,0 +1,39 @@
+//! Background scheduler that checks followed creators for new posts.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::core::Core;
+
+pub fn spawn_scheduler(core: Arc<Core>) {
+    tauri::async_runtime::spawn(async move {
+        // Give the UI a moment to come up before the first round of requests.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let mut first = true;
+        loop {
+            let force = first && core.settings().sync_on_startup;
+            first = false;
+            run_due(&core, force).await;
+            tokio::select! {
+                _ = core.sync_wake.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+            }
+        }
+    });
+}
+
+/// Check every due subscription, one at a time (polite to the sites).
+pub async fn run_due(core: &Arc<Core>, force: bool) {
+    let due = match core.due_subscriptions(force) {
+        Ok(d) => d,
+        Err(e) => {
+            log::error!("sync: {e}");
+            return;
+        }
+    };
+    for (site, service, id) in due {
+        if let Err(e) = core.sync_subscription(site, &service, &id).await {
+            log::warn!("sync {}/{}/{}: {e}", site.as_str(), service, id);
+        }
+    }
+}

@@ -1,0 +1,273 @@
+//! Tauri IPC commands. Thin wrappers over `Core`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::State;
+
+use crate::core::{AccountInfo, Core, IndexStatus, PostDownloadState, Subscription};
+use crate::download::{self, DownloadRow, QueueSummary};
+use crate::error::Result;
+use crate::settings::Settings;
+use crate::sites::{Creator, CreatorQuery, Page, Post, PostQuery, SiteId, SiteInfo};
+use crate::{sync, thumbs};
+
+type S<'a> = State<'a, Arc<Core>>;
+
+fn site(s: &str) -> Result<SiteId> {
+    SiteId::parse(s)
+}
+
+#[tauri::command]
+pub fn get_sites(core: S<'_>) -> Vec<SiteInfo> {
+    core.site_infos()
+}
+
+#[tauri::command]
+pub fn get_settings(core: S<'_>) -> Settings {
+    core.settings()
+}
+
+#[tauri::command]
+pub fn save_settings(core: S<'_>, settings: Settings) -> Result<Settings> {
+    core.update_settings(settings)
+}
+
+// ---- browsing ----------------------------------------------------------------
+
+#[tauri::command]
+pub async fn search_creators(core: S<'_>, site_id: String, query: CreatorQuery) -> Result<Page<Creator>> {
+    core.inner().search_creators(site(&site_id)?, query).await
+}
+
+#[tauri::command]
+pub async fn get_creator(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<Creator> {
+    core.creator(site(&site_id)?, &service, &creator_id).await
+}
+
+#[tauri::command]
+pub async fn get_creator_posts(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    query: PostQuery,
+) -> Result<Page<Post>> {
+    core.creator_posts(site(&site_id)?, &service, &creator_id, &query, Some(Duration::from_secs(120)))
+        .await
+}
+
+#[tauri::command]
+pub async fn get_posts(core: S<'_>, site_id: String, query: PostQuery) -> Result<Page<Post>> {
+    core.posts(site(&site_id)?, &query).await
+}
+
+#[tauri::command]
+pub async fn get_post(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<Post> {
+    core.post(site(&site_id)?, &service, &creator_id, &post_id).await
+}
+
+#[tauri::command]
+pub fn get_post_download_states(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_ids: Vec<String>,
+) -> Result<Vec<PostDownloadState>> {
+    core.post_download_states(site(&site_id)?, &service, &creator_id, &post_ids)
+}
+
+#[tauri::command]
+pub fn get_index_status(core: S<'_>) -> Result<Vec<IndexStatus>> {
+    core.index_status()
+}
+
+#[tauri::command]
+pub async fn refresh_index(core: S<'_>, site_id: String) -> Result<usize> {
+    core.refresh_index(site(&site_id)?).await
+}
+
+// ---- downloads -----------------------------------------------------------------
+
+#[tauri::command]
+pub async fn download_post(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<usize> {
+    core.download_post(site(&site_id)?, &service, &creator_id, &post_id).await
+}
+
+#[tauri::command]
+pub fn download_creator(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<()> {
+    core.inner().download_creator(site(&site_id)?, service, creator_id)
+}
+
+#[tauri::command]
+pub fn list_downloads(core: S<'_>, status: Option<String>, limit: Option<i64>, offset: Option<i64>) -> Result<Vec<DownloadRow>> {
+    download::list(&core, status.as_deref(), limit.unwrap_or(200).min(2000), offset.unwrap_or(0))
+}
+
+#[tauri::command]
+pub fn download_summary(core: S<'_>) -> Result<QueueSummary> {
+    download::summary(&core)
+}
+
+#[tauri::command]
+pub fn pause_download(core: S<'_>, id: i64) -> Result<()> {
+    download::pause(&core, id)
+}
+
+#[tauri::command]
+pub fn resume_download(core: S<'_>, id: i64) -> Result<()> {
+    download::resume(&core, id)
+}
+
+#[tauri::command]
+pub fn remove_download(core: S<'_>, id: i64, delete_file: bool) -> Result<()> {
+    download::remove(&core, id, delete_file)
+}
+
+#[tauri::command]
+pub fn retry_failed_downloads(core: S<'_>) -> Result<usize> {
+    download::retry_failed(&core)
+}
+
+#[tauri::command]
+pub fn clear_finished_downloads(core: S<'_>) -> Result<usize> {
+    download::clear_finished(&core)
+}
+
+#[tauri::command]
+pub fn set_paused(core: S<'_>, paused: bool) -> Result<Settings> {
+    let mut s = core.settings();
+    s.paused = paused;
+    core.update_settings(s)
+}
+
+// ---- subscriptions ---------------------------------------------------------------
+
+#[tauri::command]
+pub fn list_subscriptions(core: S<'_>) -> Result<Vec<Subscription>> {
+    core.subscriptions()
+}
+
+#[tauri::command]
+pub fn is_subscribed(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<bool> {
+    core.is_subscribed(site(&site_id)?, &service, &creator_id)
+}
+
+#[tauri::command]
+pub async fn subscribe(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    backfill: bool,
+    auto_download: Option<bool>,
+) -> Result<()> {
+    core.inner()
+        .subscribe(site(&site_id)?, &service, &creator_id, backfill, auto_download.unwrap_or(true))
+        .await
+}
+
+#[tauri::command]
+pub fn unsubscribe(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<()> {
+    core.unsubscribe(site(&site_id)?, &service, &creator_id)
+}
+
+#[tauri::command]
+pub fn update_subscription(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    enabled: Option<bool>,
+    auto_download: Option<bool>,
+) -> Result<()> {
+    core.update_subscription(site(&site_id)?, &service, &creator_id, enabled, auto_download)
+}
+
+#[tauri::command]
+pub async fn sync_subscription(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<usize> {
+    core.sync_subscription(site(&site_id)?, &service, &creator_id).await
+}
+
+#[tauri::command]
+pub fn sync_all(core: S<'_>) {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn(async move { sync::run_due(&core, true).await });
+}
+
+// ---- accounts ----------------------------------------------------------------------
+
+#[tauri::command]
+pub fn get_accounts(core: S<'_>) -> Result<Vec<AccountInfo>> {
+    core.accounts()
+}
+
+#[tauri::command]
+pub async fn login(core: S<'_>, site_id: String, username: String, password: String) -> Result<()> {
+    core.login(site(&site_id)?, &username, &password).await
+}
+
+#[tauri::command]
+pub fn logout(core: S<'_>, site_id: String) -> Result<()> {
+    core.logout(site(&site_id)?)
+}
+
+#[tauri::command]
+pub async fn get_favorites(core: S<'_>, site_id: String) -> Result<Vec<Creator>> {
+    core.favorite_creators(site(&site_id)?).await
+}
+
+#[tauri::command]
+pub async fn import_favorites(core: S<'_>, site_id: String, backfill: bool) -> Result<usize> {
+    core.inner().import_favorites(site(&site_id)?, backfill).await
+}
+
+#[tauri::command]
+pub async fn set_site_favorite(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    favorite: bool,
+) -> Result<()> {
+    core.set_site_favorite(site(&site_id)?, &service, &creator_id, favorite).await
+}
+
+// ---- cache ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheInfo {
+    thumb_bytes: u64,
+    thumbs_dir: String,
+}
+
+#[tauri::command]
+pub fn cache_info(core: S<'_>) -> CacheInfo {
+    CacheInfo {
+        thumb_bytes: thumbs::size_bytes(&core.thumbs_dir),
+        thumbs_dir: core.thumbs_dir.to_string_lossy().into_owned(),
+    }
+}
+
+#[tauri::command]
+pub fn clear_cache(core: S<'_>) -> Result<()> {
+    let _ = std::fs::remove_dir_all(&core.thumbs_dir);
+    std::fs::create_dir_all(&core.thumbs_dir)?;
+    core.db.cache_prune(-1)?;
+    Ok(())
+}

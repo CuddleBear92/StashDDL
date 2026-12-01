@@ -1,0 +1,232 @@
+// Typed wrappers around the Rust commands in src-tauri/src/commands.rs.
+import { invoke } from "@tauri-apps/api/core";
+
+export type SiteId = "kemono" | "coomer" | "cumst";
+export type MediaKind = "image" | "video" | "audio" | "archive" | "other";
+
+export interface SiteInfo {
+  id: SiteId;
+  label: string;
+  baseUrl: string;
+  services: string[];
+  hasCreatorIndex: boolean;
+  supportsFavorites: boolean;
+}
+
+export interface Creator {
+  site: SiteId;
+  service: string;
+  id: string;
+  name: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  bannerUrl: string | null;
+  avatarThumbhash: string | null;
+  indexed: number;
+  updated: number;
+  favorited: number;
+  postCount: number | null;
+}
+
+export interface MediaFile {
+  url: string;
+  name: string;
+  kind: MediaKind;
+  thumbUrl: string | null;
+  thumbhash: string | null;
+  sha256: string | null;
+  size: number | null;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+}
+
+export interface Post {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  creatorName: string | null;
+  id: string;
+  title: string;
+  text: string;
+  html: string | null;
+  published: number;
+  added: number;
+  files: MediaFile[];
+  tags: string[];
+  isDetail: boolean;
+  prevId: string | null;
+  nextId: string | null;
+}
+
+export interface Page<T> {
+  items: T[];
+  offset: number;
+  total: number | null;
+  hasMore: boolean;
+}
+
+export interface CreatorQuery {
+  offset?: number;
+  limit?: number;
+  q?: string;
+  service?: string;
+  sort?: string;
+}
+
+export interface PostQuery {
+  offset?: number;
+  q?: string;
+  service?: string;
+  mediaType?: string;
+  sort?: string;
+}
+
+export interface Settings {
+  downloadRoot: string;
+  creatorTemplate: string;
+  postTemplate: string;
+  fileTemplate: string;
+  writeMetadata: boolean;
+  maxConcurrentDownloads: number;
+  paused: boolean;
+  syncIntervalMinutes: number;
+  syncOnStartup: boolean;
+  apiMinIntervalMs: number;
+  thumbCacheMb: number;
+  baseUrls: Record<string, string>;
+}
+
+export interface Subscription {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  name: string;
+  enabled: boolean;
+  autoDownload: boolean;
+  createdAt: number;
+  lastChecked: number;
+  lastNewAt: number;
+  lastNewCount: number;
+  lastError: string | null;
+  avatarUrl: string | null;
+  avatarThumbhash: string | null;
+}
+
+export type DownloadStatus = "queued" | "active" | "paused" | "done" | "failed";
+
+export interface DownloadRow {
+  id: number;
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  creatorName: string;
+  postId: string;
+  postTitle: string | null;
+  url: string;
+  dest: string;
+  name: string;
+  totalBytes: number | null;
+  doneBytes: number;
+  status: DownloadStatus;
+  error: string | null;
+  attempts: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface QueueSummary {
+  queued: number;
+  active: number;
+  paused: number;
+  done: number;
+  failed: number;
+  bytesDone: number;
+}
+
+export interface Progress {
+  id: number;
+  doneBytes: number;
+  totalBytes: number | null;
+  speed: number;
+}
+
+export interface AccountInfo {
+  site: SiteId;
+  username: string | null;
+  loggedInAt: number | null;
+}
+
+export interface IndexStatus {
+  site: SiteId;
+  creators: number;
+  refreshedAt: number;
+  refreshing: boolean;
+}
+
+export interface PostDownloadState {
+  postId: string;
+  total: number;
+  done: number;
+  failed: number;
+}
+
+export interface JobEvent {
+  kind: string;
+  key: string;
+  message: string;
+  done: boolean;
+}
+
+type Ref = { siteId: SiteId; service: string; creatorId: string };
+
+export const api = {
+  sites: () => invoke<SiteInfo[]>("get_sites"),
+  settings: () => invoke<Settings>("get_settings"),
+  saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+
+  searchCreators: (siteId: SiteId, query: CreatorQuery) =>
+    invoke<Page<Creator>>("search_creators", { siteId, query }),
+  creator: (r: Ref) => invoke<Creator>("get_creator", r),
+  creatorPosts: (r: Ref, query: PostQuery) => invoke<Page<Post>>("get_creator_posts", { ...r, query }),
+  posts: (siteId: SiteId, query: PostQuery) => invoke<Page<Post>>("get_posts", { siteId, query }),
+  post: (r: Ref, postId: string) => invoke<Post>("get_post", { ...r, postId }),
+  postStates: (r: Ref, postIds: string[]) =>
+    invoke<PostDownloadState[]>("get_post_download_states", { ...r, postIds }),
+  indexStatus: () => invoke<IndexStatus[]>("get_index_status"),
+  refreshIndex: (siteId: SiteId) => invoke<number>("refresh_index", { siteId }),
+
+  downloadPost: (r: Ref, postId: string) => invoke<number>("download_post", { ...r, postId }),
+  downloadCreator: (r: Ref) => invoke<void>("download_creator", r),
+  downloads: (status?: DownloadStatus, limit = 300, offset = 0) =>
+    invoke<DownloadRow[]>("list_downloads", { status: status ?? null, limit, offset }),
+  downloadSummary: () => invoke<QueueSummary>("download_summary"),
+  pauseDownload: (id: number) => invoke<void>("pause_download", { id }),
+  resumeDownload: (id: number) => invoke<void>("resume_download", { id }),
+  removeDownload: (id: number, deleteFile = false) => invoke<void>("remove_download", { id, deleteFile }),
+  retryFailed: () => invoke<number>("retry_failed_downloads"),
+  clearFinished: () => invoke<number>("clear_finished_downloads"),
+  setPaused: (paused: boolean) => invoke<Settings>("set_paused", { paused }),
+
+  subscriptions: () => invoke<Subscription[]>("list_subscriptions"),
+  isSubscribed: (r: Ref) => invoke<boolean>("is_subscribed", r),
+  subscribe: (r: Ref, backfill: boolean, autoDownload = true) =>
+    invoke<void>("subscribe", { ...r, backfill, autoDownload }),
+  unsubscribe: (r: Ref) => invoke<void>("unsubscribe", r),
+  updateSubscription: (r: Ref, patch: { enabled?: boolean; autoDownload?: boolean }) =>
+    invoke<void>("update_subscription", { ...r, enabled: patch.enabled ?? null, autoDownload: patch.autoDownload ?? null }),
+  syncSubscription: (r: Ref) => invoke<number>("sync_subscription", r),
+  syncAll: () => invoke<void>("sync_all"),
+
+  accounts: () => invoke<AccountInfo[]>("get_accounts"),
+  login: (siteId: SiteId, username: string, password: string) =>
+    invoke<void>("login", { siteId, username, password }),
+  logout: (siteId: SiteId) => invoke<void>("logout", { siteId }),
+  favorites: (siteId: SiteId) => invoke<Creator[]>("get_favorites", { siteId }),
+  importFavorites: (siteId: SiteId, backfill: boolean) => invoke<number>("import_favorites", { siteId, backfill }),
+
+  cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string }>("cache_info"),
+  clearCache: () => invoke<void>("clear_cache"),
+};
+
+export const ref = (siteId: SiteId, service: string, creatorId: string): Ref => ({ siteId, service, creatorId });

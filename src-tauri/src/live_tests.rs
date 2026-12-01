@@ -1,0 +1,181 @@
+//! Live tests against the real sites (network required, so `#[ignore]`d).
+//! Run with `cargo test -- --ignored --nocapture`.
+
+mod api {
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::sites::{kemono, onlyhaven, CreatorQuery, PostQuery, SiteId};
+
+    fn http() -> Http {
+        let path = std::env::temp_dir().join(format!("stashddl-test-{}.db", std::process::id()));
+        Http::new(Db::open(&path).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn kemono_family() {
+        let http = http();
+        for site in [SiteId::Kemono, SiteId::Coomer] {
+            let feed = kemono::posts(&http, site, &PostQuery::default()).await.unwrap();
+            assert!(!feed.items.is_empty(), "{site:?} feed empty");
+            let p = &feed.items[0];
+            println!("{site:?}: {} posts, first {} by {} ({} files)", feed.items.len(), p.id, p.creator_id, p.files.len());
+            let c = kemono::profile(&http, site, &p.service, &p.creator_id).await.unwrap();
+            println!("  creator {} ({:?} posts)", c.name, c.post_count);
+            let posts = kemono::creator_posts(&http, site, &p.service, &p.creator_id, &PostQuery::default(), None)
+                .await
+                .unwrap();
+            assert!(!posts.items.is_empty());
+            let d = kemono::post(&http, site, &p.service, &p.creator_id, &posts.items[0].id).await.unwrap();
+            assert!(d.is_detail);
+            println!("  detail '{}' published {} files {:?}", d.title, d.published, d.files.iter().map(|f| &f.url).collect::<Vec<_>>());
+            if let Some(f) = d.files.first() {
+                let r = http.client.get(&f.url).header("Range", "bytes=0-15").send().await.unwrap();
+                println!("  file GET -> {} ({:?})", r.status(), r.url().host_str());
+                assert!(r.status().is_success());
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn onlyhaven() {
+        let http = http();
+        let site = SiteId::Cumst;
+        let cs = onlyhaven::search_creators(&http, site, &CreatorQuery { q: Some("jade".into()), ..Default::default() })
+            .await
+            .unwrap();
+        println!("cumst creators matching 'jade': {:?}", cs.total);
+        let c = &cs.items[0];
+        let prof = onlyhaven::profile(&http, site, &c.service, &c.id).await.unwrap();
+        println!("  {} ({})", prof.name, prof.service);
+        let posts = onlyhaven::creator_posts(&http, site, &c.service, &c.id, &PostQuery::default(), None).await.unwrap();
+        println!("  {} posts on page, total {:?}", posts.items.len(), posts.total);
+        let first = posts.items.iter().find(|p| !p.files.is_empty()).unwrap();
+        let d = onlyhaven::post(&http, site, &c.service, &c.id, &first.id).await.unwrap();
+        let f = &d.files[0];
+        println!("  file {} -> {}", f.name, f.url);
+        let r = http.client.get(&f.url).header("Range", "bytes=0-15").send().await.unwrap();
+        println!("  file GET -> {}", r.status());
+        let t = http.client.get(f.thumb_url.as_ref().unwrap()).send().await.unwrap();
+        println!("  thumb GET -> {}", t.status());
+    }
+}
+
+/// End-to-end check of the core: browse -> queue -> download -> follow/sync.
+mod e2e {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::{CreatorQuery, PostQuery, SiteId};
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn e2e_cumst_download_and_follow() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-e2e-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("test.db")).unwrap();
+        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), ..Default::default() };
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, tmp.join("thumbs")));
+        crate::download::spawn_supervisor(core.clone());
+
+        let site = SiteId::Cumst;
+        let creators = core
+            .search_creators(site, CreatorQuery { q: Some("jade".into()), ..Default::default() })
+            .await
+            .unwrap();
+        // Find a post whose files are small enough for a quick test.
+        let mut target = None;
+        'outer: for c in creators.items.iter().take(5) {
+            let posts = core.creator_posts(site, &c.service, &c.id, &PostQuery::default(), None).await.unwrap();
+            for p in posts.items {
+                let size: i64 = p.files.iter().map(|f| f.size.unwrap_or(i64::MAX / 4)).sum();
+                if !p.files.is_empty() && size < 15_000_000 {
+                    target = Some((c.clone(), p));
+                    break 'outer;
+                }
+            }
+        }
+        let (c, p) = target.expect("no small post found");
+        println!("downloading post {} of {} ({} files)", p.id, c.name, p.files.len());
+        let queued = core.download_post(site, &c.service, &c.id, &p.id).await.unwrap();
+        assert_eq!(queued, p.files.len());
+
+        let start = Instant::now();
+        loop {
+            let s = crate::download::summary(&core).unwrap();
+            if s.queued + s.active == 0 {
+                println!("summary: {s:?}");
+                assert_eq!(s.done as usize, queued, "not all files finished: {s:?}");
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(180), "timed out: {s:?}");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        for row in crate::download::list(&core, None, 50, 0).unwrap() {
+            let len = std::fs::metadata(&row.dest).unwrap().len();
+            println!("  {} ({len} bytes)", row.dest);
+            assert_eq!(Some(len as i64), row.total_bytes);
+        }
+        let meta = std::fs::read_dir(std::path::Path::new(&crate::download::list(&core, None, 1, 0).unwrap()[0].dest).parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name() == "post.json");
+        assert!(meta, "post.json missing");
+
+        // Re-queueing the same post is a no-op.
+        assert_eq!(core.download_post(site, &c.service, &c.id, &p.id).await.unwrap(), 0);
+
+        // Follow without backfill, then sync: nothing new should be queued.
+        core.subscribe(site, &c.service, &c.id, false, true).await.unwrap();
+        let start = Instant::now();
+        while core.subscriptions().unwrap()[0].last_checked == 0 {
+            assert!(start.elapsed() < Duration::from_secs(120), "baseline never finished");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let new = core.sync_subscription(site, &c.service, &c.id).await.unwrap();
+        println!("sync after baseline: {new} new posts");
+        assert_eq!(new, 0);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn e2e_kemono_index_search() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-e2e-idx-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("test.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, Settings::default(), tmp.join("thumbs")));
+        for site in [SiteId::Kemono, SiteId::Coomer] {
+            let t = Instant::now();
+            let n = core.refresh_index(site).await.unwrap();
+            println!("{site:?}: indexed {n} creators in {:?}", t.elapsed());
+            for q in ["rehab", "ab", "", "studio"] {
+                let t = Instant::now();
+                let page = core
+                    .search_creators(site, CreatorQuery { q: Some(q.into()), limit: 60, ..Default::default() })
+                    .await
+                    .unwrap();
+                println!(
+                    "  search {q:?}: {:?} matches in {:?}, first: {:?}",
+                    page.total,
+                    t.elapsed(),
+                    page.items.first().map(|c| &c.name)
+                );
+            }
+        }
+        let t = Instant::now();
+        let n = core.refresh_index(SiteId::Kemono).await.unwrap();
+        println!("re-index (upsert) of {n} in {:?}", t.elapsed());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
