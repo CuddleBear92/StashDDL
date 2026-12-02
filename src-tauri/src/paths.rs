@@ -203,6 +203,7 @@ mod tests {
             PathBuf::from("/dl/kemono/patreon/Some Artist/2026-01-07 Hello_ World _ Part_ [999]")
         );
         let f = MediaFile {
+            alternates: vec![],
             url: String::new(),
             name: "image.PNG".into(),
             kind: MediaKind::Image,

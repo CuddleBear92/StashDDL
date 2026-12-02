@@ -31,6 +31,13 @@ a location you choose.
   **✓ saved** when every file is on disk, **◐ 2/5** when only some are, or **⏳ queued**. Files deleted
   from disk stop counting. "Download all" skips complete posts and re-queues only the missing or
   failed files of partial ones; "Download post" does the same for one post.
+- **Lower-quality fallback** (cum.st): if a video's original can't be downloaded, the best smaller
+  version the site offers (e.g. 720p) is saved instead as `name [LQ 720p].mp4` and marked **LQ**
+  everywhere. It counts as on disk but not complete, so downloading the post or creator again retries
+  the original. Only when the original has fully downloaded is the LQ copy deleted.
+- **File server fallback**: Kemono/Coomer downloads try each of their mirrored file servers. Pawchive
+  files live on one server only, so on failure the post is looked up again in case the file moved
+  or its signed link expired.
 - **Local playback**: downloaded files play from disk in the built-in viewer, with seeking. This works
   from the post page (files on disk get a "✓ local" badge) and from the Downloads page (▶ button).
   Files not yet downloaded stream from the site. The viewer can also open a file in your default app or

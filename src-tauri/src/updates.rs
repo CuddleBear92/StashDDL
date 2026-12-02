@@ -355,6 +355,7 @@ mod gate_tests {
 
     fn file(port: u16, name: &str) -> MediaFile {
         MediaFile {
+            alternates: vec![],
             url: format!("http://127.0.0.1:{port}/{name}"),
             name: name.into(),
             kind: MediaKind::Other,

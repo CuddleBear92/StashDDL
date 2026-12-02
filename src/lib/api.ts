@@ -127,6 +127,7 @@ export interface CreatorStats {
   partialPosts: number;
   diskBytes: number;
   filesOnDisk: number;
+  lowqFiles: number;
 }
 
 export interface CheckStep {
@@ -200,6 +201,8 @@ export interface DownloadRow {
   updatedAt: number;
   /** Set when the file is in the library (playable from disk). */
   libraryId: number | null;
+  /** Set for a lower-quality stand-in, e.g. "720p". */
+  quality: string | null;
 }
 
 export interface QueueSummary {
@@ -240,7 +243,9 @@ export interface PostDownloadState {
   /** Files waiting or downloading. */
   queued: number;
   failed: number;
-  state: "complete" | "partial" | "queued" | "none";
+  /** Of `done`, files that are only a lower-quality stand-in. */
+  lowq: number;
+  state: "complete" | "lowq" | "partial" | "queued" | "none";
 }
 
 export interface LocalFile {
@@ -251,6 +256,10 @@ export interface LocalFile {
   dest: string;
   size: number | null;
   sha256: string | null;
+  /** null = original quality, else e.g. "720p" */
+  quality: string | null;
+  /** For lower-quality files: the original's URL. */
+  originalUrl: string | null;
 }
 
 export interface StorageInfo {

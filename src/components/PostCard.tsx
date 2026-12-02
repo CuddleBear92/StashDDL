@@ -68,6 +68,15 @@ export function SavedBadge({ state }: { state: PostDownloadState }) {
   switch (state.state) {
     case "complete":
       return <span className="badge ok" title="All files downloaded">✓ saved</span>;
+    case "lowq":
+      return (
+        <span
+          className="badge warn"
+          title={`All files saved, but ${state.lowq} only in lower quality (the original couldn't be downloaded). "Download" tries the originals again.`}
+        >
+          ✓ saved · LQ
+        </span>
+      );
     case "partial":
       return (
         <span

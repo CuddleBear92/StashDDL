@@ -107,7 +107,9 @@ pub struct PostDownloadState {
     pub queued: i64,
     /// Files whose download failed.
     pub failed: i64,
-    /// "complete" | "partial" | "queued" | "none"
+    /// Of `done`, files that are only a lower-quality stand-in.
+    pub lowq: i64,
+    /// "complete" | "lowq" (all there, some lower quality) | "partial" | "queued" | "none"
     pub state: &'static str,
 }
 
@@ -138,6 +140,8 @@ pub struct CreatorStats {
     /// Bytes on disk for this creator's downloaded files.
     pub disk_bytes: i64,
     pub files_on_disk: i64,
+    /// Files only on disk as a lower-quality stand-in.
+    pub lowq_files: i64,
 }
 
 /// A finished download that still exists on disk, playable via `media://`.
@@ -152,6 +156,10 @@ pub struct LocalFile {
     pub dest: String,
     pub size: Option<i64>,
     pub sha256: Option<String>,
+    /// None = original quality; else e.g. "720p" (a lower-quality stand-in).
+    pub quality: Option<String>,
+    /// For lower-quality files: the original file's URL.
+    pub original_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -723,7 +731,15 @@ impl Core {
         for pid in post_ids {
             let key = params![site.as_str(), service, creator_id, pid];
             let file_count: Option<i64> = count_st.query_row(key, |r| r.get(0)).optional()?;
-            let on_disk = self.library_for_post(&conn, site, service, creator_id, pid)?.len() as i64;
+            let local = self.library_for_post(&conn, site, service, creator_id, pid)?;
+            let full = local.iter().filter(|l| l.quality.is_none()).count() as i64;
+            let full_urls: HashSet<&str> = local.iter().filter(|l| l.quality.is_none()).map(|l| l.url.as_str()).collect();
+            // Lower-quality stand-ins for files whose original isn't on disk.
+            let lowq = local
+                .iter()
+                .filter(|l| l.quality.is_some() && !l.original_url.as_deref().is_some_and(|u| full_urls.contains(u)))
+                .count() as i64;
+            let on_disk = full + lowq;
             let (rows, queued, failed): (i64, Option<i64>, Option<i64>) =
                 queue_st.query_row(key, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             let (queued, failed) = (queued.unwrap_or(0), failed.unwrap_or(0));
@@ -731,8 +747,10 @@ impl Core {
             if total == 0 && on_disk == 0 && rows == 0 {
                 continue;
             }
-            let state = if total > 0 && on_disk >= total {
+            let state = if total > 0 && full >= total {
                 "complete"
+            } else if total > 0 && on_disk >= total && lowq > 0 {
+                "lowq"
             } else if on_disk > 0 {
                 "partial"
             } else if queued > 0 {
@@ -740,7 +758,7 @@ impl Core {
             } else {
                 "none"
             };
-            out.push(PostDownloadState { post_id: pid.clone(), total, done: on_disk.min(total), queued, failed, state });
+            out.push(PostDownloadState { post_id: pid.clone(), total, done: on_disk.min(total), lowq, queued, failed, state });
         }
         Ok(out)
     }
@@ -755,8 +773,8 @@ impl Core {
         post_id: &str,
     ) -> Result<Vec<LocalFile>> {
         let mut st = conn.prepare_cached(
-            "SELECT id, url, name, dest, size, sha256 FROM library_files
-             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 ORDER BY id",
+            "SELECT id, url, name, dest, size, sha256, quality, original_url FROM library_files
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 ORDER BY quality IS NOT NULL, id",
         )?;
         let rows = st.query_map(params![site.as_str(), service, creator_id, post_id], |r| {
             Ok(LocalFile {
@@ -766,6 +784,8 @@ impl Core {
                 dest: r.get(3)?,
                 size: r.get(4)?,
                 sha256: r.get(5)?,
+                quality: r.get(6)?,
+                original_url: r.get(7)?,
             })
         })?;
         let mut out = Vec::new();
@@ -790,7 +810,9 @@ impl Core {
         // Signed links change their query string on every fetch, so compare
         // without it (the path identifies the file).
         let key = |u: &str| u.split('?').next().unwrap_or(u).to_string();
-        local.iter().any(|l| {
+        // Only original-quality files count; a lower-quality stand-in means
+        // the original should still be tried.
+        local.iter().filter(|l| l.quality.is_none()).any(|l| {
             l.url == f.url
                 || key(&l.url) == key(&f.url)
                 || (f.sha256.is_some()
@@ -809,7 +831,12 @@ impl Core {
             )
             .optional()?;
         let Some(count) = count.filter(|c| *c > 0) else { return Ok(false) };
-        Ok(self.library_for_post(&conn, site, service, creator_id, post_id)?.len() as i64 >= count)
+        let full = self
+            .library_for_post(&conn, site, service, creator_id, post_id)?
+            .iter()
+            .filter(|l| l.quality.is_none())
+            .count() as i64;
+        Ok(full >= count)
     }
 
     /// True when every file of the post is downloaded and on disk.
@@ -876,8 +903,8 @@ impl Core {
             let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO downloads
                    (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, sha256, total_bytes,
-                    status, priority, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+                    status, priority, created_at, updated_at, fallbacks)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15)",
             )?;
             // An existing entry for this file: retry it unless it's running,
             // waiting, or genuinely done (file still on disk).
@@ -910,7 +937,8 @@ impl Core {
                     f.size,
                     if on_disk { "done" } else { "queued" },
                     priority,
-                    now()
+                    now(),
+                    (!f.alternates.is_empty()).then(|| serde_json::to_string(&f.alternates).unwrap_or_default())
                 ])?;
                 if on_disk {
                     tx.execute(
@@ -1062,16 +1090,43 @@ impl Core {
         Ok(())
     }
 
-    /// Record a finished download in the library.
+    /// Record a finished download in the library. When an original-quality
+    /// file completes, any lower-quality stand-in for it is deleted.
     pub fn record_in_library(&self, download_id: i64) -> Result<()> {
-        self.db.conn()?.execute(
-            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at)
-             SELECT site, service, creator_id, post_id, url, dest, name, sha256, total_bytes, ?2 FROM downloads WHERE id = ?1
+        let conn = self.db.conn()?;
+        conn.execute(
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, quality, original_url)
+             SELECT site, service, creator_id, post_id, url, dest, name, sha256, total_bytes, ?2, quality, original_url
+             FROM downloads WHERE id = ?1
              ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
                dest = excluded.dest, name = excluded.name, sha256 = excluded.sha256, size = excluded.size,
-               completed_at = excluded.completed_at",
+               completed_at = excluded.completed_at, quality = excluded.quality, original_url = excluded.original_url",
             params![download_id, now()],
         )?;
+        let row: Option<(String, String, String, String, String, Option<String>)> = conn
+            .query_row(
+                "SELECT site, service, creator_id, post_id, url, quality FROM downloads WHERE id = ?1",
+                [download_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()?;
+        if let Some((site, service, creator_id, post_id, url, None)) = row {
+            // The original is complete: retire lower-quality stand-ins.
+            let mut st = conn.prepare(
+                "SELECT id, dest FROM library_files
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4
+                   AND quality IS NOT NULL AND original_url = ?5",
+            )?;
+            let old: Vec<(i64, String)> = st
+                .query_map(params![site, service, creator_id, post_id, url], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            for (id, dest) in old {
+                let _ = std::fs::remove_file(&dest);
+                conn.execute("DELETE FROM library_files WHERE id = ?1", [id])?;
+                conn.execute("DELETE FROM downloads WHERE dest = ?1 AND status = 'done'", [&dest])?;
+                log::info!("replaced lower-quality {dest} with the original");
+            }
+        }
         Ok(())
     }
 
@@ -1134,15 +1189,23 @@ impl Core {
         // What's actually on disk.
         let mut on_disk: HashMap<String, i64> = HashMap::new();
         let mut lib = conn.prepare_cached(
-            "SELECT post_id, dest, size FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            "SELECT post_id, dest, size, quality IS NOT NULL FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
         )?;
-        for row in lib.query_map(key, |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)))? {
-            let (post_id, dest, size) = row?;
+        for row in lib.query_map(key, |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, bool>(3)?))
+        })? {
+            let (post_id, dest, size, lowq) = row?;
             if let Ok(m) = std::fs::metadata(&dest) {
                 if m.is_file() && size.is_none_or(|sz| sz <= 0 || m.len() as i64 == sz) {
                     st.disk_bytes += m.len() as i64;
                     st.files_on_disk += 1;
-                    *on_disk.entry(post_id).or_default() += 1;
+                    if lowq {
+                        // On disk, but the post isn't "fully downloaded" until the original is.
+                        st.lowq_files += 1;
+                        on_disk.entry(post_id).or_default();
+                    } else {
+                        *on_disk.entry(post_id).or_default() += 1;
+                    }
                 }
             }
         }
@@ -1151,10 +1214,10 @@ impl Core {
                 continue;
             }
             st.posts_with_files += 1;
-            match on_disk.get(id).copied().unwrap_or(0) {
-                n if n >= *files => st.complete_posts += 1,
-                0 => {}
-                _ => st.partial_posts += 1,
+            match on_disk.get(id).copied() {
+                Some(n) if n >= *files => st.complete_posts += 1,
+                Some(_) => st.partial_posts += 1,
+                None => {}
             }
         }
         Ok(st)

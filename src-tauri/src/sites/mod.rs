@@ -170,6 +170,10 @@ impl MediaKind {
 #[serde(rename_all = "camelCase")]
 pub struct MediaFile {
     pub url: String,
+    /// Lower-quality versions to fall back to if the original can't be
+    /// downloaded, best first (cum.st video variants).
+    #[serde(default)]
+    pub alternates: Vec<Alternate>,
     pub name: String,
     pub kind: MediaKind,
     pub thumb_url: Option<String>,
@@ -179,6 +183,15 @@ pub struct MediaFile {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub duration_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Alternate {
+    pub url: String,
+    /// e.g. "720p"
+    pub label: String,
+    pub size: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

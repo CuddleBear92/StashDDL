@@ -71,18 +71,24 @@ export function PostPage() {
   const st = states.data?.[0];
   // Match by URL, or by content hash when the site's URLs changed since.
   const localByUrl = useMemo(() => {
-    const byHash = new Map((local.data ?? []).filter((l) => l.sha256).map((l) => [l.sha256!.toLowerCase(), l]));
-    const m = new Map((local.data ?? []).map((l) => [l.url, l]));
+    // Full quality first; a lower-quality stand-in only where the original is missing.
+    const all = local.data ?? [];
+    const full = all.filter((l) => !l.quality);
+    const byHash = new Map(full.filter((l) => l.sha256).map((l) => [l.sha256!.toLowerCase(), l]));
+    const m = new Map(full.map((l) => [l.url, l]));
     for (const f of post.data?.files ?? []) {
       const h = f.sha256?.toLowerCase();
       if (!m.has(f.url) && h && byHash.has(h)) m.set(f.url, byHash.get(h)!);
+    }
+    for (const l of all.filter((l) => l.quality && l.originalUrl)) {
+      if (!m.has(l.originalUrl!)) m.set(l.originalUrl!, l);
     }
     return m;
   }, [local.data, post.data?.files]);
   const items: ViewerItem[] = (p?.files ?? []).map((f) => {
     const l = localByUrl.get(f.url);
     return l
-      ? { src: localSrc(l.id), name: f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest }
+      ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality }
       : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash };
   });
   const postLink = (id: string) => `/p/${site}/${service}/${encodeURIComponent(creatorId)}/${encodeURIComponent(id)}`;
@@ -114,6 +120,10 @@ export function PostPage() {
                   {" "}·{" "}
                   {st.state === "complete" ? (
                     <span className="ok">all files downloaded</span>
+                  ) : st.state === "lowq" ? (
+                    <span className="warn-text">
+                      all files saved, {st.lowq} only in lower quality (the original couldn't be downloaded)
+                    </span>
                   ) : (
                     <span className={st.done ? "warn-text" : ""}>
                       {st.done}/{st.total} downloaded{st.queued ? ` · ${st.queued} in the queue` : ""}
@@ -131,7 +141,9 @@ export function PostPage() {
               >
                 {st?.state === "complete"
                   ? "✓ Downloaded"
-                  : st?.state === "partial"
+                  : st?.state === "lowq"
+                    ? "⤓ Try the original quality again"
+                    : st?.state === "partial"
                     ? `⤓ Download the ${st.total - st.done} missing file${st.total - st.done === 1 ? "" : "s"}`
                     : "⤓ Download post"}
               </button>
@@ -153,7 +165,14 @@ export function PostPage() {
                     thumbhash={f.thumbhash}
                     fallback={<span className="file-icon">{f.kind === "video" ? "▶" : f.kind === "audio" ? "♪" : "📄"}</span>}
                   />
-                  {localByUrl.has(f.url) && <span className="badge ok local-badge">✓ local</span>}
+                  {localByUrl.has(f.url) &&
+                    (localByUrl.get(f.url)!.quality ? (
+                      <span className="badge warn local-badge" title="Only a lower-quality version could be downloaded">
+                        LQ {localByUrl.get(f.url)!.quality}
+                      </span>
+                    ) : (
+                      <span className="badge ok local-badge">✓ local</span>
+                    ))}
                   <div className="gallery-caption">
                     <span className="ellipsis" title={f.name}>{f.name}</span>
                     <span className="muted small">

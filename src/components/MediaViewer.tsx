@@ -12,6 +12,8 @@ export interface ViewerItem {
   /** Set when the file is on disk (download id). */
   localId?: number;
   dest?: string;
+  /** Lower-quality stand-in, e.g. "720p". */
+  quality?: string | null;
 }
 
 interface Props {
@@ -54,6 +56,7 @@ export function MediaViewer({ items, index, onIndex, onClose }: Props) {
         <span className="ellipsis">
           {index + 1} / {items.length} · {f.name}
           {f.localId != null ? <span className="badge ok">local</span> : <span className="badge">streaming</span>}
+          {f.quality && <span className="badge warn" title="Only a lower-quality version could be downloaded">LQ {f.quality}</span>}
         </span>
         <button disabled={index >= items.length - 1} onClick={() => onIndex(index + 1)}>
           Next ›

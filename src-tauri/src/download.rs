@@ -72,6 +72,8 @@ pub struct DownloadRow {
     pub updated_at: i64,
     /// Set when the file is in the library (playable from disk).
     pub library_id: Option<i64>,
+    /// Set for a lower-quality stand-in, e.g. "720p".
+    pub quality: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -190,6 +192,10 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                      WHERE id = ?1",
                     params![job.id, format!("{e} Retrying automatically."), attempts, now() + delay, now()],
                 )?;
+            } else if (attempts >= MAX_ATTEMPTS && !outage || permanent || attempts >= MAX_OUTAGE_ATTEMPTS)
+                && switch_to_fallback(core, &conn, job, &e)?
+            {
+                // The original can't be had: a lower-quality version is queued instead.
             } else if attempts >= MAX_ATTEMPTS && !outage || permanent || attempts >= MAX_OUTAGE_ATTEMPTS {
                 conn.execute(
                     "UPDATE downloads SET status = 'failed', error = ?2, attempts = ?3, updated_at = ?4 WHERE id = ?1",
@@ -208,6 +214,70 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
     }
     emit_status(core, job.id);
     Ok(())
+}
+
+/// `name.ext` -> `name [LQ 720p].ext`, in the same folder.
+pub fn lowq_path(dest: &Path, label: &str) -> PathBuf {
+    let stem = dest.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = match dest.extension() {
+        Some(ext) => format!("{stem} [LQ {label}].{}", ext.to_string_lossy()),
+        None => format!("{stem} [LQ {label}]"),
+    };
+    dest.with_file_name(name)
+}
+
+/// The original failed for good: queue the next lower-quality version, if
+/// the site offered one. Returns false when there's nothing to fall back to.
+fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Error) -> Result<bool> {
+    let (fallbacks, original_url): (Option<String>, Option<String>) = conn.query_row(
+        "SELECT fallbacks, COALESCE(original_url, url) FROM downloads WHERE id = ?1",
+        [job.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut alts: Vec<crate::sites::Alternate> =
+        fallbacks.and_then(|f| serde_json::from_str(&f).ok()).unwrap_or_default();
+    if alts.is_empty() {
+        return Ok(false);
+    }
+    let next = alts.remove(0);
+    // Work out the original destination (job.dest may already be a fallback).
+    let (orig_dest, prev_label): (String, Option<String>) = conn.query_row(
+        "SELECT dest, quality FROM downloads WHERE id = ?1",
+        [job.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let orig_dest = match prev_label {
+        Some(l) => orig_dest.replace(&format!(" [LQ {l}]"), ""),
+        None => orig_dest,
+    };
+    let new_dest = lowq_path(Path::new(&orig_dest), &next.label);
+    let new_name = new_dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let _ = std::fs::remove_file(part_path(&job.dest));
+    conn.execute(
+        "DELETE FROM downloads WHERE dest = ?1 AND id != ?2",
+        params![new_dest.to_string_lossy(), job.id],
+    )?;
+    conn.execute(
+        "UPDATE downloads SET url = ?2, dest = ?3, name = ?4, quality = ?5, original_url = ?6, fallbacks = ?7,
+           sha256 = NULL, total_bytes = ?8, done_bytes = 0, attempts = 0, next_attempt_at = 0, status = 'queued',
+           error = ?9, updated_at = ?10
+         WHERE id = ?1",
+        params![
+            job.id,
+            next.url,
+            new_dest.to_string_lossy(),
+            new_name,
+            next.label,
+            original_url,
+            (!alts.is_empty()).then(|| serde_json::to_string(&alts).unwrap_or_default()),
+            next.size,
+            format!("Original unavailable ({err}); downloading the {} version instead.", next.label),
+            now()
+        ],
+    )?;
+    log::info!("download {}: original failed, falling back to {}", job.id, next.label);
+    core.dl_wake.notify_one();
+    Ok(true)
 }
 
 /// Store how much of the file is saved, so paused/queued rows show it.
@@ -342,7 +412,8 @@ async fn refresh_url(core: &Core, job: &Job) -> Option<String> {
         .await
         .ok()?;
     let fresh = post.files.into_iter().find(|f| f.name == job.name)?.url;
-    if fresh == job.url {
+    let current: String = core.db.conn().ok()?.query_row("SELECT url FROM downloads WHERE id = ?1", [job.id], |r| r.get(0)).ok()?;
+    if fresh == current {
         return None;
     }
     let _ = core.db.conn().map(|c| c.execute("UPDATE downloads SET url = ?2 WHERE id = ?1", params![job.id, fresh]));
@@ -381,7 +452,17 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
                 tokio::time::sleep(Duration::from_secs(2 * stalls as u64)).await;
                 continue;
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                // The file may have moved (Pawchive): look the post up again.
+                if !refreshed {
+                    refreshed = true;
+                    if let Some(fresh) = refresh_url(core, job).await {
+                        url = fresh;
+                        continue;
+                    }
+                }
+                return Err(e);
+            }
         };
         let status = resp.status();
         if status.as_u16() == 416 && start > 0 {
@@ -412,9 +493,11 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
             continue;
         }
         // Signed links (Pawchive deferred files) expire: get a fresh one once.
-        if matches!(status.as_u16(), 401 | 403 | 404 | 410) && !refreshed {
+        // Links can expire or files move between servers (Pawchive): on any
+        // error status, look the post up again once and use the new link.
+        if !status.is_success() && !refreshed {
+            refreshed = true;
             if let Some(fresh) = refresh_url(core, job).await {
-                refreshed = true;
                 url = fresh;
                 continue;
             }
@@ -507,6 +590,14 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
         }
         log::info!("download {}: {reason}; resuming at {done} bytes (try {stalls})", job.id);
         if stalls >= RECONNECTS {
+            if !refreshed {
+                refreshed = true;
+                if let Some(fresh) = refresh_url(core, job).await {
+                    url = fresh;
+                    stalls = 0;
+                    continue;
+                }
+            }
             return Err(Error::Unreachable(format!("connection keeps dropping ({reason}).")));
         }
         tokio::time::sleep(Duration::from_secs(1 + stalls as u64)).await;
@@ -529,7 +620,7 @@ async fn finalize(job: &Job, part: &Path, hasher: Option<Sha256>) -> Result<()> 
 
 const ROW_COLS: &str = "d.id, d.site, d.service, d.creator_id, d.creator_name, d.post_id, d.post_title, d.url, d.dest, d.name,
                         d.total_bytes, d.done_bytes, d.status, d.error, d.attempts, d.created_at, d.updated_at,
-                        (SELECT l.id FROM library_files l WHERE l.dest = d.dest LIMIT 1)";
+                        (SELECT l.id FROM library_files l WHERE l.dest = d.dest LIMIT 1), d.quality";
 
 pub fn list(core: &Core, status: Option<&str>, limit: i64, offset: i64) -> Result<Vec<DownloadRow>> {
     let conn = core.db.conn()?;
@@ -561,6 +652,7 @@ pub fn list(core: &Core, status: Option<&str>, limit: i64, offset: i64) -> Resul
             created_at: r.get(15)?,
             updated_at: r.get(16)?,
             library_id: r.get(17)?,
+            quality: r.get(18)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -765,6 +857,7 @@ mod flaky_server_tests {
             published: 0,
             added: 0,
             files: vec![MediaFile {
+                alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
                 name: "file.bin".into(),
                 kind: MediaKind::Other,
@@ -859,6 +952,7 @@ mod library_tests {
             files: files
                 .iter()
                 .map(|f| MediaFile {
+                    alternates: vec![],
                     url: format!("http://127.0.0.1:{port}/{f}"),
                     name: format!("{f}.bin"),
                     kind: MediaKind::Other,
@@ -944,6 +1038,147 @@ mod library_tests {
         let a_state = states.iter().find(|s| s.post_id == "A").unwrap();
         assert_eq!((a_state.state, a_state.done), ("partial", 1));
         assert_eq!(core.enqueue_post(&a, "Tester", 0).unwrap(), 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+/// Offline test: original fails -> lower-quality fallback; downloading the
+/// post again retries the original and replaces the fallback only once the
+/// original has finished.
+#[cfg(test)]
+mod fallback_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::{Alternate, MediaFile, MediaKind, Post, SiteId};
+
+    /// "/orig.mp4" is 404 until `orig_ok` is set; anything else serves 50 KB.
+    async fn server(orig_ok: Arc<AtomicBool>) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let orig_ok = orig_ok.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
+                    let is_orig = line.contains("/orig.mp4");
+                    if is_orig && !orig_ok.load(Ordering::SeqCst) {
+                        let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        return;
+                    }
+                    let body = vec![if is_orig { 1u8 } else { 2u8 }; 50 * 1024];
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                });
+            }
+        });
+        port
+    }
+
+    async fn settle(core: &Arc<Core>) {
+        let t = Instant::now();
+        loop {
+            let s = crate::download::summary(core).unwrap();
+            if s.queued + s.active == 0 {
+                return;
+            }
+            assert!(t.elapsed() < Duration::from_secs(30), "{s:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lower_quality_fallback_and_upgrade() {
+        let orig_ok = Arc::new(AtomicBool::new(false));
+        let port = server(orig_ok.clone()).await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-fb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), write_metadata: false, ..Default::default() };
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(&tmp)));
+        crate::download::spawn_supervisor(core.clone());
+
+        let post = Post {
+            site: SiteId::Cumst,
+            service: "onlyfans".into(),
+            creator_id: "c1".into(),
+            creator_name: None,
+            id: "p1".into(),
+            title: "Video".into(),
+            text: String::new(),
+            html: None,
+            published: 0,
+            added: 0,
+            files: vec![MediaFile {
+                alternates: vec![Alternate { url: format!("http://127.0.0.1:{port}/720p.mp4"), label: "720p".into(), size: Some(50 * 1024) }],
+                url: format!("http://127.0.0.1:{port}/orig.mp4"),
+                name: "clip.mp4".into(),
+                kind: MediaKind::Video,
+                thumb_url: None,
+                thumbhash: None,
+                sha256: None,
+                size: Some(50 * 1024),
+                width: None,
+                height: None,
+                duration_ms: None,
+            }],
+            tags: vec![],
+            is_detail: true,
+            prev_id: None,
+            next_id: None,
+            cover_url: None,
+        };
+        let ids = vec!["p1".to_string()];
+        let state = |core: &Core| core.post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids).unwrap()[0].clone();
+
+        // 1. Original is 404 -> the 720p version is saved, flagged and named as such.
+        assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
+        settle(&core).await;
+        let rows = crate::download::list(&core, None, 10, 0).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, "done");
+        assert_eq!(rows[0].quality.as_deref(), Some("720p"));
+        assert!(rows[0].dest.ends_with("01 clip [LQ 720p].mp4"), "{}", rows[0].dest);
+        let lowq_path = rows[0].dest.clone();
+        assert!(std::path::Path::new(&lowq_path).is_file());
+        let st = state(&core);
+        assert_eq!((st.state, st.done, st.lowq), ("lowq", 1, 1));
+        assert!(!core.post_complete(&post).unwrap(), "a lower-quality copy isn't complete");
+        let local = core.local_files(SiteId::Cumst, "onlyfans", "c1", "p1").unwrap();
+        assert_eq!(local[0].original_url.as_deref(), Some(post.files[0].url.as_str()));
+
+        // 2. Downloading the post again retries the original; while it's still
+        //    missing, the lower-quality copy stays.
+        assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
+        settle(&core).await;
+        assert!(std::path::Path::new(&lowq_path).is_file());
+        assert_eq!(state(&core).state, "lowq");
+
+        // 3. Original available: it downloads and replaces the 720p copy.
+        orig_ok.store(true, Ordering::SeqCst);
+        assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
+        settle(&core).await;
+        let st = state(&core);
+        assert_eq!((st.state, st.lowq), ("complete", 0));
+        assert!(!std::path::Path::new(&lowq_path).exists(), "lower-quality copy should be removed");
+        let local = core.local_files(SiteId::Cumst, "onlyfans", "c1", "p1").unwrap();
+        assert_eq!(local.len(), 1);
+        assert!(local[0].quality.is_none());
+        assert_eq!(std::fs::read(&local[0].dest).unwrap()[0], 1u8, "original bytes");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

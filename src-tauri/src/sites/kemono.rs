@@ -98,6 +98,7 @@ fn parse_file(http: &Http, site: SiteId, f: &Value) -> Option<MediaFile> {
         let url = s(f, "temp_download_url")?;
         let name = s(f, "name").unwrap_or_else(|| "file".into());
         return Some(MediaFile {
+            alternates: vec![],
             kind: MediaKind::from_name(&name),
             url,
             name,
@@ -119,6 +120,7 @@ fn parse_file(http: &Http, site: SiteId, f: &Value) -> Option<MediaFile> {
     // {base}/data, which redirects to one (Kemono/Coomer).
     let server = s(f, "server").map(|sv| sv.trim_end_matches('/').to_string()).unwrap_or_else(|| http.base(site));
     Some(MediaFile {
+        alternates: vec![],
         url: format!("{}/data{}?f={}", server, path, enc(&name)),
         name,
         kind,

@@ -132,12 +132,13 @@ mod e2e {
         // Local playback server: full file, a byte range, and the token check.
         let base = crate::media::start(core.clone()).await.unwrap();
         let row = &crate::download::list(&core, None, 1, 0).unwrap()[0];
+        let lib_id = row.library_id.expect("finished file is in the library");
         let bytes = std::fs::read(&row.dest).unwrap();
         let client = reqwest::Client::new();
-        let full = client.get(format!("{base}/{}", row.id)).send().await.unwrap();
+        let full = client.get(format!("{base}/{lib_id}")).send().await.unwrap();
         assert_eq!(full.status(), 200);
         assert_eq!(full.bytes().await.unwrap().len(), bytes.len());
-        let part = client.get(format!("{base}/{}", row.id)).header("Range", "bytes=100-199").send().await.unwrap();
+        let part = client.get(format!("{base}/{lib_id}")).header("Range", "bytes=100-199").send().await.unwrap();
         assert_eq!(part.status(), 206);
         assert_eq!(
             part.headers()["content-range"].to_str().unwrap(),
@@ -145,7 +146,7 @@ mod e2e {
         );
         assert_eq!(&part.bytes().await.unwrap()[..], &bytes[100..200]);
         let port_base = base.rsplit_once('/').unwrap().0;
-        let bad = client.get(format!("{port_base}/wrongtoken/{}", row.id)).send().await.unwrap();
+        let bad = client.get(format!("{port_base}/wrongtoken/{lib_id}")).send().await.unwrap();
         assert_eq!(bad.status(), 404);
         println!("media server ok: {base}");
 
@@ -399,5 +400,27 @@ mod health_check {
             }
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+mod cumst_variants {
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::sites::{onlyhaven, SiteId};
+
+    #[tokio::test]
+    #[ignore]
+    async fn cumst_alternates_parsed() {
+        let path = std::env::temp_dir().join(format!("stashddl-var-{}.db", std::process::id()));
+        let http = Http::new(Db::open(&path).unwrap()).unwrap();
+        let p = onlyhaven::post(&http, SiteId::Cumst, "fansly", "955104327993667586", "984538492044328960").await.unwrap();
+        let f = &p.files[0];
+        println!("{} -> {}", f.name, f.url);
+        for a in &f.alternates {
+            let r = http.dl_client.get(&a.url).header("Range", "bytes=0-99").send().await.unwrap();
+            println!("  alternate {} ({:?} bytes) -> {}", a.label, a.size, r.status());
+            assert!(r.status().is_success());
+        }
+        assert_eq!(f.alternates.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["720p", "240p"]);
     }
 }

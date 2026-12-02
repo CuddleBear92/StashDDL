@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -55,6 +55,21 @@ impl Db {
                  SELECT site, service, creator_id, post_id, COUNT(*), MAX(updated_at)
                  FROM downloads GROUP BY site, service, creator_id, post_id;",
             )?;
+        }
+        if version < 3 {
+            // v3: lower-quality fallbacks (cum.st video variants).
+            //   downloads.fallbacks     JSON list of {url, label, size} to try if the original fails
+            //   *.quality               NULL = original, else e.g. "720p"
+            //   *.original_url          the original file a lower-quality copy stands in for
+            for (table, column) in [
+                ("downloads", "fallbacks"),
+                ("downloads", "quality"),
+                ("downloads", "original_url"),
+                ("library_files", "quality"),
+                ("library_files", "original_url"),
+            ] {
+                add_column_if_missing(&conn, table, column)?;
+            }
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
@@ -108,6 +123,18 @@ impl Db {
             .conn()?
             .execute("DELETE FROM http_cache WHERE fetched_at < ?1", [now() - older_than_secs])?)
     }
+}
+
+/// `ALTER TABLE … ADD COLUMN` (TEXT) unless the column already exists, so
+/// migrations are safe to re-run.
+fn add_column_if_missing(conn: &Conn, table: &str, column: &str) -> Result<()> {
+    let exists = conn
+        .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))?
+        .exists([column])?;
+    if !exists {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+    }
+    Ok(())
 }
 
 pub fn now() -> i64 {

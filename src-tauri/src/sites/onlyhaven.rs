@@ -110,7 +110,25 @@ fn parse_file(http: &Http, site: SiteId, a: &Value) -> Option<MediaFile> {
         _ => MediaKind::from_name(&name),
     };
     let host = http.host(site);
+    // Other versions of the same media (e.g. 720p.mp4, 240p.mp4), best first:
+    // used only if the original can't be downloaded.
+    let mut alternates: Vec<super::Alternate> = variants
+        .map(|vs| {
+            vs.iter()
+                .filter_map(|v| {
+                    let name = s(v, "name")?;
+                    (name != variant).then(|| super::Alternate {
+                        url: format!("https://cdn.{host}/media/{sha}/{name}"),
+                        label: name.rsplit_once('.').map(|(stem, _)| stem.to_string()).unwrap_or(name.clone()),
+                        size: i(v, "bytes"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    alternates.sort_by_key(|a| std::cmp::Reverse(a.size.unwrap_or(0)));
     Some(MediaFile {
+        alternates,
         url: format!("https://cdn.{host}/media/{sha}/{variant}"),
         thumb_url: matches!(kind, MediaKind::Image | MediaKind::Video)
             .then(|| format!("https://img.{host}/thumbnail/{sha}/preview.webp")),

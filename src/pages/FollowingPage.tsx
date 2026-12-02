@@ -170,6 +170,11 @@ function Row({
       <span>
         {st ? `${st.completePosts.toLocaleString()} / ${st.postsWithFiles.toLocaleString()}` : "—"}
         {st && st.partialPosts > 0 && <div className="muted small">{st.partialPosts} partial</div>}
+        {st && st.lowqFiles > 0 && (
+          <div className="warn-text small" title="Saved in lower quality because the original couldn't be downloaded">
+            {st.lowqFiles} lower quality
+          </div>
+        )}
       </span>
       <span>
         {formatBytes(st?.diskBytes ?? 0)}
