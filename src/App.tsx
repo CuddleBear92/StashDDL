@@ -16,6 +16,7 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { BlacklistPage } from "./pages/BlacklistPage";
 import { CreatorMenuProvider } from "./components/CreatorMenu";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { VersionBadge } from "./components/VersionBadge";
 
 function loadSite(): SiteId {
   try {
@@ -111,6 +112,7 @@ function Sidebar() {
       <NavLink to="/settings">Settings</NavLink>
       <div className="grow" />
       <UpdateBanner />
+      <VersionBadge />
     </nav>
   );
 }

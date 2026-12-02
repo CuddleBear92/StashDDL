@@ -260,3 +260,9 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 }
 .btn.danger { color: var(--err); }
 .btn.danger:hover:not(:disabled) { border-color: var(--err); }
+
+.version-badge {
+  margin-top: 10px; background: none; border: none; color: var(--muted); font-size: 12px; text-align: left;
+  padding: 6px 10px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; gap: 6px;
+}
+.version-badge:hover { color: var(--text); background: var(--bg-3); }

@@ -12,19 +12,6 @@ export function SettingsPage() {
   const sites = useSites();
   const saved = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const cache = useQuery({ queryKey: ["cacheInfo"], queryFn: api.cacheInfo });
-  const [checking, setChecking] = useState(false);
-  const checkNow = async () => {
-    setChecking(true);
-    try {
-      const u = await api.checkUpdate();
-      qc.setQueryData(["update"], u);
-      notify(u.available ? `Version ${u.version} is available. See the sidebar to install it.` : `You're on the latest version (${u.currentVersion}).`);
-    } catch (e) {
-      notify(String(e), "err");
-    } finally {
-      setChecking(false);
-    }
-  };
   const version = useQuery({ queryKey: ["appVersion"], queryFn: getVersion, staleTime: Infinity });
   const storage = useQuery({ queryKey: ["storageInfo"], queryFn: api.storageInfo });
   const switchMode = useMutation({
@@ -165,11 +152,10 @@ export function SettingsPage() {
           <input type="checkbox" checked={s.autoCheckUpdates} onChange={(e) => set("autoCheckUpdates", e.target.checked)} />
           Check for new versions automatically
         </label>
-        <div>
-          <button className="btn" onClick={checkNow} disabled={checking}>
-            {checking ? "Checking…" : "Check for updates now"}
-          </button>
-        </div>
+        <p className="muted small">
+          To check right away, click the version number at the bottom of the sidebar (middle-click it to open the
+          GitHub page).
+        </p>
       </section>
 
       <section className="card">
