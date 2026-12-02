@@ -345,16 +345,6 @@ pub async fn set_favorite(http: &Http, site: SiteId, service: &str, id: &str, fa
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strips_html() {
-        assert_eq!(strip_html("<p>Hello &amp; <b>bye</b></p><p>x</p>"), "Hello & bye\nx");
-    }
-}
-
 /// Find a post's creator from its source-platform id (Kemono/Coomer:
 /// GET /api/v1/{service}/post/{id} -> {artist_id}). None when not archived.
 pub async fn lookup_post(http: &Http, site: SiteId, service: &str, post_id: &str) -> Result<Option<String>> {
@@ -363,5 +353,15 @@ pub async fn lookup_post(http: &Http, site: SiteId, service: &str, post_id: &str
         Ok(v) => Ok(s(&v, "artist_id")),
         Err(Error::NotFound) => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_html() {
+        assert_eq!(strip_html("<p>Hello &amp; <b>bye</b></p><p>x</p>"), "Hello & bye\nx");
     }
 }

@@ -1215,7 +1215,8 @@ impl Core {
     ) -> Result<Option<crate::links::LinkTarget>> {
         use crate::links::{LinkTarget, SourceRef};
         const RETRY_MISSES_AFTER: i64 = 3 * 86400;
-        let cached: Option<(bool, Option<String>, Option<String>, Option<String>, Option<String>, i64)> = self
+        type CachedLink = (bool, Option<String>, Option<String>, Option<String>, Option<String>, i64);
+        let cached: Option<CachedLink> = self
             .db
             .conn()?
             .query_row(
