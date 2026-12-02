@@ -586,3 +586,9 @@ pub async fn follow_all_favorites(core: S<'_>, backfill: bool) -> Result<usize> 
 pub async fn download_favorite_posts(core: S<'_>) -> Result<usize> {
     core.inner().download_favorite_posts(None).await
 }
+
+/// A route from a `stashddl://` link that arrived before the window listened.
+#[tauri::command]
+pub fn take_pending_route(pending: State<'_, crate::deeplink::Pending>) -> Option<String> {
+    pending.0.lock().take()
+}

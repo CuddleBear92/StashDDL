@@ -1,6 +1,7 @@
 mod commands;
 mod core;
 mod db;
+mod deeplink;
 mod devalue;
 mod download;
 mod error;
@@ -27,6 +28,18 @@ pub fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,stashddl_lib=debug")).init();
 
     tauri::Builder::<core::Rt>::new()
+        // First, so a second launch (e.g. opening a stashddl:// link) hands its
+        // arguments to the running app and quits. With the deep-link feature
+        // the links among them reach the deep-link handler below.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_deep_link::init())
+        .manage(deeplink::Pending::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -43,6 +56,25 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                // Register the scheme for this exe (installers do it too, but
+                // the portable build and moved installs need it at runtime).
+                #[cfg(any(windows, target_os = "linux"))]
+                if let Err(e) = app.deep_link().register_all() {
+                    log::warn!("could not register stashddl:// links: {e}");
+                }
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |ev| {
+                    let urls: Vec<String> = ev.urls().iter().map(|u| u.to_string()).collect();
+                    deeplink::handle(&handle, &urls);
+                });
+                // Launched by a link.
+                if let Ok(Some(urls)) = app.deep_link().get_current() {
+                    let urls: Vec<String> = urls.iter().map(|u| u.to_string()).collect();
+                    deeplink::handle(app.handle(), &urls);
+                }
+            }
             let dirs = storage::resolve(app)?;
             log::info!(
                 "data folder: {} ({})",
@@ -73,11 +105,17 @@ pub fn run() {
                     Err(e) => log::warn!("thumb cache prune failed: {e}"),
                 }
                 let _ = hk.db.cache_prune(14 * 24 * 3600);
+                match hk.backfill_link_files() {
+                    Ok(0) => {}
+                    Ok(n) => log::info!("wrote link files for {n} downloaded posts"),
+                    Err(e) => log::warn!("link file backfill failed: {e}"),
+                }
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_sites,
+            commands::take_pending_route,
             commands::get_settings,
             commands::save_settings,
             commands::search_creators,

@@ -109,6 +109,10 @@ export function SettingsPage() {
           <input type="checkbox" checked={s.writeMetadata} onChange={(e) => set("writeMetadata", e.target.checked)} />
           Save post text and metadata as <code>post.json</code> next to the files
         </label>
+        <label className="check">
+          <input type="checkbox" checked={s.writeLinkFiles} onChange={(e) => set("writeLinkFiles", e.target.checked)} />
+          Put a link file in each post and creator folder (named by its ID) that opens it in StashDDL
+        </label>
       </section>
 
       <section className="card">

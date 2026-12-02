@@ -74,6 +74,13 @@ a location you choose.
 
   A `post.json` with the title, text, tags, date and file list is written next to each post's files,
   which is handy for Stash scrapers.
+- **Link files**: each post folder gets a `<post id>` link file and each creator folder a
+  `<creator id>` one (`.url` on Windows, `.desktop` on Linux, `.webloc` on macOS). Double-click
+  one to open that post or creator in StashDDL. They use `stashddl://` links:
+  `stashddl://post/<site>/<service>/<creator id>/<post id>` and
+  `stashddl://creator/<site>/<service>/<creator id>`. The app registers the scheme each time it
+  starts (installers do too), and a link opened while it runs goes to the open window. Posts
+  downloaded before this get their link files once, at the next start. Switch off in Settings.
 - **Portable mode**: put a file named `portable` next to the app, or use Settings → Storage, and
   the database, settings and caches live in `StashDDL-data/` beside it. A relative download folder
   (the portable default is `Downloads`) is resolved from the app folder, so the whole thing can move

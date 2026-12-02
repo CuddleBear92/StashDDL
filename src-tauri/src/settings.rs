@@ -54,6 +54,8 @@ pub struct Settings {
     /// Per-site request limits chosen by the user (site id -> limits). Sites
     /// not listed use `SiteLimits::default_for`.
     pub site_limits: HashMap<String, SiteLimits>,
+    /// Put a `stashddl://` link file in each post and creator folder.
+    pub write_link_files: bool,
 }
 
 /// How hard StashDDL may hit one site.
@@ -111,6 +113,7 @@ impl Default for Settings {
             auto_follow_backfill: false,
             auto_download_favorite_posts: false,
             site_limits: HashMap::new(),
+            write_link_files: true,
         }
     }
 }

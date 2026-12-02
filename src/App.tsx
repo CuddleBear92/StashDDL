@@ -19,6 +19,27 @@ import { CreatorMenuProvider } from "./components/CreatorMenu";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { VersionBadge } from "./components/VersionBadge";
 
+/** Follows stashddl:// links (link files in download folders) into the app. */
+function LinkOpener() {
+  const navigate = useNavigate();
+  const { setSite } = useCurrentSite();
+  const go = (route: string | null) => {
+    if (!route) return;
+    const site = route.split("/")[2];
+    if (isSiteId(site)) setSite(site);
+    navigate(route);
+  };
+  useEffect(() => {
+    api.takePendingRoute().then(go).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useTauriEvent<string>("open-route", (r) => {
+    api.takePendingRoute().catch(() => {});
+    go(r);
+  });
+  return null;
+}
+
 function loadSite(): SiteId {
   try {
     const s = localStorage.getItem("site") ?? undefined;
@@ -44,6 +65,7 @@ export function App() {
         <CreatorMenuProvider>
         <div className="shell">
           <Sidebar />
+          <LinkOpener />
           <main className="content">
             <Routes>
               <Route path="/" element={<Navigate to={`/browse/${site}`} replace />} />

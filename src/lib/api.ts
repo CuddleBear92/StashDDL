@@ -130,6 +130,8 @@ export interface Settings {
   autoDownloadFavoritePosts: boolean;
   /** Per-site overrides (site id -> limits); missing sites use their defaults. */
   siteLimits: Partial<Record<string, SiteLimits>>;
+  /** Put a stashddl:// link file in each post and creator folder. */
+  writeLinkFiles: boolean;
 }
 
 export interface SiteLimits {
@@ -431,6 +433,7 @@ export const api = {
       "resolve_links",
       { siteId, creatorId, urls },
     ),
+  takePendingRoute: () => invoke<string | null>("take_pending_route"),
   favoritesStatus: () => invoke<FavoritesStatus[]>("favorites_status"),
   refreshFavorites: (siteId?: SiteId) => invoke<void>("refresh_favorites", { siteId: siteId ?? null }),
   favoriteCreators: (includeFollowed = false) => invoke<FavoriteCreator[]>("favorite_creators_list", { includeFollowed }),

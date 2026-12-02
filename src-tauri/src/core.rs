@@ -955,6 +955,9 @@ impl Core {
                 log::warn!("could not write {}: {e}", pp.metadata.display());
             }
         }
+        if s.write_link_files {
+            self.write_link_files(post, creator_name, &pp);
+        }
         // Keep the post's data (title, files, dates) for the Library page,
         // independent of the download queue.
         self.store_posts(std::slice::from_ref(post))?;
@@ -1031,6 +1034,67 @@ impl Core {
             let _ = self.app.emit("downloads-changed", ());
         }
         Ok(added)
+    }
+
+    /// `stashddl://` link files: `<post id>` in the post folder and
+    /// `<creator id>` in the creator folder, opening them in the app.
+    fn write_link_files(&self, post: &Post, creator_name: &str, pp: &paths::PostPaths) {
+        use crate::deeplink::{creator_link, post_link, write_link_file};
+        let title = if post.title.trim().is_empty() { post.id.clone() } else { post.title.clone() };
+        let p = post_link(post.site, &post.service, &post.creator_id, &post.id);
+        let c = creator_link(post.site, &post.service, &post.creator_id);
+        let name = if creator_name.is_empty() { post.creator_id.as_str() } else { creator_name };
+        for (dir, stem, url, title) in
+            [(&pp.post_dir, &post.id, &p, title.as_str()), (&pp.creator_dir, &post.creator_id, &c, name)]
+        {
+            if let Err(e) = write_link_file(dir, stem, url, title) {
+                log::warn!("could not write link file in {}: {e}", dir.display());
+            }
+        }
+    }
+
+    /// One-time pass: link files for posts downloaded before link files
+    /// existed, next to the files already on disk. Returns posts handled.
+    pub fn backfill_link_files(&self) -> Result<usize> {
+        const KEY: &str = "linkfiles.backfilled";
+        let s = self.settings();
+        if !s.write_link_files || self.db.get_setting(KEY)?.is_some() {
+            return Ok(0);
+        }
+        let flat = s.post_template.trim().is_empty();
+        let rows: Vec<(String, String, String, String, String)> = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare(
+                "SELECT site, service, creator_id, post_id, MIN(dest) FROM library_files
+                 GROUP BY site, service, creator_id, post_id",
+            )?;
+            let rows = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            rows
+        };
+        let mut n = 0;
+        for (site, service, creator_id, post_id, dest) in rows {
+            let Ok(site) = SiteId::parse(&site) else { continue };
+            let Some(post_dir) = std::path::Path::new(&dest).parent().filter(|d| d.is_dir()) else { continue };
+            let creator_dir = if flat { Some(post_dir) } else { post_dir.parent() };
+            let title = self
+                .cached_post(site, &service, &creator_id, &post_id)
+                .ok()
+                .flatten()
+                .map(|p| p.title)
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| post_id.clone());
+            let link = crate::deeplink::post_link(site, &service, &creator_id, &post_id);
+            let _ = crate::deeplink::write_link_file(post_dir, &post_id, &link, &title);
+            if let Some(cd) = creator_dir {
+                let link = crate::deeplink::creator_link(site, &service, &creator_id);
+                let _ = crate::deeplink::write_link_file(cd, &creator_id, &link, &creator_id);
+            }
+            n += 1;
+        }
+        self.db.set_setting(KEY, &now().to_string())?;
+        Ok(n)
     }
 
     fn write_metadata(&self, post: &Post, creator_name: &str, path: &std::path::Path) -> Result<()> {

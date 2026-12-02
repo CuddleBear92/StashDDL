@@ -1072,6 +1072,21 @@ mod library_tests {
         }
         assert!(most <= 1, "ran {most} files at once");
         assert!(start.elapsed() >= Duration::from_millis(800), "no pause between files: {:?}", start.elapsed());
+        // Link files: "<post id>" in the post folder, "<creator id>" in the creator folder.
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if let Some(s) = p.file_stem() {
+                    out.push(s.to_string_lossy().into_owned());
+                }
+            }
+        }
+        let mut stems = Vec::new();
+        walk(&tmp.join("dl"), &mut stems);
+        assert!(stems.iter().any(|s| s == "L"), "no post link file: {stems:?}");
+        assert!(stems.iter().any(|s| s == "c1"), "no creator link file: {stems:?}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

@@ -111,6 +111,9 @@ pub struct PostPaths {
     pub post_dir: PathBuf,
     /// Where post.json goes.
     pub metadata: PathBuf,
+    /// The creator's folder (the post folder's parent, or the same folder
+    /// when posts aren't given folders of their own).
+    pub creator_dir: PathBuf,
 }
 
 pub fn post_paths(s: &Settings, post: &Post, creator_name: &str) -> PostPaths {
@@ -130,6 +133,7 @@ pub fn post_paths(s: &Settings, post: &Post, creator_name: &str) -> PostPaths {
     for c in render(&s.creator_template, &vars) {
         dir.push(c);
     }
+    let creator_dir = dir.clone();
     let post_parts = render(&s.post_template, &vars);
     let flat = post_parts.is_empty() || s.post_template.trim().is_empty();
     for c in &post_parts {
@@ -140,7 +144,7 @@ pub fn post_paths(s: &Settings, post: &Post, creator_name: &str) -> PostPaths {
     } else {
         dir.join("post.json")
     };
-    PostPaths { post_dir: dir, metadata }
+    PostPaths { post_dir: dir, metadata, creator_dir }
 }
 
 pub fn file_name(s: &Settings, post: &Post, file: &MediaFile, index: usize, count: usize) -> String {
