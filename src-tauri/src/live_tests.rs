@@ -571,3 +571,41 @@ mod link_resolution {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+mod devalue_live {
+    /// cum.st's public list pages load in the browser, but every
+    /// `__data.json` carries the server layout data in the same devalue
+    /// encoding that the (server-loaded) bookmark pages use.
+    #[tokio::test]
+    #[ignore]
+    async fn decodes_cumst_data_json() {
+        let client = reqwest::Client::builder().user_agent("StashDDL-test").build().unwrap();
+        let body: serde_json::Value = client.get("https://cum.st/creators/__data.json").send().await.unwrap().json().await.unwrap();
+        let nodes = crate::devalue::sveltekit_nodes(&body);
+        println!("layout node: {}", nodes[0]);
+        assert!(nodes[0].get("user").is_some(), "layout data decoded");
+        assert!(nodes[0]["banner"].is_object() || nodes[0]["banner"].is_null());
+    }
+}
+
+mod logins {
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::sites::{kemono, onlyhaven, SiteId};
+
+    /// Wrong credentials are rejected cleanly by each login path.
+    #[tokio::test]
+    #[ignore]
+    async fn wrong_passwords_are_rejected() {
+        let path = std::env::temp_dir().join(format!("stashddl-login-{}.db", std::process::id()));
+        let http = Http::new(Db::open(&path).unwrap()).unwrap();
+        for site in [SiteId::Pawchive, SiteId::Kemono] {
+            let e = kemono::login(&http, site, "zz_nobody_zz_stashddl", "wrong-password-123").await.unwrap_err();
+            println!("{site:?}: {e}");
+        }
+        let e = onlyhaven::login(&http, SiteId::Cumst, "zz_nobody_zz_stashddl", "wrong-password-123").await.unwrap_err();
+        println!("Cumst: {e}");
+        // Logged-out check reads the layout's user (null).
+        assert!(!onlyhaven::logged_in(&http, SiteId::Cumst).await.unwrap());
+    }
+}

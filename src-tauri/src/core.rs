@@ -172,6 +172,26 @@ pub struct ManagedCreator {
     pub stats: CreatorStats,
 }
 
+/// A creator favorited on a site (My creators > Site favorites).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteCreator {
+    pub creator: Creator,
+    pub followed: bool,
+}
+
+/// Per-site state of favorites reading.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoritesStatus {
+    pub site: SiteId,
+    pub logged_in: bool,
+    pub refreshed_at: i64,
+    pub creators: i64,
+    pub posts: i64,
+    pub error: Option<String>,
+}
+
 /// A downloaded post with its download state (Library page).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1905,6 +1925,14 @@ impl Core {
             Family::Kemono => kemono::login(&self.http, site, username, password).await?,
             Family::OnlyHaven => onlyhaven::login(&self.http, site, username, password).await?,
         };
+        if site.family() == Family::OnlyHaven {
+            // Make sure the session really works before saving it.
+            self.http.set_cookies(site, Some(cookies.clone()));
+            if !onlyhaven::logged_in(&self.http, site).await.unwrap_or(false) {
+                self.http.set_cookies(site, None);
+                return Err(Error::other("logged in, but the site doesn't recognise the session"));
+            }
+        }
         self.db.conn()?.execute(
             "INSERT INTO accounts (site, username, cookies, logged_in_at) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(site) DO UPDATE SET username = excluded.username, cookies = excluded.cookies,
@@ -1922,28 +1950,231 @@ impl Core {
     }
 
     pub async fn favorite_creators(&self, site: SiteId) -> Result<Vec<Creator>> {
-        match site.family() {
-            Family::Kemono => {
-                if !self.http.has_session(site) {
-                    return Err(Error::Unauthorized(site.label().into()));
+        if !self.http.has_session(site) {
+            return Err(Error::Unauthorized(site.label().into()));
+        }
+        let favs = match site.family() {
+            Family::Kemono => kemono::favorite_creators(&self.http, site).await?,
+            Family::OnlyHaven => onlyhaven::bookmarked_creators(&self.http, site).await?,
+        };
+        self.upsert_creators(&favs)?;
+        Ok(favs)
+    }
+
+    pub async fn favorite_posts(&self, site: SiteId) -> Result<Vec<Post>> {
+        if !self.http.has_session(site) {
+            return Err(Error::Unauthorized(site.label().into()));
+        }
+        let posts = match site.family() {
+            Family::Kemono => kemono::favorite_posts(&self.http, site).await?,
+            Family::OnlyHaven => onlyhaven::bookmarked_posts(&self.http, site).await?,
+        };
+        self.store_posts(&posts)?;
+        Ok(posts)
+    }
+
+    /// Re-read one site's favorites into the local list, then apply the
+    /// auto-follow / auto-download settings. Returns (creators, posts).
+    pub async fn refresh_favorites(self: &Arc<Self>, site: SiteId) -> Result<(usize, usize)> {
+        let key = format!("favorites:{}", site.as_str());
+        self.emit_job("favorites", key.clone(), format!("Reading {} favorites…", site.label()), false);
+        let result = async {
+            let creators = self.favorite_creators(site).await?;
+            let posts = self.favorite_posts(site).await?;
+            {
+                let mut conn = self.db.conn()?;
+                let tx = conn.transaction()?;
+                tx.execute("DELETE FROM site_favorites WHERE site = ?1", [site.as_str()])?;
+                {
+                    let mut st = tx.prepare(
+                        "INSERT OR REPLACE INTO site_favorites (site, kind, service, creator_id, post_id, position, data, fetched_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    )?;
+                    for (i, c) in creators.iter().enumerate() {
+                        st.execute(params![site.as_str(), "creator", c.service, c.id, "", i as i64, serde_json::to_string(c)?, now()])?;
+                    }
+                    for (i, p) in posts.iter().enumerate() {
+                        st.execute(params![site.as_str(), "post", p.service, p.creator_id, p.id, i as i64, serde_json::to_string(p)?, now()])?;
+                    }
                 }
-                let favs = kemono::favorite_creators(&self.http, site).await?;
-                self.upsert_creators(&favs)?;
-                Ok(favs)
+                tx.commit()?;
             }
-            Family::OnlyHaven => Err(Error::other(
-                "importing bookmarks from cum.st is not supported yet (its bookmark API is not public)",
-            )),
+            self.db.set_setting(&format!("favorites.{}.at", site.as_str()), &now().to_string())?;
+            self.db.set_setting(&format!("favorites.{}.error", site.as_str()), "")?;
+            Ok::<(usize, usize), Error>((creators.len(), posts.len()))
+        }
+        .await;
+        match &result {
+            Ok((c, p)) => {
+                self.emit_job("favorites", key, format!("{}: {c} favorite creators, {p} favorite posts", site.label()), true);
+                self.apply_favorite_automation(site).await;
+            }
+            Err(e) => {
+                let _ = self.db.set_setting(&format!("favorites.{}.error", site.as_str()), &e.to_string());
+                self.emit_job("favorites", key, format!("{} favorites: {e}", site.label()), true);
+            }
+        }
+        let _ = self.app.emit("favorites-changed", ());
+        result
+    }
+
+    /// Auto-follow favorite creators / auto-download favorite posts, if on.
+    async fn apply_favorite_automation(self: &Arc<Self>, site: SiteId) {
+        let s = self.settings();
+        if s.auto_follow_favorites {
+            if let Ok(list) = self.favorite_creator_list(Some(site), false) {
+                for f in list {
+                    let c = &f.creator;
+                    let _ = self.subscribe(site, &c.service, &c.id, s.auto_follow_backfill, true).await;
+                }
+            }
+        }
+        if s.auto_download_favorite_posts {
+            let _ = self.download_favorite_posts(Some(site)).await;
         }
     }
 
-    /// Follow every creator in the account's site favorites.
+    /// Sites whose favorites are due for a refresh (logged in, older than the interval).
+    pub fn favorites_due(&self) -> Vec<SiteId> {
+        let hours = self.settings().favorites_refresh_hours as i64;
+        SiteId::ALL
+            .into_iter()
+            .filter(|s| self.settings().site_enabled(*s) && self.http.has_session(*s))
+            .filter(|s| {
+                let at: i64 = self
+                    .db
+                    .get_setting(&format!("favorites.{}.at", s.as_str()))
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                now() - at >= hours * 3600
+            })
+            .collect()
+    }
+
+    pub fn favorites_status(&self) -> Result<Vec<FavoritesStatus>> {
+        let conn = self.db.conn()?;
+        let mut out = Vec::new();
+        for site in self.settings().ordered_sites() {
+            let count = |kind: &str| -> Result<i64> {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM site_favorites WHERE site = ?1 AND kind = ?2",
+                    params![site.as_str(), kind],
+                    |r| r.get(0),
+                )?)
+            };
+            let get = |k: &str| self.db.get_setting(&format!("favorites.{}.{k}", site.as_str())).ok().flatten();
+            out.push(FavoritesStatus {
+                site,
+                logged_in: self.http.has_session(site),
+                refreshed_at: get("at").and_then(|v| v.parse().ok()).unwrap_or(0),
+                creators: count("creator")?,
+                posts: count("post")?,
+                error: get("error").filter(|e| !e.is_empty()),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Favorited creators from all sites. Followed and blacklisted ones are
+    /// left out unless `include_followed`.
+    pub fn favorite_creator_list(&self, site: Option<SiteId>, include_followed: bool) -> Result<Vec<FavoriteCreator>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare(
+            "SELECT site, data FROM site_favorites WHERE kind = 'creator' AND (?1 IS NULL OR site = ?1) ORDER BY site, position",
+        )?;
+        let rows = st.query_map([site.map(|s| s.as_str())], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (site_s, data) = row?;
+            let Ok(site) = SiteId::parse(&site_s) else { continue };
+            if !self.settings().site_enabled(site) {
+                continue;
+            }
+            let Ok(mut c) = serde_json::from_str::<Creator>(&data) else { continue };
+            if self.is_blacklisted(site, &c.service, &c.id) {
+                continue;
+            }
+            let followed = self.is_subscribed(site, &c.service, &c.id)?;
+            if followed && !include_followed {
+                continue;
+            }
+            // Fresher name/images from the creator store when available.
+            if let Some(local) = self.local_creator(site, &c.service, &c.id)? {
+                c = local;
+            }
+            out.push(FavoriteCreator { creator: c, followed });
+        }
+        Ok(out)
+    }
+
+    /// Favorited posts from all sites, with their download state.
+    pub fn favorite_post_list(&self, site: Option<SiteId>) -> Result<Vec<LibraryPost>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare(
+            "SELECT site, data FROM site_favorites WHERE kind = 'post' AND (?1 IS NULL OR site = ?1) ORDER BY site, position",
+        )?;
+        let rows = st.query_map([site.map(|s| s.as_str())], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (site_s, data) = row?;
+            let Ok(site) = SiteId::parse(&site_s) else { continue };
+            if !self.settings().site_enabled(site) {
+                continue;
+            }
+            let Ok(mut post) = serde_json::from_str::<Post>(&data) else { continue };
+            if self.is_blacklisted(site, &post.service, &post.creator_id) {
+                continue;
+            }
+            if post.creator_name.is_none() {
+                post.creator_name = self.local_creator(site, &post.service, &post.creator_id)?.map(|c| c.display_name.unwrap_or(c.name));
+            }
+            let state = self
+                .post_download_states(site, &post.service, &post.creator_id, std::slice::from_ref(&post.id))?
+                .into_iter()
+                .next();
+            out.push(LibraryPost { post, state, last_download: 0 });
+        }
+        Ok(out)
+    }
+
+    /// Follow every favorited creator not followed yet. Returns how many.
+    pub async fn follow_all_favorites(self: &Arc<Self>, backfill: bool) -> Result<usize> {
+        let list = self.favorite_creator_list(None, false)?;
+        let mut n = 0;
+        for f in &list {
+            let c = &f.creator;
+            if self.subscribe(c.site, &c.service, &c.id, backfill, true).await.is_ok() {
+                n += 1;
+            }
+        }
+        let _ = self.app.emit("favorites-changed", ());
+        Ok(n)
+    }
+
+    /// Queue every favorited post that isn't fully downloaded. Returns files queued.
+    pub async fn download_favorite_posts(self: &Arc<Self>, site: Option<SiteId>) -> Result<usize> {
+        let mut files = 0;
+        for lp in self.favorite_post_list(site)? {
+            let p = &lp.post;
+            if lp.state.as_ref().is_some_and(|s| s.state == "complete") {
+                continue;
+            }
+            if let Ok(n) = self.download_post(p.site, &p.service, &p.creator_id, &p.id).await {
+                files += n;
+            }
+        }
+        Ok(files)
+    }
+
+    /// Follow every creator in one site's favorites (Accounts page).
     pub async fn import_favorites(self: &Arc<Self>, site: SiteId, backfill: bool) -> Result<usize> {
-        let favs = self.favorite_creators(site).await?;
+        self.refresh_favorites(site).await?;
         let mut added = 0;
-        for c in &favs {
-            if !self.is_subscribed(site, &c.service, &c.id)? && !self.is_blacklisted(site, &c.service, &c.id) {
-                self.subscribe(site, &c.service, &c.id, backfill, true).await?;
+        for f in self.favorite_creator_list(Some(site), false)? {
+            let c = &f.creator;
+            if self.subscribe(site, &c.service, &c.id, backfill, true).await.is_ok() {
                 added += 1;
             }
         }
@@ -1967,5 +2198,82 @@ pub fn library_file_ok(dest: &str, size: Option<i64>) -> bool {
             _ => m.len() > 0,
         },
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod favorites_tests {
+    use std::sync::Arc;
+
+    use r2d2_sqlite::rusqlite::params;
+
+    use super::Core;
+    use crate::db::{now, Db};
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::{Creator, SiteId};
+
+    fn creator(id: &str) -> Creator {
+        Creator {
+            site: SiteId::Pawchive,
+            service: "patreon".into(),
+            id: id.into(),
+            name: format!("Creator {id}"),
+            display_name: None,
+            avatar_url: None,
+            banner_url: None,
+            avatar_thumbhash: None,
+            indexed: 0,
+            updated: 0,
+            favorited: 0,
+            post_count: None,
+        }
+    }
+
+    #[test]
+    fn favorites_list_hides_followed_and_blacklisted() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-fav-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(&tmp)));
+        let conn = db.conn().unwrap();
+        for (i, id) in ["a", "b", "c"].iter().enumerate() {
+            conn.execute(
+                "INSERT INTO site_favorites (site, kind, service, creator_id, post_id, position, data, fetched_at)
+                 VALUES ('pawchive', 'creator', 'patreon', ?1, '', ?2, ?3, ?4)",
+                params![id, i as i64, serde_json::to_string(&creator(id)).unwrap(), now()],
+            )
+            .unwrap();
+        }
+        assert_eq!(core.favorite_creator_list(None, false).unwrap().len(), 3);
+
+        // Following "a" takes it off the list (but it's still a favorite).
+        conn.execute(
+            "INSERT INTO subscriptions (site, service, creator_id, name, created_at) VALUES ('pawchive', 'patreon', 'a', 'A', ?1)",
+            [now()],
+        )
+        .unwrap();
+        let list = core.favorite_creator_list(None, false).unwrap();
+        assert_eq!(list.iter().map(|f| f.creator.id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        let all = core.favorite_creator_list(None, true).unwrap();
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().find(|f| f.creator.id == "a").unwrap().followed);
+
+        // Blacklisted creators never show.
+        conn.execute(
+            "INSERT INTO blacklist (site, service, creator_id, name, added_at) VALUES ('pawchive', 'patreon', 'c', 'C', ?1)",
+            [now()],
+        )
+        .unwrap();
+        core.load_blacklist().unwrap();
+        assert_eq!(core.favorite_creator_list(None, false).unwrap().len(), 1);
+
+        let st = core.favorites_status().unwrap();
+        let paw = st.iter().find(|s| s.site == SiteId::Pawchive).unwrap();
+        assert_eq!((paw.creators, paw.posts, paw.logged_in), (3, 0, false));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

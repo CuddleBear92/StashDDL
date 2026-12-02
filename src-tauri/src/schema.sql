@@ -181,3 +181,17 @@ CREATE TABLE IF NOT EXISTS link_cache (
     resolved_at INTEGER NOT NULL,
     PRIMARY KEY (site, url)
 ) WITHOUT ROWID;
+
+-- Favorites/bookmarks read from the logged-in accounts on each site.
+-- kind: 'creator' (post_id = '') or 'post'. data: the creator or post as JSON.
+CREATE TABLE IF NOT EXISTS site_favorites (
+    site       TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    post_id    TEXT NOT NULL DEFAULT '',
+    position   INTEGER NOT NULL DEFAULT 0,
+    data       TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    PRIMARY KEY (site, kind, service, creator_id, post_id)
+) WITHOUT ROWID;

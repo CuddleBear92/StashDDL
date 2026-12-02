@@ -303,3 +303,68 @@ pub async fn login(http: &Http, site: SiteId, username: &str, password: &str) ->
     }
     Ok(cookies)
 }
+
+/// Bookmarks of the logged-in account. cum.st has no JSON API for these; its
+/// account pages (/account/bookmarks/{creators,posts,messages}) are loaded
+/// on the server and their data is read from SvelteKit's `__data.json`.
+/// `kind`: "creators" | "posts" | "messages". Experimental: written against
+/// the site's code, not tested with a real account.
+async fn bookmark_pages(http: &Http, site: SiteId, kind: &str) -> Result<Vec<Value>> {
+    let key = match kind {
+        "creators" => "creators",
+        "messages" => "dms",
+        _ => "posts",
+    };
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for page in 1..=200 {
+        let url = format!("{}/account/bookmarks/{kind}/__data.json?page={page}", http.base(site));
+        let r = http.api(site, reqwest::Method::GET, &url, None).await?;
+        let body: Value = r.json().await?;
+        if body.get("type").and_then(|t| t.as_str()) == Some("redirect") {
+            return Err(Error::Unauthorized(site.label().into()));
+        }
+        let nodes = crate::devalue::sveltekit_nodes(&body);
+        let items: Vec<Value> = nodes
+            .iter()
+            .find_map(|n| crate::devalue::find_array(n, key))
+            .cloned()
+            .unwrap_or_default();
+        let mut new = 0;
+        for it in items {
+            let id = format!("{}:{}", s(&it, "service").unwrap_or_default(), s(&it, "id").unwrap_or_default());
+            if seen.insert(id) {
+                out.push(it);
+                new += 1;
+            }
+        }
+        if new == 0 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+pub async fn bookmarked_creators(http: &Http, site: SiteId) -> Result<Vec<Creator>> {
+    Ok(bookmark_pages(http, site, "creators").await?.iter().filter_map(|c| parse_creator(http, site, c)).collect())
+}
+
+/// Bookmarked posts and DMs (DM ids get the `dm-` prefix).
+pub async fn bookmarked_posts(http: &Http, site: SiteId) -> Result<Vec<Post>> {
+    let mut out: Vec<Post> = bookmark_pages(http, site, "posts")
+        .await?
+        .iter()
+        .filter_map(|p| parse_post(http, site, p, None, false, false))
+        .collect();
+    if let Ok(dms) = bookmark_pages(http, site, "messages").await {
+        out.extend(dms.iter().filter_map(|p| parse_post(http, site, p, None, false, true)));
+    }
+    Ok(out)
+}
+
+/// Whether the stored session is still logged in (layout data has a user).
+pub async fn logged_in(http: &Http, site: SiteId) -> Result<bool> {
+    let r = http.api(site, reqwest::Method::GET, &format!("{}/__data.json", http.base(site)), None).await?;
+    let body: Value = r.json().await?;
+    Ok(crate::devalue::sveltekit_nodes(&body).first().is_some_and(|n| !n["user"].is_null()))
+}

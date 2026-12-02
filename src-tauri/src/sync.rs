@@ -14,6 +14,10 @@ pub fn spawn_scheduler(core: Arc<Core>) {
             let force = first && core.settings().sync_on_startup;
             first = false;
             run_due(&core, force).await;
+            // Site favorites/bookmarks, every few hours per logged-in site.
+            for site in core.favorites_due() {
+                let _ = core.refresh_favorites(site).await;
+            }
             tokio::select! {
                 _ = core.sync_wake.notified() => {}
                 _ = tokio::time::sleep(Duration::from_secs(60)) => {}

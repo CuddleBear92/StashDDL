@@ -134,6 +134,39 @@ export function SettingsPage() {
       <SitesCard s={s} set={set} />
 
       <section className="card">
+        <h2>Site favorites</h2>
+        <p className="muted small">
+          Favorites and bookmarks are read from every site you're logged in to (Accounts page) and listed under My
+          creators → ★ Site favorites.
+        </p>
+        <label>
+          Re-read favorites every (hours)
+          <input type="number" min={1} max={168} value={s.favoritesRefreshHours} onChange={(e) => set("favoritesRefreshHours", +e.target.value)} />
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={s.autoFollowFavorites} onChange={(e) => set("autoFollowFavorites", e.target.checked)} />
+          Automatically follow creators I favorite on a site
+        </label>
+        <label className="check" style={{ marginLeft: 24 }}>
+          <input
+            type="checkbox"
+            disabled={!s.autoFollowFavorites}
+            checked={s.autoFollowBackfill}
+            onChange={(e) => set("autoFollowBackfill", e.target.checked)}
+          />
+          …and download their existing posts too (can be very large)
+        </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={s.autoDownloadFavoritePosts}
+            onChange={(e) => set("autoDownloadFavoritePosts", e.target.checked)}
+          />
+          Automatically download posts I favorite on a site
+        </label>
+      </section>
+
+      <section className="card">
         <h2>Site addresses</h2>
         <p className="muted small">These sites change domains now and then. Override the address here if one moves.</p>
         {sites.data?.map((site) => (

@@ -1,6 +1,7 @@
 mod commands;
 mod core;
 mod db;
+mod devalue;
 mod download;
 mod error;
 mod health;
@@ -104,6 +105,12 @@ pub fn run() {
             commands::creator_library_posts,
             commands::check_site,
             commands::resolve_links,
+            commands::favorites_status,
+            commands::refresh_favorites,
+            commands::favorite_creators_list,
+            commands::favorite_posts_list,
+            commands::follow_all_favorites,
+            commands::download_favorite_posts,
             commands::creator_stats,
             commands::refresh_creator_posts,
             commands::install_update,

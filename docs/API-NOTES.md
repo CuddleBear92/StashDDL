@@ -55,13 +55,22 @@ on the id.
 - `previewThumbhash` and `avatarThumbhash` are base64 [ThumbHash](https://evanw.github.io/thumbhash/)
   values. The UI decodes them into placeholders.
 - Login is Better Auth: `POST /api/auth/sign-in/username {username, password}` sets a session cookie.
-  A bad login gives 401 `{"code":"INVALID_USERNAME_OR_PASSWORD"}`. Bookmarks live behind SvelteKit
-  routes (`/account/bookmarks`) and have no documented JSON API.
+  A bad login gives 401 `{"code":"INVALID_USERNAME_OR_PASSWORD"}`. `/{base}/__data.json` has the
+  layout's `user` (null when the session isn't recognised).
+- Bookmarks: `/api/v1/bookmarks?keys=1` returns keys only. Full data comes from the server-loaded
+  SvelteKit pages `/account/bookmarks/{creators,posts,messages}/__data.json?page=N`, encoded with
+  [devalue](https://github.com/Rich-Harris/devalue) (`src-tauri/src/devalue.rs`). A logged-out
+  request returns `{"type":"redirect"}`. The arrays sit under `creators`, `posts` and `dms`. This
+  hasn't been tested with a real account (experimental).
 
 ## Pawchive: pawchive.pw (pawchive.st redirects here)
 
 A Kemono-framework clone (patreon, fanbox; ~100k creators). Same `/api/v1` routes as Kemono, plus
 some differences:
+
+- Login is the HTML form `POST /account/login` (username, password, location). Success is a 302 away
+  from `/account/login` that sets a `session` cookie; failure redirects back to the login page.
+  Favorites then use the Kemono API (`/api/v1/account/favorites?type=artist|post`).
 
 - No `Accept: text/css` requirement. `GET /api/v1/posts` returns a plain array, not
   `{count, posts}`.

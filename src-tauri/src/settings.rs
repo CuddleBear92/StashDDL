@@ -43,6 +43,14 @@ pub struct Settings {
     pub hidden_services: Vec<String>,
     /// Order of sites in the sidebar (site ids); sites not listed go last.
     pub site_order: Vec<String>,
+    /// How often site favorites/bookmarks are re-read (hours).
+    pub favorites_refresh_hours: u64,
+    /// Follow creators favorited on a site automatically.
+    pub auto_follow_favorites: bool,
+    /// When auto-following, also download their existing posts.
+    pub auto_follow_backfill: bool,
+    /// Download posts favorited on a site automatically.
+    pub auto_download_favorite_posts: bool,
 }
 
 impl Default for Settings {
@@ -64,6 +72,10 @@ impl Default for Settings {
             disabled_sites: Vec::new(),
             hidden_services: Vec::new(),
             site_order: Vec::new(),
+            favorites_refresh_hours: 6,
+            auto_follow_favorites: false,
+            auto_follow_backfill: false,
+            auto_download_favorite_posts: false,
         }
     }
 }
@@ -106,6 +118,7 @@ impl Settings {
         }
         s.max_concurrent_downloads = s.max_concurrent_downloads.clamp(1, 16);
         s.sync_interval_minutes = s.sync_interval_minutes.max(5);
+        s.favorites_refresh_hours = s.favorites_refresh_hours.clamp(1, 168);
         Ok(s)
     }
 

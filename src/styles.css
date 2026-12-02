@@ -337,3 +337,8 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   content: "↪ in app"; font-size: 10px; margin-left: 5px; padding: 1px 5px; border-radius: 999px;
   background: var(--accent); color: #fff; vertical-align: 2px;
 }
+
+.fav-list { display: flex; flex-direction: column; }
+.fav-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px; border-bottom: 1px solid var(--line); }
+.fav-row:hover { background: var(--bg-2); }
+.favorites-head { margin-bottom: 0; }

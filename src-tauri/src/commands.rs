@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::State;
 
-use crate::core::{AccountInfo, BlacklistEntry, Core, CreatorStats, LibraryCreator, LibraryPost, ManagedCreator, IndexStatus, LocalFile, PostDownloadState, Subscription};
+use crate::core::{AccountInfo, BlacklistEntry, Core, CreatorStats, FavoriteCreator, FavoritesStatus, LibraryCreator, LibraryPost, ManagedCreator, IndexStatus, LocalFile, PostDownloadState, Subscription};
 use crate::download::{self, DownloadRow, QueueSummary};
 use crate::error::Result;
 use crate::settings::Settings;
@@ -541,4 +541,48 @@ pub async fn resolve_links(core: S<'_>, site_id: String, creator_id: String, url
         out.push(ResolvedLink { url, target });
     }
     Ok(out)
+}
+
+// ---- site favorites ------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn favorites_status(core: S<'_>) -> Result<Vec<FavoritesStatus>> {
+    core.favorites_status()
+}
+
+/// Re-read favorites from one site, or from every logged-in site.
+#[tauri::command]
+pub async fn refresh_favorites(core: S<'_>, site_id: Option<String>) -> Result<()> {
+    let core = core.inner().clone();
+    let sites: Vec<SiteId> = match opt_site(site_id)? {
+        Some(s) => vec![s],
+        None => SiteId::ALL.into_iter().filter(|s| core.http.has_session(*s) && core.settings().site_enabled(*s)).collect(),
+    };
+    for s in sites {
+        let _ = core.refresh_favorites(s).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn favorite_creators_list(core: S<'_>, include_followed: Option<bool>) -> Result<Vec<FavoriteCreator>> {
+    core.favorite_creator_list(None, include_followed.unwrap_or(false))
+}
+
+#[tauri::command]
+pub async fn favorite_posts_list(core: S<'_>) -> Result<Vec<LibraryPost>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.favorite_post_list(None))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn follow_all_favorites(core: S<'_>, backfill: bool) -> Result<usize> {
+    core.inner().follow_all_favorites(backfill).await
+}
+
+#[tauri::command]
+pub async fn download_favorite_posts(core: S<'_>) -> Result<usize> {
+    core.inner().download_favorite_posts(None).await
 }

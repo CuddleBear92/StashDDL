@@ -321,6 +321,9 @@ pub async fn post_with_ttl(
 }
 
 pub async fn login(http: &Http, site: SiteId, username: &str, password: &str) -> Result<String> {
+    if site.form_login() {
+        return form_login(http, site, username, password).await;
+    }
     let url = api(http, site, "/authentication/login");
     let cookies = http
         .post_for_cookies(site, &url, &json!({ "username": username, "password": password }))
@@ -329,6 +332,47 @@ pub async fn login(http: &Http, site: SiteId, username: &str, password: &str) ->
         return Err(Error::other("login succeeded but no session cookie was returned"));
     }
     Ok(cookies)
+}
+
+/// Pawchive: POST the website's login form. A wrong password redirects back
+/// to the login page; a right one redirects on and sets the `session` cookie.
+async fn form_login(http: &Http, site: SiteId, username: &str, password: &str) -> Result<String> {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("StashDDL/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let r = client
+        .post(format!("{}/account/login", http.base(site)))
+        .form(&[("username", username), ("password", password), ("location", "/artists")])
+        .send()
+        .await?;
+    let location = r
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let cookies: Vec<String> = r
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|v| v.split(';').next())
+        .map(|kv| kv.trim().to_string())
+        .filter(|kv| kv.starts_with("session="))
+        .collect();
+    if !r.status().is_redirection() || location.contains("/account/login") || cookies.is_empty() {
+        return Err(Error::Api { site: site.label().into(), status: 401, message: "username or password is incorrect".into() });
+    }
+    Ok(cookies.join("; "))
+}
+
+/// Favorite posts of the logged-in account.
+pub async fn favorite_posts(http: &Http, site: SiteId) -> Result<Vec<Post>> {
+    let v = http.get_json(site, &api(http, site, "/account/favorites?type=post"), None).await?;
+    Ok(v.as_array()
+        .map(|a| a.iter().filter_map(|p| parse_post(http, site, p, false)).collect())
+        .unwrap_or_default())
 }
 
 pub async fn favorite_creators(http: &Http, site: SiteId) -> Result<Vec<Creator>> {

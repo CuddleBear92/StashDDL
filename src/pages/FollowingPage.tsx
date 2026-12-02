@@ -8,8 +8,9 @@ import { Thumb } from "../components/Thumb";
 import { Ring } from "../components/Ring";
 import { notify } from "../components/Toasts";
 import { useCreatorMenu } from "../components/CreatorMenu";
+import { FavoritesView } from "../components/FavoritesView";
 
-type Filter = "all" | "following" | "notFollowing";
+type Filter = "all" | "following" | "notFollowing" | "favorites";
 type SortKey = "follow" | "name" | "posts" | "latest" | "downloaded" | "disk" | "total" | "checked" | "auto" | "on";
 
 const keyOf = (c: ManagedCreator) => `${c.site}:${c.service}:${c.creatorId}`;
@@ -111,7 +112,7 @@ export function FollowingPage() {
           <span className="muted small">
             {followedCount} followed · {all.length - followedCount} downloaded only · {totals.complete.toLocaleString()} of{" "}
             {totals.posts.toLocaleString()} posts downloaded · {formatBytes(totals.disk)} on disk · followed creators are checked
-            every {settings.data?.syncIntervalMinutes ?? "?"} min · <Link to="/accounts">import from site favorites</Link>
+            every {settings.data?.syncIntervalMinutes ?? "?"} min · <a className="link" onClick={() => setFilter("favorites")}>site favorites</a>
           </span>
         </div>
         <div className="row gap wrap">
@@ -121,6 +122,7 @@ export function FollowingPage() {
                 ["all", `All (${all.length})`],
                 ["following", `Following (${followedCount})`],
                 ["notFollowing", `Not followed (${all.length - followedCount})`],
+                ["favorites", "★ Site favorites"],
               ] as [Filter, string][]
             ).map(([f, label]) => (
               <button key={f} className={filter === f ? "active" : ""} onClick={() => setFilter(f)}>
@@ -128,18 +130,21 @@ export function FollowingPage() {
               </button>
             ))}
           </div>
-          <input className="search" placeholder="Search creators…" value={q} onChange={(e) => setQ(e.target.value)} />
+          {filter !== "favorites" && (
+            <input className="search" placeholder="Search creators…" value={q} onChange={(e) => setQ(e.target.value)} />
+          )}
         </div>
       </header>
 
-      {data.isLoading && <div className="muted pad"><span className="spinner" /> Reading your library…</div>}
-      {data.data && all.length === 0 && (
+      {filter === "favorites" && <FavoritesView />}
+      {filter !== "favorites" && data.isLoading && <div className="muted pad"><span className="spinner" /> Reading your library…</div>}
+      {filter !== "favorites" && data.data && all.length === 0 && (
         <div className="empty">
           Nothing here yet. Follow a creator or download something, or import your favorites from the{" "}
           <Link to="/accounts">Accounts</Link> page.
         </div>
       )}
-      {rows.length > 0 && (
+      {filter !== "favorites" && rows.length > 0 && (
         <div className="follow-list">
           <div className="follow-row follow-head muted small">
             {header("follow", "Follow", "Sort by follow state")}
@@ -172,7 +177,7 @@ export function FollowingPage() {
           ))}
         </div>
       )}
-      {data.data && all.length > 0 && rows.length === 0 && <div className="empty">No creators match.</div>}
+      {filter !== "favorites" && data.data && all.length > 0 && rows.length === 0 && <div className="empty">No creators match.</div>}
     </div>
   );
 }

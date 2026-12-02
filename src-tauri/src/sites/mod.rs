@@ -116,9 +116,14 @@ impl SiteId {
         matches!(self, SiteId::Kemono | SiteId::Coomer)
     }
 
-    /// Has a login we know how to use (Pawchive has no Kemono-style login).
+    /// Has a login we know how to use.
     pub fn supports_login(self) -> bool {
-        !matches!(self, SiteId::Pawchive)
+        true
+    }
+
+    /// Logs in through the website's form (Pawchive) instead of a JSON API.
+    pub fn form_login(self) -> bool {
+        matches!(self, SiteId::Pawchive)
     }
 }
 

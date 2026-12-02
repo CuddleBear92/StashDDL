@@ -123,6 +123,24 @@ export interface Settings {
   hiddenServices: string[];
   /** Sidebar order of sites (ids). */
   siteOrder: string[];
+  favoritesRefreshHours: number;
+  autoFollowFavorites: boolean;
+  autoFollowBackfill: boolean;
+  autoDownloadFavoritePosts: boolean;
+}
+
+export interface FavoriteCreator {
+  creator: Creator;
+  followed: boolean;
+}
+
+export interface FavoritesStatus {
+  site: SiteId;
+  loggedIn: boolean;
+  refreshedAt: number;
+  creators: number;
+  posts: number;
+  error: string | null;
 }
 
 export interface LibraryCreator {
@@ -401,6 +419,12 @@ export const api = {
       "resolve_links",
       { siteId, creatorId, urls },
     ),
+  favoritesStatus: () => invoke<FavoritesStatus[]>("favorites_status"),
+  refreshFavorites: (siteId?: SiteId) => invoke<void>("refresh_favorites", { siteId: siteId ?? null }),
+  favoriteCreators: (includeFollowed = false) => invoke<FavoriteCreator[]>("favorite_creators_list", { includeFollowed }),
+  favoritePosts: () => invoke<LibraryPost[]>("favorite_posts_list"),
+  followAllFavorites: (backfill: boolean) => invoke<number>("follow_all_favorites", { backfill }),
+  downloadFavoritePosts: () => invoke<number>("download_favorite_posts"),
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   setPortable: (portable: boolean) => invoke<void>("set_portable", { portable }),
   cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string }>("cache_info"),

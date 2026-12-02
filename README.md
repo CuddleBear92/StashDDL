@@ -58,8 +58,12 @@ a location you choose.
 - **Following**: follow a creator with or without its back catalogue. A scheduler checks followed
   creators every N minutes, pages back until it reaches posts it has already handled, and queues the
   new ones.
-- **Accounts**: log in to each site. On Kemono and Coomer you can import your site favorites as
-  follows.
+- **Accounts**: log in to each site (Kemono, Coomer, cum.st and Pawchive).
+- **Site favorites** (My creators → ★ Site favorites): favorite creators and posts from every site
+  you're logged in to, in one list, re-read every few hours. Follow creators one at a time or all at
+  once; once followed, a creator leaves the list. Favorite posts show their download state and can
+  all be downloaded at once. Settings can auto-follow new favorite creators (optionally with their
+  back catalogue) and auto-download new favorite posts.
 - **Folder templates** (defaults):
   - Creator folder: `{site}/{service}/{creator}`
   - Post folder: `{date} {title} [{post_id}]`
@@ -98,12 +102,12 @@ a location you choose.
 
 ## Sites
 
-| Site       | Backend          | Creator search            | Login                           | Favorites import |
-|------------|------------------|---------------------------|---------------------------------|------------------|
-| kemono.cr  | Kemono API       | local index (full mirror) | `/api/v1/authentication/login`  | yes              |
-| coomer.st  | Kemono API       | local index (full mirror) | `/api/v1/authentication/login`  | yes              |
-| cum.st     | OnlyHaven API    | live API search           | Better Auth `/api/auth/...`     | not yet          |
-| pawchive.pw| Kemono API clone | local index (full mirror) | none                            | –                |
+| Site       | Backend          | Creator search            | Login                           | Favorites                     |
+|------------|------------------|---------------------------|---------------------------------|-------------------------------|
+| kemono.cr  | Kemono API       | local index (full mirror) | `/api/v1/authentication/login`  | `/api/v1/account/favorites`   |
+| coomer.st  | Kemono API       | local index (full mirror) | `/api/v1/authentication/login`  | `/api/v1/account/favorites`   |
+| cum.st     | OnlyHaven API    | live API search           | Better Auth `/api/auth/...`     | bookmark pages (experimental) |
+| pawchive.pw| Kemono API clone | local index (full mirror) | `/account/login` form           | `/api/v1/account/favorites`   |
 
 cum.st does **not** run the Kemono framework. It has its own public, read-only API
 ([OpenAPI spec](https://cum.st/swagger/openapi.yaml)) with a different data model. Both are mapped to
@@ -214,10 +218,10 @@ or both in `StashDDL-data/` next to the app in portable mode.
 
 ## Known gaps
 
-- **cum.st bookmark import**: the bookmark endpoints aren't in the public API. It needs a logged-in
-  account to work them out.
+- **cum.st bookmarks** aren't in the public API. They're read from the site's own bookmark pages
+  (`/account/bookmarks/*/__data.json`, SvelteKit's devalue format), which can change without notice.
 - **Login** has been checked only against each site's "wrong password" response. A real login and
-  favorites import still need testing with real accounts.
+  reading favorites still need testing with real accounts.
 - Kemono **Discord** "creators" use a separate channel API and aren't supported. DMs, fancards and
   announcements aren't downloaded either.
 - In large backfills (more than 25 new posts), `post.json` holds the feed preview text, not the full

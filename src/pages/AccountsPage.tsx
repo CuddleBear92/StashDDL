@@ -78,9 +78,11 @@ function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo 
                 Follow all favorites
               </button>
             </div>
-          ) : (
-            <p className="muted small">Importing bookmarks from this site isn't supported yet.</p>
-          )}
+          ) : null}
+          <p className="muted small">
+            All favorites, creators and posts, are listed under <b>My creators → ★ Site favorites</b>.
+            {site.id === "cumst" && " Reading cum.st bookmarks is experimental."}
+          </p>
           <button className="btn ghost" onClick={() => logout.mutate()}>
             Log out
           </button>
