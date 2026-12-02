@@ -147,7 +147,8 @@ jobs:
           dir=src-tauri/target/universal-apple-darwin/release/bundle/macos
           for f in "$dir"/*.app.tar.gz "$dir"/*.app.tar.gz.sig; do
             [ -e "$f" ] || continue
-            mv "$f" "$dir/StashDDL_${VERSION}_universal.${f#*.app.}"
+            # StashDDL.app.tar.gz(.sig) -> StashDDL_<v>_universal.app.tar.gz(.sig)
+            mv "$f" "$dir/StashDDL_${VERSION}_universal.app.${f#*.app.}"
           done
           ls -la "$dir"
 
