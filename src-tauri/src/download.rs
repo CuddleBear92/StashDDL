@@ -230,6 +230,9 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                    done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?2 WHERE id = ?1",
                 params![job.id, now(), size],
             )?;
+            // Hand this connection back first: holding one while taking
+            // another can starve the pool when many files finish at once.
+            drop(conn);
             core.record_in_library(job.id)?;
         }
         // Paused or removed by the user: the command already set the status.

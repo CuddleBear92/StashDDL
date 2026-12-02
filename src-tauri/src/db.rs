@@ -29,7 +29,7 @@ pub struct Db {
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let manager = SqliteConnectionManager::file(path).with_init(|c| c.execute_batch(PRAGMAS));
-        let pool = Pool::builder().max_size(8).build(manager)?;
+        let pool = Pool::builder().max_size(16).build(manager)?;
         let db = Db { pool };
         db.migrate()?;
         Ok(db)

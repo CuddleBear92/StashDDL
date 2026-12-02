@@ -351,7 +351,7 @@ impl Core {
                 |r| r.get(0),
             )
             .optional()?
-            .or(self.local_creator(site, service, id)?.map(|c| c.name))
+            .or(self.local_creator_on(&conn, site, service, id)?.map(|c| c.name))
             .unwrap_or_else(|| id.to_string());
         let mut s = self.settings();
         s.download_root = storage::absolute_root(&self.dirs, &s.download_root).to_string_lossy().into_owned();
@@ -493,7 +493,12 @@ impl Core {
     }
 
     pub fn local_creator(&self, site: SiteId, service: &str, id: &str) -> Result<Option<Creator>> {
-        let conn = self.db.conn()?;
+        self.local_creator_on(&self.db.conn()?, site, service, id)
+    }
+
+    /// `local_creator` on a connection the caller already holds (taking a
+    /// second one while holding the first can starve the pool).
+    pub fn local_creator_on(&self, conn: &crate::db::Conn, site: SiteId, service: &str, id: &str) -> Result<Option<Creator>> {
         let sql = format!("SELECT {CREATOR_COLS} FROM creators c WHERE c.site = ?1 AND c.service = ?2 AND c.id = ?3");
         Ok(conn
             .query_row(&sql, params![site.as_str(), service, id], |r| self.row_to_creator(r))
@@ -708,9 +713,11 @@ impl Core {
     }
 
     fn cached_post(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Option<Post>> {
-        Ok(self
-            .db
-            .conn()?
+        Self::cached_post_on(&self.db.conn()?, site, service, creator_id, post_id)
+    }
+
+    fn cached_post_on(conn: &crate::db::Conn, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Option<Post>> {
+        Ok(conn
             .query_row(
                 "SELECT data FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
                 params![site.as_str(), service, creator_id, post_id],
@@ -856,7 +863,17 @@ impl Core {
         creator_id: &str,
         post_ids: &[String],
     ) -> Result<Vec<PostDownloadState>> {
-        let conn = self.db.conn()?;
+        self.post_download_states_on(&self.db.conn()?, site, service, creator_id, post_ids)
+    }
+
+    pub fn post_download_states_on(
+        &self,
+        conn: &crate::db::Conn,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_ids: &[String],
+    ) -> Result<Vec<PostDownloadState>> {
         let mut count_st = conn.prepare_cached(
             "SELECT file_count FROM library_posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
         )?;
@@ -868,7 +885,7 @@ impl Core {
         for pid in post_ids {
             let key = params![site.as_str(), service, creator_id, pid];
             let file_count: Option<i64> = count_st.query_row(key, |r| r.get(0)).optional()?;
-            let local = self.library_for_post(&conn, site, service, creator_id, pid)?;
+            let local = self.library_for_post(conn, site, service, creator_id, pid)?;
             let full = local.iter().filter(|l| l.quality.is_none()).count() as i64;
             let full_urls: HashSet<&str> = local.iter().filter(|l| l.quality.is_none()).map(|l| l.url.as_str()).collect();
             // Lower-quality stand-ins for files whose original isn't on disk.
@@ -1098,6 +1115,7 @@ impl Core {
             }
         }
         tx.commit()?;
+        drop(conn);
         self.mark_handled(std::slice::from_ref(post))?;
         if added > 0 {
             self.dl_wake.notify_one();
@@ -1491,7 +1509,7 @@ impl Core {
         let mut out = Vec::new();
         for ((site_s, service, cid), a) in acc {
             let Ok(site) = SiteId::parse(&site_s) else { continue };
-            let creator = match self.local_creator(site, &service, &cid)? {
+            let creator = match self.local_creator_on(&conn, site, &service, &cid)? {
                 Some(c) => c,
                 None => {
                     // Not in the creator index: name from the download records.
@@ -1527,7 +1545,7 @@ impl Core {
                 continue;
             }
             out.push(LibraryCreator {
-                followed: self.is_subscribed(site, &service, &cid)?,
+                followed: self.is_subscribed_on(&conn, site, &service, &cid)?,
                 posts: a.posts.len() as i64,
                 files: a.files,
                 bytes: a.bytes,
@@ -1601,12 +1619,12 @@ impl Core {
         let mut matched = 0i64;
         for (site_s, service, cid, pid, last, title, cname) in all {
             let Ok(site) = SiteId::parse(&site_s) else { continue };
-            let state = self.post_download_states(site, &service, &cid, std::slice::from_ref(&pid))?.into_iter().next();
+            let state = self.post_download_states_on(&conn, site, &service, &cid, std::slice::from_ref(&pid))?.into_iter().next();
             // Only posts that still have something on disk.
             if state.as_ref().is_none_or(|s| s.done == 0) {
                 continue;
             }
-            let mut post = match self.cached_post(site, &service, &cid, &pid)? {
+            let mut post = match Self::cached_post_on(&conn, site, &service, &cid, &pid)? {
                 Some(p) => p,
                 None => Post {
                     site,
@@ -1631,7 +1649,7 @@ impl Core {
             };
             if post.creator_name.is_none() {
                 post.creator_name = self
-                    .local_creator(site, &service, &cid)?
+                    .local_creator_on(&conn, site, &service, &cid)?
                     .map(|c| c.display_name.unwrap_or(c.name))
                     .or(cname.clone());
             }
@@ -1728,7 +1746,7 @@ impl Core {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         st.posts_known = known;
-        let creator = self.local_creator(site, service, creator_id)?;
+        let creator = self.local_creator_on(&conn, site, service, creator_id)?;
         st.post_count = creator.as_ref().and_then(|c| c.post_count);
         st.latest_post = latest.filter(|t| *t > 0).or(creator.as_ref().map(|c| c.updated)).unwrap_or(0);
 
@@ -1866,9 +1884,11 @@ impl Core {
     }
 
     pub fn is_subscribed(&self, site: SiteId, service: &str, id: &str) -> Result<bool> {
-        Ok(self
-            .db
-            .conn()?
+        self.is_subscribed_on(&self.db.conn()?, site, service, id)
+    }
+
+    pub fn is_subscribed_on(&self, conn: &crate::db::Conn, site: SiteId, service: &str, id: &str) -> Result<bool> {
+        Ok(conn
             .prepare_cached("SELECT 1 FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3")?
             .exists(params![site.as_str(), service, id])?)
     }
@@ -2234,12 +2254,12 @@ impl Core {
             if self.is_blacklisted(site, &c.service, &c.id) {
                 continue;
             }
-            let followed = self.is_subscribed(site, &c.service, &c.id)?;
+            let followed = self.is_subscribed_on(&conn, site, &c.service, &c.id)?;
             if followed && !include_followed {
                 continue;
             }
             // Fresher name/images from the creator store when available.
-            if let Some(local) = self.local_creator(site, &c.service, &c.id)? {
+            if let Some(local) = self.local_creator_on(&conn, site, &c.service, &c.id)? {
                 c = local;
             }
             out.push(FavoriteCreator { creator: c, followed });
@@ -2266,10 +2286,10 @@ impl Core {
                 continue;
             }
             if post.creator_name.is_none() {
-                post.creator_name = self.local_creator(site, &post.service, &post.creator_id)?.map(|c| c.display_name.unwrap_or(c.name));
+                post.creator_name = self.local_creator_on(&conn, site, &post.service, &post.creator_id)?.map(|c| c.display_name.unwrap_or(c.name));
             }
             let state = self
-                .post_download_states(site, &post.service, &post.creator_id, std::slice::from_ref(&post.id))?
+                .post_download_states_on(&conn, site, &post.service, &post.creator_id, std::slice::from_ref(&post.id))?
                 .into_iter()
                 .next();
             out.push(LibraryPost { post, state, last_download: 0 });
