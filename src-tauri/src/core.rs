@@ -493,7 +493,13 @@ impl Core {
                 self.row_to_creator(r)
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(Page { has_more: q.offset + (items.len() as i64) < total, offset: q.offset, total: Some(total), items })
+        Ok(Page {
+            has_more: q.offset + (items.len() as i64) < total,
+            offset: q.offset,
+            next_offset: q.offset + items.len() as i64,
+            total: Some(total),
+            items,
+        })
     }
 
     pub async fn creator(&self, site: SiteId, service: &str, id: &str) -> Result<Creator> {
@@ -816,7 +822,7 @@ impl Core {
             if (stop_at_handled && all_known) || !page.has_more || n == 0 {
                 break;
             }
-            q.offset += n;
+            q.offset = page.next_offset;
         }
         Ok(out)
     }

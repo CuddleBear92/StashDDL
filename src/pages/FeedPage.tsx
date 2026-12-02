@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
-import { api, ref, type Post } from "../lib/api";
+import { api, ref, uniquePages, type Post } from "../lib/api";
 import { isSiteId, useSite } from "../lib/site";
 import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
@@ -20,9 +20,9 @@ export function FeedPage() {
     queryKey: ["feed", site, search, sort],
     queryFn: ({ pageParam }) => api.posts(site, { offset: pageParam, q: search || undefined, sort: sort || undefined }),
     initialPageParam: 0,
-    getNextPageParam: (last) => (last.hasMore ? last.offset + last.items.length : undefined),
+    getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
   });
-  const items = posts.data?.pages.flatMap((p) => p.items) ?? [];
+  const items = uniquePages(posts.data?.pages, (p) => `${p.service}:${p.creatorId}:${p.id}`);
   const dl = useMutation({
     mutationFn: (p: Post) => api.downloadPost(ref(p.site, p.service, p.creatorId), p.id),
     onSuccess: (n) => notify(n > 0 ? `Queued ${n} files` : "Already queued or downloaded"),

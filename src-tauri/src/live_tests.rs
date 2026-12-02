@@ -263,3 +263,45 @@ mod kemono_outage {
         assert!(crate::download::list(&core, None, 10, 0).unwrap().is_empty());
     }
 }
+
+mod blacklist_paging {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::{CreatorQuery, SiteId};
+
+    /// Blacklisting a creator on page 1 must not make page 2 repeat anyone.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn blacklist_does_not_duplicate_across_pages() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-blp-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, Settings::default(), crate::storage::Dirs::for_test(&tmp)));
+        let site = SiteId::Cumst;
+        let q = |offset| CreatorQuery { offset, limit: 50, ..Default::default() };
+
+        let p1 = core.search_creators(site, q(0)).await.unwrap();
+        let victim = p1.items[3].clone();
+        core.blacklist_add(site, &victim.service, &victim.id).await.unwrap();
+
+        let p1 = core.search_creators(site, q(0)).await.unwrap();
+        assert!(p1.items.iter().all(|c| c.id != victim.id), "blacklisted creator still listed");
+        println!("page 1: {} items, next_offset {} (old logic would use {})", p1.items.len(), p1.next_offset, p1.offset + p1.items.len() as i64);
+        let p2 = core.search_creators(site, q(p1.next_offset)).await.unwrap();
+        let ids: HashSet<_> = p1.items.iter().map(|c| (&c.service, &c.id)).collect();
+        let dups: Vec<_> = p2.items.iter().filter(|c| ids.contains(&(&c.service, &c.id))).map(|c| &c.name).collect();
+        assert!(dups.is_empty(), "duplicates across pages: {dups:?}");
+
+        let old = core.search_creators(site, q(p1.offset + p1.items.len() as i64)).await.unwrap();
+        let old_dups = old.items.iter().filter(|c| ids.contains(&(&c.service, &c.id))).count();
+        println!("with the old offset, page 2 would repeat {old_dups} creator(s)");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

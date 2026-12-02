@@ -205,7 +205,7 @@ pub async fn creator_posts(
         .as_array()
         .map(|a| a.iter().filter_map(|p| parse_post(http, site, p, false)).collect())
         .unwrap_or_default();
-    Ok(Page { has_more: items.len() as i64 >= PAGE_SIZE, offset: q.offset, total: None, items })
+    Ok(Page { has_more: items.len() as i64 >= PAGE_SIZE, offset: q.offset, next_offset: q.offset + items.len() as i64, total: None, items })
 }
 
 pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post>> {
@@ -223,6 +223,7 @@ pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post
     Ok(Page {
         has_more: items.len() as i64 >= PAGE_SIZE && total.is_none_or(|t| q.offset + PAGE_SIZE < t),
         offset: q.offset,
+        next_offset: q.offset + items.len() as i64,
         total,
         items,
     })

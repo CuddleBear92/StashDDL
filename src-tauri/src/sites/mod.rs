@@ -176,6 +176,9 @@ pub struct Post {
 pub struct Page<T> {
     pub items: Vec<T>,
     pub offset: i64,
+    /// Where the next page starts. Counted from what the site returned, so it
+    /// stays right when items are filtered out locally (blacklist).
+    pub next_offset: i64,
     pub total: Option<i64>,
     pub has_more: bool,
 }

@@ -171,6 +171,7 @@ fn post_page(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, off
     Page {
         has_more: items.len() as i64 >= PAGE_SIZE || (approximate && !items.is_empty()),
         offset,
+        next_offset: offset + items.len() as i64,
         total: if approximate { None } else { total },
         items,
     }
@@ -202,6 +203,7 @@ pub async fn search_creators(
     Ok(Page {
         has_more: total.map_or(items.len() as i64 >= n, |t| q.offset + (items.len() as i64) < t),
         offset: q.offset,
+        next_offset: q.offset + items.len() as i64,
         total,
         items,
     })

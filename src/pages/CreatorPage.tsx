@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, ref, type Post } from "../lib/api";
+import { api, ref, uniquePages, type Post } from "../lib/api";
 import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
 import { formatDate, formatRelative } from "../lib/media";
 import { Thumb } from "../components/Thumb";
@@ -42,9 +42,9 @@ export function CreatorPage() {
     queryFn: ({ pageParam }) =>
       api.creatorPosts(r, { offset: pageParam, q: search || undefined, mediaType: mediaType || undefined }),
     initialPageParam: 0,
-    getNextPageParam: (last) => (last.hasMore ? last.offset + last.items.length : undefined),
+    getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
   });
-  const items = posts.data?.pages.flatMap((p) => p.items) ?? [];
+  const items = uniquePages(posts.data?.pages, (p) => p.id);
   const states = usePostStates(items);
 
   const dlAll = useMutation({

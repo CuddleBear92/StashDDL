@@ -62,6 +62,8 @@ export interface Post {
 export interface Page<T> {
   items: T[];
   offset: number;
+  /** Where the next page starts (correct even when items were filtered out). */
+  nextOffset: number;
   total: number | null;
   hasMore: boolean;
 }
@@ -287,3 +289,19 @@ export const api = {
 };
 
 export const ref = (siteId: SiteId, service: string, creatorId: string): Ref => ({ siteId, service, creatorId });
+
+/** Flatten infinite-query pages, dropping repeats (feeds shift while paging). */
+export function uniquePages<T>(pages: Page<T>[] | undefined, key: (item: T) => string): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const p of pages ?? []) {
+    for (const item of p.items) {
+      const k = key(item);
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(item);
+      }
+    }
+  }
+  return out;
+}

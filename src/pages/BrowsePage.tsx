@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
+import { api, uniquePages } from "../lib/api";
 import { isSiteId, useSite } from "../lib/site";
 import { formatRelative } from "../lib/media";
 import { CreatorCard } from "../components/CreatorCard";
@@ -47,9 +47,9 @@ export function BrowsePage() {
     queryFn: ({ pageParam }) =>
       api.searchCreators(site, { q: dq, service: service || undefined, sort, offset: pageParam, limit: 60 }),
     initialPageParam: 0,
-    getNextPageParam: (last) => (last.hasMore ? last.offset + last.items.length : undefined),
+    getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
   });
-  const items = creators.data?.pages.flatMap((p) => p.items) ?? [];
+  const items = uniquePages(creators.data?.pages, (c) => `${c.service}:${c.id}`);
   const total = creators.data?.pages[0]?.total;
 
   return (
