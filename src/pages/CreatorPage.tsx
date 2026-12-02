@@ -54,7 +54,7 @@ export function CreatorPage() {
   });
   const dlPost = useMutation({
     mutationFn: (p: Post) => api.downloadPost(r, p.id),
-    onSuccess: (n) => notify(n > 0 ? `Queued ${n} files` : "Already queued or downloaded"),
+    onSuccess: (n) => notify(n > 0 ? `Queued ${n} file${n === 1 ? "" : "s"}` : "Nothing to download: everything is on disk or already in the queue"),
     onError: (e) => notify(String(e), "err"),
   });
 

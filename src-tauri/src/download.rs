@@ -65,6 +65,8 @@ pub struct DownloadRow {
     pub attempts: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Set when the file is in the library (playable from disk).
+    pub library_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -151,11 +153,14 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
     let conn = core.db.conn()?;
     match result {
         Ok(()) => {
+            // Record the real size of the finished file, then add it to the library.
+            let size = std::fs::metadata(&job.dest).map(|m| m.len() as i64).ok();
             conn.execute(
-                "UPDATE downloads SET status = 'done', error = NULL, done_bytes = COALESCE(total_bytes, done_bytes),
-                   updated_at = ?2 WHERE id = ?1",
-                params![job.id, now()],
+                "UPDATE downloads SET status = 'done', error = NULL, total_bytes = COALESCE(?3, total_bytes),
+                   done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?2 WHERE id = ?1",
+                params![job.id, now(), size],
             )?;
+            core.record_in_library(job.id)?;
         }
         // Paused or removed by the user: the command already set the status.
         Err(_) if cancelled => {
@@ -438,17 +443,18 @@ async fn finalize(job: &Job, part: &Path, hasher: Option<Sha256>) -> Result<()> 
 
 // ---- queue management used by commands -----------------------------------------
 
-const ROW_COLS: &str = "id, site, service, creator_id, creator_name, post_id, post_title, url, dest, name,
-                        total_bytes, done_bytes, status, error, attempts, created_at, updated_at";
+const ROW_COLS: &str = "d.id, d.site, d.service, d.creator_id, d.creator_name, d.post_id, d.post_title, d.url, d.dest, d.name,
+                        d.total_bytes, d.done_bytes, d.status, d.error, d.attempts, d.created_at, d.updated_at,
+                        (SELECT l.id FROM library_files l WHERE l.dest = d.dest LIMIT 1)";
 
 pub fn list(core: &Core, status: Option<&str>, limit: i64, offset: i64) -> Result<Vec<DownloadRow>> {
     let conn = core.db.conn()?;
     let order = match status {
-        Some("done") | Some("failed") => "updated_at DESC",
-        _ => "CASE status WHEN 'active' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END, priority DESC, id",
+        Some("done") | Some("failed") => "d.updated_at DESC",
+        _ => "CASE d.status WHEN 'active' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END, d.priority DESC, d.id",
     };
     let sql = format!(
-        "SELECT {ROW_COLS} FROM downloads WHERE (?1 IS NULL OR status = ?1) ORDER BY {order} LIMIT ?2 OFFSET ?3"
+        "SELECT {ROW_COLS} FROM downloads d WHERE (?1 IS NULL OR d.status = ?1) ORDER BY {order} LIMIT ?2 OFFSET ?3"
     );
     let mut st = conn.prepare(&sql)?;
     let rows = st.query_map(params![status, limit, offset], |r| {
@@ -470,6 +476,7 @@ pub fn list(core: &Core, status: Option<&str>, limit: i64, offset: i64) -> Resul
             attempts: r.get(14)?,
             created_at: r.get(15)?,
             updated_at: r.get(16)?,
+            library_id: r.get(17)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -707,6 +714,150 @@ mod flaky_server_tests {
         }
         // 3,000,000 bytes / 700 KB per connection = 5 connections.
         assert_eq!(hits.load(Ordering::SeqCst), 5);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+/// Offline test: what's downloaded is remembered across queue clears and
+/// sessions; complete vs partial posts; partial posts re-queue only what's missing.
+#[cfg(test)]
+mod library_tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::{MediaFile, MediaKind, Post, SiteId};
+
+    /// 200 KB for any path, except paths containing "missing" (404).
+    async fn server() -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    if req.lines().next().unwrap_or("").contains("missing") {
+                        let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        return;
+                    }
+                    let body = vec![42u8; 200 * 1024];
+                    let _ = sock
+                        .write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes())
+                        .await;
+                    let _ = sock.write_all(&body).await;
+                });
+            }
+        });
+        port
+    }
+
+    fn post(port: u16, id: &str, files: &[&str]) -> Post {
+        Post {
+            site: SiteId::Cumst,
+            service: "onlyfans".into(),
+            creator_id: "c1".into(),
+            creator_name: Some("Tester".into()),
+            id: id.into(),
+            title: format!("Post {id}"),
+            text: String::new(),
+            html: None,
+            published: 0,
+            added: 0,
+            files: files
+                .iter()
+                .map(|f| MediaFile {
+                    url: format!("http://127.0.0.1:{port}/{f}"),
+                    name: format!("{f}.bin"),
+                    kind: MediaKind::Other,
+                    thumb_url: None,
+                    thumbhash: None,
+                    sha256: None,
+                    size: None,
+                    width: None,
+                    height: None,
+                    duration_ms: None,
+                })
+                .collect(),
+            tags: vec![],
+            is_detail: true,
+            prev_id: None,
+            next_id: None,
+        }
+    }
+
+    fn core_for(tmp: &std::path::Path, app: &tauri::App<crate::core::Rt>) -> Arc<Core> {
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), write_metadata: false, ..Default::default() };
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(tmp)))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn library_survives_clear_and_restart() {
+        let port = server().await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let a = post(port, "A", &["a1", "a2"]);
+        let b = post(port, "B", &["b1", "missing-b2"]);
+
+        // Session 1: download both posts, then clear the whole queue.
+        {
+            let core = core_for(&tmp, &app);
+            crate::download::spawn_supervisor(core.clone());
+            assert_eq!(core.enqueue_post(&a, "Tester", 0).unwrap(), 2);
+            assert_eq!(core.enqueue_post(&b, "Tester", 0).unwrap(), 2);
+            let t = Instant::now();
+            loop {
+                let s = crate::download::summary(&core).unwrap();
+                if s.queued + s.active == 0 {
+                    assert_eq!((s.done, s.failed), (3, 1), "{s:?}");
+                    break;
+                }
+                assert!(t.elapsed() < Duration::from_secs(30), "{s:?}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            crate::download::clear_all(&core).unwrap();
+            assert!(crate::download::list(&core, None, 10, 0).unwrap().is_empty());
+        }
+
+        // Session 2: same database, empty queue.
+        let core = core_for(&tmp, &app);
+        let ids = vec!["A".to_string(), "B".to_string()];
+        let states = core.post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids).unwrap();
+        let st = |id: &str| states.iter().find(|s| s.post_id == id).unwrap().clone();
+        assert_eq!((st("A").state, st("A").done, st("A").total), ("complete", 2, 2));
+        assert_eq!((st("B").state, st("B").done, st("B").total), ("partial", 1, 2));
+
+        // Local playback still works for post A.
+        let local = core.local_files(SiteId::Cumst, "onlyfans", "c1", "A").unwrap();
+        assert_eq!(local.len(), 2);
+        assert!(crate::media::dest_for_id(&core, local[0].id).is_some());
+
+        // "Download all": complete posts are skipped, partial ones retry only what's missing.
+        assert!(core.post_complete(&a).unwrap());
+        assert!(!core.post_complete(&b).unwrap());
+        assert_eq!(core.enqueue_post(&a, "Tester", 0).unwrap(), 0);
+        assert_eq!(core.enqueue_post(&b, "Tester", 0).unwrap(), 1);
+        let rows = crate::download::list(&core, None, 10, 0).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "missing-b2.bin");
+
+        // A file deleted from disk no longer counts.
+        std::fs::remove_file(&local[0].dest).unwrap();
+        let states = core.post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids).unwrap();
+        let a_state = states.iter().find(|s| s.post_id == "A").unwrap();
+        assert_eq!((a_state.state, a_state.done), ("partial", 1));
+        assert_eq!(core.enqueue_post(&a, "Tester", 0).unwrap(), 1);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

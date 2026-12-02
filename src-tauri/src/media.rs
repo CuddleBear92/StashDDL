@@ -6,9 +6,9 @@
 //! custom URL schemes don't reach them reliably on every platform, so plain
 //! HTTP is used instead.
 //!
-//! URLs look like `http://127.0.0.1:<port>/<token>/<download id>`. The random
-//! token keeps other local programs and web pages out, and only `done` rows of
-//! the downloads table can be served, so no arbitrary paths are exposed.
+//! URLs look like `http://127.0.0.1:<port>/<token>/<library id>`. The random
+//! token keeps other local programs and web pages out, and only files in the
+//! library (finished downloads) can be served, so no arbitrary paths are exposed.
 //! HTTP Range is supported so playback can seek.
 
 use std::collections::hash_map::RandomState;
@@ -64,12 +64,15 @@ pub fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
     (start <= end && start < len).then_some((start, end))
 }
 
+/// Path of a library file (by library id), if it is still on disk.
 pub fn dest_for_id(core: &Core, id: i64) -> Option<String> {
     let conn = core.db.conn().ok()?;
-    conn.query_row("SELECT dest FROM downloads WHERE id = ?1 AND status = 'done'", [id], |r| r.get(0))
+    let (dest, size): (String, Option<i64>) = conn
+        .query_row("SELECT dest, size FROM library_files WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
         .ok()
-        .flatten()
+        .flatten()?;
+    crate::core::library_file_ok(&dest, size).then_some(dest)
 }
 
 fn random_token() -> String {

@@ -30,11 +30,7 @@ export function PostCard({ post, state, showCreator, onDownload }: Props) {
           {videos.length > 0 && (
             <span className="badge">▶ {videos.length}{longest ? ` · ${formatDuration(longest)}` : ""}</span>
           )}
-          {state && (
-            <span className={`badge ${state.done === state.total ? "ok" : state.failed ? "err" : "accent"}`}>
-              {state.done === state.total ? "✓ saved" : `${state.done}/${state.total}`}
-            </span>
-          )}
+          {state && <SavedBadge state={state} />}
         </div>
         {onDownload && post.files.length > 0 && (
           <button
@@ -65,4 +61,25 @@ export function PostCard({ post, state, showCreator, onDownload }: Props) {
       </div>
     </div>
   );
+}
+
+/** Downloaded / partially downloaded / queued badge for a post. */
+export function SavedBadge({ state }: { state: PostDownloadState }) {
+  switch (state.state) {
+    case "complete":
+      return <span className="badge ok" title="All files downloaded">✓ saved</span>;
+    case "partial":
+      return (
+        <span
+          className={`badge ${state.queued ? "accent" : "warn"}`}
+          title={`${state.done} of ${state.total} files downloaded${state.queued ? `, ${state.queued} in the queue` : ""}${state.failed ? `, ${state.failed} failed` : ""}. "Download" retries the missing ones.`}
+        >
+          ◐ {state.done}/{state.total}
+        </span>
+      );
+    case "queued":
+      return <span className="badge accent" title="In the download queue">⏳ queued</span>;
+    default:
+      return state.failed ? <span className="badge err" title="Download failed">✕ failed</span> : null;
+  }
 }

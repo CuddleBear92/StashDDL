@@ -99,21 +99,30 @@ pub struct IndexStatus {
 #[serde(rename_all = "camelCase")]
 pub struct PostDownloadState {
     pub post_id: String,
+    /// Files in the post.
     pub total: i64,
+    /// Files fully downloaded and still on disk.
     pub done: i64,
+    /// Files waiting or downloading in the queue.
+    pub queued: i64,
+    /// Files whose download failed.
     pub failed: i64,
+    /// "complete" | "partial" | "queued" | "none"
+    pub state: &'static str,
 }
 
 /// A finished download that still exists on disk, playable via `media://`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalFile {
+    /// Library id (used by the local media server).
     pub id: i64,
     /// Remote URL of the file (matches `MediaFile.url`).
     pub url: String,
     pub name: String,
     pub dest: String,
     pub size: Option<i64>,
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -226,18 +235,27 @@ impl Core {
     /// The creator's download folder, if anything of theirs has been downloaded
     /// and the folder still exists.
     pub fn creator_folder(&self, site: SiteId, service: &str, id: &str) -> Result<Option<PathBuf>> {
-        let row: Option<(String, String)> = self
-            .db
-            .conn()?
+        // The library knows what is on disk even after the queue was cleared.
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT dest, size FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+             ORDER BY completed_at DESC LIMIT 50",
+        )?;
+        let dest: Option<String> = st
+            .query_map(params![site.as_str(), service, id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)))?
+            .filter_map(|r| r.ok())
+            .find(|(d, sz)| library_file_ok(d, *sz))
+            .map(|(d, _)| d);
+        let Some(dest) = dest else { return Ok(None) };
+        let name: String = conn
             .query_row(
-                "SELECT creator_name, dest FROM downloads
-                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND status = 'done'
-                 ORDER BY updated_at DESC LIMIT 1",
+                "SELECT creator_name FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3 LIMIT 1",
                 params![site.as_str(), service, id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
-            .optional()?;
-        let Some((name, dest)) = row else { return Ok(None) };
+            .optional()?
+            .or(self.local_creator(site, service, id)?.map(|c| c.name))
+            .unwrap_or_else(|| id.to_string());
         let mut s = self.settings();
         s.download_root = storage::absolute_root(&self.dirs, &s.download_root).to_string_lossy().into_owned();
         let dir = paths::creator_dir(&s, site.as_str(), service, id, &name);
@@ -623,7 +641,9 @@ impl Core {
         Ok(p)
     }
 
-    /// Download state for a batch of posts (for badges in grids).
+    /// Download state for a batch of posts (for badges in grids). Based on the
+    /// library (files actually on disk), not on the download queue, so it
+    /// survives clearing the queue and restarts.
     pub fn post_download_states(
         &self,
         site: SiteId,
@@ -632,23 +652,67 @@ impl Core {
         post_ids: &[String],
     ) -> Result<Vec<PostDownloadState>> {
         let conn = self.db.conn()?;
-        let mut st = conn.prepare_cached(
-            "SELECT COUNT(*), SUM(status = 'done'), SUM(status = 'failed') FROM downloads
+        let mut count_st = conn.prepare_cached(
+            "SELECT file_count FROM library_posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+        )?;
+        let mut queue_st = conn.prepare_cached(
+            "SELECT COUNT(*), SUM(status IN ('queued', 'active', 'paused')), SUM(status = 'failed') FROM downloads
              WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
         )?;
         let mut out = Vec::new();
         for pid in post_ids {
-            let (total, done, failed): (i64, Option<i64>, Option<i64>) =
-                st.query_row(params![site.as_str(), service, creator_id, pid], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?;
-            if total > 0 {
-                out.push(PostDownloadState {
-                    post_id: pid.clone(),
-                    total,
-                    done: done.unwrap_or(0),
-                    failed: failed.unwrap_or(0),
-                });
+            let key = params![site.as_str(), service, creator_id, pid];
+            let file_count: Option<i64> = count_st.query_row(key, |r| r.get(0)).optional()?;
+            let on_disk = self.library_for_post(&conn, site, service, creator_id, pid)?.len() as i64;
+            let (rows, queued, failed): (i64, Option<i64>, Option<i64>) =
+                queue_st.query_row(key, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let (queued, failed) = (queued.unwrap_or(0), failed.unwrap_or(0));
+            let total = file_count.unwrap_or(rows).max(on_disk);
+            if total == 0 && on_disk == 0 && rows == 0 {
+                continue;
+            }
+            let state = if total > 0 && on_disk >= total {
+                "complete"
+            } else if on_disk > 0 {
+                "partial"
+            } else if queued > 0 {
+                "queued"
+            } else {
+                "none"
+            };
+            out.push(PostDownloadState { post_id: pid.clone(), total, done: on_disk.min(total), queued, failed, state });
+        }
+        Ok(out)
+    }
+
+    /// Library files of a post that are still on disk (with the right size).
+    fn library_for_post(
+        &self,
+        conn: &crate::db::Conn,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<Vec<LocalFile>> {
+        let mut st = conn.prepare_cached(
+            "SELECT id, url, name, dest, size, sha256 FROM library_files
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 ORDER BY id",
+        )?;
+        let rows = st.query_map(params![site.as_str(), service, creator_id, post_id], |r| {
+            Ok(LocalFile {
+                id: r.get(0)?,
+                url: r.get(1)?,
+                name: r.get(2)?,
+                dest: r.get(3)?,
+                size: r.get(4)?,
+                sha256: r.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for f in rows {
+            let f = f?;
+            if library_file_ok(&f.dest, f.size) {
+                out.push(f);
             }
         }
         Ok(out)
@@ -657,21 +721,25 @@ impl Core {
     /// Downloaded files of a post that are still on disk.
     pub fn local_files(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Vec<LocalFile>> {
         let conn = self.db.conn()?;
-        let mut st = conn.prepare_cached(
-            "SELECT id, url, name, dest, total_bytes FROM downloads
-             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND status = 'done' ORDER BY id",
-        )?;
-        let rows = st.query_map(params![site.as_str(), service, creator_id, post_id], |r| {
-            Ok(LocalFile { id: r.get(0)?, url: r.get(1)?, name: r.get(2)?, dest: r.get(3)?, size: r.get(4)? })
-        })?;
-        let mut out = Vec::new();
-        for f in rows {
-            let f = f?;
-            if std::path::Path::new(&f.dest).is_file() {
-                out.push(f);
-            }
+        self.library_for_post(&conn, site, service, creator_id, post_id)
+    }
+
+    /// Is this file of the post already in the library and on disk?
+    /// Matches by URL, or by content hash (URLs change when sites move).
+    fn file_in_library(local: &[LocalFile], f: &crate::sites::MediaFile) -> bool {
+        local.iter().any(|l| {
+            l.url == f.url || (f.sha256.is_some() && l.sha256.as_deref().map(str::to_ascii_lowercase) == f.sha256.as_deref().map(str::to_ascii_lowercase))
+        })
+    }
+
+    /// True when every file of the post is downloaded and on disk.
+    pub fn post_complete(&self, post: &Post) -> Result<bool> {
+        if post.files.is_empty() {
+            return Ok(true);
         }
-        Ok(out)
+        let conn = self.db.conn()?;
+        let local = self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
+        Ok(post.files.iter().all(|f| Self::file_in_library(&local, f)))
     }
 
     // ---- queueing downloads -----------------------------------------------------
@@ -701,7 +769,9 @@ impl Core {
         Ok(())
     }
 
-    /// Queue every file of a post. Returns the number of new queue entries.
+    /// Queue every file of a post that isn't already downloaded. Files whose
+    /// earlier download failed or was paused are queued again. Returns the
+    /// number of files (re)queued.
     pub fn enqueue_post(&self, post: &Post, creator_name: &str, priority: i64) -> Result<usize> {
         let mut s = self.settings();
         s.download_root = storage::absolute_root(&self.dirs, &s.download_root).to_string_lossy().into_owned();
@@ -712,25 +782,41 @@ impl Core {
             }
         }
         let mut conn = self.db.conn()?;
+        let local = self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
         let tx = conn.transaction()?;
         let mut added = 0;
         {
-            let mut st = tx.prepare_cached(
+            tx.execute(
+                "INSERT INTO library_posts (site, service, creator_id, post_id, file_count, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(site, service, creator_id, post_id)
+                 DO UPDATE SET file_count = excluded.file_count, updated_at = excluded.updated_at",
+                params![post.site.as_str(), post.service, post.creator_id, post.id, post.files.len() as i64, now()],
+            )?;
+            let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO downloads
                    (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, sha256, total_bytes,
                     status, priority, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
             )?;
+            // An existing entry for this file: retry it unless it's running,
+            // waiting, or genuinely done (file still on disk).
+            let mut requeue = tx.prepare_cached(
+                "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0, error = NULL,
+                   priority = MAX(priority, ?2), updated_at = ?3
+                 WHERE dest = ?1 AND (status IN ('failed', 'paused') OR (status = 'done' AND ?4 = 0))",
+            )?;
             let count = post.files.len();
             for (idx, f) in post.files.iter().enumerate() {
+                if Self::file_in_library(&local, f) {
+                    continue; // already downloaded (possibly under an older folder layout)
+                }
                 let dest = pp.post_dir.join(paths::file_name(&s, post, f, idx, count));
-                // Already on disk with the expected size: record it as done.
-                let status = match (std::fs::metadata(&dest), f.size) {
-                    (Ok(m), Some(sz)) if m.len() as i64 == sz => "done",
-                    (Ok(m), None) if m.len() > 0 => "done",
-                    _ => "queued",
-                };
-                added += st.execute(params![
+                let dest_s = dest.to_string_lossy().into_owned();
+                // Already on disk with the expected size (e.g. downloaded before
+                // the library existed): record it instead of downloading again.
+                let on_disk = library_file_ok(&dest_s, f.size);
+                let inserted = insert.execute(params![
                     post.site.as_str(),
                     post.service,
                     post.creator_id,
@@ -738,14 +824,26 @@ impl Core {
                     post.id,
                     paths::post_title(post),
                     f.url,
-                    dest.to_string_lossy(),
+                    dest_s,
                     f.name,
                     f.sha256,
                     f.size,
-                    status,
+                    if on_disk { "done" } else { "queued" },
                     priority,
                     now()
                 ])?;
+                if on_disk {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO library_files
+                           (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        params![post.site.as_str(), post.service, post.creator_id, post.id, f.url, dest_s, f.name, f.sha256, f.size, now()],
+                    )?;
+                } else if inserted > 0 {
+                    added += 1;
+                } else {
+                    added += requeue.execute(params![dest_s, priority, now(), on_disk as i64])?;
+                }
             }
         }
         tx.commit()?;
@@ -842,19 +940,43 @@ impl Core {
                         me.emit_job("creator", key.clone(), format!("{name}: found {n} posts…"), false)
                     })
                     .await?;
-                let mut files = 0;
+                // Complete posts are skipped; partial ones get their missing
+                // or failed files queued again.
+                let (mut files, mut complete) = (0, 0);
                 for p in &posts {
+                    if me.post_complete(p)? {
+                        complete += 1;
+                        continue;
+                    }
                     files += me.enqueue_post(p, &name, 0)?;
                 }
-                Ok::<(usize, usize), Error>((posts.len(), files))
+                Ok::<(usize, usize, usize), Error>((posts.len(), files, complete))
             }
             .await;
             me.creator_jobs.lock().remove(&key);
             match result {
-                Ok((p, f)) => me.emit_job("creator", key, format!("{name}: queued {f} files from {p} posts"), true),
+                Ok((p, f, c)) => me.emit_job(
+                    "creator",
+                    key,
+                    format!("{name}: queued {f} files from {p} posts ({c} already fully downloaded)"),
+                    true,
+                ),
                 Err(e) => me.emit_job("creator", key, format!("{name}: {e}"), true),
             }
         });
+        Ok(())
+    }
+
+    /// Record a finished download in the library.
+    pub fn record_in_library(&self, download_id: i64) -> Result<()> {
+        self.db.conn()?.execute(
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at)
+             SELECT site, service, creator_id, post_id, url, dest, name, sha256, total_bytes, ?2 FROM downloads WHERE id = ?1
+             ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
+               dest = excluded.dest, name = excluded.name, sha256 = excluded.sha256, size = excluded.size,
+               completed_at = excluded.completed_at",
+            params![download_id, now()],
+        )?;
         Ok(())
     }
 
@@ -1141,3 +1263,14 @@ impl Core {
     }
 }
 
+/// A library entry counts only if the file exists (and has the expected size,
+/// when known).
+pub fn library_file_ok(dest: &str, size: Option<i64>) -> bool {
+    match std::fs::metadata(dest) {
+        Ok(m) if m.is_file() => match size {
+            Some(sz) if sz > 0 => m.len() as i64 == sz,
+            _ => m.len() > 0,
+        },
+        _ => false,
+    }
+}

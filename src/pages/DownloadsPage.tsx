@@ -51,8 +51,8 @@ export function DownloadsPage() {
   const s = summary.data;
   // Everything finished in the current list can be played, with prev/next.
   const playable: ViewerItem[] = list
-    .filter((r) => r.status === "done" && kindFromName(r.name) !== "other")
-    .map((r) => ({ src: localSrc(r.id), name: r.name, kind: kindFromName(r.name), localId: r.id, dest: r.dest }));
+    .filter((r) => r.status === "done" && r.libraryId != null && kindFromName(r.name) !== "other")
+    .map((r) => ({ src: localSrc(r.libraryId!), name: r.name, kind: kindFromName(r.name), localId: r.libraryId!, dest: r.dest }));
   const play = (id: number) => {
     const i = playable.findIndex((p) => p.localId === id);
     if (i >= 0) setViewing(i);
@@ -174,8 +174,8 @@ function Row({
             ▶
           </button>
         )}
-        {r.status === "done" && kindFromName(r.name) !== "other" && (
-          <button className="icon-btn" title="Play" onClick={() => play(r.id)}>
+        {r.status === "done" && r.libraryId != null && kindFromName(r.name) !== "other" && (
+          <button className="icon-btn" title="Play" onClick={() => play(r.libraryId!)}>
             ▶
           </button>
         )}

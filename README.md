@@ -25,6 +25,11 @@ a location you choose.
   - Resume via HTTP Range, `.part` files, sha256 verification when the site provides a hash, and
     retries with backoff.
   - Per-file pause, resume and remove, plus pause-all, and clearing finished, failed or all entries.
+- **Library**: every fully downloaded file is recorded in a library that's separate from the
+  download queue, so clearing the queue or restarting never forgets what's on disk. Posts show
+  **✓ saved** when every file is on disk, **◐ 2/5** when only some are, or **⏳ queued**. Files deleted
+  from disk stop counting. "Download all" skips complete posts and re-queues only the missing or
+  failed files of partial ones; "Download post" does the same for one post.
 - **Local playback**: downloaded files play from disk in the built-in viewer, with seeking. This works
   from the post page (files on disk get a "✓ local" badge) and from the Downloads page (▶ button).
   Files not yet downloaded stream from the site. The viewer can also open a file in your default app or

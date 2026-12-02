@@ -136,3 +136,34 @@ CREATE TABLE IF NOT EXISTS blacklist (
     added_at   INTEGER NOT NULL,
     PRIMARY KEY (site, service, creator_id)
 ) WITHOUT ROWID;
+
+-- The library: every file that finished downloading and passed its checks.
+-- Independent of the download queue, so clearing the queue never forgets
+-- what is on disk. Rows whose file was deleted are ignored when read.
+CREATE TABLE IF NOT EXISTS library_files (
+    id           INTEGER PRIMARY KEY,
+    site         TEXT NOT NULL,
+    service      TEXT NOT NULL,
+    creator_id   TEXT NOT NULL,
+    post_id      TEXT NOT NULL,
+    url          TEXT NOT NULL,
+    dest         TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    sha256       TEXT,
+    size         INTEGER,
+    completed_at INTEGER NOT NULL,
+    UNIQUE (site, service, creator_id, post_id, url)
+);
+CREATE INDEX IF NOT EXISTS library_files_post ON library_files (site, service, creator_id, post_id);
+CREATE INDEX IF NOT EXISTS library_files_dest ON library_files (dest);
+
+-- How many files each queued post has, to tell complete from partial.
+CREATE TABLE IF NOT EXISTS library_posts (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    file_count INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id, post_id)
+) WITHOUT ROWID;

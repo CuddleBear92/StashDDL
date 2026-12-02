@@ -156,6 +156,8 @@ export interface DownloadRow {
   attempts: number;
   createdAt: number;
   updatedAt: number;
+  /** Set when the file is in the library (playable from disk). */
+  libraryId: number | null;
 }
 
 export interface QueueSummary {
@@ -189,9 +191,14 @@ export interface IndexStatus {
 
 export interface PostDownloadState {
   postId: string;
+  /** Files in the post. */
   total: number;
+  /** Files fully downloaded and still on disk. */
   done: number;
+  /** Files waiting or downloading. */
+  queued: number;
   failed: number;
+  state: "complete" | "partial" | "queued" | "none";
 }
 
 export interface LocalFile {
@@ -201,6 +208,7 @@ export interface LocalFile {
   name: string;
   dest: string;
   size: number | null;
+  sha256: string | null;
 }
 
 export interface StorageInfo {

@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -43,8 +43,20 @@ impl Db {
         let conn = self.conn()?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         conn.execute_batch(SCHEMA)?;
+        if version < 2 {
+            // v2: build the library from downloads that already finished, so
+            // nothing downloaded before the library existed is forgotten.
+            conn.execute_batch(
+                "INSERT OR IGNORE INTO library_files
+                   (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at)
+                 SELECT site, service, creator_id, post_id, url, dest, name, sha256, total_bytes, updated_at
+                 FROM downloads WHERE status = 'done';
+                 INSERT OR IGNORE INTO library_posts (site, service, creator_id, post_id, file_count, updated_at)
+                 SELECT site, service, creator_id, post_id, COUNT(*), MAX(updated_at)
+                 FROM downloads GROUP BY site, service, creator_id, post_id;",
+            )?;
+        }
         if version < SCHEMA_VERSION {
-            // Future migrations go here, keyed on `version`.
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         }
         // Anything left "active" by a crash or hard exit goes back in the queue.
@@ -107,4 +119,36 @@ pub fn json_col<T: serde::de::DeserializeOwned>(s: String) -> rusqlite::Result<T
     serde_json::from_str(&s).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Upgrading a v1 database copies finished downloads into the library.
+    #[test]
+    fn migrates_finished_downloads_into_library() {
+        let path = std::env::temp_dir().join(format!("stashddl-mig-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let db = Db::open(&path).unwrap();
+            let c = db.conn().unwrap();
+            c.execute_batch(
+                "INSERT INTO downloads (site, service, creator_id, creator_name, post_id, url, dest, name, total_bytes, status, created_at, updated_at)
+                 VALUES ('cumst','onlyfans','c','C','p1','u1','/x/1','1.jpg',10,'done',1,1),
+                        ('cumst','onlyfans','c','C','p1','u2','/x/2','2.jpg',10,'failed',1,1);
+                 DELETE FROM library_files; DELETE FROM library_posts;
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let c = db.conn().unwrap();
+        let files: i64 = c.query_row("SELECT COUNT(*) FROM library_files", [], |r| r.get(0)).unwrap();
+        let count: i64 = c.query_row("SELECT file_count FROM library_posts WHERE post_id = 'p1'", [], |r| r.get(0)).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!((files, count, v), (1, 2, SCHEMA_VERSION));
+        drop(c);
+        let _ = std::fs::remove_file(&path);
+    }
 }

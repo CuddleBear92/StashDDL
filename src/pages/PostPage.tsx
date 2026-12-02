@@ -57,7 +57,7 @@ export function PostPage() {
   const dl = useMutation({
     mutationFn: () => api.downloadPost(r, postId),
     onSuccess: (n) => {
-      notify(n > 0 ? `Queued ${n} files` : "Already queued or downloaded");
+      notify(n > 0 ? `Queued ${n} file${n === 1 ? "" : "s"}` : "Nothing to download: everything is on disk or already in the queue");
       states.refetch();
     },
     onError: (e) => notify(String(e), "err"),
@@ -69,7 +69,16 @@ export function PostPage() {
     [p?.html, info?.baseUrl],
   );
   const st = states.data?.[0];
-  const localByUrl = useMemo(() => new Map((local.data ?? []).map((l) => [l.url, l])), [local.data]);
+  // Match by URL, or by content hash when the site's URLs changed since.
+  const localByUrl = useMemo(() => {
+    const byHash = new Map((local.data ?? []).filter((l) => l.sha256).map((l) => [l.sha256!.toLowerCase(), l]));
+    const m = new Map((local.data ?? []).map((l) => [l.url, l]));
+    for (const f of post.data?.files ?? []) {
+      const h = f.sha256?.toLowerCase();
+      if (!m.has(f.url) && h && byHash.has(h)) m.set(f.url, byHash.get(h)!);
+    }
+    return m;
+  }, [local.data, post.data?.files]);
   const items: ViewerItem[] = (p?.files ?? []).map((f) => {
     const l = localByUrl.get(f.url);
     return l
@@ -102,13 +111,29 @@ export function PostPage() {
               {formatDate(p.published)} · {p.files.length} files
               {st && (
                 <>
-                  {" "}· <span className={st.done === st.total ? "ok" : ""}>{st.done}/{st.total} saved</span>
+                  {" "}·{" "}
+                  {st.state === "complete" ? (
+                    <span className="ok">all files downloaded</span>
+                  ) : (
+                    <span className={st.done ? "warn-text" : ""}>
+                      {st.done}/{st.total} downloaded{st.queued ? ` · ${st.queued} in the queue` : ""}
+                      {st.failed ? ` · ${st.failed} failed` : ""}
+                    </span>
+                  )}
                 </>
               )}
             </div>
             <div className="row gap">
-              <button className="btn primary" onClick={() => dl.mutate()} disabled={dl.isPending || !p.files.length}>
-                ⤓ Download post
+              <button
+                className={`btn ${st?.state === "complete" ? "" : "primary"}`}
+                onClick={() => dl.mutate()}
+                disabled={dl.isPending || !p.files.length || st?.state === "complete"}
+              >
+                {st?.state === "complete"
+                  ? "✓ Downloaded"
+                  : st?.state === "partial"
+                    ? `⤓ Download the ${st.total - st.done} missing file${st.total - st.done === 1 ? "" : "s"}`
+                    : "⤓ Download post"}
               </button>
               <button
                 className="btn ghost"
