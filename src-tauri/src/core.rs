@@ -39,6 +39,8 @@ pub struct Core {
     pub dirs: Dirs,
     /// Download ids currently running -> cancel flag.
     pub active: Mutex<HashMap<i64, Arc<AtomicBool>>>,
+    /// Per-site download slots: (files running, earliest next start).
+    pub site_slots: Mutex<HashMap<String, (usize, std::time::Instant)>>,
     pub dl_wake: Notify,
     pub sync_wake: Notify,
     /// Base URL of the local playback server (set once at startup).
@@ -242,6 +244,7 @@ impl Core {
             thumbs_dir: dirs.thumbs.clone(),
             dirs,
             active: Mutex::new(HashMap::new()),
+            site_slots: Mutex::new(HashMap::new()),
             dl_wake: Notify::new(),
             sync_wake: Notify::new(),
             media_base: std::sync::OnceLock::new(),
@@ -404,6 +407,7 @@ impl Core {
                 supports_favorites: s.family() == Family::Kemono && s.supports_login(),
                 supports_login: s.supports_login(),
                 has_dms: s.has_dms(),
+                default_limits: crate::settings::SiteLimits::default_for(*s),
             })
             .collect()
     }

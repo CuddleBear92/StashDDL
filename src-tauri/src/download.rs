@@ -90,50 +90,108 @@ pub struct QueueSummary {
 pub fn spawn_supervisor(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         loop {
-            if let Err(e) = fill_slots(&core) {
-                log::error!("download supervisor: {e}");
-            }
+            let wait = match fill_slots(&core) {
+                Ok(w) => w,
+                Err(e) => {
+                    log::error!("download supervisor: {e}");
+                    None
+                }
+            };
+            let wait = wait.unwrap_or(Duration::from_secs(10)).min(Duration::from_secs(10));
             tokio::select! {
                 _ = core.dl_wake.notified() => {}
-                _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+                _ = tokio::time::sleep(wait) => {}
             }
         }
     });
 }
 
-fn fill_slots(core: &Arc<Core>) -> Result<()> {
+/// Sites that can't start another file right now (at their file limit, or
+/// still in the pause after the last start/finish), and the shortest wait
+/// until one of the paused sites may start again.
+fn blocked_sites(core: &Core, s: &crate::settings::Settings) -> (Vec<&'static str>, Option<Duration>) {
+    let now = Instant::now();
+    let slots = core.site_slots.lock();
+    let mut blocked = Vec::new();
+    let mut wait: Option<Duration> = None;
+    for site in SiteId::ALL {
+        let Some(&(running, next)) = slots.get(site.as_str()) else { continue };
+        if running >= s.limits(site).max_files {
+            blocked.push(site.as_str());
+        } else if next > now {
+            blocked.push(site.as_str());
+            let w = next - now;
+            wait = Some(wait.map_or(w, |x| x.min(w)));
+        }
+    }
+    (blocked, wait)
+}
+
+/// Note a file starting (`start`) or ending on a site, and set when the next
+/// one may start.
+fn mark_slot(core: &Core, site: &str, start: bool) {
+    let gap = SiteId::parse(site).ok()
+        .map(|s| Duration::from_millis(core.settings().limits(s).file_gap_ms))
+        .unwrap_or_default();
+    let now = Instant::now();
+    let mut slots = core.site_slots.lock();
+    let e = slots.entry(site.to_string()).or_insert((0, now));
+    if start {
+        e.0 += 1;
+    } else {
+        e.0 = e.0.saturating_sub(1);
+    }
+    e.1 = e.1.max(now + gap);
+}
+
+/// Start queued downloads until the global or per-site limits are reached.
+/// Returns how long until a paused site may start again, if any.
+fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
     let s = core.settings();
     // Paused, or holding the queue so an update can install once running
     // downloads are done.
     if s.paused || core.update_gate.draining.load(Ordering::SeqCst) {
-        return Ok(());
+        return Ok(None);
     }
+    let mut wait = None;
     while core.active.lock().len() < s.max_concurrent_downloads {
-        let Some(job) = claim_next(core)? else { break };
+        let (blocked, w) = blocked_sites(core, &s);
+        wait = w;
+        let Some(job) = claim_next(core, &blocked)? else { break };
         let cancel = Arc::new(AtomicBool::new(false));
         core.active.lock().insert(job.id, cancel.clone());
+        mark_slot(core, &job.site, true);
         let core = core.clone();
         tauri::async_runtime::spawn(async move {
             let id = job.id;
             let result = run(&core, &job, &cancel).await;
             core.active.lock().remove(&id);
+            mark_slot(&core, &job.site, false);
             if let Err(e) = finish(&core, &job, result, cancel.load(Ordering::Relaxed)) {
                 log::error!("download {id}: could not record result: {e}");
             }
             core.dl_wake.notify_one();
         });
     }
-    Ok(())
+    Ok(wait)
 }
 
-fn claim_next(core: &Core) -> Result<Option<Job>> {
+fn claim_next(core: &Core, blocked: &[&str]) -> Result<Option<Job>> {
     let conn = core.db.conn()?;
+    // Site ids are fixed identifiers (SiteId::as_str), never user input.
+    let skip = if blocked.is_empty() {
+        String::new()
+    } else {
+        format!(" AND site NOT IN ({})", blocked.iter().map(|b| format!("'{b}'")).collect::<Vec<_>>().join(","))
+    };
     let job = conn
         .query_row(
-            "UPDATE downloads SET status = 'active', updated_at = ?1
-             WHERE id = (SELECT id FROM downloads WHERE status = 'queued' AND next_attempt_at <= ?1
-                         ORDER BY priority DESC, id LIMIT 1)
-             RETURNING id, url, dest, sha256, attempts, site, service, creator_id, post_id, name",
+            &format!(
+                "UPDATE downloads SET status = 'active', updated_at = ?1
+                 WHERE id = (SELECT id FROM downloads WHERE status = 'queued' AND next_attempt_at <= ?1{skip}
+                             ORDER BY priority DESC, id LIMIT 1)
+                 RETURNING id, url, dest, sha256, attempts, site, service, creator_id, post_id, name"
+            ),
             [now()],
             |r| {
                 Ok(Job {
@@ -982,6 +1040,39 @@ mod library_tests {
         let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), write_metadata: false, ..Default::default() };
         let http = Arc::new(Http::new(db.clone()).unwrap());
         Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(tmp)))
+    }
+
+    /// A site limited to one file at a time with a pause between files never
+    /// runs two at once, and spaces them out.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn per_site_limits_hold() {
+        let port = server().await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-limits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(&tmp, &app);
+        core.settings.write().site_limits.insert(
+            "cumst".into(),
+            crate::settings::SiteLimits { max_files: 1, file_gap_ms: 400, api_gap_ms: 350 },
+        );
+        crate::download::spawn_supervisor(core.clone());
+        let start = Instant::now();
+        assert_eq!(core.enqueue_post(&post(port, "L", &["l1", "l2", "l3"]), "Tester", 0).unwrap(), 3);
+        core.dl_wake.notify_one();
+        let mut most = 0;
+        loop {
+            most = most.max(core.active.lock().len());
+            let s = crate::download::summary(&core).unwrap();
+            if s.done == 3 {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "downloads did not finish");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(most <= 1, "ran {most} files at once");
+        assert!(start.elapsed() >= Duration::from_millis(800), "no pause between files: {:?}", start.elapsed());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test(flavor = "multi_thread")]

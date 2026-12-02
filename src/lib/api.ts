@@ -17,6 +17,7 @@ export interface SiteInfo {
   /** Switched on in Settings. */
   enabled: boolean;
   hiddenServices: string[];
+  defaultLimits: SiteLimits;
 }
 
 export interface Creator {
@@ -127,6 +128,17 @@ export interface Settings {
   autoFollowFavorites: boolean;
   autoFollowBackfill: boolean;
   autoDownloadFavoritePosts: boolean;
+  /** Per-site overrides (site id -> limits); missing sites use their defaults. */
+  siteLimits: Partial<Record<string, SiteLimits>>;
+}
+
+export interface SiteLimits {
+  /** Files downloading from the site at once. */
+  maxFiles: number;
+  /** Pause between files (ms). */
+  fileGapMs: number;
+  /** Pause between API/page requests (ms). */
+  apiGapMs: number;
 }
 
 export interface FavoriteCreator {

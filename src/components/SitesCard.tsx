@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { Settings, SiteCheck, SiteId } from "../lib/api";
+import type { Settings, SiteCheck, SiteId, SiteLimits } from "../lib/api";
 import { api } from "../lib/api";
 import { useSites } from "../lib/site";
 
@@ -74,6 +74,16 @@ export function SitesCard({ s, set }: { s: Settings; set: <K extends keyof Setti
     }
   };
 
+  const setLimit = (id: SiteId, defaults: SiteLimits, k: keyof SiteLimits, v: number) => {
+    const cur = s.siteLimits[id] ?? defaults;
+    set("siteLimits", { ...s.siteLimits, [id]: { ...cur, [k]: Math.max(0, v || 0) } });
+  };
+  const resetLimits = (id: SiteId) => {
+    const next = { ...s.siteLimits };
+    delete next[id];
+    set("siteLimits", next);
+  };
+
   const toggleSite = (id: SiteId, on: boolean) =>
     set("disabledSites", on ? s.disabledSites.filter((x) => x !== id) : [...s.disabledSites, id]);
   const toggleService = (id: SiteId, svc: string, on: boolean) => {
@@ -91,7 +101,9 @@ export function SitesCard({ s, set }: { s: Settings; set: <K extends keyof Setti
       </div>
       <p className="muted small">
         Switched-off sites disappear from the app and their followed creators aren't checked. Hidden services are left
-        out of search and feeds. Drag <b>⠿</b> to change the order in the sidebar. <b>Check</b> tests the site's API, a thumbnail, and a real file download from its file
+        out of search and feeds. Drag <b>⠿</b> to change the order in the sidebar. <b>Request limits</b> keep StashDDL from hammering a
+        site (sites can ban IPs that scrape too fast); Pawchive is slow by default because its admin has banned heavy
+        scrapers. The overall download limit still applies on top. <b>Check</b> tests the site's API, a thumbnail, and a real file download from its file
         servers (the part that breaks when a site's storage is down).
       </p>
       <div ref={listRef}>
@@ -137,6 +149,45 @@ export function SitesCard({ s, set }: { s: Settings; set: <K extends keyof Setti
                 </button>
               </div>
             </div>
+            {(() => {
+              const d = site.defaultLimits;
+              const l = s.siteLimits[site.id] ?? d;
+              const custom = !!s.siteLimits[site.id];
+              return (
+                <div className="limits row gap wrap small">
+                  <span className="muted">Request limits:</span>
+                  <label title="How many files download from this site at the same time">
+                    <input type="number" min={1} max={16} value={l.maxFiles} onChange={(e) => setLimit(site.id, d, "maxFiles", +e.target.value)} />
+                    files at once
+                  </label>
+                  <label title="Pause after a file starts and after it finishes, before the next one starts from this site">
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      value={l.fileGapMs / 1000}
+                      onChange={(e) => setLimit(site.id, d, "fileGapMs", Math.round(+e.target.value * 1000))}
+                    />
+                    s between files
+                  </label>
+                  <label title="Minimum pause between API and page requests to this site (browsing, checking followed creators, favorites)">
+                    <input
+                      type="number"
+                      min={0.05}
+                      step={0.05}
+                      value={l.apiGapMs / 1000}
+                      onChange={(e) => setLimit(site.id, d, "apiGapMs", Math.round(+e.target.value * 1000))}
+                    />
+                    s between requests
+                  </label>
+                  {custom && (
+                    <button className="btn small" onClick={() => resetLimits(site.id)} title={`Default: ${d.maxFiles} at once, ${d.fileGapMs / 1000} s between files, ${d.apiGapMs / 1000} s between requests`}>
+                      Reset to default
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             <div className="chips">
               {site.services.map((svc) => {
                 const shown = !s.hiddenServices.includes(`${site.id}:${svc}`);

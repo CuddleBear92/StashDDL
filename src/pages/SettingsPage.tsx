@@ -125,10 +125,6 @@ export function SettingsPage() {
           <input type="checkbox" checked={s.syncOnStartup} onChange={(e) => set("syncOnStartup", e.target.checked)} />
           Check all followed creators when the app starts
         </label>
-        <label>
-          Minimum delay between API requests per site (ms)
-          <input type="number" min={50} value={s.apiMinIntervalMs} onChange={(e) => set("apiMinIntervalMs", +e.target.value)} />
-        </label>
       </section>
 
       <SitesCard s={s} set={set} />

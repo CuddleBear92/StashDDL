@@ -51,6 +51,40 @@ pub struct Settings {
     pub auto_follow_backfill: bool,
     /// Download posts favorited on a site automatically.
     pub auto_download_favorite_posts: bool,
+    /// Per-site request limits chosen by the user (site id -> limits). Sites
+    /// not listed use `SiteLimits::default_for`.
+    pub site_limits: HashMap<String, SiteLimits>,
+}
+
+/// How hard StashDDL may hit one site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteLimits {
+    /// Files downloading from this site at once (also capped by the global limit).
+    pub max_files: usize,
+    /// Minimum pause between starting files, and after one finishes (ms).
+    pub file_gap_ms: u64,
+    /// Minimum pause between API/page requests (ms).
+    pub api_gap_ms: u64,
+}
+
+impl SiteLimits {
+    /// Defaults. Pawchive's admin has banned heavy scrapers, so it gets one
+    /// file at a time with a pause between files and requests.
+    pub fn default_for(site: crate::sites::SiteId) -> Self {
+        match site {
+            crate::sites::SiteId::Pawchive => SiteLimits { max_files: 1, file_gap_ms: 1500, api_gap_ms: 1500 },
+            _ => SiteLimits { max_files: 3, file_gap_ms: 0, api_gap_ms: 350 },
+        }
+    }
+
+    fn clamped(self) -> Self {
+        SiteLimits {
+            max_files: self.max_files.clamp(1, 16),
+            file_gap_ms: self.file_gap_ms.min(600_000),
+            api_gap_ms: self.api_gap_ms.clamp(50, 600_000),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -76,6 +110,7 @@ impl Default for Settings {
             auto_follow_favorites: false,
             auto_follow_backfill: false,
             auto_download_favorite_posts: false,
+            site_limits: HashMap::new(),
         }
     }
 }
@@ -90,6 +125,11 @@ impl Settings {
         // Stable sort keeps the default order for sites the user never moved.
         sites.sort_by_key(rank);
         sites
+    }
+
+    /// The request limits in force for a site.
+    pub fn limits(&self, site: crate::sites::SiteId) -> SiteLimits {
+        self.site_limits.get(site.as_str()).copied().unwrap_or_else(|| SiteLimits::default_for(site)).clamped()
     }
 
     pub fn site_enabled(&self, site: crate::sites::SiteId) -> bool {
@@ -137,5 +177,15 @@ mod tests {
         let s = Settings { site_order: vec!["pawchive".into(), "cumst".into()], ..Default::default() };
         assert_eq!(s.ordered_sites(), vec![SiteId::Pawchive, SiteId::Cumst, SiteId::Kemono, SiteId::Coomer]);
         assert_eq!(Settings::default().ordered_sites(), SiteId::ALL.to_vec());
+    }
+
+    #[test]
+    fn site_limits() {
+        let mut s = Settings::default();
+        assert_eq!(s.limits(SiteId::Pawchive).max_files, 1);
+        assert_eq!(s.limits(SiteId::Kemono).file_gap_ms, 0);
+        s.site_limits.insert("kemono".into(), SiteLimits { max_files: 0, file_gap_ms: 2000, api_gap_ms: 0 });
+        let k = s.limits(SiteId::Kemono);
+        assert_eq!((k.max_files, k.file_gap_ms, k.api_gap_ms), (1, 2000, 50));
     }
 }

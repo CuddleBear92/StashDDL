@@ -28,7 +28,8 @@ pub struct Http {
     cookies: RwLock<HashMap<SiteId, String>>,
     bases: RwLock<HashMap<SiteId, String>>,
     gates: HashMap<SiteId, tokio::sync::Mutex<Instant>>,
-    min_interval_ms: AtomicU64,
+    /// Minimum pause between API requests, per site (ms).
+    min_interval_ms: HashMap<SiteId, AtomicU64>,
 }
 
 impl Http {
@@ -59,12 +60,17 @@ impl Http {
             cookies: RwLock::new(HashMap::new()),
             bases: RwLock::new(HashMap::new()),
             gates,
-            min_interval_ms: AtomicU64::new(350),
+            min_interval_ms: SiteId::ALL
+                .iter()
+                .map(|s| (*s, AtomicU64::new(crate::settings::SiteLimits::default_for(*s).api_gap_ms)))
+                .collect(),
         })
     }
 
     pub fn apply_settings(&self, s: &Settings) {
-        self.min_interval_ms.store(s.api_min_interval_ms.max(50), Ordering::Relaxed);
+        for site in SiteId::ALL {
+            self.min_interval_ms[&site].store(s.limits(site).api_gap_ms, Ordering::Relaxed);
+        }
         let mut bases = self.bases.write();
         bases.clear();
         for site in SiteId::ALL {
@@ -117,7 +123,7 @@ impl Http {
     }
 
     async fn gate(&self, site: SiteId) {
-        let min = Duration::from_millis(self.min_interval_ms.load(Ordering::Relaxed));
+        let min = Duration::from_millis(self.min_interval_ms[&site].load(Ordering::Relaxed));
         let mut last = self.gates[&site].lock().await;
         let elapsed = last.elapsed();
         if elapsed < min {

@@ -53,7 +53,10 @@ a location you choose.
   bytes when the site gives file sizes), disk usage against the total size, and buttons or a
   right-click menu to download everything missing, check now, or refresh the post list.
 - **Sites & services** (Settings): drag (or ▲▼) to set the order of sites in the sidebar, switch
-  sites off (hidden and not checked), or hide individual services from search and feeds. **Check** tests each site's API, a thumbnail and a real file
+  sites off (hidden and not checked), or hide individual services from search and feeds. Each site
+  has **request limits**: files at once, seconds between files and seconds between API requests.
+  Pawchive defaults to 1 file at a time, 1.5 s apart, because its admin has banned heavy scrapers;
+  the others default to 3 files and 0.35 s between requests. **Check** tests each site's API, a thumbnail and a real file
   download, to show whether a site is usable right now.
 - **Following**: follow a creator with or without its back catalogue. A scheduler checks followed
   creators every N minutes, pages back until it reaches posts it has already handled, and queues the

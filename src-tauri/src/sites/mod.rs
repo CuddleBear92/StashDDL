@@ -140,6 +140,7 @@ pub struct SiteInfo {
     pub has_dms: bool,
     pub enabled: bool,
     pub hidden_services: Vec<String>,
+    pub default_limits: crate::settings::SiteLimits,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
