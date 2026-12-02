@@ -179,6 +179,23 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, is
         next_id: v.get("next").and_then(|p| s(p, "id")).map(|id| format!("{pre}{id}")),
         cover_url: None,
         unlisted_files: 0,
+        links: v
+            .get("links")
+            .and_then(|l| l.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|l| {
+                        Some(super::PostLink {
+                            url: s(l, "rawUrl")?,
+                            resolved: l.get("resolved").and_then(|r| r.as_bool()).unwrap_or(false),
+                            service: s(l, "service"),
+                            creator_id: s(l, "creatorExternalId"),
+                            post_id: s(l, "postExternalId"),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 

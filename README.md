@@ -81,6 +81,13 @@ a location you choose.
 - **DMs** (cum.st): creator pages have **Posts | DMs** tabs and the Posts feed has a DMs view. DMs
   download like posts, into folders named `DM - …`. "Download all" and followed-creator checks
   include them, and following with "new posts only" skips existing DMs too.
+- **Links between posts**: links in a post to a source platform post (Patreon, Fanbox, Fantia,
+  OnlyFans, Fansly, SubscribeStar, Boosty) or to one of our sites are resolved to the same post on
+  the site you're browsing. They're marked **↪ in app** and open there; Ctrl/⌘- or middle-click opens
+  the original in the browser. Resolution order: the cache (which includes cum.st's own resolved
+  links), the same post id under the current creator, then Kemono/Coomer's lookup by post id.
+  Results are cached, and misses are retried after a few days. Links in plain-text posts are
+  clickable too.
 - **Filters**: creator pages have a **Downloaded only** switch (every post with files on disk,
   complete, partial or LQ, from the local library) and a **Hide text-only** switch, which the Posts
   feed has too. Hide text-only is remembered between sessions.

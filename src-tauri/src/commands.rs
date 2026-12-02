@@ -519,3 +519,26 @@ pub async fn creator_library_posts(
     .await
     .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
+
+// ---- links --------------------------------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedLink {
+    url: String,
+    target: Option<crate::links::LinkTarget>,
+}
+
+/// Resolve links found in a post (by `creator_id` on `site_id`) to in-app
+/// posts. At most 40 per call; answers are cached.
+#[tauri::command]
+pub async fn resolve_links(core: S<'_>, site_id: String, creator_id: String, urls: Vec<String>) -> Result<Vec<ResolvedLink>> {
+    let site = site(&site_id)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for url in urls.into_iter().filter(|u| seen.insert(u.clone())).take(40) {
+        let target = core.resolve_link(site, &creator_id, &url).await.unwrap_or(None);
+        out.push(ResolvedLink { url, target });
+    }
+    Ok(out)
+}

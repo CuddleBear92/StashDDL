@@ -9,6 +9,7 @@ import { useTauriEvent } from "../lib/events";
 import { sanitizePostHtml } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
+import { PostBody } from "../components/PostBody";
 import { notify } from "../components/Toasts";
 
 export function PostPage() {
@@ -189,21 +190,7 @@ export function PostPage() {
             </div>
           )}
 
-          {html ? (
-            <article
-              className="post-body"
-              dangerouslySetInnerHTML={{ __html: html }}
-              onClick={(e) => {
-                const a = (e.target as HTMLElement).closest("a");
-                if (a?.href) {
-                  e.preventDefault();
-                  openUrl(a.href);
-                }
-              }}
-            />
-          ) : (
-            p.text && <article className="post-body pre">{p.text}</article>
-          )}
+          <PostBody html={html} text={p.text} site={site} creatorId={creatorId} />
           {p.tags.length > 0 && (
             <div className="tags">
               {p.tags.map((t) => (

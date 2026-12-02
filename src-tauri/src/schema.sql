@@ -167,3 +167,17 @@ CREATE TABLE IF NOT EXISTS library_posts (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (site, service, creator_id, post_id)
 ) WITHOUT ROWID;
+
+-- Resolved post links ("this Patreon link is that post here"), per site.
+-- ok = 0 records a failed lookup so it isn't repeated every time.
+CREATE TABLE IF NOT EXISTS link_cache (
+    site        TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    ok          INTEGER NOT NULL,
+    target_site TEXT,
+    service     TEXT,
+    creator_id  TEXT,
+    post_id     TEXT,
+    resolved_at INTEGER NOT NULL,
+    PRIMARY KEY (site, url)
+) WITHOUT ROWID;

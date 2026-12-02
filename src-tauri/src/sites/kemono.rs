@@ -185,6 +185,7 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
         .unwrap_or(0);
     Some(Post {
         unlisted_files,
+        links: vec![],
         cover_url,
         site,
         service: s(v, "service").unwrap_or_default(),
@@ -351,5 +352,16 @@ mod tests {
     #[test]
     fn strips_html() {
         assert_eq!(strip_html("<p>Hello &amp; <b>bye</b></p><p>x</p>"), "Hello & bye\nx");
+    }
+}
+
+/// Find a post's creator from its source-platform id (Kemono/Coomer:
+/// GET /api/v1/{service}/post/{id} -> {artist_id}). None when not archived.
+pub async fn lookup_post(http: &Http, site: SiteId, service: &str, post_id: &str) -> Result<Option<String>> {
+    let url = api(http, site, &format!("/{}/post/{}", service, enc(post_id)));
+    match http.get_json(site, &url, Some(Duration::from_secs(86400))).await {
+        Ok(v) => Ok(s(&v, "artist_id")),
+        Err(Error::NotFound) => Ok(None),
+        Err(e) => Err(e),
     }
 }

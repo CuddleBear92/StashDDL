@@ -396,6 +396,11 @@ export const api = {
   managedCreators: () => invoke<ManagedCreator[]>("managed_creators"),
   creatorLibraryPosts: (r: Ref, offset: number, limit = 60) =>
     invoke<Page<LibraryPost>>("creator_library_posts", { ...r, offset, limit }),
+  resolveLinks: (siteId: SiteId, creatorId: string, urls: string[]) =>
+    invoke<{ url: string; target: { site: SiteId; service: string; creatorId: string; postId: string } | null }[]>(
+      "resolve_links",
+      { siteId, creatorId, urls },
+    ),
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   setPortable: (portable: boolean) => invoke<void>("set_portable", { portable }),
   cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string }>("cache_info"),

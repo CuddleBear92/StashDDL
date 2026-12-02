@@ -5,6 +5,7 @@ mod download;
 mod error;
 mod health;
 mod http;
+mod links;
 mod media;
 mod paths;
 mod settings;
@@ -102,6 +103,7 @@ pub fn run() {
             commands::managed_creators,
             commands::creator_library_posts,
             commands::check_site,
+            commands::resolve_links,
             commands::creator_stats,
             commands::refresh_creator_posts,
             commands::install_update,

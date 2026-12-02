@@ -330,3 +330,10 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .tabs.compact button { padding: 6px 10px; }
 .pad-s { padding: 0 0 10px; }
 .dm-badge { font-size: 12px; vertical-align: 4px; margin: 0 8px 0 0; }
+
+/* Links resolved to a post in the app. */
+.post-body a.inapp-link { text-decoration: none; border-bottom: 1px dashed var(--accent-2); }
+.post-body a.inapp-link::after {
+  content: "↪ in app"; font-size: 10px; margin-left: 5px; padding: 1px 5px; border-radius: 999px;
+  background: var(--accent); color: #fff; vertical-align: 2px;
+}

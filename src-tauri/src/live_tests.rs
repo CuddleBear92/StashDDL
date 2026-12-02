@@ -505,3 +505,69 @@ mod cumst_dms {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+mod link_resolution {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::SiteId;
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn resolves_source_links() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-links-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, Settings::default(), crate::storage::Dirs::for_test(&tmp)));
+
+        // The example: a Pawchive post linking to the creator's own Patreon post.
+        let url = "https://www.patreon.com/dmitrys/posts/charlie-mirror-173428608";
+        let t = core.resolve_link(SiteId::Pawchive, "9078764", url).await.unwrap().expect("resolved");
+        println!("pawchive: {url} -> {t:?}");
+        assert_eq!((t.site, t.creator_id.as_str(), t.post_id.as_str()), (SiteId::Pawchive, "9078764", "173428608"));
+        let start = Instant::now();
+        let again = core.resolve_link(SiteId::Pawchive, "9078764", url).await.unwrap();
+        println!("cached lookup took {:?}", start.elapsed());
+        assert_eq!(again.as_ref(), Some(&t));
+        assert!(start.elapsed().as_millis() < 50, "second lookup should come from the cache");
+
+        // Kemono: a link to another creator's post, found via the lookup route.
+        let t = core
+            .resolve_link(SiteId::Kemono, "1", "https://www.patreon.com/posts/whatever-147648418")
+            .await
+            .unwrap()
+            .expect("resolved via lookup");
+        println!("kemono lookup -> {t:?}");
+        assert_eq!(t.creator_id, "90822862");
+
+        // Not a post link / not archived.
+        assert!(core.resolve_link(SiteId::Pawchive, "9078764", "https://www.patreon.com/dmitrys").await.unwrap().is_none());
+        assert!(core
+            .resolve_link(SiteId::Pawchive, "9078764", "https://www.patreon.com/posts/x-999999999999")
+            .await
+            .unwrap()
+            .is_none());
+
+        // cum.st: links the site resolved itself are cached when a post is read.
+        let feed = core.posts(SiteId::Cumst, &Default::default()).await.unwrap();
+        let mut checked = 0;
+        for p in feed.items.iter().filter(|p| p.text.contains("onlyfans.com/")).take(10) {
+            let d = core.post(SiteId::Cumst, &p.service, &p.creator_id, &p.id).await.unwrap();
+            if let Some(l) = d.links.iter().find(|l| l.resolved) {
+                let t = core.resolve_link(SiteId::Cumst, &p.creator_id, &l.url).await.unwrap().expect("cached from cum.st");
+                println!("cum.st {} -> {t:?}", l.url);
+                assert_eq!(Some(t.post_id.clone()), l.post_id);
+                checked += 1;
+                break;
+            }
+        }
+        println!("cum.st resolved links checked: {checked}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

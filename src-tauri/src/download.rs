@@ -875,6 +875,7 @@ mod flaky_server_tests {
             next_id: None,
             cover_url: None,
             unlisted_files: 0,
+            links: vec![],
         };
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
 
@@ -972,6 +973,7 @@ mod library_tests {
             next_id: None,
             cover_url: None,
             unlisted_files: 0,
+            links: vec![],
         }
     }
 
@@ -1167,6 +1169,7 @@ mod fallback_tests {
             next_id: None,
             cover_url: None,
             unlisted_files: 0,
+            links: vec![],
         };
         let ids = vec!["p1".to_string()];
         let state = |core: &Core| core.post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids).unwrap()[0].clone();

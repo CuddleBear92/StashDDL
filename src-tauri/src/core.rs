@@ -741,6 +741,7 @@ impl Core {
         let mut p = match fetched {
             Ok(p) => {
                 self.store_posts(std::slice::from_ref(&p))?;
+                self.cache_site_links(&p);
                 p
             }
             Err(e) => self.cached_post(site, service, creator_id, post_id)?.ok_or(e)?,
@@ -1180,6 +1181,109 @@ impl Core {
         Ok(())
     }
 
+    // ---- link resolution ------------------------------------------------------------------
+
+    fn cache_link(&self, site: SiteId, url: &str, target: Option<&crate::links::LinkTarget>) -> Result<()> {
+        self.db.conn()?.execute(
+            "INSERT INTO link_cache (site, url, ok, target_site, service, creator_id, post_id, resolved_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(site, url) DO UPDATE SET ok = excluded.ok, target_site = excluded.target_site,
+               service = excluded.service, creator_id = excluded.creator_id, post_id = excluded.post_id,
+               resolved_at = excluded.resolved_at",
+            params![
+                site.as_str(),
+                url,
+                target.is_some(),
+                target.map(|t| t.site.as_str()),
+                target.map(|t| t.service.clone()),
+                target.map(|t| t.creator_id.clone()),
+                target.map(|t| t.post_id.clone()),
+                now()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Resolve a link found in a post on `site` (by `creator_id`) to a post the
+    /// app can open. Results, including misses, are cached; misses are
+    /// retried after a few days in case the post gets archived later.
+    pub async fn resolve_link(
+        &self,
+        site: SiteId,
+        creator_id: &str,
+        url: &str,
+    ) -> Result<Option<crate::links::LinkTarget>> {
+        use crate::links::{LinkTarget, SourceRef};
+        const RETRY_MISSES_AFTER: i64 = 3 * 86400;
+        let cached: Option<(bool, Option<String>, Option<String>, Option<String>, Option<String>, i64)> = self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT ok, target_site, service, creator_id, post_id, resolved_at FROM link_cache WHERE site = ?1 AND url = ?2",
+                params![site.as_str(), url],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()?;
+        if let Some((ok, ts, svc, cid, pid, at)) = cached {
+            if ok {
+                if let (Some(ts), Some(svc), Some(cid), Some(pid)) = (ts, svc, cid, pid) {
+                    if let Ok(target_site) = SiteId::parse(&ts) {
+                        return Ok(Some(LinkTarget { site: target_site, service: svc, creator_id: cid, post_id: pid }));
+                    }
+                }
+            } else if now() - at < RETRY_MISSES_AFTER {
+                return Ok(None);
+            }
+        }
+        let Some(source) = crate::links::parse(url, &|s| self.http.host(s)) else {
+            return Ok(None); // not a post link
+        };
+        let target = match source {
+            SourceRef::Ours(t) => Some(t),
+            SourceRef::Platform { service, post_id } => {
+                if !site.services().contains(&service.as_str()) {
+                    None
+                } else {
+                    // 1. Usually the creator linking to their own post.
+                    let own = match site.family() {
+                        Family::Kemono => kemono::post(&self.http, site, &service, creator_id, &post_id).await,
+                        Family::OnlyHaven => onlyhaven::post(&self.http, site, &service, creator_id, &post_id).await,
+                    };
+                    if own.is_ok() {
+                        Some(LinkTarget { site, service, creator_id: creator_id.to_string(), post_id })
+                    } else if site.has_post_lookup() {
+                        // 2. Someone else's post: ask the site who it belongs to.
+                        kemono::lookup_post(&self.http, site, &service, &post_id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|cid| LinkTarget { site, service, creator_id: cid, post_id })
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+        self.cache_link(site, url, target.as_ref())?;
+        Ok(target)
+    }
+
+    /// Store links a site resolved itself (cum.st post detail).
+    fn cache_site_links(&self, post: &Post) {
+        for l in &post.links {
+            let target = match (l.resolved, &l.service, &l.creator_id, &l.post_id) {
+                (true, Some(svc), Some(cid), Some(pid)) => Some(crate::links::LinkTarget {
+                    site: post.site,
+                    service: svc.clone(),
+                    creator_id: cid.clone(),
+                    post_id: pid.clone(),
+                }),
+                _ => None,
+            };
+            let _ = self.cache_link(post.site, &l.url, target.as_ref());
+        }
+    }
+
     // ---- library browsing (everything downloaded) ------------------------------------
 
     /// Every creator with at least one downloaded file still on disk.
@@ -1363,6 +1467,7 @@ impl Core {
                     next_id: None,
                     cover_url: None,
                     unlisted_files: 0,
+                    links: vec![],
                 },
             };
             if post.creator_name.is_none() {

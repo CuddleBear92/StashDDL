@@ -111,6 +111,11 @@ impl SiteId {
         matches!(self, SiteId::Cumst)
     }
 
+    /// Has GET /api/v1/{service}/post/{id} -> {artist_id} (find a post's creator).
+    pub fn has_post_lookup(self) -> bool {
+        matches!(self, SiteId::Kemono | SiteId::Coomer)
+    }
+
     /// Has a login we know how to use (Pawchive has no Kemono-style login).
     pub fn supports_login(self) -> bool {
         !matches!(self, SiteId::Pawchive)
@@ -230,6 +235,19 @@ pub struct Post {
     /// mistaken for text-only.
     #[serde(default)]
     pub unlisted_files: i64,
+    /// Links the site already resolved to other posts (cum.st post detail).
+    #[serde(default)]
+    pub links: Vec<PostLink>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostLink {
+    pub url: String,
+    pub resolved: bool,
+    pub service: Option<String>,
+    pub creator_id: Option<String>,
+    pub post_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
