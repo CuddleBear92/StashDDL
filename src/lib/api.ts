@@ -18,6 +18,8 @@ export interface SiteInfo {
   enabled: boolean;
   hiddenServices: string[];
   defaultLimits: SiteLimits;
+  /** The site-wide post search honours the query (Pawchive's doesn't). */
+  hasPostSearch: boolean;
 }
 
 export interface Creator {

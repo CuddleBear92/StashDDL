@@ -408,6 +408,7 @@ impl Core {
                 supports_login: s.supports_login(),
                 has_dms: s.has_dms(),
                 default_limits: crate::settings::SiteLimits::default_for(*s),
+                has_post_search: s.has_post_search(),
             })
             .collect()
     }
@@ -731,6 +732,15 @@ impl Core {
             Family::OnlyHaven => onlyhaven::creator_posts(&self.http, site, service, id, q, ttl).await?,
         };
         self.store_posts(&page.items)?;
+        // The site's search only knows title/text words; an ID, a date or a
+        // pasted folder name finds nothing there, so look in the stored posts.
+        let term = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        if let Some(term) = term.filter(|_| page.items.is_empty() && q.offset == 0) {
+            let local = self.search_stored_posts(site, Some((service, id)), term, 0)?;
+            if !local.items.is_empty() {
+                return Ok(local);
+            }
+        }
         Ok(page)
     }
 
@@ -742,9 +752,21 @@ impl Core {
             }
         }
         let q = &q;
+        let term = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty());
         let page = match site.family() {
+            // The site ignores the search text: search the posts we've stored.
+            _ if term.is_some() && !site.has_post_search() => self.search_stored_posts(site, None, term.unwrap_or(""), q.offset)?,
             Family::Kemono => kemono::posts(&self.http, site, q).await?,
             Family::OnlyHaven => onlyhaven::posts(&self.http, site, q).await?,
+        };
+        // Nothing from the site's search (an ID, a date, a pasted folder
+        // name): try the stored posts.
+        let page = match term {
+            Some(t) if page.items.is_empty() && q.offset == 0 && site.has_post_search() => {
+                let local = self.search_stored_posts(site, None, t, 0)?;
+                if local.items.is_empty() { page } else { local }
+            }
+            _ => page,
         };
         self.store_posts(&page.items)?;
         let mut page = page;
@@ -755,6 +777,54 @@ impl Core {
             p.creator_name = self.local_creator(site, &p.service, &p.creator_id)?.map(|c| c.name);
         }
         Ok(page)
+    }
+
+    /// Posts already stored locally (followed, browsed, downloaded) matching
+    /// every word of `term`, newest first. A word matches the title, the
+    /// text, the post ID, or the date ("2024", "2024-05", "2024-05-08"), so a
+    /// pasted folder name like "2024-05-08 Title [12345]" finds its post.
+    fn search_stored_posts(
+        &self,
+        site: SiteId,
+        creator: Option<(&str, &str)>,
+        term: &str,
+        offset: i64,
+    ) -> Result<Page<Post>> {
+        const PAGE: i64 = 50;
+        let raw: Vec<&str> = term
+            .split_whitespace()
+            .map(|w| w.trim_matches(|c: char| "[](){}\"'".contains(c)))
+            .filter(|w| !w.is_empty())
+            .take(12)
+            .collect();
+        let like = |w: &str| format!("%{}%", w.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let mut args: Vec<String> = vec![site.as_str().to_string()];
+        let mut sql = String::from("SELECT data FROM posts WHERE site = ?1");
+        if let Some((service, id)) = creator {
+            args.push(service.to_string());
+            args.push(id.to_string());
+            sql.push_str(" AND service = ?2 AND creator_id = ?3");
+        }
+        for w in raw {
+            args.push(like(w));
+            let l = args.len();
+            args.push(w.to_string());
+            let e = args.len();
+            sql.push_str(&format!(
+                " AND (title LIKE ?{l} ESCAPE '\\' OR json_extract(data, '$.text') LIKE ?{l} ESCAPE '\\'
+                       OR id = ?{e} OR (published > 0 AND strftime('%Y-%m-%d', published, 'unixepoch') LIKE ?{e} || '%'))"
+            ));
+        }
+        sql.push_str(&format!(" ORDER BY published DESC LIMIT {} OFFSET {}", PAGE + 1, offset.max(0)));
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare(&sql)?;
+        let mut items: Vec<Post> = st
+            .query_map(r2d2_sqlite::rusqlite::params_from_iter(args.iter()), |r| json_col::<Post>(r.get(0)?))?
+            .filter_map(|r| r.ok())
+            .collect();
+        let has_more = items.len() as i64 > PAGE;
+        items.truncate(PAGE as usize);
+        Ok(Page { has_more, offset, next_offset: offset + items.len() as i64, total: None, items })
     }
 
     pub async fn post(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Post> {
@@ -2296,6 +2366,59 @@ mod favorites_tests {
             favorited: 0,
             post_count: None,
         }
+    }
+
+    fn post(id: &str, title: &str, published: i64) -> crate::sites::Post {
+        crate::sites::Post {
+            site: SiteId::Pawchive,
+            service: "patreon".into(),
+            creator_id: "12116330".into(),
+            creator_name: None,
+            id: id.into(),
+            title: title.into(),
+            text: String::new(),
+            html: None,
+            published,
+            added: 0,
+            files: vec![],
+            tags: vec![],
+            is_detail: false,
+            prev_id: None,
+            next_id: None,
+            cover_url: None,
+            unlisted_files: 0,
+            links: vec![],
+        }
+    }
+
+    #[test]
+    fn stored_post_search_by_title_id_date_and_folder_name() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, Settings::default(), crate::storage::Dirs::for_test(&tmp)));
+        // 2024-05-08 08:38:33 UTC and 2026-04-02.
+        core.store_posts(&[
+            post("103853607", "For the patch! April 2024 Rewards", 1_715_157_513),
+            post("174000000", "For the patch! APRIL 2026 Rewards", 1_775_131_200),
+        ])
+        .unwrap();
+        let ids = |term: &str| -> Vec<String> {
+            core.search_stored_posts(SiteId::Pawchive, None, term, 0).unwrap().items.into_iter().map(|p| p.id).collect()
+        };
+        assert_eq!(ids("april 2024 rewards"), vec!["103853607"]);
+        assert_eq!(ids("For the patch!").len(), 2);
+        assert_eq!(ids("103853607"), vec!["103853607"]);
+        assert_eq!(ids("2024-05-08"), vec!["103853607"]);
+        assert_eq!(ids("2024-05"), vec!["103853607"]);
+        assert_eq!(ids("2024-05-08 For the patch! April 2024 Rewards [103853607]"), vec!["103853607"]);
+        assert!(ids("100%_off").is_empty());
+        let by_creator = core.search_stored_posts(SiteId::Pawchive, Some(("patreon", "other")), "patch", 0).unwrap();
+        assert!(by_creator.items.is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

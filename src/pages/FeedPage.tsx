@@ -58,7 +58,7 @@ export function FeedPage() {
             setSearch(q.trim());
           }}
         >
-          <input className="search" placeholder={dms ? "Search DMs (3+ characters)…" : "Search posts (3+ characters)…"} value={q} onChange={(e) => setQ(e.target.value)} />
+          <input className="search" placeholder={dms ? "Search DMs (3+ characters)…" : "Search posts: title, post ID or date (3+ characters)…"} value={q} onChange={(e) => setQ(e.target.value)} />
           <button className="btn">Search</button>
           <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
           {site === "cumst" && (
@@ -71,6 +71,12 @@ export function FeedPage() {
           )}
         </form>
       </header>
+      {search && info && !info.hasPostSearch && (
+        <div className="muted small pad">
+          {info.label} can't search all of its posts, so this searches the posts StashDDL has already seen (followed,
+          browsed and downloaded creators). To search everything a creator posted, use the search on their page.
+        </div>
+      )}
       {posts.isError && <div className="error">{String(posts.error)}</div>}
       {posts.isLoading && <div className="muted pad"><span className="spinner" /> Loading…</div>}
       <div className="grid posts">

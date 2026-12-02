@@ -116,6 +116,11 @@ impl SiteId {
         matches!(self, SiteId::Kemono | SiteId::Coomer)
     }
 
+    /// The site-wide post search honours the search text (Pawchive's doesn't).
+    pub fn has_post_search(self) -> bool {
+        !matches!(self, SiteId::Pawchive)
+    }
+
     /// Has a login we know how to use.
     pub fn supports_login(self) -> bool {
         true
@@ -140,6 +145,8 @@ pub struct SiteInfo {
     pub has_dms: bool,
     pub enabled: bool,
     pub hidden_services: Vec<String>,
+    /// The site's post search covers all posts (Pawchive's ignores the query).
+    pub has_post_search: bool,
     pub default_limits: crate::settings::SiteLimits,
 }
 
