@@ -172,7 +172,19 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
         .filter(|f| f.get("preview_only").and_then(|p| p.as_bool()).unwrap_or(false))
         .and_then(|f| s(f, "path"))
         .map(|p| thumb_for(http, site, &p));
+    // Deferred attachments without a link (Pawchive lists) still mean the
+    // post has media.
+    let unlisted_files = v
+        .get("attachments")
+        .and_then(|a| a.as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|f| f.get("deferred").and_then(|d| d.as_bool()).unwrap_or(false) && s(f, "temp_download_url").is_none())
+                .count() as i64
+        })
+        .unwrap_or(0);
     Some(Post {
+        unlisted_files,
         cover_url,
         site,
         service: s(v, "service").unwrap_or_default(),

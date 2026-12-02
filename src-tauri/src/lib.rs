@@ -99,6 +99,8 @@ pub fn run() {
             commands::subscription_stats,
             commands::library_creators,
             commands::library_posts,
+            commands::managed_creators,
+            commands::creator_library_posts,
             commands::check_site,
             commands::creator_stats,
             commands::refresh_creator_posts,

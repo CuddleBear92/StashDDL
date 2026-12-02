@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, ref, uniquePages, type Post } from "../lib/api";
+import { api, isTextOnly, ref, uniquePages, type Post } from "../lib/api";
+import { usePersistent } from "../lib/usePersistent";
 import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
 import { formatDate, formatRelative } from "../lib/media";
 import { Thumb } from "../components/Thumb";
@@ -13,6 +14,8 @@ import { notify } from "../components/Toasts";
 import { usePostStates } from "./usePostStates";
 import { refreshCreatorState, useCreatorMenu } from "../components/CreatorMenu";
 import { useQueryClient } from "@tanstack/react-query";
+import { Switch } from "../components/Switch";
+import { useTauriEvent } from "../lib/events";
 
 export function CreatorPage() {
   const params = useParams();
@@ -44,8 +47,29 @@ export function CreatorPage() {
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
   });
-  const items = uniquePages(posts.data?.pages, (p) => p.id);
-  const states = usePostStates(items);
+  // "Downloaded only": this creator's posts with files on disk, from the
+  // local library (complete list, newest post first).
+  const [downloadedOnly, setDownloadedOnly] = useState(false);
+  const libPosts = useInfiniteQuery({
+    queryKey: ["creatorLibraryPosts", site, service, creatorId],
+    queryFn: ({ pageParam }) => api.creatorLibraryPosts(r, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
+    enabled: downloadedOnly,
+  });
+  useTauriEvent("download-status", () => downloadedOnly && qc.invalidateQueries({ queryKey: ["creatorLibraryPosts"] }));
+  const libItems = libPosts.data?.pages.flatMap((p) => p.items) ?? [];
+  const onlineItems = uniquePages(posts.data?.pages, (p) => p.id);
+  const onlineStates = usePostStates(onlineItems);
+  const [hideText, setHideText] = usePersistent("hideTextOnly", false);
+  const shown = downloadedOnly ? libItems.map((lp) => lp.post) : onlineItems;
+  // Downloaded posts have files on disk by definition, so the filter only
+  // applies to the online list.
+  const items = hideText && !downloadedOnly ? shown.filter((p) => !isTextOnly(p)) : shown;
+  const states = downloadedOnly
+    ? new Map(libItems.filter((lp) => lp.state).map((lp) => [lp.post.id, lp.state!]))
+    : onlineStates;
+  const active = downloadedOnly ? libPosts : posts;
 
   const dlAll = useMutation({
     mutationFn: () => api.downloadCreator(r),
@@ -140,7 +164,14 @@ export function CreatorPage() {
             </button>
           )}
         </form>
-        {site === "cumst" && (
+        <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
+        <Switch
+          checked={downloadedOnly}
+          onChange={setDownloadedOnly}
+          label="Downloaded only"
+          title="Show only posts with files on disk (complete, partial or lower quality)"
+        />
+        {site === "cumst" && !downloadedOnly && (
           <select value={mediaType} onChange={(e) => setMediaType(e.target.value)}>
             <option value="">All media</option>
             <option value="photos">Photos</option>
@@ -150,17 +181,22 @@ export function CreatorPage() {
         )}
       </div>
 
-      {posts.isError && <div className="error">{String(posts.error)}</div>}
-      {posts.isLoading && <div className="muted pad"><span className="spinner" /> Loading posts…</div>}
+      {active.isError && <div className="error">{String(active.error)}</div>}
+      {active.isLoading && <div className="muted pad"><span className="spinner" /> Loading posts…</div>}
+      {downloadedOnly && libPosts.data && (
+        <div className="muted small pad-s">{(libPosts.data.pages[0]?.total ?? 0).toLocaleString()} posts with files on disk</div>
+      )}
       <div className="grid posts">
         {items.map((p) => (
           <PostCard key={p.id} post={p} state={states.get(p.id)} onDownload={(p) => dlPost.mutate(p)} />
         ))}
       </div>
-      {!posts.isLoading && items.length === 0 && <div className="muted pad">No posts.</div>}
+      {!active.isLoading && items.length === 0 && (
+        <div className="muted pad">{downloadedOnly ? "Nothing from this creator is downloaded yet." : "No posts."}</div>
+      )}
       <InfiniteSentinel
-        onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage()}
-        disabled={!posts.hasNextPage}
+        onVisible={() => active.hasNextPage && !active.isFetchingNextPage && active.fetchNextPage()}
+        disabled={!active.hasNextPage}
       />
     </div>
   );

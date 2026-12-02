@@ -363,6 +363,13 @@ mod pawchive {
         assert_eq!((stats.files_on_disk, stats.complete_posts), (3, 1));
         assert!(stats.disk_bytes > 0 && stats.images >= 3);
 
+        // In the list, a post whose only file is deferred (no link yet) must
+        // still count as having media, not as text-only.
+        let list = kemono::creator_posts(&http, site, "patreon", "55678410", &Default::default(), None).await.unwrap();
+        let lp = list.items.iter().find(|p| p.id == "177042915").expect("post in list");
+        println!("list view of deferred post: files {} unlisted {} cover {:?}", lp.files.len(), lp.unlisted_files, lp.cover_url.is_some());
+        assert!(lp.unlisted_files >= 1 || !lp.files.is_empty());
+
         // A deferred file: signed link from the detail.
         let d = kemono::post_with_ttl(&http, site, "patreon", "55678410", "177042915", None).await.unwrap();
         println!("deferred post files: {:?} cover {:?}", d.files.iter().map(|f| (&f.name, &f.url)).collect::<Vec<_>>(), d.cover_url);

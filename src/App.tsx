@@ -108,7 +108,7 @@ function Sidebar() {
       <NavLink to={`/feed/${site}`}>Posts</NavLink>
       <div className="nav-group">Library</div>
       <NavLink to="/library">Downloaded</NavLink>
-      <NavLink to="/following">Following</NavLink>
+      <NavLink to="/following">My creators</NavLink>
       <NavLink to="/downloads">
         Downloads
         {pending > 0 && <span className="count">{pending}</span>}

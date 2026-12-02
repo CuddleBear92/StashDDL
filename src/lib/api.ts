@@ -63,6 +63,13 @@ export interface Post {
   nextId: string | null;
   /** Card image when no file has a thumbnail. */
   coverUrl: string | null;
+  /** Files the listing couldn't represent (still media, not text). */
+  unlistedFiles: number;
+}
+
+/** A post with no images, videos or other files. */
+export function isTextOnly(p: Post): boolean {
+  return p.files.length === 0 && !p.unlistedFiles && !p.coverUrl;
 }
 
 export interface Page<T> {
@@ -119,6 +126,18 @@ export interface LibraryCreator {
   lowqFiles: number;
   lastDownload: number;
   followed: boolean;
+}
+
+export interface ManagedCreator {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  name: string;
+  avatarUrl: string | null;
+  avatarThumbhash: string | null;
+  /** Present when followed. */
+  subscription: Subscription | null;
+  stats: CreatorStats;
 }
 
 export interface LibraryPost {
@@ -367,6 +386,9 @@ export const api = {
     invoke<LibraryCreator[]>("library_creators", { siteId: siteId === "all" ? null : siteId, q, sort }),
   libraryPosts: (siteId: SiteId | "all", q: string, offset: number, limit = 60) =>
     invoke<Page<LibraryPost>>("library_posts", { siteId: siteId === "all" ? null : siteId, q, offset, limit }),
+  managedCreators: () => invoke<ManagedCreator[]>("managed_creators"),
+  creatorLibraryPosts: (r: Ref, offset: number, limit = 60) =>
+    invoke<Page<LibraryPost>>("creator_library_posts", { ...r, offset, limit }),
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   setPortable: (portable: boolean) => invoke<void>("set_portable", { portable }),
   cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string }>("cache_info"),

@@ -219,6 +219,11 @@ pub struct Post {
     /// preview-only image on Pawchive).
     #[serde(default)]
     pub cover_url: Option<String>,
+    /// Files the post has that this listing couldn't represent (Pawchive
+    /// lists on-request files without a link). Used so such posts aren't
+    /// mistaken for text-only.
+    #[serde(default)]
+    pub unlisted_files: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

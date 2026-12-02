@@ -404,6 +404,7 @@ mod gate_tests {
             prev_id: None,
             next_id: None,
             cover_url: None,
+            unlisted_files: 0,
         };
         core.enqueue_post(&post, "Tester", 0).unwrap();
         let status = |name: &str| {

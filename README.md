@@ -46,7 +46,9 @@ a location you choose.
   with banners, plus posts, files and size downloaded per creator, sortable by recent, size, files or
   name) and a **Posts** view (everything downloaded, newest first, with saved/partial/LQ badges).
   Both can be filtered by site and searched.
-- **Following page stats**: for each followed creator, the posts, images and videos, the latest
+- **My creators**: every followed creator plus everyone you've downloaded from without following,
+  with a follow checkbox and sortable columns (follow state, name, posts, latest post, % downloaded,
+  storage, last check, auto, on). Filter by All / Following / Not followed, or search. For each creator, the posts, images and videos, the latest
   post date, posts downloaded (with a ring for the % of posts fully downloaded, and an inner ring for
   bytes when the site gives file sizes), disk usage against the total size, and buttons or a
   right-click menu to download everything missing, check now, or refresh the post list.
@@ -76,6 +78,9 @@ a location you choose.
   Blacklist page.
 - **Right-click menu** on creators: follow (new posts only, or everything), open in your web browser,
   open their download folder, blacklist.
+- **Filters**: creator pages have a **Downloaded only** switch (every post with files on disk,
+  complete, partial or LQ, from the local library) and a **Hide text-only** switch, which the Posts
+  feed has too. Hide text-only is remembered between sessions.
 - **Keyboard**: Backspace leaves a post and goes back to where you came from; ←/→ and Esc work in
   the viewer.
 - **Self-updating**: see [Releases and updates](#releases-and-updates).

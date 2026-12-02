@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::State;
 
-use crate::core::{AccountInfo, BlacklistEntry, Core, CreatorStats, LibraryCreator, LibraryPost, IndexStatus, LocalFile, PostDownloadState, Subscription};
+use crate::core::{AccountInfo, BlacklistEntry, Core, CreatorStats, LibraryCreator, LibraryPost, ManagedCreator, IndexStatus, LocalFile, PostDownloadState, Subscription};
 use crate::download::{self, DownloadRow, QueueSummary};
 use crate::error::Result;
 use crate::settings::Settings;
@@ -481,6 +481,40 @@ pub async fn library_posts(
     let site = opt_site(site_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         core.library_posts(site, q.as_deref().unwrap_or(""), offset.unwrap_or(0), limit.unwrap_or(60).clamp(1, 200))
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn managed_creators(core: S<'_>) -> Result<Vec<ManagedCreator>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.managed_creators())
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+/// Downloaded posts of one creator, newest post first.
+#[tauri::command]
+pub async fn creator_library_posts(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    offset: Option<i64>,
+    limit: Option<i64>,
+) -> Result<Page<LibraryPost>> {
+    let core = core.inner().clone();
+    let site = site(&site_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        core.library_posts_filtered(
+            Some(site),
+            Some((&service, &creator_id)),
+            "",
+            "published",
+            offset.unwrap_or(0),
+            limit.unwrap_or(60).clamp(1, 200),
+        )
     })
     .await
     .map_err(|e| crate::error::Error::other(e.to_string()))?

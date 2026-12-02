@@ -176,6 +176,7 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, is
         prev_id: v.get("prev").and_then(|p| s(p, "id")),
         next_id: v.get("next").and_then(|p| s(p, "id")),
         cover_url: None,
+        unlisted_files: 0,
     })
 }
 

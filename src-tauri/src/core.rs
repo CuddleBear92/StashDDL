@@ -157,6 +157,21 @@ pub struct LibraryCreator {
     pub followed: bool,
 }
 
+/// A row of the "My creators" page: followed and/or downloaded creators.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedCreator {
+    pub site: SiteId,
+    pub service: String,
+    pub creator_id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub avatar_thumbhash: Option<String>,
+    /// Present when followed.
+    pub subscription: Option<Subscription>,
+    pub stats: CreatorStats,
+}
+
 /// A downloaded post with its download state (Library page).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1260,18 +1275,42 @@ impl Core {
 
     /// Downloaded posts, newest download first.
     pub fn library_posts(&self, site: Option<SiteId>, q: &str, offset: i64, limit: i64) -> Result<Page<LibraryPost>> {
+        self.library_posts_filtered(site, None, q, "downloaded", offset, limit)
+    }
+
+    /// Downloaded posts, optionally for one creator (`(service, creator_id)`).
+    /// `sort`: "downloaded" (newest download first) or "published" (newest post first).
+    pub fn library_posts_filtered(
+        &self,
+        site: Option<SiteId>,
+        creator: Option<(&str, &str)>,
+        q: &str,
+        sort: &str,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Page<LibraryPost>> {
         let conn = self.db.conn()?;
         let q = q.trim().to_lowercase();
-        let mut st = conn.prepare(
+        let order = if sort == "published" {
+            "COALESCE(MAX(p.published), 0) DESC, last DESC"
+        } else {
+            "last DESC"
+        };
+        let mut st = conn.prepare(&format!(
             "SELECT l.site, l.service, l.creator_id, l.post_id, MAX(l.completed_at) AS last,
                     MAX(d.post_title), MAX(d.creator_name)
              FROM library_files l
              LEFT JOIN downloads d ON d.dest = l.dest
-             WHERE (?1 IS NULL OR l.site = ?1)
+             LEFT JOIN posts p ON p.site = l.site AND p.service = l.service AND p.creator_id = l.creator_id AND p.id = l.post_id
+             WHERE (?1 IS NULL OR l.site = ?1) AND (?2 IS NULL OR l.service = ?2) AND (?3 IS NULL OR l.creator_id = ?3)
              GROUP BY l.site, l.service, l.creator_id, l.post_id
-             ORDER BY last DESC",
-        )?;
-        let rows = st.query_map([site.map(|s| s.as_str())], |r| {
+             ORDER BY {order}"
+        ))?;
+        let (svc, cid) = match creator {
+            Some((s, c)) => (Some(s), Some(c)),
+            None => (None, None),
+        };
+        let rows = st.query_map(params![site.map(|s| s.as_str()), svc, cid], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -1314,6 +1353,7 @@ impl Core {
                     prev_id: None,
                     next_id: None,
                     cover_url: None,
+                    unlisted_files: 0,
                 },
             };
             if post.creator_name.is_none() {
@@ -1341,6 +1381,61 @@ impl Core {
             total: Some(matched),
             items,
         })
+    }
+
+    /// Followed creators plus every creator with downloaded files, with stats.
+    pub fn managed_creators(&self) -> Result<Vec<ManagedCreator>> {
+        let subs = self.subscriptions()?;
+        let mut keys: Vec<(SiteId, String, String)> = subs.iter().map(|s| (s.site, s.service.clone(), s.creator_id.clone())).collect();
+        let mut seen: HashSet<(SiteId, String, String)> = keys.iter().cloned().collect();
+        {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare("SELECT DISTINCT site, service, creator_id FROM library_files")?;
+            for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+                let (site, service, id) = row?;
+                if let Ok(site) = SiteId::parse(&site) {
+                    let k = (site, service, id);
+                    if seen.insert(k.clone()) {
+                        keys.push(k);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (site, service, id) in keys {
+            let stats = self.creator_stats(site, &service, &id)?;
+            let subscription = subs.iter().find(|s| s.site == site && s.service == service && s.creator_id == id).cloned();
+            // Library-only creators must still have something on disk.
+            if subscription.is_none() && stats.files_on_disk == 0 {
+                continue;
+            }
+            let local = self.local_creator(site, &service, &id)?;
+            let name = match (&subscription, &local) {
+                (Some(s), _) => s.name.clone(),
+                (None, Some(c)) => c.display_name.clone().unwrap_or(c.name.clone()),
+                (None, None) => self
+                    .db
+                    .conn()?
+                    .query_row(
+                        "SELECT creator_name FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3 LIMIT 1",
+                        params![site.as_str(), service, id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or_else(|| id.clone()),
+            };
+            out.push(ManagedCreator {
+                avatar_url: self.creator_images(site, &service, &id).0,
+                avatar_thumbhash: local.and_then(|c| c.avatar_thumbhash),
+                site,
+                service,
+                creator_id: id,
+                name,
+                subscription,
+                stats,
+            });
+        }
+        Ok(out)
     }
 
     // ---- creator stats ------------------------------------------------------------

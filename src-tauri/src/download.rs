@@ -874,6 +874,7 @@ mod flaky_server_tests {
             prev_id: None,
             next_id: None,
             cover_url: None,
+            unlisted_files: 0,
         };
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
 
@@ -970,6 +971,7 @@ mod library_tests {
             prev_id: None,
             next_id: None,
             cover_url: None,
+            unlisted_files: 0,
         }
     }
 
@@ -1029,6 +1031,17 @@ mod library_tests {
         assert!(states.contains(&"complete") && states.contains(&"partial"), "{states:?}");
         assert_eq!(core.library_creators(None, "nomatch", "recent").unwrap().len(), 0);
         assert_eq!(core.library_posts(None, "Post A", 0, 50).unwrap().items.len(), 1);
+
+        // "My creators" lists downloaded-but-not-followed creators too.
+        let managed = core.managed_creators().unwrap();
+        assert_eq!(managed.len(), 1);
+        assert!(managed[0].subscription.is_none());
+        assert_eq!((managed[0].stats.files_on_disk, managed[0].stats.complete_posts), (3, 1));
+        // Creator page "downloaded only": this creator's posts with files on disk.
+        let mine = core.library_posts_filtered(Some(SiteId::Cumst), Some(("onlyfans", "c1")), "", "published", 0, 50).unwrap();
+        assert_eq!(mine.items.len(), 2);
+        let none = core.library_posts_filtered(Some(SiteId::Cumst), Some(("onlyfans", "other")), "", "published", 0, 50).unwrap();
+        assert!(none.items.is_empty());
 
         // Local playback still works for post A.
         let local = core.local_files(SiteId::Cumst, "onlyfans", "c1", "A").unwrap();
@@ -1153,6 +1166,7 @@ mod fallback_tests {
             prev_id: None,
             next_id: None,
             cover_url: None,
+            unlisted_files: 0,
         };
         let ids = vec!["p1".to_string()];
         let state = |core: &Core| core.post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids).unwrap()[0].clone();

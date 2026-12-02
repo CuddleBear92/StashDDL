@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
-import { api, ref, uniquePages, type Post } from "../lib/api";
+import { api, isTextOnly, ref, uniquePages, type Post } from "../lib/api";
+import { usePersistent } from "../lib/usePersistent";
+import { Switch } from "../components/Switch";
 import { isSiteId, useSite } from "../lib/site";
 import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
@@ -22,7 +24,9 @@ export function FeedPage() {
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
   });
-  const items = uniquePages(posts.data?.pages, (p) => `${p.service}:${p.creatorId}:${p.id}`);
+  const [hideText, setHideText] = usePersistent("hideTextOnly", false);
+  const all = uniquePages(posts.data?.pages, (p) => `${p.service}:${p.creatorId}:${p.id}`);
+  const items = hideText ? all.filter((p) => !isTextOnly(p)) : all;
   const dl = useMutation({
     mutationFn: (p: Post) => api.downloadPost(ref(p.site, p.service, p.creatorId), p.id),
     onSuccess: (n) => notify(n > 0 ? `Queued ${n} file${n === 1 ? "" : "s"}` : "Nothing to download: everything is on disk or already in the queue"),
@@ -42,6 +46,7 @@ export function FeedPage() {
         >
           <input className="search" placeholder="Search posts (3+ characters)…" value={q} onChange={(e) => setQ(e.target.value)} />
           <button className="btn">Search</button>
+          <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
           {site === "cumst" && (
             <select value={sort} onChange={(e) => setSort(e.target.value)}>
               <option value="">Recent</option>
