@@ -401,5 +401,24 @@ pub async fn check_update(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>) -
 
 #[tauri::command]
 pub async fn install_update(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>) -> Result<()> {
-    crate::updates::install(&app, core.dirs.portable).await
+    crate::updates::install(&app, core.inner()).await
+}
+
+/// While an update waits for running downloads: install right away. The
+/// interrupted downloads resume after the restart.
+#[tauri::command]
+pub fn update_install_now(core: S<'_>) {
+    core.update_gate.force.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// While an update waits for running downloads: give up and resume the queue.
+#[tauri::command]
+pub fn update_cancel(core: S<'_>) {
+    core.update_gate.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// True while the queue is held for an update.
+#[tauri::command]
+pub fn update_holding_queue(core: S<'_>) -> bool {
+    core.update_gate.draining.load(std::sync::atomic::Ordering::SeqCst)
 }

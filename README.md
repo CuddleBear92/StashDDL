@@ -113,6 +113,9 @@ Pull requests are built as a check; nothing is published.
 **In-app updates.** The app checks the newest release on startup (this can be turned off in
 Settings → Updates) and shows **Install & restart** in the sidebar when there's a new version:
 
+- The update downloads while your downloads keep running. Then the queue stops starting new files,
+  the ones in progress finish, and the update installs and restarts. While it waits, the sidebar
+  offers **Install now** (interrupted files resume after the restart) and **Cancel**.
 - Installed Windows builds, macOS and the AppImage update through Tauri's signed updater.
 - The portable Windows build downloads the new signed `…-portable.exe`, checks its signature, swaps
   itself in place and restarts. Your `StashDDL-data` folder is untouched.

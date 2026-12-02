@@ -11,16 +11,31 @@
 //!   get a link to the release page.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use base64::Engine;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::core::Rt;
+use crate::core::{Core, Rt};
 use crate::error::{Error, Result};
 
 pub const REPO: &str = "CuddleBear92/StashDDL";
+
+/// Coordination between an update in progress and the download queue.
+#[derive(Default)]
+pub struct UpdateGate {
+    /// An install is in progress (one at a time).
+    pub busy: AtomicBool,
+    /// Don't start new queue items (running ones finish).
+    pub draining: AtomicBool,
+    /// "Install now": stop waiting for running downloads.
+    pub force: AtomicBool,
+    /// "Cancel": give up the update and release the queue.
+    pub cancel: AtomicBool,
+}
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -106,8 +121,26 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool) -> Result<UpdateInfo> {
     })
 }
 
-/// Download and install the available update, then restart.
-pub async fn install(app: &AppHandle<Rt>, portable: bool) -> Result<()> {
+/// Download the update, let running downloads finish (without starting new
+/// ones), then install and restart.
+pub async fn install(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
+    let gate = &core.update_gate;
+    if gate.busy.swap(true, Ordering::SeqCst) {
+        return Err(Error::other("an update is already in progress"));
+    }
+    gate.force.store(false, Ordering::SeqCst);
+    gate.cancel.store(false, Ordering::SeqCst);
+    let result = install_inner(app, core).await;
+    // Only reached when the install didn't restart the app (error/cancel).
+    gate.busy.store(false, Ordering::SeqCst);
+    gate.draining.store(false, Ordering::SeqCst);
+    core.dl_wake.notify_one();
+    emit_state(app, "idle", 0);
+    result
+}
+
+async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
+    let portable = core.dirs.portable;
     let update = app
         .updater()
         .map_err(|e| Error::other(e.to_string()))?
@@ -115,12 +148,13 @@ pub async fn install(app: &AppHandle<Rt>, portable: bool) -> Result<()> {
         .await
         .map_err(check_error)?
         .ok_or_else(|| Error::other("already up to date"))?;
+    emit_state(app, "downloading", 0);
     match kind(portable) {
         UpdateKind::Installer => {
             let mut downloaded = 0u64;
             let app2 = app.clone();
-            update
-                .download_and_install(
+            let bytes = update
+                .download(
                     move |chunk, total| {
                         downloaded += chunk as u64;
                         let _ = app2.emit("update-progress", UpdateProgress { downloaded, total });
@@ -128,11 +162,53 @@ pub async fn install(app: &AppHandle<Rt>, portable: bool) -> Result<()> {
                     || {},
                 )
                 .await
-                .map_err(|e| Error::other(format!("update failed: {e}")))?;
+                .map_err(|e| Error::other(format!("update download failed: {e}")))?;
+            wait_for_idle(app, core).await?;
+            emit_state(app, "installing", 0);
+            update.install(bytes).map_err(|e| Error::other(format!("update failed: {e}")))?;
             app.restart();
         }
-        UpdateKind::Portable => install_portable(app, &update.version).await,
+        UpdateKind::Portable => {
+            let bytes = download_portable(app, &update.version).await?;
+            wait_for_idle(app, core).await?;
+            emit_state(app, "installing", 0);
+            swap_portable(app, &update.version, &bytes)
+        }
         UpdateKind::Manual => Err(Error::other("this build can't update itself; download the new version from the release page")),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateState<'a> {
+    /// idle | downloading | waiting | installing
+    phase: &'a str,
+    /// Downloads still running while waiting.
+    active: usize,
+}
+
+fn emit_state(app: &AppHandle<Rt>, phase: &str, active: usize) {
+    let _ = app.emit("update-state", UpdateState { phase, active });
+}
+
+/// Hold the queue and wait until running downloads have finished (their
+/// files are completed), unless the user says "install now" or cancels.
+async fn wait_for_idle(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
+    let gate = &core.update_gate;
+    gate.draining.store(true, Ordering::SeqCst);
+    loop {
+        let active = core.active.lock().len();
+        if active == 0 || gate.force.load(Ordering::SeqCst) {
+            if active > 0 {
+                log::info!("installing update now; {active} download(s) will resume after restart");
+            }
+            return Ok(());
+        }
+        if gate.cancel.load(Ordering::SeqCst) {
+            return Err(Error::other("update cancelled"));
+        }
+        emit_state(app, "waiting", active);
+        tokio::time::sleep(std::time::Duration::from_millis(750)).await;
     }
 }
 
@@ -175,7 +251,7 @@ pub fn cleanup_old_exe() {
     }
 }
 
-async fn install_portable(app: &AppHandle<Rt>, version: &str) -> Result<()> {
+async fn download_portable(app: &AppHandle<Rt>, version: &str) -> Result<Vec<u8>> {
     let base = format!("https://github.com/{REPO}/releases/download/v{version}/StashDDL_{version}_x64-portable.exe");
     let client = reqwest::Client::builder().user_agent("StashDDL-updater").build()?;
     let sig = client.get(format!("{base}.sig")).send().await?.error_for_status()?.text().await?;
@@ -189,13 +265,16 @@ async fn install_portable(app: &AppHandle<Rt>, version: &str) -> Result<()> {
         let _ = app.emit("update-progress", UpdateProgress { downloaded: bytes.len() as u64, total });
     }
     verify_signature(&bytes, &sig, &pubkey()?)?;
+    Ok(bytes)
+}
 
+fn swap_portable(app: &AppHandle<Rt>, version: &str, bytes: &[u8]) -> Result<()> {
     let exe = std::env::current_exe()?;
     let old = old_exe_path(&exe);
     let _ = std::fs::remove_file(&old);
     // A running exe can be renamed (not overwritten) on Windows.
     std::fs::rename(&exe, &old)?;
-    if let Err(e) = std::fs::write(&exe, &bytes) {
+    if let Err(e) = std::fs::write(&exe, bytes) {
         let _ = std::fs::rename(&old, &exe);
         return Err(e.into());
     }
@@ -227,5 +306,129 @@ mod tests {
         let mut bad = data.clone();
         bad.push(0);
         assert!(verify_signature(&bad, &sig, &pubkey().unwrap()).is_err());
+    }
+}
+
+/// Offline test: while an update waits, running downloads finish and nothing
+/// new starts; releasing the hold resumes the queue.
+#[cfg(test)]
+mod gate_tests {
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use tauri::Manager;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::{MediaFile, MediaKind, Post, SiteId};
+
+    /// Serves 1 MB slowly (64 KB every 60 ms) for any path.
+    async fn slow_server() -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let len = 1 << 20;
+                    let _ = sock
+                        .write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n").as_bytes())
+                        .await;
+                    let chunk = vec![7u8; 64 * 1024];
+                    for _ in 0..(len / chunk.len()) {
+                        if sock.write_all(&chunk).await.is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    fn file(port: u16, name: &str) -> MediaFile {
+        MediaFile {
+            url: format!("http://127.0.0.1:{port}/{name}"),
+            name: name.into(),
+            kind: MediaKind::Other,
+            thumb_url: None,
+            thumbhash: None,
+            sha256: None,
+            size: Some(1 << 20),
+            width: None,
+            height: None,
+            duration_ms: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn update_waits_for_running_downloads_and_holds_queue() {
+        let port = slow_server().await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-gate-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into(),
+            write_metadata: false,
+            max_concurrent_downloads: 1,
+            ..Default::default()
+        };
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(&tmp)));
+        app.manage(core.clone());
+        crate::download::spawn_supervisor(core.clone());
+
+        let post = Post {
+            site: SiteId::Cumst,
+            service: "onlyfans".into(),
+            creator_id: "c1".into(),
+            creator_name: None,
+            id: "p1".into(),
+            title: "Gate".into(),
+            text: String::new(),
+            html: None,
+            published: 0,
+            added: 0,
+            files: vec![file(port, "a.bin"), file(port, "b.bin")],
+            tags: vec![],
+            is_detail: true,
+            prev_id: None,
+            next_id: None,
+        };
+        core.enqueue_post(&post, "Tester", 0).unwrap();
+        let status = |name: &str| {
+            crate::download::list(&core, None, 10, 0).unwrap().into_iter().find(|r| r.name == name).unwrap().status
+        };
+        let t = Instant::now();
+        while core.active.lock().is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // The update waits; file a finishes, file b must not start.
+        super::wait_for_idle(app.handle(), &core).await.unwrap();
+        assert_eq!(status("a.bin"), "done");
+        assert_eq!(status("b.bin"), "queued");
+        core.dl_wake.notify_one();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(status("b.bin"), "queued", "queue must stay on hold while the update is pending");
+
+        // Cancelling the update releases the queue.
+        core.update_gate.draining.store(false, Ordering::SeqCst);
+        core.dl_wake.notify_one();
+        let t = Instant::now();
+        while status("b.bin") != "done" {
+            assert!(t.elapsed() < Duration::from_secs(20), "b never finished");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

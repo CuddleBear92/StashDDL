@@ -23,6 +23,7 @@ export function DownloadsPage() {
   const [progress, setProgress] = useState<Record<number, Progress>>({});
   const [viewing, setViewing] = useState<number | null>(null);
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const holding = useQuery({ queryKey: ["updateHolding"], queryFn: api.updateHoldingQueue, refetchInterval: 2000 });
   const summary = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, refetchInterval: 3000 });
   const rows = useQuery({ queryKey: ["downloads", tab], queryFn: () => api.downloads(tab, 2000), refetchInterval: 4000 });
 
@@ -93,6 +94,12 @@ export function DownloadsPage() {
             </span>
           )}
         </div>
+        {holding.data && (
+          <div className="notice">
+            An update is waiting for the running downloads to finish, so no new downloads start until it's installed.
+            See the sidebar to install now or cancel.
+          </div>
+        )}
         <div className="tabs">
           {TABS.map((t) => (
             <button key={t.label} className={tab === t.id ? "active" : ""} onClick={() => setTab(t.id)}>

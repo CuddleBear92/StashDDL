@@ -94,7 +94,9 @@ pub fn spawn_supervisor(core: Arc<Core>) {
 
 fn fill_slots(core: &Arc<Core>) -> Result<()> {
     let s = core.settings();
-    if s.paused {
+    // Paused, or holding the queue so an update can install once running
+    // downloads are done.
+    if s.paused || core.update_gate.draining.load(Ordering::SeqCst) {
         return Ok(());
     }
     while core.active.lock().len() < s.max_concurrent_downloads {

@@ -46,6 +46,7 @@ pub struct Core {
     index_busy: Mutex<HashSet<SiteId>>,
     creator_jobs: Mutex<HashSet<String>>,
     blacklist: RwLock<HashSet<(SiteId, String, String)>>,
+    pub update_gate: crate::updates::UpdateGate,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -144,6 +145,7 @@ impl Core {
             index_busy: Mutex::new(HashSet::new()),
             creator_jobs: Mutex::new(HashSet::new()),
             blacklist: RwLock::new(HashSet::new()),
+            update_gate: Default::default(),
         }
     }
 
