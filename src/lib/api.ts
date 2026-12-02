@@ -95,6 +95,27 @@ export interface Settings {
   apiMinIntervalMs: number;
   thumbCacheMb: number;
   baseUrls: Record<string, string>;
+  autoCheckUpdates: boolean;
+}
+
+export interface BlacklistEntry {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  name: string;
+  addedAt: number;
+  avatarUrl: string | null;
+}
+
+export interface UpdateInfo {
+  currentVersion: string;
+  available: boolean;
+  version: string | null;
+  notes: string | null;
+  date: string | null;
+  /** installer: self-installs; portable: swaps its exe; manual: download by hand */
+  kind: "installer" | "portable" | "manual";
+  releaseUrl: string;
 }
 
 export interface Subscription {
@@ -246,6 +267,14 @@ export const api = {
   favorites: (siteId: SiteId) => invoke<Creator[]>("get_favorites", { siteId }),
   importFavorites: (siteId: SiteId, backfill: boolean) => invoke<number>("import_favorites", { siteId, backfill }),
 
+  isBlacklisted: (r: Ref) => invoke<boolean>("is_blacklisted", r),
+  blacklistAdd: (r: Ref) => invoke<void>("blacklist_add", r),
+  blacklistRemove: (r: Ref) => invoke<void>("blacklist_remove", r),
+  blacklist: () => invoke<BlacklistEntry[]>("list_blacklist"),
+  creatorFolder: (r: Ref) => invoke<string | null>("creator_folder", r),
+  openCreatorFolder: (r: Ref) => invoke<void>("open_creator_folder", r),
+  checkUpdate: () => invoke<UpdateInfo>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   setPortable: (portable: boolean) => invoke<void>("set_portable", { portable }),
   cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string }>("cache_info"),

@@ -35,6 +35,8 @@ pub struct Settings {
     /// Domain overrides, e.g. {"kemono": "https://kemono.cr"}. These sites move
     /// domains every so often, so this is user-editable.
     pub base_urls: HashMap<String, String>,
+    /// Look for a new release on startup.
+    pub auto_check_updates: bool,
 }
 
 impl Default for Settings {
@@ -52,6 +54,7 @@ impl Default for Settings {
             api_min_interval_ms: 350,
             thumb_cache_mb: 2048,
             base_urls: HashMap::new(),
+            auto_check_updates: true,
         }
     }
 }

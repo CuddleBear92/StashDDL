@@ -45,6 +45,18 @@ pub struct Core {
     pub media_base: std::sync::OnceLock<String>,
     index_busy: Mutex<HashSet<SiteId>>,
     creator_jobs: Mutex<HashSet<String>>,
+    blacklist: RwLock<HashSet<(SiteId, String, String)>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlacklistEntry {
+    pub site: SiteId,
+    pub service: String,
+    pub creator_id: String,
+    pub name: String,
+    pub added_at: i64,
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,7 +143,109 @@ impl Core {
             media_base: std::sync::OnceLock::new(),
             index_busy: Mutex::new(HashSet::new()),
             creator_jobs: Mutex::new(HashSet::new()),
+            blacklist: RwLock::new(HashSet::new()),
         }
+    }
+
+    // ---- blacklist ------------------------------------------------------------------
+
+    pub fn load_blacklist(&self) -> Result<()> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare("SELECT site, service, creator_id FROM blacklist")?;
+        let mut set = HashSet::new();
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+            let (site, service, id) = row?;
+            if let Ok(site) = SiteId::parse(&site) {
+                set.insert((site, service, id));
+            }
+        }
+        *self.blacklist.write() = set;
+        Ok(())
+    }
+
+    pub fn is_blacklisted(&self, site: SiteId, service: &str, id: &str) -> bool {
+        self.blacklist.read().contains(&(site, service.to_string(), id.to_string()))
+    }
+
+    /// Hide a creator everywhere. Also unfollows them; files on disk are kept.
+    pub async fn blacklist_add(&self, site: SiteId, service: &str, id: &str) -> Result<()> {
+        let name = match self.local_creator(site, service, id)? {
+            Some(c) => c.display_name.unwrap_or(c.name),
+            None => self.creator_name(site, service, id).await,
+        };
+        let conn = self.db.conn()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO blacklist (site, service, creator_id, name, added_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![site.as_str(), service, id, name, now()],
+        )?;
+        conn.execute(
+            "DELETE FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            params![site.as_str(), service, id],
+        )?;
+        self.blacklist.write().insert((site, service.to_string(), id.to_string()));
+        let _ = self.app.emit("blacklist-changed", ());
+        let _ = self.app.emit("subscriptions-changed", ());
+        Ok(())
+    }
+
+    pub fn blacklist_remove(&self, site: SiteId, service: &str, id: &str) -> Result<()> {
+        self.db.conn()?.execute(
+            "DELETE FROM blacklist WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            params![site.as_str(), service, id],
+        )?;
+        self.blacklist.write().remove(&(site, service.to_string(), id.to_string()));
+        let _ = self.app.emit("blacklist-changed", ());
+        Ok(())
+    }
+
+    pub fn blacklist_list(&self) -> Result<Vec<BlacklistEntry>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare(
+            "SELECT site, service, creator_id, name, added_at FROM blacklist ORDER BY added_at DESC",
+        )?;
+        let rows = st.query_map([], |r| {
+            let site = SiteId::parse(&r.get::<_, String>(0)?).unwrap_or(SiteId::Kemono);
+            let service: String = r.get(1)?;
+            let creator_id: String = r.get(2)?;
+            Ok(BlacklistEntry {
+                avatar_url: self.creator_images(site, &service, &creator_id).0,
+                site,
+                service,
+                creator_id,
+                name: r.get(3)?,
+                added_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    // ---- creator folders ----------------------------------------------------------------
+
+    /// The creator's download folder, if anything of theirs has been downloaded
+    /// and the folder still exists.
+    pub fn creator_folder(&self, site: SiteId, service: &str, id: &str) -> Result<Option<PathBuf>> {
+        let row: Option<(String, String)> = self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT creator_name, dest FROM downloads
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND status = 'done'
+                 ORDER BY updated_at DESC LIMIT 1",
+                params![site.as_str(), service, id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((name, dest)) = row else { return Ok(None) };
+        let mut s = self.settings();
+        s.download_root = storage::absolute_root(&self.dirs, &s.download_root).to_string_lossy().into_owned();
+        let dir = paths::creator_dir(&s, site.as_str(), service, id, &name);
+        if dir.is_dir() {
+            return Ok(Some(dir));
+        }
+        // Templates changed since the download: fall back to the file's folders.
+        let file = PathBuf::from(dest);
+        let up = if s.post_template.trim().is_empty() { 1 } else { 2 };
+        Ok(file.ancestors().nth(up).filter(|p| p.is_dir()).map(PathBuf::from))
     }
 
     pub fn settings(&self) -> Settings {
@@ -319,8 +433,9 @@ impl Core {
 
     pub async fn search_creators(self: &Arc<Self>, site: SiteId, q: CreatorQuery) -> Result<Page<Creator>> {
         if !site.has_creator_index() {
-            let page = onlyhaven::search_creators(&self.http, site, &q).await?;
+            let mut page = onlyhaven::search_creators(&self.http, site, &q).await?;
             self.upsert_creators(&page.items)?;
+            page.items.retain(|c| !self.is_blacklisted(site, &c.service, &c.id));
             return Ok(page);
         }
         self.ensure_index(site).await?;
@@ -354,7 +469,11 @@ impl Core {
         } else {
             ("(?3 = ?3 AND ?4 = ?4 AND ?5 = ?5)", String::new(), String::new())
         };
-        let where_ = format!("c.site = ?1 AND (?2 IS NULL OR c.service = ?2) AND {filter}");
+        let where_ = format!(
+            "c.site = ?1 AND (?2 IS NULL OR c.service = ?2) AND {filter}
+             AND NOT EXISTS (SELECT 1 FROM blacklist b
+                             WHERE b.site = c.site AND b.service = c.service AND b.creator_id = c.id)"
+        );
         let rank = if term.is_empty() { String::new() } else { "(lower(c.name) = lower(?4)) DESC, ".into() };
         let conn = self.db.conn()?;
         let total: i64 = conn.query_row(
@@ -470,6 +589,7 @@ impl Core {
         };
         self.store_posts(&page.items)?;
         let mut page = page;
+        page.items.retain(|p| !self.is_blacklisted(site, &p.service, &p.creator_id));
         // The Kemono feed has no creator names; fill them from the local index.
         for p in page.items.iter_mut().filter(|p| p.creator_name.is_none()) {
             p.creator_name = self.local_creator(site, &p.service, &p.creator_id)?.map(|c| c.name);
@@ -783,6 +903,9 @@ impl Core {
         backfill: bool,
         auto_download: bool,
     ) -> Result<()> {
+        if self.is_blacklisted(site, service, creator_id) {
+            return Err(Error::other("this creator is blacklisted; remove them from the blacklist first"));
+        }
         let name = self.creator_name(site, service, creator_id).await;
         let inserted = self.db.conn()?.execute(
             "INSERT OR IGNORE INTO subscriptions (site, service, creator_id, name, auto_download, created_at)
@@ -994,7 +1117,7 @@ impl Core {
         let favs = self.favorite_creators(site).await?;
         let mut added = 0;
         for c in &favs {
-            if !self.is_subscribed(site, &c.service, &c.id)? {
+            if !self.is_subscribed(site, &c.service, &c.id)? && !self.is_blacklisted(site, &c.service, &c.id) {
                 self.subscribe(site, &c.service, &c.id, backfill, true).await?;
                 added += 1;
             }

@@ -11,6 +11,7 @@ mod storage;
 mod sites;
 mod sync;
 mod thumbs;
+mod updates;
 
 use std::sync::Arc;
 
@@ -25,6 +26,8 @@ pub fn run() {
     tauri::Builder::<core::Rt>::new()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .register_asynchronous_uri_scheme_protocol("thumb", |ctx, request, responder| {
             let core = ctx.app_handle().try_state::<Arc<Core>>().map(|s| s.inner().clone());
             tauri::async_runtime::spawn(async move {
@@ -48,6 +51,8 @@ pub fn run() {
             let http = Arc::new(http::Http::new(db.clone())?);
             let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, dirs));
             core.restore_sessions()?;
+            core.load_blacklist()?;
+            updates::cleanup_old_exe();
             app.manage(core.clone());
 
             let media_base = tauri::async_runtime::block_on(media::start(core.clone()))?;
@@ -83,6 +88,14 @@ pub fn run() {
             commands::media_base,
             commands::storage_info,
             commands::set_portable,
+            commands::is_blacklisted,
+            commands::blacklist_add,
+            commands::blacklist_remove,
+            commands::list_blacklist,
+            commands::creator_folder,
+            commands::open_creator_folder,
+            commands::check_update,
+            commands::install_update,
             commands::get_index_status,
             commands::refresh_index,
             commands::download_post,

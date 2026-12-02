@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::State;
 
-use crate::core::{AccountInfo, Core, IndexStatus, LocalFile, PostDownloadState, Subscription};
+use crate::core::{AccountInfo, BlacklistEntry, Core, IndexStatus, LocalFile, PostDownloadState, Subscription};
 use crate::download::{self, DownloadRow, QueueSummary};
 use crate::error::Result;
 use crate::settings::Settings;
@@ -332,4 +332,63 @@ pub fn clear_cache(core: S<'_>) -> Result<()> {
     std::fs::create_dir_all(&core.thumbs_dir)?;
     core.db.cache_prune(-1)?;
     Ok(())
+}
+
+// ---- blacklist & creator folders -------------------------------------------------------
+
+#[tauri::command]
+pub fn is_blacklisted(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<bool> {
+    Ok(core.is_blacklisted(site(&site_id)?, &service, &creator_id))
+}
+
+#[tauri::command]
+pub async fn blacklist_add(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<()> {
+    core.blacklist_add(site(&site_id)?, &service, &creator_id).await
+}
+
+#[tauri::command]
+pub fn blacklist_remove(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<()> {
+    core.blacklist_remove(site(&site_id)?, &service, &creator_id)
+}
+
+#[tauri::command]
+pub fn list_blacklist(core: S<'_>) -> Result<Vec<BlacklistEntry>> {
+    core.blacklist_list()
+}
+
+/// The creator's download folder, or null when nothing is downloaded yet.
+#[tauri::command]
+pub fn creator_folder(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<Option<String>> {
+    Ok(core
+        .creator_folder(site(&site_id)?, &service, &creator_id)?
+        .map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub fn open_creator_folder(
+    app: tauri::AppHandle<crate::core::Rt>,
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = core
+        .creator_folder(site(&site_id)?, &service, &creator_id)?
+        .ok_or_else(|| crate::error::Error::other("nothing downloaded for this creator yet"))?;
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| crate::error::Error::other(e.to_string()))
+}
+
+// ---- updates ----------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn check_update(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>) -> Result<crate::updates::UpdateInfo> {
+    crate::updates::check(&app, core.dirs.portable).await
+}
+
+#[tauri::command]
+pub async fn install_update(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>) -> Result<()> {
+    crate::updates::install(&app, core.dirs.portable).await
 }

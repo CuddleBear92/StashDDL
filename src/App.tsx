@@ -13,6 +13,9 @@ import { FollowingPage } from "./pages/FollowingPage";
 import { DownloadsPage } from "./pages/DownloadsPage";
 import { AccountsPage } from "./pages/AccountsPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { BlacklistPage } from "./pages/BlacklistPage";
+import { CreatorMenuProvider } from "./components/CreatorMenu";
+import { UpdateBanner } from "./components/UpdateBanner";
 
 function loadSite(): SiteId {
   try {
@@ -36,6 +39,7 @@ export function App() {
   return (
     <CurrentSiteContext.Provider value={{ site, setSite }}>
       <BrowserRouter>
+        <CreatorMenuProvider>
         <div className="shell">
           <Sidebar />
           <main className="content">
@@ -49,12 +53,14 @@ export function App() {
               <Route path="/downloads" element={<DownloadsPage />} />
               <Route path="/accounts" element={<AccountsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/blacklist" element={<BlacklistPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </main>
           <Toasts />
           <Notifier />
         </div>
+        </CreatorMenuProvider>
       </BrowserRouter>
     </CurrentSiteContext.Provider>
   );
@@ -99,9 +105,12 @@ function Sidebar() {
         {pending > 0 && <span className="count">{pending}</span>}
         {s && s.failed > 0 && <span className="count err">{s.failed}</span>}
       </NavLink>
+      <NavLink to="/blacklist">Blacklist</NavLink>
       <div className="nav-group">App</div>
       <NavLink to="/accounts">Accounts</NavLink>
       <NavLink to="/settings">Settings</NavLink>
+      <div className="grow" />
+      <UpdateBanner />
     </nav>
   );
 }

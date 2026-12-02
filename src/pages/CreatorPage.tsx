@@ -11,6 +11,8 @@ import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { FollowButton } from "../components/FollowButton";
 import { notify } from "../components/Toasts";
 import { usePostStates } from "./usePostStates";
+import { refreshCreatorState, useCreatorMenu } from "../components/CreatorMenu";
+import { useQueryClient } from "@tanstack/react-query";
 
 export function CreatorPage() {
   const params = useParams();
@@ -23,6 +25,17 @@ export function CreatorPage() {
   const [search, setSearch] = useState("");
   const [mediaType, setMediaType] = useState("");
 
+  const qc = useQueryClient();
+  const menu = useCreatorMenu();
+  const blacklisted = useQuery({ queryKey: ["blacklisted", site, service, creatorId], queryFn: () => api.isBlacklisted(r) });
+  const folder = useQuery({ queryKey: ["creatorFolder", site, service, creatorId], queryFn: () => api.creatorFolder(r) });
+  const unblock = useMutation({
+    mutationFn: () => api.blacklistRemove(r),
+    onSuccess: () => {
+      notify("Removed from the blacklist");
+      refreshCreatorState(qc);
+    },
+  });
   const creator = useQuery({ queryKey: ["creator", site, service, creatorId], queryFn: () => api.creator(r) });
   const posts = useInfiniteQuery({
     queryKey: ["creatorPosts", site, service, creatorId, search, mediaType],
@@ -48,7 +61,18 @@ export function CreatorPage() {
   const c = creator.data;
   return (
     <div className="page">
-      <div className="creator-hero">
+      {blacklisted.data && (
+        <div className="notice">
+          This creator is blacklisted and hidden from search and feeds.
+          <button className="btn small" onClick={() => unblock.mutate()}>
+            Remove from blacklist
+          </button>
+        </div>
+      )}
+      <div
+        className="creator-hero"
+        onContextMenu={(e) => menu({ site, service, id: creatorId, name: c?.displayName || c?.name || creatorId }, e)}
+      >
         <Thumb url={c?.bannerUrl} className="hero-banner" />
         <div className="hero-body">
           <Thumb
@@ -69,12 +93,24 @@ export function CreatorPage() {
             </div>
           </div>
           <div className="hero-actions">
-            <FollowButton site={site} service={service} creatorId={creatorId} />
+            {!blacklisted.data && <FollowButton site={site} service={service} creatorId={creatorId} />}
             <button className="btn" onClick={() => dlAll.mutate()} disabled={dlAll.isPending}>
               ⤓ Download all
             </button>
             <button className="btn ghost" onClick={() => openUrl(siteUrl(info, creatorPath(site, service, creatorId)))}>
               Open on site ↗
+            </button>
+            {folder.data && (
+              <button className="btn ghost" title={folder.data} onClick={() => api.openCreatorFolder(r)}>
+                📂 Folder
+              </button>
+            )}
+            <button
+              className="btn ghost"
+              title="More actions"
+              onClick={(e) => menu({ site, service, id: creatorId, name: c?.displayName || c?.name || creatorId }, e)}
+            >
+              ⋯
             </button>
           </div>
         </div>

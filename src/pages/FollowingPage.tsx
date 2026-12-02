@@ -5,6 +5,7 @@ import { useTauriEvent } from "../lib/events";
 import { formatRelative } from "../lib/media";
 import { Thumb } from "../components/Thumb";
 import { notify } from "../components/Toasts";
+import { useCreatorMenu } from "../components/CreatorMenu";
 
 export function FollowingPage() {
   const qc = useQueryClient();
@@ -30,6 +31,7 @@ export function FollowingPage() {
   });
 
   const list = subs.data ?? [];
+  const menu = useCreatorMenu();
   return (
     <div className="page">
       <header className="page-head">
@@ -63,7 +65,11 @@ export function FollowingPage() {
         </thead>
         <tbody>
           {list.map((s) => (
-            <tr key={`${s.site}:${s.service}:${s.creatorId}`} className={s.enabled ? "" : "dim"}>
+            <tr
+              key={`${s.site}:${s.service}:${s.creatorId}`}
+              className={s.enabled ? "" : "dim"}
+              onContextMenu={(e) => menu({ site: s.site, service: s.service, id: s.creatorId, name: s.name }, e)}
+            >
               <td>
                 <Link to={`/c/${s.site}/${s.service}/${encodeURIComponent(s.creatorId)}`} className="row gap">
                   <Thumb url={s.avatarUrl} thumbhash={s.avatarThumbhash} className="avatar small" fallback={s.name[0]} />

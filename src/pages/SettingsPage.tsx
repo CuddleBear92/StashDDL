@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
+import { getVersion } from "@tauri-apps/api/app";
 import { api, type Settings } from "../lib/api";
 import { useSites } from "../lib/site";
 import { formatBytes } from "../lib/media";
@@ -11,6 +12,20 @@ export function SettingsPage() {
   const sites = useSites();
   const saved = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const cache = useQuery({ queryKey: ["cacheInfo"], queryFn: api.cacheInfo });
+  const [checking, setChecking] = useState(false);
+  const checkNow = async () => {
+    setChecking(true);
+    try {
+      const u = await api.checkUpdate();
+      qc.setQueryData(["update"], u);
+      notify(u.available ? `Version ${u.version} is available. See the sidebar to install it.` : `You're on the latest version (${u.currentVersion}).`);
+    } catch (e) {
+      notify(String(e), "err");
+    } finally {
+      setChecking(false);
+    }
+  };
+  const version = useQuery({ queryKey: ["appVersion"], queryFn: getVersion, staleTime: Infinity });
   const storage = useQuery({ queryKey: ["storageInfo"], queryFn: api.storageInfo });
   const switchMode = useMutation({
     mutationFn: (portable: boolean) => api.setPortable(portable),
@@ -141,6 +156,20 @@ export function SettingsPage() {
             />
           </label>
         ))}
+      </section>
+
+      <section className="card">
+        <h2>Updates</h2>
+        <p className="muted small">StashDDL {version.data ? `v${version.data}` : ""}</p>
+        <label className="check">
+          <input type="checkbox" checked={s.autoCheckUpdates} onChange={(e) => set("autoCheckUpdates", e.target.checked)} />
+          Check for new versions automatically
+        </label>
+        <div>
+          <button className="btn" onClick={checkNow} disabled={checking}>
+            {checking ? "Checking…" : "Check for updates now"}
+          </button>
+        </div>
       </section>
 
       <section className="card">

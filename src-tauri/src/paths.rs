@@ -83,6 +83,20 @@ fn date_parts(ts: i64) -> (String, String, String) {
     }
 }
 
+/// The creator's folder (the rendered creator template under the root).
+pub fn creator_dir(s: &Settings, site: &str, service: &str, creator_id: &str, creator_name: &str) -> PathBuf {
+    let mut vars: HashMap<&str, String> = HashMap::new();
+    vars.insert("site", site.to_string());
+    vars.insert("service", service.to_string());
+    vars.insert("creator", if creator_name.is_empty() { creator_id.to_string() } else { creator_name.to_string() });
+    vars.insert("creator_id", creator_id.to_string());
+    let mut dir = PathBuf::from(&s.download_root);
+    for c in render(&s.creator_template, &vars) {
+        dir.push(c);
+    }
+    dir
+}
+
 pub struct PostPaths {
     pub post_dir: PathBuf,
     /// Where post.json goes.

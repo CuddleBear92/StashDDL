@@ -47,6 +47,14 @@ a location you choose.
   between machines or drive letters. The Windows build also ships as a ready-made portable `.zip`.
   "Next to the app" means beside the `.exe` on Windows, the `.AppImage` on Linux, or the `.app` on
   macOS.
+- **Blacklist**: right-click a creator (or use ⋯ on their page) to blacklist them. They disappear from
+  creator search and post feeds, are unfollowed, and can't be followed again until removed on the
+  Blacklist page.
+- **Right-click menu** on creators: follow (new posts only, or everything), open in your web browser,
+  open their download folder, blacklist.
+- **Keyboard**: Backspace leaves a post and goes back to where you came from; ←/→ and Esc work in
+  the viewer.
+- **Self-updating**: see [Releases and updates](#releases-and-updates).
 - **Site addresses are configurable**, because these sites move domains every so often.
 
 ## Sites
@@ -88,19 +96,35 @@ Installers end up in `src-tauri/target/release/bundle/`.
 On Linux, video playback in the app uses GStreamer. Install `gstreamer1.0-plugins-good` and
 `gstreamer1.0-libav` (or your distro's equivalents) for MP4/H.264.
 
-### Prebuilt builds
+### Releases and updates
 
-[`.github/workflows/build.yml`](.github/workflows/build.yml) builds installers for Windows (`.msi`,
-`.exe`, and a portable `.zip`), macOS (universal `.dmg`) and Linux (`.deb`, `.rpm`, `.AppImage`):
+Every push to `main` publishes a numbered release, `v<major>.<minor>.<build>`, where major.minor
+comes from `version` in `src-tauri/tauri.conf.json` and the build number counts up. Bump major.minor
+there when you want a new series. Each release has:
 
-- **Every push to `main`** uploads the installers as workflow artifacts and refreshes the
-  [**nightly** pre-release](../../releases/tag/nightly).
-- **Pushing a tag like `v0.2.0`** builds the same installers into a draft release, which you can
-  review and then publish. Bump `version` in `src-tauri/tauri.conf.json` first.
-- **Pull requests** get built as a check; nothing is published.
+- **Windows**: `-setup.exe` (NSIS), `.msi`, and `-portable.zip` (`StashDDL.exe` plus a `portable`
+  marker).
+- **macOS**: a universal `.dmg`.
+- **Linux**: `.AppImage`, `.deb` and `.rpm`.
+- `latest.json`, the manifest the in-app updater reads.
 
-The builds are unsigned. The first time you run one, macOS needs right-click → Open, and Windows
-SmartScreen may warn about an unknown publisher.
+Pull requests are built as a check; nothing is published.
+
+**In-app updates.** The app checks the newest release on startup (this can be turned off in
+Settings → Updates) and shows **Install & restart** in the sidebar when there's a new version:
+
+- Installed Windows builds, macOS and the AppImage update through Tauri's signed updater.
+- The portable Windows build downloads the new signed `…-portable.exe`, checks its signature, swaps
+  itself in place and restarts. Your `StashDDL-data` folder is untouched.
+- `.deb` and `.rpm` installs link to the release page instead.
+
+Every update is checked against the public key in `tauri.conf.json`. CI signs with the repository
+secret **`TAURI_SIGNING_PRIVATE_KEY`** (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has one).
+Without that secret, releases still build and publish, but without `latest.json`, so apps aren't
+offered them as updates.
+
+The builds aren't code-signed. The first time you run one, macOS needs right-click → Open, and
+Windows SmartScreen may warn about an unknown publisher.
 
 This repository uses SHA-256 git object IDs, which `actions/checkout` doesn't support yet. The
 workflows check out with plain `git` instead.

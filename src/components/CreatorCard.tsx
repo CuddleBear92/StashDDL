@@ -2,10 +2,16 @@ import { Link } from "react-router-dom";
 import type { Creator } from "../lib/api";
 import { formatRelative } from "../lib/media";
 import { Thumb } from "./Thumb";
+import { useCreatorMenu } from "./CreatorMenu";
 
 export function CreatorCard({ c, followed }: { c: Creator; followed?: boolean }) {
+  const menu = useCreatorMenu();
   return (
-    <Link to={`/c/${c.site}/${c.service}/${encodeURIComponent(c.id)}`} className="creator-card">
+    <Link
+      to={`/c/${c.site}/${c.service}/${encodeURIComponent(c.id)}`}
+      className="creator-card"
+      onContextMenu={(e) => menu({ site: c.site, service: c.service, id: c.id, name: c.displayName || c.name }, e)}
+    >
       <Thumb url={c.bannerUrl} className="creator-banner" />
       <div className="creator-card-body">
         <Thumb

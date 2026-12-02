@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -19,6 +19,26 @@ export function PostPage() {
   const info = useSite(site);
   const nav = useNavigate();
   const [viewing, setViewing] = useState<number | null>(null);
+
+  // Backspace leaves the post: back to wherever the user came from (usually
+  // the creator page), or to the creator page when opened directly.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Backspace" || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      e.preventDefault();
+      if (viewing != null) {
+        setViewing(null);
+        return;
+      }
+      const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
+      if (idx > 0) nav(-1);
+      else nav(`/c/${site}/${service}/${encodeURIComponent(creatorId)}`);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [viewing, nav, site, service, creatorId]);
 
   const post = useQuery({ queryKey: ["post", site, service, creatorId, postId], queryFn: () => api.post(r, postId) });
   const states = useQuery({

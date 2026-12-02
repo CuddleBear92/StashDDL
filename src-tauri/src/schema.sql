@@ -126,3 +126,13 @@ CREATE TABLE IF NOT EXISTS http_cache (
     body       BLOB NOT NULL,
     fetched_at INTEGER NOT NULL
 ) WITHOUT ROWID;
+
+-- Creators hidden everywhere (search, feeds) and never followed.
+CREATE TABLE IF NOT EXISTS blacklist (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    added_at   INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;
