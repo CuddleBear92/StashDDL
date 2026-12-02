@@ -220,3 +220,46 @@ mod cumst_images {
         }
     }
 }
+
+mod kemono_outage {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::SiteId;
+
+    /// Run where Kemono's nX file servers are unreachable: the download must
+    /// try every mirror, then stay queued (not failed) with a clear message.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn kemono_outage_keeps_queued() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-outage-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), ..Default::default() };
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(&tmp)));
+        crate::download::spawn_supervisor(core.clone());
+        let n = core.download_post(SiteId::Kemono, "patreon", "90822862", "147648418").await.unwrap();
+        assert!(n > 0);
+        let start = Instant::now();
+        loop {
+            let rows = crate::download::list(&core, None, 10, 0).unwrap();
+            if rows.iter().all(|r| r.attempts >= 1 && r.status == "queued") {
+                for r in &rows {
+                    println!("{} -> {} / {:?}", r.name, r.status, r.error);
+                    assert!(r.error.as_deref().unwrap_or("").contains("Retrying automatically"));
+                }
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(240), "{rows:?}");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        assert_eq!(crate::download::clear_all(&core).unwrap(), n);
+        assert!(crate::download::list(&core, None, 10, 0).unwrap().is_empty());
+    }
+}

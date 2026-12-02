@@ -68,8 +68,23 @@ export function DownloadsPage() {
           <button className="btn" onClick={() => act.mutate(api.retryFailed)} disabled={!s?.failed}>
             Retry failed
           </button>
-          <button className="btn ghost" onClick={() => act.mutate(api.clearFinished)} disabled={!s?.done}>
+          <button className="btn ghost" onClick={() => act.mutate(() => api.clearDownloads("finished"))} disabled={!s?.done}>
             Clear finished
+          </button>
+          <button className="btn ghost" onClick={() => act.mutate(() => api.clearDownloads("failed"))} disabled={!s?.failed}>
+            Clear failed
+          </button>
+          <button
+            className="btn ghost danger"
+            disabled={!s || s.queued + s.active + s.paused + s.failed + s.done === 0}
+            onClick={() =>
+              confirm(
+                "Clear the whole download list?\n\nDownloads in progress or waiting are cancelled and their partial files deleted. " +
+                  "Files that already finished stay on disk.\n\nPosts from followed creators that were cancelled this way won't be queued again by the automatic check; use “Download all” on the creator to get them back.",
+              ) && act.mutate(() => api.clearDownloads("all"))
+            }
+          >
+            Clear all…
           </button>
           {s && (
             <span className="muted small">

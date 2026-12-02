@@ -24,7 +24,7 @@ a location you choose.
   - A persistent queue with N parallel workers.
   - Resume via HTTP Range, `.part` files, sha256 verification when the site provides a hash, and
     retries with backoff.
-  - Per-file pause, resume and remove, plus pause-all.
+  - Per-file pause, resume and remove, plus pause-all, and clearing finished, failed or all entries.
 - **Local playback**: downloaded files play from disk in the built-in viewer, with seeking. This works
   from the post page (files on disk get a "✓ local" badge) and from the Downloads page (▶ button).
   Files not yet downloaded stream from the site. The viewer can also open a file in your default app or
@@ -179,6 +179,7 @@ or both in `StashDDL-data/` next to the app in portable mode.
   announcements aren't downloaded either.
 - In large backfills (more than 25 new posts), `post.json` holds the feed preview text, not the full
   post body. This keeps request counts low.
-- Kemono and Coomer file servers (`nX.` hosts) couldn't be reached from the cloud sandbox this was
-  built in. The download path was verified end to end against cum.st, and the Kemono file URLs were
-  checked to redirect correctly.
+- When a site's file servers are down (Kemono's `n1`–`n4` servers have had long outages), downloads
+  try every server for each file, then stay queued with a "Retrying automatically" note and back off
+  up to 30 minutes between tries, for about a day. They pick up again on their own when the servers
+  return, and failed ones can be retried from the Downloads page.

@@ -248,6 +248,8 @@ export const api = {
   removeDownload: (id: number, deleteFile = false) => invoke<void>("remove_download", { id, deleteFile }),
   retryFailed: () => invoke<number>("retry_failed_downloads"),
   clearFinished: () => invoke<number>("clear_finished_downloads"),
+  /** Remove list entries. "all" also stops running downloads and deletes their partial files; finished files stay on disk. */
+  clearDownloads: (scope: "finished" | "failed" | "all") => invoke<number>("clear_downloads", { scope }),
   setPaused: (paused: boolean) => invoke<Settings>("set_paused", { paused }),
 
   subscriptions: () => invoke<Subscription[]>("list_subscriptions"),

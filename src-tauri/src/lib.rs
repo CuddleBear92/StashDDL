@@ -107,6 +107,7 @@ pub fn run() {
             commands::remove_download,
             commands::retry_failed_downloads,
             commands::clear_finished_downloads,
+            commands::clear_downloads,
             commands::set_paused,
             commands::list_subscriptions,
             commands::is_subscribed,

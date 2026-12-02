@@ -205,6 +205,17 @@ pub fn retry_failed_downloads(core: S<'_>) -> Result<usize> {
     download::retry_failed(&core)
 }
 
+/// scope: "finished" | "failed" | "all"
+#[tauri::command]
+pub fn clear_downloads(core: S<'_>, scope: String) -> Result<usize> {
+    match scope.as_str() {
+        "finished" => download::clear_finished(&core),
+        "failed" => download::clear_failed(&core),
+        "all" => download::clear_all(&core),
+        _ => Err(crate::error::Error::other("unknown scope")),
+    }
+}
+
 #[tauri::command]
 pub fn clear_finished_downloads(core: S<'_>) -> Result<usize> {
     download::clear_finished(&core)

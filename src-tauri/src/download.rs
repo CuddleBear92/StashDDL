@@ -19,8 +19,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::core::Core;
 use crate::db::now;
 use crate::error::{Error, Result};
+use crate::sites::{Family, SiteId};
 
 const MAX_ATTEMPTS: i64 = 6;
+/// Outages (servers unreachable) are retried for about a day before failing.
+const MAX_OUTAGE_ATTEMPTS: i64 = 60;
+/// Kemono-family file mirrors, tried in turn when a server doesn't answer.
+const KEMONO_FILE_SERVERS: [&str; 4] = ["n1", "n2", "n3", "n4"];
 
 #[derive(Debug, Clone)]
 struct Job {
@@ -155,7 +160,17 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
         Err(e) => {
             let attempts = job.attempts + 1;
             let permanent = matches!(e, Error::NotFound | Error::Api { status: 403 | 410, .. } | Error::Unauthorized(_));
-            if attempts >= MAX_ATTEMPTS || permanent {
+            let outage = matches!(e, Error::Unreachable(_));
+            if outage && attempts < MAX_OUTAGE_ATTEMPTS {
+                // Keep it queued and check back every so often; it resumes by
+                // itself once the servers are back.
+                let delay = (60 * 2i64.pow((attempts as u32 - 1).min(5))).min(1800); // 1m … 30m
+                conn.execute(
+                    "UPDATE downloads SET status = 'queued', error = ?2, attempts = ?3, next_attempt_at = ?4, updated_at = ?5
+                     WHERE id = ?1",
+                    params![job.id, format!("{e} Retrying automatically."), attempts, now() + delay, now()],
+                )?;
+            } else if attempts >= MAX_ATTEMPTS && !outage || permanent || attempts >= MAX_OUTAGE_ATTEMPTS {
                 conn.execute(
                     "UPDATE downloads SET status = 'failed', error = ?2, attempts = ?3, updated_at = ?4 WHERE id = ?1",
                     params![job.id, e.to_string(), attempts, now()],
@@ -194,6 +209,73 @@ async fn hash_file(path: &Path, hasher: &mut Sha256) -> Result<()> {
     Ok(())
 }
 
+/// URLs to try for a file, best first. Kemono-family `/data/` links redirect
+/// to one of several file servers; if that one is down, the others are tried
+/// directly.
+fn candidate_urls(core: &Core, url: &str) -> Vec<String> {
+    let mut out = vec![url.to_string()];
+    let Some(rest) = url.strip_prefix("https://") else { return out };
+    let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, String::new()));
+    let kemono_host = SiteId::ALL
+        .iter()
+        .filter(|s| s.family() == Family::Kemono)
+        .map(|s| core.http.host(*s))
+        .find(|h| host == h || host.strip_suffix(h.as_str()).is_some_and(|p| p.ends_with('.')));
+    if let Some(base) = kemono_host {
+        if path.starts_with("/data/") {
+            for n in KEMONO_FILE_SERVERS {
+                let mirror = format!("https://{n}.{base}{path}");
+                if !out.contains(&mirror) {
+                    out.push(mirror);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_outage_status(s: u16) -> bool {
+    matches!(s, 500 | 502 | 503 | 504 | 520..=530)
+}
+
+/// Open the download, falling back across mirrors when servers don't answer.
+async fn open_stream(core: &Core, url: &str, start: u64) -> Result<reqwest::Response> {
+    let mut last = String::new();
+    let candidates = candidate_urls(core, url);
+    for (i, u) in candidates.iter().enumerate() {
+        let mut req = core.http.client.get(u);
+        if start > 0 {
+            req = req.header(RANGE, format!("bytes={start}-"));
+        }
+        match req.send().await {
+            Ok(r) if is_outage_status(r.status().as_u16()) => {
+                last = format!("{} answered {}", host_of(u), r.status());
+            }
+            Ok(r) => {
+                if i > 0 {
+                    log::info!("download fell back to {}", host_of(u));
+                }
+                return Ok(r);
+            }
+            Err(e) if e.is_connect() || e.is_timeout() || e.is_request() => {
+                last = format!("{} didn't respond", host_of(u));
+                log::debug!("{u}: {e}");
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let what = if candidates.len() > 1 {
+        format!("None of the file servers responded ({last}); the site's file servers seem to be down.")
+    } else {
+        format!("The file server isn't reachable ({last}).")
+    };
+    Err(Error::Unreachable(what))
+}
+
+fn host_of(url: &str) -> &str {
+    url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url)
+}
+
 async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
     if let Some(dir) = job.dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
@@ -204,11 +286,7 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
     let part = part_path(&job.dest);
     let mut start = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
 
-    let mut req = core.http.client.get(&job.url);
-    if start > 0 {
-        req = req.header(RANGE, format!("bytes={start}-"));
-    }
-    let resp = req.send().await?;
+    let resp = open_stream(core, &job.url, start).await?;
     let status = resp.status();
     if status.as_u16() == 416 && start > 0 {
         // Range not satisfiable: the part file is already complete.
@@ -250,7 +328,8 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
             out.flush().await?;
             return Err(Error::other("cancelled"));
         }
-        let chunk = chunk?;
+        // A dropped connection mid-file keeps the .part file for resuming.
+        let chunk = chunk.map_err(|e| Error::Unreachable(format!("connection lost during download ({e}).")))?;
         out.write_all(&chunk).await?;
         if let Some(h) = hasher.as_mut() {
             h.update(&chunk);
@@ -409,4 +488,39 @@ pub fn remove(core: &Core, id: i64, delete_file: bool) -> Result<()> {
 
 pub fn clear_finished(core: &Core) -> Result<usize> {
     Ok(core.db.conn()?.execute("DELETE FROM downloads WHERE status = 'done'", [])?)
+}
+
+pub fn clear_failed(core: &Core) -> Result<usize> {
+    clear_where(core, "status = 'failed'")
+}
+
+/// Empty the whole list: running downloads are stopped and their partial
+/// files removed. Finished files on disk are never touched.
+pub fn clear_all(core: &Core) -> Result<usize> {
+    for flag in core.active.lock().values() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    clear_where(core, "1 = 1")
+}
+
+fn clear_where(core: &Core, cond: &str) -> Result<usize> {
+    let conn = core.db.conn()?;
+    let mut st = conn.prepare(&format!("SELECT dest FROM downloads WHERE {cond} AND status != 'done'"))?;
+    let parts: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+    let n = conn.execute(&format!("DELETE FROM downloads WHERE {cond}"), [])?;
+    for dest in parts {
+        let _ = std::fs::remove_file(part_path(Path::new(&dest)));
+    }
+    let _ = core.app.emit("downloads-changed", ());
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_of;
+
+    #[test]
+    fn hosts() {
+        assert_eq!(host_of("https://n2.kemono.cr/data/a/b.png?f=x"), "n2.kemono.cr");
+    }
 }

@@ -18,6 +18,9 @@ pub enum Error {
     Unauthorized(String),
     #[error("not found")]
     NotFound,
+    /// The file server can't be reached at all (outage); retried slowly.
+    #[error("{0}")]
+    Unreachable(String),
     #[error("{0}")]
     Other(String),
 }
