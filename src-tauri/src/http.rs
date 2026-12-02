@@ -21,6 +21,9 @@ const MAX_RETRIES: u32 = 4;
 
 pub struct Http {
     pub client: reqwest::Client,
+    /// For file downloads: no automatic gzip/brotli decoding, so Content-Length
+    /// and Range offsets always refer to the real file bytes.
+    pub dl_client: reqwest::Client,
     db: Db,
     cookies: RwLock<HashMap<SiteId, String>>,
     bases: RwLock<HashMap<SiteId, String>>,
@@ -36,12 +39,22 @@ impl Http {
             .read_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(8)
             .build()?;
+        let dl_client = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(20))
+            // A stalled transfer errors out and gets resumed with Range.
+            .read_timeout(Duration::from_secs(45))
+            .no_gzip()
+            .no_brotli()
+            .pool_max_idle_per_host(8)
+            .build()?;
         let gates = SiteId::ALL
             .iter()
             .map(|s| (*s, tokio::sync::Mutex::new(Instant::now() - Duration::from_secs(10))))
             .collect();
         Ok(Http {
             client,
+            dl_client,
             db,
             cookies: RwLock::new(HashMap::new()),
             bases: RwLock::new(HashMap::new()),

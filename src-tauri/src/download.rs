@@ -156,8 +156,11 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             )?;
         }
         // Paused or removed by the user: the command already set the status.
-        Err(_) if cancelled => {}
+        Err(_) if cancelled => {
+            record_partial(&conn, job);
+        }
         Err(e) => {
+            record_partial(&conn, job);
             let attempts = job.attempts + 1;
             let permanent = matches!(e, Error::NotFound | Error::Api { status: 403 | 410, .. } | Error::Unauthorized(_));
             let outage = matches!(e, Error::Unreachable(_));
@@ -188,6 +191,13 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
     }
     emit_status(core, job.id);
     Ok(())
+}
+
+/// Store how much of the file is saved, so paused/queued rows show it.
+fn record_partial(conn: &crate::db::Conn, job: &Job) {
+    if let Ok(m) = std::fs::metadata(part_path(&job.dest)) {
+        let _ = conn.execute("UPDATE downloads SET done_bytes = ?2 WHERE id = ?1", params![job.id, m.len() as i64]);
+    }
 }
 
 fn part_path(dest: &Path) -> PathBuf {
@@ -243,7 +253,7 @@ async fn open_stream(core: &Core, url: &str, start: u64) -> Result<reqwest::Resp
     let mut last = String::new();
     let candidates = candidate_urls(core, url);
     for (i, u) in candidates.iter().enumerate() {
-        let mut req = core.http.client.get(u);
+        let mut req = core.http.dl_client.get(u);
         if start > 0 {
             req = req.header(RANGE, format!("bytes={start}-"));
         }
@@ -276,6 +286,10 @@ fn host_of(url: &str) -> &str {
     url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url)
 }
 
+/// Reconnects in a row without receiving any new bytes before giving up on
+/// this attempt (progress resets the count).
+const RECONNECTS: u32 = 5;
+
 async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
     if let Some(dir) = job.dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
@@ -284,79 +298,128 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
         return Ok(()); // already there
     }
     let part = part_path(&job.dest);
-    let mut start = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
-
-    let resp = open_stream(core, &job.url, start).await?;
-    let status = resp.status();
-    if status.as_u16() == 416 && start > 0 {
-        // Range not satisfiable: the part file is already complete.
-        return finalize(job, &part, None).await;
-    }
-    if !status.is_success() {
-        return Err(match status.as_u16() {
-            404 => Error::NotFound,
-            s => Error::Api { site: "file server".into(), status: s, message: status.to_string() },
-        });
-    }
-    if status.as_u16() == 200 {
-        start = 0; // server ignored the Range header
-    }
-    let total = resp.content_length().map(|l| (l + start) as i64);
-    core.db.conn()?.execute(
-        "UPDATE downloads SET total_bytes = COALESCE(?2, total_bytes), done_bytes = ?3 WHERE id = ?1",
-        params![job.id, total, start as i64],
-    )?;
-
     let mut hasher = job.sha256.as_ref().map(|_| Sha256::new());
-    if let (Some(h), true) = (hasher.as_mut(), start > 0) {
-        hash_file(&part, h).await?;
-    }
-    let file = tokio::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(start > 0)
-        .truncate(start == 0)
-        .open(&part)
-        .await?;
-    let mut out = tokio::io::BufWriter::with_capacity(1 << 20, file);
-    let mut stream = resp.bytes_stream();
-    let mut done = start as i64;
-    let (mut last_emit, mut last_save) = (Instant::now(), Instant::now());
-    let mut window = (Instant::now(), done);
-    while let Some(chunk) = stream.next().await {
+    // How many bytes of the .part file `hasher` has seen.
+    let mut hashed: u64 = 0;
+    let mut stalls: u32 = 0;
+
+    loop {
         if cancel.load(Ordering::Relaxed) {
-            out.flush().await?;
             return Err(Error::other("cancelled"));
         }
-        // A dropped connection mid-file keeps the .part file for resuming.
-        let chunk = chunk.map_err(|e| Error::Unreachable(format!("connection lost during download ({e}).")))?;
-        out.write_all(&chunk).await?;
-        if let Some(h) = hasher.as_mut() {
-            h.update(&chunk);
+        let mut start = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+        let resp = match open_stream(core, &job.url, start).await {
+            Ok(r) => r,
+            Err(Error::Unreachable(_)) if stalls < RECONNECTS && start > 0 => {
+                stalls += 1;
+                tokio::time::sleep(Duration::from_secs(2 * stalls as u64)).await;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let status = resp.status();
+        if status.as_u16() == 416 && start > 0 {
+            // Range not satisfiable: the part file is already complete.
+            if let Some(h) = hasher.as_mut() {
+                if hashed != start {
+                    *h = Sha256::new();
+                    hash_file(&part, h).await?;
+                }
+            }
+            return finalize(job, &part, hasher).await;
         }
-        done += chunk.len() as i64;
-        if last_emit.elapsed() >= Duration::from_millis(500) {
-            let secs = window.0.elapsed().as_secs_f64().max(0.001);
-            let speed = (done - window.1) as f64 / secs;
-            window = (Instant::now(), done);
-            last_emit = Instant::now();
-            let _ = core.app.emit("download-progress", Progress { id: job.id, done_bytes: done, total_bytes: total, speed });
-        }
-        if last_save.elapsed() >= Duration::from_secs(3) {
-            last_save = Instant::now();
-            let _ = core.db.conn().map(|c| {
-                c.execute("UPDATE downloads SET done_bytes = ?2 WHERE id = ?1", params![job.id, done])
+        if !status.is_success() {
+            return Err(match status.as_u16() {
+                404 => Error::NotFound,
+                s => Error::Api { site: "file server".into(), status: s, message: status.to_string() },
             });
         }
-    }
-    out.flush().await?;
-    drop(out);
-    if let Some(t) = total {
-        if done < t {
-            return Err(Error::other(format!("connection closed early ({done} of {t} bytes)")));
+        if status.as_u16() == 200 {
+            start = 0; // server ignored the Range header: start over
         }
+        let total = resp.content_length().map(|l| (l + start) as i64);
+        // Data is flowing again, so any earlier error no longer applies.
+        core.db.conn()?.execute(
+            "UPDATE downloads SET total_bytes = COALESCE(?2, total_bytes), done_bytes = ?3, error = NULL WHERE id = ?1",
+            params![job.id, total, start as i64],
+        )?;
+        let _ = core.app.emit("download-status", job.id);
+
+        if let Some(h) = hasher.as_mut() {
+            if hashed != start {
+                *h = Sha256::new();
+                hashed = 0;
+                if start > 0 {
+                    hash_file(&part, h).await?;
+                    hashed = start;
+                }
+            }
+        }
+        let file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(start > 0)
+            .truncate(start == 0)
+            .open(&part)
+            .await?;
+        let mut out = tokio::io::BufWriter::with_capacity(1 << 20, file);
+        let mut stream = resp.bytes_stream();
+        let mut done = start as i64;
+        let (mut last_emit, mut last_save) = (Instant::now(), Instant::now());
+        let mut window = (Instant::now(), done);
+        let mut dropped: Option<String> = None;
+        while let Some(chunk) = stream.next().await {
+            if cancel.load(Ordering::Relaxed) {
+                out.flush().await?;
+                return Err(Error::other("cancelled"));
+            }
+            let chunk = match chunk {
+                Ok(c) => c,
+                Err(e) => {
+                    dropped = Some(e.to_string());
+                    break;
+                }
+            };
+            out.write_all(&chunk).await?;
+            if let Some(h) = hasher.as_mut() {
+                h.update(&chunk);
+            }
+            hashed += chunk.len() as u64;
+            done += chunk.len() as i64;
+            if last_emit.elapsed() >= Duration::from_millis(500) {
+                let secs = window.0.elapsed().as_secs_f64().max(0.001);
+                let speed = (done - window.1) as f64 / secs;
+                window = (Instant::now(), done);
+                last_emit = Instant::now();
+                let _ = core.app.emit("download-progress", Progress { id: job.id, done_bytes: done, total_bytes: total, speed });
+            }
+            if last_save.elapsed() >= Duration::from_secs(3) {
+                last_save = Instant::now();
+                let _ = core.db.conn().map(|c| {
+                    c.execute("UPDATE downloads SET done_bytes = ?2 WHERE id = ?1", params![job.id, done])
+                });
+            }
+        }
+        out.flush().await?;
+        drop(out);
+        if dropped.is_none() && total.is_some_and(|t| done < t) {
+            dropped = Some(format!("connection closed early ({done} of {} bytes)", total.unwrap_or(0)));
+        }
+        let Some(reason) = dropped else {
+            return finalize(job, &part, hasher).await;
+        };
+        // Dropped mid-file: reconnect and continue from where it stopped.
+        if done as u64 > start {
+            stalls = 0;
+        } else {
+            stalls += 1;
+        }
+        log::info!("download {}: {reason}; resuming at {done} bytes (try {stalls})", job.id);
+        if stalls >= RECONNECTS {
+            return Err(Error::Unreachable(format!("connection keeps dropping ({reason}).")));
+        }
+        tokio::time::sleep(Duration::from_secs(1 + stalls as u64)).await;
     }
-    finalize(job, &part, hasher).await
 }
 
 async fn finalize(job: &Job, part: &Path, hasher: Option<Sha256>) -> Result<()> {
@@ -522,5 +585,126 @@ mod tests {
     #[test]
     fn hosts() {
         assert_eq!(host_of("https://n2.kemono.cr/data/a/b.png?f=x"), "n2.kemono.cr");
+    }
+}
+
+/// Offline test: a local server that drops the connection every ~700 KB.
+/// The worker must reconnect with Range and finish with a valid checksum,
+/// without bouncing the item back to the queue.
+#[cfg(test)]
+mod flaky_server_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::{MediaFile, MediaKind, Post, SiteId};
+
+    const CUT_EVERY: usize = 700 * 1024;
+
+    async fn flaky_server(data: Arc<Vec<u8>>, hits: Arc<AtomicUsize>) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let data = data.clone();
+                hits.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                    let start = req
+                        .lines()
+                        .find_map(|l| l.strip_prefix("range: bytes="))
+                        .and_then(|r| r.trim_end_matches('-').trim().split('-').next()?.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let body = &data[start..];
+                    let head = if start > 0 {
+                        format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                            body.len(), start, data.len() - 1, data.len()
+                        )
+                    } else {
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
+                    };
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    // Send at most CUT_EVERY bytes, then drop the connection.
+                    let _ = sock.write_all(&body[..body.len().min(CUT_EVERY)]).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resumes_after_dropped_connections() {
+        let data: Arc<Vec<u8>> = Arc::new((0..3_000_000u32).map(|i| (i * 31 % 251) as u8).collect());
+        let sha = hex::encode(Sha256::digest(&data[..]));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let port = flaky_server(data.clone(), hits.clone()).await;
+
+        let tmp = std::env::temp_dir().join(format!("stashddl-flaky-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), write_metadata: false, ..Default::default() };
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(&tmp)));
+        crate::download::spawn_supervisor(core.clone());
+
+        let post = Post {
+            site: SiteId::Cumst,
+            service: "onlyfans".into(),
+            creator_id: "c1".into(),
+            creator_name: Some("Tester".into()),
+            id: "p1".into(),
+            title: "Flaky".into(),
+            text: String::new(),
+            html: None,
+            published: 0,
+            added: 0,
+            files: vec![MediaFile {
+                url: format!("http://127.0.0.1:{port}/file.bin"),
+                name: "file.bin".into(),
+                kind: MediaKind::Other,
+                thumb_url: None,
+                thumbhash: None,
+                sha256: Some(sha),
+                size: Some(data.len() as i64),
+                width: None,
+                height: None,
+                duration_ms: None,
+            }],
+            tags: vec![],
+            is_detail: true,
+            prev_id: None,
+            next_id: None,
+        };
+        assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
+
+        let t = Instant::now();
+        loop {
+            let row = &crate::download::list(&core, None, 1, 0).unwrap()[0];
+            if row.status == "done" {
+                assert_eq!(row.attempts, 0, "should resume within one attempt, not requeue");
+                assert!(row.error.is_none(), "error should be cleared: {:?}", row.error);
+                assert_eq!(std::fs::read(&row.dest).unwrap(), *data);
+                break;
+            }
+            assert_ne!(row.status, "failed", "{row:?}");
+            assert!(t.elapsed() < Duration::from_secs(60), "{row:?}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        // 3,000,000 bytes / 700 KB per connection = 5 connections.
+        assert_eq!(hits.load(Ordering::SeqCst), 5);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

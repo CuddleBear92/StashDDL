@@ -146,7 +146,7 @@ function Row({
           <Link to={`/p/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}/${encodeURIComponent(r.postId)}`}>
             {r.postTitle ?? r.postId}
           </Link>
-          {r.error && r.status !== "done" && <span className="err"> · {r.error}</span>}
+          {r.error && r.status !== "done" && r.status !== "active" && <span className="err"> · {r.error}</span>}
         </div>
         <div className="bar">
           <div className={`bar-fill ${r.status}`} style={{ width: `${pct}%` }} />
