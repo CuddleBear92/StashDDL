@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, isTextOnly, ref, uniquePages, type Post } from "../lib/api";
+import { api, isDm, isTextOnly, ref, uniquePages, type Post } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
 import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
 import { formatDate, formatRelative } from "../lib/media";
@@ -40,10 +40,19 @@ export function CreatorPage() {
     },
   });
   const creator = useQuery({ queryKey: ["creator", site, service, creatorId], queryFn: () => api.creator(r) });
+  // Posts or DMs (sites that publish DMs, e.g. cum.st).
+  const [kind, setKind] = useState<"posts" | "dms">("posts");
+  const dms = kind === "dms";
+  const dmCount = useQuery({
+    queryKey: ["creatorDmCount", site, service, creatorId],
+    queryFn: async () => (await api.creatorPosts(r, { dms: true })).total,
+    enabled: !!info?.hasDms,
+    staleTime: 300_000,
+  });
   const posts = useInfiniteQuery({
-    queryKey: ["creatorPosts", site, service, creatorId, search, mediaType],
+    queryKey: ["creatorPosts", site, service, creatorId, search, mediaType, kind],
     queryFn: ({ pageParam }) =>
-      api.creatorPosts(r, { offset: pageParam, q: search || undefined, mediaType: mediaType || undefined }),
+      api.creatorPosts(r, { offset: pageParam, q: search || undefined, mediaType: mediaType || undefined, dms }),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
   });
@@ -62,7 +71,9 @@ export function CreatorPage() {
   const onlineItems = uniquePages(posts.data?.pages, (p) => p.id);
   const onlineStates = usePostStates(onlineItems);
   const [hideText, setHideText] = usePersistent("hideTextOnly", false);
-  const shown = downloadedOnly ? libItems.map((lp) => lp.post) : onlineItems;
+  const shown = downloadedOnly
+    ? libItems.map((lp) => lp.post).filter((p) => !info?.hasDms || isDm(p.id) === dms)
+    : onlineItems;
   // Downloaded posts have files on disk by definition, so the filter only
   // applies to the online list.
   const items = hideText && !downloadedOnly ? shown.filter((p) => !isTextOnly(p)) : shown;
@@ -141,6 +152,16 @@ export function CreatorPage() {
       </div>
       {creator.isError && <div className="error">{String(creator.error)}</div>}
 
+      {info?.hasDms && (
+        <div className="tabs">
+          <button className={!dms ? "active" : ""} onClick={() => setKind("posts")}>
+            Posts{c?.postCount != null ? ` (${c.postCount.toLocaleString()})` : ""}
+          </button>
+          <button className={dms ? "active" : ""} onClick={() => setKind("dms")}>
+            DMs{dmCount.data != null ? ` (${dmCount.data.toLocaleString()})` : ""}
+          </button>
+        </div>
+      )}
       <div className="toolbar">
         <form
           onSubmit={(e) => {
@@ -149,7 +170,7 @@ export function CreatorPage() {
           }}
           className="row gap"
         >
-          <input className="search" placeholder="Search this creator's posts…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input className="search" placeholder={dms ? "Search this creator's DMs…" : "Search this creator's posts…"} value={q} onChange={(e) => setQ(e.target.value)} />
           <button className="btn">Search</button>
           {search && (
             <button

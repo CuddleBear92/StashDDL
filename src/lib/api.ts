@@ -12,6 +12,8 @@ export interface SiteInfo {
   hasCreatorIndex: boolean;
   supportsFavorites: boolean;
   supportsLogin: boolean;
+  /** Site publishes creators' DMs with files (cum.st). */
+  hasDms: boolean;
   /** Switched on in Settings. */
   enabled: boolean;
   hiddenServices: string[];
@@ -67,6 +69,9 @@ export interface Post {
   unlistedFiles: number;
 }
 
+/** DMs are stored like posts, with this id prefix. */
+export const isDm = (id: string) => id.startsWith("dm-");
+
 /** A post with no images, videos or other files. */
 export function isTextOnly(p: Post): boolean {
   return p.files.length === 0 && !p.unlistedFiles && !p.coverUrl;
@@ -91,6 +96,8 @@ export interface CreatorQuery {
 
 export interface PostQuery {
   offset?: number;
+  /** List DMs instead of posts. */
+  dms?: boolean;
   q?: string;
   service?: string;
   mediaType?: string;

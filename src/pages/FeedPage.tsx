@@ -17,10 +17,12 @@ export function FeedPage() {
   const [q, setQ] = useState("");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState("");
+  const [kind, setKind] = useState<"posts" | "dms">("posts");
+  const dms = kind === "dms" && !!info?.hasDms;
 
   const posts = useInfiniteQuery({
-    queryKey: ["feed", site, search, sort],
-    queryFn: ({ pageParam }) => api.posts(site, { offset: pageParam, q: search || undefined, sort: sort || undefined }),
+    queryKey: ["feed", site, search, sort, dms],
+    queryFn: ({ pageParam }) => api.posts(site, { offset: pageParam, q: search || undefined, sort: sort || undefined, dms }),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
   });
@@ -36,7 +38,19 @@ export function FeedPage() {
   return (
     <div className="page">
       <header className="page-head">
-        <h1>{info?.label} posts</h1>
+        <h1>
+          {info?.label} {dms ? "DMs" : "posts"}
+        </h1>
+        {info?.hasDms && (
+          <div className="tabs">
+            <button className={!dms ? "active" : ""} onClick={() => setKind("posts")}>
+              Posts
+            </button>
+            <button className={dms ? "active" : ""} onClick={() => setKind("dms")}>
+              DMs
+            </button>
+          </div>
+        )}
         <form
           className="toolbar"
           onSubmit={(e) => {
@@ -44,7 +58,7 @@ export function FeedPage() {
             setSearch(q.trim());
           }}
         >
-          <input className="search" placeholder="Search posts (3+ characters)…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input className="search" placeholder={dms ? "Search DMs (3+ characters)…" : "Search posts (3+ characters)…"} value={q} onChange={(e) => setQ(e.target.value)} />
           <button className="btn">Search</button>
           <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
           {site === "cumst" && (

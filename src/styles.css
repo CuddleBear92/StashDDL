@@ -329,3 +329,4 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .tabs.compact { border-bottom: none; }
 .tabs.compact button { padding: 6px 10px; }
 .pad-s { padding: 0 0 10px; }
+.dm-badge { font-size: 12px; vertical-align: 4px; margin: 0 8px 0 0; }

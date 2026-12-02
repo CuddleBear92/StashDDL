@@ -38,3 +38,9 @@ export function siteUrl(info: SiteInfo | undefined, path: string): string {
 export function creatorPath(site: SiteId, service: string, id: string): string {
   return site === "cumst" ? `/creators/${service}/${id}` : `/${service}/user/${id}`;
 }
+
+/** Path of a post or DM on the site itself. */
+export function postPath(_site: SiteId, service: string, creatorId: string, postId: string): string {
+  if (postId.startsWith("dm-")) return `/creators/${service}/${creatorId}/dm/${postId.slice(3)}`;
+  return `/${service}/user/${creatorId}/post/${postId}`;
+}

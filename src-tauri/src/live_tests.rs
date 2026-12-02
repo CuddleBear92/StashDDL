@@ -431,3 +431,77 @@ mod cumst_variants {
         assert_eq!(f.alternates.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["720p", "240p"]);
     }
 }
+
+mod cumst_dms {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::{PostQuery, SiteId};
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn cumst_dms_list_detail_download() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-dm-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), ..Default::default() };
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(&tmp)));
+        crate::download::spawn_supervisor(core.clone());
+        let (site, service) = (SiteId::Cumst, "onlyfans");
+
+        // Find a creator with a small DM to download (global DM feed).
+        let feed = core.posts(site, &PostQuery { dms: true, ..Default::default() }).await.unwrap();
+        println!("global DM feed: {} items", feed.items.len());
+        assert!(feed.items.iter().all(|p| p.id.starts_with("dm-")));
+        let small = feed
+            .items
+            .iter()
+            .find(|p| !p.files.is_empty() && p.files.iter().map(|f| f.size.unwrap_or(i64::MAX / 4)).sum::<i64>() < 15_000_000)
+            .expect("a small DM in the feed")
+            .clone();
+        let cid = small.creator_id.clone();
+        println!("using DM {} of creator {} ({} files)", small.id, cid, small.files.len());
+
+        // Creator DM list and collect_posts include it.
+        let dms = core.creator_posts(site, service, &cid, &PostQuery { dms: true, ..Default::default() }, None).await.unwrap();
+        println!("creator DMs: {:?} total", dms.total);
+        assert!(dms.items.iter().any(|p| p.id == small.id));
+        let all = core.collect_posts(site, service, &cid, false, |_| {}).await.unwrap();
+        let n_dms = all.iter().filter(|p| p.id.starts_with("dm-")).count();
+        println!("collect_posts: {} items, {} DMs", all.len(), n_dms);
+        assert!(n_dms > 0);
+
+        // Detail has a date and prefixed neighbours; site link uses /dm/.
+        let d = core.post(site, service, &cid, &small.id).await.unwrap();
+        println!("detail: published {} prev {:?} next {:?}", d.published, d.prev_id, d.next_id);
+        assert!(d.published > 0 && d.is_detail);
+        assert!(d.prev_id.iter().chain(d.next_id.iter()).all(|i| i.starts_with("dm-")));
+        println!("site url: {}", core.post_url(site, service, &cid, &small.id));
+        assert!(core.post_url(site, service, &cid, &small.id).contains("/dm/"));
+
+        // Download it.
+        let n = core.download_post(site, service, &cid, &small.id).await.unwrap();
+        let t = Instant::now();
+        loop {
+            let s = crate::download::summary(&core).unwrap();
+            if s.queued + s.active == 0 {
+                assert_eq!(s.done as usize, n, "{s:?}");
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(120), "{s:?}");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        let row = &crate::download::list(&core, None, 1, 0).unwrap()[0];
+        println!("saved: {}", row.dest);
+        assert!(row.dest.contains("DM - ") || row.dest.contains("[dm-"), "{}", row.dest);
+        let st = core.post_download_states(site, service, &cid, std::slice::from_ref(&small.id)).unwrap();
+        assert_eq!(st[0].state, "complete");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

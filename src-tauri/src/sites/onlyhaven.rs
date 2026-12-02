@@ -143,7 +143,9 @@ fn parse_file(http: &Http, site: SiteId, a: &Value) -> Option<MediaFile> {
     })
 }
 
-fn parse_post(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, is_detail: bool) -> Option<Post> {
+/// Parses posts and DMs. DM ids get the `dm-` prefix (see `super::DM_PREFIX`).
+fn parse_post(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, is_detail: bool, dm: bool) -> Option<Post> {
+    let pre = if dm { super::DM_PREFIX } else { "" };
     let files = v
         .get("attachments")
         .and_then(|a| a.as_array())
@@ -164,27 +166,27 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, is
         service: s(v, "service")?,
         creator_id: s(v, "creatorId").or_else(|| creator_id.map(str::to_string))?,
         creator_name,
-        id: s(v, "id")?,
+        id: format!("{pre}{}", s(v, "id")?),
         title: s(v, "title").unwrap_or_default(),
-        text: s(v, "caption").or_else(|| s(v, "captionText")).unwrap_or_default(),
+        text: s(v, "caption").or_else(|| s(v, "captionText")).or_else(|| s(v, "contentText")).unwrap_or_default(),
         html: if is_detail { s(v, "captionHtml") } else { None },
         published: i(v, "published").unwrap_or(0),
         added: i(v, "added").unwrap_or(0),
         files,
         tags,
         is_detail,
-        prev_id: v.get("prev").and_then(|p| s(p, "id")),
-        next_id: v.get("next").and_then(|p| s(p, "id")),
+        prev_id: v.get("prev").and_then(|p| s(p, "id")).map(|id| format!("{pre}{id}")),
+        next_id: v.get("next").and_then(|p| s(p, "id")).map(|id| format!("{pre}{id}")),
         cover_url: None,
         unlisted_files: 0,
     })
 }
 
-fn post_page(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, offset: i64) -> Page<Post> {
+fn post_page(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, offset: i64, dm: bool) -> Page<Post> {
     let items: Vec<Post> = v
-        .get("posts")
+        .get(if dm { "dms" } else { "posts" })
         .and_then(|a| a.as_array())
-        .map(|a| a.iter().filter_map(|p| parse_post(http, site, p, creator_id, false)).collect())
+        .map(|a| a.iter().filter_map(|p| parse_post(http, site, p, creator_id, false, dm)).collect())
         .unwrap_or_default();
     let total = i(v, "total");
     let approximate = v.get("approximate").and_then(|a| a.as_bool()).unwrap_or(false);
@@ -243,28 +245,35 @@ pub async fn creator_posts(
     q: &PostQuery,
     ttl: Option<Duration>,
 ) -> Result<Page<Post>> {
-    let mut url = api(http, site, &format!("/{}/user/{}/posts?o={}&n={}", service, enc(id), q.offset, PAGE_SIZE));
+    let kind = if q.dms { "dms" } else { "posts" };
+    let mut url = api(http, site, &format!("/{}/user/{}/{kind}?o={}&n={}", service, enc(id), q.offset, PAGE_SIZE));
     push_param(&mut url, "q", q.q.as_deref());
     push_param(&mut url, "type", q.media_type.as_deref());
     push_param(&mut url, "sort", q.sort.as_deref());
     let v = http.get_json(site, &url, ttl).await?;
-    Ok(post_page(http, site, &v, Some(id), q.offset))
+    Ok(post_page(http, site, &v, Some(id), q.offset, q.dms))
 }
 
 pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post>> {
-    let mut url = api(http, site, &format!("/posts?o={}&n={}", q.offset, PAGE_SIZE));
+    let kind = if q.dms { "dms" } else { "posts" };
+    let mut url = api(http, site, &format!("/{kind}?o={}&n={}", q.offset, PAGE_SIZE));
     push_param(&mut url, "q", q.q.as_deref());
     push_param(&mut url, "service", q.service.as_deref());
     push_param(&mut url, "type", q.media_type.as_deref());
     push_param(&mut url, "sort", q.sort.as_deref());
     let v = http.get_json(site, &url, Some(Duration::from_secs(300))).await?;
-    Ok(post_page(http, site, &v, None, q.offset))
+    Ok(post_page(http, site, &v, None, q.offset, q.dms))
 }
 
+/// Post or DM detail (DM ids carry the `dm-` prefix).
 pub async fn post(http: &Http, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Post> {
-    let url = api(http, site, &format!("/{}/user/{}/post/{}", service, enc(creator_id), enc(post_id)));
+    let (kind, raw, dm) = match post_id.strip_prefix(super::DM_PREFIX) {
+        Some(uuid) => ("dm", uuid, true),
+        None => ("post", post_id, false),
+    };
+    let url = api(http, site, &format!("/{}/user/{}/{kind}/{}", service, enc(creator_id), enc(raw)));
     let v = http.get_json(site, &url, Some(Duration::from_secs(3600))).await?;
-    parse_post(http, site, &v, Some(creator_id), true).ok_or(Error::NotFound)
+    parse_post(http, site, &v, Some(creator_id), true, dm).ok_or(Error::NotFound)
 }
 
 pub async fn login(http: &Http, site: SiteId, username: &str, password: &str) -> Result<String> {

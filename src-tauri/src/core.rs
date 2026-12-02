@@ -19,7 +19,7 @@ use crate::http::Http;
 use crate::paths;
 use crate::settings::Settings;
 use crate::storage::{self, Dirs};
-use crate::sites::{kemono, onlyhaven, Creator, CreatorQuery, Family, Page, Post, PostQuery, SiteId, SiteInfo};
+use crate::sites::{is_dm_id, DM_PREFIX, kemono, onlyhaven, Creator, CreatorQuery, Family, Page, Post, PostQuery, SiteId, SiteInfo};
 
 /// Tauri runtime; tests swap in the mock runtime.
 #[cfg(not(test))]
@@ -383,11 +383,15 @@ impl Core {
                 has_creator_index: s.has_creator_index(),
                 supports_favorites: s.family() == Family::Kemono && s.supports_login(),
                 supports_login: s.supports_login(),
+                has_dms: s.has_dms(),
             })
             .collect()
     }
 
     pub fn post_url(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> String {
+        if let Some(uuid) = post_id.strip_prefix(DM_PREFIX) {
+            return format!("{}/creators/{}/{}/dm/{}", self.http.base(site), service, creator_id, uuid);
+        }
         format!("{}/{}/user/{}/post/{}", self.http.base(site), service, creator_id, post_id)
     }
 
@@ -1053,23 +1057,27 @@ impl Core {
         progress: impl Fn(usize),
     ) -> Result<Vec<Post>> {
         let mut out = Vec::new();
-        let mut q = PostQuery::default();
-        loop {
-            let page = self.creator_posts(site, service, creator_id, &q, None).await?;
-            let n = page.items.len() as i64;
-            let mut all_known = n > 0;
-            for p in page.items {
-                if stop_at_handled && self.is_handled(site, service, creator_id, &p.id)? {
-                    continue;
+        // Posts, then DMs on sites that publish them (cum.st).
+        let kinds: &[bool] = if site.has_dms() { &[false, true] } else { &[false] };
+        for &dms in kinds {
+            let mut q = PostQuery { dms, ..Default::default() };
+            loop {
+                let page = self.creator_posts(site, service, creator_id, &q, None).await?;
+                let n = page.items.len() as i64;
+                let mut all_known = n > 0;
+                for p in page.items {
+                    if stop_at_handled && self.is_handled(site, service, creator_id, &p.id)? {
+                        continue;
+                    }
+                    all_known = false;
+                    out.push(p);
                 }
-                all_known = false;
-                out.push(p);
+                progress(out.len());
+                if (stop_at_handled && all_known) || !page.has_more || n == 0 {
+                    break;
+                }
+                q.offset = page.next_offset;
             }
-            progress(out.len());
-            if (stop_at_handled && all_known) || !page.has_more || n == 0 {
-                break;
-            }
-            q.offset = page.next_offset;
         }
         Ok(out)
     }
@@ -1099,7 +1107,8 @@ impl Core {
                     }
                     // Some sites only give real file links in the post detail.
                     let detail;
-                    let p = if site.files_need_detail() && !p.is_detail {
+                    // DM lists have no dates, so DMs get their detail too.
+                    let p = if (site.files_need_detail() || is_dm_id(&p.id)) && !p.is_detail {
                         if i % 10 == 0 {
                             me.emit_job("creator", key.clone(), format!("{name}: reading posts {}/{}…", i + 1, posts.len()), false);
                         }
@@ -1692,7 +1701,7 @@ impl Core {
                 // use the list data to keep request counts polite.
                 let fetch_detail = site.files_need_detail() || (self.settings().write_metadata && new_posts.len() <= 25);
                 for p in &new_posts {
-                    let post = if fetch_detail && !p.is_detail {
+                    let post = if (fetch_detail || is_dm_id(&p.id)) && !p.is_detail {
                         self.post(site, service, creator_id, &p.id).await.unwrap_or_else(|_| p.clone())
                     } else {
                         p.clone()

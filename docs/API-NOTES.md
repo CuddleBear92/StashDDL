@@ -40,6 +40,13 @@ Collected while building the adapters (December 2026). The sites change; treat t
 | `GET /api/v1/{service}/user/{id}/posts?o&n&q&type&sort` | `{total, posts}` with full attachments unless `compact=1`. |
 | `GET /api/v1/{service}/user/{id}/post/{postId}` | `caption`, `captionHtml`, attachments with `variants`, `prev`/`next` as `{id}`. |
 | `GET /api/v1/posts?...` | Global feed. `approximate: true` means `total` isn't exact. |
+| `GET /api/v1/{service}/user/{id}/dms?o&n&q` | `{total, dms}`: DM list with attachments but **no dates**. |
+| `GET /api/v1/{service}/user/{id}/dm/{dmId}` | DM detail: `caption`, `captionHtml`, `added`/`published`, `prev`/`next`. DM ids are UUIDs. |
+| `GET /api/v1/dms?...` | Global DM feed (`creatorId`, `creatorName`). |
+
+Site pages: posts are at `/{service}/user/{id}/post/{postId}`, creators at `/creators/{service}/{id}`,
+and DMs at `/creators/{service}/{id}/dm/{dmId}`. The app stores DMs as posts with a `dm-` prefix
+on the id.
 
 - Attachments: `{sha256, storageKey, kind, mimeType, width, height, durationMs, bytes,
   variants: [{name: "original.mp4", bytes}], previewThumbhash, originalFilename}`.

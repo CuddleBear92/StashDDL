@@ -78,6 +78,9 @@ a location you choose.
   Blacklist page.
 - **Right-click menu** on creators: follow (new posts only, or everything), open in your web browser,
   open their download folder, blacklist.
+- **DMs** (cum.st): creator pages have **Posts | DMs** tabs and the Posts feed has a DMs view. DMs
+  download like posts, into folders named `DM - …`. "Download all" and followed-creator checks
+  include them, and following with "new posts only" skips existing DMs too.
 - **Filters**: creator pages have a **Downloaded only** switch (every post with files on disk,
   complete, partial or LQ, from the local library) and a **Hide text-only** switch, which the Posts
   feed has too. Hide text-only is remembered between sessions.

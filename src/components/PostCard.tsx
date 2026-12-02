@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import type { Post, PostDownloadState } from "../lib/api";
+import { isDm, type Post, type PostDownloadState } from "../lib/api";
 import { formatDate, formatDuration } from "../lib/media";
 import { Thumb } from "./Thumb";
 
@@ -15,7 +15,7 @@ export function PostCard({ post, state, showCreator, onDownload }: Props) {
   const images = post.files.filter((f) => f.kind === "image").length;
   const videos = post.files.filter((f) => f.kind === "video");
   const longest = videos.reduce((m, v) => Math.max(m, v.durationMs ?? 0), 0);
-  const title = post.title || post.text.split("\n")[0] || `Post ${post.id}`;
+  const title = post.title || post.text.split("\n")[0] || (isDm(post.id) ? "Direct message" : `Post ${post.id}`);
   const link = `/p/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}/${encodeURIComponent(post.id)}`;
   return (
     <div className="post-card">
@@ -26,6 +26,7 @@ export function PostCard({ post, state, showCreator, onDownload }: Props) {
           fallback={<span className="muted">{post.files.length ? cover?.kind : "text"}</span>}
         />
         <div className="post-badges">
+          {isDm(post.id) && <span className="badge accent">DM</span>}
           {images > 0 && <span className="badge">🖼 {images}</span>}
           {videos.length > 0 && (
             <span className="badge">▶ {videos.length}{longest ? ` · ${formatDuration(longest)}` : ""}</span>

@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, ref } from "../lib/api";
-import { isSiteId, siteUrl, useSite } from "../lib/site";
+import { api, isDm, ref } from "../lib/api";
+import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
 import { useTauriEvent } from "../lib/events";
 import { sanitizePostHtml } from "../lib/sanitize";
@@ -112,7 +112,10 @@ export function PostPage() {
       {p && (
         <>
           <header className="page-head">
-            <h1>{p.title || `Post ${p.id}`}</h1>
+            <h1>
+              {isDm(p.id) && <span className="badge accent dm-badge">DM</span>}
+              {p.title || (isDm(p.id) ? p.text.split("\n")[0].slice(0, 80) || "Direct message" : `Post ${p.id}`)}
+            </h1>
             <div className="muted">
               {formatDate(p.published)} · {p.files.length} files
               {st && (
@@ -149,7 +152,7 @@ export function PostPage() {
               </button>
               <button
                 className="btn ghost"
-                onClick={() => openUrl(siteUrl(info, `/${service}/user/${creatorId}/post/${postId}`))}
+                onClick={() => openUrl(siteUrl(info, postPath(site, service, creatorId, postId)))}
               >
                 Open on site ↗
               </button>

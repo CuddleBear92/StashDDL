@@ -64,6 +64,16 @@ pub fn render(template: &str, vars: &HashMap<&str, String>) -> Vec<String> {
 }
 
 pub fn post_title(post: &Post) -> String {
+    let base = post_title_inner(post);
+    // DMs are marked so they're easy to tell apart in folders and lists.
+    if crate::sites::is_dm_id(&post.id) && base != post.id {
+        format!("DM - {base}")
+    } else {
+        base
+    }
+}
+
+fn post_title_inner(post: &Post) -> String {
     let t = post.title.trim();
     if !t.is_empty() {
         return t.chars().take(100).collect();

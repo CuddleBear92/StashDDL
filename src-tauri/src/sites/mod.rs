@@ -106,6 +106,11 @@ impl SiteId {
         !matches!(self, SiteId::Pawchive)
     }
 
+    /// The site publishes creators' DMs with downloadable files (cum.st).
+    pub fn has_dms(self) -> bool {
+        matches!(self, SiteId::Cumst)
+    }
+
     /// Has a login we know how to use (Pawchive has no Kemono-style login).
     pub fn supports_login(self) -> bool {
         !matches!(self, SiteId::Pawchive)
@@ -122,6 +127,7 @@ pub struct SiteInfo {
     pub has_creator_index: bool,
     pub supports_favorites: bool,
     pub supports_login: bool,
+    pub has_dms: bool,
     pub enabled: bool,
     pub hidden_services: Vec<String>,
 }
@@ -249,6 +255,15 @@ pub struct PostQuery {
     pub media_type: Option<String>,
     /// OnlyHaven only: recent|oldest|popular|...
     pub sort: Option<String>,
+    /// List DMs instead of posts (sites with `has_dms`).
+    pub dms: bool,
+}
+
+/// DMs are stored alongside posts with this prefix on their id.
+pub const DM_PREFIX: &str = "dm-";
+
+pub fn is_dm_id(id: &str) -> bool {
+    id.starts_with(DM_PREFIX)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
