@@ -3,7 +3,7 @@ import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, ref, type Post } from "../lib/api";
-import { isSiteId, siteUrl, useSite } from "../lib/site";
+import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
 import { formatDate, formatRelative } from "../lib/media";
 import { Thumb } from "../components/Thumb";
 import { PostCard } from "../components/PostCard";
@@ -73,7 +73,7 @@ export function CreatorPage() {
             <button className="btn" onClick={() => dlAll.mutate()} disabled={dlAll.isPending}>
               ⤓ Download all
             </button>
-            <button className="btn ghost" onClick={() => openUrl(siteUrl(info, `/${service}/user/${creatorId}`))}>
+            <button className="btn ghost" onClick={() => openUrl(siteUrl(info, creatorPath(site, service, creatorId)))}>
               Open on site ↗
             </button>
           </div>

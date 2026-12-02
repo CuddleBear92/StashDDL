@@ -38,15 +38,30 @@ fn push_param(url: &mut String, k: &str, v: Option<&str>) {
     }
 }
 
-fn parse_creator(site: SiteId, v: &Value) -> Option<Creator> {
+/// Creator images live at a fixed path on the image host (the site adds a
+/// `?v=` cache-buster we don't need).
+pub fn avatar_url(http: &Http, site: SiteId, service: &str, id: &str) -> String {
+    format!("https://img.{}/creator/{}/{}/avatar.webp", http.host(site), service, enc(id))
+}
+
+pub fn banner_url(http: &Http, site: SiteId, service: &str, id: &str) -> String {
+    format!("https://img.{}/creator/{}/{}/header.webp", http.host(site), service, enc(id))
+}
+
+fn parse_creator(http: &Http, site: SiteId, v: &Value) -> Option<Creator> {
+    let service = s(v, "service")?;
+    let id = s(v, "id")?;
+    // Thumbhash present = the creator has that image.
+    let avatar = v.get("avatarThumbhash").is_some_and(|h| h.is_string());
+    let header = v.get("headerThumbhash").is_some_and(|h| h.is_string());
     Some(Creator {
         site,
-        service: s(v, "service")?,
-        id: s(v, "id")?,
+        avatar_url: avatar.then(|| avatar_url(http, site, &service, &id)),
+        banner_url: header.then(|| banner_url(http, site, &service, &id)),
+        service,
+        id,
         name: s(v, "name").unwrap_or_default(),
         display_name: s(v, "displayName"),
-        avatar_url: None,
-        banner_url: None,
         avatar_thumbhash: s(v, "avatarThumbhash"),
         indexed: i(v, "indexed").unwrap_or(0),
         updated: i(v, "contentUpdated").filter(|t| *t > 0).or_else(|| i(v, "updated")).unwrap_or(0),
@@ -181,7 +196,7 @@ pub async fn search_creators(
     let items: Vec<Creator> = v
         .get("creators")
         .and_then(|a| a.as_array())
-        .map(|a| a.iter().filter_map(|c| parse_creator(site, c)).collect())
+        .map(|a| a.iter().filter_map(|c| parse_creator(http, site, c)).collect())
         .unwrap_or_default();
     let total = i(&v, "total");
     Ok(Page {
@@ -195,7 +210,7 @@ pub async fn search_creators(
 pub async fn profile(http: &Http, site: SiteId, service: &str, id: &str) -> Result<Creator> {
     let url = api(http, site, &format!("/{}/user/{}/profile", service, enc(id)));
     let v = http.get_json(site, &url, Some(Duration::from_secs(600))).await?;
-    parse_creator(site, &v).ok_or(Error::NotFound)
+    parse_creator(http, site, &v).ok_or(Error::NotFound)
 }
 
 pub async fn creator_posts(

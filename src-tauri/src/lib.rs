@@ -7,6 +7,7 @@ mod http;
 mod media;
 mod paths;
 mod settings;
+mod storage;
 mod sites;
 mod sync;
 mod thumbs;
@@ -36,21 +37,16 @@ pub fn run() {
             });
         })
         .setup(|app| {
-            let data_dir = app.path().app_data_dir()?;
-            let cache_dir = app.path().app_cache_dir()?;
-            std::fs::create_dir_all(&data_dir)?;
-            let thumbs_dir = cache_dir.join("thumbs");
-            std::fs::create_dir_all(&thumbs_dir)?;
-
-            let db = db::Db::open(&data_dir.join("stashddl.db"))?;
-            let default_root = app
-                .path()
-                .download_dir()
-                .map(|d| d.join("StashDDL"))
-                .unwrap_or_else(|_| data_dir.join("downloads"));
-            let settings = settings::Settings::load(&db, &default_root.to_string_lossy())?;
+            let dirs = storage::resolve(app)?;
+            log::info!(
+                "data folder: {} ({})",
+                dirs.data.display(),
+                if dirs.portable { "portable" } else { "installed" }
+            );
+            let db = db::Db::open(&dirs.db_path())?;
+            let settings = settings::Settings::load(&db, &storage::default_download_root(&dirs))?;
             let http = Arc::new(http::Http::new(db.clone())?);
-            let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, thumbs_dir));
+            let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, dirs));
             core.restore_sessions()?;
             app.manage(core.clone());
 
@@ -85,6 +81,8 @@ pub fn run() {
             commands::get_local_files,
             commands::open_local_file,
             commands::media_base,
+            commands::storage_info,
+            commands::set_portable,
             commands::get_index_status,
             commands::refresh_index,
             commands::download_post,

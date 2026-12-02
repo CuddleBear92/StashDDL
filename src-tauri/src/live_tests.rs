@@ -82,7 +82,7 @@ mod e2e {
         let db = Db::open(&tmp.join("test.db")).unwrap();
         let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), ..Default::default() };
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, tmp.join("thumbs")));
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(&tmp)));
         crate::download::spawn_supervisor(core.clone());
 
         let site = SiteId::Cumst;
@@ -173,7 +173,7 @@ mod e2e {
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("test.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, Settings::default(), tmp.join("thumbs")));
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, Settings::default(), crate::storage::Dirs::for_test(&tmp)));
         for site in [SiteId::Kemono, SiteId::Coomer] {
             let t = Instant::now();
             let n = core.refresh_index(site).await.unwrap();
@@ -199,3 +199,24 @@ mod e2e {
     }
 }
 
+
+mod cumst_images {
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::sites::{onlyhaven, CreatorQuery, SiteId};
+
+    #[tokio::test]
+    #[ignore]
+    async fn cumst_creator_images() {
+        let path = std::env::temp_dir().join(format!("stashddl-img-{}.db", std::process::id()));
+        let http = Http::new(Db::open(&path).unwrap()).unwrap();
+        let page = onlyhaven::search_creators(&http, SiteId::Cumst, &CreatorQuery::default()).await.unwrap();
+        let c = &page.items[0];
+        println!("{} avatar={:?} banner={:?}", c.name, c.avatar_url, c.banner_url);
+        for u in [c.avatar_url.as_ref().unwrap(), c.banner_url.as_ref().unwrap()] {
+            let r = http.client.get(u).send().await.unwrap();
+            println!("  {} -> {} {:?}", u, r.status(), r.headers().get("content-type"));
+            assert!(r.status().is_success());
+        }
+    }
+}

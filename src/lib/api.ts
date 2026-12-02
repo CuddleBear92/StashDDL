@@ -180,6 +180,16 @@ export interface LocalFile {
   size: number | null;
 }
 
+export interface StorageInfo {
+  portable: boolean;
+  appDir: string;
+  data: string;
+  thumbs: string;
+  downloadsBase: string;
+  systemData: string;
+  downloadRoot: string;
+}
+
 export interface JobEvent {
   kind: string;
   key: string;
@@ -236,6 +246,8 @@ export const api = {
   favorites: (siteId: SiteId) => invoke<Creator[]>("get_favorites", { siteId }),
   importFavorites: (siteId: SiteId, backfill: boolean) => invoke<number>("import_favorites", { siteId, backfill }),
 
+  storageInfo: () => invoke<StorageInfo>("storage_info"),
+  setPortable: (portable: boolean) => invoke<void>("set_portable", { portable }),
   cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string }>("cache_info"),
   clearCache: () => invoke<void>("clear_cache"),
 };

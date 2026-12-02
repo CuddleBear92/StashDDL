@@ -9,7 +9,9 @@ export function FollowButton({ site, service, creatorId }: { site: SiteId; servi
   const [asking, setAsking] = useState(false);
   const [backfill, setBackfill] = useState(true);
   const followed = useQuery({ queryKey: ["followed", site, service, creatorId], queryFn: () => api.isSubscribed(r) });
-  const done = () => {
+  const done = (now: boolean) => {
+    // Flip the button right away, then refresh anything listing follows.
+    qc.setQueryData(["followed", site, service, creatorId], now);
     qc.invalidateQueries({ queryKey: ["followed", site, service, creatorId] });
     qc.invalidateQueries({ queryKey: ["subscriptions"] });
   };
@@ -18,16 +20,29 @@ export function FollowButton({ site, service, creatorId }: { site: SiteId; servi
     onSuccess: () => {
       setAsking(false);
       notify(backfill ? "Following. Existing posts are being queued." : "Following. New posts will download.");
-      done();
+      done(true);
     },
     onError: (e) => notify(String(e), "err"),
   });
-  const unfollow = useMutation({ mutationFn: () => api.unsubscribe(r), onSuccess: done });
+  const unfollow = useMutation({
+    mutationFn: () => api.unsubscribe(r),
+    onSuccess: () => {
+      notify("Unfollowed");
+      done(false);
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
 
   if (followed.data) {
     return (
-      <button className="btn" onClick={() => unfollow.mutate()} disabled={unfollow.isPending}>
-        ✓ Following
+      <button
+        className="btn following"
+        title="Click to unfollow"
+        onClick={() => confirm("Unfollow this creator? Files already downloaded are kept.") && unfollow.mutate()}
+        disabled={unfollow.isPending}
+      >
+        <span className="when-idle">✓ Following</span>
+        <span className="when-hover">Unfollow</span>
       </button>
     );
   }

@@ -11,6 +11,11 @@ export function SettingsPage() {
   const sites = useSites();
   const saved = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const cache = useQuery({ queryKey: ["cacheInfo"], queryFn: api.cacheInfo });
+  const storage = useQuery({ queryKey: ["storageInfo"], queryFn: api.storageInfo });
+  const switchMode = useMutation({
+    mutationFn: (portable: boolean) => api.setPortable(portable),
+    onError: (e) => notify(String(e), "err"),
+  });
   const [s, setS] = useState<Settings | null>(null);
   useEffect(() => {
     if (saved.data && !s) setS(saved.data);
@@ -20,6 +25,7 @@ export function SettingsPage() {
     mutationFn: (v: Settings) => api.saveSettings(v),
     onSuccess: (v) => {
       qc.setQueryData(["settings"], v);
+      qc.invalidateQueries({ queryKey: ["storageInfo"] });
       qc.invalidateQueries({ queryKey: ["sites"] });
       setS(v);
       notify("Settings saved");
@@ -88,6 +94,11 @@ export function SettingsPage() {
           File name <span className="muted small">{"{index} {filename} {stem} {ext} {post_id} {date} {title} {hash}"}</span>
           <input value={s.fileTemplate} onChange={(e) => set("fileTemplate", e.target.value)} />
         </label>
+        {storage.data && storage.data.downloadRoot !== s.downloadRoot && (
+          <div className="muted small">
+            Resolves to <code>{storage.data.downloadRoot}</code>
+          </div>
+        )}
         <div className="preview">
           <span className="muted small">Example:</span> <code>{preview}</code>
         </div>
@@ -130,6 +141,51 @@ export function SettingsPage() {
             />
           </label>
         ))}
+      </section>
+
+      <section className="card">
+        <h2>Storage</h2>
+        {storage.data && (
+          <>
+            <p>
+              {storage.data.portable ? (
+                <>
+                  <b>Portable mode.</b> The database, settings and caches are stored beside the app, so you can
+                  move or copy the whole folder. Relative download folders are resolved from there too.
+                </>
+              ) : (
+                <>
+                  <b>Installed mode.</b> The database, settings and caches are in your system's app-data folder.
+                </>
+              )}
+            </p>
+            <div className="muted small">
+              Data folder: <code>{storage.data.data}</code>
+            </div>
+            <div className="muted small">
+              App folder: <code>{storage.data.appDir}</code>
+            </div>
+            <div className="row gap">
+              <button
+                className="btn"
+                disabled={switchMode.isPending}
+                onClick={() =>
+                  confirm(
+                    storage.data!.portable
+                      ? "Copy your library and settings to the system app-data folder and restart? The portable data folder is left in place."
+                      : "Copy your library and settings next to the app and restart in portable mode? This creates a 'portable' file and a 'StashDDL-data' folder beside the app.",
+                  ) && switchMode.mutate(!storage.data!.portable)
+                }
+              >
+                {storage.data.portable ? "Switch to installed mode…" : "Switch to portable mode…"}
+              </button>
+            </div>
+            <p className="muted small">
+              Tip: putting an empty file named <code>portable</code> next to the app before the first start also
+              makes it portable.
+            </p>
+          </>
+        )}
       </section>
 
       <section className="card">

@@ -106,6 +106,41 @@ pub fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: 
         .map_err(|e| crate::error::Error::other(e.to_string()))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageInfo {
+    #[serde(flatten)]
+    dirs: crate::storage::Dirs,
+    /// Absolute download folder after resolving a relative setting.
+    download_root: String,
+}
+
+#[tauri::command]
+pub fn storage_info(core: S<'_>) -> StorageInfo {
+    let root = core.settings().download_root;
+    StorageInfo {
+        download_root: crate::storage::absolute_root(&core.dirs, &root).to_string_lossy().into_owned(),
+        dirs: core.dirs.clone(),
+    }
+}
+
+/// Copy the database to the other storage mode and restart the app.
+#[tauri::command]
+pub fn set_portable(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, portable: bool) -> Result<()> {
+    // Keep downloads pointing at the same folder: relative paths only make
+    // sense in portable mode (relative to the app folder).
+    let mut s = core.settings();
+    let abs = crate::storage::absolute_root(&core.dirs, &s.download_root);
+    s.download_root = match abs.strip_prefix(&core.dirs.app_dir) {
+        Ok(rel) if portable && !rel.as_os_str().is_empty() => rel.to_string_lossy().into_owned(),
+        _ => abs.to_string_lossy().into_owned(),
+    };
+    s.save(&core.db)?;
+    crate::storage::switch_mode(&core.dirs, &core.db, portable)?;
+    log::info!("storage mode switched (portable = {portable}), restarting");
+    app.restart();
+}
+
 /// Base URL for local playback: `<base>/<download id>`.
 #[tauri::command]
 pub fn media_base(core: S<'_>) -> String {

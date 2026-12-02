@@ -41,6 +41,12 @@ a location you choose.
 
   A `post.json` with the title, text, tags, date and file list is written next to each post's files,
   which is handy for Stash scrapers.
+- **Portable mode**: put a file named `portable` next to the app, or use Settings → Storage, and
+  the database, settings and caches live in `StashDDL-data/` beside it. A relative download folder
+  (the portable default is `Downloads`) is resolved from the app folder, so the whole thing can move
+  between machines or drive letters. The Windows build also ships as a ready-made portable `.zip`.
+  "Next to the app" means beside the `.exe` on Windows, the `.AppImage` on Linux, or the `.app` on
+  macOS.
 - **Site addresses are configurable**, because these sites move domains every so often.
 
 ## Sites
@@ -85,7 +91,7 @@ On Linux, video playback in the app uses GStreamer. Install `gstreamer1.0-plugin
 ### Prebuilt builds
 
 [`.github/workflows/build.yml`](.github/workflows/build.yml) builds installers for Windows (`.msi`,
-`.exe`), macOS (universal `.dmg`) and Linux (`.deb`, `.rpm`, `.AppImage`):
+`.exe`, and a portable `.zip`), macOS (universal `.dmg`) and Linux (`.deb`, `.rpm`, `.AppImage`):
 
 - **Every push to `main`** uploads the installers as workflow artifacts and refreshes the
   [**nightly** pre-release](../../releases/tag/nightly).
@@ -131,11 +137,13 @@ src-tauri/src/
   download.rs            queue supervisor and workers (Range resume, sha256, retries)
   sync.rs                scheduler for followed creators
   thumbs.rs              thumb:// protocol with disk cache and pruning
+  storage.rs             installed vs portable data locations, switching between them
   media.rs               localhost server (random port + secret token) for playing downloaded files
   paths.rs               folder/file templates with cross-platform sanitising
 ```
 
-Data lives in the OS app-data directory (`stashddl.db`); thumbnails are in the app cache directory.
+Data lives in the OS app-data directory (`stashddl.db`) and thumbnails in the app cache directory,
+or both in `StashDDL-data/` next to the app in portable mode.
 
 ## Known gaps
 

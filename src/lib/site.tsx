@@ -27,3 +27,8 @@ export const useCurrentSite = () => useContext(CurrentSiteContext);
 export function siteUrl(info: SiteInfo | undefined, path: string): string {
   return `${info?.baseUrl ?? ""}${path}`;
 }
+
+/** Path of a creator's page on the site itself (cum.st uses a different scheme). */
+export function creatorPath(site: SiteId, service: string, id: string): string {
+  return site === "cumst" ? `/creators/${service}/${id}` : `/${service}/user/${id}`;
+}

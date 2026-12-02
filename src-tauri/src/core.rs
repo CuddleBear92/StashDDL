@@ -18,6 +18,7 @@ use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::paths;
 use crate::settings::Settings;
+use crate::storage::{self, Dirs};
 use crate::sites::{kemono, onlyhaven, Creator, CreatorQuery, Family, Page, Post, PostQuery, SiteId, SiteInfo};
 
 /// Tauri runtime; tests swap in the mock runtime.
@@ -35,6 +36,7 @@ pub struct Core {
     pub http: Arc<Http>,
     pub settings: RwLock<Settings>,
     pub thumbs_dir: PathBuf,
+    pub dirs: Dirs,
     /// Download ids currently running -> cancel flag.
     pub active: Mutex<HashMap<i64, Arc<AtomicBool>>>,
     pub dl_wake: Notify,
@@ -114,14 +116,15 @@ const CREATOR_COLS: &str =
     "c.site, c.service, c.id, c.name, c.display_name, c.indexed, c.updated, c.favorited, c.post_count, c.avatar_thumbhash";
 
 impl Core {
-    pub fn new(app: AppHandle<Rt>, db: Db, http: Arc<Http>, settings: Settings, thumbs_dir: PathBuf) -> Self {
+    pub fn new(app: AppHandle<Rt>, db: Db, http: Arc<Http>, settings: Settings, dirs: Dirs) -> Self {
         http.apply_settings(&settings);
         Core {
             app,
             db,
             http,
             settings: RwLock::new(settings),
-            thumbs_dir,
+            thumbs_dir: dirs.thumbs.clone(),
+            dirs,
             active: Mutex::new(HashMap::new()),
             dl_wake: Notify::new(),
             sync_wake: Notify::new(),
@@ -135,7 +138,11 @@ impl Core {
         self.settings.read().clone()
     }
 
-    pub fn update_settings(&self, s: Settings) -> Result<Settings> {
+    pub fn update_settings(&self, mut s: Settings) -> Result<Settings> {
+        s.download_root = storage::portable_relative(&self.dirs, s.download_root.trim());
+        if s.download_root.is_empty() {
+            s.download_root = storage::default_download_root(&self.dirs);
+        }
         s.save(&self.db)?;
         self.http.apply_settings(&s);
         *self.settings.write() = s.clone();
@@ -168,18 +175,25 @@ impl Core {
 
     // ---- creators -----------------------------------------------------------
 
+    /// Avatar and banner URLs for a creator.
+    fn creator_images(&self, site: SiteId, service: &str, id: &str) -> (Option<String>, Option<String>) {
+        match site.family() {
+            Family::Kemono => (
+                Some(kemono::avatar_url(&self.http, site, service, id)),
+                Some(kemono::banner_url(&self.http, site, service, id)),
+            ),
+            Family::OnlyHaven => (
+                Some(onlyhaven::avatar_url(&self.http, site, service, id)),
+                Some(onlyhaven::banner_url(&self.http, site, service, id)),
+            ),
+        }
+    }
+
     fn row_to_creator(&self, r: &Row) -> r2d2_sqlite::rusqlite::Result<Creator> {
         let site = SiteId::parse(&r.get::<_, String>(0)?).unwrap_or(SiteId::Kemono);
         let service: String = r.get(1)?;
         let id: String = r.get(2)?;
-        let (avatar_url, banner_url) = if site.family() == Family::Kemono {
-            (
-                Some(kemono::avatar_url(&self.http, site, &service, &id)),
-                Some(kemono::banner_url(&self.http, site, &service, &id)),
-            )
-        } else {
-            (None, None)
-        };
+        let (avatar_url, banner_url) = self.creator_images(site, &service, &id);
         Ok(Creator {
             site,
             service,
@@ -561,7 +575,8 @@ impl Core {
 
     /// Queue every file of a post. Returns the number of new queue entries.
     pub fn enqueue_post(&self, post: &Post, creator_name: &str, priority: i64) -> Result<usize> {
-        let s = self.settings();
+        let mut s = self.settings();
+        s.download_root = storage::absolute_root(&self.dirs, &s.download_root).to_string_lossy().into_owned();
         let pp = paths::post_paths(&s, post, creator_name);
         if s.write_metadata {
             if let Err(e) = self.write_metadata(post, creator_name, &pp.metadata) {
@@ -720,18 +735,17 @@ impl Core {
     pub fn subscriptions(&self) -> Result<Vec<Subscription>> {
         let conn = self.db.conn()?;
         let mut st = conn.prepare(
-            "SELECT s.site, s.service, s.creator_id, COALESCE(c.name, s.name), s.enabled, s.auto_download, s.created_at,
+            "SELECT s.site, s.service, s.creator_id, COALESCE(c.display_name, c.name, s.name), s.enabled, s.auto_download, s.created_at,
                     s.last_checked, s.last_new_at, s.last_new_count, s.last_error, c.avatar_thumbhash
              FROM subscriptions s
              LEFT JOIN creators c ON c.site = s.site AND c.service = s.service AND c.id = s.creator_id
-             ORDER BY s.last_new_at DESC, COALESCE(c.name, s.name) COLLATE NOCASE",
+             ORDER BY s.last_new_at DESC, COALESCE(c.display_name, c.name, s.name) COLLATE NOCASE",
         )?;
         let rows = st.query_map([], |r| {
             let site = SiteId::parse(&r.get::<_, String>(0)?).unwrap_or(SiteId::Kemono);
             let service: String = r.get(1)?;
             let creator_id: String = r.get(2)?;
-            let avatar_url = (site.family() == Family::Kemono)
-                .then(|| kemono::avatar_url(&self.http, site, &service, &creator_id));
+            let avatar_url = self.creator_images(site, &service, &creator_id).0;
             Ok(Subscription {
                 site,
                 service,

@@ -98,7 +98,8 @@ export function FollowingPage() {
                   onChange={(e) => update.mutate({ s, patch: { enabled: e.target.checked } })}
                 />
               </td>
-              <td className="row gap end">
+              <td>
+                <div className="cell-actions">
                 <button className="btn small" onClick={() => syncOne.mutate(s)} disabled={syncOne.isPending}>
                   Check
                 </button>
@@ -108,6 +109,7 @@ export function FollowingPage() {
                 >
                   Unfollow
                 </button>
+                </div>
               </td>
             </tr>
           ))}
