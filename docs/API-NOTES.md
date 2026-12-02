@@ -60,8 +60,9 @@ on the id.
 - Bookmarks: `/api/v1/bookmarks?keys=1` returns keys only. Full data comes from the server-loaded
   SvelteKit pages `/account/bookmarks/{creators,posts,messages}/__data.json?page=N`, encoded with
   [devalue](https://github.com/Rich-Harris/devalue) (`src-tauri/src/devalue.rs`). A logged-out
-  request returns `{"type":"redirect"}`. The arrays sit under `creators`, `posts` and `dms`. This
-  hasn't been tested with a real account (experimental).
+  request returns `{"type":"redirect"}`. The creators page lists `creators`; the posts and messages
+  pages share the feed component and list `items` (API-shaped post objects, 50 a page) with
+  `total`, `hiddenCount`, `bookmarkedKeys`, `filters` and `defaults`.
 
 ## Pawchive: pawchive.pw (pawchive.st redirects here)
 

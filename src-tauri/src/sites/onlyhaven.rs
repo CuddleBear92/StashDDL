@@ -310,11 +310,9 @@ pub async fn login(http: &Http, site: SiteId, username: &str, password: &str) ->
 /// `kind`: "creators" | "posts" | "messages". Experimental: written against
 /// the site's code, not tested with a real account.
 async fn bookmark_pages(http: &Http, site: SiteId, kind: &str) -> Result<Vec<Value>> {
-    let key = match kind {
-        "creators" => "creators",
-        "messages" => "dms",
-        _ => "posts",
-    };
+    // The creators page lists `creators`; the posts and messages pages share
+    // the feed component, whose list is `items` (post objects, 50 a page).
+    let key = if kind == "creators" { "creators" } else { "items" };
     let mut out: Vec<Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for page in 1..=200 {
@@ -324,12 +322,7 @@ async fn bookmark_pages(http: &Http, site: SiteId, kind: &str) -> Result<Vec<Val
         if body.get("type").and_then(|t| t.as_str()) == Some("redirect") {
             return Err(Error::Unauthorized(site.label().into()));
         }
-        let nodes = crate::devalue::sveltekit_nodes(&body);
-        let items: Vec<Value> = nodes
-            .iter()
-            .find_map(|n| crate::devalue::find_array(n, key))
-            .cloned()
-            .unwrap_or_default();
+        let (items, total) = bookmark_items(&body, key);
         let mut new = 0;
         for it in items {
             let id = format!("{}:{}", s(&it, "service").unwrap_or_default(), s(&it, "id").unwrap_or_default());
@@ -338,11 +331,23 @@ async fn bookmark_pages(http: &Http, site: SiteId, kind: &str) -> Result<Vec<Val
                 new += 1;
             }
         }
-        if new == 0 {
+        if new == 0 || total.is_some_and(|t| out.len() as i64 >= t) {
             break;
         }
     }
     Ok(out)
+}
+
+/// The list under `key` in a bookmark page's `__data.json`, and its total.
+/// The page's own node comes last; layout nodes come first.
+fn bookmark_items(body: &Value, key: &str) -> (Vec<Value>, Option<i64>) {
+    let nodes = crate::devalue::sveltekit_nodes(body);
+    if let Some(n) = nodes.iter().rev().find(|n| n.get(key).is_some_and(|a| a.is_array())) {
+        let items = n[key].as_array().cloned().unwrap_or_default();
+        return (items, n.get("total").and_then(|t| t.as_i64()));
+    }
+    let items = nodes.iter().rev().find_map(|n| crate::devalue::find_array(n, key)).cloned().unwrap_or_default();
+    (items, None)
 }
 
 pub async fn bookmarked_creators(http: &Http, site: SiteId) -> Result<Vec<Creator>> {
@@ -367,4 +372,33 @@ pub async fn logged_in(http: &Http, site: SiteId) -> Result<bool> {
     let r = http.api(site, reqwest::Method::GET, &format!("{}/__data.json", http.base(site)), None).await?;
     let body: Value = r.json().await?;
     Ok(crate::devalue::sveltekit_nodes(&body).first().is_some_and(|n| !n["user"].is_null()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bookmark_items_come_from_the_page_node() {
+        // Layout node (user), then the bookmarks/posts page node in devalue form:
+        // { items: [{ id, service, creatorId, attachments: [] }], total: 1, hiddenCount: 0 }
+        let body = json!({"type": "data", "nodes": [
+            {"type": "data", "data": [{"user": 1}, {"name": 2}, "me"]},
+            {"type": "skip"},
+            {"type": "data", "data": [
+                {"items": 1, "total": 7, "hiddenCount": 8},
+                [2],
+                {"id": 3, "service": 4, "creatorId": 5, "attachments": 6},
+                "abc", "onlyfans", "creator1", [], 1, 0
+            ]}
+        ]});
+        let (items, total) = bookmark_items(&body, "items");
+        assert_eq!(total, Some(1));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "abc");
+        assert_eq!(items[0]["creatorId"], "creator1");
+        let (none, _) = bookmark_items(&body, "creators");
+        assert!(none.is_empty());
+    }
 }

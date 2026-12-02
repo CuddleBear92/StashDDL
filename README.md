@@ -220,8 +220,7 @@ or both in `StashDDL-data/` next to the app in portable mode.
 
 - **cum.st bookmarks** aren't in the public API. They're read from the site's own bookmark pages
   (`/account/bookmarks/*/__data.json`, SvelteKit's devalue format), which can change without notice.
-- **Login** has been checked only against each site's "wrong password" response. A real login and
-  reading favorites still need testing with real accounts.
+  Bookmarked creators are confirmed to work with a real account.
 - Kemono **Discord** "creators" use a separate channel API and aren't supported. DMs, fancards and
   announcements aren't downloaded either.
 - In large backfills (more than 25 new posts), `post.json` holds the feed preview text, not the full
