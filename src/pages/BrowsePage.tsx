@@ -66,7 +66,7 @@ export function BrowsePage() {
           />
           <select value={service} onChange={(e) => setService(e.target.value)}>
             <option value="">All services</option>
-            {info?.services.map((s) => (
+            {info?.services.filter((s) => !info.hiddenServices.includes(s)).map((s) => (
               <option key={s} value={s}>
                 {s}
               </option>

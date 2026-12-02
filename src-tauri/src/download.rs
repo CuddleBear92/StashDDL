@@ -19,7 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::core::Core;
 use crate::db::now;
 use crate::error::{Error, Result};
-use crate::sites::{Family, SiteId};
+use crate::sites::SiteId;
 
 const MAX_ATTEMPTS: i64 = 6;
 /// Outages (servers unreachable) are retried for about a day before failing.
@@ -34,6 +34,11 @@ struct Job {
     dest: PathBuf,
     sha256: Option<String>,
     attempts: i64,
+    site: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,7 +131,7 @@ fn claim_next(core: &Core) -> Result<Option<Job>> {
             "UPDATE downloads SET status = 'active', updated_at = ?1
              WHERE id = (SELECT id FROM downloads WHERE status = 'queued' AND next_attempt_at <= ?1
                          ORDER BY priority DESC, id LIMIT 1)
-             RETURNING id, url, dest, sha256, attempts",
+             RETURNING id, url, dest, sha256, attempts, site, service, creator_id, post_id, name",
             [now()],
             |r| {
                 Ok(Job {
@@ -135,6 +140,11 @@ fn claim_next(core: &Core) -> Result<Option<Job>> {
                     dest: PathBuf::from(r.get::<_, String>(2)?),
                     sha256: r.get(3)?,
                     attempts: r.get(4)?,
+                    site: r.get(5)?,
+                    service: r.get(6)?,
+                    creator_id: r.get(7)?,
+                    post_id: r.get(8)?,
+                    name: r.get(9)?,
                 })
             },
         )
@@ -235,7 +245,7 @@ fn candidate_urls(core: &Core, url: &str) -> Vec<String> {
     let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, String::new()));
     let kemono_host = SiteId::ALL
         .iter()
-        .filter(|s| s.family() == Family::Kemono)
+        .filter(|s| s.file_mirrors())
         .map(|s| core.http.host(*s))
         .find(|h| host == h || host.strip_suffix(h.as_str()).is_some_and(|p| p.ends_with('.')));
     if let Some(base) = kemono_host {
@@ -293,6 +303,53 @@ fn host_of(url: &str) -> &str {
     url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url)
 }
 
+/// Health check: start downloading a real file (with the same server
+/// fallbacks as real downloads) and read up to 512 KB of it.
+/// Returns (server host, bytes read, seconds).
+pub async fn probe_file(core: &Core, url: &str) -> Result<(String, u64, f64)> {
+    let t = Instant::now();
+    let resp = open_stream(core, url, 0).await?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(Error::Api { site: host_of(resp.url().as_str()).into(), status: status.as_u16(), message: status.to_string() });
+    }
+    let host = host_of(resp.url().as_str()).to_string();
+    let mut stream = resp.bytes_stream();
+    let mut got = 0u64;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while got < 512 * 1024 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, stream.next()).await {
+            Ok(Some(Ok(c))) => got += c.len() as u64,
+            Ok(Some(Err(e))) => return Err(Error::Unreachable(format!("{host} dropped the connection ({e})"))),
+            Ok(None) | Err(_) => break,
+        }
+    }
+    if got == 0 {
+        return Err(Error::Unreachable(format!("{host} sent no data")));
+    }
+    Ok((host, got, t.elapsed().as_secs_f64()))
+}
+
+/// For sites whose file links come from the post detail and can expire,
+/// fetch the post again and return the file's current link.
+async fn refresh_url(core: &Core, job: &Job) -> Option<String> {
+    let site = SiteId::parse(&job.site).ok()?;
+    if !site.files_need_detail() {
+        return None;
+    }
+    let post = crate::sites::kemono::post_with_ttl(&core.http, site, &job.service, &job.creator_id, &job.post_id, None)
+        .await
+        .ok()?;
+    let fresh = post.files.into_iter().find(|f| f.name == job.name)?.url;
+    if fresh == job.url {
+        return None;
+    }
+    let _ = core.db.conn().map(|c| c.execute("UPDATE downloads SET url = ?2 WHERE id = ?1", params![job.id, fresh]));
+    log::info!("download {}: refreshed expired link", job.id);
+    Some(fresh)
+}
+
 /// Reconnects in a row without receiving any new bytes before giving up on
 /// this attempt (progress resets the count).
 const RECONNECTS: u32 = 5;
@@ -309,13 +366,15 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
     // How many bytes of the .part file `hasher` has seen.
     let mut hashed: u64 = 0;
     let mut stalls: u32 = 0;
+    let mut url = job.url.clone();
+    let mut refreshed = false;
 
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::other("cancelled"));
         }
         let mut start = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
-        let resp = match open_stream(core, &job.url, start).await {
+        let resp = match open_stream(core, &url, start).await {
             Ok(r) => r,
             Err(Error::Unreachable(_)) if stalls < RECONNECTS && start > 0 => {
                 stalls += 1;
@@ -326,14 +385,39 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
         };
         let status = resp.status();
         if status.as_u16() == 416 && start > 0 {
-            // Range not satisfiable: the part file is already complete.
-            if let Some(h) = hasher.as_mut() {
-                if hashed != start {
-                    *h = Sha256::new();
-                    hash_file(&part, h).await?;
+            // Range not satisfiable. Either the .part file is already the
+            // whole file, or the server doesn't do ranges at all (Pawchive's
+            // signed links): then start the file over.
+            let full = resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.rsplit('/').next())
+                .and_then(|n| n.trim().parse::<u64>().ok());
+            if full == Some(start) {
+                if let Some(h) = hasher.as_mut() {
+                    if hashed != start {
+                        *h = Sha256::new();
+                        hash_file(&part, h).await?;
+                    }
                 }
+                return finalize(job, &part, hasher).await;
             }
-            return finalize(job, &part, hasher).await;
+            log::info!("download {}: server can't resume, starting the file over", job.id);
+            let _ = tokio::fs::remove_file(&part).await;
+            hashed = 0;
+            if let Some(h) = hasher.as_mut() {
+                *h = Sha256::new();
+            }
+            continue;
+        }
+        // Signed links (Pawchive deferred files) expire: get a fresh one once.
+        if matches!(status.as_u16(), 401 | 403 | 404 | 410) && !refreshed {
+            if let Some(fresh) = refresh_url(core, job).await {
+                refreshed = true;
+                url = fresh;
+                continue;
+            }
         }
         if !status.is_success() {
             return Err(match status.as_u16() {
@@ -696,6 +780,7 @@ mod flaky_server_tests {
             is_detail: true,
             prev_id: None,
             next_id: None,
+            cover_url: None,
         };
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
 
@@ -790,6 +875,7 @@ mod library_tests {
             is_detail: true,
             prev_id: None,
             next_id: None,
+            cover_url: None,
         }
     }
 

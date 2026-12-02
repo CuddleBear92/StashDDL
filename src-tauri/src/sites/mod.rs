@@ -15,6 +15,8 @@ pub enum SiteId {
     Kemono,
     Coomer,
     Cumst,
+    /// pawchive.pw: a Kemono-framework clone (patreon, fanbox).
+    Pawchive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,13 +26,14 @@ pub enum Family {
 }
 
 impl SiteId {
-    pub const ALL: [SiteId; 3] = [SiteId::Kemono, SiteId::Coomer, SiteId::Cumst];
+    pub const ALL: [SiteId; 4] = [SiteId::Kemono, SiteId::Coomer, SiteId::Cumst, SiteId::Pawchive];
 
     pub fn as_str(self) -> &'static str {
         match self {
             SiteId::Kemono => "kemono",
             SiteId::Coomer => "coomer",
             SiteId::Cumst => "cumst",
+            SiteId::Pawchive => "pawchive",
         }
     }
 
@@ -39,6 +42,7 @@ impl SiteId {
             "kemono" => Ok(SiteId::Kemono),
             "coomer" => Ok(SiteId::Coomer),
             "cumst" => Ok(SiteId::Cumst),
+            "pawchive" => Ok(SiteId::Pawchive),
             _ => Err(Error::other(format!("unknown site '{s}'"))),
         }
     }
@@ -48,6 +52,7 @@ impl SiteId {
             SiteId::Kemono => "Kemono",
             SiteId::Coomer => "Coomer",
             SiteId::Cumst => "cum.st",
+            SiteId::Pawchive => "Pawchive",
         }
     }
 
@@ -56,12 +61,13 @@ impl SiteId {
             SiteId::Kemono => "https://kemono.cr",
             SiteId::Coomer => "https://coomer.st",
             SiteId::Cumst => "https://cum.st",
+            SiteId::Pawchive => "https://pawchive.pw",
         }
     }
 
     pub fn family(self) -> Family {
         match self {
-            SiteId::Kemono | SiteId::Coomer => Family::Kemono,
+            SiteId::Kemono | SiteId::Coomer | SiteId::Pawchive => Family::Kemono,
             SiteId::Cumst => Family::OnlyHaven,
         }
     }
@@ -78,7 +84,31 @@ impl SiteId {
             ],
             SiteId::Coomer => &["onlyfans", "fansly", "candfans"],
             SiteId::Cumst => &["onlyfans", "fansly", "patreon"],
+            SiteId::Pawchive => &["patreon", "fanbox"],
         }
+    }
+
+    /// Kemono/Coomer spread identical files over n1-n4 file servers, so a
+    /// download can fall back to another server. Pawchive's servers differ.
+    pub fn file_mirrors(self) -> bool {
+        matches!(self, SiteId::Kemono | SiteId::Coomer)
+    }
+
+    /// The post list doesn't carry usable file URLs (no server, deferred
+    /// files): fetch each post's detail before queueing its files.
+    pub fn files_need_detail(self) -> bool {
+        matches!(self, SiteId::Pawchive)
+    }
+
+    /// Avatars/banners live on img.<host> (Kemono, Coomer) or on the main
+    /// host (Pawchive).
+    pub fn icons_on_img_host(self) -> bool {
+        !matches!(self, SiteId::Pawchive)
+    }
+
+    /// Has a login we know how to use (Pawchive has no Kemono-style login).
+    pub fn supports_login(self) -> bool {
+        !matches!(self, SiteId::Pawchive)
     }
 }
 
@@ -91,6 +121,9 @@ pub struct SiteInfo {
     pub services: Vec<String>,
     pub has_creator_index: bool,
     pub supports_favorites: bool,
+    pub supports_login: bool,
+    pub enabled: bool,
+    pub hidden_services: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,6 +202,10 @@ pub struct Post {
     pub is_detail: bool,
     pub prev_id: Option<String>,
     pub next_id: Option<String>,
+    /// Card image when the files themselves have no thumbnail (e.g. a
+    /// preview-only image on Pawchive).
+    #[serde(default)]
+    pub cover_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

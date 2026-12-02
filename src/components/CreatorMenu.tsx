@@ -42,7 +42,7 @@ export function CreatorMenuProvider({ children }: { children: React.ReactNode })
 
 /** Invalidate everything that shows follow/blacklist state. */
 export function refreshCreatorState(qc: ReturnType<typeof useQueryClient>) {
-  for (const key of ["followed", "subscriptions", "creators", "feed", "blacklist", "blacklisted"]) {
+  for (const key of ["followed", "subscriptions", "subscriptionStats", "creators", "feed", "blacklist", "blacklisted"]) {
     qc.invalidateQueries({ queryKey: [key] });
   }
 }
@@ -86,7 +86,7 @@ function CreatorMenu({ state, onClose }: { state: MenuState; onClose: () => void
 
   // Keep the menu on screen.
   const x = Math.min(state.x, window.innerWidth - 250);
-  const y = Math.min(state.y, window.innerHeight - 230);
+  const y = Math.min(state.y, window.innerHeight - 340);
 
   return (
     <div className="context-menu" style={{ left: x, top: y }} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
@@ -103,6 +103,12 @@ function CreatorMenu({ state, onClose }: { state: MenuState; onClose: () => void
           </button>
         </>
       )}
+      <hr />
+      <button onClick={run(() => api.downloadCreator(r), `Queueing everything from ${c.name} that isn't downloaded yet…`)}>
+        Download all (missing files)
+      </button>
+      {followed.data && <button onClick={run(() => api.syncSubscription(r))}>Check for new posts</button>}
+      <button onClick={run(() => api.refreshCreatorPosts(r), `Refreshing ${c.name}'s post list for stats…`)}>Refresh post list</button>
       <hr />
       <button onClick={run(() => openUrl(siteUrl(info, creatorPath(c.site, c.service, c.id))))}>Open in web browser ↗</button>
       <button disabled={!folder.data} title={folder.data ?? "Nothing downloaded yet"} onClick={run(() => api.openCreatorFolder(r))}>

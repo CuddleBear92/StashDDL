@@ -21,7 +21,7 @@ export function PostCard({ post, state, showCreator, onDownload }: Props) {
     <div className="post-card">
       <Link to={link} className="post-cover">
         <Thumb
-          url={cover?.thumbUrl}
+          url={cover?.thumbUrl ?? post.coverUrl}
           thumbhash={cover?.thumbhash}
           fallback={<span className="muted">{post.files.length ? cover?.kind : "text"}</span>}
         />

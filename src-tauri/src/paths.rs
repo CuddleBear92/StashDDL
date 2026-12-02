@@ -182,6 +182,7 @@ mod tests {
             is_detail: false,
             prev_id: None,
             next_id: None,
+            cover_url: None,
         }
     }
 

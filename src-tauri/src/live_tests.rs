@@ -305,3 +305,99 @@ mod blacklist_paging {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+mod pawchive {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::{kemono, CreatorQuery, SiteId};
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn pawchive_end_to_end() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-paw-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), ..Default::default() };
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db, http.clone(), settings, crate::storage::Dirs::for_test(&tmp)));
+        crate::download::spawn_supervisor(core.clone());
+        let site = SiteId::Pawchive;
+
+        let t = Instant::now();
+        let n = core.refresh_index(site).await.unwrap();
+        println!("indexed {n} creators in {:?}", t.elapsed());
+        let found = core.search_creators(site, CreatorQuery { q: Some("bokaba".into()), ..Default::default() }).await.unwrap();
+        println!("search 'bokaba': {:?} -> {:?}", found.total, found.items.first().map(|c| (&c.name, &c.avatar_url)));
+        let avatar = found.items[0].avatar_url.clone().unwrap();
+        assert_eq!(http.client.get(&avatar).send().await.unwrap().status(), 200, "{avatar}");
+
+        // A post with normal stored files.
+        let p = core.post(site, "patreon", "48046", "177041497").await.unwrap();
+        println!("normal post: {} files: {:?}", p.files.len(), p.files.iter().map(|f| &f.url).collect::<Vec<_>>());
+        assert!(p.files.iter().all(|f| f.url.contains(".pawchive.pw/data/")));
+        let thumb = p.files[0].thumb_url.clone().unwrap();
+        assert_eq!(http.client.get(&thumb).send().await.unwrap().status(), 200, "{thumb}");
+        let queued = core.download_post(site, "patreon", "48046", "177041497").await.unwrap();
+        let t = Instant::now();
+        loop {
+            let s = crate::download::summary(&core).unwrap();
+            if s.queued + s.active == 0 {
+                println!("{s:?}");
+                assert_eq!(s.done as usize, queued);
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(120), "{s:?}");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        let st = core.post_download_states(site, "patreon", "48046", &["177041497".into()]).unwrap();
+        assert_eq!(st[0].state, "complete");
+        let stats = core.creator_stats(site, "patreon", "48046").unwrap();
+        println!("stats: {stats:?}");
+        assert_eq!((stats.files_on_disk, stats.complete_posts), (3, 1));
+        assert!(stats.disk_bytes > 0 && stats.images >= 3);
+
+        // A deferred file: signed link from the detail.
+        let d = kemono::post_with_ttl(&http, site, "patreon", "55678410", "177042915", None).await.unwrap();
+        println!("deferred post files: {:?} cover {:?}", d.files.iter().map(|f| (&f.name, &f.url)).collect::<Vec<_>>(), d.cover_url);
+        let f = d.files.iter().find(|f| f.url.contains("t1.pawchive.pw")).expect("deferred file");
+        let r = http.dl_client.get(&f.url).send().await.unwrap();
+        println!("deferred GET -> {} {:?} bytes", r.status(), r.content_length());
+        assert!(r.status().is_success());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+mod health_check {
+    use std::sync::Arc;
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::SiteId;
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn check_all_sites() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-health-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(app.handle().clone(), db, http, Settings::default(), crate::storage::Dirs::for_test(&tmp)));
+        let checks = futures_util::future::join_all(SiteId::ALL.iter().map(|s| crate::health::check_site(&core, *s))).await;
+        for c in checks {
+            println!("{:?}: {}", c.site, if c.ok { "OK" } else { "PROBLEM" });
+            for s in c.steps {
+                println!("   {} {:<14} {:>6} ms  {}", if s.ok { "✓" } else { "✗" }, s.name, s.ms, s.detail);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

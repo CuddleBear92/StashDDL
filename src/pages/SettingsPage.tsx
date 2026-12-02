@@ -6,6 +6,7 @@ import { api, type Settings } from "../lib/api";
 import { useSites } from "../lib/site";
 import { formatBytes } from "../lib/media";
 import { notify } from "../components/Toasts";
+import { SitesCard } from "../components/SitesCard";
 
 export function SettingsPage() {
   const qc = useQueryClient();
@@ -129,6 +130,8 @@ export function SettingsPage() {
           <input type="number" min={50} value={s.apiMinIntervalMs} onChange={(e) => set("apiMinIntervalMs", +e.target.value)} />
         </label>
       </section>
+
+      <SitesCard s={s} set={set} />
 
       <section className="card">
         <h2>Site addresses</h2>

@@ -3,6 +3,7 @@ mod core;
 mod db;
 mod download;
 mod error;
+mod health;
 mod http;
 mod media;
 mod paths;
@@ -95,6 +96,10 @@ pub fn run() {
             commands::creator_folder,
             commands::open_creator_folder,
             commands::check_update,
+            commands::subscription_stats,
+            commands::check_site,
+            commands::creator_stats,
+            commands::refresh_creator_posts,
             commands::install_update,
             commands::update_install_now,
             commands::update_cancel,

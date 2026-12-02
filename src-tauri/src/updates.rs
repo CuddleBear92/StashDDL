@@ -402,6 +402,7 @@ mod gate_tests {
             is_detail: true,
             prev_id: None,
             next_id: None,
+            cover_url: None,
         };
         core.enqueue_post(&post, "Tester", 0).unwrap();
         let status = |name: &str| {

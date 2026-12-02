@@ -37,6 +37,10 @@ pub struct Settings {
     pub base_urls: HashMap<String, String>,
     /// Look for a new release on startup.
     pub auto_check_updates: bool,
+    /// Sites switched off: hidden from the app, followed creators not checked.
+    pub disabled_sites: Vec<String>,
+    /// "site:service" pairs hidden from search and feeds (e.g. "kemono:discord").
+    pub hidden_services: Vec<String>,
 }
 
 impl Default for Settings {
@@ -55,11 +59,29 @@ impl Default for Settings {
             thumb_cache_mb: 2048,
             base_urls: HashMap::new(),
             auto_check_updates: true,
+            disabled_sites: Vec::new(),
+            hidden_services: Vec::new(),
         }
     }
 }
 
 impl Settings {
+    pub fn site_enabled(&self, site: crate::sites::SiteId) -> bool {
+        !self.disabled_sites.iter().any(|s| s == site.as_str())
+    }
+
+    pub fn service_hidden(&self, site: crate::sites::SiteId, service: &str) -> bool {
+        let key = format!("{}:{}", site.as_str(), service);
+        self.hidden_services.contains(&key)
+    }
+
+    /// Services of a site that are shown (None when nothing is hidden).
+    pub fn visible_services(&self, site: crate::sites::SiteId) -> Option<Vec<&'static str>> {
+        let all = site.services();
+        let shown: Vec<_> = all.iter().copied().filter(|sv| !self.service_hidden(site, sv)).collect();
+        (shown.len() != all.len()).then_some(shown)
+    }
+
     pub fn load(db: &Db, default_root: &str) -> Result<Self> {
         let mut s: Settings = match db.get_setting(KEY)? {
             Some(json) => serde_json::from_str(&json).unwrap_or_default(),

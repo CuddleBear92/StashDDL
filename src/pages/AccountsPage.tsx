@@ -18,9 +18,9 @@ export function AccountsPage() {
         </p>
       </header>
       <div className="cards">
-        {sites.data?.map((s) => (
-          <AccountCard key={s.id} site={s} account={accounts.data?.find((a) => a.site === s.id)} />
-        ))}
+        {sites.data
+          ?.filter((s) => s.enabled && s.supportsLogin)
+          .map((s) => <AccountCard key={s.id} site={s} account={accounts.data?.find((a) => a.site === s.id)} />)}
       </div>
     </div>
   );

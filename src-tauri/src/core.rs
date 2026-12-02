@@ -111,6 +111,35 @@ pub struct PostDownloadState {
     pub state: &'static str,
 }
 
+/// Stats for a followed creator, from the cached post list and the library.
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatorStats {
+    pub site: String,
+    pub service: String,
+    pub creator_id: String,
+    /// Posts the site says the creator has (if it says).
+    pub post_count: Option<i64>,
+    /// Posts in the local cache (stats are based on these).
+    pub posts_known: i64,
+    /// Newest post date (unix), 0 if unknown.
+    pub latest_post: i64,
+    pub images: i64,
+    pub videos: i64,
+    pub other_files: i64,
+    pub total_files: i64,
+    /// Sum of file sizes the site reported.
+    pub total_bytes: i64,
+    /// How many files had a size (Kemono-family sites don't give sizes).
+    pub sized_files: i64,
+    pub posts_with_files: i64,
+    pub complete_posts: i64,
+    pub partial_posts: i64,
+    /// Bytes on disk for this creator's downloaded files.
+    pub disk_bytes: i64,
+    pub files_on_disk: i64,
+}
+
 /// A finished download that still exists on disk, playable via `media://`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -290,15 +319,24 @@ impl Core {
     }
 
     pub fn site_infos(&self) -> Vec<SiteInfo> {
+        let settings = self.settings();
         SiteId::ALL
             .iter()
             .map(|s| SiteInfo {
+                enabled: settings.site_enabled(*s),
+                hidden_services: s
+                    .services()
+                    .iter()
+                    .filter(|sv| settings.service_hidden(*s, sv))
+                    .map(|sv| sv.to_string())
+                    .collect(),
                 id: *s,
                 label: s.label().to_string(),
                 base_url: self.http.base(*s),
                 services: s.services().iter().map(|x| x.to_string()).collect(),
                 has_creator_index: s.has_creator_index(),
-                supports_favorites: s.family() == Family::Kemono,
+                supports_favorites: s.family() == Family::Kemono && s.supports_login(),
+                supports_login: s.supports_login(),
             })
             .collect()
     }
@@ -453,9 +491,16 @@ impl Core {
 
     pub async fn search_creators(self: &Arc<Self>, site: SiteId, q: CreatorQuery) -> Result<Page<Creator>> {
         if !site.has_creator_index() {
+            let mut q = q;
+            if q.service.as_deref().is_none_or(|s| s.is_empty() || s == "all") {
+                if let Some(shown) = self.settings().visible_services(site) {
+                    q.service = Some(shown.join(","));
+                }
+            }
             let mut page = onlyhaven::search_creators(&self.http, site, &q).await?;
             self.upsert_creators(&page.items)?;
-            page.items.retain(|c| !self.is_blacklisted(site, &c.service, &c.id));
+            let settings = self.settings();
+            page.items.retain(|c| !self.is_blacklisted(site, &c.service, &c.id) && !settings.service_hidden(site, &c.service));
             return Ok(page);
         }
         self.ensure_index(site).await?;
@@ -489,8 +534,15 @@ impl Core {
         } else {
             ("(?3 = ?3 AND ?4 = ?4 AND ?5 = ?5)", String::new(), String::new())
         };
+        let hidden: Vec<String> = site
+            .services()
+            .iter()
+            .filter(|sv| self.settings().service_hidden(site, sv))
+            .map(|sv| format!("'{}'", sv.replace(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_', "")))
+            .collect();
+        let hidden_sql = if hidden.is_empty() { String::new() } else { format!(" AND c.service NOT IN ({})", hidden.join(",")) };
         let where_ = format!(
-            "c.site = ?1 AND (?2 IS NULL OR c.service = ?2) AND {filter}
+            "c.site = ?1 AND (?2 IS NULL OR c.service = ?2){hidden_sql} AND {filter}
              AND NOT EXISTS (SELECT 1 FROM blacklist b
                              WHERE b.site = c.site AND b.service = c.service AND b.creator_id = c.id)"
         );
@@ -609,13 +661,21 @@ impl Core {
     }
 
     pub async fn posts(&self, site: SiteId, q: &PostQuery) -> Result<Page<Post>> {
+        let mut q = q.clone();
+        if site.family() == Family::OnlyHaven && q.service.as_deref().is_none_or(|s| s.is_empty() || s == "all") {
+            if let Some(shown) = self.settings().visible_services(site) {
+                q.service = Some(shown.join(","));
+            }
+        }
+        let q = &q;
         let page = match site.family() {
             Family::Kemono => kemono::posts(&self.http, site, q).await?,
             Family::OnlyHaven => onlyhaven::posts(&self.http, site, q).await?,
         };
         self.store_posts(&page.items)?;
         let mut page = page;
-        page.items.retain(|p| !self.is_blacklisted(site, &p.service, &p.creator_id));
+        let settings = self.settings();
+        page.items.retain(|p| !self.is_blacklisted(site, &p.service, &p.creator_id) && !settings.service_hidden(site, &p.service));
         // The Kemono feed has no creator names; fill them from the local index.
         for p in page.items.iter_mut().filter(|p| p.creator_name.is_none()) {
             p.creator_name = self.local_creator(site, &p.service, &p.creator_id)?.map(|c| c.name);
@@ -727,9 +787,29 @@ impl Core {
     /// Is this file of the post already in the library and on disk?
     /// Matches by URL, or by content hash (URLs change when sites move).
     fn file_in_library(local: &[LocalFile], f: &crate::sites::MediaFile) -> bool {
+        // Signed links change their query string on every fetch, so compare
+        // without it (the path identifies the file).
+        let key = |u: &str| u.split('?').next().unwrap_or(u).to_string();
         local.iter().any(|l| {
-            l.url == f.url || (f.sha256.is_some() && l.sha256.as_deref().map(str::to_ascii_lowercase) == f.sha256.as_deref().map(str::to_ascii_lowercase))
+            l.url == f.url
+                || key(&l.url) == key(&f.url)
+                || (f.sha256.is_some()
+                    && l.sha256.as_deref().map(str::to_ascii_lowercase) == f.sha256.as_deref().map(str::to_ascii_lowercase))
         })
+    }
+
+    /// Cheap completeness check from the library alone (no post data needed).
+    pub fn library_says_complete(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<bool> {
+        let conn = self.db.conn()?;
+        let count: Option<i64> = conn
+            .query_row(
+                "SELECT file_count FROM library_posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+                params![site.as_str(), service, creator_id, post_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(count) = count.filter(|c| *c > 0) else { return Ok(false) };
+        Ok(self.library_for_post(&conn, site, service, creator_id, post_id)?.len() as i64 >= count)
     }
 
     /// True when every file of the post is downloaded and on disk.
@@ -943,7 +1023,22 @@ impl Core {
                 // Complete posts are skipped; partial ones get their missing
                 // or failed files queued again.
                 let (mut files, mut complete) = (0, 0);
-                for p in &posts {
+                for (i, p) in posts.iter().enumerate() {
+                    if me.library_says_complete(site, &service, &creator_id, &p.id)? {
+                        complete += 1;
+                        continue;
+                    }
+                    // Some sites only give real file links in the post detail.
+                    let detail;
+                    let p = if site.files_need_detail() && !p.is_detail {
+                        if i % 10 == 0 {
+                            me.emit_job("creator", key.clone(), format!("{name}: reading posts {}/{}…", i + 1, posts.len()), false);
+                        }
+                        detail = me.post(site, &service, &creator_id, &p.id).await.unwrap_or_else(|_| p.clone());
+                        &detail
+                    } else {
+                        p
+                    };
                     if me.post_complete(p)? {
                         complete += 1;
                         continue;
@@ -978,6 +1073,117 @@ impl Core {
             params![download_id, now()],
         )?;
         Ok(())
+    }
+
+    // ---- creator stats ------------------------------------------------------------
+
+    pub fn creator_stats(&self, site: SiteId, service: &str, creator_id: &str) -> Result<CreatorStats> {
+        let conn = self.db.conn()?;
+        let key = params![site.as_str(), service, creator_id];
+        let mut st = CreatorStats {
+            site: site.as_str().into(),
+            service: service.into(),
+            creator_id: creator_id.into(),
+            ..Default::default()
+        };
+        let (known, latest): (i64, Option<i64>) = conn.query_row(
+            "SELECT COUNT(*), MAX(published) FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            key,
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        st.posts_known = known;
+        let creator = self.local_creator(site, service, creator_id)?;
+        st.post_count = creator.as_ref().and_then(|c| c.post_count);
+        st.latest_post = latest.filter(|t| *t > 0).or(creator.as_ref().map(|c| c.updated)).unwrap_or(0);
+
+        // Files by kind, with sizes where the site gives them.
+        let mut kinds = conn.prepare_cached(
+            "SELECT json_extract(f.value, '$.kind'), COUNT(*), SUM(json_extract(f.value, '$.size')),
+                    COUNT(json_extract(f.value, '$.size'))
+             FROM posts p, json_each(p.data, '$.files') f
+             WHERE p.site = ?1 AND p.service = ?2 AND p.creator_id = ?3
+             GROUP BY 1",
+        )?;
+        for row in kinds.query_map(key, |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, i64>(3)?))
+        })? {
+            let (kind, n, bytes, sized) = row?;
+            match kind.as_deref() {
+                Some("image") => st.images += n,
+                Some("video") => st.videos += n,
+                _ => st.other_files += n,
+            }
+            st.total_files += n;
+            st.total_bytes += bytes.unwrap_or(0);
+            st.sized_files += sized;
+        }
+
+        // Files per post: what we queued (exact) or what the cached list shows.
+        let mut per_post: HashMap<String, i64> = HashMap::new();
+        let mut counts = conn.prepare_cached(
+            "SELECT p.id, MAX(COALESCE(lp.file_count, 0), json_array_length(p.data, '$.files'))
+             FROM posts p LEFT JOIN library_posts lp
+               ON lp.site = p.site AND lp.service = p.service AND lp.creator_id = p.creator_id AND lp.post_id = p.id
+             WHERE p.site = ?1 AND p.service = ?2 AND p.creator_id = ?3",
+        )?;
+        for row in counts.query_map(key, |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (id, n) = row?;
+            per_post.insert(id, n);
+        }
+
+        // What's actually on disk.
+        let mut on_disk: HashMap<String, i64> = HashMap::new();
+        let mut lib = conn.prepare_cached(
+            "SELECT post_id, dest, size FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+        )?;
+        for row in lib.query_map(key, |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)))? {
+            let (post_id, dest, size) = row?;
+            if let Ok(m) = std::fs::metadata(&dest) {
+                if m.is_file() && size.is_none_or(|sz| sz <= 0 || m.len() as i64 == sz) {
+                    st.disk_bytes += m.len() as i64;
+                    st.files_on_disk += 1;
+                    *on_disk.entry(post_id).or_default() += 1;
+                }
+            }
+        }
+        for (id, files) in &per_post {
+            if *files == 0 {
+                continue;
+            }
+            st.posts_with_files += 1;
+            match on_disk.get(id).copied().unwrap_or(0) {
+                n if n >= *files => st.complete_posts += 1,
+                0 => {}
+                _ => st.partial_posts += 1,
+            }
+        }
+        Ok(st)
+    }
+
+    pub fn subscription_stats(&self) -> Result<Vec<CreatorStats>> {
+        self.subscriptions()?
+            .iter()
+            .map(|s| self.creator_stats(s.site, &s.service, &s.creator_id))
+            .collect()
+    }
+
+    /// Fetch a creator's whole post list into the cache (for complete stats).
+    pub fn refresh_creator_posts(self: &Arc<Self>, site: SiteId, service: String, creator_id: String) {
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let name = me.creator_name(site, &service, &creator_id).await;
+            let key = format!("refresh:{}:{}:{}", site.as_str(), service, creator_id);
+            let r = me
+                .collect_posts(site, &service, &creator_id, false, |n| {
+                    me.emit_job("refresh", key.clone(), format!("{name}: reading post list ({n})…"), false)
+                })
+                .await;
+            match r {
+                Ok(p) => me.emit_job("refresh", key, format!("{name}: {} posts cached", p.len()), true),
+                Err(e) => me.emit_job("refresh", key, format!("{name}: {e}"), true),
+            }
+            let _ = me.app.emit("subscriptions-changed", ());
+        });
     }
 
     // ---- subscriptions ----------------------------------------------------------
@@ -1113,7 +1319,7 @@ impl Core {
             if auto_download {
                 // Small batches get full post text for post.json; big backfills
                 // use the list data to keep request counts polite.
-                let fetch_detail = self.settings().write_metadata && new_posts.len() <= 25;
+                let fetch_detail = site.files_need_detail() || (self.settings().write_metadata && new_posts.len() <= 25);
                 for p in &new_posts {
                     let post = if fetch_detail && !p.is_detail {
                         self.post(site, service, creator_id, &p.id).await.unwrap_or_else(|_| p.clone())
@@ -1167,7 +1373,10 @@ impl Core {
         for row in rows {
             let (site, service, id) = row?;
             if let Ok(site) = SiteId::parse(&site) {
-                out.push((site, service, id));
+                // Switched-off sites aren't checked.
+                if self.settings().site_enabled(site) {
+                    out.push((site, service, id));
+                }
             }
         }
         Ok(out)

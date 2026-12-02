@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type SiteId } from "./lib/api";
-import { CurrentSiteContext, SITE_IDS, isSiteId, useCurrentSite, useSites } from "./lib/site";
+import { CurrentSiteContext, isSiteId, useCurrentSite, useEnabledSites, useSites } from "./lib/site";
 import { useTauriEvent } from "./lib/events";
 import { Notifier, Toasts } from "./components/Toasts";
 import { BrowsePage } from "./pages/BrowsePage";
@@ -70,6 +70,11 @@ export function App() {
 function Sidebar() {
   const { site, setSite } = useCurrentSite();
   const sites = useSites();
+  const enabled = useEnabledSites();
+  // The current site was switched off in Settings: move to one that's on.
+  useEffect(() => {
+    if (enabled.length && !enabled.includes(site)) setSite(enabled[0]);
+  }, [enabled, site, setSite]);
   const nav = useNavigate();
   const qc = useQueryClient();
   const summary = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, refetchInterval: 5000 });
@@ -83,7 +88,7 @@ function Sidebar() {
         Stash<span>DDL</span>
       </div>
       <div className="site-switch">
-        {SITE_IDS.map((id) => (
+        {enabled.map((id) => (
           <button
             key={id}
             className={site === id ? "active" : ""}

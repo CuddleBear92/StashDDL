@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::State;
 
-use crate::core::{AccountInfo, BlacklistEntry, Core, IndexStatus, LocalFile, PostDownloadState, Subscription};
+use crate::core::{AccountInfo, BlacklistEntry, Core, CreatorStats, IndexStatus, LocalFile, PostDownloadState, Subscription};
 use crate::download::{self, DownloadRow, QueueSummary};
 use crate::error::Result;
 use crate::settings::Settings;
@@ -421,4 +421,32 @@ pub fn update_cancel(core: S<'_>) {
 #[tauri::command]
 pub fn update_holding_queue(core: S<'_>) -> bool {
     core.update_gate.draining.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+// ---- stats ---------------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn subscription_stats(core: S<'_>) -> Result<Vec<CreatorStats>> {
+    let core = core.inner().clone();
+    // Stats stat() every downloaded file; keep that off the async workers.
+    tauri::async_runtime::spawn_blocking(move || core.subscription_stats())
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn creator_stats(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<CreatorStats> {
+    core.creator_stats(site(&site_id)?, &service, &creator_id)
+}
+
+#[tauri::command]
+pub fn refresh_creator_posts(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<()> {
+    core.inner().refresh_creator_posts(site(&site_id)?, service, creator_id);
+    Ok(())
+}
+
+/// Ping a site: API, a thumbnail and a real file download.
+#[tauri::command]
+pub async fn check_site(core: S<'_>, site_id: String) -> Result<crate::health::SiteCheck> {
+    Ok(crate::health::check_site(core.inner(), site(&site_id)?).await)
 }

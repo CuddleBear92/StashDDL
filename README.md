@@ -1,6 +1,7 @@
 # StashDDL
 
-A desktop download manager and follow/sync tool for **kemono.cr**, **coomer.st** and **cum.st**.
+A desktop download manager and follow/sync tool for **kemono.cr**, **coomer.st**, **cum.st** and
+**pawchive.pw**.
 
 Browse creators and posts in a fast native gallery, download a single post or a whole creator, and
 follow creators so new posts download automatically. Files are sorted into per-creator folders under
@@ -34,6 +35,13 @@ a location you choose.
   from the post page (files on disk get a "✓ local" badge) and from the Downloads page (▶ button).
   Files not yet downloaded stream from the site. The viewer can also open a file in your default app or
   show it in its folder.
+- **Following page stats**: for each followed creator, the posts, images and videos, the latest
+  post date, posts downloaded (with a ring for the % of posts fully downloaded, and an inner ring for
+  bytes when the site gives file sizes), disk usage against the total size, and buttons or a
+  right-click menu to download everything missing, check now, or refresh the post list.
+- **Sites & services** (Settings): switch sites off (hidden and not checked) or hide individual
+  services from search and feeds. **Check** tests each site's API, a thumbnail and a real file
+  download, to show whether a site is usable right now.
 - **Following**: follow a creator with or without its back catalogue. A scheduler checks followed
   creators every N minutes, pages back until it reaches posts it has already handled, and queues the
   new ones.
@@ -69,6 +77,7 @@ a location you choose.
 | kemono.cr  | Kemono API       | local index (full mirror) | `/api/v1/authentication/login`  | yes              |
 | coomer.st  | Kemono API       | local index (full mirror) | `/api/v1/authentication/login`  | yes              |
 | cum.st     | OnlyHaven API    | live API search           | Better Auth `/api/auth/...`     | not yet          |
+| pawchive.pw| Kemono API clone | local index (full mirror) | none                            | –                |
 
 cum.st does **not** run the Kemono framework. It has its own public, read-only API
 ([OpenAPI spec](https://cum.st/swagger/openapi.yaml)) with a different data model. Both are mapped to

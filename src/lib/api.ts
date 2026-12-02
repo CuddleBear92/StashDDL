@@ -1,7 +1,7 @@
 // Typed wrappers around the Rust commands in src-tauri/src/commands.rs.
 import { invoke } from "@tauri-apps/api/core";
 
-export type SiteId = "kemono" | "coomer" | "cumst";
+export type SiteId = "kemono" | "coomer" | "cumst" | "pawchive";
 export type MediaKind = "image" | "video" | "audio" | "archive" | "other";
 
 export interface SiteInfo {
@@ -11,6 +11,10 @@ export interface SiteInfo {
   services: string[];
   hasCreatorIndex: boolean;
   supportsFavorites: boolean;
+  supportsLogin: boolean;
+  /** Switched on in Settings. */
+  enabled: boolean;
+  hiddenServices: string[];
 }
 
 export interface Creator {
@@ -57,6 +61,8 @@ export interface Post {
   isDetail: boolean;
   prevId: string | null;
   nextId: string | null;
+  /** Card image when no file has a thumbnail. */
+  coverUrl: string | null;
 }
 
 export interface Page<T> {
@@ -98,6 +104,42 @@ export interface Settings {
   thumbCacheMb: number;
   baseUrls: Record<string, string>;
   autoCheckUpdates: boolean;
+  disabledSites: string[];
+  /** "site:service" pairs */
+  hiddenServices: string[];
+}
+
+export interface CreatorStats {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postCount: number | null;
+  postsKnown: number;
+  latestPost: number;
+  images: number;
+  videos: number;
+  otherFiles: number;
+  totalFiles: number;
+  totalBytes: number;
+  sizedFiles: number;
+  postsWithFiles: number;
+  completePosts: number;
+  partialPosts: number;
+  diskBytes: number;
+  filesOnDisk: number;
+}
+
+export interface CheckStep {
+  name: string;
+  ok: boolean;
+  ms: number;
+  detail: string;
+}
+
+export interface SiteCheck {
+  site: SiteId;
+  steps: CheckStep[];
+  ok: boolean;
 }
 
 export interface BlacklistEntry {
@@ -290,6 +332,10 @@ export const api = {
   updateInstallNow: () => invoke<void>("update_install_now"),
   updateCancel: () => invoke<void>("update_cancel"),
   updateHoldingQueue: () => invoke<boolean>("update_holding_queue"),
+  subscriptionStats: () => invoke<CreatorStats[]>("subscription_stats"),
+  creatorStats: (r: Ref) => invoke<CreatorStats>("creator_stats", r),
+  refreshCreatorPosts: (r: Ref) => invoke<void>("refresh_creator_posts", r),
+  checkSite: (siteId: SiteId) => invoke<SiteCheck>("check_site", { siteId }),
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   setPortable: (portable: boolean) => invoke<void>("set_portable", { portable }),
   cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string }>("cache_info"),

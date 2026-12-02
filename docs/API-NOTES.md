@@ -50,3 +50,28 @@ Collected while building the adapters (December 2026). The sites change; treat t
 - Login is Better Auth: `POST /api/auth/sign-in/username {username, password}` sets a session cookie.
   A bad login gives 401 `{"code":"INVALID_USERNAME_OR_PASSWORD"}`. Bookmarks live behind SvelteKit
   routes (`/account/bookmarks`) and have no documented JSON API.
+
+## Pawchive: pawchive.pw (pawchive.st redirects here)
+
+A Kemono-framework clone (patreon, fanbox; ~100k creators). Same `/api/v1` routes as Kemono, plus
+some differences:
+
+- No `Accept: text/css` requirement. `GET /api/v1/posts` returns a plain array, not
+  `{count, posts}`.
+- No Kemono-style login (`/api/v1/authentication/login` is 404).
+- Avatars and banners are at `{base}/icons/...` and `{base}/banners/...`, not on `img.`.
+- List posts have file `path`s without a `server`. The post detail gives each file's `server`
+  (`n1`–`n4.pawchive.pw`) and the exact path, which has an extra storage prefix, e.g.
+  `/212/39/<sha>.jpg`. Files exist only on that server, so there's no mirror fallback.
+- `preview_only: true` files are just preview images (used as the card cover).
+- `deferred: true` attachments have no stored copy. The detail gives `temp_download_url`
+  (`https://t1.pawchive.pw/d/...?e=<expiry>&s=<sig>`), which expires and changes on every fetch, and
+  doesn't support Range (`416`). The app re-fetches the detail when a link has expired, and restarts
+  a file from scratch when the server can't resume.
+- Thumbnails: `https://img.pawchive.pw/thumbnail/data/<ab>/<cd>/<sha>.<ext>`.
+
+## Other Kemono-family sites (December 2026)
+
+- **nekohouse.su**: often named as an alternative, but its domain no longer resolves.
+- Most "Kemono alternative" lists are SEO pages pointing at paid creator platforms or forums, not
+  archives with an API.

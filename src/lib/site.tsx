@@ -2,7 +2,7 @@ import { createContext, useContext } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type SiteId, type SiteInfo } from "./api";
 
-export const SITE_IDS: SiteId[] = ["kemono", "coomer", "cumst"];
+export const SITE_IDS: SiteId[] = ["kemono", "coomer", "cumst", "pawchive"];
 
 export function isSiteId(s: string | undefined): s is SiteId {
   return !!s && (SITE_IDS as string[]).includes(s);
@@ -10,6 +10,12 @@ export function isSiteId(s: string | undefined): s is SiteId {
 
 export function useSites() {
   return useQuery({ queryKey: ["sites"], queryFn: api.sites, staleTime: Infinity });
+}
+
+/** Sites switched on in Settings (all of them until the list has loaded). */
+export function useEnabledSites(): SiteId[] {
+  const sites = useSites();
+  return sites.data ? sites.data.filter((s) => s.enabled).map((s) => s.id) : SITE_IDS;
 }
 
 export function useSite(id: SiteId): SiteInfo | undefined {

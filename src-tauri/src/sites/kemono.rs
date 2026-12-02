@@ -32,12 +32,20 @@ fn enc(s: &str) -> String {
     urlencoding::encode(s).into_owned()
 }
 
+fn icon_base(http: &Http, site: SiteId) -> String {
+    if site.icons_on_img_host() {
+        format!("https://img.{}", http.host(site))
+    } else {
+        http.base(site)
+    }
+}
+
 pub fn avatar_url(http: &Http, site: SiteId, service: &str, id: &str) -> String {
-    format!("https://img.{}/icons/{}/{}", http.host(site), service, enc(id))
+    format!("{}/icons/{}/{}", icon_base(http, site), service, enc(id))
 }
 
 pub fn banner_url(http: &Http, site: SiteId, service: &str, id: &str) -> String {
-    format!("https://img.{}/banners/{}/{}", http.host(site), service, enc(id))
+    format!("{}/banners/{}/{}", icon_base(http, site), service, enc(id))
 }
 
 fn parse_creator(http: &Http, site: SiteId, v: &Value) -> Option<Creator> {
@@ -60,16 +68,58 @@ fn parse_creator(http: &Http, site: SiteId, v: &Value) -> Option<Creator> {
     })
 }
 
+fn sha_from_path(path: &str) -> Option<String> {
+    // Files are stored under their sha256: /ab/cd/<sha256>.<ext>
+    let stem = path.rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("");
+    (stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit())).then(|| stem.to_ascii_lowercase())
+}
+
+/// Thumbnail for a stored file. Detail paths on Pawchive carry a storage
+/// prefix ("/212/39/<sha>") that the thumbnail server doesn't use, so build it
+/// from the hash when possible.
+fn thumb_for(http: &Http, site: SiteId, path: &str) -> String {
+    match sha_from_path(path) {
+        Some(sha) => {
+            let ext = path.rsplit('.').next().unwrap_or("jpg");
+            format!("https://img.{}/thumbnail/data/{}/{}/{}.{}", http.host(site), &sha[..2], &sha[2..4], sha, ext)
+        }
+        None => format!("https://img.{}/thumbnail/data{}", http.host(site), path),
+    }
+}
+
 fn parse_file(http: &Http, site: SiteId, f: &Value) -> Option<MediaFile> {
+    // Preview-only entries are just a preview image, not the real file.
+    if f.get("preview_only").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    // Deferred files (Pawchive) have no stored copy; the post detail gives a
+    // signed, expiring download link instead.
+    if f.get("deferred").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let url = s(f, "temp_download_url")?;
+        let name = s(f, "name").unwrap_or_else(|| "file".into());
+        return Some(MediaFile {
+            kind: MediaKind::from_name(&name),
+            url,
+            name,
+            thumb_url: None,
+            thumbhash: None,
+            sha256: None,
+            size: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+        });
+    }
     let path = s(f, "path")?;
     let name = s(f, "name").unwrap_or_else(|| path.rsplit('/').next().unwrap_or("file").to_string());
     let kind = MediaKind::from_name(&name).max_with(MediaKind::from_name(&path));
-    // Kemono stores files under their sha256: /ab/cd/<sha256>.<ext>
-    let stem = path.rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("");
-    let sha256 = (stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit())).then(|| stem.to_ascii_lowercase());
-    let thumb_url = (kind == MediaKind::Image).then(|| format!("https://img.{}/thumbnail/data{}", http.host(site), path));
+    let sha256 = sha_from_path(&path);
+    let thumb_url = (kind == MediaKind::Image).then(|| thumb_for(http, site, &path));
+    // The detail endpoint names the file server; otherwise go through
+    // {base}/data, which redirects to one (Kemono/Coomer).
+    let server = s(f, "server").map(|sv| sv.trim_end_matches('/').to_string()).unwrap_or_else(|| http.base(site));
     Some(MediaFile {
-        url: format!("{}/data{}?f={}", http.base(site), path, enc(&name)),
+        url: format!("{}/data{}?f={}", server, path, enc(&name)),
         name,
         kind,
         thumb_url,
@@ -114,7 +164,14 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
         .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
     let published = ts(v, "published");
+    // A preview image (Pawchive "preview_only") still makes a good card cover.
+    let cover_url = v
+        .get("file")
+        .filter(|f| f.get("preview_only").and_then(|p| p.as_bool()).unwrap_or(false))
+        .and_then(|f| s(f, "path"))
+        .map(|p| thumb_for(http, site, &p));
     Some(Post {
+        cover_url,
         site,
         service: s(v, "service").unwrap_or_default(),
         creator_id: s(v, "user").unwrap_or_default(),
@@ -214,9 +271,9 @@ pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post
         url.push_str(&format!("&q={}", enc(term.trim())));
     }
     let v = http.get_json(site, &url, Some(Duration::from_secs(300))).await?;
-    let items: Vec<Post> = v
-        .get("posts")
-        .and_then(|a| a.as_array())
+    // Kemono/Coomer wrap the feed as {count, posts}; Pawchive returns a plain array.
+    let list = v.get("posts").and_then(|a| a.as_array()).or_else(|| v.as_array());
+    let items: Vec<Post> = list
         .map(|a| a.iter().filter_map(|p| parse_post(http, site, p, false)).collect())
         .unwrap_or_default();
     let total = i(&v, "count");
@@ -230,8 +287,20 @@ pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post
 }
 
 pub async fn post(http: &Http, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Post> {
+    post_with_ttl(http, site, service, creator_id, post_id, Some(Duration::from_secs(3600))).await
+}
+
+/// `ttl: None` always asks the site (e.g. to get fresh signed file links).
+pub async fn post_with_ttl(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    creator_id: &str,
+    post_id: &str,
+    ttl: Option<Duration>,
+) -> Result<Post> {
     let url = api(http, site, &format!("/{}/user/{}/post/{}", service, enc(creator_id), enc(post_id)));
-    let v = http.get_json(site, &url, Some(Duration::from_secs(3600))).await?;
+    let v = http.get_json(site, &url, ttl).await?;
     let p = v.get("post").unwrap_or(&v);
     parse_post(http, site, p, true).ok_or(Error::NotFound)
 }

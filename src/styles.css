@@ -268,3 +268,37 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .version-badge:hover { color: var(--text); background: var(--bg-3); }
 .badge.warn { background: #92400e; }
 .warn-text { color: var(--warn); }
+
+/* ---- progress rings ---- */
+.ring { position: relative; flex-shrink: 0; }
+.ring svg { display: block; }
+.ring-track { stroke: var(--bg-3); }
+.ring-outer .ring-fill { stroke: var(--accent); transition: stroke-dasharray .4s; }
+.ring-inner .ring-fill { stroke: var(--ok); transition: stroke-dasharray .4s; }
+.ring-label {
+  position: absolute; inset: 0; display: grid; place-items: center; font-size: 11px; font-weight: 600;
+}
+
+/* ---- following list ---- */
+.follow-list { display: flex; flex-direction: column; }
+.follow-row {
+  display: grid; align-items: center; gap: 12px; padding: 10px 8px; border-bottom: 1px solid var(--line);
+  grid-template-columns: 50px minmax(180px, 2fr) minmax(120px, 1.2fr) 100px 100px minmax(110px, 1.2fr) minmax(110px, 1fr) 40px 32px 100px;
+}
+.follow-row:not(.follow-head):hover { background: var(--bg-2); }
+.follow-head { padding-top: 0; }
+.follow-row.dim { opacity: .5; }
+.follow-name { min-width: 0; }
+
+/* ---- sites & services ---- */
+.site-row { border-top: 1px solid var(--line); padding: 12px 0 4px; display: flex; flex-direction: column; gap: 8px; }
+.site-row.dim > *:not(:first-child) { opacity: .5; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { background: var(--bg-3); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; color: var(--muted); }
+.chip.on { border-color: var(--accent); color: var(--text); }
+.chip:disabled { cursor: default; }
+.check-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.check-steps li { background: var(--bg-3); border-radius: 6px; padding: 6px 10px; border-left: 3px solid var(--ok); }
+.check-steps li.err { border-left-color: var(--err); }
+.check-steps li.err > b, .check-steps li.err { color: inherit; }
+.page-head.row { flex-direction: row; align-items: center; }
