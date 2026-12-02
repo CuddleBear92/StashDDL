@@ -41,6 +41,8 @@ pub struct Settings {
     pub disabled_sites: Vec<String>,
     /// "site:service" pairs hidden from search and feeds (e.g. "kemono:discord").
     pub hidden_services: Vec<String>,
+    /// Order of sites in the sidebar (site ids); sites not listed go last.
+    pub site_order: Vec<String>,
 }
 
 impl Default for Settings {
@@ -61,11 +63,23 @@ impl Default for Settings {
             auto_check_updates: true,
             disabled_sites: Vec::new(),
             hidden_services: Vec::new(),
+            site_order: Vec::new(),
         }
     }
 }
 
 impl Settings {
+    /// All sites in the user's chosen order.
+    pub fn ordered_sites(&self) -> Vec<crate::sites::SiteId> {
+        let mut sites = crate::sites::SiteId::ALL.to_vec();
+        let rank = |s: &crate::sites::SiteId| {
+            self.site_order.iter().position(|o| o == s.as_str()).unwrap_or(usize::MAX)
+        };
+        // Stable sort keeps the default order for sites the user never moved.
+        sites.sort_by_key(rank);
+        sites
+    }
+
     pub fn site_enabled(&self, site: crate::sites::SiteId) -> bool {
         !self.disabled_sites.iter().any(|s| s == site.as_str())
     }
@@ -97,5 +111,18 @@ impl Settings {
 
     pub fn save(&self, db: &Db) -> Result<()> {
         db.set_setting(KEY, &serde_json::to_string(self)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sites::SiteId;
+
+    #[test]
+    fn site_order() {
+        let s = Settings { site_order: vec!["pawchive".into(), "cumst".into()], ..Default::default() };
+        assert_eq!(s.ordered_sites(), vec![SiteId::Pawchive, SiteId::Cumst, SiteId::Kemono, SiteId::Coomer]);
+        assert_eq!(Settings::default().ordered_sites(), SiteId::ALL.to_vec());
     }
 }

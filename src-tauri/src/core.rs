@@ -144,6 +144,28 @@ pub struct CreatorStats {
     pub lowq_files: i64,
 }
 
+/// A creator with downloaded files (Library page).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryCreator {
+    pub creator: Creator,
+    pub posts: i64,
+    pub files: i64,
+    pub bytes: i64,
+    pub lowq_files: i64,
+    pub last_download: i64,
+    pub followed: bool,
+}
+
+/// A downloaded post with its download state (Library page).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryPost {
+    pub post: Post,
+    pub state: Option<PostDownloadState>,
+    pub last_download: i64,
+}
+
 /// A finished download that still exists on disk, playable via `media://`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -328,7 +350,8 @@ impl Core {
 
     pub fn site_infos(&self) -> Vec<SiteInfo> {
         let settings = self.settings();
-        SiteId::ALL
+        settings
+            .ordered_sites()
             .iter()
             .map(|s| SiteInfo {
                 enabled: settings.site_enabled(*s),
@@ -888,6 +911,9 @@ impl Core {
                 log::warn!("could not write {}: {e}", pp.metadata.display());
             }
         }
+        // Keep the post's data (title, files, dates) for the Library page,
+        // independent of the download queue.
+        self.store_posts(std::slice::from_ref(post))?;
         let mut conn = self.db.conn()?;
         let local = self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
         let tx = conn.transaction()?;
@@ -1128,6 +1154,193 @@ impl Core {
             }
         }
         Ok(())
+    }
+
+    // ---- library browsing (everything downloaded) ------------------------------------
+
+    /// Every creator with at least one downloaded file still on disk.
+    /// `sort`: recent | name | size | files
+    pub fn library_creators(&self, site: Option<SiteId>, q: &str, sort: &str) -> Result<Vec<LibraryCreator>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare(
+            "SELECT site, service, creator_id, post_id, dest, size, quality IS NOT NULL, completed_at
+             FROM library_files WHERE (?1 IS NULL OR site = ?1)",
+        )?;
+        #[derive(Default)]
+        struct Acc {
+            posts: HashSet<String>,
+            files: i64,
+            bytes: i64,
+            lowq: i64,
+            last: i64,
+        }
+        let mut acc: HashMap<(String, String, String), Acc> = HashMap::new();
+        let rows = st.query_map([site.map(|s| s.as_str())], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+                r.get::<_, bool>(6)?,
+                r.get::<_, i64>(7)?,
+            ))
+        })?;
+        for row in rows {
+            let (site, service, cid, post, dest, size, lowq, at) = row?;
+            let Ok(m) = std::fs::metadata(&dest) else { continue };
+            if !m.is_file() || size.is_some_and(|sz| sz > 0 && m.len() as i64 != sz) {
+                continue;
+            }
+            let a = acc.entry((site, service, cid)).or_default();
+            a.posts.insert(post);
+            a.files += 1;
+            a.bytes += m.len() as i64;
+            a.lowq += lowq as i64;
+            a.last = a.last.max(at);
+        }
+        let q = q.trim().to_lowercase();
+        let mut out = Vec::new();
+        for ((site_s, service, cid), a) in acc {
+            let Ok(site) = SiteId::parse(&site_s) else { continue };
+            let creator = match self.local_creator(site, &service, &cid)? {
+                Some(c) => c,
+                None => {
+                    // Not in the creator index: name from the download records.
+                    let name: Option<String> = conn
+                        .query_row(
+                            "SELECT creator_name FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3 LIMIT 1",
+                            params![site_s, service, cid],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    let (avatar_url, banner_url) = self.creator_images(site, &service, &cid);
+                    Creator {
+                        site,
+                        service: service.clone(),
+                        id: cid.clone(),
+                        name: name.unwrap_or_else(|| cid.clone()),
+                        display_name: None,
+                        avatar_url,
+                        banner_url,
+                        avatar_thumbhash: None,
+                        indexed: 0,
+                        updated: 0,
+                        favorited: 0,
+                        post_count: None,
+                    }
+                }
+            };
+            if !q.is_empty()
+                && !creator.name.to_lowercase().contains(&q)
+                && !creator.display_name.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                && cid != q
+            {
+                continue;
+            }
+            out.push(LibraryCreator {
+                followed: self.is_subscribed(site, &service, &cid)?,
+                posts: a.posts.len() as i64,
+                files: a.files,
+                bytes: a.bytes,
+                lowq_files: a.lowq,
+                last_download: a.last,
+                creator,
+            });
+        }
+        match sort {
+            "name" => out.sort_by_key(|c| c.creator.display_name.clone().unwrap_or(c.creator.name.clone()).to_lowercase()),
+            "size" => out.sort_by_key(|c| std::cmp::Reverse(c.bytes)),
+            "files" => out.sort_by_key(|c| std::cmp::Reverse(c.files)),
+            _ => out.sort_by_key(|c| std::cmp::Reverse(c.last_download)),
+        }
+        Ok(out)
+    }
+
+    /// Downloaded posts, newest download first.
+    pub fn library_posts(&self, site: Option<SiteId>, q: &str, offset: i64, limit: i64) -> Result<Page<LibraryPost>> {
+        let conn = self.db.conn()?;
+        let q = q.trim().to_lowercase();
+        let mut st = conn.prepare(
+            "SELECT l.site, l.service, l.creator_id, l.post_id, MAX(l.completed_at) AS last,
+                    MAX(d.post_title), MAX(d.creator_name)
+             FROM library_files l
+             LEFT JOIN downloads d ON d.dest = l.dest
+             WHERE (?1 IS NULL OR l.site = ?1)
+             GROUP BY l.site, l.service, l.creator_id, l.post_id
+             ORDER BY last DESC",
+        )?;
+        let rows = st.query_map([site.map(|s| s.as_str())], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+            ))
+        })?;
+        let mut all = Vec::new();
+        for row in rows {
+            all.push(row?);
+        }
+        let mut items = Vec::new();
+        let mut matched = 0i64;
+        for (site_s, service, cid, pid, last, title, cname) in all {
+            let Ok(site) = SiteId::parse(&site_s) else { continue };
+            let state = self.post_download_states(site, &service, &cid, std::slice::from_ref(&pid))?.into_iter().next();
+            // Only posts that still have something on disk.
+            if state.as_ref().is_none_or(|s| s.done == 0) {
+                continue;
+            }
+            let mut post = match self.cached_post(site, &service, &cid, &pid)? {
+                Some(p) => p,
+                None => Post {
+                    site,
+                    service: service.clone(),
+                    creator_id: cid.clone(),
+                    creator_name: None,
+                    id: pid.clone(),
+                    title: title.clone().unwrap_or_default(),
+                    text: String::new(),
+                    html: None,
+                    published: 0,
+                    added: 0,
+                    files: vec![],
+                    tags: vec![],
+                    is_detail: false,
+                    prev_id: None,
+                    next_id: None,
+                    cover_url: None,
+                },
+            };
+            if post.creator_name.is_none() {
+                post.creator_name = self
+                    .local_creator(site, &service, &cid)?
+                    .map(|c| c.display_name.unwrap_or(c.name))
+                    .or(cname.clone());
+            }
+            if !q.is_empty()
+                && !post.title.to_lowercase().contains(&q)
+                && !post.creator_name.as_deref().unwrap_or("").to_lowercase().contains(&q)
+            {
+                continue;
+            }
+            matched += 1;
+            if matched <= offset || items.len() as i64 >= limit {
+                continue;
+            }
+            items.push(LibraryPost { post, state, last_download: last });
+        }
+        Ok(Page {
+            has_more: offset + (items.len() as i64) < matched,
+            offset,
+            next_offset: offset + items.len() as i64,
+            total: Some(matched),
+            items,
+        })
     }
 
     // ---- creator stats ------------------------------------------------------------

@@ -4,7 +4,7 @@ import { formatRelative } from "../lib/media";
 import { Thumb } from "./Thumb";
 import { useCreatorMenu } from "./CreatorMenu";
 
-export function CreatorCard({ c, followed }: { c: Creator; followed?: boolean }) {
+export function CreatorCard({ c, followed, extra }: { c: Creator; followed?: boolean; extra?: React.ReactNode }) {
   const menu = useCreatorMenu();
   return (
     <Link
@@ -30,7 +30,7 @@ export function CreatorCard({ c, followed }: { c: Creator; followed?: boolean })
             {c.postCount != null && <> · {c.postCount} posts</>}
             {c.favorited > 0 && <> · ♥ {c.favorited}</>}
           </div>
-          <div className="muted small">updated {formatRelative(c.updated)}</div>
+          {extra ?? <div className="muted small">updated {formatRelative(c.updated)}</div>}
         </div>
       </div>
     </Link>

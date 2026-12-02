@@ -97,6 +97,8 @@ pub fn run() {
             commands::open_creator_folder,
             commands::check_update,
             commands::subscription_stats,
+            commands::library_creators,
+            commands::library_posts,
             commands::check_site,
             commands::creator_stats,
             commands::refresh_creator_posts,

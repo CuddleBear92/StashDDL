@@ -302,3 +302,9 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .check-steps li.err { border-left-color: var(--err); }
 .check-steps li.err > b, .check-steps li.err { color: inherit; }
 .page-head.row { flex-direction: row; align-items: center; }
+
+.drag-handle { cursor: grab; color: var(--muted); font-size: 18px; padding: 0 4px; user-select: none; touch-action: none; }
+.drag-handle:active { cursor: grabbing; }
+.site-row.dragging { background: var(--bg-3); border-radius: 8px; outline: 1px dashed var(--accent); }
+.order-buttons { display: inline-flex; flex-direction: column; }
+.order-buttons .icon-btn { font-size: 8px; padding: 0 4px; line-height: 1.2; }

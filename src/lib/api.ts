@@ -107,6 +107,24 @@ export interface Settings {
   disabledSites: string[];
   /** "site:service" pairs */
   hiddenServices: string[];
+  /** Sidebar order of sites (ids). */
+  siteOrder: string[];
+}
+
+export interface LibraryCreator {
+  creator: Creator;
+  posts: number;
+  files: number;
+  bytes: number;
+  lowqFiles: number;
+  lastDownload: number;
+  followed: boolean;
+}
+
+export interface LibraryPost {
+  post: Post;
+  state: PostDownloadState | null;
+  lastDownload: number;
 }
 
 export interface CreatorStats {
@@ -345,6 +363,10 @@ export const api = {
   creatorStats: (r: Ref) => invoke<CreatorStats>("creator_stats", r),
   refreshCreatorPosts: (r: Ref) => invoke<void>("refresh_creator_posts", r),
   checkSite: (siteId: SiteId) => invoke<SiteCheck>("check_site", { siteId }),
+  libraryCreators: (siteId: SiteId | "all", q: string, sort: string) =>
+    invoke<LibraryCreator[]>("library_creators", { siteId: siteId === "all" ? null : siteId, q, sort }),
+  libraryPosts: (siteId: SiteId | "all", q: string, offset: number, limit = 60) =>
+    invoke<Page<LibraryPost>>("library_posts", { siteId: siteId === "all" ? null : siteId, q, offset, limit }),
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   setPortable: (portable: boolean) => invoke<void>("set_portable", { portable }),
   cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string }>("cache_info"),

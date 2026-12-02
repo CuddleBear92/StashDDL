@@ -14,6 +14,7 @@ import { DownloadsPage } from "./pages/DownloadsPage";
 import { AccountsPage } from "./pages/AccountsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { BlacklistPage } from "./pages/BlacklistPage";
+import { LibraryPage } from "./pages/LibraryPage";
 import { CreatorMenuProvider } from "./components/CreatorMenu";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { VersionBadge } from "./components/VersionBadge";
@@ -55,6 +56,7 @@ export function App() {
               <Route path="/accounts" element={<AccountsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/blacklist" element={<BlacklistPage />} />
+              <Route path="/library" element={<LibraryPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </main>
@@ -105,6 +107,7 @@ function Sidebar() {
       <NavLink to={`/browse/${site}`}>Creators</NavLink>
       <NavLink to={`/feed/${site}`}>Posts</NavLink>
       <div className="nav-group">Library</div>
+      <NavLink to="/library">Downloaded</NavLink>
       <NavLink to="/following">Following</NavLink>
       <NavLink to="/downloads">
         Downloads

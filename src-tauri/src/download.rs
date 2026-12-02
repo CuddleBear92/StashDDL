@@ -1018,6 +1018,18 @@ mod library_tests {
         assert_eq!((st("A").state, st("A").done, st("A").total), ("complete", 2, 2));
         assert_eq!((st("B").state, st("B").done, st("B").total), ("partial", 1, 2));
 
+        // The Library page sees everything downloaded, followed or not.
+        let lib = core.library_creators(None, "", "recent").unwrap();
+        assert_eq!(lib.len(), 1);
+        assert_eq!((lib[0].posts, lib[0].files, lib[0].followed), (2, 3, false));
+        assert!(lib[0].bytes > 0);
+        let posts = core.library_posts(None, "", 0, 50).unwrap();
+        assert_eq!(posts.items.len(), 2);
+        let states: Vec<_> = posts.items.iter().map(|p| p.state.as_ref().unwrap().state).collect();
+        assert!(states.contains(&"complete") && states.contains(&"partial"), "{states:?}");
+        assert_eq!(core.library_creators(None, "nomatch", "recent").unwrap().len(), 0);
+        assert_eq!(core.library_posts(None, "Post A", 0, 50).unwrap().items.len(), 1);
+
         // Local playback still works for post A.
         let local = core.local_files(SiteId::Cumst, "onlyfans", "c1", "A").unwrap();
         assert_eq!(local.len(), 2);

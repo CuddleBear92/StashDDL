@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::State;
 
-use crate::core::{AccountInfo, BlacklistEntry, Core, CreatorStats, IndexStatus, LocalFile, PostDownloadState, Subscription};
+use crate::core::{AccountInfo, BlacklistEntry, Core, CreatorStats, LibraryCreator, LibraryPost, IndexStatus, LocalFile, PostDownloadState, Subscription};
 use crate::download::{self, DownloadRow, QueueSummary};
 use crate::error::Result;
 use crate::settings::Settings;
@@ -449,4 +449,39 @@ pub fn refresh_creator_posts(core: S<'_>, site_id: String, service: String, crea
 #[tauri::command]
 pub async fn check_site(core: S<'_>, site_id: String) -> Result<crate::health::SiteCheck> {
     Ok(crate::health::check_site(core.inner(), site(&site_id)?).await)
+}
+
+// ---- library (everything downloaded) ------------------------------------------------------
+
+fn opt_site(s: Option<String>) -> Result<Option<SiteId>> {
+    s.filter(|s| !s.is_empty() && s != "all").map(|s| site(&s)).transpose()
+}
+
+#[tauri::command]
+pub async fn library_creators(core: S<'_>, site_id: Option<String>, q: Option<String>, sort: Option<String>) -> Result<Vec<LibraryCreator>> {
+    let core = core.inner().clone();
+    let site = opt_site(site_id)?;
+    // Checks every downloaded file on disk: keep it off the async workers.
+    tauri::async_runtime::spawn_blocking(move || {
+        core.library_creators(site, q.as_deref().unwrap_or(""), sort.as_deref().unwrap_or("recent"))
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn library_posts(
+    core: S<'_>,
+    site_id: Option<String>,
+    q: Option<String>,
+    offset: Option<i64>,
+    limit: Option<i64>,
+) -> Result<Page<LibraryPost>> {
+    let core = core.inner().clone();
+    let site = opt_site(site_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        core.library_posts(site, q.as_deref().unwrap_or(""), offset.unwrap_or(0), limit.unwrap_or(60).clamp(1, 200))
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?
 }

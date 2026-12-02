@@ -42,12 +42,16 @@ a location you choose.
   from the post page (files on disk get a "✓ local" badge) and from the Downloads page (▶ button).
   Files not yet downloaded stream from the site. The viewer can also open a file in your default app or
   show it in its folder.
+- **Downloaded page**: everything on disk, followed or not. A **Creators** view (the browse grid
+  with banners, plus posts, files and size downloaded per creator, sortable by recent, size, files or
+  name) and a **Posts** view (everything downloaded, newest first, with saved/partial/LQ badges).
+  Both can be filtered by site and searched.
 - **Following page stats**: for each followed creator, the posts, images and videos, the latest
   post date, posts downloaded (with a ring for the % of posts fully downloaded, and an inner ring for
   bytes when the site gives file sizes), disk usage against the total size, and buttons or a
   right-click menu to download everything missing, check now, or refresh the post list.
-- **Sites & services** (Settings): switch sites off (hidden and not checked) or hide individual
-  services from search and feeds. **Check** tests each site's API, a thumbnail and a real file
+- **Sites & services** (Settings): drag (or ▲▼) to set the order of sites in the sidebar, switch
+  sites off (hidden and not checked), or hide individual services from search and feeds. **Check** tests each site's API, a thumbnail and a real file
   download, to show whether a site is usable right now.
 - **Following**: follow a creator with or without its back catalogue. A scheduler checks followed
   creators every N minutes, pages back until it reaches posts it has already handled, and queues the

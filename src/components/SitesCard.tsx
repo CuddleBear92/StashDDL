@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Settings, SiteCheck, SiteId } from "../lib/api";
 import { api } from "../lib/api";
 import { useSites } from "../lib/site";
@@ -11,6 +11,58 @@ import { useSites } from "../lib/site";
 export function SitesCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
   const sites = useSites();
   const [checks, setChecks] = useState<Partial<Record<SiteId, SiteCheck | "running">>>({});
+
+  // Order: the draft setting first, then any sites it doesn't mention.
+  const all = sites.data ?? [];
+  const rank = (id: string) => {
+    const i = s.siteOrder.indexOf(id);
+    return i < 0 ? 1000 + all.findIndex((x) => x.id === id) : i;
+  };
+  const ordered = [...all].sort((a, b) => rank(a.id) - rank(b.id));
+
+  // Drag to reorder with pointer events (HTML5 drag-and-drop doesn't work
+  // reliably inside the Windows webview).
+  const listRef = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState<SiteId | null>(null);
+  const startDrag = (id: SiteId, e: React.PointerEvent) => {
+    e.preventDefault();
+    setDragging(id);
+    const ids = ordered.map((x) => x.id);
+    let current = ids;
+    const move = (ev: PointerEvent) => {
+      const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>("[data-site-row]") ?? []);
+      // Index of the row whose middle the pointer is above.
+      let target = rows.length - 1;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i].getBoundingClientRect();
+        if (ev.clientY < r.top + r.height / 2) {
+          target = i;
+          break;
+        }
+      }
+      const from = current.indexOf(id);
+      if (from === target) return;
+      const next = current.filter((x) => x !== id);
+      next.splice(target, 0, id);
+      current = next;
+      set("siteOrder", next);
+    };
+    const up = () => {
+      setDragging(null);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  const nudge = (id: SiteId, dir: -1 | 1) => {
+    const ids = ordered.map((x) => x.id);
+    const i = ids.indexOf(id);
+    const j = i + dir;
+    if (j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    set("siteOrder", ids);
+  };
 
   const run = async (id: SiteId) => {
     setChecks((c) => ({ ...c, [id]: "running" }));
@@ -39,19 +91,37 @@ export function SitesCard({ s, set }: { s: Settings; set: <K extends keyof Setti
       </div>
       <p className="muted small">
         Switched-off sites disappear from the app and their followed creators aren't checked. Hidden services are left
-        out of search and feeds. <b>Check</b> tests the site's API, a thumbnail, and a real file download from its file
+        out of search and feeds. Drag <b>⠿</b> to change the order in the sidebar. <b>Check</b> tests the site's API, a thumbnail, and a real file download from its file
         servers (the part that breaks when a site's storage is down).
       </p>
-      {sites.data?.map((site) => {
+      <div ref={listRef}>
+      {ordered.map((site, idx) => {
         const on = !s.disabledSites.includes(site.id);
         const c = checks[site.id];
         return (
-          <div key={site.id} className={`site-row ${on ? "" : "dim"}`}>
+          <div key={site.id} data-site-row className={`site-row ${on ? "" : "dim"} ${dragging === site.id ? "dragging" : ""}`}>
             <div className="row between wrap gap">
+              <div className="row gap">
+              <span
+                className="drag-handle"
+                title="Drag to reorder"
+                onPointerDown={(e) => startDrag(site.id, e)}
+              >
+                ⠿
+              </span>
+              <span className="order-buttons">
+                <button className="icon-btn" title="Move up" disabled={idx === 0} onClick={() => nudge(site.id, -1)}>
+                  ▲
+                </button>
+                <button className="icon-btn" title="Move down" disabled={idx === ordered.length - 1} onClick={() => nudge(site.id, 1)}>
+                  ▼
+                </button>
+              </span>
               <label className="check">
                 <input type="checkbox" checked={on} onChange={(e) => toggleSite(site.id, e.target.checked)} />
                 <b>{site.label}</b> <span className="muted small">{site.baseUrl}</span>
               </label>
+              </div>
               <div className="row gap">
                 {c && c !== "running" && (
                   <span className={`badge ${c.ok ? "ok" : "err"}`}>{c.ok ? "working" : "problem"}</span>
@@ -97,6 +167,7 @@ export function SitesCard({ s, set }: { s: Settings; set: <K extends keyof Setti
           </div>
         );
       })}
+      </div>
     </section>
   );
 }
