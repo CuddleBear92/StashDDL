@@ -129,13 +129,13 @@ export function SettingsPage() {
           Parallel downloads
           <input type="number" min={1} max={16} value={s.maxConcurrentDownloads} onChange={(e) => set("maxConcurrentDownloads", +e.target.value)} />
         </label>
-        <label>
-          Check followed creators every (minutes)
-          <input type="number" min={5} value={s.syncIntervalMinutes} onChange={(e) => set("syncIntervalMinutes", +e.target.value)} />
+        <label title="Each creator has its own last-checked time, so restarting or updating the app doesn't check them all again">
+          Check each followed creator for new posts every
+          <IntervalInput hours={s.checkIntervalHours} onChange={(h) => set("checkIntervalHours", h)} />
         </label>
         <label className="check">
-          <input type="checkbox" checked={s.syncOnStartup} onChange={(e) => set("syncOnStartup", e.target.checked)} />
-          Check all followed creators when the app starts
+          <input type="checkbox" checked={s.checkAllOnStartup} onChange={(e) => set("checkAllOnStartup", e.target.checked)} />
+          Also check all followed creators every time the app starts
         </label>
       </section>
 
@@ -261,5 +261,28 @@ export function SettingsPage() {
         </button>
       </section>
     </div>
+  );
+}
+
+/** A number of hours, entered as hours or days. */
+function IntervalInput({ hours, onChange }: { hours: number; onChange: (hours: number) => void }) {
+  const [unit, setUnit] = useState<"hours" | "days">(hours % 24 === 0 ? "days" : "hours");
+  const per = unit === "days" ? 24 : 1;
+  const value = Math.max(1, Math.round(hours / per));
+  return (
+    <span className="row gap">
+      <input type="number" min={1} value={value} style={{ width: 80 }} onChange={(e) => onChange(Math.max(1, +e.target.value || 1) * per)} />
+      <select
+        value={unit}
+        onChange={(e) => {
+          const u = e.target.value as "hours" | "days";
+          setUnit(u);
+          onChange(value * (u === "days" ? 24 : 1));
+        }}
+      >
+        <option value="hours">{value === 1 ? "hour" : "hours"}</option>
+        <option value="days">{value === 1 ? "day" : "days"}</option>
+      </select>
+    </span>
   );
 }

@@ -25,9 +25,13 @@ pub struct Settings {
     pub write_metadata: bool,
     pub max_concurrent_downloads: usize,
     pub paused: bool,
-    /// How often followed creators are checked for new posts.
-    pub sync_interval_minutes: u64,
-    pub sync_on_startup: bool,
+    /// How long after its last check a followed creator is checked again
+    /// for new posts, in hours. Each creator keeps its own timestamp, so a
+    /// restart or an update doesn't check them all again.
+    pub check_interval_hours: u64,
+    /// Check every followed creator when the app starts, whenever they were
+    /// last checked.
+    pub check_all_on_startup: bool,
     /// Minimum gap between API calls to one site, in milliseconds.
     pub api_min_interval_ms: u64,
     /// Thumbnail disk cache cap.
@@ -113,8 +117,8 @@ impl Default for Settings {
             write_metadata: true,
             max_concurrent_downloads: 3,
             paused: false,
-            sync_interval_minutes: 60,
-            sync_on_startup: true,
+            check_interval_hours: 24,
+            check_all_on_startup: false,
             api_min_interval_ms: 350,
             thumb_cache_mb: 2048,
             base_urls: HashMap::new(),
@@ -187,7 +191,7 @@ impl Settings {
             s.download_root = default_root.to_string();
         }
         s.max_concurrent_downloads = s.max_concurrent_downloads.clamp(1, 16);
-        s.sync_interval_minutes = s.sync_interval_minutes.max(5);
+        s.check_interval_hours = s.check_interval_hours.clamp(1, 24 * 365);
         s.favorites_refresh_hours = s.favorites_refresh_hours.clamp(1, 168);
         Ok(s)
     }

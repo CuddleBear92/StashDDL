@@ -96,9 +96,10 @@ a location you choose.
   Pawchive defaults to 1 file at a time, 1.5 s apart, because its admin has banned heavy scrapers;
   the others default to 3 files and 0.35 s between requests. **Check** tests each site's API, a thumbnail and a real file
   download, to show whether a site is usable right now.
-- **Following**: follow a creator with or without its back catalogue. A scheduler checks followed
-  creators every N minutes, pages back until it reaches posts it has already handled, and queues the
-  new ones.
+- **Following**: follow a creator with or without its back catalogue. A scheduler checks each followed
+  creator once a day by default (set in hours or days in Settings), pages back until it reaches posts
+  it has already handled, and queues the new ones. Each creator keeps its own last-checked time, so
+  restarting or updating the app doesn't check them all again.
 - **Accounts**: log in to each site (Kemono, Coomer, cum.st and Pawchive).
 - **Site favorites** (My creators → ★ Site favorites): favorite creators and posts from every site
   you're logged in to, in one list, re-read every few hours. Follow creators one at a time or all at
@@ -166,7 +167,7 @@ a location you choose.
   clickable too.
 - **Filters**: creator pages have a **Downloaded only** switch (every post with files on disk,
   complete, partial or LQ, from the local library) and a **Hide text-only** switch, which the Posts
-  feed has too. Hide text-only is remembered between sessions.
+  feed has too (a post that only links to files on MEGA, Google Drive and the like isn't text-only). Hide text-only is remembered between sessions.
 - **Navigation**: Backspace goes up from a post to the page it was opened from, and from a creator
   page to the creator list, each where you left it (scroll position, search and filters kept). The
   creator name on a post does the same when you came from that creator's page, and opens the

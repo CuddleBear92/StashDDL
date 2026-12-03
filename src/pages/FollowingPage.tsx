@@ -124,7 +124,7 @@ export function FollowingPage() {
           <span className="muted small">
             {followedCount} followed · {all.length - followedCount} downloaded only · {totals.complete.toLocaleString()} of{" "}
             {totals.posts.toLocaleString()} posts downloaded · {formatBytes(totals.disk)} on disk · followed creators are checked
-            every {settings.data?.syncIntervalMinutes ?? "?"} min · <a className="link" onClick={() => setFilter("favorites")}>site favorites</a>
+            every {formatInterval(settings.data?.checkIntervalHours)} · <a className="link" onClick={() => setFilter("favorites")}>site favorites</a>
           </span>
         </div>
         <div className="row gap wrap">
@@ -325,4 +325,10 @@ function Row({
       </div>
     </div>
   );
+}
+
+function formatInterval(hours?: number): string {
+  if (!hours) return "?";
+  if (hours % 24 === 0) return hours === 24 ? "day" : `${hours / 24} days`;
+  return hours === 1 ? "hour" : `${hours} hours`;
 }

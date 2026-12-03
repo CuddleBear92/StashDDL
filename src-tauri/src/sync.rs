@@ -11,7 +11,7 @@ pub fn spawn_scheduler(core: Arc<Core>) {
         tokio::time::sleep(Duration::from_secs(5)).await;
         let mut first = true;
         loop {
-            let force = first && core.settings().sync_on_startup;
+            let force = first && core.settings().check_all_on_startup;
             first = false;
             run_due(&core, force).await;
             // Site favorites/bookmarks, every few hours per logged-in site.

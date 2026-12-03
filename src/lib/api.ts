@@ -116,9 +116,14 @@ export interface PostNav {
   skipText?: boolean;
 }
 
+/** Text with no files of its own and no links to files on MEGA, Google Drive, catbox, pixeldrain or Dropbox. */
 export function isTextOnly(p: Post): boolean {
-  return p.files.length === 0 && !p.unlistedFiles && !p.coverUrl;
+  return p.files.length === 0 && !p.unlistedFiles && !p.coverUrl && !FILE_HOST_LINK.test(`${p.html ?? ""} ${p.text}`);
 }
+
+/** Links of the file hosts that get downloaded with a post (as in external.rs). */
+const FILE_HOST_LINK =
+  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com)\//i;
 
 export interface Page<T> {
   items: T[];
@@ -155,8 +160,9 @@ export interface Settings {
   writeMetadata: boolean;
   maxConcurrentDownloads: number;
   paused: boolean;
-  syncIntervalMinutes: number;
-  syncOnStartup: boolean;
+  /** Hours after a followed creator's last check before it's checked again. */
+  checkIntervalHours: number;
+  checkAllOnStartup: boolean;
   apiMinIntervalMs: number;
   thumbCacheMb: number;
   baseUrls: Record<string, string>;

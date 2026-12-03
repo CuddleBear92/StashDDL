@@ -2943,7 +2943,7 @@ impl Core {
 
     /// Subscriptions whose last check is older than the sync interval.
     pub fn due_subscriptions(&self, force: bool) -> Result<Vec<(SiteId, String, String)>> {
-        let interval = self.settings().sync_interval_minutes as i64 * 60;
+        let interval = self.settings().check_interval_hours as i64 * 3600;
         let cutoff = if force { i64::MAX } else { now() - interval };
         let conn = self.db.conn()?;
         let mut st = conn.prepare(
