@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ArchiveGlyph, FileIcon } from "../components/FileIcon";
 import { SITE_LABELS } from "../lib/site";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useBackspace } from "../lib/useBackspace";
@@ -387,7 +388,7 @@ function useHostPicture(f: MediaFile, src: string | null): string | null {
 /** A gallery tile's picture: the site's thumbnail, else the file itself
  * (a video shows a frame from near its start). */
 function FileThumb({ f, src }: { f: MediaFile; src: string | null }) {
-  const icon = <span className="file-icon">{f.kind === "video" ? "▶" : f.kind === "audio" ? "♪" : "📄"}</span>;
+  const icon = <FileIcon name={f.name} kind={f.kind} />;
   const picture = useHostPicture(f, src);
   if (f.thumbUrl) return <Thumb url={f.thumbUrl} thumbhash={f.thumbhash} fallback={icon} />;
   if (picture) return <Thumb url={picture} direct thumbhash={f.thumbhash} fallback={icon} />;
@@ -433,7 +434,10 @@ function Archives({ files }: { files: LocalFile[] }) {
       {files.map((f) => (
         <div key={f.id} className="row between gap archive-row">
           <span className="ellipsis" title={f.dest}>
-            📦 {f.name} {f.size ? <span className="muted small">· {formatBytes(f.size)}</span> : null}
+            <span className="archive-glyph">
+              <ArchiveGlyph />
+            </span>{" "}
+            {f.name} {f.size ? <span className="muted small">· {formatBytes(f.size)}</span> : null}
           </span>
           <span className="row gap">
             {done[f.id] && (

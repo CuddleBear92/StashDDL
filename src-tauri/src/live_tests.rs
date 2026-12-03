@@ -1399,6 +1399,10 @@ mod mega_folder {
         for f in &files {
             println!("{} {:?}", f.name, f.size);
         }
-        assert!(!files.is_empty());
+        // "Full Alt (4K)" carries two keys, and the first one isn't this folder's.
+        assert_eq!(files.len(), 8);
+        assert!(files
+            .iter()
+            .any(|f| f.name == "Shion 047 Full Alt (4K) EVILBAKA.mp4"));
     }
 }

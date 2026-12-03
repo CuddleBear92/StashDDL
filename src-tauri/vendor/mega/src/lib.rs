@@ -923,70 +923,59 @@ impl Client {
                                 continue;
                             };
 
-                            let Some(mut file_key) = file_key.split('/').find_map(|key| {
-                                let (_, file_key) = key.split_once(':')?;
-
-                                if file_key.len() >= 44 {
-                                    // Keys bigger than this size are using RSA instead of AES.
-                                    // We don't support this as of right now.
-                                    todo!();
+                            // A node can carry several keys ("h1:k1/h2:k2"), one per
+                            // share it's in; only the one for this folder's share
+                            // opens it. Try each until the attributes decrypt.
+                            let mut found = None;
+                            for key in file_key.split('/') {
+                                let Some((_, key)) = key.split_once(':') else {
+                                    continue;
+                                };
+                                // Keys this long are RSA-encrypted, which a public
+                                // folder link can't open.
+                                if key.len() >= 44 {
+                                    continue;
                                 }
-
-                                let mut file_key = BASE64_URL_SAFE_NO_PAD.decode(file_key).ok()?;
-
+                                let Ok(mut file_key) = BASE64_URL_SAFE_NO_PAD.decode(key) else {
+                                    continue;
+                                };
                                 // File keys are 32 bytes and folder keys are 16 bytes.
-                                // Other sizes are considered invalid.
                                 if (file.kind.is_file() && file_key.len() != FILE_KEY_SIZE)
                                     || (!file.kind.is_file() && file_key.len() != FOLDER_KEY_SIZE)
                                 {
-                                    return None;
+                                    continue;
                                 }
-
-                                // TODO: MEGA includes in its web client a check to see if both halves of `file_key`
-                                //       are identical to each other. This is apparently done to prevent an attacker from
-                                //       being able to produce an all-zeroes AES key (by XOR-ing the two halves after EBC decryption).
-                                //       It's a bit unclear what we should do in our specific case, so it isn't yet implemented here.
-                                //
-                                //       Here would be how to implement such a check:
-                                //       ```
-                                //       if !self.state.allow_null_keys {
-                                //           let (fst, snd) = file_key.split_at(16);
-                                //           if fst == snd {
-                                //               return None;
-                                //           }
-                                //       }
-                                //       ```
-
                                 utils::decrypt_ebc_in_place(&node_key, &mut file_key);
-                                Some(file_key)
-                            }) else {
-                                continue;
-                            };
 
-                            let (aes_key, aes_iv, condensed_mac) = if file.kind.is_file() {
-                                utils::unmerge_key_mac(&mut file_key);
+                                let (aes_key, aes_iv, condensed_mac): ([u8; 16], _, _) =
+                                    if file.kind.is_file() {
+                                        utils::unmerge_key_mac(&mut file_key);
+                                        let (aes_key, rest) = file_key.split_at(16);
+                                        let (aes_iv, condensed_mac) = rest.split_at(8);
+                                        (
+                                            aes_key.try_into().unwrap(),
+                                            aes_iv.try_into().ok(),
+                                            condensed_mac.try_into().ok(),
+                                        )
+                                    } else {
+                                        (file_key.as_slice().try_into().unwrap(), None, None)
+                                    };
 
-                                let (aes_key, rest) = file_key.split_at(16);
-                                let (aes_iv, condensed_mac) = rest.split_at(8);
-
-                                (
-                                    aes_key.try_into().unwrap(),
-                                    aes_iv.try_into().ok(),
-                                    condensed_mac.try_into().ok(),
-                                )
-                            } else {
-                                (file_key.try_into().unwrap(), None, None)
-                            };
-
-                            // Skip a node whose attributes don't open with the
-                            // folder's key instead of failing the whole folder.
-                            let Ok(attrs) = BASE64_URL_SAFE_NO_PAD
-                                .decode(&file.attr)
-                                .map_err(crate::Error::from)
-                                .and_then(|mut buffer| {
-                                    NodeAttributes::decrypt_and_unpack(&aes_key, buffer.as_mut_slice())
-                                })
-                            else {
+                                let Ok(attrs) = BASE64_URL_SAFE_NO_PAD
+                                    .decode(&file.attr)
+                                    .map_err(crate::Error::from)
+                                    .and_then(|mut buffer| {
+                                        NodeAttributes::decrypt_and_unpack(&aes_key, buffer.as_mut_slice())
+                                    })
+                                else {
+                                    continue;
+                                };
+                                found = Some((aes_key, aes_iv, condensed_mac, attrs));
+                                break;
+                            }
+                            // None of its keys open it: skip the node rather than
+                            // fail the whole folder.
+                            let Some((aes_key, aes_iv, condensed_mac, attrs)) = found else {
                                 continue;
                             };
 

@@ -177,6 +177,10 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .local-badge { position: absolute; top: 6px; right: 6px; z-index: 1; }
 .gallery-caption { padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .file-icon { font-size: 34px; }
+.file-glyph { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
+.file-glyph.archive { color: var(--warn); }
+.file-ext { font-size: 13px; font-weight: 600; letter-spacing: 0.06em; }
+.archive-glyph { display: inline-flex; vertical-align: -3px; color: var(--warn); }
 .post-body { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 20px; line-height: 1.6; overflow-wrap: anywhere; }
 .post-body.pre { white-space: pre-wrap; }
 .post-body img { max-width: 100%; height: auto; border-radius: 6px; }
