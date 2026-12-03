@@ -197,6 +197,15 @@ export interface SiteLimits {
   apiGapMs: number;
 }
 
+/** Result of following one site's favorites on another site. */
+export interface CrossImport {
+  checked: number;
+  found: number;
+  followed: number;
+  missing: string[];
+  failed: string[];
+}
+
 export interface FavoriteCreator {
   creator: Creator;
   followed: boolean;
@@ -498,6 +507,10 @@ export const api = {
   refreshFavorites: (siteId?: SiteId) => invoke<void>("refresh_favorites", { siteId: siteId ?? null }),
   favoriteCreators: (includeFollowed = false) => invoke<FavoriteCreator[]>("favorite_creators_list", { includeFollowed }),
   favoritePosts: () => invoke<LibraryPost[]>("favorite_posts_list"),
+  /** The same creator on the other sites (matched by the platform's own ID or vanity name). */
+  creatorCounterparts: (r: Ref) => invoke<Creator[]>("creator_counterparts", r),
+  crossFollowFavorites: (from: SiteId, to: SiteId, backfill: boolean) =>
+    invoke<CrossImport>("cross_follow_favorites", { from, to, backfill }),
   followAllFavorites: (backfill: boolean) => invoke<number>("follow_all_favorites", { backfill }),
   downloadFavoritePosts: () => invoke<number>("download_favorite_posts"),
   storageInfo: () => invoke<StorageInfo>("storage_info"),

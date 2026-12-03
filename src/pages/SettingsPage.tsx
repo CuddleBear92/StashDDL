@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
@@ -247,8 +248,8 @@ export function SettingsPage() {
               <button
                 className="btn"
                 disabled={switchMode.isPending}
-                onClick={() =>
-                  confirm(
+                onClick={async () =>
+                  await ask(
                     storage.data!.portable
                       ? "Copy your library and settings to the system app-data folder and restart? The portable data folder is left in place."
                       : "Copy your library and settings next to the app and restart in portable mode? This creates a 'portable' file and a 'StashDDL-data' folder beside the app.",
@@ -275,7 +276,7 @@ export function SettingsPage() {
           Thumbnail cache limit (MB)
           <input type="number" min={100} value={s.thumbCacheMb} onChange={(e) => set("thumbCacheMb", +e.target.value)} />
         </label>
-        <button className="btn ghost" onClick={() => confirm("Clear the thumbnail and API caches?") && clear.mutate()}>
+        <button className="btn ghost" onClick={async () => await ask("Clear the thumbnail and API caches?") && clear.mutate()}>
           Clear cache
         </button>
       </section>

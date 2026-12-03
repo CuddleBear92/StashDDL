@@ -102,6 +102,13 @@ a location you choose.
   creator once a day by default (set in hours or days in Settings), pages back until it reaches posts
   it has already handled, and queues the new ones. Each creator keeps its own last-checked time, so
   restarting or updating the app doesn't check them all again.
+- **Across sites**: the same creator is found on the other sites that have them, service by service
+  (Patreon and Fanbox on Kemono and Pawchive; Patreon on cum.st; OnlyFans and Fansly on Coomer and
+  cum.st). A creator page links to them ("Also on"), and *Site favorites* can follow one site's
+  favorites (or cum.st bookmarks) on another, e.g. Coomer favorites on cum.st when Coomer's files are
+  down. Kemono, Pawchive and Coomer share IDs; cum.st is matched by the OnlyFans number (Coomer's
+  `public_id`), the Fansly ID, or the Patreon vanity name (Kemono uses the Patreon user ID, cum.st
+  the campaign ID). Matches are stored; creators not found are looked up again after a few days.
 - **Accounts**: log in to each site (Kemono, Coomer, cum.st and Pawchive).
 - **Site favorites** (My creators → ★ Site favorites): favorite creators and posts from every site
   you're logged in to, in one list, re-read every few hours. Follow creators one at a time or all at

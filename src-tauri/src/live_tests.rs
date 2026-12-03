@@ -1052,3 +1052,76 @@ mod logins {
         assert!(!onlyhaven::logged_in(&http, SiteId::Cumst).await.unwrap());
     }
 }
+
+mod crosssite {
+    use std::sync::Arc;
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::SiteId;
+
+    /// The same creator found on the other sites, every shared service.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn finds_the_same_creator_across_sites() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-cross-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        use SiteId::*;
+        let cases: &[(SiteId, &str, &str, SiteId, Option<&str>)] = &[
+            // Same IDs: Kemono <-> Pawchive (Patreon, Fanbox).
+            (Pawchive, "patreon", "84167799", Kemono, Some("84167799")),
+            (Kemono, "patreon", "84167799", Pawchive, Some("84167799")),
+            (Pawchive, "fanbox", "1386751", Kemono, Some("1386751")),
+            // Patreon by vanity name: user ID <-> campaign ID.
+            (Pawchive, "patreon", "144649089", Cumst, Some("12940122")),
+            (Cumst, "patreon", "12940122", Pawchive, Some("144649089")),
+            (Cumst, "patreon", "364802", Pawchive, Some("3295915")),
+            // Kemono calls EVILBAKA "ebaka": found through Pawchive's name.
+            (Cumst, "patreon", "9728757", Kemono, Some("84167799")),
+            // OnlyFans: Coomer's username <-> cum.st's number.
+            (Coomer, "onlyfans", "belledelphine", Cumst, Some("39058172")),
+            (Cumst, "onlyfans", "39058172", Coomer, Some("belledelphine")),
+            // Fansly: same IDs.
+            (
+                Cumst,
+                "fansly",
+                "510884658381070336",
+                Coomer,
+                Some("510884658381070336"),
+            ),
+            // Not a shared service.
+            (Kemono, "discord", "1", Cumst, None),
+        ];
+        for &(site, service, id, to, want) in cases {
+            let got = core.counterpart(site, service, id, to).await.unwrap();
+            println!(
+                "{site:?} {service} {id} -> {to:?}: {:?}",
+                got.as_ref().map(|c| (&c.id, &c.name))
+            );
+            assert_eq!(
+                got.map(|c| c.id).as_deref(),
+                want,
+                "{site:?} {service} {id} -> {to:?}"
+            );
+        }
+        // Cached both ways.
+        let back = core
+            .counterpart(Cumst, "patreon", "12940122", Pawchive)
+            .await
+            .unwrap();
+        assert_eq!(back.unwrap().id, "144649089");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

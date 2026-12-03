@@ -325,6 +325,26 @@ pub async fn profile(http: &Http, site: SiteId, service: &str, id: &str) -> Resu
     parse_creator(http, site, &v).ok_or(Error::NotFound)
 }
 
+/// The profile's `public_id`: for Patreon the creator's vanity name (what
+/// cum.st calls them), for Coomer's OnlyFans pages (keyed by username) the
+/// OnlyFans number (cum.st's ID).
+pub async fn public_id(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    id: &str,
+) -> Result<Option<String>> {
+    let url = api(
+        http,
+        site,
+        &format!("/{}/user/{}/profile", service, enc(id)),
+    );
+    let v = http
+        .get_json(site, &url, Some(Duration::from_secs(600)))
+        .await?;
+    Ok(s(&v, "public_id"))
+}
+
 pub async fn creator_posts(
     http: &Http,
     site: SiteId,

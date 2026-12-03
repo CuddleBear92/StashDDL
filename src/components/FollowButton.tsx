@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type SiteId } from "../lib/api";
 import { notify } from "./Toasts";
@@ -38,7 +39,7 @@ export function FollowButton({ site, service, creatorId }: { site: SiteId; servi
       <button
         className="btn following"
         title="Click to unfollow"
-        onClick={() => confirm("Unfollow this creator? Files already downloaded are kept.") && unfollow.mutate()}
+        onClick={async () => await ask("Unfollow this creator? Files already downloaded are kept.") && unfollow.mutate()}
         disabled={unfollow.isPending}
       >
         <span className="when-idle">✓ Following</span>

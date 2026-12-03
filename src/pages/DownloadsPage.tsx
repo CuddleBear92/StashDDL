@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { ask } from "../lib/ask";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -79,8 +80,8 @@ export function DownloadsPage() {
           <button
             className="btn ghost danger"
             disabled={!s || s.queued + s.active + s.paused + s.failed + s.done === 0}
-            onClick={() =>
-              confirm(
+            onClick={async () =>
+              await ask(
                 "Clear the whole download list?\n\nDownloads in progress or waiting are cancelled and their partial files deleted. " +
                   "Files that already finished stay on disk.\n\nPosts from followed creators that were cancelled this way won't be queued again by the automatic check; use “Download all” on the creator to get them back.",
               ) && act.mutate(() => api.clearDownloads("all"))

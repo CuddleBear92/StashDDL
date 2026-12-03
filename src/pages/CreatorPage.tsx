@@ -2,12 +2,12 @@ import { useState } from "react";
 import { useUrlState } from "../lib/urlState";
 import { useBackspace } from "../lib/useBackspace";
 import { useGoUp } from "../lib/nav";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, isDm, isTextOnly, ref, uniquePages, type Post, type PostNav } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
-import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
+import { creatorPath, isSiteId, siteUrl, useSite, useSites } from "../lib/site";
 import { formatDate, formatRelative } from "../lib/media";
 import { Thumb } from "../components/Thumb";
 import { PostCard } from "../components/PostCard";
@@ -47,6 +47,13 @@ export function CreatorPage() {
     },
   });
   const creator = useQuery({ queryKey: ["creator", site, service, creatorId], queryFn: () => api.creator(r) });
+  const sites = useSites();
+  const siteLabel = (id: string) => sites.data?.find((x) => x.id === id)?.label ?? id;
+  const elsewhere = useQuery({
+    queryKey: ["counterparts", site, service, creatorId],
+    queryFn: () => api.creatorCounterparts(r),
+    staleTime: 3600_000,
+  });
   const prefs = useQuery({ queryKey: ["creatorPrefs", site, service, creatorId], queryFn: () => api.creatorPrefs(r) });
   const setPrefs = useMutation({
     mutationFn: (p: { skipPreviewGifs: boolean }) => api.setCreatorPrefs(r, p),
@@ -154,6 +161,19 @@ export function CreatorPage() {
               {c && <> · updated {formatRelative(c.updated)}</>}
               {c?.indexed ? <> · indexed {formatDate(c.indexed)}</> : null}
             </div>
+            {!!elsewhere.data?.length && (
+              <div className="muted small also-on">
+                Also on:{" "}
+                {elsewhere.data.map((o, i) => (
+                  <span key={o.site}>
+                    {i > 0 && " · "}
+                    <Link className="link" to={`/c/${o.site}/${o.service}/${encodeURIComponent(o.id)}`} title={`${o.displayName || o.name} on ${siteLabel(o.site)}`}>
+                      {siteLabel(o.site)}
+                    </Link>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
           <div className="hero-actions">
             {!blacklisted.data && <FollowButton site={site} service={service} creatorId={creatorId} />}

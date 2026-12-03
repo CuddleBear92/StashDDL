@@ -1,0 +1,354 @@
+//! The same creator on several sites. Kemono, Pawchive and cum.st key
+//! creators by the platform's own ID (the Patreon, Fanbox or Fansly ID; cum.st
+//! also uses OnlyFans' number). Coomer keys OnlyFans creators by username and
+//! keeps the number in the profile's `public_id`.
+
+use std::sync::Arc;
+
+use r2d2_sqlite::rusqlite::{params, OptionalExtension};
+use serde::Serialize;
+use tauri::Emitter;
+
+use crate::core::Core;
+use crate::db::now;
+use crate::error::{Error, Result};
+use crate::sites::{kemono, onlyhaven, Creator, CreatorQuery, Family, SiteId};
+
+/// A miss is looked up again after this long (the creator may get archived).
+const RETRY_MISSES_AFTER: i64 = 3 * 86400;
+
+/// Result of following one site's favorites on another site.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossImport {
+    /// Favorites of a service the other site has.
+    pub checked: usize,
+    /// Of those, found on the other site.
+    pub found: usize,
+    /// Newly followed there.
+    pub followed: usize,
+    /// Names not found there.
+    pub missing: Vec<String>,
+    /// Names that couldn't be checked (site errors).
+    pub failed: Vec<String>,
+}
+
+/// Other sites that have `service`.
+pub fn sister_sites(site: SiteId, service: &str) -> Vec<SiteId> {
+    SiteId::ALL
+        .iter()
+        .copied()
+        .filter(|s| *s != site && s.services().contains(&service))
+        .collect()
+}
+
+impl Core {
+    /// A creator's profile straight from the site (no local fallback), so a
+    /// miss is a real miss.
+    async fn fetch_profile(&self, site: SiteId, service: &str, id: &str) -> Result<Creator> {
+        let c = match site.family() {
+            Family::Kemono => kemono::profile(&self.http, site, service, id).await?,
+            Family::OnlyHaven => onlyhaven::profile(&self.http, site, service, id).await?,
+        };
+        self.upsert_creators(std::slice::from_ref(&c))?;
+        Ok(c)
+    }
+
+    /// The creator on `to`, looked up on the sites (not cached).
+    ///
+    /// Kemono, Pawchive and Coomer share IDs. Between them and cum.st:
+    /// Fansly IDs are the same; OnlyFans is Coomer's username/`public_id`
+    /// number against cum.st's number/name; Patreon is the vanity name (the
+    /// Kemono-style `public_id`, cum.st's `name`), since Kemono uses the
+    /// Patreon user ID and cum.st the campaign ID.
+    async fn find_counterpart(
+        self: &Arc<Self>,
+        site: SiteId,
+        service: &str,
+        id: &str,
+        to: SiteId,
+    ) -> Result<Option<Creator>> {
+        if !to.services().contains(&service) || !site.services().contains(&service) {
+            return Ok(None);
+        }
+        let cumst = |s: SiteId| s.family() == Family::OnlyHaven;
+        if cumst(site) == cumst(to) || service == "fansly" || service == "fanbox" {
+            return self.lookup(to, service, id).await;
+        }
+        match (service, cumst(to)) {
+            // Coomer -> cum.st: the OnlyFans number.
+            ("onlyfans", true) => match kemono::public_id(&self.http, site, service, id).await? {
+                Some(n) if n.bytes().all(|b| b.is_ascii_digit()) => {
+                    self.lookup(to, service, &n).await
+                }
+                _ => Ok(None),
+            },
+            // cum.st -> Coomer: the username, if Coomer's number agrees.
+            ("onlyfans", false) => {
+                let name = self.name_on(site, service, id).await?;
+                let Some(c) = self.lookup(to, service, &name).await? else {
+                    return Ok(None);
+                };
+                Ok(
+                    match kemono::public_id(&self.http, to, service, &c.id).await? {
+                        Some(n) if n != id => None,
+                        _ => Some(c),
+                    },
+                )
+            }
+            // Kemono/Pawchive -> cum.st: search cum.st for the vanity name.
+            ("patreon", true) => {
+                let Some(vanity) = kemono::public_id(&self.http, site, service, id).await? else {
+                    return Ok(None);
+                };
+                let page = self
+                    .search_creators(
+                        to,
+                        CreatorQuery {
+                            offset: 0,
+                            limit: 20,
+                            q: Some(vanity.clone()),
+                            service: Some(service.into()),
+                            sort: None,
+                        },
+                    )
+                    .await?;
+                Ok(page
+                    .items
+                    .into_iter()
+                    .find(|c| c.service == service && c.name.eq_ignore_ascii_case(&vanity)))
+            }
+            // cum.st -> Kemono/Pawchive: creators of that name in the index,
+            // confirmed by their profile's vanity name.
+            ("patreon", false) => {
+                let me = match self.local_creator(site, service, id)? {
+                    Some(c) => c,
+                    None => self.fetch_profile(site, service, id).await?,
+                };
+                let (vanity, display) = (me.name, me.display_name);
+                if let Some(cid) = self
+                    .by_vanity(to, service, &vanity, display.as_deref())
+                    .await?
+                {
+                    return self.lookup(to, service, &cid).await;
+                }
+                // Kemono and Pawchive share IDs but not always names (Kemono
+                // may have an old one): found on the other one is found here.
+                for other in [SiteId::Kemono, SiteId::Pawchive] {
+                    if other == to || !other.services().contains(&service) {
+                        continue;
+                    }
+                    if let Some(cid) = self
+                        .by_vanity(other, service, &vanity, display.as_deref())
+                        .await?
+                    {
+                        return self.lookup(to, service, &cid).await;
+                    }
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// A Kemono-style site's Patreon creator with this vanity name: index
+    /// entries named like it, confirmed by their profile.
+    async fn by_vanity(
+        self: &Arc<Self>,
+        site: SiteId,
+        service: &str,
+        vanity: &str,
+        display: Option<&str>,
+    ) -> Result<Option<String>> {
+        self.ensure_index(site).await?;
+        let candidates: Vec<String> = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare(
+                "SELECT id FROM creators WHERE site = ?1 AND service = ?2
+                 AND (name = ?3 COLLATE NOCASE OR name = ?4 COLLATE NOCASE)
+                 ORDER BY favorited DESC LIMIT 5",
+            )?;
+            let rows = st.query_map(
+                params![site.as_str(), service, vanity, display.unwrap_or(vanity)],
+                |r| r.get::<_, String>(0),
+            )?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for cid in candidates {
+            let v = kemono::public_id(&self.http, site, service, &cid).await?;
+            if v.is_some_and(|v| v.eq_ignore_ascii_case(vanity)) {
+                return Ok(Some(cid));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The profile on `site`, or None when the site doesn't have them.
+    async fn lookup(&self, site: SiteId, service: &str, id: &str) -> Result<Option<Creator>> {
+        match self.fetch_profile(site, service, id).await {
+            Ok(c) => Ok(Some(c)),
+            Err(Error::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The creator's name on `site` (cum.st's is the platform username).
+    async fn name_on(&self, site: SiteId, service: &str, id: &str) -> Result<String> {
+        Ok(match self.local_creator(site, service, id)? {
+            Some(c) => c.name,
+            None => self.fetch_profile(site, service, id).await?.name,
+        })
+    }
+
+    /// The same creator on `to`, if it's there. Cached; misses are checked
+    /// again after a few days.
+    pub async fn counterpart(
+        self: &Arc<Self>,
+        site: SiteId,
+        service: &str,
+        id: &str,
+        to: SiteId,
+    ) -> Result<Option<Creator>> {
+        let cached: Option<(Option<String>, i64)> = self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT other_id, checked_at FROM creator_links
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND other_site = ?4",
+                params![site.as_str(), service, id, to.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match cached {
+            Some((Some(other), _)) => {
+                if let Some(c) = self.local_creator(to, service, &other)? {
+                    return Ok(Some(c));
+                }
+                if let Ok(c) = self.fetch_profile(to, service, &other).await {
+                    return Ok(Some(c));
+                }
+            }
+            Some((None, at)) if now() - at < RETRY_MISSES_AFTER => return Ok(None),
+            _ => {}
+        }
+        let found = self.find_counterpart(site, service, id, to).await?;
+        let other = found.as_ref().map(|c| c.id.clone());
+        let conn = self.db.conn()?;
+        let save = |a: SiteId, a_id: &str, b: SiteId, b_id: Option<&str>| {
+            conn.execute(
+                "INSERT OR REPLACE INTO creator_links (site, service, creator_id, other_site, other_id, checked_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![a.as_str(), service, a_id, b.as_str(), b_id, now()],
+            )
+        };
+        save(site, id, to, other.as_deref())?;
+        // A match works both ways.
+        if let Some(o) = &other {
+            save(to, o, site, Some(id))?;
+        }
+        Ok(found)
+    }
+
+    /// The creator on every other site that has them.
+    pub async fn counterparts(
+        self: &Arc<Self>,
+        site: SiteId,
+        service: &str,
+        id: &str,
+    ) -> Vec<Creator> {
+        let mut out = Vec::new();
+        for to in sister_sites(site, service) {
+            if !self.settings().site_enabled(to) {
+                continue;
+            }
+            match self.counterpart(site, service, id, to).await {
+                Ok(Some(c)) => out.push(c),
+                Ok(None) => {}
+                Err(e) => log::info!("{} on {}: {e}", id, to.as_str()),
+            }
+        }
+        out
+    }
+
+    /// Follow the favorites (or bookmarks) of `from` on `to`, matched by the
+    /// platform's own ID, service by service. Progress is reported as a job.
+    pub async fn cross_follow_favorites(
+        self: &Arc<Self>,
+        from: SiteId,
+        to: SiteId,
+        backfill: bool,
+    ) -> Result<CrossImport> {
+        let favorites: Vec<Creator> = self
+            .favorite_creator_list(Some(from), true)?
+            .into_iter()
+            .map(|f| f.creator)
+            .filter(|c| to.services().contains(&c.service.as_str()))
+            .collect();
+        let key = format!("cross:{}:{}", from.as_str(), to.as_str());
+        let (from_l, to_l) = (from.label(), to.label());
+        let mut r = CrossImport {
+            checked: favorites.len(),
+            ..Default::default()
+        };
+        for (i, c) in favorites.iter().enumerate() {
+            self.emit_job(
+                "cross",
+                key.clone(),
+                format!(
+                    "{from_l} favorites → {to_l}: checking {}/{} ({})…",
+                    i + 1,
+                    favorites.len(),
+                    c.name
+                ),
+                false,
+            );
+            let name = c.display_name.clone().unwrap_or_else(|| c.name.clone());
+            match self.counterpart(from, &c.service, &c.id, to).await {
+                Ok(Some(o)) => {
+                    r.found += 1;
+                    if !self.is_subscribed(to, &o.service, &o.id)?
+                        && self
+                            .subscribe(to, &o.service, &o.id, backfill, true)
+                            .await
+                            .is_ok()
+                    {
+                        r.followed += 1;
+                    }
+                }
+                Ok(None) => r.missing.push(name),
+                Err(e) => {
+                    log::info!("{} on {}: {e}", c.id, to.as_str());
+                    r.failed.push(name);
+                }
+            }
+        }
+        let mut msg = format!(
+            "{from_l} favorites → {to_l}: {} of {} found, {} newly followed",
+            r.found, r.checked, r.followed
+        );
+        if !r.failed.is_empty() {
+            msg += &format!(", {} couldn't be checked (try again later)", r.failed.len());
+        }
+        self.emit_job("cross", key, msg, true);
+        let _ = self.app.emit("favorites-changed", ());
+        Ok(r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sister_sites_share_the_service() {
+        assert_eq!(
+            sister_sites(SiteId::Coomer, "onlyfans"),
+            vec![SiteId::Cumst]
+        );
+        let mut p = sister_sites(SiteId::Kemono, "patreon");
+        p.sort_by_key(|s| s.as_str());
+        assert_eq!(p, vec![SiteId::Cumst, SiteId::Pawchive]);
+        assert!(sister_sites(SiteId::Kemono, "discord").is_empty());
+        assert_eq!(sister_sites(SiteId::Cumst, "fansly"), vec![SiteId::Coomer]);
+    }
+}

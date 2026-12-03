@@ -731,6 +731,34 @@ pub async fn resolve_links(
     Ok(out)
 }
 
+/// The same creator on the other sites that have them (matched by the
+/// platform's own ID).
+#[tauri::command]
+pub async fn creator_counterparts(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<Vec<Creator>> {
+    Ok(core
+        .inner()
+        .counterparts(site(&site_id)?, &service, &creator_id)
+        .await)
+}
+
+/// Follow one site's favorites (or cum.st bookmarks) on another site.
+#[tauri::command]
+pub async fn cross_follow_favorites(
+    core: S<'_>,
+    from: String,
+    to: String,
+    backfill: bool,
+) -> Result<crate::crosssite::CrossImport> {
+    core.inner()
+        .cross_follow_favorites(site(&from)?, site(&to)?, backfill)
+        .await
+}
+
 // ---- site favorites ------------------------------------------------------------------------
 
 #[tauri::command]

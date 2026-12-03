@@ -1,5 +1,6 @@
 mod commands;
 mod core;
+mod crosssite;
 mod db;
 mod deeplink;
 mod devalue;
@@ -201,6 +202,8 @@ pub fn run() {
             commands::update_subscription,
             commands::sync_subscription,
             commands::sync_all,
+            commands::creator_counterparts,
+            commands::cross_follow_favorites,
             commands::get_accounts,
             commands::login,
             commands::logout,

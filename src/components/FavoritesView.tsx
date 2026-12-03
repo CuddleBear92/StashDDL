@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { ask } from "../lib/ask";
 import { Link } from "react-router-dom";
 import { useLinkState } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, ref, type FavoriteCreator, type Post } from "../lib/api";
+import { api, ref, type CrossImport, type FavoriteCreator, type Post, type SiteId } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
 import { formatRelative } from "../lib/media";
 import { useSites } from "../lib/site";
@@ -39,6 +40,31 @@ export function FavoritesView() {
     onSettled: refresh,
     onError: (e) => notify(String(e), "err"),
   });
+  // Every favorite, followed or not, for following them on other sites.
+  const everyFav = useQuery({ queryKey: ["favoriteCreators", "all"], queryFn: () => api.favoriteCreators(true) });
+  const pairs = useMemo(() => {
+    const out: { from: SiteId; to: SiteId; count: number; services: string[] }[] = [];
+    const enabled = (sites.data ?? []).filter((x) => x.enabled);
+    for (const a of enabled) {
+      const mine = (everyFav.data ?? []).filter((f) => f.creator.site === a.id);
+      for (const b of enabled) {
+        if (b.id === a.id) continue;
+        const shared = mine.filter((f) => b.services.includes(f.creator.service));
+        if (shared.length) {
+          out.push({ from: a.id, to: b.id, count: shared.length, services: [...new Set(shared.map((f) => f.creator.service))] });
+        }
+      }
+    }
+    return out;
+  }, [sites.data, everyFav.data]);
+  const [crossResult, setCrossResult] = useState<{ from: SiteId; to: SiteId; r: CrossImport } | null>(null);
+  const cross = useMutation({
+    mutationFn: async (p: { from: SiteId; to: SiteId }) => ({ ...p, r: await api.crossFollowFavorites(p.from, p.to, backfill) }),
+    onSuccess: (res) => setCrossResult(res),
+    onSettled: refresh,
+    onError: (e) => notify(String(e), "err"),
+  });
+
   const reload = useMutation({
     mutationFn: () => api.refreshFavorites(),
     onSettled: refresh,
@@ -109,8 +135,8 @@ export function FavoritesView() {
             <button
               className="btn primary"
               disabled={favCreators.length === 0 || act.isPending}
-              onClick={() =>
-                confirm(
+              onClick={async () =>
+                await ask(
                   `Follow all ${favCreators.length} favorite creators${backfill ? " and download everything they've posted" : ""}?`,
                 ) &&
                 act.mutate(async () => {
@@ -126,6 +152,55 @@ export function FavoritesView() {
               also download their existing posts (can be very large)
             </label>
           </div>
+          {pairs.length > 0 && (
+            <div className="card stack cross-sites">
+              <div className="small">
+                <b>Follow on another site</b>
+                <span className="muted">
+                  {" "}
+                  — the same creators on a site that has them too (Patreon to Patreon, OnlyFans to OnlyFans...), matched by
+                  their ID or name on the platform. Handy when a site's files are down. Uses the "also download" choice above.
+                </span>
+              </div>
+              <div className="row gap wrap">
+                {pairs.map((p) => (
+                  <button
+                    key={`${p.from}>${p.to}`}
+                    className="btn small"
+                    disabled={cross.isPending}
+                    title={`${p.count} ${label(p.from)} favorites of ${p.services.join(", ")}`}
+                    onClick={async () =>
+                      await ask(
+                        `Look up your ${p.count} ${label(p.from)} favorites (${p.services.join(", ")}) on ${label(p.to)} and follow the ones it has${backfill ? ", downloading everything they've posted" : ""}?`,
+                      ) && cross.mutate(p)
+                    }
+                  >
+                    {cross.isPending && cross.variables?.from === p.from && cross.variables?.to === p.to && <span className="spinner" />}
+                    {label(p.from)} → {label(p.to)} ({p.count})
+                  </button>
+                ))}
+              </div>
+              {crossResult && (
+                <div className="small">
+                  {label(crossResult.from)} → {label(crossResult.to)}: {crossResult.r.found} of {crossResult.r.checked} found,{" "}
+                  {crossResult.r.followed} newly followed.
+                  {crossResult.r.missing.length > 0 && (
+                    <details>
+                      <summary className="muted">
+                        {crossResult.r.missing.length} not on {label(crossResult.to)}
+                      </summary>
+                      <div className="muted">{crossResult.r.missing.join(", ")}</div>
+                    </details>
+                  )}
+                  {crossResult.r.failed.length > 0 && (
+                    <div className="err">
+                      {crossResult.r.failed.length} couldn't be checked (site errors), try again later: {crossResult.r.failed.join(", ")}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           {creators.data && favCreators.length === 0 && (
             <div className="empty">
               {loggedIn.length ? "Every favorite creator is already followed." : "No favorites read yet."}

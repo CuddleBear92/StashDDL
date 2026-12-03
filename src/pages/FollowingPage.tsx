@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { ask } from "../lib/ask";
 import { useUrlState } from "../lib/urlState";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -101,14 +102,14 @@ export function FollowingPage() {
     </button>
   );
 
-  const toggleFollow = (c: ManagedCreator, follow: boolean) => {
+  const toggleFollow = async (c: ManagedCreator, follow: boolean) => {
     const r = ref(c.site, c.service, c.creatorId);
     if (follow) {
       act.mutate(async () => {
         await api.subscribe(r, false);
         notify(`Following ${c.name}. New posts will download.`);
       });
-    } else if (confirm(`Unfollow ${c.name}? Files already downloaded are kept.`)) {
+    } else if (await ask(`Unfollow ${c.name}? Files already downloaded are kept.`)) {
       act.mutate(() => api.unsubscribe(r));
     }
   };

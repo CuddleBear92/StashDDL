@@ -656,7 +656,7 @@ impl Core {
     }
 
     /// Make sure the local index exists; refresh in the background when stale.
-    async fn ensure_index(self: &Arc<Self>, site: SiteId) -> Result<()> {
+    pub(crate) async fn ensure_index(self: &Arc<Self>, site: SiteId) -> Result<()> {
         let at = self.index_refreshed_at(site)?;
         if at == 0 {
             self.refresh_index(site).await?;
