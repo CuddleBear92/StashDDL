@@ -69,11 +69,9 @@ jobs:
           - name: windows
             platform: windows-latest
             args: ""
-          # macOS is paused: its runner takes far longer than the others and
-          # holds up every release. Uncomment to build it again.
-          # - name: macos
-          #   platform: macos-latest
-          #   args: "--target universal-apple-darwin"
+          - name: macos
+            platform: macos-latest
+            args: "--target universal-apple-darwin"
           - name: linux
             platform: ubuntu-22.04
             args: ""
