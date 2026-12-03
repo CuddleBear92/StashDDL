@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useBackspace, canGoBack } from "../lib/useBackspace";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, externalHost, isArchiveName, isDm, ref, type LocalFile } from "../lib/api";
+import { api, externalHost, isArchiveName, isDm, ref, isTextOnly, type LocalFile, type MediaFile, type PostNav } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
 import { useTauriEvent } from "../lib/events";
@@ -82,40 +82,74 @@ export function PostPage() {
       ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality }
       : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash };
   });
+  // What can show a file's picture without a thumbnail: the downloaded
+  // copy, or the file itself where the host serves it directly (not MEGA
+  // or Google Drive, whose links are pages or encrypted).
+  const previewSrc = (f: MediaFile): string | null => {
+    const l = localByUrl.get(f.url);
+    if (l) return localSrc(l.id);
+    const host = externalHost(f.url);
+    return !host || host === "catbox" ? f.url : null;
+  };
   // A post of one to three pictures or videos shows them large instead of
   // as a grid of small thumbnails.
   const featured = !!p && p.files.length > 0 && p.files.length <= 3 && p.files.every((f) => f.kind === "image" || f.kind === "video");
   const postLink = (id: string) => `/p/${site}/${service}/${encodeURIComponent(creatorId)}/${encodeURIComponent(id)}`;
+  // Newer/older posts: from the list the creator page showed (its search
+  // and filters) when it passed one, else the site's own order.
+  const location = useLocation();
+  const postNav = (location.state as { postNav?: PostNav } | null)?.postNav;
+  const listIdx = postNav?.ids ? postNav.ids.indexOf(postId) : -1;
+  const inList = listIdx >= 0;
+  const newerId = inList ? (postNav!.ids![listIdx - 1] ?? null) : (p?.prevId ?? null);
+  const olderId = inList ? (postNav!.ids![listIdx + 1] ?? null) : (p?.nextId ?? null);
   // Moving between posts replaces this history entry, so Backspace still
-  // goes straight back to the creator page. `view` opens the next post's
-  // viewer at its first ("0") or last ("last") file.
-  const goPost = (id: string, view?: "0" | "last") =>
-    nav(postLink(id) + (view ? `?view=${view}` : ""), { replace: true });
+  // goes straight back to the creator page. `view` opens the viewer on the
+  // new post, at the end it was entered from.
+  const goPost = (id: string, dir: "newer" | "older", view = false) =>
+    nav(`${postLink(id)}?dir=${dir}${view ? "&view=1" : ""}`, { replace: true, state: location.state });
   // A new post starts with the viewer closed unless asked to open it
   // (declared first so the opening below wins).
   useEffect(() => setViewing(null), [postId]);
   const [sp, setSp] = useSearchParams();
-  const openAt = sp.get("view");
+  const dir = sp.get("dir") as "newer" | "older" | null;
+  const openViewer = sp.get("view") === "1";
   useEffect(() => {
-    if (openAt == null || !p || p.id !== postId) return;
-    if (items.length) {
-      setViewing(openAt === "last" ? items.length - 1 : 0);
-      setSp({}, { replace: true });
+    if (!dir || !p || p.id !== postId) return;
+    // Keep going past posts with nothing to view (in the viewer), and past
+    // text-only posts when the creator page hides them.
+    const skip = (openViewer && items.length === 0) || (!inList && !!postNav?.skipText && isTextOnly(p));
+    const onward = dir === "newer" ? newerId : olderId;
+    if (skip && onward) {
+      goPost(onward, dir, openViewer);
       return;
     }
-    // Nothing to view here (a text post): keep going the same way.
-    const onward = openAt === "last" ? p.prevId : p.nextId;
-    if (onward) goPost(onward, openAt === "last" ? "last" : "0");
-    else setSp({}, { replace: true });
-  }, [openAt, p, postId, items.length, setSp]);
+    if (openViewer && items.length) setViewing(dir === "newer" ? items.length - 1 : 0);
+    setSp({}, { replace: true, state: location.state });
+  }, [dir, openViewer, p, postId, items.length]);
+  // ←/→ move between posts here too, as they do in the viewer.
+  useEffect(() => {
+    if (viewing != null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      if (e.key === "ArrowLeft" && newerId) goPost(newerId, "newer");
+      else if (e.key === "ArrowRight" && olderId) goPost(olderId, "older");
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
   // While viewing, fetch the neighbouring posts so moving on is instant.
   const qc = useQueryClient();
   useEffect(() => {
     if (viewing == null || !p) return;
-    for (const id of [p.prevId, p.nextId]) {
+    for (const id of [newerId, olderId]) {
       if (id) qc.prefetchQuery({ queryKey: ["post", site, service, creatorId, id], queryFn: () => api.post(r, id) });
     }
-  }, [viewing != null, p?.prevId, p?.nextId]);
+  }, [viewing != null, newerId, olderId]);
 
   return (
     <div className="page post-page">
@@ -123,10 +157,10 @@ export function PostPage() {
         <Link to={`/c/${site}/${service}/${encodeURIComponent(creatorId)}`}>← {p?.creatorName ?? creatorId}</Link>
         <div className="row gap">
           {/* The API's "prev" is the newer post. */}
-          <button className="btn ghost" disabled={!p?.prevId} onClick={() => p?.prevId && goPost(p.prevId)}>
+          <button className="btn ghost" disabled={!newerId} onClick={() => newerId && goPost(newerId, "newer")}>
             ‹ Newer
           </button>
-          <button className="btn ghost" disabled={!p?.nextId} onClick={() => p?.nextId && goPost(p.nextId)}>
+          <button className="btn ghost" disabled={!olderId} onClick={() => olderId && goPost(olderId, "older")}>
             Older ›
           </button>
         </div>
@@ -198,7 +232,8 @@ export function PostPage() {
                   title={f.name}
                 >
                   <FeatureMedia
-                    full={f.kind === "image" ? items[i].src : null}
+                    full={f.kind === "image" ? previewSrc(f) : null}
+                    videoSrc={f.kind === "video" && !f.thumbUrl ? previewSrc(f) : null}
                     thumb={f.thumbUrl}
                     thumbhash={f.thumbhash}
                     width={f.width}
@@ -216,11 +251,7 @@ export function PostPage() {
             <div className="gallery">
               {p.files.map((f, i) => (
                 <button key={f.url} className={`gallery-item kind-${f.kind}`} onClick={() => setViewing(i)}>
-                  <Thumb
-                    url={f.thumbUrl}
-                    thumbhash={f.thumbhash}
-                    fallback={<span className="file-icon">{f.kind === "video" ? "▶" : f.kind === "audio" ? "♪" : "📄"}</span>}
-                  />
+                  <FileThumb f={f} src={previewSrc(f)} />
                   {externalHost(f.url) && (
                     <span className="badge accent host-badge" title={`Linked from the post, hosted on ${externalHost(f.url)}`}>
                       {externalHost(f.url)}
@@ -283,12 +314,27 @@ export function PostPage() {
           index={viewing}
           onIndex={setViewing}
           onClose={() => setViewing(null)}
-          onPrevPost={p?.prevId ? () => goPost(p.prevId!, "last") : undefined}
-          onNextPost={p?.nextId ? () => goPost(p.nextId!, "0") : undefined}
+          onPrevPost={newerId ? () => goPost(newerId, "newer", true) : undefined}
+          onNextPost={olderId ? () => goPost(olderId, "older", true) : undefined}
         />
       )}
     </div>
   );
+}
+
+/** A gallery tile's picture: the site's thumbnail, else the file itself
+ * (a video shows a frame from near its start). */
+function FileThumb({ f, src }: { f: MediaFile; src: string | null }) {
+  const icon = <span className="file-icon">{f.kind === "video" ? "▶" : f.kind === "audio" ? "♪" : "📄"}</span>;
+  if (f.thumbUrl) return <Thumb url={f.thumbUrl} thumbhash={f.thumbhash} fallback={icon} />;
+  if (src && f.kind === "image") return <Thumb url={src} direct thumbhash={f.thumbhash} fallback={icon} />;
+  if (src && f.kind === "video")
+    return (
+      <div className="thumb">
+        <video src={`${src}#t=1`} preload="metadata" muted playsInline />
+      </div>
+    );
+  return <Thumb url={null} thumbhash={f.thumbhash} fallback={icon} />;
 }
 
 /** Downloaded archives of a post, with Extract (using the post's passwords). */

@@ -4,7 +4,7 @@ import { canGoBack, useBackspace } from "../lib/useBackspace";
 import { useParams, useNavigate } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, isDm, isTextOnly, ref, uniquePages, type Post } from "../lib/api";
+import { api, isDm, isTextOnly, ref, uniquePages, type Post, type PostNav } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
 import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
 import { formatDate, formatRelative } from "../lib/media";
@@ -90,6 +90,14 @@ export function CreatorPage() {
     ? new Map(libItems.filter((lp) => lp.state).map((lp) => [lp.post.id, lp.state!]))
     : onlineStates;
   const active = downloadedOnly ? libPosts : posts;
+  // Opened posts move through this same list when it's filtered; with only
+  // "Hide text-only" on, through the site's order minus text-only posts.
+  const filtered = !!search || !!mediaType || downloadedOnly || dms;
+  const postNav: PostNav | undefined = filtered
+    ? { ids: items.map((p) => p.id) }
+    : hideText
+      ? { skipText: true }
+      : undefined;
 
   const dlAll = useMutation({
     mutationFn: () => api.downloadCreator(r),
@@ -218,7 +226,7 @@ export function CreatorPage() {
       )}
       <div className="grid posts">
         {items.map((p) => (
-          <PostCard key={p.id} post={p} state={states.get(p.id)} onDownload={(p) => dlPost.mutate(p)} />
+          <PostCard key={p.id} post={p} state={states.get(p.id)} onDownload={(p) => dlPost.mutate(p)} postNav={postNav} />
         ))}
       </div>
       {!active.isLoading && items.length === 0 && (

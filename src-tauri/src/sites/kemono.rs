@@ -112,7 +112,8 @@ fn parse_file(http: &Http, site: SiteId, f: &Value) -> Option<MediaFile> {
     // Deferred files (Pawchive) have no stored copy; the post detail gives a
     // signed, expiring download link instead.
     if f.get("deferred").and_then(|v| v.as_bool()).unwrap_or(false) {
-        let url = s(f, "temp_download_url")?;
+        // Called `temp_url` since December 2026 (with `temp_expires`).
+        let url = s(f, "temp_url").or_else(|| s(f, "temp_download_url"))?;
         let name = s(f, "name").unwrap_or_else(|| "file".into());
         return Some(MediaFile {
             alternates: vec![],
@@ -219,6 +220,7 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
             a.iter()
                 .filter(|f| {
                     f.get("deferred").and_then(|d| d.as_bool()).unwrap_or(false)
+                        && s(f, "temp_url").is_none()
                         && s(f, "temp_download_url").is_none()
                 })
                 .count() as i64

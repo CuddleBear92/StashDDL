@@ -95,6 +95,14 @@ export type ExtractOutcome =
 export const isDm = (id: string) => id.startsWith("dm-");
 
 /** A post with no images, videos or other files. */
+/** How a post page moves to newer/older posts, handed over by the page that
+ * listed it: `ids` is the list as shown there (newest first); `skipText`
+ * skips text-only posts in the site's own order. */
+export interface PostNav {
+  ids?: string[];
+  skipText?: boolean;
+}
+
 export function isTextOnly(p: Post): boolean {
   return p.files.length === 0 && !p.unlistedFiles && !p.coverUrl;
 }

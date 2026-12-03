@@ -252,6 +252,15 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             drop(conn);
             core.record_in_library(job.id)?;
         }
+        // Another host's copy of a file the post already has.
+        Err(Error::Duplicate(existing)) => {
+            drop(conn);
+            log::info!(
+                "download {}: same file as {existing}; not kept twice",
+                job.id
+            );
+            core.record_duplicate(job.id, &existing)?;
+        }
         // Paused or removed by the user: the command already set the status.
         Err(_) if cancelled => {
             record_partial(&conn, job);
@@ -803,7 +812,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             .map(|m| m.len())
             .unwrap_or(0);
         if src.size.is_some_and(|s| s > 0 && start >= s) {
-            return finalize(job, &part, None).await;
+            return finish_external(core, job, &part).await;
         }
         let resp = match src.request(&core.http, start).send().await {
             Ok(r) => r,
@@ -825,7 +834,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
         }
         if status.as_u16() == 416 && start > 0 {
             if src.size == Some(start) {
-                return finalize(job, &part, None).await;
+                return finish_external(core, job, &part).await;
             }
             let _ = tokio::fs::remove_file(&part).await;
             continue;
@@ -869,6 +878,50 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             params![job.id, total, start as i64],
         )?;
         let _ = core.app.emit("download-status", job.id);
+        let mut decrypt = src.mega.as_ref().map(|k| k.at(start));
+        let mut stream = resp.bytes_stream();
+        // A fresh download the same size as a file the post already has
+        // (the same upload on another host): compare the start of both and
+        // stop early when they match.
+        let mut prefix: Vec<u8> = Vec::new();
+        let mut dropped: Option<String> = None;
+        if let (0, Some(t)) = (start, total.filter(|t| *t > 0)) {
+            let dest = job.dest.to_string_lossy();
+            let same = core.same_size_in_post(
+                &job.site,
+                &job.service,
+                &job.creator_id,
+                &job.post_id,
+                t,
+                &dest,
+            )?;
+            if !same.is_empty() {
+                let want = (t as usize).min(PREFIX_CHECK);
+                while prefix.len() < want {
+                    match stream.next().await {
+                        Some(Ok(chunk)) => {
+                            let mut buf = chunk.to_vec();
+                            if let Some(d) = decrypt.as_mut() {
+                                crate::external::decrypt(d, &mut buf);
+                            }
+                            prefix.extend_from_slice(&buf);
+                        }
+                        Some(Err(e)) => {
+                            dropped = Some(e.to_string());
+                            break;
+                        }
+                        None => break,
+                    }
+                }
+                if prefix.len() >= want {
+                    for other in &same {
+                        if file_starts_with(Path::new(&other.dest), &prefix[..want]).await {
+                            return Err(Error::Duplicate(other.dest.clone()));
+                        }
+                    }
+                }
+            }
+        }
         let file = tokio::fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -877,13 +930,14 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             .open(&part)
             .await?;
         let mut out = tokio::io::BufWriter::with_capacity(1 << 20, file);
-        let mut decrypt = src.mega.as_ref().map(|k| k.at(start));
-        let mut stream = resp.bytes_stream();
-        let mut done = start as i64;
+        out.write_all(&prefix).await?;
+        let mut done = start as i64 + prefix.len() as i64;
         let (mut last_emit, mut last_save) = (Instant::now(), Instant::now());
         let mut window = (Instant::now(), done);
-        let mut dropped: Option<String> = None;
-        while let Some(chunk) = stream.next().await {
+        while dropped.is_none() {
+            let Some(chunk) = stream.next().await else {
+                break;
+            };
             if cancel.load(Ordering::Relaxed) {
                 out.flush().await?;
                 return Err(Error::other("cancelled"));
@@ -938,7 +992,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             ));
         }
         let Some(reason) = dropped else {
-            return finalize(job, &part, None).await;
+            return finish_external(core, job, &part).await;
         };
         stalls = if done as u64 > start { 0 } else { stalls + 1 };
         log::info!(
@@ -952,6 +1006,71 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
         }
         tokio::time::sleep(Duration::from_secs(1 + stalls as u64)).await;
     }
+}
+
+/// How much of a same-size file is compared before downloading the rest.
+const PREFIX_CHECK: usize = 1 << 20;
+
+async fn file_starts_with(path: &Path, bytes: &[u8]) -> bool {
+    let Ok(mut f) = tokio::fs::File::open(path).await else {
+        return false;
+    };
+    let mut buf = vec![0u8; bytes.len()];
+    f.read_exact(&mut buf).await.is_ok() && buf == bytes
+}
+
+fn sha256_of(path: &Path) -> std::io::Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = std::io::Read::read(&mut f, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+/// An external file is complete: keep its hash (hosts don't give one), and
+/// drop it if the post already has the same file from another host.
+async fn finish_external(core: &Core, job: &Job, part: &Path) -> Result<()> {
+    finalize(job, part, None).await?;
+    let dest = job.dest.clone();
+    let sha = tokio::task::spawn_blocking(move || sha256_of(&dest))
+        .await
+        .map_err(|e| Error::other(e.to_string()))??;
+    core.db.conn()?.execute(
+        "UPDATE downloads SET sha256 = ?2 WHERE id = ?1",
+        params![job.id, sha],
+    )?;
+    let size = std::fs::metadata(&job.dest).map(|m| m.len() as i64)?;
+    let dest = job.dest.to_string_lossy().into_owned();
+    for other in core.same_size_in_post(
+        &job.site,
+        &job.service,
+        &job.creator_id,
+        &job.post_id,
+        size,
+        &dest,
+    )? {
+        let theirs = match other.sha256.clone() {
+            Some(h) => h,
+            None => {
+                let p = PathBuf::from(&other.dest);
+                match tokio::task::spawn_blocking(move || sha256_of(&p)).await {
+                    Ok(Ok(h)) => h,
+                    _ => continue,
+                }
+            }
+        };
+        if theirs.eq_ignore_ascii_case(&sha) {
+            let _ = tokio::fs::remove_file(&job.dest).await;
+            return Err(Error::Duplicate(other.dest));
+        }
+    }
+    Ok(())
 }
 
 async fn finalize(job: &Job, part: &Path, hasher: Option<Sha256>) -> Result<()> {

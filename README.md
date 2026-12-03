@@ -115,7 +115,11 @@ a location you choose.
 - **External file hosts**: files a post links to on MEGA (files and folders), Google Drive (files
   and folders), catbox, pixeldrain and Dropbox are added to the post's files and downloaded with it,
   with resume (MEGA files are decrypted while downloading). The same file linked on several hosts
-  is downloaded once, from the most direct host. Switch off in Settings.
+  is downloaded once, from the most direct host: files of equal size are matched before download,
+  a download whose first megabyte matches a file the post already has is stopped, and finished
+  files are compared by SHA-256 (a copy is never kept twice). Hosts rarely give hashes, so each
+  external file's SHA-256 is worked out after download and stored; `post.json` keeps each file's
+  own name, its host and its name on disk. Switch off in Settings.
 - **Archive passwords and extraction**: passwords written in a post ("Password: …") are shown on the
   post page with a Copy button. Downloaded zip, 7z and rar archives (split `.partN.rar` sets too)
   can be extracted from the post page into a folder next to the archive; the post's passwords are

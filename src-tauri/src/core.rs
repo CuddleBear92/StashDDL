@@ -1038,6 +1038,15 @@ impl Core {
                 .map(|c| c.name);
         }
         self.add_post_extras(&mut p).await;
+        // Files found on other hosts count towards an already-downloaded
+        // post, so it shows as incomplete until they're downloaded too.
+        if let Ok(conn) = self.db.conn() {
+            let _ = conn.execute(
+                "UPDATE library_posts SET file_count = ?5
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND file_count < ?5",
+                params![site.as_str(), service, creator_id, post_id, p.files.len() as i64],
+            );
+        }
         Ok(p)
     }
 
@@ -1057,7 +1066,12 @@ impl Core {
             }
         }
         for f in crate::external::dedupe(found) {
-            if p.files.iter().any(|x| x.url == f.url) {
+            // Already in the post itself (same URL, or exactly the same size
+            // as one of its own files).
+            if p.files
+                .iter()
+                .any(|x| x.url == f.url || (f.size.is_some_and(|s| s > 0) && x.size == f.size))
+            {
                 continue;
             }
             p.files.push(MediaFile {
@@ -1272,6 +1286,53 @@ impl Core {
     ) -> Result<Vec<LocalFile>> {
         let conn = self.db.conn()?;
         self.library_for_post(&conn, site, service, creator_id, post_id)
+    }
+
+    /// Files of a post on disk with exactly this size, other than `except`.
+    pub fn same_size_in_post(
+        &self,
+        site: &str,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+        size: i64,
+        except: &str,
+    ) -> Result<Vec<LocalFile>> {
+        let Ok(site) = SiteId::parse(site) else {
+            return Ok(vec![]);
+        };
+        let conn = self.db.conn()?;
+        Ok(self
+            .library_for_post(&conn, site, service, creator_id, post_id)?
+            .into_iter()
+            .filter(|l| {
+                l.dest != except && std::fs::metadata(&l.dest).is_ok_and(|m| m.len() as i64 == size)
+            })
+            .collect())
+    }
+
+    /// A download that turned out to be a file the post already has: mark
+    /// it done and point its library entry at the existing file.
+    pub fn record_duplicate(&self, download_id: i64, existing: &str) -> Result<()> {
+        let conn = self.db.conn()?;
+        let size = std::fs::metadata(existing).map(|m| m.len() as i64).ok();
+        let shown = std::path::Path::new(existing)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| existing.to_string());
+        conn.execute(
+            "UPDATE downloads SET status = 'done', error = ?2, total_bytes = COALESCE(?3, total_bytes),
+               done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?4 WHERE id = ?1",
+            params![download_id, format!("Same file as “{shown}”, already in this post; not kept twice."), size, now()],
+        )?;
+        conn.execute(
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at)
+             SELECT site, service, creator_id, post_id, url, ?2, name, sha256, ?3, ?4 FROM downloads WHERE id = ?1
+             ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
+               dest = excluded.dest, sha256 = excluded.sha256, size = excluded.size, completed_at = excluded.completed_at",
+            params![download_id, existing, size, now()],
+        )?;
+        Ok(())
     }
 
     /// Is this file of the post already in the library and on disk?
@@ -1555,6 +1616,7 @@ impl Core {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        let s = self.settings();
         let iso = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|d| d.to_rfc3339());
         // Archive passwords, kept here too so they survive without the app's database.
         let mut passwords = crate::passwords::find(post.html.as_deref(), &post.text);
@@ -1576,8 +1638,12 @@ impl Core {
             "added": iso(post.added),
             "tags": post.tags,
             "passwords": passwords,
-            "files": post.files.iter().map(|f| serde_json::json!({
-                "name": f.name, "url": f.url, "sha256": f.sha256, "size": f.size,
+            "files": post.files.iter().enumerate().map(|(i, f)| serde_json::json!({
+                // `name` is the file's own name (on external hosts, the
+                // host's name for it); `savedAs` is the name on disk.
+                "name": f.name, "savedAs": paths::file_name(&s, post, f, i, post.files.len()),
+                "url": f.url, "host": crate::external::detect(&f.url).map(|h| h.label()),
+                "sha256": f.sha256, "size": f.size,
                 "width": f.width, "height": f.height, "durationMs": f.duration_ms,
             })).collect::<Vec<_>>(),
             "savedBy": concat!("StashDDL ", env!("CARGO_PKG_VERSION")),

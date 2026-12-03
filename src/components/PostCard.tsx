@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { isDm, type Post, type PostDownloadState } from "../lib/api";
+import { isDm, type Post, type PostDownloadState, type PostNav } from "../lib/api";
 import { formatDate, formatDuration } from "../lib/media";
 import { Thumb } from "./Thumb";
 
@@ -8,9 +8,11 @@ interface Props {
   state?: PostDownloadState;
   showCreator?: boolean;
   onDownload?: (p: Post) => void;
+  /** Passed to the post page: how its Newer/Older buttons move. */
+  postNav?: PostNav;
 }
 
-export function PostCard({ post, state, showCreator, onDownload }: Props) {
+export function PostCard({ post, state, showCreator, onDownload, postNav }: Props) {
   const cover = post.files.find((f) => f.thumbUrl || f.thumbhash) ?? post.files[0];
   const images = post.files.filter((f) => f.kind === "image").length;
   const videos = post.files.filter((f) => f.kind === "video");
@@ -19,7 +21,7 @@ export function PostCard({ post, state, showCreator, onDownload }: Props) {
   const link = `/p/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}/${encodeURIComponent(post.id)}`;
   return (
     <div className="post-card">
-      <Link to={link} className="post-cover">
+      <Link to={link} state={postNav ? { postNav } : undefined} className="post-cover">
         <Thumb
           url={cover?.thumbUrl ?? post.coverUrl}
           thumbhash={cover?.thumbhash}
@@ -47,7 +49,7 @@ export function PostCard({ post, state, showCreator, onDownload }: Props) {
         )}
       </Link>
       <div className="post-meta">
-        <Link to={link} className="post-title" title={title}>
+        <Link to={link} state={postNav ? { postNav } : undefined} className="post-title" title={title}>
           {title}
         </Link>
         <div className="muted small">

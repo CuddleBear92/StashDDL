@@ -110,6 +110,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .thumb { position: relative; overflow: hidden; background: var(--bg-3) center / cover no-repeat; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity .2s; }
 .thumb img.loaded { opacity: 1; }
+.thumb video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
 .thumb-fallback { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 20px; }
 .avatar { width: 52px; height: 52px; border-radius: 50%; flex-shrink: 0; border: 2px solid var(--bg-2); }
 .avatar.large { width: 96px; height: 96px; border-width: 4px; }
@@ -186,6 +187,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .feature-item:hover .feature-frame { border-color: var(--accent); }
 .feature-item.kind-video { cursor: pointer; }
 .feature-frame { position: relative; max-width: 100%; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--bg-2) center / contain no-repeat; }
+.feature-frame video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .feature-frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 .feature-frame img.loading { opacity: 0; }
 .feature-frame img.loaded { opacity: 1; transition: opacity .2s; }

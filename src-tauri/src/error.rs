@@ -27,6 +27,10 @@ pub enum Error {
     Unreachable(String),
     #[error("{0}")]
     Other(String),
+    /// The downloaded file is the same as one already in the post (another
+    /// host's copy); holds that file's path.
+    #[error("same file as {0}")]
+    Duplicate(String),
 }
 
 impl Error {

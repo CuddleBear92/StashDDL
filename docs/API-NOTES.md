@@ -81,8 +81,10 @@ some differences:
   (`n1`–`n4.pawchive.pw`) and the exact path, which has an extra storage prefix, e.g.
   `/212/39/<sha>.jpg`. Files exist only on that server, so there's no mirror fallback.
 - `preview_only: true` files are just preview images (used as the card cover).
-- `deferred: true` attachments have no stored copy. The detail gives `temp_download_url`
-  (`https://t1.pawchive.pw/d/...?e=<expiry>&s=<sig>`), which expires and changes on every fetch, and
+- `deferred: true` attachments have no stored copy. The detail gives `temp_url` (called
+  `temp_download_url` before December 2026) plus `temp_expires`, e.g.
+  `https://t1.pawchive.pw/f/<id>/<name>?e=<expiry>&s=<sig>`. The file itself is temporary on their
+  side and may disappear later. The link expires and changes on every fetch, and
   doesn't support Range (`416`). The app re-fetches the detail when a link has expired, and restarts
   a file from scratch when the server can't resume.
 - Thumbnails: `https://img.pawchive.pw/thumbnail/data/<ab>/<cd>/<sha>.<ext>`.

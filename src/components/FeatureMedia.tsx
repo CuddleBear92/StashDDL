@@ -9,6 +9,8 @@ interface Props {
   width?: number | null;
   height?: number | null;
   video?: boolean;
+  /** For a video without a thumbnail: the video itself, showing an early frame. */
+  videoSrc?: string | null;
   /** Badges drawn over the corner. */
   children?: React.ReactNode;
 }
@@ -18,7 +20,7 @@ interface Props {
  * image over it once loaded, in a frame shaped like the picture and no taller
  * than the window.
  */
-export function FeatureMedia({ full, thumb, thumbhash, width, height, video, children }: Props) {
+export function FeatureMedia({ full, thumb, thumbhash, width, height, video, videoSrc, children }: Props) {
   const [ratio, setRatio] = useState<number | null>(width && height ? width / height : null);
   const [fullLoaded, setFullLoaded] = useState(false);
   const [thumbFailed, setThumbFailed] = useState(false);
@@ -49,6 +51,18 @@ export function FeatureMedia({ full, thumb, thumbhash, width, height, video, chi
           onLoad={(e) => {
             learn(e);
             setFullLoaded(true);
+          }}
+        />
+      )}
+      {video && videoSrc && !thumb && (
+        <video
+          src={`${videoSrc}#t=1`}
+          preload="metadata"
+          muted
+          playsInline
+          onLoadedMetadata={(e) => {
+            const v = e.currentTarget;
+            if (!ratio && v.videoWidth && v.videoHeight) setRatio(v.videoWidth / v.videoHeight);
           }}
         />
       )}
