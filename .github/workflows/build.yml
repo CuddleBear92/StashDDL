@@ -186,7 +186,15 @@ jobs:
           TOKEN: ${{ github.token }}
         run: eval "$CHECKOUT"
 
+      # Downloading the build files sometimes fails on a dropped connection
+      # (ECONNRESET); try once more before giving up on the release.
       - uses: actions/download-artifact@v4
+        id: artifacts
+        continue-on-error: true
+        with:
+          path: artifacts
+      - uses: actions/download-artifact@v4
+        if: steps.artifacts.outcome == 'failure'
         with:
           path: artifacts
 
