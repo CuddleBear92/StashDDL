@@ -1380,3 +1380,25 @@ mod mega_login {
         assert!(e.contains("API key is wrong"), "{e}");
     }
 }
+
+mod mega_folder {
+    use crate::db::Db;
+    use crate::http::Http;
+
+    #[tokio::test]
+    #[ignore]
+    async fn lists_a_folder_link() {
+        let path = std::env::temp_dir().join(format!("sddl-megaf-{}.db", std::process::id()));
+        let http = Http::new(Db::open(&path).unwrap()).unwrap();
+        let files = crate::external::list(
+            &http,
+            "https://mega.nz/folder/i7IEFRwL#iTyzjIuiSa-ae-Wkp_n7CQ",
+        )
+        .await
+        .unwrap();
+        for f in &files {
+            println!("{} {:?}", f.name, f.size);
+        }
+        assert!(!files.is_empty());
+    }
+}

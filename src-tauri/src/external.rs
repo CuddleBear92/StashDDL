@@ -187,6 +187,29 @@ fn html_unescape(s: &str) -> String {
 
 /// The files behind a link (several for folder links).
 pub async fn list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+    guarded(list_inner(http, link)).await
+}
+
+/// Runs a host lookup so that a panic in a host's client (the MEGA crate
+/// has had asserts on bad data) becomes an error instead of leaving a
+/// page or a download waiting forever.
+async fn guarded<T>(fut: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    use futures_util::FutureExt;
+    match std::panic::AssertUnwindSafe(fut).catch_unwind().await {
+        Ok(r) => r,
+        Err(p) => {
+            let msg = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            log::warn!("file host lookup panicked: {msg}");
+            Err(Error::other("the file host sent something unexpected"))
+        }
+    }
+}
+
+async fn list_inner(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
     let host = detect(link).ok_or_else(|| Error::other("not a supported file host"))?;
     let files = match host {
         Host::Mega => mega_list(http, link).await?,
@@ -293,6 +316,10 @@ impl Source {
 
 /// A fresh direct download for an external file link.
 pub async fn source(http: &Http, link: &str) -> Result<Source> {
+    guarded(source_inner(http, link)).await
+}
+
+async fn source_inner(http: &Http, link: &str) -> Result<Source> {
     let host = detect(link).ok_or_else(|| Error::other("not a supported file host"))?;
     let plain = |url: String| Source {
         url,
@@ -831,6 +858,10 @@ pub async fn mega_logout(http: &Http, sid: &str) {
 /// one, else the small thumbnail), as JPEG bytes. MEGA makes these for
 /// images and videos when they're uploaded from its apps.
 pub async fn mega_picture(http: &Http, link: &str) -> Result<Option<Vec<u8>>> {
+    guarded(mega_picture_inner(http, link)).await
+}
+
+async fn mega_picture_inner(http: &Http, link: &str) -> Result<Option<Vec<u8>>> {
     let client = mega_client(http)?;
     let (root, child) = mega_parts(link);
     let nodes = client.fetch_public_nodes(&root).await.map_err(mega_err)?;

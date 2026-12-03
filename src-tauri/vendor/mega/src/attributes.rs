@@ -32,7 +32,10 @@ impl NodeAttributes {
             cbc.decrypt_block_mut(chunk.into());
         }
 
-        assert_eq!(&buffer[..4], b"MEGA");
+        // A wrong key gives garbage here: report it rather than panic.
+        if buffer.get(..4) != Some(b"MEGA".as_slice()) {
+            return Err(crate::Error::InvalidResponseFormat);
+        }
 
         let len = buffer.iter().take_while(|it| **it != b'\0').count();
         let attrs = json::from_slice(&buffer[4..len])?;

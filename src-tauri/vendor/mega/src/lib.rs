@@ -978,9 +978,16 @@ impl Client {
                                 (file_key.try_into().unwrap(), None, None)
                             };
 
-                            let attrs = {
-                                let mut buffer = BASE64_URL_SAFE_NO_PAD.decode(&file.attr)?;
-                                NodeAttributes::decrypt_and_unpack(&aes_key, buffer.as_mut_slice())?
+                            // Skip a node whose attributes don't open with the
+                            // folder's key instead of failing the whole folder.
+                            let Ok(attrs) = BASE64_URL_SAFE_NO_PAD
+                                .decode(&file.attr)
+                                .map_err(crate::Error::from)
+                                .and_then(|mut buffer| {
+                                    NodeAttributes::decrypt_and_unpack(&aes_key, buffer.as_mut_slice())
+                                })
+                            else {
+                                continue;
                             };
 
                             let (thumbnail_handle, preview_image_handle) = file

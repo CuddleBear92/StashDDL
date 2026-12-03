@@ -12,12 +12,19 @@ import { SourceIcon } from "../components/SourceIcon";
 
 const TABS: { id: DownloadStatus | undefined; label: string }[] = [
   { id: undefined, label: "All" },
+  // Running downloads first, then what's waiting in the queue.
   { id: "active", label: "Active" },
-  { id: "queued", label: "Queued" },
   { id: "paused", label: "Paused" },
   { id: "failed", label: "Failed" },
   { id: "done", label: "Done" },
 ];
+
+/** "Active" shows the running downloads followed by the queued ones. */
+async function listFor(tab: DownloadStatus | undefined): Promise<DownloadRow[]> {
+  if (tab !== "active") return api.downloads(tab, 2000);
+  const [running, queued] = await Promise.all([api.downloads("active", 2000), api.downloads("queued", 2000)]);
+  return [...running, ...queued];
+}
 
 export function DownloadsPage() {
   const qc = useQueryClient();
@@ -27,7 +34,7 @@ export function DownloadsPage() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const holding = useQuery({ queryKey: ["updateHolding"], queryFn: api.updateHoldingQueue, refetchInterval: 2000 });
   const summary = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, refetchInterval: 3000 });
-  const rows = useQuery({ queryKey: ["downloads", tab], queryFn: () => api.downloads(tab, 2000), refetchInterval: 4000 });
+  const rows = useQuery({ queryKey: ["downloads", tab], queryFn: () => listFor(tab), refetchInterval: 4000 });
 
   useTauriEvent<Progress>("download-progress", (p) => setProgress((m) => ({ ...m, [p.id]: p })));
   const refresh = () => {
