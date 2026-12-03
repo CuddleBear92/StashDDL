@@ -1,3 +1,4 @@
+mod ci;
 mod commands;
 mod core;
 mod crosssite;
@@ -165,6 +166,7 @@ pub fn run() {
             commands::creator_folder,
             commands::open_creator_folder,
             commands::check_update,
+            commands::build_status,
             commands::subscription_stats,
             commands::library_creators,
             commands::library_posts,

@@ -252,6 +252,12 @@ On Linux, video playback in the app uses GStreamer. Install `gstreamer1.0-plugin
 
 ### Releases and updates
 
+While a release is being built on GitHub Actions, the sidebar shows it ("Building v0.1.N"), with
+an estimate of the time left based on recent builds. Tick **Install as soon as it's ready** and the
+app installs it the moment it's published. The app asks GitHub at most once a minute, re-using the
+last answer's ETag so unchanged answers don't count against GitHub's 60-an-hour anonymous limit.
+It's switched off along with *Check for new versions automatically*.
+
 Every push to `main` publishes a numbered release, `v<major>.<minor>.<build>`, where major.minor
 comes from `version` in `src-tauri/tauri.conf.json` and the build number counts up. Bump major.minor
 there when you want a new series. Each release has:

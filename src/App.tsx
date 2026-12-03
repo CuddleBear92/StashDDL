@@ -17,6 +17,7 @@ import { BlacklistPage } from "./pages/BlacklistPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { CreatorMenuProvider } from "./components/CreatorMenu";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { BuildTracker } from "./components/BuildTracker";
 import { VersionBadge } from "./components/VersionBadge";
 import { ScrollRestorer } from "./components/ScrollRestorer";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
@@ -171,6 +172,7 @@ function Sidebar() {
       <NavLink to="/accounts">Accounts</NavLink>
       <NavLink to="/settings">Settings</NavLink>
       <div className="grow" />
+      <BuildTracker />
       <UpdateBanner />
       <VersionBadge />
     </nav>

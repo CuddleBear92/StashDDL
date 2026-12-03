@@ -308,6 +308,24 @@ export interface BlacklistEntry {
   avatarUrl: string | null;
 }
 
+export interface BuildRun {
+  number: number;
+  version: string;
+  title: string;
+  status: string;
+  conclusion: string | null;
+  startedAt: number;
+  updatedAt: number;
+  url: string;
+}
+
+export interface BuildStatus {
+  building: BuildRun[];
+  published: BuildRun[];
+  typicalSecs: number | null;
+  error: string | null;
+}
+
 export interface UpdateInfo {
   currentVersion: string;
   available: boolean;
@@ -529,6 +547,7 @@ export const api = {
   creatorPrefs: (r: Ref) => invoke<CreatorPrefs>("creator_prefs", r),
   setCreatorPrefs: (r: Ref, prefs: CreatorPrefs) => invoke<void>("set_creator_prefs", { ...r, prefs }),
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
+  buildStatus: () => invoke<BuildStatus>("build_status"),
   installUpdate: () => invoke<void>("install_update"),
   updateInstallNow: () => invoke<void>("update_install_now"),
   updateCancel: () => invoke<void>("update_cancel"),

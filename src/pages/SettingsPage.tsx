@@ -214,7 +214,7 @@ export function SettingsPage() {
         <p className="muted small">StashDDL {version.data ? `v${version.data}` : ""}</p>
         <label className="check">
           <input type="checkbox" checked={s.autoCheckUpdates} onChange={(e) => set("autoCheckUpdates", e.target.checked)} />
-          Check for new versions automatically
+          Check for new versions automatically, and show release builds in progress on GitHub
         </label>
         <p className="muted small">
           To check right away, click the version number at the bottom of the sidebar (middle-click it to open the

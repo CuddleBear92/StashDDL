@@ -282,6 +282,11 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   display: flex; gap: 12px; align-items: center; justify-content: space-between; background: #3b2a10;
   border: 1px solid #7c5a17; color: #fde68a; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px;
 }
+.build-tracker {
+  margin-top: 12px; background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; padding: 10px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.build-tracker .check { display: flex; gap: 6px; align-items: center; }
 .update-banner {
   margin-top: 12px; background: var(--bg-3); border: 1px solid var(--accent); border-radius: 8px; padding: 10px;
   display: flex; flex-direction: column; gap: 8px;

@@ -578,6 +578,15 @@ pub fn open_creator_folder(
 // ---- updates ----------------------------------------------------------------------------
 
 #[tauri::command]
+pub async fn build_status(
+    app: tauri::AppHandle<crate::core::Rt>,
+    core: S<'_>,
+) -> Result<crate::ci::BuildStatus> {
+    let current = app.package_info().version.to_string();
+    Ok(crate::ci::status(&core.http, &current).await)
+}
+
+#[tauri::command]
 pub async fn check_update(
     app: tauri::AppHandle<crate::core::Rt>,
     core: S<'_>,

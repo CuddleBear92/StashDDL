@@ -1,10 +1,11 @@
-import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api } from "../lib/api";
+import { api, type UpdateInfo } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
 import { formatBytes } from "../lib/media";
 import { notify } from "./Toasts";
+import { INSTALL_EVENT } from "./BuildTracker";
 
 type Phase = "idle" | "downloading" | "waiting" | "installing";
 
@@ -13,6 +14,7 @@ type Phase = "idle" | "downloading" | "waiting" | "installing";
  * no new files start, let the running downloads finish, then install.
  */
 export function UpdateBanner() {
+  const qc = useQueryClient();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const update = useQuery({
     queryKey: ["update"],
@@ -33,6 +35,19 @@ export function UpdateBanner() {
       if (!String(e).includes("cancelled")) notify(String(e), "err");
     },
   });
+  // "Install as soon as it's ready" on a build in progress.
+  const startInstall = useRef(() => {});
+  startInstall.current = () => {
+    // Read the cache: the tracker has just stored the update there, and this
+    // component may not have re-rendered with it yet.
+    const u = qc.getQueryData<UpdateInfo>(["update"]);
+    if (u?.available && u.kind !== "manual" && !install.isPending) install.mutate();
+  };
+  useEffect(() => {
+    const on = () => startInstall.current();
+    window.addEventListener(INSTALL_EVENT, on);
+    return () => window.removeEventListener(INSTALL_EVENT, on);
+  }, []);
   const u = update.data;
   if (!u?.available) return null;
 
