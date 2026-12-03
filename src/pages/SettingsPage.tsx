@@ -129,6 +129,25 @@ export function SettingsPage() {
           Parallel downloads
           <input type="number" min={1} max={16} value={s.maxConcurrentDownloads} onChange={(e) => set("maxConcurrentDownloads", +e.target.value)} />
         </label>
+        <label title="For all downloads together. Running downloads slow down (or speed up) as soon as you save.">
+          Download speed limit
+          <span className="row gap">
+            <input
+              type="number"
+              min={0}
+              step="any"
+              style={{ width: 90 }}
+              value={s.speedLimit || ""}
+              placeholder="No limit"
+              onChange={(e) => set("speedLimit", Math.max(0, +e.target.value || 0))}
+            />
+            <select value={s.speedLimitUnit} onChange={(e) => set("speedLimitUnit", e.target.value as Settings["speedLimitUnit"])}>
+              <option value="MB/s">MB/s (megabytes)</option>
+              <option value="Mbit/s">Mbit/s (megabits)</option>
+            </select>
+            <span className="muted small">empty or 0 = no limit</span>
+          </span>
+        </label>
         <label title="Each creator has its own last-checked time, so restarting or updating the app doesn't check them all again">
           Check each followed creator for new posts every
           <IntervalInput hours={s.checkIntervalHours} onChange={(h) => set("checkIntervalHours", h)} />

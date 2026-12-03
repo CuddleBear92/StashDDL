@@ -17,6 +17,7 @@ mod settings;
 mod sites;
 mod storage;
 mod sync;
+mod throttle;
 mod thumbs;
 mod updates;
 mod variants;

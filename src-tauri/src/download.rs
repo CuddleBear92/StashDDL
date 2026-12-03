@@ -726,6 +726,7 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
                     break;
                 }
             };
+            core.throttle.take(chunk.len()).await;
             out.write_all(&chunk).await?;
             if let Some(h) = hasher.as_mut() {
                 h.update(&chunk);
@@ -900,6 +901,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
                 while prefix.len() < want {
                     match stream.next().await {
                         Some(Ok(chunk)) => {
+                            core.throttle.take(chunk.len()).await;
                             let mut buf = chunk.to_vec();
                             if let Some(d) = decrypt.as_mut() {
                                 crate::external::decrypt(d, &mut buf);
@@ -949,6 +951,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
                     break;
                 }
             };
+            core.throttle.take(chunk.len()).await;
             match decrypt.as_mut() {
                 Some(d) => {
                     let mut buf = chunk.to_vec();
@@ -1288,7 +1291,7 @@ mod flaky_server_tests {
 
     const CUT_EVERY: usize = 700 * 1024;
 
-    async fn flaky_server(data: Arc<Vec<u8>>, hits: Arc<AtomicUsize>) -> u16 {
+    async fn flaky_server(data: Arc<Vec<u8>>, hits: Arc<AtomicUsize>, cut_every: usize) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -1325,8 +1328,8 @@ mod flaky_server_tests {
                         )
                     };
                     let _ = sock.write_all(head.as_bytes()).await;
-                    // Send at most CUT_EVERY bytes, then drop the connection.
-                    let _ = sock.write_all(&body[..body.len().min(CUT_EVERY)]).await;
+                    // Send at most `cut_every` bytes, then drop the connection.
+                    let _ = sock.write_all(&body[..body.len().min(cut_every)]).await;
                     let _ = sock.shutdown().await;
                 });
             }
@@ -1340,7 +1343,7 @@ mod flaky_server_tests {
             Arc::new((0..3_000_000u32).map(|i| (i * 31 % 251) as u8).collect());
         let sha = hex::encode(Sha256::digest(&data[..]));
         let hits = Arc::new(AtomicUsize::new(0));
-        let port = flaky_server(data.clone(), hits.clone()).await;
+        let port = flaky_server(data.clone(), hits.clone(), CUT_EVERY).await;
 
         let tmp = std::env::temp_dir().join(format!("stashddl-flaky-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -1419,6 +1422,107 @@ mod flaky_server_tests {
         }
         // 3,000,000 bytes / 700 KB per connection = 5 connections.
         assert_eq!(hits.load(Ordering::SeqCst), 5);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn keeps_to_the_speed_limit() {
+        let data: Arc<Vec<u8>> =
+            Arc::new((0..3_000_000u32).map(|i| (i * 31 % 251) as u8).collect());
+        let sha = hex::encode(Sha256::digest(&data[..]));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let port = flaky_server(data.clone(), hits.clone(), usize::MAX).await;
+
+        let tmp = std::env::temp_dir().join(format!("stashddl-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into(),
+            write_metadata: false,
+            speed_limit: 1.0,
+            speed_limit_unit: "MB/s".into(),
+            ..Default::default()
+        };
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        crate::download::spawn_supervisor(core.clone());
+
+        let post = Post {
+            site: SiteId::Cumst,
+            service: "onlyfans".into(),
+            creator_id: "c1".into(),
+            creator_name: Some("Tester".into()),
+            id: "p1".into(),
+            title: "Flaky".into(),
+            text: String::new(),
+            html: None,
+            published: 0,
+            added: 0,
+            files: vec![MediaFile {
+                alternates: vec![],
+                url: format!("http://127.0.0.1:{port}/file.bin"),
+                name: "file.bin".into(),
+                kind: MediaKind::Other,
+                thumb_url: None,
+                thumbhash: None,
+                sha256: Some(sha),
+                size: Some(data.len() as i64),
+                width: None,
+                height: None,
+                duration_ms: None,
+            }],
+            tags: vec![],
+            is_detail: true,
+            prev_id: None,
+            next_id: None,
+            cover_url: None,
+            unlisted_files: 0,
+            links: vec![],
+            passwords: Vec::new(),
+            skipped: Vec::new(),
+        };
+        assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
+
+        let t = Instant::now();
+        let mut raised = false;
+        loop {
+            let row = &crate::download::list(&core, None, 1, 0).unwrap()[0];
+            if row.status == "done" {
+                assert_eq!(
+                    row.attempts, 0,
+                    "should resume within one attempt, not requeue"
+                );
+                assert!(
+                    row.error.is_none(),
+                    "error should be cleared: {:?}",
+                    row.error
+                );
+                assert_eq!(std::fs::read(&row.dest).unwrap(), *data);
+                // 1 MB/s for the first second, then 4 MB/s for the rest
+                // (about 2 MB): roughly 1.5 s, and certainly not instant.
+                let secs = t.elapsed().as_secs_f64();
+                assert!((1.2..2.5).contains(&secs), "took {secs}s");
+                break;
+            }
+            assert_ne!(row.status, "failed", "{row:?}");
+            // A running download follows a new limit.
+            if !raised && t.elapsed() >= Duration::from_secs(1) {
+                assert_eq!(row.status, "active", "too fast for a 1 MB/s limit");
+                raised = true;
+                let mut s = core.settings();
+                s.speed_limit = 4.0;
+                core.update_settings(s).unwrap();
+            }
+            assert!(t.elapsed() < Duration::from_secs(60), "{row:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

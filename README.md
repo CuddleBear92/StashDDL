@@ -61,6 +61,8 @@ a location you choose.
   - Posts you have browsed are stored locally.
 - **Downloads**:
   - A persistent queue with N parallel workers.
+  - An optional speed limit (MB/s or Mbit/s) shared by all downloads; running downloads follow a
+    new limit as soon as it's saved.
   - Resume via HTTP Range, `.part` files, sha256 verification when the site provides a hash, and
     retries with backoff.
   - Per-file pause, resume and remove, plus pause-all, and clearing finished, failed or all entries.

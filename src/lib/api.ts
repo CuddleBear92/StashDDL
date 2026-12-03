@@ -163,6 +163,9 @@ export interface Settings {
   /** Hours after a followed creator's last check before it's checked again. */
   checkIntervalHours: number;
   checkAllOnStartup: boolean;
+  /** Speed limit for all downloads together, in speedLimitUnit; 0 = no limit. */
+  speedLimit: number;
+  speedLimitUnit: "MB/s" | "Mbit/s";
   apiMinIntervalMs: number;
   thumbCacheMb: number;
   baseUrls: Record<string, string>;

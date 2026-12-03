@@ -32,6 +32,11 @@ pub struct Settings {
     /// Check every followed creator when the app starts, whenever they were
     /// last checked.
     pub check_all_on_startup: bool,
+    /// Download speed limit for all downloads together, in `speed_limit_unit`;
+    /// 0 = no limit.
+    pub speed_limit: f64,
+    /// "MB/s" (megabytes) or "Mbit/s" (megabits).
+    pub speed_limit_unit: String,
     /// Minimum gap between API calls to one site, in milliseconds.
     pub api_min_interval_ms: u64,
     /// Thumbnail disk cache cap.
@@ -119,6 +124,8 @@ impl Default for Settings {
             paused: false,
             check_interval_hours: 24,
             check_all_on_startup: false,
+            speed_limit: 0.0,
+            speed_limit_unit: "MB/s".into(),
             api_min_interval_ms: 350,
             thumb_cache_mb: 2048,
             base_urls: HashMap::new(),
@@ -160,6 +167,20 @@ impl Settings {
             .copied()
             .unwrap_or_else(|| SiteLimits::default_for(site))
             .clamped()
+    }
+
+    /// The download speed limit in bytes per second (0 = no limit).
+    pub fn speed_limit_bytes(&self) -> u64 {
+        if !self.speed_limit.is_finite() || self.speed_limit <= 0.0 {
+            return 0;
+        }
+        let per_unit = if self.speed_limit_unit == "Mbit/s" {
+            125_000.0
+        } else {
+            1_000_000.0
+        };
+        // At least 10 KB/s, so a typo can't stall downloads for good.
+        ((self.speed_limit * per_unit) as u64).max(10_000)
     }
 
     pub fn site_enabled(&self, site: crate::sites::SiteId) -> bool {

@@ -52,6 +52,8 @@ pub struct Core {
     creator_jobs: Mutex<HashSet<String>>,
     blacklist: RwLock<HashSet<(SiteId, String, String)>>,
     pub update_gate: crate::updates::UpdateGate,
+    /// Download speed limit shared by all downloads.
+    pub throttle: crate::throttle::Throttle,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -254,6 +256,8 @@ impl Core {
         dirs: Dirs,
     ) -> Self {
         http.apply_settings(&settings);
+        let throttle = crate::throttle::Throttle::default();
+        throttle.set_rate(settings.speed_limit_bytes());
         Core {
             app,
             db,
@@ -270,6 +274,7 @@ impl Core {
             creator_jobs: Mutex::new(HashSet::new()),
             blacklist: RwLock::new(HashSet::new()),
             update_gate: Default::default(),
+            throttle,
         }
     }
 
@@ -418,6 +423,7 @@ impl Core {
         }
         s.save(&self.db)?;
         self.http.apply_settings(&s);
+        self.throttle.set_rate(s.speed_limit_bytes());
         *self.settings.write() = s.clone();
         self.dl_wake.notify_one();
         self.sync_wake.notify_one();

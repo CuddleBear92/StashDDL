@@ -92,6 +92,12 @@ export function DownloadsPage() {
             <span className="muted small">
               {s.active} active · {s.queued} queued · {s.failed} failed · {s.done} done ({formatBytes(s.bytesDone)})
               {speed > 0 && <> · {formatBytes(speed)}/s</>}
+              {!!settings.data?.speedLimit && (
+                <span title="Download speed limit (Settings)">
+                  {" "}
+                  · limited to {settings.data.speedLimit} {settings.data.speedLimitUnit}
+                </span>
+              )}
             </span>
           )}
         </div>
