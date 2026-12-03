@@ -21,20 +21,32 @@ interface Props {
   index: number;
   onIndex: (i: number) => void;
   onClose: () => void;
+  /** Past the first file: the previous (newer) post, opened at its last file. */
+  onPrevPost?: () => void;
+  /** Past the last file: the next (older) post, opened at its first file. */
+  onNextPost?: () => void;
 }
 
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
-export function MediaViewer({ items, index, onIndex, onClose }: Props) {
+export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost }: Props) {
   const f = items[index];
+  const atStart = index <= 0;
+  const atEnd = index >= items.length - 1;
+  const prev = atStart ? onPrevPost : () => onIndex(index - 1);
+  const next = atEnd ? onNextPost : () => onIndex(index + 1);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
-      if (e.key === "ArrowRight" && index < items.length - 1) onIndex(index + 1);
-      if (e.key === "ArrowLeft" && index > 0) onIndex(index - 1);
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      // Holding an arrow doesn't run on into the next post.
+      if (e.repeat && (e.key === "ArrowLeft" ? atStart : atEnd)) return;
+      e.preventDefault();
+      if (e.key === "ArrowRight") next?.();
+      else prev?.();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [index, items.length, onClose, onIndex]);
+  }, [atStart, atEnd, next, prev, onClose]);
   if (!f) return null;
   return (
     <div className="viewer" onClick={onClose}>
@@ -50,16 +62,16 @@ export function MediaViewer({ items, index, onIndex, onClose }: Props) {
         )}
       </div>
       <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
-        <button disabled={index === 0} onClick={() => onIndex(index - 1)}>
-          ‹ Prev
+        <button disabled={!prev} onClick={() => prev?.()}>
+          {atStart && onPrevPost ? "‹ Newer post" : "‹ Prev"}
         </button>
         <span className="ellipsis">
           {index + 1} / {items.length} · {f.name}
           {f.localId != null ? <span className="badge ok">local</span> : <span className="badge">streaming</span>}
           {f.quality && <span className="badge warn" title="Only a lower-quality version could be downloaded">LQ {f.quality}</span>}
         </span>
-        <button disabled={index >= items.length - 1} onClick={() => onIndex(index + 1)}>
-          Next ›
+        <button disabled={!next} onClick={() => next?.()}>
+          {atEnd && onNextPost ? "Older post ›" : "Next ›"}
         </button>
         {f.localId != null && <button onClick={() => api.openLocalFile(f.localId!)}>Open</button>}
         {f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}

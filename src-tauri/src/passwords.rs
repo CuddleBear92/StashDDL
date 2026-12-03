@@ -15,15 +15,66 @@ static LABEL: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Words that follow "password" in prose rather than a password itself.
 const NOT_PASSWORDS: &[&str] = &[
-    "is", "for", "will", "in", "the", "to", "below", "above", "same", "on", "protected", "required", "and", "or",
-    "of", "if", "you", "your", "with", "here", "has", "was", "are", "be", "as", "at", "by", "not", "no", "none",
-    "a", "an", "this", "that", "it", "please", "should", "can", "may", "changed", "change", "reset", "free",
-    "patrons", "tier", "post", "posted", "file", "files", "zip", "rar", "archive", "protect", "locked",
+    "is",
+    "for",
+    "will",
+    "in",
+    "the",
+    "to",
+    "below",
+    "above",
+    "same",
+    "on",
+    "protected",
+    "required",
+    "and",
+    "or",
+    "of",
+    "if",
+    "you",
+    "your",
+    "with",
+    "here",
+    "has",
+    "was",
+    "are",
+    "be",
+    "as",
+    "at",
+    "by",
+    "not",
+    "no",
+    "none",
+    "a",
+    "an",
+    "this",
+    "that",
+    "it",
+    "please",
+    "should",
+    "can",
+    "may",
+    "changed",
+    "change",
+    "reset",
+    "free",
+    "patrons",
+    "tier",
+    "post",
+    "posted",
+    "file",
+    "files",
+    "zip",
+    "rar",
+    "archive",
+    "protect",
+    "locked",
 ];
 
 /// Plain text with line breaks where the HTML had block breaks.
 pub fn html_to_text(html: &str) -> String {
-    static BREAK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>|</p>|</div>|</li>|</h\d>|</tr>").unwrap());
+    static BREAK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>|</p>|</div>|</li>|</h\d>|</tr>").unwrap());
     static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").unwrap());
     let s = BREAK.replace_all(html, "\n");
     let s = TAG.replace_all(&s, "");
@@ -65,7 +116,9 @@ pub fn find(html: Option<&str>, text: &str) -> Vec<String> {
     let lines: Vec<&str> = body.lines().map(str::trim).collect();
     let mut out: Vec<String> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        let Some(c) = LABEL.captures(line) else { continue };
+        let Some(c) = LABEL.captures(line) else {
+            continue;
+        };
         let label = c[1].to_lowercase();
         let has_sep = c.get(2).is_some();
         // Short labels ("pass", "pw") only count with a separator, so that
@@ -76,7 +129,11 @@ pub fn find(html: Option<&str>, text: &str) -> Vec<String> {
         let rest = c[3].trim();
         let value = if rest.is_empty() && has_sep {
             // "Password:" on its own line, the password on the next one.
-            lines[i + 1..].iter().find(|l| !l.is_empty()).copied().unwrap_or("")
+            lines[i + 1..]
+                .iter()
+                .find(|l| !l.is_empty())
+                .copied()
+                .unwrap_or("")
         } else if has_sep || line.to_lowercase().contains(" is ") {
             rest
         } else {
@@ -104,8 +161,17 @@ mod tests {
         assert_eq!(find(None, "pw: x9y8\nPW: x9y8"), vec!["x9y8"]);
         assert_eq!(find(None, "Password:\n\n  \"s3cret!\""), vec!["s3cret!"]);
         assert_eq!(find(None, "パスワード：ねこ123"), vec!["ねこ123"]);
-        assert_eq!(find(None, "ZIP password - lewd2024 (case sensitive, enjoy everyone!)"), vec!["lewd2024"]);
-        assert_eq!(find(None, "RAR Password = 【secretkey】"), vec!["secretkey"]);
+        assert_eq!(
+            find(
+                None,
+                "ZIP password - lewd2024 (case sensitive, enjoy everyone!)"
+            ),
+            vec!["lewd2024"]
+        );
+        assert_eq!(
+            find(None, "RAR Password = 【secretkey】"),
+            vec!["secretkey"]
+        );
     }
 
     #[test]

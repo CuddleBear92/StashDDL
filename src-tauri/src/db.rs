@@ -75,7 +75,10 @@ impl Db {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         }
         // Anything left "active" by a crash or hard exit goes back in the queue.
-        conn.execute("UPDATE downloads SET status = 'queued' WHERE status = 'active'", [])?;
+        conn.execute(
+            "UPDATE downloads SET status = 'queued' WHERE status = 'active'",
+            [],
+        )?;
         Ok(())
     }
 
@@ -84,7 +87,9 @@ impl Db {
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn()?
-            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
             .optional()?)
     }
 
@@ -119,9 +124,10 @@ impl Db {
     }
 
     pub fn cache_prune(&self, older_than_secs: i64) -> Result<usize> {
-        Ok(self
-            .conn()?
-            .execute("DELETE FROM http_cache WHERE fetched_at < ?1", [now() - older_than_secs])?)
+        Ok(self.conn()?.execute(
+            "DELETE FROM http_cache WHERE fetched_at < ?1",
+            [now() - older_than_secs],
+        )?)
     }
 }
 
@@ -129,7 +135,9 @@ impl Db {
 /// migrations are safe to re-run.
 fn add_column_if_missing(conn: &Conn, table: &str, column: &str) -> Result<()> {
     let exists = conn
-        .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))?
+        .prepare(&format!(
+            "SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"
+        ))?
         .exists([column])?;
     if !exists {
         conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
@@ -171,9 +179,19 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         let c = db.conn().unwrap();
-        let files: i64 = c.query_row("SELECT COUNT(*) FROM library_files", [], |r| r.get(0)).unwrap();
-        let count: i64 = c.query_row("SELECT file_count FROM library_posts WHERE post_id = 'p1'", [], |r| r.get(0)).unwrap();
-        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let files: i64 = c
+            .query_row("SELECT COUNT(*) FROM library_files", [], |r| r.get(0))
+            .unwrap();
+        let count: i64 = c
+            .query_row(
+                "SELECT file_count FROM library_posts WHERE post_id = 'p1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let v: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!((files, count, v), (1, 2, SCHEMA_VERSION));
         drop(c);
         let _ = std::fs::remove_file(&path);

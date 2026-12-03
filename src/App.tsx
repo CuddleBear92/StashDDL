@@ -18,6 +18,7 @@ import { LibraryPage } from "./pages/LibraryPage";
 import { CreatorMenuProvider } from "./components/CreatorMenu";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { VersionBadge } from "./components/VersionBadge";
+import { ScrollRestorer } from "./components/ScrollRestorer";
 
 /** Follows stashddl:// links (link files in download folders) into the app. */
 function LinkOpener() {
@@ -66,6 +67,7 @@ export function App() {
         <div className="shell">
           <Sidebar />
           <LinkOpener />
+          <ScrollRestorer />
           <main className="content">
             <Routes>
               <Route path="/" element={<Navigate to={`/browse/${site}`} replace />} />

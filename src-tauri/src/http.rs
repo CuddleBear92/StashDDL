@@ -51,7 +51,12 @@ impl Http {
             .build()?;
         let gates = SiteId::ALL
             .iter()
-            .map(|s| (*s, tokio::sync::Mutex::new(Instant::now() - Duration::from_secs(10))))
+            .map(|s| {
+                (
+                    *s,
+                    tokio::sync::Mutex::new(Instant::now() - Duration::from_secs(10)),
+                )
+            })
             .collect();
         Ok(Http {
             client,
@@ -62,7 +67,12 @@ impl Http {
             gates,
             min_interval_ms: SiteId::ALL
                 .iter()
-                .map(|s| (*s, AtomicU64::new(crate::settings::SiteLimits::default_for(*s).api_gap_ms)))
+                .map(|s| {
+                    (
+                        *s,
+                        AtomicU64::new(crate::settings::SiteLimits::default_for(*s).api_gap_ms),
+                    )
+                })
                 .collect(),
         })
     }
@@ -94,7 +104,13 @@ impl Http {
     /// Host of the site's base URL, e.g. "kemono.cr".
     pub fn host(&self, site: SiteId) -> String {
         let base = self.base(site);
-        base.split("://").nth(1).unwrap_or(&base).split('/').next().unwrap_or("").to_string()
+        base.split("://")
+            .nth(1)
+            .unwrap_or(&base)
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .to_string()
     }
 
     pub fn set_cookies(&self, site: SiteId, cookies: Option<String>) {
@@ -115,7 +131,11 @@ impl Http {
 
     /// True when `url` belongs to one of the configured sites (or a subdomain).
     pub fn is_known_host(&self, url: &str) -> bool {
-        let host = url.split("://").nth(1).and_then(|r| r.split(['/', '?', ':']).next()).unwrap_or("");
+        let host = url
+            .split("://")
+            .nth(1)
+            .and_then(|r| r.split(['/', '?', ':']).next())
+            .unwrap_or("");
         SiteId::ALL.iter().any(|s| {
             let h = self.host(*s);
             !h.is_empty() && (host == h || host.ends_with(&format!(".{h}")))
@@ -161,7 +181,10 @@ impl Http {
         let mut attempt = 0;
         loop {
             self.gate(site).await;
-            let mut req: RequestBuilder = self.client.request(method.clone(), url).headers(self.api_headers(site));
+            let mut req: RequestBuilder = self
+                .client
+                .request(method.clone(), url)
+                .headers(self.api_headers(site));
             if let Some(b) = body {
                 req = req.json(b);
             }
@@ -176,7 +199,13 @@ impl Http {
                         .and_then(|v| v.parse::<u64>().ok())
                         .map(Duration::from_secs)
                         .unwrap_or_else(|| backoff(attempt));
-                    log::warn!("{} {} -> {}, retrying in {:?}", site.as_str(), url, r.status(), wait);
+                    log::warn!(
+                        "{} {} -> {}, retrying in {:?}",
+                        site.as_str(),
+                        url,
+                        r.status(),
+                        wait
+                    );
                     tokio::time::sleep(wait.min(Duration::from_secs(60))).await;
                 }
                 Ok(r) => return Err(api_error(site, r).await),
@@ -196,7 +225,11 @@ impl Http {
     pub async fn get_json(&self, site: SiteId, url: &str, ttl: Option<Duration>) -> Result<Value> {
         // Responses can differ when logged in, so the cache is keyed per session state.
         let key = format!("{}|{}|{}", site.as_str(), self.has_session(site) as u8, url);
-        let cached = if ttl.is_some() { self.db.cache_get(&key)? } else { None };
+        let cached = if ttl.is_some() {
+            self.db.cache_get(&key)?
+        } else {
+            None
+        };
         if let (Some(ttl), Some((body, fetched))) = (ttl, &cached) {
             if now() - fetched < ttl.as_secs() as i64 {
                 if let Ok(v) = serde_json::from_slice(body) {
@@ -212,7 +245,12 @@ impl Http {
                 }
                 Ok(v)
             }
-            Err(e @ (Error::Http(_) | Error::Api { status: 500..=599, .. })) => match cached {
+            Err(
+                e @ (Error::Http(_)
+                | Error::Api {
+                    status: 500..=599, ..
+                }),
+            ) => match cached {
                 Some((body, _)) => {
                     log::warn!("serving stale cache for {url}: {e}");
                     Ok(serde_json::from_slice(&body)?)
@@ -281,5 +319,9 @@ async fn api_error(site: SiteId, r: Response) -> Error {
                 .map(str::to_string)
         })
         .unwrap_or_else(|| text.chars().take(200).collect());
-    Error::Api { site: site.label().to_string(), status, message }
+    Error::Api {
+        site: site.label().to_string(),
+        status,
+        message,
+    }
 }

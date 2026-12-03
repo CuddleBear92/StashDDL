@@ -41,11 +41,21 @@ fn push_param(url: &mut String, k: &str, v: Option<&str>) {
 /// Creator images live at a fixed path on the image host (the site adds a
 /// `?v=` cache-buster we don't need).
 pub fn avatar_url(http: &Http, site: SiteId, service: &str, id: &str) -> String {
-    format!("https://img.{}/creator/{}/{}/avatar.webp", http.host(site), service, enc(id))
+    format!(
+        "https://img.{}/creator/{}/{}/avatar.webp",
+        http.host(site),
+        service,
+        enc(id)
+    )
 }
 
 pub fn banner_url(http: &Http, site: SiteId, service: &str, id: &str) -> String {
-    format!("https://img.{}/creator/{}/{}/header.webp", http.host(site), service, enc(id))
+    format!(
+        "https://img.{}/creator/{}/{}/header.webp",
+        http.host(site),
+        service,
+        enc(id)
+    )
 }
 
 fn parse_creator(http: &Http, site: SiteId, v: &Value) -> Option<Creator> {
@@ -64,7 +74,10 @@ fn parse_creator(http: &Http, site: SiteId, v: &Value) -> Option<Creator> {
         display_name: s(v, "displayName"),
         avatar_thumbhash: s(v, "avatarThumbhash"),
         indexed: i(v, "indexed").unwrap_or(0),
-        updated: i(v, "contentUpdated").filter(|t| *t > 0).or_else(|| i(v, "updated")).unwrap_or(0),
+        updated: i(v, "contentUpdated")
+            .filter(|t| *t > 0)
+            .or_else(|| i(v, "updated"))
+            .unwrap_or(0),
         favorited: i(v, "bookmarked").unwrap_or(0),
         post_count: i(v, "postCount"),
     })
@@ -98,7 +111,10 @@ fn parse_file(http: &Http, site: SiteId, a: &Value) -> Option<MediaFile> {
         .and_then(|v| s(v, "name"))
         .unwrap_or_else(|| format!("original.{}", ext_from_mime(&mime)));
     let size = variants
-        .and_then(|vs| vs.iter().find(|v| s(v, "name").as_deref() == Some(variant.as_str())))
+        .and_then(|vs| {
+            vs.iter()
+                .find(|v| s(v, "name").as_deref() == Some(variant.as_str()))
+        })
         .and_then(|v| i(v, "bytes"))
         .or_else(|| i(a, "bytes"));
     let ext = variant.rsplit('.').next().unwrap_or("bin").to_string();
@@ -119,7 +135,10 @@ fn parse_file(http: &Http, site: SiteId, a: &Value) -> Option<MediaFile> {
                     let name = s(v, "name")?;
                     (name != variant).then(|| super::Alternate {
                         url: format!("https://cdn.{host}/media/{sha}/{name}"),
-                        label: name.rsplit_once('.').map(|(stem, _)| stem.to_string()).unwrap_or(name.clone()),
+                        label: name
+                            .rsplit_once('.')
+                            .map(|(stem, _)| stem.to_string())
+                            .unwrap_or(name.clone()),
                         size: i(v, "bytes"),
                     })
                 })
@@ -144,7 +163,14 @@ fn parse_file(http: &Http, site: SiteId, a: &Value) -> Option<MediaFile> {
 }
 
 /// Parses posts and DMs. DM ids get the `dm-` prefix (see `super::DM_PREFIX`).
-fn parse_post(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, is_detail: bool, dm: bool) -> Option<Post> {
+fn parse_post(
+    http: &Http,
+    site: SiteId,
+    v: &Value,
+    creator_id: Option<&str>,
+    is_detail: bool,
+    dm: bool,
+) -> Option<Post> {
     let pre = if dm { super::DM_PREFIX } else { "" };
     let files = v
         .get("attachments")
@@ -168,15 +194,24 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, is
         creator_name,
         id: format!("{pre}{}", s(v, "id")?),
         title: s(v, "title").unwrap_or_default(),
-        text: s(v, "caption").or_else(|| s(v, "captionText")).or_else(|| s(v, "contentText")).unwrap_or_default(),
+        text: s(v, "caption")
+            .or_else(|| s(v, "captionText"))
+            .or_else(|| s(v, "contentText"))
+            .unwrap_or_default(),
         html: if is_detail { s(v, "captionHtml") } else { None },
         published: i(v, "published").unwrap_or(0),
         added: i(v, "added").unwrap_or(0),
         files,
         tags,
         is_detail,
-        prev_id: v.get("prev").and_then(|p| s(p, "id")).map(|id| format!("{pre}{id}")),
-        next_id: v.get("next").and_then(|p| s(p, "id")).map(|id| format!("{pre}{id}")),
+        prev_id: v
+            .get("prev")
+            .and_then(|p| s(p, "id"))
+            .map(|id| format!("{pre}{id}")),
+        next_id: v
+            .get("next")
+            .and_then(|p| s(p, "id"))
+            .map(|id| format!("{pre}{id}")),
         cover_url: None,
         unlisted_files: 0,
         links: v
@@ -200,14 +235,28 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, is
     })
 }
 
-fn post_page(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, offset: i64, dm: bool) -> Page<Post> {
+fn post_page(
+    http: &Http,
+    site: SiteId,
+    v: &Value,
+    creator_id: Option<&str>,
+    offset: i64,
+    dm: bool,
+) -> Page<Post> {
     let items: Vec<Post> = v
         .get(if dm { "dms" } else { "posts" })
         .and_then(|a| a.as_array())
-        .map(|a| a.iter().filter_map(|p| parse_post(http, site, p, creator_id, false, dm)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| parse_post(http, site, p, creator_id, false, dm))
+                .collect()
+        })
         .unwrap_or_default();
     let total = i(v, "total");
-    let approximate = v.get("approximate").and_then(|a| a.as_bool()).unwrap_or(false);
+    let approximate = v
+        .get("approximate")
+        .and_then(|a| a.as_bool())
+        .unwrap_or(false);
     Page {
         has_more: items.len() as i64 >= PAGE_SIZE || (approximate && !items.is_empty()),
         offset,
@@ -222,7 +271,11 @@ pub async fn search_creators(
     site: SiteId,
     q: &super::CreatorQuery,
 ) -> Result<Page<Creator>> {
-    let n = if q.limit > 0 { q.limit.min(PAGE_SIZE) } else { PAGE_SIZE };
+    let n = if q.limit > 0 {
+        q.limit.min(PAGE_SIZE)
+    } else {
+        PAGE_SIZE
+    };
     let mut url = api(http, site, &format!("/creators?o={}&n={}", q.offset, n));
     push_param(&mut url, "q", q.q.as_deref());
     push_param(&mut url, "service", q.service.as_deref());
@@ -233,15 +286,23 @@ pub async fn search_creators(
         _ => "bookmarked",
     };
     push_param(&mut url, "sort", Some(sort));
-    let v = http.get_json(site, &url, Some(Duration::from_secs(600))).await?;
+    let v = http
+        .get_json(site, &url, Some(Duration::from_secs(600)))
+        .await?;
     let items: Vec<Creator> = v
         .get("creators")
         .and_then(|a| a.as_array())
-        .map(|a| a.iter().filter_map(|c| parse_creator(http, site, c)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| parse_creator(http, site, c))
+                .collect()
+        })
         .unwrap_or_default();
     let total = i(&v, "total");
     Ok(Page {
-        has_more: total.map_or(items.len() as i64 >= n, |t| q.offset + (items.len() as i64) < t),
+        has_more: total.map_or(items.len() as i64 >= n, |t| {
+            q.offset + (items.len() as i64) < t
+        }),
         offset: q.offset,
         next_offset: q.offset + items.len() as i64,
         total,
@@ -250,8 +311,14 @@ pub async fn search_creators(
 }
 
 pub async fn profile(http: &Http, site: SiteId, service: &str, id: &str) -> Result<Creator> {
-    let url = api(http, site, &format!("/{}/user/{}/profile", service, enc(id)));
-    let v = http.get_json(site, &url, Some(Duration::from_secs(600))).await?;
+    let url = api(
+        http,
+        site,
+        &format!("/{}/user/{}/profile", service, enc(id)),
+    );
+    let v = http
+        .get_json(site, &url, Some(Duration::from_secs(600)))
+        .await?;
     parse_creator(http, site, &v).ok_or(Error::NotFound)
 }
 
@@ -264,7 +331,17 @@ pub async fn creator_posts(
     ttl: Option<Duration>,
 ) -> Result<Page<Post>> {
     let kind = if q.dms { "dms" } else { "posts" };
-    let mut url = api(http, site, &format!("/{}/user/{}/{kind}?o={}&n={}", service, enc(id), q.offset, PAGE_SIZE));
+    let mut url = api(
+        http,
+        site,
+        &format!(
+            "/{}/user/{}/{kind}?o={}&n={}",
+            service,
+            enc(id),
+            q.offset,
+            PAGE_SIZE
+        ),
+    );
     push_param(&mut url, "q", q.q.as_deref());
     push_param(&mut url, "type", q.media_type.as_deref());
     push_param(&mut url, "sort", q.sort.as_deref());
@@ -274,33 +351,57 @@ pub async fn creator_posts(
 
 pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post>> {
     let kind = if q.dms { "dms" } else { "posts" };
-    let mut url = api(http, site, &format!("/{kind}?o={}&n={}", q.offset, PAGE_SIZE));
+    let mut url = api(
+        http,
+        site,
+        &format!("/{kind}?o={}&n={}", q.offset, PAGE_SIZE),
+    );
     push_param(&mut url, "q", q.q.as_deref());
     push_param(&mut url, "service", q.service.as_deref());
     push_param(&mut url, "type", q.media_type.as_deref());
     push_param(&mut url, "sort", q.sort.as_deref());
-    let v = http.get_json(site, &url, Some(Duration::from_secs(300))).await?;
+    let v = http
+        .get_json(site, &url, Some(Duration::from_secs(300)))
+        .await?;
     Ok(post_page(http, site, &v, None, q.offset, q.dms))
 }
 
 /// Post or DM detail (DM ids carry the `dm-` prefix).
-pub async fn post(http: &Http, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Post> {
+pub async fn post(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    creator_id: &str,
+    post_id: &str,
+) -> Result<Post> {
     let (kind, raw, dm) = match post_id.strip_prefix(super::DM_PREFIX) {
         Some(uuid) => ("dm", uuid, true),
         None => ("post", post_id, false),
     };
-    let url = api(http, site, &format!("/{}/user/{}/{kind}/{}", service, enc(creator_id), enc(raw)));
-    let v = http.get_json(site, &url, Some(Duration::from_secs(3600))).await?;
+    let url = api(
+        http,
+        site,
+        &format!("/{}/user/{}/{kind}/{}", service, enc(creator_id), enc(raw)),
+    );
+    let v = http
+        .get_json(site, &url, Some(Duration::from_secs(3600)))
+        .await?;
     parse_post(http, site, &v, Some(creator_id), true, dm).ok_or(Error::NotFound)
 }
 
 pub async fn login(http: &Http, site: SiteId, username: &str, password: &str) -> Result<String> {
     let url = format!("{}/api/auth/sign-in/username", http.base(site));
     let cookies = http
-        .post_for_cookies(site, &url, &json!({ "username": username, "password": password, "rememberMe": true }))
+        .post_for_cookies(
+            site,
+            &url,
+            &json!({ "username": username, "password": password, "rememberMe": true }),
+        )
         .await?;
     if cookies.is_empty() {
-        return Err(Error::other("login succeeded but no session cookie was returned"));
+        return Err(Error::other(
+            "login succeeded but no session cookie was returned",
+        ));
     }
     Ok(cookies)
 }
@@ -313,11 +414,18 @@ pub async fn login(http: &Http, site: SiteId, username: &str, password: &str) ->
 async fn bookmark_pages(http: &Http, site: SiteId, kind: &str) -> Result<Vec<Value>> {
     // The creators page lists `creators`; the posts and messages pages share
     // the feed component, whose list is `items` (post objects, 50 a page).
-    let key = if kind == "creators" { "creators" } else { "items" };
+    let key = if kind == "creators" {
+        "creators"
+    } else {
+        "items"
+    };
     let mut out: Vec<Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for page in 1..=200 {
-        let url = format!("{}/account/bookmarks/{kind}/__data.json?page={page}", http.base(site));
+        let url = format!(
+            "{}/account/bookmarks/{kind}/__data.json?page={page}",
+            http.base(site)
+        );
         let r = http.api(site, reqwest::Method::GET, &url, None).await?;
         let body: Value = r.json().await?;
         if body.get("type").and_then(|t| t.as_str()) == Some("redirect") {
@@ -326,7 +434,11 @@ async fn bookmark_pages(http: &Http, site: SiteId, kind: &str) -> Result<Vec<Val
         let (items, total) = bookmark_items(&body, key);
         let mut new = 0;
         for it in items {
-            let id = format!("{}:{}", s(&it, "service").unwrap_or_default(), s(&it, "id").unwrap_or_default());
+            let id = format!(
+                "{}:{}",
+                s(&it, "service").unwrap_or_default(),
+                s(&it, "id").unwrap_or_default()
+            );
             if seen.insert(id) {
                 out.push(it);
                 new += 1;
@@ -343,16 +455,29 @@ async fn bookmark_pages(http: &Http, site: SiteId, kind: &str) -> Result<Vec<Val
 /// The page's own node comes last; layout nodes come first.
 fn bookmark_items(body: &Value, key: &str) -> (Vec<Value>, Option<i64>) {
     let nodes = crate::devalue::sveltekit_nodes(body);
-    if let Some(n) = nodes.iter().rev().find(|n| n.get(key).is_some_and(|a| a.is_array())) {
+    if let Some(n) = nodes
+        .iter()
+        .rev()
+        .find(|n| n.get(key).is_some_and(|a| a.is_array()))
+    {
         let items = n[key].as_array().cloned().unwrap_or_default();
         return (items, n.get("total").and_then(|t| t.as_i64()));
     }
-    let items = nodes.iter().rev().find_map(|n| crate::devalue::find_array(n, key)).cloned().unwrap_or_default();
+    let items = nodes
+        .iter()
+        .rev()
+        .find_map(|n| crate::devalue::find_array(n, key))
+        .cloned()
+        .unwrap_or_default();
     (items, None)
 }
 
 pub async fn bookmarked_creators(http: &Http, site: SiteId) -> Result<Vec<Creator>> {
-    Ok(bookmark_pages(http, site, "creators").await?.iter().filter_map(|c| parse_creator(http, site, c)).collect())
+    Ok(bookmark_pages(http, site, "creators")
+        .await?
+        .iter()
+        .filter_map(|c| parse_creator(http, site, c))
+        .collect())
 }
 
 /// Bookmarked posts and DMs (DM ids get the `dm-` prefix).
@@ -363,16 +488,28 @@ pub async fn bookmarked_posts(http: &Http, site: SiteId) -> Result<Vec<Post>> {
         .filter_map(|p| parse_post(http, site, p, None, false, false))
         .collect();
     if let Ok(dms) = bookmark_pages(http, site, "messages").await {
-        out.extend(dms.iter().filter_map(|p| parse_post(http, site, p, None, false, true)));
+        out.extend(
+            dms.iter()
+                .filter_map(|p| parse_post(http, site, p, None, false, true)),
+        );
     }
     Ok(out)
 }
 
 /// Whether the stored session is still logged in (layout data has a user).
 pub async fn logged_in(http: &Http, site: SiteId) -> Result<bool> {
-    let r = http.api(site, reqwest::Method::GET, &format!("{}/__data.json", http.base(site)), None).await?;
+    let r = http
+        .api(
+            site,
+            reqwest::Method::GET,
+            &format!("{}/__data.json", http.base(site)),
+            None,
+        )
+        .await?;
     let body: Value = r.json().await?;
-    Ok(crate::devalue::sveltekit_nodes(&body).first().is_some_and(|n| !n["user"].is_null()))
+    Ok(crate::devalue::sveltekit_nodes(&body)
+        .first()
+        .is_some_and(|n| !n["user"].is_null()))
 }
 
 #[cfg(test)]

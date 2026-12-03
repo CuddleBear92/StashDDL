@@ -3,19 +3,19 @@ mod core;
 mod db;
 mod deeplink;
 mod devalue;
-mod external;
-mod extract;
-mod passwords;
 mod download;
 mod error;
+mod external;
+mod extract;
 mod health;
 mod http;
 mod links;
 mod media;
+mod passwords;
 mod paths;
 mod settings;
-mod storage;
 mod sites;
+mod storage;
 mod sync;
 mod thumbs;
 mod updates;
@@ -28,7 +28,10 @@ use crate::core::Core;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,stashddl_lib=debug")).init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,stashddl_lib=debug"),
+    )
+    .init();
 
     tauri::Builder::<core::Rt>::new()
         // First, so a second launch (e.g. opening a stashddl:// link) hands its
@@ -48,12 +51,18 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .register_asynchronous_uri_scheme_protocol("thumb", |ctx, request, responder| {
-            let core = ctx.app_handle().try_state::<Arc<Core>>().map(|s| s.inner().clone());
+            let core = ctx
+                .app_handle()
+                .try_state::<Arc<Core>>()
+                .map(|s| s.inner().clone());
             tauri::async_runtime::spawn(async move {
                 match core {
                     Some(core) => responder.respond(thumbs::handle(core, request).await),
                     None => responder.respond(
-                        tauri::http::Response::builder().status(503).body(Vec::new()).unwrap(),
+                        tauri::http::Response::builder()
+                            .status(503)
+                            .body(Vec::new())
+                            .unwrap(),
                     ),
                 }
             });
@@ -82,7 +91,11 @@ pub fn run() {
             log::info!(
                 "data folder: {} ({})",
                 dirs.data.display(),
-                if dirs.portable { "portable" } else { "installed" }
+                if dirs.portable {
+                    "portable"
+                } else {
+                    "installed"
+                }
             );
             let db = db::Db::open(&dirs.db_path())?;
             let settings = settings::Settings::load(&db, &storage::default_download_root(&dirs))?;
@@ -104,7 +117,9 @@ pub fn run() {
             tauri::async_runtime::spawn_blocking(move || {
                 let cap = hk.settings().thumb_cache_mb;
                 match thumbs::prune(&hk.thumbs_dir, cap) {
-                    Ok((bytes, removed)) => log::info!("thumb cache: {} MB, pruned {removed}", bytes / 1_048_576),
+                    Ok((bytes, removed)) => {
+                        log::info!("thumb cache: {} MB, pruned {removed}", bytes / 1_048_576)
+                    }
                     Err(e) => log::warn!("thumb cache prune failed: {e}"),
                 }
                 let _ = hk.db.cache_prune(14 * 24 * 3600);
@@ -130,6 +145,7 @@ pub fn run() {
             commands::get_post_download_states,
             commands::get_local_files,
             commands::open_local_file,
+            commands::open_local_folder,
             commands::media_base,
             commands::storage_info,
             commands::set_portable,
@@ -191,7 +207,6 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running StashDDL");
 }
-
 
 #[cfg(test)]
 mod live_tests;

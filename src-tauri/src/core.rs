@@ -18,8 +18,11 @@ use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::paths;
 use crate::settings::Settings;
+use crate::sites::{
+    is_dm_id, kemono, onlyhaven, Creator, CreatorQuery, Family, MediaFile, MediaKind, Page, Post,
+    PostQuery, SiteId, SiteInfo, DM_PREFIX,
+};
 use crate::storage::{self, Dirs};
-use crate::sites::{is_dm_id, DM_PREFIX, kemono, onlyhaven, Creator, CreatorQuery, Family, MediaFile, MediaKind, Page, Post, PostQuery, SiteId, SiteInfo};
 
 /// Tauri runtime; tests swap in the mock runtime.
 #[cfg(not(test))]
@@ -234,7 +237,13 @@ const CREATOR_COLS: &str =
     "c.site, c.service, c.id, c.name, c.display_name, c.indexed, c.updated, c.favorited, c.post_count, c.avatar_thumbhash";
 
 impl Core {
-    pub fn new(app: AppHandle<Rt>, db: Db, http: Arc<Http>, settings: Settings, dirs: Dirs) -> Self {
+    pub fn new(
+        app: AppHandle<Rt>,
+        db: Db,
+        http: Arc<Http>,
+        settings: Settings,
+        dirs: Dirs,
+    ) -> Self {
         http.apply_settings(&settings);
         Core {
             app,
@@ -261,7 +270,13 @@ impl Core {
         let conn = self.db.conn()?;
         let mut st = conn.prepare("SELECT site, service, creator_id FROM blacklist")?;
         let mut set = HashSet::new();
-        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+        for row in st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })? {
             let (site, service, id) = row?;
             if let Ok(site) = SiteId::parse(&site) {
                 set.insert((site, service, id));
@@ -272,7 +287,9 @@ impl Core {
     }
 
     pub fn is_blacklisted(&self, site: SiteId, service: &str, id: &str) -> bool {
-        self.blacklist.read().contains(&(site, service.to_string(), id.to_string()))
+        self.blacklist
+            .read()
+            .contains(&(site, service.to_string(), id.to_string()))
     }
 
     /// Hide a creator everywhere. Also unfollows them; files on disk are kept.
@@ -290,7 +307,9 @@ impl Core {
             "DELETE FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
             params![site.as_str(), service, id],
         )?;
-        self.blacklist.write().insert((site, service.to_string(), id.to_string()));
+        self.blacklist
+            .write()
+            .insert((site, service.to_string(), id.to_string()));
         let _ = self.app.emit("blacklist-changed", ());
         let _ = self.app.emit("subscriptions-changed", ());
         Ok(())
@@ -301,7 +320,9 @@ impl Core {
             "DELETE FROM blacklist WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
             params![site.as_str(), service, id],
         )?;
-        self.blacklist.write().remove(&(site, service.to_string(), id.to_string()));
+        self.blacklist
+            .write()
+            .remove(&(site, service.to_string(), id.to_string()));
         let _ = self.app.emit("blacklist-changed", ());
         Ok(())
     }
@@ -339,7 +360,9 @@ impl Core {
              ORDER BY completed_at DESC LIMIT 50",
         )?;
         let dest: Option<String> = st
-            .query_map(params![site.as_str(), service, id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)))?
+            .query_map(params![site.as_str(), service, id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+            })?
             .filter_map(|r| r.ok())
             .find(|(d, sz)| library_file_ok(d, *sz))
             .map(|(d, _)| d);
@@ -354,15 +377,25 @@ impl Core {
             .or(self.local_creator_on(&conn, site, service, id)?.map(|c| c.name))
             .unwrap_or_else(|| id.to_string());
         let mut s = self.settings();
-        s.download_root = storage::absolute_root(&self.dirs, &s.download_root).to_string_lossy().into_owned();
+        s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
+            .to_string_lossy()
+            .into_owned();
         let dir = paths::creator_dir(&s, site.as_str(), service, id, &name);
         if dir.is_dir() {
             return Ok(Some(dir));
         }
         // Templates changed since the download: fall back to the file's folders.
         let file = PathBuf::from(dest);
-        let up = if s.post_template.trim().is_empty() { 1 } else { 2 };
-        Ok(file.ancestors().nth(up).filter(|p| p.is_dir()).map(PathBuf::from))
+        let up = if s.post_template.trim().is_empty() {
+            1
+        } else {
+            2
+        };
+        Ok(file
+            .ancestors()
+            .nth(up)
+            .filter(|p| p.is_dir())
+            .map(PathBuf::from))
     }
 
     pub fn settings(&self) -> Settings {
@@ -383,7 +416,15 @@ impl Core {
     }
 
     pub fn emit_job(&self, kind: &str, key: String, message: String, done: bool) {
-        let _ = self.app.emit("job", JobEvent { kind, key, message, done });
+        let _ = self.app.emit(
+            "job",
+            JobEvent {
+                kind,
+                key,
+                message,
+                done,
+            },
+        );
     }
 
     pub fn site_infos(&self) -> Vec<SiteInfo> {
@@ -415,15 +456,32 @@ impl Core {
 
     pub fn post_url(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> String {
         if let Some(uuid) = post_id.strip_prefix(DM_PREFIX) {
-            return format!("{}/creators/{}/{}/dm/{}", self.http.base(site), service, creator_id, uuid);
+            return format!(
+                "{}/creators/{}/{}/dm/{}",
+                self.http.base(site),
+                service,
+                creator_id,
+                uuid
+            );
         }
-        format!("{}/{}/user/{}/post/{}", self.http.base(site), service, creator_id, post_id)
+        format!(
+            "{}/{}/user/{}/post/{}",
+            self.http.base(site),
+            service,
+            creator_id,
+            post_id
+        )
     }
 
     // ---- creators -----------------------------------------------------------
 
     /// Avatar and banner URLs for a creator.
-    fn creator_images(&self, site: SiteId, service: &str, id: &str) -> (Option<String>, Option<String>) {
+    fn creator_images(
+        &self,
+        site: SiteId,
+        service: &str,
+        id: &str,
+    ) -> (Option<String>, Option<String>) {
         match site.family() {
             Family::Kemono => (
                 Some(kemono::avatar_url(&self.http, site, service, id)),
@@ -498,10 +556,18 @@ impl Core {
 
     /// `local_creator` on a connection the caller already holds (taking a
     /// second one while holding the first can starve the pool).
-    pub fn local_creator_on(&self, conn: &crate::db::Conn, site: SiteId, service: &str, id: &str) -> Result<Option<Creator>> {
+    pub fn local_creator_on(
+        &self,
+        conn: &crate::db::Conn,
+        site: SiteId,
+        service: &str,
+        id: &str,
+    ) -> Result<Option<Creator>> {
         let sql = format!("SELECT {CREATOR_COLS} FROM creators c WHERE c.site = ?1 AND c.service = ?2 AND c.id = ?3");
         Ok(conn
-            .query_row(&sql, params![site.as_str(), service, id], |r| self.row_to_creator(r))
+            .query_row(&sql, params![site.as_str(), service, id], |r| {
+                self.row_to_creator(r)
+            })
             .optional()?)
     }
 
@@ -509,8 +575,11 @@ impl Core {
         let conn = self.db.conn()?;
         let mut out = Vec::new();
         for site in SiteId::ALL.iter().filter(|s| s.has_creator_index()) {
-            let creators: i64 =
-                conn.query_row("SELECT COUNT(*) FROM creators WHERE site = ?1", [site.as_str()], |r| r.get(0))?;
+            let creators: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM creators WHERE site = ?1",
+                [site.as_str()],
+                |r| r.get(0),
+            )?;
             out.push(IndexStatus {
                 site: *site,
                 creators,
@@ -538,19 +607,35 @@ impl Core {
             return Ok(0); // already running
         }
         let key = format!("index:{}", site.as_str());
-        self.emit_job("index", key.clone(), format!("Updating {} creator list…", site.label()), false);
+        self.emit_job(
+            "index",
+            key.clone(),
+            format!("Updating {} creator list…", site.label()),
+            false,
+        );
         let result = async {
             let creators = kemono::creator_index(&self.http, site).await?;
             let n = creators.len();
             self.upsert_creators(&creators)?;
-            self.db.set_setting(&format!("index.{}.at", site.as_str()), &now().to_string())?;
+            self.db
+                .set_setting(&format!("index.{}.at", site.as_str()), &now().to_string())?;
             Ok::<usize, Error>(n)
         }
         .await;
         self.index_busy.lock().remove(&site);
         match &result {
-            Ok(n) => self.emit_job("index", key, format!("{} creator list updated ({n} creators)", site.label()), true),
-            Err(e) => self.emit_job("index", key, format!("{} creator list failed: {e}", site.label()), true),
+            Ok(n) => self.emit_job(
+                "index",
+                key,
+                format!("{} creator list updated ({n} creators)", site.label()),
+                true,
+            ),
+            Err(e) => self.emit_job(
+                "index",
+                key,
+                format!("{} creator list failed: {e}", site.label()),
+                true,
+            ),
         }
         result
     }
@@ -569,10 +654,17 @@ impl Core {
         Ok(())
     }
 
-    pub async fn search_creators(self: &Arc<Self>, site: SiteId, q: CreatorQuery) -> Result<Page<Creator>> {
+    pub async fn search_creators(
+        self: &Arc<Self>,
+        site: SiteId,
+        q: CreatorQuery,
+    ) -> Result<Page<Creator>> {
         if !site.has_creator_index() {
             let mut q = q;
-            if q.service.as_deref().is_none_or(|s| s.is_empty() || s == "all") {
+            if q.service
+                .as_deref()
+                .is_none_or(|s| s.is_empty() || s == "all")
+            {
                 if let Some(shown) = self.settings().visible_services(site) {
                     q.service = Some(shown.join(","));
                 }
@@ -580,7 +672,10 @@ impl Core {
             let mut page = onlyhaven::search_creators(&self.http, site, &q).await?;
             self.upsert_creators(&page.items)?;
             let settings = self.settings();
-            page.items.retain(|c| !self.is_blacklisted(site, &c.service, &c.id) && !settings.service_hidden(site, &c.service));
+            page.items.retain(|c| {
+                !self.is_blacklisted(site, &c.service, &c.id)
+                    && !settings.service_hidden(site, &c.service)
+            });
             return Ok(page);
         }
         self.ensure_index(site).await?;
@@ -592,7 +687,10 @@ impl Core {
             Some("indexed") => "c.indexed DESC",
             _ => "c.favorited DESC",
         };
-        let service = q.service.as_deref().filter(|s| !s.is_empty() && *s != "all");
+        let service = q
+            .service
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "all");
 
         // Every branch narrows to a rowid set first so SQLite can use the
         // FTS/NOCASE indexes instead of scanning the whole site.
@@ -612,21 +710,38 @@ impl Core {
                 format!("{term}\u{10FFFF}"),
             )
         } else {
-            ("(?3 = ?3 AND ?4 = ?4 AND ?5 = ?5)", String::new(), String::new())
+            (
+                "(?3 = ?3 AND ?4 = ?4 AND ?5 = ?5)",
+                String::new(),
+                String::new(),
+            )
         };
         let hidden: Vec<String> = site
             .services()
             .iter()
             .filter(|sv| self.settings().service_hidden(site, sv))
-            .map(|sv| format!("'{}'", sv.replace(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_', "")))
+            .map(|sv| {
+                format!(
+                    "'{}'",
+                    sv.replace(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_', "")
+                )
+            })
             .collect();
-        let hidden_sql = if hidden.is_empty() { String::new() } else { format!(" AND c.service NOT IN ({})", hidden.join(",")) };
+        let hidden_sql = if hidden.is_empty() {
+            String::new()
+        } else {
+            format!(" AND c.service NOT IN ({})", hidden.join(","))
+        };
         let where_ = format!(
             "c.site = ?1 AND (?2 IS NULL OR c.service = ?2){hidden_sql} AND {filter}
              AND NOT EXISTS (SELECT 1 FROM blacklist b
                              WHERE b.site = c.site AND b.service = c.service AND b.creator_id = c.id)"
         );
-        let rank = if term.is_empty() { String::new() } else { "(lower(c.name) = lower(?4)) DESC, ".into() };
+        let rank = if term.is_empty() {
+            String::new()
+        } else {
+            "(lower(c.name) = lower(?4)) DESC, ".into()
+        };
         let conn = self.db.conn()?;
         let total: i64 = conn.query_row(
             &format!("SELECT COUNT(*) FROM creators c WHERE {where_}"),
@@ -639,9 +754,18 @@ impl Core {
         );
         let mut st = conn.prepare(&sql)?;
         let items = st
-            .query_map(params![site.as_str(), service, term_param, term, upper, limit, q.offset], |r| {
-                self.row_to_creator(r)
-            })?
+            .query_map(
+                params![
+                    site.as_str(),
+                    service,
+                    term_param,
+                    term,
+                    upper,
+                    limit,
+                    q.offset
+                ],
+                |r| self.row_to_creator(r),
+            )?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(Page {
             has_more: q.offset + (items.len() as i64) < total,
@@ -661,10 +785,13 @@ impl Core {
             Ok(c) => {
                 self.upsert_creators(std::slice::from_ref(&c))?;
                 // Merge in fields only the index carries (e.g. favorite count).
-                Ok(self.local_creator(site, service, id)?.map(|mut l| {
-                    l.post_count = c.post_count.or(l.post_count);
-                    l
-                }).unwrap_or(c))
+                Ok(self
+                    .local_creator(site, service, id)?
+                    .map(|mut l| {
+                        l.post_count = c.post_count.or(l.post_count);
+                        l
+                    })
+                    .unwrap_or(c))
             }
             Err(e) => self.local_creator(site, service, id)?.ok_or(e),
         }
@@ -712,11 +839,23 @@ impl Core {
         Ok(())
     }
 
-    fn cached_post(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Option<Post>> {
+    fn cached_post(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<Option<Post>> {
         Self::cached_post_on(&self.db.conn()?, site, service, creator_id, post_id)
     }
 
-    fn cached_post_on(conn: &crate::db::Conn, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Option<Post>> {
+    fn cached_post_on(
+        conn: &crate::db::Conn,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<Option<Post>> {
         Ok(conn
             .query_row(
                 "SELECT data FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
@@ -736,7 +875,9 @@ impl Core {
     ) -> Result<Page<Post>> {
         let page = match site.family() {
             Family::Kemono => kemono::creator_posts(&self.http, site, service, id, q, ttl).await?,
-            Family::OnlyHaven => onlyhaven::creator_posts(&self.http, site, service, id, q, ttl).await?,
+            Family::OnlyHaven => {
+                onlyhaven::creator_posts(&self.http, site, service, id, q, ttl).await?
+            }
         };
         self.store_posts(&page.items)?;
         // The site's search only knows title/text words; an ID, a date or a
@@ -753,7 +894,11 @@ impl Core {
 
     pub async fn posts(&self, site: SiteId, q: &PostQuery) -> Result<Page<Post>> {
         let mut q = q.clone();
-        if site.family() == Family::OnlyHaven && q.service.as_deref().is_none_or(|s| s.is_empty() || s == "all") {
+        if site.family() == Family::OnlyHaven
+            && q.service
+                .as_deref()
+                .is_none_or(|s| s.is_empty() || s == "all")
+        {
             if let Some(shown) = self.settings().visible_services(site) {
                 q.service = Some(shown.join(","));
             }
@@ -762,7 +907,9 @@ impl Core {
         let term = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty());
         let page = match site.family() {
             // The site ignores the search text: search the posts we've stored.
-            _ if term.is_some() && !site.has_post_search() => self.search_stored_posts(site, None, term.unwrap_or(""), q.offset)?,
+            _ if term.is_some() && !site.has_post_search() => {
+                self.search_stored_posts(site, None, term.unwrap_or(""), q.offset)?
+            }
             Family::Kemono => kemono::posts(&self.http, site, q).await?,
             Family::OnlyHaven => onlyhaven::posts(&self.http, site, q).await?,
         };
@@ -771,17 +918,26 @@ impl Core {
         let page = match term {
             Some(t) if page.items.is_empty() && q.offset == 0 && site.has_post_search() => {
                 let local = self.search_stored_posts(site, None, t, 0)?;
-                if local.items.is_empty() { page } else { local }
+                if local.items.is_empty() {
+                    page
+                } else {
+                    local
+                }
             }
             _ => page,
         };
         self.store_posts(&page.items)?;
         let mut page = page;
         let settings = self.settings();
-        page.items.retain(|p| !self.is_blacklisted(site, &p.service, &p.creator_id) && !settings.service_hidden(site, &p.service));
+        page.items.retain(|p| {
+            !self.is_blacklisted(site, &p.service, &p.creator_id)
+                && !settings.service_hidden(site, &p.service)
+        });
         // The Kemono feed has no creator names; fill them from the local index.
         for p in page.items.iter_mut().filter(|p| p.creator_name.is_none()) {
-            p.creator_name = self.local_creator(site, &p.service, &p.creator_id)?.map(|c| c.name);
+            p.creator_name = self
+                .local_creator(site, &p.service, &p.creator_id)?
+                .map(|c| c.name);
         }
         Ok(page)
     }
@@ -804,7 +960,14 @@ impl Core {
             .filter(|w| !w.is_empty())
             .take(12)
             .collect();
-        let like = |w: &str| format!("%{}%", w.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let like = |w: &str| {
+            format!(
+                "%{}%",
+                w.replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            )
+        };
         let mut args: Vec<String> = vec![site.as_str().to_string()];
         let mut sql = String::from("SELECT data FROM posts WHERE site = ?1");
         if let Some((service, id)) = creator {
@@ -822,22 +985,42 @@ impl Core {
                        OR id = ?{e} OR (published > 0 AND strftime('%Y-%m-%d', published, 'unixepoch') LIKE ?{e} || '%'))"
             ));
         }
-        sql.push_str(&format!(" ORDER BY published DESC LIMIT {} OFFSET {}", PAGE + 1, offset.max(0)));
+        sql.push_str(&format!(
+            " ORDER BY published DESC LIMIT {} OFFSET {}",
+            PAGE + 1,
+            offset.max(0)
+        ));
         let conn = self.db.conn()?;
         let mut st = conn.prepare(&sql)?;
         let mut items: Vec<Post> = st
-            .query_map(r2d2_sqlite::rusqlite::params_from_iter(args.iter()), |r| json_col::<Post>(r.get(0)?))?
+            .query_map(r2d2_sqlite::rusqlite::params_from_iter(args.iter()), |r| {
+                json_col::<Post>(r.get(0)?)
+            })?
             .filter_map(|r| r.ok())
             .collect();
         let has_more = items.len() as i64 > PAGE;
         items.truncate(PAGE as usize);
-        Ok(Page { has_more, offset, next_offset: offset + items.len() as i64, total: None, items })
+        Ok(Page {
+            has_more,
+            offset,
+            next_offset: offset + items.len() as i64,
+            total: None,
+            items,
+        })
     }
 
-    pub async fn post(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Post> {
+    pub async fn post(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<Post> {
         let fetched = match site.family() {
             Family::Kemono => kemono::post(&self.http, site, service, creator_id, post_id).await,
-            Family::OnlyHaven => onlyhaven::post(&self.http, site, service, creator_id, post_id).await,
+            Family::OnlyHaven => {
+                onlyhaven::post(&self.http, site, service, creator_id, post_id).await
+            }
         };
         let mut p = match fetched {
             Ok(p) => {
@@ -845,10 +1028,14 @@ impl Core {
                 self.cache_site_links(&p);
                 p
             }
-            Err(e) => self.cached_post(site, service, creator_id, post_id)?.ok_or(e)?,
+            Err(e) => self
+                .cached_post(site, service, creator_id, post_id)?
+                .ok_or(e)?,
         };
         if p.creator_name.is_none() {
-            p.creator_name = self.local_creator(site, service, creator_id)?.map(|c| c.name);
+            p.creator_name = self
+                .local_creator(site, service, creator_id)?
+                .map(|c| c.name);
         }
         self.add_post_extras(&mut p).await;
         Ok(p)
@@ -892,26 +1079,37 @@ impl Core {
     /// Passwords written in the post a downloaded file belongs to.
     pub fn post_passwords_for_file(&self, library_id: i64) -> Result<Vec<String>> {
         let conn = self.db.conn()?;
-        let key: Option<(String, String, String, String)> = conn
+        let key: Option<(String, String, String, String, String)> = conn
             .query_row(
-                "SELECT site, service, creator_id, post_id FROM library_files WHERE id = ?1",
+                "SELECT site, service, creator_id, post_id, dest FROM library_files WHERE id = ?1",
                 [library_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        let Some((site, service, creator_id, post_id)) = key else { return Ok(vec![]) };
-        let Ok(site) = SiteId::parse(&site) else { return Ok(vec![]) };
-        Ok(Self::cached_post_on(&conn, site, &service, &creator_id, &post_id)?
-            .map(|p| {
-                let mut found = crate::passwords::find(p.html.as_deref(), &p.text);
-                for pw in p.passwords {
-                    if !found.contains(&pw) {
-                        found.push(pw);
-                    }
+        let Some((site, service, creator_id, post_id, dest)) = key else {
+            return Ok(vec![]);
+        };
+        let mut found = Vec::new();
+        let mut add = |pws: Vec<String>| {
+            for pw in pws {
+                if !found.contains(&pw) {
+                    found.push(pw);
                 }
-                found
-            })
-            .unwrap_or_default())
+            }
+        };
+        if let Ok(site) = SiteId::parse(&site) {
+            if let Some(p) = Self::cached_post_on(&conn, site, &service, &creator_id, &post_id)? {
+                add(crate::passwords::find(p.html.as_deref(), &p.text));
+                add(p.passwords);
+            }
+        }
+        // The post.json written next to the files, as a backup for posts
+        // the database no longer has.
+        add(passwords_from_metadata(
+            std::path::Path::new(&dest),
+            &post_id,
+        ));
+        Ok(found)
     }
 
     /// The files behind an external link, cached (a week; failures 6 hours).
@@ -919,14 +1117,18 @@ impl Core {
         let cached: Option<(Option<String>, Option<String>, i64)> = self
             .db
             .conn()?
-            .query_row("SELECT files, error, fetched_at FROM external_links WHERE link = ?1", [link], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
+            .query_row(
+                "SELECT files, error, fetched_at FROM external_links WHERE link = ?1",
+                [link],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .optional()?;
         if let Some((files, error, at)) = cached {
             let age = now() - at;
             match (files, error) {
-                (Some(f), _) if age < 7 * 24 * 3600 => return Ok(serde_json::from_str(&f).unwrap_or_default()),
+                (Some(f), _) if age < 7 * 24 * 3600 => {
+                    return Ok(serde_json::from_str(&f).unwrap_or_default())
+                }
                 (_, Some(e)) if age < 6 * 3600 => return Err(Error::other(e)),
                 _ => {}
             }
@@ -977,11 +1179,21 @@ impl Core {
             let file_count: Option<i64> = count_st.query_row(key, |r| r.get(0)).optional()?;
             let local = self.library_for_post(conn, site, service, creator_id, pid)?;
             let full = local.iter().filter(|l| l.quality.is_none()).count() as i64;
-            let full_urls: HashSet<&str> = local.iter().filter(|l| l.quality.is_none()).map(|l| l.url.as_str()).collect();
+            let full_urls: HashSet<&str> = local
+                .iter()
+                .filter(|l| l.quality.is_none())
+                .map(|l| l.url.as_str())
+                .collect();
             // Lower-quality stand-ins for files whose original isn't on disk.
             let lowq = local
                 .iter()
-                .filter(|l| l.quality.is_some() && !l.original_url.as_deref().is_some_and(|u| full_urls.contains(u)))
+                .filter(|l| {
+                    l.quality.is_some()
+                        && !l
+                            .original_url
+                            .as_deref()
+                            .is_some_and(|u| full_urls.contains(u))
+                })
                 .count() as i64;
             let on_disk = full + lowq;
             let (rows, queued, failed): (i64, Option<i64>, Option<i64>) =
@@ -1002,7 +1214,15 @@ impl Core {
             } else {
                 "none"
             };
-            out.push(PostDownloadState { post_id: pid.clone(), total, done: on_disk.min(total), lowq, queued, failed, state });
+            out.push(PostDownloadState {
+                post_id: pid.clone(),
+                total,
+                done: on_disk.min(total),
+                lowq,
+                queued,
+                failed,
+                state,
+            });
         }
         Ok(out)
     }
@@ -1043,7 +1263,13 @@ impl Core {
     }
 
     /// Downloaded files of a post that are still on disk.
-    pub fn local_files(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Vec<LocalFile>> {
+    pub fn local_files(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<Vec<LocalFile>> {
         let conn = self.db.conn()?;
         self.library_for_post(&conn, site, service, creator_id, post_id)
     }
@@ -1060,12 +1286,19 @@ impl Core {
             l.url == f.url
                 || key(&l.url) == key(&f.url)
                 || (f.sha256.is_some()
-                    && l.sha256.as_deref().map(str::to_ascii_lowercase) == f.sha256.as_deref().map(str::to_ascii_lowercase))
+                    && l.sha256.as_deref().map(str::to_ascii_lowercase)
+                        == f.sha256.as_deref().map(str::to_ascii_lowercase))
         })
     }
 
     /// Cheap completeness check from the library alone (no post data needed).
-    pub fn library_says_complete(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<bool> {
+    pub fn library_says_complete(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<bool> {
         let conn = self.db.conn()?;
         let count: Option<i64> = conn
             .query_row(
@@ -1074,7 +1307,9 @@ impl Core {
                 |r| r.get(0),
             )
             .optional()?;
-        let Some(count) = count.filter(|c| *c > 0) else { return Ok(false) };
+        let Some(count) = count.filter(|c| *c > 0) else {
+            return Ok(false);
+        };
         let full = self
             .library_for_post(&conn, site, service, creator_id, post_id)?
             .iter()
@@ -1089,13 +1324,20 @@ impl Core {
             return Ok(true);
         }
         let conn = self.db.conn()?;
-        let local = self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
+        let local =
+            self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
         Ok(post.files.iter().all(|f| Self::file_in_library(&local, f)))
     }
 
     // ---- queueing downloads -----------------------------------------------------
 
-    fn is_handled(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<bool> {
+    fn is_handled(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<bool> {
         Ok(self
             .db
             .conn()?
@@ -1113,7 +1355,13 @@ impl Core {
                 "INSERT OR IGNORE INTO handled_posts (site, service, creator_id, post_id, handled_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
             for p in posts {
-                st.execute(params![p.site.as_str(), p.service, p.creator_id, p.id, now()])?;
+                st.execute(params![
+                    p.site.as_str(),
+                    p.service,
+                    p.creator_id,
+                    p.id,
+                    now()
+                ])?;
             }
         }
         tx.commit()?;
@@ -1125,7 +1373,9 @@ impl Core {
     /// number of files (re)queued.
     pub fn enqueue_post(&self, post: &Post, creator_name: &str, priority: i64) -> Result<usize> {
         let mut s = self.settings();
-        s.download_root = storage::absolute_root(&self.dirs, &s.download_root).to_string_lossy().into_owned();
+        s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
+            .to_string_lossy()
+            .into_owned();
         let pp = paths::post_paths(&s, post, creator_name);
         if s.write_metadata {
             if let Err(e) = self.write_metadata(post, creator_name, &pp.metadata) {
@@ -1139,7 +1389,8 @@ impl Core {
         // independent of the download queue.
         self.store_posts(std::slice::from_ref(post))?;
         let mut conn = self.db.conn()?;
-        let local = self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
+        let local =
+            self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
         let tx = conn.transaction()?;
         let mut added = 0;
         {
@@ -1188,7 +1439,8 @@ impl Core {
                     if on_disk { "done" } else { "queued" },
                     priority,
                     now(),
-                    (!f.alternates.is_empty()).then(|| serde_json::to_string(&f.alternates).unwrap_or_default())
+                    (!f.alternates.is_empty())
+                        .then(|| serde_json::to_string(&f.alternates).unwrap_or_default())
                 ])?;
                 if on_disk {
                     tx.execute(
@@ -1218,13 +1470,22 @@ impl Core {
     /// `<creator id>` in the creator folder, opening them in the app.
     fn write_link_files(&self, post: &Post, creator_name: &str, pp: &paths::PostPaths) {
         use crate::deeplink::{creator_link, post_link, write_link_file};
-        let title = if post.title.trim().is_empty() { post.id.clone() } else { post.title.clone() };
+        let title = if post.title.trim().is_empty() {
+            post.id.clone()
+        } else {
+            post.title.clone()
+        };
         let p = post_link(post.site, &post.service, &post.creator_id, &post.id);
         let c = creator_link(post.site, &post.service, &post.creator_id);
-        let name = if creator_name.is_empty() { post.creator_id.as_str() } else { creator_name };
-        for (dir, stem, url, title) in
-            [(&pp.post_dir, &post.id, &p, title.as_str()), (&pp.creator_dir, &post.creator_id, &c, name)]
-        {
+        let name = if creator_name.is_empty() {
+            post.creator_id.as_str()
+        } else {
+            creator_name
+        };
+        for (dir, stem, url, title) in [
+            (&pp.post_dir, &post.id, &p, title.as_str()),
+            (&pp.creator_dir, &post.creator_id, &c, name),
+        ] {
             if let Err(e) = write_link_file(dir, stem, url, title) {
                 log::warn!("could not write link file in {}: {e}", dir.display());
             }
@@ -1247,15 +1508,25 @@ impl Core {
                  GROUP BY site, service, creator_id, post_id",
             )?;
             let rows = st
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
                 .collect::<std::result::Result<_, _>>()?;
             rows
         };
         let mut n = 0;
         for (site, service, creator_id, post_id, dest) in rows {
-            let Ok(site) = SiteId::parse(&site) else { continue };
-            let Some(post_dir) = std::path::Path::new(&dest).parent().filter(|d| d.is_dir()) else { continue };
-            let creator_dir = if flat { Some(post_dir) } else { post_dir.parent() };
+            let Ok(site) = SiteId::parse(&site) else {
+                continue;
+            };
+            let Some(post_dir) = std::path::Path::new(&dest).parent().filter(|d| d.is_dir()) else {
+                continue;
+            };
+            let creator_dir = if flat {
+                Some(post_dir)
+            } else {
+                post_dir.parent()
+            };
             let title = self
                 .cached_post(site, &service, &creator_id, &post_id)
                 .ok()
@@ -1275,11 +1546,23 @@ impl Core {
         Ok(n)
     }
 
-    fn write_metadata(&self, post: &Post, creator_name: &str, path: &std::path::Path) -> Result<()> {
+    fn write_metadata(
+        &self,
+        post: &Post,
+        creator_name: &str,
+        path: &std::path::Path,
+    ) -> Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let iso = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|d| d.to_rfc3339());
+        // Archive passwords, kept here too so they survive without the app's database.
+        let mut passwords = crate::passwords::find(post.html.as_deref(), &post.text);
+        for pw in &post.passwords {
+            if !passwords.contains(pw) {
+                passwords.push(pw.clone());
+            }
+        }
         let meta = serde_json::json!({
             "site": post.site.as_str(),
             "service": post.service,
@@ -1292,6 +1575,7 @@ impl Core {
             "published": iso(post.published),
             "added": iso(post.added),
             "tags": post.tags,
+            "passwords": passwords,
             "files": post.files.iter().map(|f| serde_json::json!({
                 "name": f.name, "url": f.url, "sha256": f.sha256, "size": f.size,
                 "width": f.width, "height": f.height, "durationMs": f.duration_ms,
@@ -1302,7 +1586,13 @@ impl Core {
         Ok(())
     }
 
-    pub async fn download_post(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<usize> {
+    pub async fn download_post(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<usize> {
         let post = self.post(site, service, creator_id, post_id).await?;
         let name = match &post.creator_name {
             Some(n) => n.clone(),
@@ -1325,11 +1615,20 @@ impl Core {
     ) -> Result<Vec<Post>> {
         let mut out = Vec::new();
         // Posts, then DMs on sites that publish them (cum.st).
-        let kinds: &[bool] = if site.has_dms() { &[false, true] } else { &[false] };
+        let kinds: &[bool] = if site.has_dms() {
+            &[false, true]
+        } else {
+            &[false]
+        };
         for &dms in kinds {
-            let mut q = PostQuery { dms, ..Default::default() };
+            let mut q = PostQuery {
+                dms,
+                ..Default::default()
+            };
             loop {
-                let page = self.creator_posts(site, service, creator_id, &q, None).await?;
+                let page = self
+                    .creator_posts(site, service, creator_id, &q, None)
+                    .await?;
                 let n = page.items.len() as i64;
                 let mut all_known = n > 0;
                 for p in page.items {
@@ -1350,7 +1649,12 @@ impl Core {
     }
 
     /// Queue every post of a creator (runs in the background).
-    pub fn download_creator(self: &Arc<Self>, site: SiteId, service: String, creator_id: String) -> Result<()> {
+    pub fn download_creator(
+        self: &Arc<Self>,
+        site: SiteId,
+        service: String,
+        creator_id: String,
+    ) -> Result<()> {
         let key = format!("{}:{}:{}", site.as_str(), service, creator_id);
         if !self.creator_jobs.lock().insert(key.clone()) {
             return Err(Error::other("this creator is already being queued"));
@@ -1361,7 +1665,12 @@ impl Core {
             let result = async {
                 let posts = me
                     .collect_posts(site, &service, &creator_id, false, |n| {
-                        me.emit_job("creator", key.clone(), format!("{name}: found {n} posts…"), false)
+                        me.emit_job(
+                            "creator",
+                            key.clone(),
+                            format!("{name}: found {n} posts…"),
+                            false,
+                        )
                     })
                     .await?;
                 // Complete posts are skipped; partial ones get their missing
@@ -1377,9 +1686,17 @@ impl Core {
                     // DM lists have no dates, so DMs get their detail too.
                     let p = if (site.files_need_detail() || is_dm_id(&p.id)) && !p.is_detail {
                         if i % 10 == 0 {
-                            me.emit_job("creator", key.clone(), format!("{name}: reading posts {}/{}…", i + 1, posts.len()), false);
+                            me.emit_job(
+                                "creator",
+                                key.clone(),
+                                format!("{name}: reading posts {}/{}…", i + 1, posts.len()),
+                                false,
+                            );
                         }
-                        detail = me.post(site, &service, &creator_id, &p.id).await.unwrap_or_else(|_| p.clone());
+                        detail = me
+                            .post(site, &service, &creator_id, &p.id)
+                            .await
+                            .unwrap_or_else(|_| p.clone());
                         &detail
                     } else {
                         p
@@ -1398,7 +1715,9 @@ impl Core {
                 Ok((p, f, c)) => me.emit_job(
                     "creator",
                     key,
-                    format!("{name}: queued {f} files from {p} posts ({c} already fully downloaded)"),
+                    format!(
+                        "{name}: queued {f} files from {p} posts ({c} already fully downloaded)"
+                    ),
                     true,
                 ),
                 Err(e) => me.emit_job("creator", key, format!("{name}: {e}"), true),
@@ -1435,12 +1754,17 @@ impl Core {
                    AND quality IS NOT NULL AND original_url = ?5",
             )?;
             let old: Vec<(i64, String)> = st
-                .query_map(params![site, service, creator_id, post_id, url], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map(params![site, service, creator_id, post_id, url], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
                 .collect::<std::result::Result<_, _>>()?;
             for (id, dest) in old {
                 let _ = std::fs::remove_file(&dest);
                 conn.execute("DELETE FROM library_files WHERE id = ?1", [id])?;
-                conn.execute("DELETE FROM downloads WHERE dest = ?1 AND status = 'done'", [&dest])?;
+                conn.execute(
+                    "DELETE FROM downloads WHERE dest = ?1 AND status = 'done'",
+                    [&dest],
+                )?;
                 log::info!("replaced lower-quality {dest} with the original");
             }
         }
@@ -1449,7 +1773,12 @@ impl Core {
 
     // ---- link resolution ------------------------------------------------------------------
 
-    fn cache_link(&self, site: SiteId, url: &str, target: Option<&crate::links::LinkTarget>) -> Result<()> {
+    fn cache_link(
+        &self,
+        site: SiteId,
+        url: &str,
+        target: Option<&crate::links::LinkTarget>,
+    ) -> Result<()> {
         self.db.conn()?.execute(
             "INSERT INTO link_cache (site, url, ok, target_site, service, creator_id, post_id, resolved_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -1481,7 +1810,14 @@ impl Core {
     ) -> Result<Option<crate::links::LinkTarget>> {
         use crate::links::{LinkTarget, SourceRef};
         const RETRY_MISSES_AFTER: i64 = 3 * 86400;
-        type CachedLink = (bool, Option<String>, Option<String>, Option<String>, Option<String>, i64);
+        type CachedLink = (
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+        );
         let cached: Option<CachedLink> = self
             .db
             .conn()?
@@ -1495,7 +1831,12 @@ impl Core {
             if ok {
                 if let (Some(ts), Some(svc), Some(cid), Some(pid)) = (ts, svc, cid, pid) {
                     if let Ok(target_site) = SiteId::parse(&ts) {
-                        return Ok(Some(LinkTarget { site: target_site, service: svc, creator_id: cid, post_id: pid }));
+                        return Ok(Some(LinkTarget {
+                            site: target_site,
+                            service: svc,
+                            creator_id: cid,
+                            post_id: pid,
+                        }));
                     }
                 }
             } else if now() - at < RETRY_MISSES_AFTER {
@@ -1513,18 +1854,32 @@ impl Core {
                 } else {
                     // 1. Usually the creator linking to their own post.
                     let own = match site.family() {
-                        Family::Kemono => kemono::post(&self.http, site, &service, creator_id, &post_id).await,
-                        Family::OnlyHaven => onlyhaven::post(&self.http, site, &service, creator_id, &post_id).await,
+                        Family::Kemono => {
+                            kemono::post(&self.http, site, &service, creator_id, &post_id).await
+                        }
+                        Family::OnlyHaven => {
+                            onlyhaven::post(&self.http, site, &service, creator_id, &post_id).await
+                        }
                     };
                     if own.is_ok() {
-                        Some(LinkTarget { site, service, creator_id: creator_id.to_string(), post_id })
+                        Some(LinkTarget {
+                            site,
+                            service,
+                            creator_id: creator_id.to_string(),
+                            post_id,
+                        })
                     } else if site.has_post_lookup() {
                         // 2. Someone else's post: ask the site who it belongs to.
                         kemono::lookup_post(&self.http, site, &service, &post_id)
                             .await
                             .ok()
                             .flatten()
-                            .map(|cid| LinkTarget { site, service, creator_id: cid, post_id })
+                            .map(|cid| LinkTarget {
+                                site,
+                                service,
+                                creator_id: cid,
+                                post_id,
+                            })
                     } else {
                         None
                     }
@@ -1555,7 +1910,12 @@ impl Core {
 
     /// Every creator with at least one downloaded file still on disk.
     /// `sort`: recent | name | size | files
-    pub fn library_creators(&self, site: Option<SiteId>, q: &str, sort: &str) -> Result<Vec<LibraryCreator>> {
+    pub fn library_creators(
+        &self,
+        site: Option<SiteId>,
+        q: &str,
+        sort: &str,
+    ) -> Result<Vec<LibraryCreator>> {
         let conn = self.db.conn()?;
         let mut st = conn.prepare(
             "SELECT site, service, creator_id, post_id, dest, size, quality IS NOT NULL, completed_at
@@ -1584,7 +1944,9 @@ impl Core {
         })?;
         for row in rows {
             let (site, service, cid, post, dest, size, lowq, at) = row?;
-            let Ok(m) = std::fs::metadata(&dest) else { continue };
+            let Ok(m) = std::fs::metadata(&dest) else {
+                continue;
+            };
             if !m.is_file() || size.is_some_and(|sz| sz > 0 && m.len() as i64 != sz) {
                 continue;
             }
@@ -1598,7 +1960,9 @@ impl Core {
         let q = q.trim().to_lowercase();
         let mut out = Vec::new();
         for ((site_s, service, cid), a) in acc {
-            let Ok(site) = SiteId::parse(&site_s) else { continue };
+            let Ok(site) = SiteId::parse(&site_s) else {
+                continue;
+            };
             let creator = match self.local_creator_on(&conn, site, &service, &cid)? {
                 Some(c) => c,
                 None => {
@@ -1629,7 +1993,12 @@ impl Core {
             };
             if !q.is_empty()
                 && !creator.name.to_lowercase().contains(&q)
-                && !creator.display_name.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                && !creator
+                    .display_name
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
                 && cid != q
             {
                 continue;
@@ -1645,7 +2014,13 @@ impl Core {
             });
         }
         match sort {
-            "name" => out.sort_by_key(|c| c.creator.display_name.clone().unwrap_or(c.creator.name.clone()).to_lowercase()),
+            "name" => out.sort_by_key(|c| {
+                c.creator
+                    .display_name
+                    .clone()
+                    .unwrap_or(c.creator.name.clone())
+                    .to_lowercase()
+            }),
             "size" => out.sort_by_key(|c| std::cmp::Reverse(c.bytes)),
             "files" => out.sort_by_key(|c| std::cmp::Reverse(c.files)),
             _ => out.sort_by_key(|c| std::cmp::Reverse(c.last_download)),
@@ -1654,7 +2029,13 @@ impl Core {
     }
 
     /// Downloaded posts, newest download first.
-    pub fn library_posts(&self, site: Option<SiteId>, q: &str, offset: i64, limit: i64) -> Result<Page<LibraryPost>> {
+    pub fn library_posts(
+        &self,
+        site: Option<SiteId>,
+        q: &str,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Page<LibraryPost>> {
         self.library_posts_filtered(site, None, q, "downloaded", offset, limit)
     }
 
@@ -1708,8 +2089,13 @@ impl Core {
         let mut items = Vec::new();
         let mut matched = 0i64;
         for (site_s, service, cid, pid, last, title, cname) in all {
-            let Ok(site) = SiteId::parse(&site_s) else { continue };
-            let state = self.post_download_states_on(&conn, site, &service, &cid, std::slice::from_ref(&pid))?.into_iter().next();
+            let Ok(site) = SiteId::parse(&site_s) else {
+                continue;
+            };
+            let state = self
+                .post_download_states_on(&conn, site, &service, &cid, std::slice::from_ref(&pid))?
+                .into_iter()
+                .next();
             // Only posts that still have something on disk.
             if state.as_ref().is_none_or(|s| s.done == 0) {
                 continue;
@@ -1746,7 +2132,12 @@ impl Core {
             }
             if !q.is_empty()
                 && !post.title.to_lowercase().contains(&q)
-                && !post.creator_name.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                && !post
+                    .creator_name
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
             {
                 continue;
             }
@@ -1754,7 +2145,11 @@ impl Core {
             if matched <= offset || items.len() as i64 >= limit {
                 continue;
             }
-            items.push(LibraryPost { post, state, last_download: last });
+            items.push(LibraryPost {
+                post,
+                state,
+                last_download: last,
+            });
         }
         Ok(Page {
             has_more: offset + (items.len() as i64) < matched,
@@ -1768,12 +2163,22 @@ impl Core {
     /// Followed creators plus every creator with downloaded files, with stats.
     pub fn managed_creators(&self) -> Result<Vec<ManagedCreator>> {
         let subs = self.subscriptions()?;
-        let mut keys: Vec<(SiteId, String, String)> = subs.iter().map(|s| (s.site, s.service.clone(), s.creator_id.clone())).collect();
+        let mut keys: Vec<(SiteId, String, String)> = subs
+            .iter()
+            .map(|s| (s.site, s.service.clone(), s.creator_id.clone()))
+            .collect();
         let mut seen: HashSet<(SiteId, String, String)> = keys.iter().cloned().collect();
         {
             let conn = self.db.conn()?;
-            let mut st = conn.prepare("SELECT DISTINCT site, service, creator_id FROM library_files")?;
-            for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+            let mut st =
+                conn.prepare("SELECT DISTINCT site, service, creator_id FROM library_files")?;
+            for row in st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })? {
                 let (site, service, id) = row?;
                 if let Ok(site) = SiteId::parse(&site) {
                     let k = (site, service, id);
@@ -1786,7 +2191,10 @@ impl Core {
         let mut out = Vec::new();
         for (site, service, id) in keys {
             let stats = self.creator_stats(site, &service, &id)?;
-            let subscription = subs.iter().find(|s| s.site == site && s.service == service && s.creator_id == id).cloned();
+            let subscription = subs
+                .iter()
+                .find(|s| s.site == site && s.service == service && s.creator_id == id)
+                .cloned();
             // Library-only creators must still have something on disk.
             if subscription.is_none() && stats.files_on_disk == 0 {
                 continue;
@@ -1822,7 +2230,12 @@ impl Core {
 
     // ---- creator stats ------------------------------------------------------------
 
-    pub fn creator_stats(&self, site: SiteId, service: &str, creator_id: &str) -> Result<CreatorStats> {
+    pub fn creator_stats(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+    ) -> Result<CreatorStats> {
         let conn = self.db.conn()?;
         let key = params![site.as_str(), service, creator_id];
         let mut st = CreatorStats {
@@ -1839,7 +2252,10 @@ impl Core {
         st.posts_known = known;
         let creator = self.local_creator_on(&conn, site, service, creator_id)?;
         st.post_count = creator.as_ref().and_then(|c| c.post_count);
-        st.latest_post = latest.filter(|t| *t > 0).or(creator.as_ref().map(|c| c.updated)).unwrap_or(0);
+        st.latest_post = latest
+            .filter(|t| *t > 0)
+            .or(creator.as_ref().map(|c| c.updated))
+            .unwrap_or(0);
 
         // Files by kind, with sizes where the site gives them.
         let mut kinds = conn.prepare_cached(
@@ -1850,7 +2266,12 @@ impl Core {
              GROUP BY 1",
         )?;
         for row in kinds.query_map(key, |r| {
-            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, i64>(3)?))
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
         })? {
             let (kind, n, bytes, sized) = row?;
             match kind.as_deref() {
@@ -1882,7 +2303,12 @@ impl Core {
             "SELECT post_id, dest, size, quality IS NOT NULL FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
         )?;
         for row in lib.query_map(key, |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, bool>(3)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, bool>(3)?,
+            ))
         })? {
             let (post_id, dest, size, lowq) = row?;
             if let Ok(m) = std::fs::metadata(&dest) {
@@ -1921,18 +2347,33 @@ impl Core {
     }
 
     /// Fetch a creator's whole post list into the cache (for complete stats).
-    pub fn refresh_creator_posts(self: &Arc<Self>, site: SiteId, service: String, creator_id: String) {
+    pub fn refresh_creator_posts(
+        self: &Arc<Self>,
+        site: SiteId,
+        service: String,
+        creator_id: String,
+    ) {
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
             let name = me.creator_name(site, &service, &creator_id).await;
             let key = format!("refresh:{}:{}:{}", site.as_str(), service, creator_id);
             let r = me
                 .collect_posts(site, &service, &creator_id, false, |n| {
-                    me.emit_job("refresh", key.clone(), format!("{name}: reading post list ({n})…"), false)
+                    me.emit_job(
+                        "refresh",
+                        key.clone(),
+                        format!("{name}: reading post list ({n})…"),
+                        false,
+                    )
                 })
                 .await;
             match r {
-                Ok(p) => me.emit_job("refresh", key, format!("{name}: {} posts cached", p.len()), true),
+                Ok(p) => me.emit_job(
+                    "refresh",
+                    key,
+                    format!("{name}: {} posts cached", p.len()),
+                    true,
+                ),
                 Err(e) => me.emit_job("refresh", key, format!("{name}: {e}"), true),
             }
             let _ = me.app.emit("subscriptions-changed", ());
@@ -1978,9 +2419,17 @@ impl Core {
         self.is_subscribed_on(&self.db.conn()?, site, service, id)
     }
 
-    pub fn is_subscribed_on(&self, conn: &crate::db::Conn, site: SiteId, service: &str, id: &str) -> Result<bool> {
+    pub fn is_subscribed_on(
+        &self,
+        conn: &crate::db::Conn,
+        site: SiteId,
+        service: &str,
+        id: &str,
+    ) -> Result<bool> {
         Ok(conn
-            .prepare_cached("SELECT 1 FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3")?
+            .prepare_cached(
+                "SELECT 1 FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            )?
             .exists(params![site.as_str(), service, id])?)
     }
 
@@ -1995,7 +2444,9 @@ impl Core {
         auto_download: bool,
     ) -> Result<()> {
         if self.is_blacklisted(site, service, creator_id) {
-            return Err(Error::other("this creator is blacklisted; remove them from the blacklist first"));
+            return Err(Error::other(
+                "this creator is blacklisted; remove them from the blacklist first",
+            ));
         }
         let name = self.creator_name(site, service, creator_id).await;
         let inserted = self.db.conn()?.execute(
@@ -2012,7 +2463,10 @@ impl Core {
             if !backfill {
                 // Baseline: everything that exists now counts as handled.
                 let key = format!("baseline:{}:{}:{}", site.as_str(), service, creator_id);
-                match me.collect_posts(site, &service, &creator_id, true, |_| {}).await {
+                match me
+                    .collect_posts(site, &service, &creator_id, true, |_| {})
+                    .await
+                {
                     Ok(posts) => {
                         let _ = me.mark_handled(&posts);
                         let _ = me.db.conn().and_then(|c| {
@@ -2022,9 +2476,19 @@ impl Core {
                             )
                             .map_err(Into::into)
                         });
-                        me.emit_job("follow", key, format!("Following {name} ({} existing posts skipped)", posts.len()), true);
+                        me.emit_job(
+                            "follow",
+                            key,
+                            format!("Following {name} ({} existing posts skipped)", posts.len()),
+                            true,
+                        );
                     }
-                    Err(e) => me.emit_job("follow", key, format!("Following {name}, but the first check failed: {e}"), true),
+                    Err(e) => me.emit_job(
+                        "follow",
+                        key,
+                        format!("Following {name}, but the first check failed: {e}"),
+                        true,
+                    ),
                 }
             } else {
                 let _ = me.sync_subscription(site, &service, &creator_id).await;
@@ -2060,7 +2524,12 @@ impl Core {
     }
 
     /// Check one followed creator for new posts and queue them.
-    pub async fn sync_subscription(&self, site: SiteId, service: &str, creator_id: &str) -> Result<usize> {
+    pub async fn sync_subscription(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+    ) -> Result<usize> {
         let key = format!("sync:{}:{}:{}", site.as_str(), service, creator_id);
         let (name, auto_download): (String, bool) = self.db.conn()?.query_row(
             "SELECT name, auto_download FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
@@ -2069,15 +2538,20 @@ impl Core {
         )?;
         self.emit_job("sync", key.clone(), format!("Checking {name}…"), false);
         let result = async {
-            let new_posts = self.collect_posts(site, service, creator_id, true, |_| {}).await?;
+            let new_posts = self
+                .collect_posts(site, service, creator_id, true, |_| {})
+                .await?;
             let fresh_name = self.creator_name(site, service, creator_id).await;
             if auto_download {
                 // Small batches get full post text for post.json; big backfills
                 // use the list data to keep request counts polite.
-                let fetch_detail = site.files_need_detail() || (self.settings().write_metadata && new_posts.len() <= 25);
+                let fetch_detail = site.files_need_detail()
+                    || (self.settings().write_metadata && new_posts.len() <= 25);
                 for p in &new_posts {
                     let post = if (fetch_detail || is_dm_id(&p.id)) && !p.is_detail {
-                        self.post(site, service, creator_id, &p.id).await.unwrap_or_else(|_| p.clone())
+                        self.post(site, service, creator_id, &p.id)
+                            .await
+                            .unwrap_or_else(|_| p.clone())
                     } else {
                         p.clone()
                     };
@@ -2097,9 +2571,20 @@ impl Core {
                        last_new_count = CASE WHEN ?6 > 0 THEN ?6 ELSE last_new_count END,
                        last_new_at = CASE WHEN ?6 > 0 THEN ?4 ELSE last_new_at END
                      WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
-                    params![site.as_str(), service, creator_id, now(), fresh_name, *n as i64],
+                    params![
+                        site.as_str(),
+                        service,
+                        creator_id,
+                        now(),
+                        fresh_name,
+                        *n as i64
+                    ],
                 )?;
-                let msg = if *n > 0 { format!("{name}: {n} new posts") } else { format!("{name}: up to date") };
+                let msg = if *n > 0 {
+                    format!("{name}: {n} new posts")
+                } else {
+                    format!("{name}: up to date")
+                };
                 self.emit_job("sync", key, msg, true);
             }
             Err(e) => {
@@ -2123,7 +2608,9 @@ impl Core {
         let mut st = conn.prepare(
             "SELECT site, service, creator_id FROM subscriptions WHERE enabled = 1 AND last_checked <= ?1 ORDER BY last_checked",
         )?;
-        let rows = st.query_map([cutoff], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows = st.query_map([cutoff], |r| {
+            Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))
+        })?;
         let mut out = Vec::new();
         for row in rows {
             let (site, service, id) = row?;
@@ -2156,9 +2643,11 @@ impl Core {
         let mut out = Vec::new();
         for site in SiteId::ALL {
             let row: Option<(String, i64)> = conn
-                .query_row("SELECT username, logged_in_at FROM accounts WHERE site = ?1", [site.as_str()], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
+                .query_row(
+                    "SELECT username, logged_in_at FROM accounts WHERE site = ?1",
+                    [site.as_str()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
                 .optional()?;
             out.push(AccountInfo {
                 site,
@@ -2177,9 +2666,14 @@ impl Core {
         if site.family() == Family::OnlyHaven {
             // Make sure the session really works before saving it.
             self.http.set_cookies(site, Some(cookies.clone()));
-            if !onlyhaven::logged_in(&self.http, site).await.unwrap_or(false) {
+            if !onlyhaven::logged_in(&self.http, site)
+                .await
+                .unwrap_or(false)
+            {
                 self.http.set_cookies(site, None);
-                return Err(Error::other("logged in, but the site doesn't recognise the session"));
+                return Err(Error::other(
+                    "logged in, but the site doesn't recognise the session",
+                ));
             }
         }
         self.db.conn()?.execute(
@@ -2193,7 +2687,9 @@ impl Core {
     }
 
     pub fn logout(&self, site: SiteId) -> Result<()> {
-        self.db.conn()?.execute("DELETE FROM accounts WHERE site = ?1", [site.as_str()])?;
+        self.db
+            .conn()?
+            .execute("DELETE FROM accounts WHERE site = ?1", [site.as_str()])?;
         self.http.set_cookies(site, None);
         Ok(())
     }
@@ -2226,7 +2722,12 @@ impl Core {
     /// auto-follow / auto-download settings. Returns (creators, posts).
     pub async fn refresh_favorites(self: &Arc<Self>, site: SiteId) -> Result<(usize, usize)> {
         let key = format!("favorites:{}", site.as_str());
-        self.emit_job("favorites", key.clone(), format!("Reading {} favorites…", site.label()), false);
+        self.emit_job(
+            "favorites",
+            key.clone(),
+            format!("Reading {} favorites…", site.label()),
+            false,
+        );
         let result = async {
             let creators = self.favorite_creators(site).await?;
             let posts = self.favorite_posts(site).await?;
@@ -2255,12 +2756,28 @@ impl Core {
         .await;
         match &result {
             Ok((c, p)) => {
-                self.emit_job("favorites", key, format!("{}: {c} favorite creators, {p} favorite posts", site.label()), true);
+                self.emit_job(
+                    "favorites",
+                    key,
+                    format!(
+                        "{}: {c} favorite creators, {p} favorite posts",
+                        site.label()
+                    ),
+                    true,
+                );
                 self.apply_favorite_automation(site).await;
             }
             Err(e) => {
-                let _ = self.db.set_setting(&format!("favorites.{}.error", site.as_str()), &e.to_string());
-                self.emit_job("favorites", key, format!("{} favorites: {e}", site.label()), true);
+                let _ = self.db.set_setting(
+                    &format!("favorites.{}.error", site.as_str()),
+                    &e.to_string(),
+                );
+                self.emit_job(
+                    "favorites",
+                    key,
+                    format!("{} favorites: {e}", site.label()),
+                    true,
+                );
             }
         }
         let _ = self.app.emit("favorites-changed", ());
@@ -2274,7 +2791,9 @@ impl Core {
             if let Ok(list) = self.favorite_creator_list(Some(site), false) {
                 for f in list {
                     let c = &f.creator;
-                    let _ = self.subscribe(site, &c.service, &c.id, s.auto_follow_backfill, true).await;
+                    let _ = self
+                        .subscribe(site, &c.service, &c.id, s.auto_follow_backfill, true)
+                        .await;
                 }
             }
         }
@@ -2313,7 +2832,12 @@ impl Core {
                     |r| r.get(0),
                 )?)
             };
-            let get = |k: &str| self.db.get_setting(&format!("favorites.{}.{k}", site.as_str())).ok().flatten();
+            let get = |k: &str| {
+                self.db
+                    .get_setting(&format!("favorites.{}.{k}", site.as_str()))
+                    .ok()
+                    .flatten()
+            };
             out.push(FavoritesStatus {
                 site,
                 logged_in: self.http.has_session(site),
@@ -2328,20 +2852,30 @@ impl Core {
 
     /// Favorited creators from all sites. Followed and blacklisted ones are
     /// left out unless `include_followed`.
-    pub fn favorite_creator_list(&self, site: Option<SiteId>, include_followed: bool) -> Result<Vec<FavoriteCreator>> {
+    pub fn favorite_creator_list(
+        &self,
+        site: Option<SiteId>,
+        include_followed: bool,
+    ) -> Result<Vec<FavoriteCreator>> {
         let conn = self.db.conn()?;
         let mut st = conn.prepare(
             "SELECT site, data FROM site_favorites WHERE kind = 'creator' AND (?1 IS NULL OR site = ?1) ORDER BY site, position",
         )?;
-        let rows = st.query_map([site.map(|s| s.as_str())], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let rows = st.query_map([site.map(|s| s.as_str())], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
         let mut out = Vec::new();
         for row in rows {
             let (site_s, data) = row?;
-            let Ok(site) = SiteId::parse(&site_s) else { continue };
+            let Ok(site) = SiteId::parse(&site_s) else {
+                continue;
+            };
             if !self.settings().site_enabled(site) {
                 continue;
             }
-            let Ok(mut c) = serde_json::from_str::<Creator>(&data) else { continue };
+            let Ok(mut c) = serde_json::from_str::<Creator>(&data) else {
+                continue;
+            };
             if self.is_blacklisted(site, &c.service, &c.id) {
                 continue;
             }
@@ -2353,7 +2887,10 @@ impl Core {
             if let Some(local) = self.local_creator_on(&conn, site, &c.service, &c.id)? {
                 c = local;
             }
-            out.push(FavoriteCreator { creator: c, followed });
+            out.push(FavoriteCreator {
+                creator: c,
+                followed,
+            });
         }
         Ok(out)
     }
@@ -2364,26 +2901,44 @@ impl Core {
         let mut st = conn.prepare(
             "SELECT site, data FROM site_favorites WHERE kind = 'post' AND (?1 IS NULL OR site = ?1) ORDER BY site, position",
         )?;
-        let rows = st.query_map([site.map(|s| s.as_str())], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let rows = st.query_map([site.map(|s| s.as_str())], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
         let mut out = Vec::new();
         for row in rows {
             let (site_s, data) = row?;
-            let Ok(site) = SiteId::parse(&site_s) else { continue };
+            let Ok(site) = SiteId::parse(&site_s) else {
+                continue;
+            };
             if !self.settings().site_enabled(site) {
                 continue;
             }
-            let Ok(mut post) = serde_json::from_str::<Post>(&data) else { continue };
+            let Ok(mut post) = serde_json::from_str::<Post>(&data) else {
+                continue;
+            };
             if self.is_blacklisted(site, &post.service, &post.creator_id) {
                 continue;
             }
             if post.creator_name.is_none() {
-                post.creator_name = self.local_creator_on(&conn, site, &post.service, &post.creator_id)?.map(|c| c.display_name.unwrap_or(c.name));
+                post.creator_name = self
+                    .local_creator_on(&conn, site, &post.service, &post.creator_id)?
+                    .map(|c| c.display_name.unwrap_or(c.name));
             }
             let state = self
-                .post_download_states_on(&conn, site, &post.service, &post.creator_id, std::slice::from_ref(&post.id))?
+                .post_download_states_on(
+                    &conn,
+                    site,
+                    &post.service,
+                    &post.creator_id,
+                    std::slice::from_ref(&post.id),
+                )?
                 .into_iter()
                 .next();
-            out.push(LibraryPost { post, state, last_download: 0 });
+            out.push(LibraryPost {
+                post,
+                state,
+                last_download: 0,
+            });
         }
         Ok(out)
     }
@@ -2394,7 +2949,11 @@ impl Core {
         let mut n = 0;
         for f in &list {
             let c = &f.creator;
-            if self.subscribe(c.site, &c.service, &c.id, backfill, true).await.is_ok() {
+            if self
+                .subscribe(c.site, &c.service, &c.id, backfill, true)
+                .await
+                .is_ok()
+            {
                 n += 1;
             }
         }
@@ -2410,7 +2969,10 @@ impl Core {
             if lp.state.as_ref().is_some_and(|s| s.state == "complete") {
                 continue;
             }
-            if let Ok(n) = self.download_post(p.site, &p.service, &p.creator_id, &p.id).await {
+            if let Ok(n) = self
+                .download_post(p.site, &p.service, &p.creator_id, &p.id)
+                .await
+            {
                 files += n;
             }
         }
@@ -2423,14 +2985,24 @@ impl Core {
         let mut added = 0;
         for f in self.favorite_creator_list(Some(site), false)? {
             let c = &f.creator;
-            if self.subscribe(site, &c.service, &c.id, backfill, true).await.is_ok() {
+            if self
+                .subscribe(site, &c.service, &c.id, backfill, true)
+                .await
+                .is_ok()
+            {
                 added += 1;
             }
         }
         Ok(added)
     }
 
-    pub async fn set_site_favorite(&self, site: SiteId, service: &str, id: &str, fav: bool) -> Result<()> {
+    pub async fn set_site_favorite(
+        &self,
+        site: SiteId,
+        service: &str,
+        id: &str,
+        fav: bool,
+    ) -> Result<()> {
         match site.family() {
             Family::Kemono => kemono::set_favorite(&self.http, site, service, id, fav).await,
             Family::OnlyHaven => Err(Error::other("not supported on this site")),
@@ -2511,24 +3083,48 @@ mod favorites_tests {
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, Settings::default(), crate::storage::Dirs::for_test(&tmp)));
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
         // 2024-05-08 08:38:33 UTC and 2026-04-02.
         core.store_posts(&[
-            post("103853607", "For the patch! April 2024 Rewards", 1_715_157_513),
-            post("174000000", "For the patch! APRIL 2026 Rewards", 1_775_131_200),
+            post(
+                "103853607",
+                "For the patch! April 2024 Rewards",
+                1_715_157_513,
+            ),
+            post(
+                "174000000",
+                "For the patch! APRIL 2026 Rewards",
+                1_775_131_200,
+            ),
         ])
         .unwrap();
         let ids = |term: &str| -> Vec<String> {
-            core.search_stored_posts(SiteId::Pawchive, None, term, 0).unwrap().items.into_iter().map(|p| p.id).collect()
+            core.search_stored_posts(SiteId::Pawchive, None, term, 0)
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|p| p.id)
+                .collect()
         };
         assert_eq!(ids("april 2024 rewards"), vec!["103853607"]);
         assert_eq!(ids("For the patch!").len(), 2);
         assert_eq!(ids("103853607"), vec!["103853607"]);
         assert_eq!(ids("2024-05-08"), vec!["103853607"]);
         assert_eq!(ids("2024-05"), vec!["103853607"]);
-        assert_eq!(ids("2024-05-08 For the patch! April 2024 Rewards [103853607]"), vec!["103853607"]);
+        assert_eq!(
+            ids("2024-05-08 For the patch! April 2024 Rewards [103853607]"),
+            vec!["103853607"]
+        );
         assert!(ids("100%_off").is_empty());
-        let by_creator = core.search_stored_posts(SiteId::Pawchive, Some(("patreon", "other")), "patch", 0).unwrap();
+        let by_creator = core
+            .search_stored_posts(SiteId::Pawchive, Some(("patreon", "other")), "patch", 0)
+            .unwrap();
         assert!(by_creator.items.is_empty());
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2541,7 +3137,13 @@ mod favorites_tests {
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(&tmp)));
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db.clone(),
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
         let conn = db.conn().unwrap();
         for (i, id) in ["a", "b", "c"].iter().enumerate() {
             conn.execute(
@@ -2560,7 +3162,12 @@ mod favorites_tests {
         )
         .unwrap();
         let list = core.favorite_creator_list(None, false).unwrap();
-        assert_eq!(list.iter().map(|f| f.creator.id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        assert_eq!(
+            list.iter()
+                .map(|f| f.creator.id.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "c"]
+        );
         let all = core.favorite_creator_list(None, true).unwrap();
         assert_eq!(all.len(), 3);
         assert!(all.iter().find(|f| f.creator.id == "a").unwrap().followed);
@@ -2578,5 +3185,64 @@ mod favorites_tests {
         let paw = st.iter().find(|s| s.site == SiteId::Pawchive).unwrap();
         assert_eq!((paw.creators, paw.posts, paw.logged_in), (3, 0, false));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+/// Passwords saved in the post.json (or `{post_id}.json`) beside a downloaded file.
+fn passwords_from_metadata(file: &std::path::Path, post_id: &str) -> Vec<String> {
+    let Some(dir) = file.parent() else {
+        return vec![];
+    };
+    let names = [
+        "post.json".to_string(),
+        format!("{}.json", paths::sanitize(post_id)),
+    ];
+    for name in names {
+        let Ok(body) = std::fs::read(dir.join(&name)) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+            continue;
+        };
+        if v.get("id")
+            .and_then(|x| x.as_str())
+            .is_some_and(|id| id != post_id)
+        {
+            continue;
+        }
+        let pws: Vec<String> = v
+            .get("passwords")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !pws.is_empty() {
+            return pws;
+        }
+    }
+    vec![]
+}
+
+#[cfg(test)]
+mod metadata_password_tests {
+    #[test]
+    fn reads_passwords_from_post_json() {
+        let dir = std::env::temp_dir().join(format!("stashddl-pwmeta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("post.json"),
+            r#"{"id":"42","passwords":["hunter2"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::passwords_from_metadata(&dir.join("a.zip"), "42"),
+            vec!["hunter2"]
+        );
+        // Another post's metadata is not used.
+        assert!(super::passwords_from_metadata(&dir.join("a.zip"), "43").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

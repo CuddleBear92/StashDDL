@@ -97,7 +97,9 @@ pub fn spawn_supervisor(core: Arc<Core>) {
                     None
                 }
             };
-            let wait = wait.unwrap_or(Duration::from_secs(10)).min(Duration::from_secs(10));
+            let wait = wait
+                .unwrap_or(Duration::from_secs(10))
+                .min(Duration::from_secs(10));
             tokio::select! {
                 _ = core.dl_wake.notified() => {}
                 _ = tokio::time::sleep(wait) => {}
@@ -109,13 +111,18 @@ pub fn spawn_supervisor(core: Arc<Core>) {
 /// Sites that can't start another file right now (at their file limit, or
 /// still in the pause after the last start/finish), and the shortest wait
 /// until one of the paused sites may start again.
-fn blocked_sites(core: &Core, s: &crate::settings::Settings) -> (Vec<&'static str>, Option<Duration>) {
+fn blocked_sites(
+    core: &Core,
+    s: &crate::settings::Settings,
+) -> (Vec<&'static str>, Option<Duration>) {
     let now = Instant::now();
     let slots = core.site_slots.lock();
     let mut blocked = Vec::new();
     let mut wait: Option<Duration> = None;
     for site in SiteId::ALL {
-        let Some(&(running, next)) = slots.get(site.as_str()) else { continue };
+        let Some(&(running, next)) = slots.get(site.as_str()) else {
+            continue;
+        };
         if running >= s.limits(site).max_files {
             blocked.push(site.as_str());
         } else if next > now {
@@ -130,7 +137,8 @@ fn blocked_sites(core: &Core, s: &crate::settings::Settings) -> (Vec<&'static st
 /// Note a file starting (`start`) or ending on a site, and set when the next
 /// one may start.
 fn mark_slot(core: &Core, site: &str, start: bool) {
-    let gap = SiteId::parse(site).ok()
+    let gap = SiteId::parse(site)
+        .ok()
         .map(|s| Duration::from_millis(core.settings().limits(s).file_gap_ms))
         .unwrap_or_default();
     let now = Instant::now();
@@ -157,7 +165,9 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
     while core.active.lock().len() < s.max_concurrent_downloads {
         let (blocked, w) = blocked_sites(core, &s);
         wait = w;
-        let Some(job) = claim_next(core, &blocked)? else { break };
+        let Some(job) = claim_next(core, &blocked)? else {
+            break;
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         core.active.lock().insert(job.id, cancel.clone());
         mark_slot(core, &job.site, true);
@@ -182,7 +192,14 @@ fn claim_next(core: &Core, blocked: &[&str]) -> Result<Option<Job>> {
     let skip = if blocked.is_empty() {
         String::new()
     } else {
-        format!(" AND site NOT IN ({})", blocked.iter().map(|b| format!("'{b}'")).collect::<Vec<_>>().join(","))
+        format!(
+            " AND site NOT IN ({})",
+            blocked
+                .iter()
+                .map(|b| format!("'{b}'"))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
     };
     let job = conn
         .query_row(
@@ -242,7 +259,15 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
         Err(e) => {
             record_partial(&conn, job);
             let attempts = job.attempts + 1;
-            let permanent = matches!(e, Error::NotFound | Error::Api { status: 403 | 410, .. } | Error::Unauthorized(_));
+            let permanent = matches!(
+                e,
+                Error::NotFound
+                    | Error::Api {
+                        status: 403 | 410,
+                        ..
+                    }
+                    | Error::Unauthorized(_)
+            );
             let outage = matches!(e, Error::Unreachable(_));
             if outage && attempts < MAX_OUTAGE_ATTEMPTS {
                 // Keep it queued and check back every so often; it resumes by
@@ -253,11 +278,16 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                      WHERE id = ?1",
                     params![job.id, format!("{e} Retrying automatically."), attempts, now() + delay, now()],
                 )?;
-            } else if (attempts >= MAX_ATTEMPTS && !outage || permanent || attempts >= MAX_OUTAGE_ATTEMPTS)
+            } else if (attempts >= MAX_ATTEMPTS && !outage
+                || permanent
+                || attempts >= MAX_OUTAGE_ATTEMPTS)
                 && switch_to_fallback(core, &conn, job, &e)?
             {
                 // The original can't be had: a lower-quality version is queued instead.
-            } else if attempts >= MAX_ATTEMPTS && !outage || permanent || attempts >= MAX_OUTAGE_ATTEMPTS {
+            } else if attempts >= MAX_ATTEMPTS && !outage
+                || permanent
+                || attempts >= MAX_OUTAGE_ATTEMPTS
+            {
                 conn.execute(
                     "UPDATE downloads SET status = 'failed', error = ?2, attempts = ?3, updated_at = ?4 WHERE id = ?1",
                     params![job.id, e.to_string(), attempts, now()],
@@ -279,7 +309,10 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
 
 /// `name.ext` -> `name [LQ 720p].ext`, in the same folder.
 pub fn lowq_path(dest: &Path, label: &str) -> PathBuf {
-    let stem = dest.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = dest
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let name = match dest.extension() {
         Some(ext) => format!("{stem} [LQ {label}].{}", ext.to_string_lossy()),
         None => format!("{stem} [LQ {label}]"),
@@ -295,8 +328,9 @@ fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Erro
         [job.id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let mut alts: Vec<crate::sites::Alternate> =
-        fallbacks.and_then(|f| serde_json::from_str(&f).ok()).unwrap_or_default();
+    let mut alts: Vec<crate::sites::Alternate> = fallbacks
+        .and_then(|f| serde_json::from_str(&f).ok())
+        .unwrap_or_default();
     if alts.is_empty() {
         return Ok(false);
     }
@@ -312,7 +346,10 @@ fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Erro
         None => orig_dest,
     };
     let new_dest = lowq_path(Path::new(&orig_dest), &next.label);
-    let new_name = new_dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let new_name = new_dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let _ = std::fs::remove_file(part_path(&job.dest));
     conn.execute(
         "DELETE FROM downloads WHERE dest = ?1 AND id != ?2",
@@ -336,7 +373,11 @@ fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Erro
             now()
         ],
     )?;
-    log::info!("download {}: original failed, falling back to {}", job.id, next.label);
+    log::info!(
+        "download {}: original failed, falling back to {}",
+        job.id,
+        next.label
+    );
     core.dl_wake.notify_one();
     Ok(true)
 }
@@ -344,7 +385,10 @@ fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Erro
 /// Store how much of the file is saved, so paused/queued rows show it.
 fn record_partial(conn: &crate::db::Conn, job: &Job) {
     if let Ok(m) = std::fs::metadata(part_path(&job.dest)) {
-        let _ = conn.execute("UPDATE downloads SET done_bytes = ?2 WHERE id = ?1", params![job.id, m.len() as i64]);
+        let _ = conn.execute(
+            "UPDATE downloads SET done_bytes = ?2 WHERE id = ?1",
+            params![job.id, m.len() as i64],
+        );
     }
 }
 
@@ -372,13 +416,23 @@ async fn hash_file(path: &Path, hasher: &mut Sha256) -> Result<()> {
 /// directly.
 fn candidate_urls(core: &Core, url: &str) -> Vec<String> {
     let mut out = vec![url.to_string()];
-    let Some(rest) = url.strip_prefix("https://") else { return out };
-    let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, String::new()));
+    let Some(rest) = url.strip_prefix("https://") else {
+        return out;
+    };
+    let (host, path) = rest
+        .split_once('/')
+        .map(|(h, p)| (h, format!("/{p}")))
+        .unwrap_or((rest, String::new()));
     let kemono_host = SiteId::ALL
         .iter()
         .filter(|s| s.file_mirrors())
         .map(|s| core.http.host(*s))
-        .find(|h| host == h || host.strip_suffix(h.as_str()).is_some_and(|p| p.ends_with('.')));
+        .find(|h| {
+            host == h
+                || host
+                    .strip_suffix(h.as_str())
+                    .is_some_and(|p| p.ends_with('.'))
+        });
     if let Some(base) = kemono_host {
         if path.starts_with("/data/") {
             for n in KEMONO_FILE_SERVERS {
@@ -423,7 +477,9 @@ async fn open_stream(core: &Core, url: &str, start: u64) -> Result<reqwest::Resp
         }
     }
     let what = if candidates.len() > 1 {
-        format!("None of the file servers responded ({last}); the site's file servers seem to be down.")
+        format!(
+            "None of the file servers responded ({last}); the site's file servers seem to be down."
+        )
     } else {
         format!("The file server isn't reachable ({last}).")
     };
@@ -431,7 +487,10 @@ async fn open_stream(core: &Core, url: &str, start: u64) -> Result<reqwest::Resp
 }
 
 fn host_of(url: &str) -> &str {
-    url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url)
+    url.split("://")
+        .nth(1)
+        .and_then(|r| r.split('/').next())
+        .unwrap_or(url)
 }
 
 /// Health check: start downloading a real file (with the same server
@@ -442,7 +501,11 @@ pub async fn probe_file(core: &Core, url: &str) -> Result<(String, u64, f64)> {
     let resp = open_stream(core, url, 0).await?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(Error::Api { site: host_of(resp.url().as_str()).into(), status: status.as_u16(), message: status.to_string() });
+        return Err(Error::Api {
+            site: host_of(resp.url().as_str()).into(),
+            status: status.as_u16(),
+            message: status.to_string(),
+        });
     }
     let host = host_of(resp.url().as_str()).to_string();
     let mut stream = resp.bytes_stream();
@@ -452,7 +515,11 @@ pub async fn probe_file(core: &Core, url: &str) -> Result<(String, u64, f64)> {
         let left = deadline.saturating_duration_since(Instant::now());
         match tokio::time::timeout(left, stream.next()).await {
             Ok(Some(Ok(c))) => got += c.len() as u64,
-            Ok(Some(Err(e))) => return Err(Error::Unreachable(format!("{host} dropped the connection ({e})"))),
+            Ok(Some(Err(e))) => {
+                return Err(Error::Unreachable(format!(
+                    "{host} dropped the connection ({e})"
+                )))
+            }
             Ok(None) | Err(_) => break,
         }
     }
@@ -469,15 +536,34 @@ async fn refresh_url(core: &Core, job: &Job) -> Option<String> {
     if !site.files_need_detail() {
         return None;
     }
-    let post = crate::sites::kemono::post_with_ttl(&core.http, site, &job.service, &job.creator_id, &job.post_id, None)
-        .await
-        .ok()?;
+    let post = crate::sites::kemono::post_with_ttl(
+        &core.http,
+        site,
+        &job.service,
+        &job.creator_id,
+        &job.post_id,
+        None,
+    )
+    .await
+    .ok()?;
     let fresh = post.files.into_iter().find(|f| f.name == job.name)?.url;
-    let current: String = core.db.conn().ok()?.query_row("SELECT url FROM downloads WHERE id = ?1", [job.id], |r| r.get(0)).ok()?;
+    let current: String = core
+        .db
+        .conn()
+        .ok()?
+        .query_row("SELECT url FROM downloads WHERE id = ?1", [job.id], |r| {
+            r.get(0)
+        })
+        .ok()?;
     if fresh == current {
         return None;
     }
-    let _ = core.db.conn().map(|c| c.execute("UPDATE downloads SET url = ?2 WHERE id = ?1", params![job.id, fresh]));
+    let _ = core.db.conn().map(|c| {
+        c.execute(
+            "UPDATE downloads SET url = ?2 WHERE id = ?1",
+            params![job.id, fresh],
+        )
+    });
     log::info!("download {}: refreshed expired link", job.id);
     Some(fresh)
 }
@@ -490,7 +576,10 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
     if let Some(dir) = job.dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
-    if tokio::fs::metadata(&job.dest).await.is_ok_and(|m| m.len() > 0) {
+    if tokio::fs::metadata(&job.dest)
+        .await
+        .is_ok_and(|m| m.len() > 0)
+    {
         return Ok(()); // already there
     }
     if crate::external::detect(&job.url).is_some() {
@@ -508,7 +597,10 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::other("cancelled"));
         }
-        let mut start = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+        let mut start = tokio::fs::metadata(&part)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
         let resp = match open_stream(core, &url, start).await {
             Ok(r) => r,
             Err(Error::Unreachable(_)) if stalls < RECONNECTS && start > 0 => {
@@ -548,7 +640,10 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
                 }
                 return finalize(job, &part, hasher).await;
             }
-            log::info!("download {}: server can't resume, starting the file over", job.id);
+            log::info!(
+                "download {}: server can't resume, starting the file over",
+                job.id
+            );
             let _ = tokio::fs::remove_file(&part).await;
             hashed = 0;
             if let Some(h) = hasher.as_mut() {
@@ -569,7 +664,11 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
         if !status.is_success() {
             return Err(match status.as_u16() {
                 404 => Error::NotFound,
-                s => Error::Api { site: "file server".into(), status: s, message: status.to_string() },
+                s => Error::Api {
+                    site: "file server".into(),
+                    status: s,
+                    message: status.to_string(),
+                },
             });
         }
         if status.as_u16() == 200 {
@@ -629,19 +728,33 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
                 let speed = (done - window.1) as f64 / secs;
                 window = (Instant::now(), done);
                 last_emit = Instant::now();
-                let _ = core.app.emit("download-progress", Progress { id: job.id, done_bytes: done, total_bytes: total, speed });
+                let _ = core.app.emit(
+                    "download-progress",
+                    Progress {
+                        id: job.id,
+                        done_bytes: done,
+                        total_bytes: total,
+                        speed,
+                    },
+                );
             }
             if last_save.elapsed() >= Duration::from_secs(3) {
                 last_save = Instant::now();
                 let _ = core.db.conn().map(|c| {
-                    c.execute("UPDATE downloads SET done_bytes = ?2 WHERE id = ?1", params![job.id, done])
+                    c.execute(
+                        "UPDATE downloads SET done_bytes = ?2 WHERE id = ?1",
+                        params![job.id, done],
+                    )
                 });
             }
         }
         out.flush().await?;
         drop(out);
         if dropped.is_none() && total.is_some_and(|t| done < t) {
-            dropped = Some(format!("connection closed early ({done} of {} bytes)", total.unwrap_or(0)));
+            dropped = Some(format!(
+                "connection closed early ({done} of {} bytes)",
+                total.unwrap_or(0)
+            ));
         }
         let Some(reason) = dropped else {
             return finalize(job, &part, hasher).await;
@@ -652,7 +765,10 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
         } else {
             stalls += 1;
         }
-        log::info!("download {}: {reason}; resuming at {done} bytes (try {stalls})", job.id);
+        log::info!(
+            "download {}: {reason}; resuming at {done} bytes (try {stalls})",
+            job.id
+        );
         if stalls >= RECONNECTS {
             if !refreshed {
                 refreshed = true;
@@ -662,7 +778,9 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
                     continue;
                 }
             }
-            return Err(Error::Unreachable(format!("connection keeps dropping ({reason}).")));
+            return Err(Error::Unreachable(format!(
+                "connection keeps dropping ({reason})."
+            )));
         }
         tokio::time::sleep(Duration::from_secs(1 + stalls as u64)).await;
     }
@@ -680,7 +798,10 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::other("cancelled"));
         }
-        let start = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+        let start = tokio::fs::metadata(&part)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
         if src.size.is_some_and(|s| s > 0 && start >= s) {
             return finalize(job, &part, None).await;
         }
@@ -692,7 +813,11 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
                 tokio::time::sleep(Duration::from_secs(2 * stalls as u64)).await;
                 continue;
             }
-            Err(e) => return Err(Error::Unreachable(format!("the file host isn't reachable ({e})."))),
+            Err(e) => {
+                return Err(Error::Unreachable(format!(
+                    "the file host isn't reachable ({e})."
+                )))
+            }
         };
         let status = resp.status();
         if status.as_u16() == 509 {
@@ -714,15 +839,31 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             }
             return Err(match status.as_u16() {
                 404 => Error::NotFound,
-                s => Error::Api { site: host_of(&src.url).into(), status: s, message: status.to_string() },
+                s => Error::Api {
+                    site: host_of(&src.url).into(),
+                    status: s,
+                    message: status.to_string(),
+                },
             });
         }
-        if resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/html")) {
+        if resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|t| t.starts_with("text/html"))
+        {
             return Err(Error::other("the host showed a web page instead of the file (not shared publicly, removed, or over its download limit)"));
         }
         // MEGA puts the range in the URL and answers 200; others answer 206.
-        let start = if src.range_in_path || status.as_u16() == 206 { start } else { 0 };
-        let total = src.size.map(|s| s as i64).or_else(|| resp.content_length().map(|l| (l + start) as i64));
+        let start = if src.range_in_path || status.as_u16() == 206 {
+            start
+        } else {
+            0
+        };
+        let total = src
+            .size
+            .map(|s| s as i64)
+            .or_else(|| resp.content_length().map(|l| (l + start) as i64));
         core.db.conn()?.execute(
             "UPDATE downloads SET total_bytes = COALESCE(?2, total_bytes), done_bytes = ?3, error = NULL WHERE id = ?1",
             params![job.id, total, start as i64],
@@ -768,25 +909,46 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
                 let speed = (done - window.1) as f64 / secs;
                 window = (Instant::now(), done);
                 last_emit = Instant::now();
-                let _ = core.app.emit("download-progress", Progress { id: job.id, done_bytes: done, total_bytes: total, speed });
+                let _ = core.app.emit(
+                    "download-progress",
+                    Progress {
+                        id: job.id,
+                        done_bytes: done,
+                        total_bytes: total,
+                        speed,
+                    },
+                );
             }
             if last_save.elapsed() >= Duration::from_secs(3) {
                 last_save = Instant::now();
-                let _ = core.db.conn().map(|c| c.execute("UPDATE downloads SET done_bytes = ?2 WHERE id = ?1", params![job.id, done]));
+                let _ = core.db.conn().map(|c| {
+                    c.execute(
+                        "UPDATE downloads SET done_bytes = ?2 WHERE id = ?1",
+                        params![job.id, done],
+                    )
+                });
             }
         }
         out.flush().await?;
         drop(out);
         if dropped.is_none() && total.is_some_and(|t| done < t) {
-            dropped = Some(format!("connection closed early ({done} of {} bytes)", total.unwrap_or(0)));
+            dropped = Some(format!(
+                "connection closed early ({done} of {} bytes)",
+                total.unwrap_or(0)
+            ));
         }
         let Some(reason) = dropped else {
             return finalize(job, &part, None).await;
         };
         stalls = if done as u64 > start { 0 } else { stalls + 1 };
-        log::info!("download {}: {reason}; resuming at {done} bytes (try {stalls})", job.id);
+        log::info!(
+            "download {}: {reason}; resuming at {done} bytes (try {stalls})",
+            job.id
+        );
         if stalls >= RECONNECTS {
-            return Err(Error::Unreachable(format!("connection keeps dropping ({reason}).")));
+            return Err(Error::Unreachable(format!(
+                "connection keeps dropping ({reason})."
+            )));
         }
         tokio::time::sleep(Duration::from_secs(1 + stalls as u64)).await;
     }
@@ -797,7 +959,9 @@ async fn finalize(job: &Job, part: &Path, hasher: Option<Sha256>) -> Result<()> 
         let got = hex::encode(h.finalize());
         if !got.eq_ignore_ascii_case(expected) {
             let _ = tokio::fs::remove_file(part).await;
-            return Err(Error::other(format!("checksum mismatch (expected {expected}, got {got})")));
+            return Err(Error::other(format!(
+                "checksum mismatch (expected {expected}, got {got})"
+            )));
         }
     }
     tokio::fs::rename(part, &job.dest).await?;
@@ -810,7 +974,12 @@ const ROW_COLS: &str = "d.id, d.site, d.service, d.creator_id, d.creator_name, d
                         d.total_bytes, d.done_bytes, d.status, d.error, d.attempts, d.created_at, d.updated_at,
                         (SELECT l.id FROM library_files l WHERE l.dest = d.dest LIMIT 1), d.quality";
 
-pub fn list(core: &Core, status: Option<&str>, limit: i64, offset: i64) -> Result<Vec<DownloadRow>> {
+pub fn list(
+    core: &Core,
+    status: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<DownloadRow>> {
     let conn = core.db.conn()?;
     let order = match status {
         Some("done") | Some("failed") => "d.updated_at DESC",
@@ -849,8 +1018,15 @@ pub fn list(core: &Core, status: Option<&str>, limit: i64, offset: i64) -> Resul
 pub fn summary(core: &Core) -> Result<QueueSummary> {
     let conn = core.db.conn()?;
     let mut s = QueueSummary::default();
-    let mut st = conn.prepare("SELECT status, COUNT(*), SUM(done_bytes) FROM downloads GROUP BY status")?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?)))?;
+    let mut st =
+        conn.prepare("SELECT status, COUNT(*), SUM(done_bytes) FROM downloads GROUP BY status")?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, Option<i64>>(2)?,
+        ))
+    })?;
     for row in rows {
         let (status, n, bytes) = row?;
         match status.as_str() {
@@ -908,7 +1084,9 @@ pub fn remove(core: &Core, id: i64, delete_file: bool) -> Result<()> {
     cancel_active(core, id);
     let conn = core.db.conn()?;
     let dest: Option<String> = conn
-        .query_row("SELECT dest FROM downloads WHERE id = ?1", [id], |r| r.get(0))
+        .query_row("SELECT dest FROM downloads WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
         .optional()?;
     conn.execute("DELETE FROM downloads WHERE id = ?1", [id])?;
     if let Some(dest) = dest {
@@ -923,7 +1101,10 @@ pub fn remove(core: &Core, id: i64, delete_file: bool) -> Result<()> {
 }
 
 pub fn clear_finished(core: &Core) -> Result<usize> {
-    Ok(core.db.conn()?.execute("DELETE FROM downloads WHERE status = 'done'", [])?)
+    Ok(core
+        .db
+        .conn()?
+        .execute("DELETE FROM downloads WHERE status = 'done'", [])?)
 }
 
 pub fn clear_failed(core: &Core) -> Result<usize> {
@@ -941,8 +1122,12 @@ pub fn clear_all(core: &Core) -> Result<usize> {
 
 fn clear_where(core: &Core, cond: &str) -> Result<usize> {
     let conn = core.db.conn()?;
-    let mut st = conn.prepare(&format!("SELECT dest FROM downloads WHERE {cond} AND status != 'done'"))?;
-    let parts: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+    let mut st = conn.prepare(&format!(
+        "SELECT dest FROM downloads WHERE {cond} AND status != 'done'"
+    ))?;
+    let parts: Vec<String> = st
+        .query_map([], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
     let n = conn.execute(&format!("DELETE FROM downloads WHERE {cond}"), [])?;
     for dest in parts {
         let _ = std::fs::remove_file(part_path(Path::new(&dest)));
@@ -957,7 +1142,10 @@ mod tests {
 
     #[test]
     fn hosts() {
-        assert_eq!(host_of("https://n2.kemono.cr/data/a/b.png?f=x"), "n2.kemono.cr");
+        assert_eq!(
+            host_of("https://n2.kemono.cr/data/a/b.png?f=x"),
+            "n2.kemono.cr"
+        );
     }
 }
 
@@ -996,7 +1184,14 @@ mod flaky_server_tests {
                     let start = req
                         .lines()
                         .find_map(|l| l.strip_prefix("range: bytes="))
-                        .and_then(|r| r.trim_end_matches('-').trim().split('-').next()?.parse::<usize>().ok())
+                        .and_then(|r| {
+                            r.trim_end_matches('-')
+                                .trim()
+                                .split('-')
+                                .next()?
+                                .parse::<usize>()
+                                .ok()
+                        })
                         .unwrap_or(0);
                     let body = &data[start..];
                     let head = if start > 0 {
@@ -1005,7 +1200,10 @@ mod flaky_server_tests {
                             body.len(), start, data.len() - 1, data.len()
                         )
                     } else {
-                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
                     };
                     let _ = sock.write_all(head.as_bytes()).await;
                     // Send at most CUT_EVERY bytes, then drop the connection.
@@ -1019,7 +1217,8 @@ mod flaky_server_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn resumes_after_dropped_connections() {
-        let data: Arc<Vec<u8>> = Arc::new((0..3_000_000u32).map(|i| (i * 31 % 251) as u8).collect());
+        let data: Arc<Vec<u8>> =
+            Arc::new((0..3_000_000u32).map(|i| (i * 31 % 251) as u8).collect());
         let sha = hex::encode(Sha256::digest(&data[..]));
         let hits = Arc::new(AtomicUsize::new(0));
         let port = flaky_server(data.clone(), hits.clone()).await;
@@ -1028,9 +1227,19 @@ mod flaky_server_tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
-        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), write_metadata: false, ..Default::default() };
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into(),
+            write_metadata: false,
+            ..Default::default()
+        };
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(&tmp)));
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
         crate::download::spawn_supervisor(core.clone());
 
         let post = Post {
@@ -1072,8 +1281,15 @@ mod flaky_server_tests {
         loop {
             let row = &crate::download::list(&core, None, 1, 0).unwrap()[0];
             if row.status == "done" {
-                assert_eq!(row.attempts, 0, "should resume within one attempt, not requeue");
-                assert!(row.error.is_none(), "error should be cleared: {:?}", row.error);
+                assert_eq!(
+                    row.attempts, 0,
+                    "should resume within one attempt, not requeue"
+                );
+                assert!(
+                    row.error.is_none(),
+                    "error should be cleared: {:?}",
+                    row.error
+                );
                 assert_eq!(std::fs::read(&row.dest).unwrap(), *data);
                 break;
             }
@@ -1169,9 +1385,19 @@ mod library_tests {
 
     fn core_for(tmp: &std::path::Path, app: &tauri::App<crate::core::Rt>) -> Arc<Core> {
         let db = Db::open(&tmp.join("t.db")).unwrap();
-        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), write_metadata: false, ..Default::default() };
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into(),
+            write_metadata: false,
+            ..Default::default()
+        };
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(tmp)))
+        Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            settings,
+            crate::storage::Dirs::for_test(tmp),
+        ))
     }
 
     /// A site limited to one file at a time with a pause between files never
@@ -1186,11 +1412,19 @@ mod library_tests {
         let core = core_for(&tmp, &app);
         core.settings.write().site_limits.insert(
             "cumst".into(),
-            crate::settings::SiteLimits { max_files: 1, file_gap_ms: 400, api_gap_ms: 350 },
+            crate::settings::SiteLimits {
+                max_files: 1,
+                file_gap_ms: 400,
+                api_gap_ms: 350,
+            },
         );
         crate::download::spawn_supervisor(core.clone());
         let start = Instant::now();
-        assert_eq!(core.enqueue_post(&post(port, "L", &["l1", "l2", "l3"]), "Tester", 0).unwrap(), 3);
+        assert_eq!(
+            core.enqueue_post(&post(port, "L", &["l1", "l2", "l3"]), "Tester", 0)
+                .unwrap(),
+            3
+        );
         core.dl_wake.notify_one();
         let mut most = 0;
         loop {
@@ -1199,11 +1433,18 @@ mod library_tests {
             if s.done == 3 {
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(20), "downloads did not finish");
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "downloads did not finish"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(most <= 1, "ran {most} files at once");
-        assert!(start.elapsed() >= Duration::from_millis(800), "no pause between files: {:?}", start.elapsed());
+        assert!(
+            start.elapsed() >= Duration::from_millis(800),
+            "no pause between files: {:?}",
+            start.elapsed()
+        );
         // Link files: "<post id>" in the post folder, "<creator id>" in the creator folder.
         fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -1217,8 +1458,14 @@ mod library_tests {
         }
         let mut stems = Vec::new();
         walk(&tmp.join("dl"), &mut stems);
-        assert!(stems.iter().any(|s| s == "L"), "no post link file: {stems:?}");
-        assert!(stems.iter().any(|s| s == "c1"), "no creator link file: {stems:?}");
+        assert!(
+            stems.iter().any(|s| s == "L"),
+            "no post link file: {stems:?}"
+        );
+        assert!(
+            stems.iter().any(|s| s == "c1"),
+            "no creator link file: {stems:?}"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1249,16 +1496,26 @@ mod library_tests {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             crate::download::clear_all(&core).unwrap();
-            assert!(crate::download::list(&core, None, 10, 0).unwrap().is_empty());
+            assert!(crate::download::list(&core, None, 10, 0)
+                .unwrap()
+                .is_empty());
         }
 
         // Session 2: same database, empty queue.
         let core = core_for(&tmp, &app);
         let ids = vec!["A".to_string(), "B".to_string()];
-        let states = core.post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids).unwrap();
+        let states = core
+            .post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids)
+            .unwrap();
         let st = |id: &str| states.iter().find(|s| s.post_id == id).unwrap().clone();
-        assert_eq!((st("A").state, st("A").done, st("A").total), ("complete", 2, 2));
-        assert_eq!((st("B").state, st("B").done, st("B").total), ("partial", 1, 2));
+        assert_eq!(
+            (st("A").state, st("A").done, st("A").total),
+            ("complete", 2, 2)
+        );
+        assert_eq!(
+            (st("B").state, st("B").done, st("B").total),
+            ("partial", 1, 2)
+        );
 
         // The Library page sees everything downloaded, followed or not.
         let lib = core.library_creators(None, "", "recent").unwrap();
@@ -1267,24 +1524,68 @@ mod library_tests {
         assert!(lib[0].bytes > 0);
         let posts = core.library_posts(None, "", 0, 50).unwrap();
         assert_eq!(posts.items.len(), 2);
-        let states: Vec<_> = posts.items.iter().map(|p| p.state.as_ref().unwrap().state).collect();
-        assert!(states.contains(&"complete") && states.contains(&"partial"), "{states:?}");
-        assert_eq!(core.library_creators(None, "nomatch", "recent").unwrap().len(), 0);
-        assert_eq!(core.library_posts(None, "Post A", 0, 50).unwrap().items.len(), 1);
+        let states: Vec<_> = posts
+            .items
+            .iter()
+            .map(|p| p.state.as_ref().unwrap().state)
+            .collect();
+        assert!(
+            states.contains(&"complete") && states.contains(&"partial"),
+            "{states:?}"
+        );
+        assert_eq!(
+            core.library_creators(None, "nomatch", "recent")
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            core.library_posts(None, "Post A", 0, 50)
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
 
         // "My creators" lists downloaded-but-not-followed creators too.
         let managed = core.managed_creators().unwrap();
         assert_eq!(managed.len(), 1);
         assert!(managed[0].subscription.is_none());
-        assert_eq!((managed[0].stats.files_on_disk, managed[0].stats.complete_posts), (3, 1));
+        assert_eq!(
+            (
+                managed[0].stats.files_on_disk,
+                managed[0].stats.complete_posts
+            ),
+            (3, 1)
+        );
         // Creator page "downloaded only": this creator's posts with files on disk.
-        let mine = core.library_posts_filtered(Some(SiteId::Cumst), Some(("onlyfans", "c1")), "", "published", 0, 50).unwrap();
+        let mine = core
+            .library_posts_filtered(
+                Some(SiteId::Cumst),
+                Some(("onlyfans", "c1")),
+                "",
+                "published",
+                0,
+                50,
+            )
+            .unwrap();
         assert_eq!(mine.items.len(), 2);
-        let none = core.library_posts_filtered(Some(SiteId::Cumst), Some(("onlyfans", "other")), "", "published", 0, 50).unwrap();
+        let none = core
+            .library_posts_filtered(
+                Some(SiteId::Cumst),
+                Some(("onlyfans", "other")),
+                "",
+                "published",
+                0,
+                50,
+            )
+            .unwrap();
         assert!(none.items.is_empty());
 
         // Local playback still works for post A.
-        let local = core.local_files(SiteId::Cumst, "onlyfans", "c1", "A").unwrap();
+        let local = core
+            .local_files(SiteId::Cumst, "onlyfans", "c1", "A")
+            .unwrap();
         assert_eq!(local.len(), 2);
         assert!(crate::media::dest_for_id(&core, local[0].id).is_some());
 
@@ -1299,7 +1600,9 @@ mod library_tests {
 
         // A file deleted from disk no longer counts.
         std::fs::remove_file(&local[0].dest).unwrap();
-        let states = core.post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids).unwrap();
+        let states = core
+            .post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids)
+            .unwrap();
         let a_state = states.iter().find(|s| s.post_id == "A").unwrap();
         assert_eq!((a_state.state, a_state.done), ("partial", 1));
         assert_eq!(core.enqueue_post(&a, "Tester", 0).unwrap(), 1);
@@ -1335,14 +1638,21 @@ mod fallback_tests {
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 4096];
                     let n = sock.read(&mut buf).await.unwrap_or(0);
-                    let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
+                    let line = String::from_utf8_lossy(&buf[..n])
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
                     let is_orig = line.contains("/orig.mp4");
                     if is_orig && !orig_ok.load(Ordering::SeqCst) {
                         let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                         return;
                     }
                     let body = vec![if is_orig { 1u8 } else { 2u8 }; 50 * 1024];
-                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
                     let _ = sock.write_all(head.as_bytes()).await;
                     let _ = sock.write_all(&body).await;
                 });
@@ -1372,9 +1682,19 @@ mod fallback_tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
-        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), write_metadata: false, ..Default::default() };
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into(),
+            write_metadata: false,
+            ..Default::default()
+        };
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(&tmp)));
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
         crate::download::spawn_supervisor(core.clone());
 
         let post = Post {
@@ -1389,7 +1709,11 @@ mod fallback_tests {
             published: 0,
             added: 0,
             files: vec![MediaFile {
-                alternates: vec![Alternate { url: format!("http://127.0.0.1:{port}/720p.mp4"), label: "720p".into(), size: Some(50 * 1024) }],
+                alternates: vec![Alternate {
+                    url: format!("http://127.0.0.1:{port}/720p.mp4"),
+                    label: "720p".into(),
+                    size: Some(50 * 1024),
+                }],
                 url: format!("http://127.0.0.1:{port}/orig.mp4"),
                 name: "clip.mp4".into(),
                 kind: MediaKind::Video,
@@ -1411,7 +1735,11 @@ mod fallback_tests {
             passwords: Vec::new(),
         };
         let ids = vec!["p1".to_string()];
-        let state = |core: &Core| core.post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids).unwrap()[0].clone();
+        let state = |core: &Core| {
+            core.post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids)
+                .unwrap()[0]
+                .clone()
+        };
 
         // 1. Original is 404 -> the 720p version is saved, flagged and named as such.
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
@@ -1420,14 +1748,26 @@ mod fallback_tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].status, "done");
         assert_eq!(rows[0].quality.as_deref(), Some("720p"));
-        assert!(rows[0].dest.ends_with("01 clip [LQ 720p].mp4"), "{}", rows[0].dest);
+        assert!(
+            rows[0].dest.ends_with("01 clip [LQ 720p].mp4"),
+            "{}",
+            rows[0].dest
+        );
         let lowq_path = rows[0].dest.clone();
         assert!(std::path::Path::new(&lowq_path).is_file());
         let st = state(&core);
         assert_eq!((st.state, st.done, st.lowq), ("lowq", 1, 1));
-        assert!(!core.post_complete(&post).unwrap(), "a lower-quality copy isn't complete");
-        let local = core.local_files(SiteId::Cumst, "onlyfans", "c1", "p1").unwrap();
-        assert_eq!(local[0].original_url.as_deref(), Some(post.files[0].url.as_str()));
+        assert!(
+            !core.post_complete(&post).unwrap(),
+            "a lower-quality copy isn't complete"
+        );
+        let local = core
+            .local_files(SiteId::Cumst, "onlyfans", "c1", "p1")
+            .unwrap();
+        assert_eq!(
+            local[0].original_url.as_deref(),
+            Some(post.files[0].url.as_str())
+        );
 
         // 2. Downloading the post again retries the original; while it's still
         //    missing, the lower-quality copy stays.
@@ -1442,11 +1782,20 @@ mod fallback_tests {
         settle(&core).await;
         let st = state(&core);
         assert_eq!((st.state, st.lowq), ("complete", 0));
-        assert!(!std::path::Path::new(&lowq_path).exists(), "lower-quality copy should be removed");
-        let local = core.local_files(SiteId::Cumst, "onlyfans", "c1", "p1").unwrap();
+        assert!(
+            !std::path::Path::new(&lowq_path).exists(),
+            "lower-quality copy should be removed"
+        );
+        let local = core
+            .local_files(SiteId::Cumst, "onlyfans", "c1", "p1")
+            .unwrap();
         assert_eq!(local.len(), 1);
         assert!(local[0].quality.is_none());
-        assert_eq!(std::fs::read(&local[0].dest).unwrap()[0], 1u8, "original bytes");
+        assert_eq!(
+            std::fs::read(&local[0].dest).unwrap()[0],
+            1u8,
+            "original bytes"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

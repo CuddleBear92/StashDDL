@@ -66,7 +66,10 @@ pub fn app_dir() -> Option<PathBuf> {
     let dir = exe.parent()?.to_path_buf();
     // macOS: .../StashDDL.app/Contents/MacOS/stashddl -> folder holding the .app
     if cfg!(target_os = "macos") {
-        if let Some(app) = dir.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")) {
+        if let Some(app) = dir
+            .ancestors()
+            .find(|p| p.extension().is_some_and(|e| e == "app"))
+        {
             return app.parent().map(Path::to_path_buf);
         }
     }
@@ -74,8 +77,14 @@ pub fn app_dir() -> Option<PathBuf> {
 }
 
 pub fn resolve(app: &tauri::App<Rt>) -> Result<Dirs> {
-    let system_data = app.path().app_data_dir().map_err(|e| Error::other(e.to_string()))?;
-    let system_cache = app.path().app_cache_dir().map_err(|e| Error::other(e.to_string()))?;
+    let system_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| Error::other(e.to_string()))?;
+    let system_cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| Error::other(e.to_string()))?;
     let app_dir = app_dir().unwrap_or_else(|| system_data.clone());
     let portable = app_dir.join(MARKER).is_file();
     let (data, cache) = if portable {
@@ -90,9 +99,19 @@ pub fn resolve(app: &tauri::App<Rt>) -> Result<Dirs> {
     let downloads_base = if portable {
         app_dir.clone()
     } else {
-        app.path().download_dir().unwrap_or_else(|_| system_data.clone())
+        app.path()
+            .download_dir()
+            .unwrap_or_else(|_| system_data.clone())
     };
-    Ok(Dirs { portable, app_dir, data, thumbs, downloads_base, system_data, system_cache })
+    Ok(Dirs {
+        portable,
+        app_dir,
+        data,
+        thumbs,
+        downloads_base,
+        system_data,
+        system_cache,
+    })
 }
 
 /// Default download folder: `Downloads` beside the app when portable,
@@ -101,14 +120,21 @@ pub fn default_download_root(d: &Dirs) -> String {
     if d.portable {
         "Downloads".into()
     } else {
-        d.downloads_base.join("StashDDL").to_string_lossy().into_owned()
+        d.downloads_base
+            .join("StashDDL")
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
 /// Absolute download folder for a (possibly relative) setting.
 pub fn absolute_root(d: &Dirs, root: &str) -> PathBuf {
     let p = PathBuf::from(root);
-    if p.is_absolute() { p } else { d.downloads_base.join(p) }
+    if p.is_absolute() {
+        p
+    } else {
+        d.downloads_base.join(p)
+    }
 }
 
 /// In portable mode, store folders inside the app folder as relative paths.
@@ -129,24 +155,34 @@ pub fn switch_mode(d: &Dirs, db: &crate::db::Db, to_portable: bool) -> Result<Pa
     if to_portable == d.portable {
         return Err(Error::other("already in that mode"));
     }
-    let target_dir = if to_portable { d.app_dir.join(DATA_DIR) } else { d.system_data.clone() };
-    std::fs::create_dir_all(&target_dir).map_err(|e| {
-        Error::other(format!("can't write to {}: {e}", target_dir.display()))
-    })?;
+    let target_dir = if to_portable {
+        d.app_dir.join(DATA_DIR)
+    } else {
+        d.system_data.clone()
+    };
+    std::fs::create_dir_all(&target_dir)
+        .map_err(|e| Error::other(format!("can't write to {}: {e}", target_dir.display())))?;
     let target = target_dir.join(DB_FILE);
     if target.exists() {
-        let backup = target_dir.join(format!("stashddl.backup-{}.db", chrono::Utc::now().format("%Y%m%d-%H%M%S")));
+        let backup = target_dir.join(format!(
+            "stashddl.backup-{}.db",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        ));
         std::fs::rename(&target, &backup)?;
         for ext in ["-wal", "-shm"] {
             let _ = std::fs::remove_file(target_dir.join(format!("{DB_FILE}{ext}")));
         }
     }
     // VACUUM INTO writes a consistent single-file copy while the DB is in use.
-    db.conn()?.execute("VACUUM INTO ?1", [target.to_string_lossy()])?;
+    db.conn()?
+        .execute("VACUUM INTO ?1", [target.to_string_lossy()])?;
     let marker = d.app_dir.join(MARKER);
     if to_portable {
-        std::fs::write(&marker, "Delete this file to make StashDDL use the system app-data folder again.\n")
-            .map_err(|e| Error::other(format!("can't write {}: {e}", marker.display())))?;
+        std::fs::write(
+            &marker,
+            "Delete this file to make StashDDL use the system app-data folder again.\n",
+        )
+        .map_err(|e| Error::other(format!("can't write {}: {e}", marker.display())))?;
     } else {
         std::fs::remove_file(&marker)?;
     }
@@ -162,7 +198,10 @@ mod tests {
         let mut d = Dirs::for_test(Path::new("/stick/StashDDL"));
         d.portable = true;
         d.downloads_base = d.app_dir.clone();
-        assert_eq!(absolute_root(&d, "Downloads"), PathBuf::from("/stick/StashDDL/Downloads"));
+        assert_eq!(
+            absolute_root(&d, "Downloads"),
+            PathBuf::from("/stick/StashDDL/Downloads")
+        );
         assert_eq!(absolute_root(&d, "/media/x"), PathBuf::from("/media/x"));
         assert_eq!(portable_relative(&d, "/stick/StashDDL/Library"), "Library");
         assert_eq!(portable_relative(&d, "/elsewhere"), "/elsewhere");

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useBackspace, canGoBack } from "../lib/useBackspace";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, externalHost, isArchiveName, isDm, ref, type LocalFile } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
@@ -8,6 +9,7 @@ import { formatBytes, formatDate, formatDuration, localSrc } from "../lib/media"
 import { useTauriEvent } from "../lib/events";
 import { sanitizePostHtml } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
+import { FeatureMedia } from "../components/FeatureMedia";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { PostBody } from "../components/PostBody";
 import { notify } from "../components/Toasts";
@@ -23,23 +25,11 @@ export function PostPage() {
 
   // Backspace leaves the post: back to wherever the user came from (usually
   // the creator page), or to the creator page when opened directly.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Backspace" || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
-      e.preventDefault();
-      if (viewing != null) {
-        setViewing(null);
-        return;
-      }
-      const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
-      if (idx > 0) nav(-1);
-      else nav(`/c/${site}/${service}/${encodeURIComponent(creatorId)}`);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [viewing, nav, site, service, creatorId]);
+  useBackspace(() => {
+    if (viewing != null) setViewing(null);
+    else if (canGoBack()) nav(-1);
+    else nav(`/c/${site}/${service}/${encodeURIComponent(creatorId)}`);
+  });
 
   const post = useQuery({ queryKey: ["post", site, service, creatorId, postId], queryFn: () => api.post(r, postId) });
   const states = useQuery({
@@ -92,7 +82,40 @@ export function PostPage() {
       ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality }
       : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash };
   });
+  // A post of one to three pictures or videos shows them large instead of
+  // as a grid of small thumbnails.
+  const featured = !!p && p.files.length > 0 && p.files.length <= 3 && p.files.every((f) => f.kind === "image" || f.kind === "video");
   const postLink = (id: string) => `/p/${site}/${service}/${encodeURIComponent(creatorId)}/${encodeURIComponent(id)}`;
+  // Moving between posts replaces this history entry, so Backspace still
+  // goes straight back to the creator page. `view` opens the next post's
+  // viewer at its first ("0") or last ("last") file.
+  const goPost = (id: string, view?: "0" | "last") =>
+    nav(postLink(id) + (view ? `?view=${view}` : ""), { replace: true });
+  // A new post starts with the viewer closed unless asked to open it
+  // (declared first so the opening below wins).
+  useEffect(() => setViewing(null), [postId]);
+  const [sp, setSp] = useSearchParams();
+  const openAt = sp.get("view");
+  useEffect(() => {
+    if (openAt == null || !p || p.id !== postId) return;
+    if (items.length) {
+      setViewing(openAt === "last" ? items.length - 1 : 0);
+      setSp({}, { replace: true });
+      return;
+    }
+    // Nothing to view here (a text post): keep going the same way.
+    const onward = openAt === "last" ? p.prevId : p.nextId;
+    if (onward) goPost(onward, openAt === "last" ? "last" : "0");
+    else setSp({}, { replace: true });
+  }, [openAt, p, postId, items.length, setSp]);
+  // While viewing, fetch the neighbouring posts so moving on is instant.
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (viewing == null || !p) return;
+    for (const id of [p.prevId, p.nextId]) {
+      if (id) qc.prefetchQuery({ queryKey: ["post", site, service, creatorId, id], queryFn: () => api.post(r, id) });
+    }
+  }, [viewing != null, p?.prevId, p?.nextId]);
 
   return (
     <div className="page post-page">
@@ -100,10 +123,10 @@ export function PostPage() {
         <Link to={`/c/${site}/${service}/${encodeURIComponent(creatorId)}`}>← {p?.creatorName ?? creatorId}</Link>
         <div className="row gap">
           {/* The API's "prev" is the newer post. */}
-          <button className="btn ghost" disabled={!p?.prevId} onClick={() => p?.prevId && nav(postLink(p.prevId))}>
+          <button className="btn ghost" disabled={!p?.prevId} onClick={() => p?.prevId && goPost(p.prevId)}>
             ‹ Newer
           </button>
-          <button className="btn ghost" disabled={!p?.nextId} onClick={() => p?.nextId && nav(postLink(p.nextId))}>
+          <button className="btn ghost" disabled={!p?.nextId} onClick={() => p?.nextId && goPost(p.nextId)}>
             Older ›
           </button>
         </div>
@@ -157,10 +180,39 @@ export function PostPage() {
               >
                 Open on site ↗
               </button>
+              {local.data && local.data.length > 0 && (
+                <button className="btn ghost" title={local.data[0].dest} onClick={() => api.openLocalFolder(local.data![0].id)}>
+                  Open folder
+                </button>
+              )}
             </div>
           </header>
 
-          {p.files.length > 0 && (
+          {featured && (
+            <div className="feature">
+              {p.files.map((f, i) => (
+                <button
+                  key={f.url}
+                  className={`feature-item kind-${f.kind}`}
+                  onClick={() => setViewing(i)}
+                  title={f.name}
+                >
+                  <FeatureMedia
+                    full={f.kind === "image" ? items[i].src : null}
+                    thumb={f.thumbUrl}
+                    thumbhash={f.thumbhash}
+                    width={f.width}
+                    height={f.height}
+                    video={f.kind === "video"}
+                  >
+                    {localByUrl.has(f.url) && <span className="badge ok local-badge">✓ local</span>}
+                  </FeatureMedia>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {p.files.length > 0 && !featured && (
             <div className="gallery">
               {p.files.map((f, i) => (
                 <button key={f.url} className={`gallery-item kind-${f.kind}`} onClick={() => setViewing(i)}>
@@ -226,7 +278,14 @@ export function PostPage() {
         </>
       )}
       {p && viewing != null && (
-        <MediaViewer items={items} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />
+        <MediaViewer
+          items={items}
+          index={viewing}
+          onIndex={setViewing}
+          onClose={() => setViewing(null)}
+          onPrevPost={p?.prevId ? () => goPost(p.prevId!, "last") : undefined}
+          onNextPost={p?.nextId ? () => goPost(p.nextId!, "0") : undefined}
+        />
       )}
     </div>
   );

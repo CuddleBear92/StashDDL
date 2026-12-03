@@ -13,7 +13,11 @@ pub enum Error {
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("{site} returned HTTP {status}: {message}")]
-    Api { site: String, status: u16, message: String },
+    Api {
+        site: String,
+        status: u16,
+        message: String,
+    },
     #[error("not logged in to {0}")]
     Unauthorized(String),
     #[error("not found")]

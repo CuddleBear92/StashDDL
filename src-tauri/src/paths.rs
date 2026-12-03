@@ -25,7 +25,9 @@ pub fn sanitize(input: &str) -> String {
     let out = out.trim().trim_end_matches(['.', ' ']).to_string();
     let upper = out.split('.').next().unwrap_or("").to_ascii_uppercase();
     let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (upper.len() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) && upper.as_bytes()[3].is_ascii_digit());
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.as_bytes()[3].is_ascii_digit());
     if out.is_empty() || out == "." || out == ".." {
         "_".to_string()
     } else if reserved {
@@ -78,7 +80,12 @@ fn post_title_inner(post: &Post) -> String {
     if !t.is_empty() {
         return t.chars().take(100).collect();
     }
-    let first = post.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let first = post
+        .text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
     if first.is_empty() {
         post.id.clone()
     } else {
@@ -88,17 +95,34 @@ fn post_title_inner(post: &Post) -> String {
 
 fn date_parts(ts: i64) -> (String, String, String) {
     match chrono::DateTime::from_timestamp(ts, 0).filter(|_| ts > 0) {
-        Some(d) => (d.format("%Y-%m-%d").to_string(), d.format("%Y").to_string(), d.format("%m").to_string()),
+        Some(d) => (
+            d.format("%Y-%m-%d").to_string(),
+            d.format("%Y").to_string(),
+            d.format("%m").to_string(),
+        ),
         None => ("undated".into(), "undated".into(), "00".into()),
     }
 }
 
 /// The creator's folder (the rendered creator template under the root).
-pub fn creator_dir(s: &Settings, site: &str, service: &str, creator_id: &str, creator_name: &str) -> PathBuf {
+pub fn creator_dir(
+    s: &Settings,
+    site: &str,
+    service: &str,
+    creator_id: &str,
+    creator_name: &str,
+) -> PathBuf {
     let mut vars: HashMap<&str, String> = HashMap::new();
     vars.insert("site", site.to_string());
     vars.insert("service", service.to_string());
-    vars.insert("creator", if creator_name.is_empty() { creator_id.to_string() } else { creator_name.to_string() });
+    vars.insert(
+        "creator",
+        if creator_name.is_empty() {
+            creator_id.to_string()
+        } else {
+            creator_name.to_string()
+        },
+    );
     vars.insert("creator_id", creator_id.to_string());
     let mut dir = PathBuf::from(&s.download_root);
     for c in render(&s.creator_template, &vars) {
@@ -121,7 +145,14 @@ pub fn post_paths(s: &Settings, post: &Post, creator_name: &str) -> PostPaths {
     let mut vars: HashMap<&str, String> = HashMap::new();
     vars.insert("site", post.site.as_str().to_string());
     vars.insert("service", post.service.clone());
-    vars.insert("creator", if creator_name.is_empty() { post.creator_id.clone() } else { creator_name.to_string() });
+    vars.insert(
+        "creator",
+        if creator_name.is_empty() {
+            post.creator_id.clone()
+        } else {
+            creator_name.to_string()
+        },
+    );
     vars.insert("creator_id", post.creator_id.clone());
     vars.insert("post_id", post.id.clone());
     vars.insert("title", post_title(post));
@@ -144,10 +175,20 @@ pub fn post_paths(s: &Settings, post: &Post, creator_name: &str) -> PostPaths {
     } else {
         dir.join("post.json")
     };
-    PostPaths { post_dir: dir, metadata, creator_dir }
+    PostPaths {
+        post_dir: dir,
+        metadata,
+        creator_dir,
+    }
 }
 
-pub fn file_name(s: &Settings, post: &Post, file: &MediaFile, index: usize, count: usize) -> String {
+pub fn file_name(
+    s: &Settings,
+    post: &Post,
+    file: &MediaFile,
+    index: usize,
+    count: usize,
+) -> String {
     let (date, _, _) = date_parts(post.published);
     let (stem, ext) = match file.name.rsplit_once('.') {
         Some((st, ex)) if !st.is_empty() && ex.len() <= 8 => (st.to_string(), ex.to_string()),
@@ -163,12 +204,20 @@ pub fn file_name(s: &Settings, post: &Post, file: &MediaFile, index: usize, coun
     vars.insert("title", post_title(post));
     vars.insert("date", date);
     vars.insert("hash", file.sha256.clone().unwrap_or_default());
-    let template = if s.file_template.trim().is_empty() { "{index} {filename}" } else { &s.file_template };
+    let template = if s.file_template.trim().is_empty() {
+        "{index} {filename}"
+    } else {
+        &s.file_template
+    };
     let mut name = render(template, &vars).join("_");
     if name.trim_matches(['_', ' ', '.']).is_empty() {
         name = sanitize(&file.name);
     }
-    if !ext.is_empty() && !name.to_ascii_lowercase().ends_with(&format!(".{}", ext.to_ascii_lowercase())) {
+    if !ext.is_empty()
+        && !name
+            .to_ascii_lowercase()
+            .ends_with(&format!(".{}", ext.to_ascii_lowercase()))
+    {
         name = format!("{name}.{ext}");
     }
     name
@@ -213,7 +262,10 @@ mod tests {
 
     #[test]
     fn builds_paths() {
-        let s = Settings { download_root: "/dl".into(), ..Default::default() };
+        let s = Settings {
+            download_root: "/dl".into(),
+            ..Default::default()
+        };
         let p = post_paths(&s, &post(), "Some Artist");
         assert_eq!(
             p.post_dir,
@@ -233,7 +285,10 @@ mod tests {
             duration_ms: None,
         };
         assert_eq!(file_name(&s, &post(), &f, 0, 3), "01 image.PNG");
-        let s2 = Settings { file_template: "{hash}".into(), ..s };
+        let s2 = Settings {
+            file_template: "{hash}".into(),
+            ..s
+        };
         assert_eq!(file_name(&s2, &post(), &f, 0, 3), "image.PNG");
     }
 }

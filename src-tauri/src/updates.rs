@@ -84,7 +84,9 @@ pub fn release_url(version: &str) -> String {
 fn check_error(e: tauri_plugin_updater::Error) -> Error {
     let msg = e.to_string();
     if msg.contains("valid release JSON") {
-        Error::other("No update information is published yet (the newest release has no latest.json).")
+        Error::other(
+            "No update information is published yet (the newest release has no latest.json).",
+        )
     } else {
         Error::other(format!("Update check failed: {msg}"))
     }
@@ -165,7 +167,9 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
                 .map_err(|e| Error::other(format!("update download failed: {e}")))?;
             wait_for_idle(app, core).await?;
             emit_state(app, "installing", 0);
-            update.install(bytes).map_err(|e| Error::other(format!("update failed: {e}")))?;
+            update
+                .install(bytes)
+                .map_err(|e| Error::other(format!("update failed: {e}")))?;
             app.restart();
         }
         UpdateKind::Portable => {
@@ -174,7 +178,9 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
             emit_state(app, "installing", 0);
             swap_portable(app, &update.version, &bytes)
         }
-        UpdateKind::Manual => Err(Error::other("this build can't update itself; download the new version from the release page")),
+        UpdateKind::Manual => Err(Error::other(
+            "this build can't update itself; download the new version from the release page",
+        )),
     }
 }
 
@@ -225,14 +231,18 @@ fn pubkey() -> Result<String> {
 pub fn verify_signature(data: &[u8], sig_b64: &str, pubkey_b64: &str) -> Result<()> {
     let b64 = base64::engine::general_purpose::STANDARD;
     let decode = |s: &str| -> Result<String> {
-        let bytes = b64.decode(s.trim()).map_err(|e| Error::other(format!("bad base64: {e}")))?;
+        let bytes = b64
+            .decode(s.trim())
+            .map_err(|e| Error::other(format!("bad base64: {e}")))?;
         String::from_utf8(bytes).map_err(|e| Error::other(e.to_string()))
     };
     let pk = minisign_verify::PublicKey::decode(&decode(pubkey_b64)?)
         .map_err(|e| Error::other(format!("bad public key: {e}")))?;
     let sig = minisign_verify::Signature::decode(&decode(sig_b64)?)
         .map_err(|e| Error::other(format!("bad signature: {e}")))?;
-    pk.verify(data, &sig, true).map_err(|_| Error::other("signature check failed: the download was not signed by StashDDL"))
+    pk.verify(data, &sig, true).map_err(|_| {
+        Error::other("signature check failed: the download was not signed by StashDDL")
+    })
 }
 
 fn old_exe_path(exe: &std::path::Path) -> PathBuf {
@@ -253,8 +263,16 @@ pub fn cleanup_old_exe() {
 
 async fn download_portable(app: &AppHandle<Rt>, version: &str) -> Result<Vec<u8>> {
     let base = format!("https://github.com/{REPO}/releases/download/v{version}/StashDDL_{version}_x64-portable.exe");
-    let client = reqwest::Client::builder().user_agent("StashDDL-updater").build()?;
-    let sig = client.get(format!("{base}.sig")).send().await?.error_for_status()?.text().await?;
+    let client = reqwest::Client::builder()
+        .user_agent("StashDDL-updater")
+        .build()?;
+    let sig = client
+        .get(format!("{base}.sig"))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
     let resp = client.get(&base).send().await?.error_for_status()?;
     let total = resp.content_length();
     let mut bytes = Vec::with_capacity(total.unwrap_or(0) as usize);
@@ -262,7 +280,13 @@ async fn download_portable(app: &AppHandle<Rt>, version: &str) -> Result<Vec<u8>
     use futures_util::StreamExt;
     while let Some(chunk) = stream.next().await {
         bytes.extend_from_slice(&chunk?);
-        let _ = app.emit("update-progress", UpdateProgress { downloaded: bytes.len() as u64, total });
+        let _ = app.emit(
+            "update-progress",
+            UpdateProgress {
+                downloaded: bytes.len() as u64,
+                total,
+            },
+        );
     }
     verify_signature(&bytes, &sig, &pubkey()?)?;
     Ok(bytes)
@@ -291,7 +315,12 @@ mod tests {
     #[test]
     fn embedded_pubkey_parses() {
         let pk = pubkey().unwrap();
-        let text = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(pk).unwrap()).unwrap();
+        let text = String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(pk)
+                .unwrap(),
+        )
+        .unwrap();
         assert!(minisign_verify::PublicKey::decode(&text).is_ok());
     }
 
@@ -299,7 +328,9 @@ mod tests {
     /// `tauri signer sign`) to check a real signature.
     #[test]
     fn verifies_real_signature_when_provided() {
-        let Ok(file) = std::env::var("STASHDDL_SIG_TEST") else { return };
+        let Ok(file) = std::env::var("STASHDDL_SIG_TEST") else {
+            return;
+        };
         let data = std::fs::read(&file).unwrap();
         let sig = std::fs::read_to_string(format!("{file}.sig")).unwrap();
         verify_signature(&data, &sig, &pubkey().unwrap()).unwrap();
@@ -383,7 +414,13 @@ mod gate_tests {
             ..Default::default()
         };
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(&tmp)));
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
         app.manage(core.clone());
         crate::download::spawn_supervisor(core.clone());
 
@@ -410,7 +447,12 @@ mod gate_tests {
         };
         core.enqueue_post(&post, "Tester", 0).unwrap();
         let status = |name: &str| {
-            crate::download::list(&core, None, 10, 0).unwrap().into_iter().find(|r| r.name == name).unwrap().status
+            crate::download::list(&core, None, 10, 0)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .status
         };
         let t = Instant::now();
         while core.active.lock().is_empty() {
@@ -424,7 +466,11 @@ mod gate_tests {
         assert_eq!(status("b.bin"), "queued");
         core.dl_wake.notify_one();
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert_eq!(status("b.bin"), "queued", "queue must stay on hold while the update is pending");
+        assert_eq!(
+            status("b.bin"),
+            "queued",
+            "queue must stay on hold while the update is pending"
+        );
 
         // Cancelling the update releases the queue.
         core.update_gate.draining.store(false, Ordering::SeqCst);

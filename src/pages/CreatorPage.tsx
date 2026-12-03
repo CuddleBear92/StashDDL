@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { useParams } from "react-router-dom";
+import { useUrlState } from "../lib/urlState";
+import { canGoBack, useBackspace } from "../lib/useBackspace";
+import { useParams, useNavigate } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, isDm, isTextOnly, ref, uniquePages, type Post } from "../lib/api";
@@ -24,9 +26,13 @@ export function CreatorPage() {
   const creatorId = params.id!;
   const r = ref(site, service, creatorId);
   const info = useSite(site);
-  const [q, setQ] = useState("");
-  const [search, setSearch] = useState("");
-  const [mediaType, setMediaType] = useState("");
+  const nav = useNavigate();
+  // Backspace goes back to the creator list (with its search kept).
+  useBackspace(() => (canGoBack() ? nav(-1) : nav(`/browse/${site}`)));
+  // Search and filters live in the URL, so going back here restores them.
+  const [search, setSearch] = useUrlState("q");
+  const [q, setQ] = useState(search);
+  const [mediaType, setMediaType] = useUrlState("media");
 
   const qc = useQueryClient();
   const menu = useCreatorMenu();
@@ -41,7 +47,8 @@ export function CreatorPage() {
   });
   const creator = useQuery({ queryKey: ["creator", site, service, creatorId], queryFn: () => api.creator(r) });
   // Posts or DMs (sites that publish DMs, e.g. cum.st).
-  const [kind, setKind] = useState<"posts" | "dms">("posts");
+  const [kindParam, setKind] = useUrlState("kind", "posts");
+  const kind: "posts" | "dms" = kindParam === "dms" ? "dms" : "posts";
   const dms = kind === "dms";
   const dmCount = useQuery({
     queryKey: ["creatorDmCount", site, service, creatorId],
@@ -58,7 +65,9 @@ export function CreatorPage() {
   });
   // "Downloaded only": this creator's posts with files on disk, from the
   // local library (complete list, newest post first).
-  const [downloadedOnly, setDownloadedOnly] = useState(false);
+  const [dlParam, setDlParam] = useUrlState("downloaded");
+  const downloadedOnly = dlParam === "1";
+  const setDownloadedOnly = (v: boolean) => setDlParam(v ? "1" : "");
   const libPosts = useInfiniteQuery({
     queryKey: ["creatorLibraryPosts", site, service, creatorId],
     queryFn: ({ pageParam }) => api.creatorLibraryPosts(r, pageParam),

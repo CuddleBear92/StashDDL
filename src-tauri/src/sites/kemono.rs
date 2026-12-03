@@ -70,8 +70,15 @@ fn parse_creator(http: &Http, site: SiteId, v: &Value) -> Option<Creator> {
 
 fn sha_from_path(path: &str) -> Option<String> {
     // Files are stored under their sha256: /ab/cd/<sha256>.<ext>
-    let stem = path.rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("");
-    (stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit())).then(|| stem.to_ascii_lowercase())
+    let stem = path
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .split('.')
+        .next()
+        .unwrap_or("");
+    (stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| stem.to_ascii_lowercase())
 }
 
 /// Thumbnail for a stored file. Detail paths on Pawchive carry a storage
@@ -81,7 +88,14 @@ fn thumb_for(http: &Http, site: SiteId, path: &str) -> String {
     match sha_from_path(path) {
         Some(sha) => {
             let ext = path.rsplit('.').next().unwrap_or("jpg");
-            format!("https://img.{}/thumbnail/data/{}/{}/{}.{}", http.host(site), &sha[..2], &sha[2..4], sha, ext)
+            format!(
+                "https://img.{}/thumbnail/data/{}/{}/{}.{}",
+                http.host(site),
+                &sha[..2],
+                &sha[2..4],
+                sha,
+                ext
+            )
         }
         None => format!("https://img.{}/thumbnail/data{}", http.host(site), path),
     }
@@ -89,7 +103,10 @@ fn thumb_for(http: &Http, site: SiteId, path: &str) -> String {
 
 fn parse_file(http: &Http, site: SiteId, f: &Value) -> Option<MediaFile> {
     // Preview-only entries are just a preview image, not the real file.
-    if f.get("preview_only").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if f.get("preview_only")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         return None;
     }
     // Deferred files (Pawchive) have no stored copy; the post detail gives a
@@ -112,13 +129,16 @@ fn parse_file(http: &Http, site: SiteId, f: &Value) -> Option<MediaFile> {
         });
     }
     let path = s(f, "path")?;
-    let name = s(f, "name").unwrap_or_else(|| path.rsplit('/').next().unwrap_or("file").to_string());
+    let name =
+        s(f, "name").unwrap_or_else(|| path.rsplit('/').next().unwrap_or("file").to_string());
     let kind = MediaKind::from_name(&name).max_with(MediaKind::from_name(&path));
     let sha256 = sha_from_path(&path);
     let thumb_url = (kind == MediaKind::Image).then(|| thumb_for(http, site, &path));
     // The detail endpoint names the file server; otherwise go through
     // {base}/data, which redirects to one (Kemono/Coomer).
-    let server = s(f, "server").map(|sv| sv.trim_end_matches('/').to_string()).unwrap_or_else(|| http.base(site));
+    let server = s(f, "server")
+        .map(|sv| sv.trim_end_matches('/').to_string())
+        .unwrap_or_else(|| http.base(site));
     Some(MediaFile {
         alternates: vec![],
         url: format!("{}/data{}?f={}", server, path, enc(&name)),
@@ -137,7 +157,11 @@ fn parse_file(http: &Http, site: SiteId, f: &Value) -> Option<MediaFile> {
 impl MediaKind {
     /// Prefer a known kind when the display name has no useful extension.
     fn max_with(self, other: MediaKind) -> MediaKind {
-        if self == MediaKind::Other { other } else { self }
+        if self == MediaKind::Other {
+            other
+        } else {
+            self
+        }
     }
 }
 
@@ -146,7 +170,11 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
     let mut seen = HashSet::new();
     let mut files = Vec::new();
     let candidates = std::iter::once(v.get("file")).chain(
-        v.get("attachments").and_then(|a| a.as_array()).into_iter().flatten().map(Some),
+        v.get("attachments")
+            .and_then(|a| a.as_array())
+            .into_iter()
+            .flatten()
+            .map(Some),
     );
     for f in candidates.flatten() {
         if let Some(mf) = parse_file(http, site, f) {
@@ -158,18 +186,28 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
     let html = s(v, "content");
     let text = match &html {
         Some(h) => strip_html(h),
-        None => s(v, "substring").map(|t| strip_html(&t)).unwrap_or_default(),
+        None => s(v, "substring")
+            .map(|t| strip_html(&t))
+            .unwrap_or_default(),
     };
     let tags = v
         .get("tags")
         .and_then(|t| t.as_array())
-        .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let published = ts(v, "published");
     // A preview image (Pawchive "preview_only") still makes a good card cover.
     let cover_url = v
         .get("file")
-        .filter(|f| f.get("preview_only").and_then(|p| p.as_bool()).unwrap_or(false))
+        .filter(|f| {
+            f.get("preview_only")
+                .and_then(|p| p.as_bool())
+                .unwrap_or(false)
+        })
         .and_then(|f| s(f, "path"))
         .map(|p| thumb_for(http, site, &p));
     // Deferred attachments without a link (Pawchive lists) still mean the
@@ -179,7 +217,10 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
         .and_then(|a| a.as_array())
         .map(|a| {
             a.iter()
-                .filter(|f| f.get("deferred").and_then(|d| d.as_bool()).unwrap_or(false) && s(f, "temp_download_url").is_none())
+                .filter(|f| {
+                    f.get("deferred").and_then(|d| d.as_bool()).unwrap_or(false)
+                        && s(f, "temp_download_url").is_none()
+                })
                 .count() as i64
         })
         .unwrap_or(0);
@@ -194,7 +235,11 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
         title: s(v, "title").unwrap_or_default(),
         text,
         html: if is_detail { html } else { None },
-        published: if published > 0 { published } else { ts(v, "added") },
+        published: if published > 0 {
+            published
+        } else {
+            ts(v, "added")
+        },
         added: ts(v, "added"),
         files,
         tags,
@@ -220,9 +265,17 @@ pub fn strip_html(h: &str) -> String {
             (true, '>') => {
                 in_tag = false;
                 let closing = tag.starts_with('/');
-                let t = tag.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                let t = tag
+                    .trim_start_matches('/')
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
                 let t = t.trim_end_matches('/');
-                let block = matches!(t, "p" | "div" | "li" | "h1" | "h2" | "h3" | "h4" | "tr" | "blockquote");
+                let block = matches!(
+                    t,
+                    "p" | "div" | "li" | "h1" | "h2" | "h3" | "h4" | "tr" | "blockquote"
+                );
                 if t == "br" || (closing && block) {
                     out.push('\n');
                 }
@@ -245,14 +298,27 @@ pub fn strip_html(h: &str) -> String {
 
 pub async fn creator_index(http: &Http, site: SiteId) -> Result<Vec<Creator>> {
     // Not cached in http_cache: it is large and goes straight into the creators table.
-    let v = http.get_json(site, &api(http, site, "/creators"), None).await?;
-    let arr = v.as_array().ok_or_else(|| Error::other("unexpected creators response"))?;
-    Ok(arr.iter().filter_map(|c| parse_creator(http, site, c)).collect())
+    let v = http
+        .get_json(site, &api(http, site, "/creators"), None)
+        .await?;
+    let arr = v
+        .as_array()
+        .ok_or_else(|| Error::other("unexpected creators response"))?;
+    Ok(arr
+        .iter()
+        .filter_map(|c| parse_creator(http, site, c))
+        .collect())
 }
 
 pub async fn profile(http: &Http, site: SiteId, service: &str, id: &str) -> Result<Creator> {
-    let url = api(http, site, &format!("/{}/user/{}/profile", service, enc(id)));
-    let v = http.get_json(site, &url, Some(Duration::from_secs(600))).await?;
+    let url = api(
+        http,
+        site,
+        &format!("/{}/user/{}/profile", service, enc(id)),
+    );
+    let v = http
+        .get_json(site, &url, Some(Duration::from_secs(600)))
+        .await?;
     parse_creator(http, site, &v).ok_or(Error::NotFound)
 }
 
@@ -264,21 +330,39 @@ pub async fn creator_posts(
     q: &PostQuery,
     ttl: Option<Duration>,
 ) -> Result<Page<Post>> {
-    let mut url = api(http, site, &format!("/{}/user/{}/posts?o={}", service, enc(id), q.offset));
+    let mut url = api(
+        http,
+        site,
+        &format!("/{}/user/{}/posts?o={}", service, enc(id), q.offset),
+    );
     if let Some(term) = q.q.as_deref().filter(|t| !t.trim().is_empty()) {
         url.push_str(&format!("&q={}", enc(term.trim())));
     }
     let v = match http.get_json(site, &url, ttl).await {
         Ok(v) => v,
         // Past the last page the API answers 400 "Offset N is bigger than total count".
-        Err(Error::Api { status: 400, message, .. }) if message.contains("Offset") => Value::Array(vec![]),
+        Err(Error::Api {
+            status: 400,
+            message,
+            ..
+        }) if message.contains("Offset") => Value::Array(vec![]),
         Err(e) => return Err(e),
     };
     let items: Vec<Post> = v
         .as_array()
-        .map(|a| a.iter().filter_map(|p| parse_post(http, site, p, false)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| parse_post(http, site, p, false))
+                .collect()
+        })
         .unwrap_or_default();
-    Ok(Page { has_more: items.len() as i64 >= PAGE_SIZE, offset: q.offset, next_offset: q.offset + items.len() as i64, total: None, items })
+    Ok(Page {
+        has_more: items.len() as i64 >= PAGE_SIZE,
+        offset: q.offset,
+        next_offset: q.offset + items.len() as i64,
+        total: None,
+        items,
+    })
 }
 
 pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post>> {
@@ -286,11 +370,20 @@ pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post
     if let Some(term) = q.q.as_deref().filter(|t| !t.trim().is_empty()) {
         url.push_str(&format!("&q={}", enc(term.trim())));
     }
-    let v = http.get_json(site, &url, Some(Duration::from_secs(300))).await?;
+    let v = http
+        .get_json(site, &url, Some(Duration::from_secs(300)))
+        .await?;
     // Kemono/Coomer wrap the feed as {count, posts}; Pawchive returns a plain array.
-    let list = v.get("posts").and_then(|a| a.as_array()).or_else(|| v.as_array());
+    let list = v
+        .get("posts")
+        .and_then(|a| a.as_array())
+        .or_else(|| v.as_array());
     let items: Vec<Post> = list
-        .map(|a| a.iter().filter_map(|p| parse_post(http, site, p, false)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| parse_post(http, site, p, false))
+                .collect()
+        })
         .unwrap_or_default();
     let total = i(&v, "count");
     Ok(Page {
@@ -302,8 +395,22 @@ pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post
     })
 }
 
-pub async fn post(http: &Http, site: SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Post> {
-    post_with_ttl(http, site, service, creator_id, post_id, Some(Duration::from_secs(3600))).await
+pub async fn post(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    creator_id: &str,
+    post_id: &str,
+) -> Result<Post> {
+    post_with_ttl(
+        http,
+        site,
+        service,
+        creator_id,
+        post_id,
+        Some(Duration::from_secs(3600)),
+    )
+    .await
 }
 
 /// `ttl: None` always asks the site (e.g. to get fresh signed file links).
@@ -315,7 +422,16 @@ pub async fn post_with_ttl(
     post_id: &str,
     ttl: Option<Duration>,
 ) -> Result<Post> {
-    let url = api(http, site, &format!("/{}/user/{}/post/{}", service, enc(creator_id), enc(post_id)));
+    let url = api(
+        http,
+        site,
+        &format!(
+            "/{}/user/{}/post/{}",
+            service,
+            enc(creator_id),
+            enc(post_id)
+        ),
+    );
     let v = http.get_json(site, &url, ttl).await?;
     let p = v.get("post").unwrap_or(&v);
     parse_post(http, site, p, true).ok_or(Error::NotFound)
@@ -327,10 +443,16 @@ pub async fn login(http: &Http, site: SiteId, username: &str, password: &str) ->
     }
     let url = api(http, site, "/authentication/login");
     let cookies = http
-        .post_for_cookies(site, &url, &json!({ "username": username, "password": password }))
+        .post_for_cookies(
+            site,
+            &url,
+            &json!({ "username": username, "password": password }),
+        )
         .await?;
     if !cookies.contains("session=") {
-        return Err(Error::other("login succeeded but no session cookie was returned"));
+        return Err(Error::other(
+            "login succeeded but no session cookie was returned",
+        ));
     }
     Ok(cookies)
 }
@@ -344,7 +466,11 @@ async fn form_login(http: &Http, site: SiteId, username: &str, password: &str) -
         .build()?;
     let r = client
         .post(format!("{}/account/login", http.base(site)))
-        .form(&[("username", username), ("password", password), ("location", "/artists")])
+        .form(&[
+            ("username", username),
+            ("password", password),
+            ("location", "/artists"),
+        ])
         .send()
         .await?;
     let location = r
@@ -363,28 +489,58 @@ async fn form_login(http: &Http, site: SiteId, username: &str, password: &str) -
         .filter(|kv| kv.starts_with("session="))
         .collect();
     if !r.status().is_redirection() || location.contains("/account/login") || cookies.is_empty() {
-        return Err(Error::Api { site: site.label().into(), status: 401, message: "username or password is incorrect".into() });
+        return Err(Error::Api {
+            site: site.label().into(),
+            status: 401,
+            message: "username or password is incorrect".into(),
+        });
     }
     Ok(cookies.join("; "))
 }
 
 /// Favorite posts of the logged-in account.
 pub async fn favorite_posts(http: &Http, site: SiteId) -> Result<Vec<Post>> {
-    let v = http.get_json(site, &api(http, site, "/account/favorites?type=post"), None).await?;
+    let v = http
+        .get_json(site, &api(http, site, "/account/favorites?type=post"), None)
+        .await?;
     Ok(v.as_array()
-        .map(|a| a.iter().filter_map(|p| parse_post(http, site, p, false)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| parse_post(http, site, p, false))
+                .collect()
+        })
         .unwrap_or_default())
 }
 
 pub async fn favorite_creators(http: &Http, site: SiteId) -> Result<Vec<Creator>> {
-    let v = http.get_json(site, &api(http, site, "/account/favorites?type=artist"), None).await?;
+    let v = http
+        .get_json(
+            site,
+            &api(http, site, "/account/favorites?type=artist"),
+            None,
+        )
+        .await?;
     Ok(v.as_array()
-        .map(|a| a.iter().filter_map(|c| parse_creator(http, site, c)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| parse_creator(http, site, c))
+                .collect()
+        })
         .unwrap_or_default())
 }
 
-pub async fn set_favorite(http: &Http, site: SiteId, service: &str, id: &str, fav: bool) -> Result<()> {
-    let url = api(http, site, &format!("/favorites/creator/{}/{}", service, enc(id)));
+pub async fn set_favorite(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    id: &str,
+    fav: bool,
+) -> Result<()> {
+    let url = api(
+        http,
+        site,
+        &format!("/favorites/creator/{}/{}", service, enc(id)),
+    );
     let method = if fav { Method::POST } else { Method::DELETE };
     http.api(site, method, &url, None).await?;
     Ok(())
@@ -392,9 +548,17 @@ pub async fn set_favorite(http: &Http, site: SiteId, service: &str, id: &str, fa
 
 /// Find a post's creator from its source-platform id (Kemono/Coomer:
 /// GET /api/v1/{service}/post/{id} -> {artist_id}). None when not archived.
-pub async fn lookup_post(http: &Http, site: SiteId, service: &str, post_id: &str) -> Result<Option<String>> {
+pub async fn lookup_post(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    post_id: &str,
+) -> Result<Option<String>> {
     let url = api(http, site, &format!("/{}/post/{}", service, enc(post_id)));
-    match http.get_json(site, &url, Some(Duration::from_secs(86400))).await {
+    match http
+        .get_json(site, &url, Some(Duration::from_secs(86400)))
+        .await
+    {
         Ok(v) => Ok(s(&v, "artist_id")),
         Err(Error::NotFound) => Ok(None),
         Err(e) => Err(e),
@@ -407,6 +571,9 @@ mod tests {
 
     #[test]
     fn strips_html() {
-        assert_eq!(strip_html("<p>Hello &amp; <b>bye</b></p><p>x</p>"), "Hello & bye\nx");
+        assert_eq!(
+            strip_html("<p>Hello &amp; <b>bye</b></p><p>x</p>"),
+            "Hello & bye\nx"
+        );
     }
 }

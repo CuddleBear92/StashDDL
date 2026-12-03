@@ -33,7 +33,11 @@ fn sniff(b: &[u8]) -> &'static str {
 }
 
 fn respond(status: StatusCode, body: Vec<u8>) -> Response<Vec<u8>> {
-    let ct = if status.is_success() { sniff(&body) } else { "text/plain" };
+    let ct = if status.is_success() {
+        sniff(&body)
+    } else {
+        "text/plain"
+    };
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, ct)
@@ -72,7 +76,13 @@ pub async fn handle(core: Arc<Core>, req: Request<Vec<u8>>) -> Response<Vec<u8>>
 }
 
 async fn fetch(core: &Core, url: &str) -> Result<Vec<u8>, StatusCode> {
-    let r = core.http.client.get(url).send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let r = core
+        .http
+        .client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
     if !r.status().is_success() {
         return Err(StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY));
     }
@@ -97,7 +107,11 @@ pub fn prune(dir: &Path, cap_mb: u64) -> std::io::Result<(u64, usize)> {
         for f in std::fs::read_dir(sub.path())?.flatten() {
             if let Ok(m) = f.metadata() {
                 total += m.len();
-                files.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), f.path()));
+                files.push((
+                    m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    m.len(),
+                    f.path(),
+                ));
             }
         }
     }

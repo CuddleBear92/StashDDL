@@ -29,28 +29,46 @@ fn resolve(idx: i64, data: &[Value], memo: &mut Vec<Option<Value>>, depth: usize
             // Typed values: ["Date", iso], ["Set", i…], ["Map", k, v…], ["null", k, v…]
             Some(Value::String(tag)) => match tag.as_str() {
                 "Date" | "BigInt" | "RegExp" | "URL" => a.get(1).cloned().unwrap_or(Value::Null),
-                "Set" => Value::Array(a[1..].iter().map(|x| resolve(x.as_i64().unwrap_or(-1), data, memo, depth + 1)).collect()),
+                "Set" => Value::Array(
+                    a[1..]
+                        .iter()
+                        .map(|x| resolve(x.as_i64().unwrap_or(-1), data, memo, depth + 1))
+                        .collect(),
+                ),
                 "Map" | "null" => {
                     let mut m = Map::new();
                     for pair in a[1..].chunks(2) {
                         if let [k, v] = pair {
                             let key = match k {
                                 Value::String(s) if tag == "null" => s.clone(),
-                                _ => resolve(k.as_i64().unwrap_or(-1), data, memo, depth + 1).to_string().trim_matches('"').to_string(),
+                                _ => resolve(k.as_i64().unwrap_or(-1), data, memo, depth + 1)
+                                    .to_string()
+                                    .trim_matches('"')
+                                    .to_string(),
                             };
-                            m.insert(key, resolve(v.as_i64().unwrap_or(-1), data, memo, depth + 1));
+                            m.insert(
+                                key,
+                                resolve(v.as_i64().unwrap_or(-1), data, memo, depth + 1),
+                            );
                         }
                     }
                     Value::Object(m)
                 }
                 _ => Value::Null,
             },
-            _ => Value::Array(a.iter().map(|x| resolve(x.as_i64().unwrap_or(-1), data, memo, depth + 1)).collect()),
+            _ => Value::Array(
+                a.iter()
+                    .map(|x| resolve(x.as_i64().unwrap_or(-1), data, memo, depth + 1))
+                    .collect(),
+            ),
         },
         Value::Object(o) => {
             let mut m = Map::new();
             for (k, v) in o {
-                m.insert(k.clone(), resolve(v.as_i64().unwrap_or(-1), data, memo, depth + 1));
+                m.insert(
+                    k.clone(),
+                    resolve(v.as_i64().unwrap_or(-1), data, memo, depth + 1),
+                );
             }
             Value::Object(m)
         }

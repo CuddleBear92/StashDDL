@@ -395,6 +395,7 @@ export const api = {
     invoke<PostDownloadState[]>("get_post_download_states", { ...r, postIds }),
   localFiles: (r: Ref, postId: string) => invoke<LocalFile[]>("get_local_files", { ...r, postId }),
   openLocalFile: (id: number) => invoke<void>("open_local_file", { id }),
+  openLocalFolder: (id: number) => invoke<void>("open_local_folder", { id }),
   indexStatus: () => invoke<IndexStatus[]>("get_index_status"),
   refreshIndex: (siteId: SiteId) => invoke<number>("refresh_index", { siteId }),
 

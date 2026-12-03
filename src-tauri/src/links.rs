@@ -31,12 +31,23 @@ fn split_url(url: &str) -> Option<(String, Vec<String>)> {
     let host = host.split(':').next()?.to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
     let path = path.split(['?', '#']).next().unwrap_or("");
-    let segs = path.split('/').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+    let segs = path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
     Some((host, segs))
 }
 
 fn trailing_digits(seg: &str) -> Option<String> {
-    let d: String = seg.chars().rev().take_while(|c| c.is_ascii_digit()).collect::<Vec<_>>().into_iter().rev().collect();
+    let d: String = seg
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     (!d.is_empty()).then_some(d)
 }
 
@@ -82,7 +93,12 @@ pub fn parse(url: &str, configured: &dyn Fn(SiteId) -> String) -> Option<SourceR
         return None;
     }
 
-    let platform = |service: &str, id: String| Some(SourceRef::Platform { service: service.into(), post_id: id });
+    let platform = |service: &str, id: String| {
+        Some(SourceRef::Platform {
+            service: service.into(),
+            post_id: id,
+        })
+    };
     match host.as_str() {
         // patreon.com/posts/<slug>-<id>, patreon.com/<creator>/posts/<slug>-<id>
         "patreon.com" => {
@@ -100,7 +116,9 @@ pub fn parse(url: &str, configured: &dyn Fn(SiteId) -> String) -> Option<SourceR
             platform("onlyfans", seg(0).into())
         }
         "fansly.com" if seg(0) == "post" => platform("fansly", trailing_digits(seg(1))?),
-        "subscribestar.com" | "subscribestar.adult" if seg(0) == "posts" => platform("subscribestar", trailing_digits(seg(1))?),
+        "subscribestar.com" | "subscribestar.adult" if seg(0) == "posts" => {
+            platform("subscribestar", trailing_digits(seg(1))?)
+        }
         "boosty.to" if seg(1) == "posts" && !seg(2).is_empty() => platform("boosty", seg(2).into()),
         _ => None,
     }
@@ -119,18 +137,39 @@ mod tests {
     }
 
     fn platform(service: &str, id: &str) -> Option<SourceRef> {
-        Some(SourceRef::Platform { service: service.into(), post_id: id.into() })
+        Some(SourceRef::Platform {
+            service: service.into(),
+            post_id: id.into(),
+        })
     }
 
     #[test]
     fn recognises_source_links() {
-        assert_eq!(p("https://www.patreon.com/dmitrys/posts/charlie-mirror-173428608"), platform("patreon", "173428608"));
-        assert_eq!(p("https://www.patreon.com/posts/some-title-12345?utm_source=x"), platform("patreon", "12345"));
-        assert_eq!(p("https://patreon.com/posts/12345"), platform("patreon", "12345"));
-        assert_eq!(p("https://artist.fanbox.cc/posts/7654321"), platform("fanbox", "7654321"));
-        assert_eq!(p("https://www.fanbox.cc/@artist/posts/7654321"), platform("fanbox", "7654321"));
+        assert_eq!(
+            p("https://www.patreon.com/dmitrys/posts/charlie-mirror-173428608"),
+            platform("patreon", "173428608")
+        );
+        assert_eq!(
+            p("https://www.patreon.com/posts/some-title-12345?utm_source=x"),
+            platform("patreon", "12345")
+        );
+        assert_eq!(
+            p("https://patreon.com/posts/12345"),
+            platform("patreon", "12345")
+        );
+        assert_eq!(
+            p("https://artist.fanbox.cc/posts/7654321"),
+            platform("fanbox", "7654321")
+        );
+        assert_eq!(
+            p("https://www.fanbox.cc/@artist/posts/7654321"),
+            platform("fanbox", "7654321")
+        );
         assert_eq!(p("https://fantia.jp/posts/111"), platform("fantia", "111"));
-        assert_eq!(p("https://onlyfans.com/2644205705/may_sweetshot"), platform("onlyfans", "2644205705"));
+        assert_eq!(
+            p("https://onlyfans.com/2644205705/may_sweetshot"),
+            platform("onlyfans", "2644205705")
+        );
         assert_eq!(p("https://fansly.com/post/555"), platform("fansly", "555"));
         assert_eq!(p("https://www.patreon.com/dmitrys"), None);
         assert_eq!(p("https://onlyfans.com/may_sweetshot"), None);
@@ -140,11 +179,25 @@ mod tests {
     #[test]
     fn recognises_our_sites() {
         let t = |site, service: &str, c: &str, id: &str| {
-            Some(SourceRef::Ours(LinkTarget { site, service: service.into(), creator_id: c.into(), post_id: id.into() }))
+            Some(SourceRef::Ours(LinkTarget {
+                site,
+                service: service.into(),
+                creator_id: c.into(),
+                post_id: id.into(),
+            }))
         };
-        assert_eq!(p("https://pawchive.pw/patreon/user/9078764/post/173428608"), t(SiteId::Pawchive, "patreon", "9078764", "173428608"));
-        assert_eq!(p("https://kemono.su/fanbox/user/1/post/2"), t(SiteId::Kemono, "fanbox", "1", "2"));
-        assert_eq!(p("https://cum.st/creators/onlyfans/9/dm/abc-def"), t(SiteId::Cumst, "onlyfans", "9", "dm-abc-def"));
+        assert_eq!(
+            p("https://pawchive.pw/patreon/user/9078764/post/173428608"),
+            t(SiteId::Pawchive, "patreon", "9078764", "173428608")
+        );
+        assert_eq!(
+            p("https://kemono.su/fanbox/user/1/post/2"),
+            t(SiteId::Kemono, "fanbox", "1", "2")
+        );
+        assert_eq!(
+            p("https://cum.st/creators/onlyfans/9/dm/abc-def"),
+            t(SiteId::Cumst, "onlyfans", "9", "dm-abc-def")
+        );
         assert_eq!(p("https://kemono.cr/patreon/user/1"), None);
     }
 }

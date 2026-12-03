@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
+import { useUrlState } from "../lib/urlState";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, uniquePages } from "../lib/api";
 import { isSiteId, useSite } from "../lib/site";
@@ -20,10 +21,17 @@ export function BrowsePage() {
   const { site: raw } = useParams();
   const site = isSiteId(raw) ? raw : "kemono";
   const info = useSite(site);
-  const [q, setQ] = useState("");
-  const [service, setService] = useState("");
-  const [sort, setSort] = useState("favorited");
+  // Search and filters live in the URL, so going back here restores them.
+  const [urlQ, setUrlQ] = useUrlState("q");
+  const [q, setQ] = useState(urlQ);
+  const [service, setService] = useUrlState("service");
+  const [sort, setSort] = useUrlState("sort", "favorited");
   const dq = useDebounced(q);
+  useEffect(() => setUrlQ(dq), [dq, setUrlQ]);
+  // Focus the search box without scrolling it into view (which would undo
+  // the restored scroll position when coming back to the list).
+  const searchBox = useRef<HTMLInputElement>(null);
+  useEffect(() => searchBox.current?.focus({ preventScroll: true }), []);
   const qc = useQueryClient();
 
   const subs = useQuery({ queryKey: ["subscriptions"], queryFn: api.subscriptions });
@@ -62,7 +70,7 @@ export function BrowsePage() {
             placeholder="Search name or id…"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            autoFocus
+            ref={searchBox}
           />
           <select value={service} onChange={(e) => setService(e.target.value)}>
             <option value="">All services</option>

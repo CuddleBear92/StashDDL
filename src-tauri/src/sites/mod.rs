@@ -26,7 +26,12 @@ pub enum Family {
 }
 
 impl SiteId {
-    pub const ALL: [SiteId; 4] = [SiteId::Kemono, SiteId::Coomer, SiteId::Cumst, SiteId::Pawchive];
+    pub const ALL: [SiteId; 4] = [
+        SiteId::Kemono,
+        SiteId::Coomer,
+        SiteId::Cumst,
+        SiteId::Pawchive,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -80,7 +85,15 @@ impl SiteId {
     pub fn services(self) -> &'static [&'static str] {
         match self {
             SiteId::Kemono => &[
-                "patreon", "fanbox", "fantia", "afdian", "boosty", "dlsite", "gumroad", "subscribestar", "discord",
+                "patreon",
+                "fanbox",
+                "fantia",
+                "afdian",
+                "boosty",
+                "dlsite",
+                "gumroad",
+                "subscribestar",
+                "discord",
             ],
             SiteId::Coomer => &["onlyfans", "fansly", "candfans"],
             SiteId::Cumst => &["onlyfans", "fansly", "patreon"],
@@ -181,8 +194,12 @@ impl MediaKind {
     pub fn from_name(name: &str) -> Self {
         let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
         match ext.as_str() {
-            "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "bmp" | "jfif" | "heic" => MediaKind::Image,
-            "mp4" | "m4v" | "webm" | "mov" | "mkv" | "avi" | "wmv" | "flv" | "ts" => MediaKind::Video,
+            "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "bmp" | "jfif" | "heic" => {
+                MediaKind::Image
+            }
+            "mp4" | "m4v" | "webm" | "mov" | "mkv" | "avi" | "wmv" | "flv" | "ts" => {
+                MediaKind::Video
+            }
             "mp3" | "m4a" | "wav" | "flac" | "ogg" | "opus" | "aac" => MediaKind::Audio,
             "zip" | "rar" | "7z" | "tar" | "gz" | "psd" | "clip" | "pdf" => MediaKind::Archive,
             _ => MediaKind::Other,
@@ -343,7 +360,12 @@ pub(crate) fn parse_iso(s: &str) -> Option<i64> {
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
         return Some(dt.timestamp());
     }
-    for fmt in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"] {
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+    ] {
         if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
             return Some(dt.and_utc().timestamp());
         }

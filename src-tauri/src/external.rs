@@ -60,16 +60,24 @@ pub struct ExtFile {
     pub host: Host,
 }
 
-static HREF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)href\s*=\s*["']([^"']+)["']"#).unwrap());
+static HREF: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)href\s*=\s*["']([^"']+)["']"#).unwrap());
 static BARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https?://[^\s<>"']+"#).unwrap());
 
 /// The host of a supported external link.
 pub fn detect(url: &str) -> Option<Host> {
-    let host = url.split("://").nth(1)?.split(['/', '?', '#']).next()?.to_ascii_lowercase();
+    let host = url
+        .split("://")
+        .nth(1)?
+        .split(['/', '?', '#'])
+        .next()?
+        .to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
     match host {
         "mega.nz" | "mega.co.nz" | "mega.io" => Some(Host::Mega),
-        "drive.google.com" | "docs.google.com" | "drive.usercontent.google.com" => Some(Host::GoogleDrive),
+        "drive.google.com" | "docs.google.com" | "drive.usercontent.google.com" => {
+            Some(Host::GoogleDrive)
+        }
         "files.catbox.moe" | "litter.catbox.moe" => Some(Host::Catbox),
         "pixeldrain.com" | "pixeldrain.net" => Some(Host::Pixeldrain),
         "dropbox.com" | "dl.dropboxusercontent.com" => Some(Host::Dropbox),
@@ -83,10 +91,15 @@ pub fn canonical(url: &str) -> Option<String> {
     let url = html_unescape(url.trim().trim_end_matches(['.', ',', ')', ']']));
     match detect(&url)? {
         Host::Mega => {
-            let url = url.replace("mega.co.nz", "mega.nz").replace("://www.", "://");
+            let url = url
+                .replace("mega.co.nz", "mega.nz")
+                .replace("://www.", "://");
             let after = url.split_once("mega.nz/")?.1;
             // Legacy forms: #!handle!key and #F!handle!key
-            if let Some(rest) = after.strip_prefix("#F!").or_else(|| after.strip_prefix("#!F!")) {
+            if let Some(rest) = after
+                .strip_prefix("#F!")
+                .or_else(|| after.strip_prefix("#!F!"))
+            {
                 let (h, k) = rest.split_once('!')?;
                 return Some(format!("https://mega.nz/folder/{h}#{k}"));
             }
@@ -101,9 +114,12 @@ pub fn canonical(url: &str) -> Option<String> {
             Some(format!("https://mega.nz/{after}"))
         }
         Host::GoogleDrive => {
-            static FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/file/d/([\w-]{10,})").unwrap());
-            static FOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/folders/([\w-]{10,})").unwrap());
-            static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[?&]id=([\w-]{10,})").unwrap());
+            static FILE: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"/file/d/([\w-]{10,})").unwrap());
+            static FOLDER: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"/folders/([\w-]{10,})").unwrap());
+            static ID: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"[?&]id=([\w-]{10,})").unwrap());
             if let Some(c) = FOLDER.captures(&url) {
                 return Some(format!("https://drive.google.com/drive/folders/{}", &c[1]));
             }
@@ -115,9 +131,15 @@ pub fn canonical(url: &str) -> Option<String> {
             (name.contains('.')).then(|| url.split(['?', '#']).next().unwrap_or(&url).to_string())
         }
         Host::Pixeldrain => {
-            static PD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"pixeldrain\.(?:com|net)/(u|l|api/file|api/list)/(\w+)").unwrap());
+            static PD: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r"pixeldrain\.(?:com|net)/(u|l|api/file|api/list)/(\w+)").unwrap()
+            });
             let c = PD.captures(&url)?;
-            let kind = if c[1].ends_with('l') || c[1].ends_with("list") { "l" } else { "u" };
+            let kind = if c[1].ends_with('l') || c[1].ends_with("list") {
+                "l"
+            } else {
+                "u"
+            };
             Some(format!("https://pixeldrain.com/{kind}/{}", &c[2]))
         }
         Host::Dropbox => {
@@ -150,7 +172,10 @@ pub fn find_links(html: &str, text: &str) -> Vec<String> {
 }
 
 fn html_unescape(s: &str) -> String {
-    s.replace("&amp;", "&").replace("&#x2F;", "/").replace("&#47;", "/").replace("&#x3D;", "=")
+    s.replace("&amp;", "&")
+        .replace("&#x2F;", "/")
+        .replace("&#47;", "/")
+        .replace("&#x3D;", "=")
 }
 
 /// The files behind a link (several for folder links).
@@ -162,7 +187,12 @@ pub async fn list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
         Host::Pixeldrain if link.contains("/l/") => pixeldrain_list(http, link).await?,
         _ => {
             let (name, size) = probe(http, link).await?;
-            vec![ExtFile { url: link.to_string(), name, size, host }]
+            vec![ExtFile {
+                url: link.to_string(),
+                name,
+                size,
+                host,
+            }]
         }
     };
     Ok(files)
@@ -173,7 +203,9 @@ pub fn dedupe(mut files: Vec<ExtFile>) -> Vec<ExtFile> {
     files.sort_by_key(|f| f.host.rank());
     let mut out: Vec<ExtFile> = Vec::new();
     for f in files {
-        let dup = f.size.is_some_and(|s| s > 0 && out.iter().any(|o| o.size == Some(s)));
+        let dup = f
+            .size
+            .is_some_and(|s| s > 0 && out.iter().any(|o| o.size == Some(s)));
         if !dup && !out.iter().any(|o| o.url == f.url) {
             out.push(f);
         }
@@ -217,11 +249,19 @@ pub struct Source {
 impl Source {
     pub fn request(&self, http: &Http, start: u64) -> reqwest::RequestBuilder {
         if self.range_in_path {
-            let end = self.size.map(|s| s.saturating_sub(1)).map(|e| e.to_string()).unwrap_or_default();
+            let end = self
+                .size
+                .map(|s| s.saturating_sub(1))
+                .map(|e| e.to_string())
+                .unwrap_or_default();
             http.dl_client.get(format!("{}/{start}-{end}", self.url))
         } else {
             let req = http.dl_client.get(&self.url);
-            if start > 0 { req.header(RANGE, format!("bytes={start}-")) } else { req }
+            if start > 0 {
+                req.header(RANGE, format!("bytes={start}-"))
+            } else {
+                req
+            }
         }
     }
 }
@@ -229,7 +269,12 @@ impl Source {
 /// A fresh direct download for an external file link.
 pub async fn source(http: &Http, link: &str) -> Result<Source> {
     let host = detect(link).ok_or_else(|| Error::other("not a supported file host"))?;
-    let plain = |url: String| Source { url, range_in_path: false, size: None, mega: None };
+    let plain = |url: String| Source {
+        url,
+        range_in_path: false,
+        size: None,
+        mega: None,
+    };
     Ok(match host {
         Host::Mega => mega_source(http, link).await?,
         Host::GoogleDrive => plain(gdrive_download_url(http, link).await?),
@@ -247,13 +292,25 @@ pub async fn source(http: &Http, link: &str) -> Result<Source> {
 /// Name and size of a single-file link, from the first byte of the download.
 async fn probe(http: &Http, link: &str) -> Result<(String, Option<i64>)> {
     let src = source(http, link).await?;
-    let resp = http.dl_client.get(&src.url).header(RANGE, "bytes=0-0").send().await?;
+    let resp = http
+        .dl_client
+        .get(&src.url)
+        .header(RANGE, "bytes=0-0")
+        .send()
+        .await?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(Error::Api { site: detect(link).map(|h| h.label()).unwrap_or("host").into(), status: status.as_u16(), message: status.to_string() });
+        return Err(Error::Api {
+            site: detect(link).map(|h| h.label()).unwrap_or("host").into(),
+            status: status.as_u16(),
+            message: status.to_string(),
+        });
     }
     let h = resp.headers();
-    if h.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/html")) {
+    if h.get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.starts_with("text/html"))
+    {
         return Err(Error::other("the host showed a web page instead of the file (not shared publicly, removed, or over its download limit)"));
     }
     let size = h
@@ -261,14 +318,20 @@ async fn probe(http: &Http, link: &str) -> Result<(String, Option<i64>)> {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.rsplit('/').next())
         .and_then(|n| n.trim().parse::<i64>().ok())
-        .or_else(|| (status.as_u16() == 200).then(|| resp.content_length().map(|l| l as i64)).flatten());
+        .or_else(|| {
+            (status.as_u16() == 200)
+                .then(|| resp.content_length().map(|l| l as i64))
+                .flatten()
+        });
     let name = h
         .get(CONTENT_DISPOSITION)
         .and_then(|v| v.to_str().ok())
         .and_then(disposition_name)
         .unwrap_or_else(|| {
             let last = resp.url().path().rsplit('/').next().unwrap_or("file");
-            urlencoding::decode(last).map(|c| c.into_owned()).unwrap_or_else(|_| last.to_string())
+            urlencoding::decode(last)
+                .map(|c| c.into_owned())
+                .unwrap_or_else(|_| last.to_string())
         });
     Ok((name, size))
 }
@@ -294,26 +357,41 @@ pub fn disposition_name(v: &str) -> Option<String> {
 // ---- Google Drive ------------------------------------------------------------------
 
 fn gdrive_id(link: &str) -> Option<&str> {
-    link.split("/d/").nth(1).or_else(|| link.split("/folders/").nth(1)).map(|r| r.split(['/', '?', '#']).next().unwrap_or(r))
+    link.split("/d/")
+        .nth(1)
+        .or_else(|| link.split("/folders/").nth(1))
+        .map(|r| r.split(['/', '?', '#']).next().unwrap_or(r))
 }
 
 /// The usercontent download URL. Large files first show a "can't scan for
 /// viruses" page whose form carries the real download parameters.
 async fn gdrive_download_url(http: &Http, link: &str) -> Result<String> {
     let id = gdrive_id(link).ok_or_else(|| Error::other("not a Google Drive file link"))?;
-    let url = format!("https://drive.usercontent.google.com/download?id={id}&export=download&confirm=t");
-    let resp = http.dl_client.get(&url).header(RANGE, "bytes=0-0").send().await?;
-    let html = resp.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/html"));
+    let url =
+        format!("https://drive.usercontent.google.com/download?id={id}&export=download&confirm=t");
+    let resp = http
+        .dl_client
+        .get(&url)
+        .header(RANGE, "bytes=0-0")
+        .send()
+        .await?;
+    let html = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.starts_with("text/html"));
     if !html {
         return Ok(url);
     }
     let page = resp.text().await.unwrap_or_default();
     match gdrive_form_url(&page) {
         Some(u) => Ok(u),
-        None if page.contains("Quota exceeded") || page.contains("quota") => {
-            Err(Error::other("Google Drive: this file's download quota is used up for now; try again later"))
-        }
-        None => Err(Error::other("Google Drive didn't give the file (it may not be shared publicly)")),
+        None if page.contains("Quota exceeded") || page.contains("quota") => Err(Error::other(
+            "Google Drive: this file's download quota is used up for now; try again later",
+        )),
+        None => Err(Error::other(
+            "Google Drive didn't give the file (it may not be shared publicly)",
+        )),
     }
 }
 
@@ -322,7 +400,12 @@ fn gdrive_form_url(page: &str) -> Option<String> {
     static INPUT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"<input[^>]+name="([^"]+)"[^>]+value="([^"]*)""#).unwrap());
     let form = page.split("<form").nth(1)?;
-    let action = form.split("action=\"").nth(1)?.split('"').next()?.replace("&amp;", "&");
+    let action = form
+        .split("action=\"")
+        .nth(1)?
+        .split('"')
+        .next()?
+        .replace("&amp;", "&");
     let fields: Vec<String> = INPUT
         .captures_iter(form)
         .map(|c| format!("{}={}", &c[1], urlencoding::encode(&html_unescape(&c[2]))))
@@ -340,7 +423,9 @@ fn gdrive_folder<'a>(
         let id = gdrive_id(link).ok_or_else(|| Error::other("not a Google Drive folder link"))?;
         let page = http
             .client
-            .get(format!("https://drive.google.com/embeddedfolderview?id={id}"))
+            .get(format!(
+                "https://drive.google.com/embeddedfolderview?id={id}"
+            ))
             .send()
             .await?
             .error_for_status()?
@@ -351,10 +436,19 @@ fn gdrive_folder<'a>(
             if kind == "folder" {
                 if depth < 3 {
                     let sub = format!("https://drive.google.com/drive/folders/{eid}");
-                    out.extend(gdrive_folder(http, &sub, depth + 1).await.unwrap_or_default());
+                    out.extend(
+                        gdrive_folder(http, &sub, depth + 1)
+                            .await
+                            .unwrap_or_default(),
+                    );
                 }
             } else {
-                out.push(ExtFile { url: format!("https://drive.google.com/file/d/{eid}"), name, size: None, host: Host::GoogleDrive });
+                out.push(ExtFile {
+                    url: format!("https://drive.google.com/file/d/{eid}"),
+                    name,
+                    size: None,
+                    host: Host::GoogleDrive,
+                });
             }
         }
         Ok(out)
@@ -369,7 +463,13 @@ fn gdrive_folder_entries(page: &str) -> Vec<(&'static str, String, String)> {
     });
     ENTRY
         .captures_iter(page)
-        .map(|c| (if &c[1] == "file/d" { "file" } else { "folder" }, c[2].to_string(), html_unescape(c[3].trim())))
+        .map(|c| {
+            (
+                if &c[1] == "file/d" { "file" } else { "folder" },
+                c[2].to_string(),
+                html_unescape(c[3].trim()),
+            )
+        })
         .collect()
 }
 
@@ -377,7 +477,14 @@ fn gdrive_folder_entries(page: &str) -> Vec<(&'static str, String, String)> {
 
 async fn pixeldrain_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
     let id = link.rsplit('/').next().unwrap_or_default();
-    let v: Value = http.client.get(format!("https://pixeldrain.com/api/list/{id}")).send().await?.error_for_status()?.json().await?;
+    let v: Value = http
+        .client
+        .get(format!("https://pixeldrain.com/api/list/{id}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
     Ok(v["files"]
         .as_array()
         .map(|a| {
@@ -397,7 +504,10 @@ async fn pixeldrain_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
 
 fn dropbox_direct(link: &str) -> String {
     let (base, query) = link.split_once('?').unwrap_or((link, ""));
-    let mut params: Vec<&str> = query.split('&').filter(|p| !p.is_empty() && !p.starts_with("dl=")).collect();
+    let mut params: Vec<&str> = query
+        .split('&')
+        .filter(|p| !p.is_empty() && !p.starts_with("dl="))
+        .collect();
     params.push("dl=1");
     format!("{base}?{}", params.join("&"))
 }
@@ -405,7 +515,9 @@ fn dropbox_direct(link: &str) -> String {
 // ---- MEGA ------------------------------------------------------------------------
 
 fn mega_client(http: &Http) -> Result<mega::Client> {
-    mega::Client::builder().build(http.client.clone()).map_err(|e| Error::other(format!("MEGA: {e}")))
+    mega::Client::builder()
+        .build(http.client.clone())
+        .map_err(|e| Error::other(format!("MEGA: {e}")))
 }
 
 /// (link to fetch nodes with, the file's handle inside a folder link)
@@ -413,7 +525,10 @@ fn mega_parts(link: &str) -> (String, Option<String>) {
     // https://mega.nz/folder/ROOT#KEY/file/CHILD
     match link.split_once('#') {
         Some((head, frag)) if head.contains("/folder/") => match frag.split_once("/file/") {
-            Some((key, child)) => (format!("{head}#{key}"), Some(child.split(['/', '?']).next().unwrap_or(child).to_string())),
+            Some((key, child)) => (
+                format!("{head}#{key}"),
+                Some(child.split(['/', '?']).next().unwrap_or(child).to_string()),
+            ),
             None => (link.to_string(), None),
         },
         _ => (link.to_string(), None),
@@ -439,7 +554,12 @@ async fn mega_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
         } else {
             root.clone()
         };
-        out.push(ExtFile { url, name: n.name().to_string(), size: Some(n.size() as i64), host: Host::Mega });
+        out.push(ExtFile {
+            url,
+            name: n.name().to_string(),
+            size: Some(n.size() as i64),
+            host: Host::Mega,
+        });
         if out.len() >= 1000 {
             break;
         }
@@ -458,28 +578,47 @@ async fn mega_source(http: &Http, link: &str) -> Result<Source> {
     .ok_or_else(|| Error::other("MEGA: the file isn't in that link any more"))?;
     // Ask for a download URL the way MEGA's web client does.
     let (body, query) = match node.download_id() {
-        Some(d) if d != node.handle() => (serde_json::json!([{"a": "g", "g": 1, "ssl": 2, "n": node.handle()}]), format!("&n={d}")),
-        _ => (serde_json::json!([{"a": "g", "g": 1, "ssl": 2, "p": node.handle()}]), String::new()),
+        Some(d) if d != node.handle() => (
+            serde_json::json!([{"a": "g", "g": 1, "ssl": 2, "n": node.handle()}]),
+            format!("&n={d}"),
+        ),
+        _ => (
+            serde_json::json!([{"a": "g", "g": 1, "ssl": 2, "p": node.handle()}]),
+            String::new(),
+        ),
     };
     let v: Value = http
         .client
-        .post(format!("https://g.api.mega.co.nz/cs?id={}{query}", crate::db::now()))
+        .post(format!(
+            "https://g.api.mega.co.nz/cs?id={}{query}",
+            crate::db::now()
+        ))
         .json(&body)
         .send()
         .await?
         .json()
         .await?;
-    let first = v.as_array().and_then(|a| a.first()).cloned().unwrap_or(v.clone());
+    let first = v
+        .as_array()
+        .and_then(|a| a.first())
+        .cloned()
+        .unwrap_or(v.clone());
     if let Some(code) = first.as_i64() {
         return Err(Error::other(mega_code(code)));
     }
-    let url = first["g"].as_str().ok_or_else(|| Error::other("MEGA gave no download link"))?.to_string();
+    let url = first["g"]
+        .as_str()
+        .ok_or_else(|| Error::other("MEGA gave no download link"))?
+        .to_string();
     let iv = node.aes_iv().copied().unwrap_or_default();
     Ok(Source {
         url,
         range_in_path: true,
         size: Some(node.size()),
-        mega: Some(MegaKey { key: *node.aes_key(), iv }),
+        mega: Some(MegaKey {
+            key: *node.aes_key(),
+            iv,
+        }),
     })
 }
 
@@ -488,7 +627,10 @@ fn mega_code(code: i64) -> String {
         -3 => "MEGA is busy; try again shortly".into(),
         -9 => "MEGA: the file was removed".into(),
         -11 | -16 => "MEGA: the file was taken down or blocked".into(),
-        -17 | -18 => "MEGA: download quota used up or the file is temporarily unavailable; try again later".into(),
+        -17 | -18 => {
+            "MEGA: download quota used up or the file is temporarily unavailable; try again later"
+                .into()
+        }
         c => format!("MEGA error {c}"),
     }
 }
@@ -517,7 +659,10 @@ mod tests {
                 "https://mega.nz/folder/AbCd1234#keykeykey",
             ]
         );
-        assert_eq!(dropbox_direct("https://www.dropbox.com/scl/fi/xyz/file.zip?rlkey=k&dl=0"), "https://www.dropbox.com/scl/fi/xyz/file.zip?rlkey=k&dl=1");
+        assert_eq!(
+            dropbox_direct("https://www.dropbox.com/scl/fi/xyz/file.zip?rlkey=k&dl=0"),
+            "https://www.dropbox.com/scl/fi/xyz/file.zip?rlkey=k&dl=1"
+        );
     }
 
     #[test]
@@ -525,14 +670,20 @@ mod tests {
         let (root, child) = mega_parts("https://mega.nz/folder/ROOT#KEY/file/CHILD");
         assert_eq!(root, "https://mega.nz/folder/ROOT#KEY");
         assert_eq!(child.as_deref(), Some("CHILD"));
-        assert_eq!(mega_parts("https://mega.nz/file/H#K"), ("https://mega.nz/file/H#K".to_string(), None));
+        assert_eq!(
+            mega_parts("https://mega.nz/file/H#K"),
+            ("https://mega.nz/file/H#K".to_string(), None)
+        );
     }
 
     /// Decrypting from any offset gives the same bytes as decrypting from 0
     /// (what resuming a MEGA download relies on).
     #[test]
     fn mega_decrypts_from_any_offset() {
-        let key = MegaKey { key: *b"0123456789abcdef", iv: *b"ivivivi!" };
+        let key = MegaKey {
+            key: *b"0123456789abcdef",
+            iv: *b"ivivivi!",
+        };
         let plain: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
         let mut enc = plain.clone();
         decrypt(&mut key.at(0), &mut enc);
@@ -546,15 +697,31 @@ mod tests {
 
     #[test]
     fn dedupes_same_file_on_several_hosts() {
-        let f = |url: &str, size, host| ExtFile { url: url.into(), name: "x.mp4".into(), size, host };
+        let f = |url: &str, size, host| ExtFile {
+            url: url.into(),
+            name: "x.mp4".into(),
+            size,
+            host,
+        };
         let out = dedupe(vec![
             f("https://mega.nz/file/a#b", Some(100), Host::Mega),
             f("https://files.catbox.moe/a.mp4", Some(100), Host::Catbox),
-            f("https://drive.google.com/file/d/aaaaaaaaaaaa", None, Host::GoogleDrive),
+            f(
+                "https://drive.google.com/file/d/aaaaaaaaaaaa",
+                None,
+                Host::GoogleDrive,
+            ),
             f("https://pixeldrain.com/u/z", Some(7), Host::Pixeldrain),
         ]);
         let urls: Vec<&str> = out.iter().map(|f| f.url.as_str()).collect();
-        assert_eq!(urls, vec!["https://files.catbox.moe/a.mp4", "https://pixeldrain.com/u/z", "https://drive.google.com/file/d/aaaaaaaaaaaa"]);
+        assert_eq!(
+            urls,
+            vec![
+                "https://files.catbox.moe/a.mp4",
+                "https://pixeldrain.com/u/z",
+                "https://drive.google.com/file/d/aaaaaaaaaaaa"
+            ]
+        );
     }
 
     #[test]
@@ -571,8 +738,20 @@ mod tests {
             <div class="flip-entry"><a href="https://drive.google.com/drive/folders/SUBFOLDER12" target="_blank">
             <div class="flip-entry-title">Extras</div></a></div>"#;
         let entries = gdrive_folder_entries(folder);
-        assert_eq!(entries[0], ("file", "FILEID1234".to_string(), "Part 1.rar".to_string()));
-        assert_eq!(entries[1], ("folder", "SUBFOLDER12".to_string(), "Extras".to_string()));
-        assert_eq!(disposition_name(r#"attachment; filename="a b.zip"; filename*=UTF-8''a%20b%20%C3%A9.zip"#).as_deref(), Some("a b é.zip"));
+        assert_eq!(
+            entries[0],
+            ("file", "FILEID1234".to_string(), "Part 1.rar".to_string())
+        );
+        assert_eq!(
+            entries[1],
+            ("folder", "SUBFOLDER12".to_string(), "Extras".to_string())
+        );
+        assert_eq!(
+            disposition_name(
+                r#"attachment; filename="a b.zip"; filename*=UTF-8''a%20b%20%C3%A9.zip"#
+            )
+            .as_deref(),
+            Some("a b é.zip")
+        );
     }
 }

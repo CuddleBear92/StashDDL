@@ -31,8 +31,18 @@ pub struct SiteCheck {
 fn step(name: &'static str, t: Instant, r: std::result::Result<String, String>) -> CheckStep {
     let ms = t.elapsed().as_millis() as u64;
     match r {
-        Ok(detail) => CheckStep { name, ok: true, ms, detail },
-        Err(detail) => CheckStep { name, ok: false, ms, detail },
+        Ok(detail) => CheckStep {
+            name,
+            ok: true,
+            ms,
+            detail,
+        },
+        Err(detail) => CheckStep {
+            name,
+            ok: false,
+            ms,
+            detail,
+        },
     }
 }
 
@@ -48,12 +58,20 @@ pub async fn check_site(core: &Arc<Core>, site: SiteId) -> SiteCheck {
     let url = format!("{}{}", core.http.base(site), path);
     let api = core.http.api(site, Method::GET, &url, None).await;
     let api_ok = api.is_ok();
-    steps.push(step("Website & API", t, match api {
-        Ok(r) => Ok(format!("{} answered {}", core.http.host(site), r.status())),
-        Err(e) => Err(e.to_string()),
-    }));
+    steps.push(step(
+        "Website & API",
+        t,
+        match api {
+            Ok(r) => Ok(format!("{} answered {}", core.http.host(site), r.status())),
+            Err(e) => Err(e.to_string()),
+        },
+    ));
     if !api_ok {
-        return SiteCheck { site, steps, ok: false };
+        return SiteCheck {
+            site,
+            steps,
+            ok: false,
+        };
     }
 
     // Recent posts to test with.
@@ -61,26 +79,48 @@ pub async fn check_site(core: &Arc<Core>, site: SiteId) -> SiteCheck {
         Ok(p) => p.items,
         Err(e) => {
             steps.push(step("Recent posts", Instant::now(), Err(e.to_string())));
-            return SiteCheck { site, steps, ok: false };
+            return SiteCheck {
+                site,
+                steps,
+                ok: false,
+            };
         }
     };
 
     // 2. A thumbnail loads.
     let t = Instant::now();
-    let thumb = posts.iter().flat_map(|p| p.files.iter().filter_map(|f| f.thumb_url.clone()).chain(p.cover_url.clone())).next();
-    steps.push(step("Thumbnails", t, match thumb {
-        None => Err("no recent post has a thumbnail".into()),
-        Some(u) => match core.http.client.get(&u).send().await {
-            Ok(r) if r.status().is_success() => Ok(format!("{} answered {}", host(&u), r.status())),
-            Ok(r) => Err(format!("{} answered {}", host(&u), r.status())),
-            Err(e) => Err(format!("{} didn't respond ({e})", host(&u))),
+    let thumb = posts
+        .iter()
+        .flat_map(|p| {
+            p.files
+                .iter()
+                .filter_map(|f| f.thumb_url.clone())
+                .chain(p.cover_url.clone())
+        })
+        .next();
+    steps.push(step(
+        "Thumbnails",
+        t,
+        match thumb {
+            None => Err("no recent post has a thumbnail".into()),
+            Some(u) => match core.http.client.get(&u).send().await {
+                Ok(r) if r.status().is_success() => {
+                    Ok(format!("{} answered {}", host(&u), r.status()))
+                }
+                Ok(r) => Err(format!("{} answered {}", host(&u), r.status())),
+                Err(e) => Err(format!("{} didn't respond ({e})", host(&u))),
+            },
         },
-    }));
+    ));
 
     // 3. A real file downloads from the file servers.
     let t = Instant::now();
     let mut file_url = None;
-    for p in posts.iter().filter(|p| !p.files.is_empty() || site.files_need_detail()).take(8) {
+    for p in posts
+        .iter()
+        .filter(|p| !p.files.is_empty() || site.files_need_detail())
+        .take(8)
+    {
         let files = if site.files_need_detail() {
             match core.post(site, &p.service, &p.creator_id, &p.id).await {
                 Ok(d) => d.files,
@@ -94,25 +134,32 @@ pub async fn check_site(core: &Arc<Core>, site: SiteId) -> SiteCheck {
             break;
         }
     }
-    steps.push(step("File download", t, match file_url {
-        None => Err("no recent post has a downloadable file".into()),
-        Some(u) => match crate::download::probe_file(core, &u).await {
-            Ok((server, bytes, secs)) => Ok(format!(
-                "{server}: got {} KB in {:.1}s ({}/s)",
-                bytes / 1024,
-                secs,
-                crate::health::rate(bytes as f64 / secs.max(0.001))
-            )),
-            Err(e) => Err(e.to_string()),
+    steps.push(step(
+        "File download",
+        t,
+        match file_url {
+            None => Err("no recent post has a downloadable file".into()),
+            Some(u) => match crate::download::probe_file(core, &u).await {
+                Ok((server, bytes, secs)) => Ok(format!(
+                    "{server}: got {} KB in {:.1}s ({}/s)",
+                    bytes / 1024,
+                    secs,
+                    crate::health::rate(bytes as f64 / secs.max(0.001))
+                )),
+                Err(e) => Err(e.to_string()),
+            },
         },
-    }));
+    ));
 
     let ok = steps.iter().all(|s| s.ok);
     SiteCheck { site, steps, ok }
 }
 
 fn host(url: &str) -> &str {
-    url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url)
+    url.split("://")
+        .nth(1)
+        .and_then(|r| r.split('/').next())
+        .unwrap_or(url)
 }
 
 pub fn rate(bps: f64) -> String {

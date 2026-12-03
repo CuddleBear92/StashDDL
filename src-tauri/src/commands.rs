@@ -6,7 +6,10 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::State;
 
-use crate::core::{AccountInfo, BlacklistEntry, Core, CreatorStats, FavoriteCreator, FavoritesStatus, LibraryCreator, LibraryPost, ManagedCreator, IndexStatus, LocalFile, PostDownloadState, Subscription};
+use crate::core::{
+    AccountInfo, BlacklistEntry, Core, CreatorStats, FavoriteCreator, FavoritesStatus, IndexStatus,
+    LibraryCreator, LibraryPost, LocalFile, ManagedCreator, PostDownloadState, Subscription,
+};
 use crate::download::{self, DownloadRow, QueueSummary};
 use crate::error::Result;
 use crate::settings::Settings;
@@ -37,12 +40,21 @@ pub fn save_settings(core: S<'_>, settings: Settings) -> Result<Settings> {
 // ---- browsing ----------------------------------------------------------------
 
 #[tauri::command]
-pub async fn search_creators(core: S<'_>, site_id: String, query: CreatorQuery) -> Result<Page<Creator>> {
+pub async fn search_creators(
+    core: S<'_>,
+    site_id: String,
+    query: CreatorQuery,
+) -> Result<Page<Creator>> {
     core.inner().search_creators(site(&site_id)?, query).await
 }
 
 #[tauri::command]
-pub async fn get_creator(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<Creator> {
+pub async fn get_creator(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<Creator> {
     core.creator(site(&site_id)?, &service, &creator_id).await
 }
 
@@ -54,8 +66,14 @@ pub async fn get_creator_posts(
     creator_id: String,
     query: PostQuery,
 ) -> Result<Page<Post>> {
-    core.creator_posts(site(&site_id)?, &service, &creator_id, &query, Some(Duration::from_secs(120)))
-        .await
+    core.creator_posts(
+        site(&site_id)?,
+        &service,
+        &creator_id,
+        &query,
+        Some(Duration::from_secs(120)),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -71,7 +89,8 @@ pub async fn get_post(
     creator_id: String,
     post_id: String,
 ) -> Result<Post> {
-    core.post(site(&site_id)?, &service, &creator_id, &post_id).await
+    core.post(site(&site_id)?, &service, &creator_id, &post_id)
+        .await
 }
 
 #[tauri::command]
@@ -106,6 +125,23 @@ pub fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: 
         .map_err(|e| crate::error::Error::other(e.to_string()))
 }
 
+/// Open the folder holding a downloaded file (its post's folder).
+#[tauri::command]
+pub fn open_local_folder(
+    app: tauri::AppHandle<crate::core::Rt>,
+    core: S<'_>,
+    id: i64,
+) -> Result<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let dest = crate::media::dest_for_id(&core, id).ok_or(crate::error::Error::NotFound)?;
+    let dir = std::path::Path::new(&dest)
+        .parent()
+        .ok_or(crate::error::Error::NotFound)?;
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| crate::error::Error::other(e.to_string()))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageInfo {
@@ -119,14 +155,20 @@ pub struct StorageInfo {
 pub fn storage_info(core: S<'_>) -> StorageInfo {
     let root = core.settings().download_root;
     StorageInfo {
-        download_root: crate::storage::absolute_root(&core.dirs, &root).to_string_lossy().into_owned(),
+        download_root: crate::storage::absolute_root(&core.dirs, &root)
+            .to_string_lossy()
+            .into_owned(),
         dirs: core.dirs.clone(),
     }
 }
 
 /// Copy the database to the other storage mode and restart the app.
 #[tauri::command]
-pub fn set_portable(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, portable: bool) -> Result<()> {
+pub fn set_portable(
+    app: tauri::AppHandle<crate::core::Rt>,
+    core: S<'_>,
+    portable: bool,
+) -> Result<()> {
     // Keep downloads pointing at the same folder: relative paths only make
     // sense in portable mode (relative to the app folder).
     let mut s = core.settings();
@@ -167,17 +209,34 @@ pub async fn download_post(
     creator_id: String,
     post_id: String,
 ) -> Result<usize> {
-    core.download_post(site(&site_id)?, &service, &creator_id, &post_id).await
+    core.download_post(site(&site_id)?, &service, &creator_id, &post_id)
+        .await
 }
 
 #[tauri::command]
-pub fn download_creator(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<()> {
-    core.inner().download_creator(site(&site_id)?, service, creator_id)
+pub fn download_creator(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<()> {
+    core.inner()
+        .download_creator(site(&site_id)?, service, creator_id)
 }
 
 #[tauri::command]
-pub fn list_downloads(core: S<'_>, status: Option<String>, limit: Option<i64>, offset: Option<i64>) -> Result<Vec<DownloadRow>> {
-    download::list(&core, status.as_deref(), limit.unwrap_or(200).min(2000), offset.unwrap_or(0))
+pub fn list_downloads(
+    core: S<'_>,
+    status: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<Vec<DownloadRow>> {
+    download::list(
+        &core,
+        status.as_deref(),
+        limit.unwrap_or(200).min(2000),
+        offset.unwrap_or(0),
+    )
 }
 
 #[tauri::command]
@@ -236,7 +295,12 @@ pub fn list_subscriptions(core: S<'_>) -> Result<Vec<Subscription>> {
 }
 
 #[tauri::command]
-pub fn is_subscribed(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<bool> {
+pub fn is_subscribed(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<bool> {
     core.is_subscribed(site(&site_id)?, &service, &creator_id)
 }
 
@@ -250,12 +314,23 @@ pub async fn subscribe(
     auto_download: Option<bool>,
 ) -> Result<()> {
     core.inner()
-        .subscribe(site(&site_id)?, &service, &creator_id, backfill, auto_download.unwrap_or(true))
+        .subscribe(
+            site(&site_id)?,
+            &service,
+            &creator_id,
+            backfill,
+            auto_download.unwrap_or(true),
+        )
         .await
 }
 
 #[tauri::command]
-pub fn unsubscribe(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<()> {
+pub fn unsubscribe(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<()> {
     core.unsubscribe(site(&site_id)?, &service, &creator_id)
 }
 
@@ -268,12 +343,24 @@ pub fn update_subscription(
     enabled: Option<bool>,
     auto_download: Option<bool>,
 ) -> Result<()> {
-    core.update_subscription(site(&site_id)?, &service, &creator_id, enabled, auto_download)
+    core.update_subscription(
+        site(&site_id)?,
+        &service,
+        &creator_id,
+        enabled,
+        auto_download,
+    )
 }
 
 #[tauri::command]
-pub async fn sync_subscription(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<usize> {
-    core.sync_subscription(site(&site_id)?, &service, &creator_id).await
+pub async fn sync_subscription(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<usize> {
+    core.sync_subscription(site(&site_id)?, &service, &creator_id)
+        .await
 }
 
 #[tauri::command]
@@ -306,7 +393,9 @@ pub async fn get_favorites(core: S<'_>, site_id: String) -> Result<Vec<Creator>>
 
 #[tauri::command]
 pub async fn import_favorites(core: S<'_>, site_id: String, backfill: bool) -> Result<usize> {
-    core.inner().import_favorites(site(&site_id)?, backfill).await
+    core.inner()
+        .import_favorites(site(&site_id)?, backfill)
+        .await
 }
 
 #[tauri::command]
@@ -317,7 +406,8 @@ pub async fn set_site_favorite(
     creator_id: String,
     favorite: bool,
 ) -> Result<()> {
-    core.set_site_favorite(site(&site_id)?, &service, &creator_id, favorite).await
+    core.set_site_favorite(site(&site_id)?, &service, &creator_id, favorite)
+        .await
 }
 
 // ---- cache ---------------------------------------------------------------------------
@@ -348,17 +438,33 @@ pub fn clear_cache(core: S<'_>) -> Result<()> {
 // ---- blacklist & creator folders -------------------------------------------------------
 
 #[tauri::command]
-pub fn is_blacklisted(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<bool> {
+pub fn is_blacklisted(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<bool> {
     Ok(core.is_blacklisted(site(&site_id)?, &service, &creator_id))
 }
 
 #[tauri::command]
-pub async fn blacklist_add(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<()> {
-    core.blacklist_add(site(&site_id)?, &service, &creator_id).await
+pub async fn blacklist_add(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<()> {
+    core.blacklist_add(site(&site_id)?, &service, &creator_id)
+        .await
 }
 
 #[tauri::command]
-pub fn blacklist_remove(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<()> {
+pub fn blacklist_remove(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<()> {
     core.blacklist_remove(site(&site_id)?, &service, &creator_id)
 }
 
@@ -369,7 +475,12 @@ pub fn list_blacklist(core: S<'_>) -> Result<Vec<BlacklistEntry>> {
 
 /// The creator's download folder, or null when nothing is downloaded yet.
 #[tauri::command]
-pub fn creator_folder(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<Option<String>> {
+pub fn creator_folder(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<Option<String>> {
     Ok(core
         .creator_folder(site(&site_id)?, &service, &creator_id)?
         .map(|p| p.to_string_lossy().into_owned()))
@@ -395,7 +506,10 @@ pub fn open_creator_folder(
 // ---- updates ----------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn check_update(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>) -> Result<crate::updates::UpdateInfo> {
+pub async fn check_update(
+    app: tauri::AppHandle<crate::core::Rt>,
+    core: S<'_>,
+) -> Result<crate::updates::UpdateInfo> {
     crate::updates::check(&app, core.dirs.portable).await
 }
 
@@ -408,19 +522,25 @@ pub async fn install_update(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>)
 /// interrupted downloads resume after the restart.
 #[tauri::command]
 pub fn update_install_now(core: S<'_>) {
-    core.update_gate.force.store(true, std::sync::atomic::Ordering::SeqCst);
+    core.update_gate
+        .force
+        .store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// While an update waits for running downloads: give up and resume the queue.
 #[tauri::command]
 pub fn update_cancel(core: S<'_>) {
-    core.update_gate.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    core.update_gate
+        .cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// True while the queue is held for an update.
 #[tauri::command]
 pub fn update_holding_queue(core: S<'_>) -> bool {
-    core.update_gate.draining.load(std::sync::atomic::Ordering::SeqCst)
+    core.update_gate
+        .draining
+        .load(std::sync::atomic::Ordering::SeqCst)
 }
 
 // ---- stats ---------------------------------------------------------------------------------
@@ -435,13 +555,24 @@ pub async fn subscription_stats(core: S<'_>) -> Result<Vec<CreatorStats>> {
 }
 
 #[tauri::command]
-pub fn creator_stats(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<CreatorStats> {
+pub fn creator_stats(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<CreatorStats> {
     core.creator_stats(site(&site_id)?, &service, &creator_id)
 }
 
 #[tauri::command]
-pub fn refresh_creator_posts(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<()> {
-    core.inner().refresh_creator_posts(site(&site_id)?, service, creator_id);
+pub fn refresh_creator_posts(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<()> {
+    core.inner()
+        .refresh_creator_posts(site(&site_id)?, service, creator_id);
     Ok(())
 }
 
@@ -454,16 +585,27 @@ pub async fn check_site(core: S<'_>, site_id: String) -> Result<crate::health::S
 // ---- library (everything downloaded) ------------------------------------------------------
 
 fn opt_site(s: Option<String>) -> Result<Option<SiteId>> {
-    s.filter(|s| !s.is_empty() && s != "all").map(|s| site(&s)).transpose()
+    s.filter(|s| !s.is_empty() && s != "all")
+        .map(|s| site(&s))
+        .transpose()
 }
 
 #[tauri::command]
-pub async fn library_creators(core: S<'_>, site_id: Option<String>, q: Option<String>, sort: Option<String>) -> Result<Vec<LibraryCreator>> {
+pub async fn library_creators(
+    core: S<'_>,
+    site_id: Option<String>,
+    q: Option<String>,
+    sort: Option<String>,
+) -> Result<Vec<LibraryCreator>> {
     let core = core.inner().clone();
     let site = opt_site(site_id)?;
     // Checks every downloaded file on disk: keep it off the async workers.
     tauri::async_runtime::spawn_blocking(move || {
-        core.library_creators(site, q.as_deref().unwrap_or(""), sort.as_deref().unwrap_or("recent"))
+        core.library_creators(
+            site,
+            q.as_deref().unwrap_or(""),
+            sort.as_deref().unwrap_or("recent"),
+        )
     })
     .await
     .map_err(|e| crate::error::Error::other(e.to_string()))?
@@ -480,7 +622,12 @@ pub async fn library_posts(
     let core = core.inner().clone();
     let site = opt_site(site_id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        core.library_posts(site, q.as_deref().unwrap_or(""), offset.unwrap_or(0), limit.unwrap_or(60).clamp(1, 200))
+        core.library_posts(
+            site,
+            q.as_deref().unwrap_or(""),
+            offset.unwrap_or(0),
+            limit.unwrap_or(60).clamp(1, 200),
+        )
     })
     .await
     .map_err(|e| crate::error::Error::other(e.to_string()))?
@@ -532,12 +679,20 @@ pub struct ResolvedLink {
 /// Resolve links found in a post (by `creator_id` on `site_id`) to in-app
 /// posts. At most 40 per call; answers are cached.
 #[tauri::command]
-pub async fn resolve_links(core: S<'_>, site_id: String, creator_id: String, urls: Vec<String>) -> Result<Vec<ResolvedLink>> {
+pub async fn resolve_links(
+    core: S<'_>,
+    site_id: String,
+    creator_id: String,
+    urls: Vec<String>,
+) -> Result<Vec<ResolvedLink>> {
     let site = site(&site_id)?;
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for url in urls.into_iter().filter(|u| seen.insert(u.clone())).take(40) {
-        let target = core.resolve_link(site, &creator_id, &url).await.unwrap_or(None);
+        let target = core
+            .resolve_link(site, &creator_id, &url)
+            .await
+            .unwrap_or(None);
         out.push(ResolvedLink { url, target });
     }
     Ok(out)
@@ -556,7 +711,10 @@ pub async fn refresh_favorites(core: S<'_>, site_id: Option<String>) -> Result<(
     let core = core.inner().clone();
     let sites: Vec<SiteId> = match opt_site(site_id)? {
         Some(s) => vec![s],
-        None => SiteId::ALL.into_iter().filter(|s| core.http.has_session(*s) && core.settings().site_enabled(*s)).collect(),
+        None => SiteId::ALL
+            .into_iter()
+            .filter(|s| core.http.has_session(*s) && core.settings().site_enabled(*s))
+            .collect(),
     };
     for s in sites {
         let _ = core.refresh_favorites(s).await;
@@ -565,7 +723,10 @@ pub async fn refresh_favorites(core: S<'_>, site_id: Option<String>) -> Result<(
 }
 
 #[tauri::command]
-pub fn favorite_creators_list(core: S<'_>, include_followed: Option<bool>) -> Result<Vec<FavoriteCreator>> {
+pub fn favorite_creators_list(
+    core: S<'_>,
+    include_followed: Option<bool>,
+) -> Result<Vec<FavoriteCreator>> {
     core.favorite_creator_list(None, include_followed.unwrap_or(false))
 }
 
@@ -596,24 +757,38 @@ pub fn take_pending_route(pending: State<'_, crate::deeplink::Pending>) -> Optio
 /// Extract a downloaded archive next to itself, trying `password` (when
 /// given) and then the passwords found in its post.
 #[tauri::command]
-pub async fn extract_archive(core: S<'_>, id: i64, password: Option<String>) -> Result<crate::extract::Outcome> {
+pub async fn extract_archive(
+    core: S<'_>,
+    id: i64,
+    password: Option<String>,
+) -> Result<crate::extract::Outcome> {
     let core = core.inner().clone();
     let dest = crate::media::dest_for_id(&core, id).ok_or(crate::error::Error::NotFound)?;
-    let mut passwords: Vec<String> = password.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    let mut passwords: Vec<String> = password
+        .into_iter()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
     for p in core.post_passwords_for_file(id)? {
         if !passwords.contains(&p) {
             passwords.push(p);
         }
     }
-    let name = std::path::Path::new(&dest).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = std::path::Path::new(&dest)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let key = format!("extract:{id}");
     core.emit_job("extract", key.clone(), format!("Extracting {name}…"), false);
     let path = std::path::PathBuf::from(&dest);
-    let result = tauri::async_runtime::spawn_blocking(move || crate::extract::extract(&path, &passwords))
-        .await
-        .map_err(|e| crate::error::Error::other(e.to_string()))?;
+    let result =
+        tauri::async_runtime::spawn_blocking(move || crate::extract::extract(&path, &passwords))
+            .await
+            .map_err(|e| crate::error::Error::other(e.to_string()))?;
     let msg = match &result {
-        Ok(crate::extract::Outcome::Done { files, .. }) => format!("Extracted {files} files from {name}"),
+        Ok(crate::extract::Outcome::Done { files, .. }) => {
+            format!("Extracted {files} files from {name}")
+        }
         Ok(crate::extract::Outcome::NeedsPassword { .. }) => format!("{name} needs a password"),
         Err(e) => format!("Couldn't extract {name}: {e}"),
     };

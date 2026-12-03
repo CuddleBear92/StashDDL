@@ -78,8 +78,16 @@ impl SiteLimits {
     /// file at a time with a pause between files and requests.
     pub fn default_for(site: crate::sites::SiteId) -> Self {
         match site {
-            crate::sites::SiteId::Pawchive => SiteLimits { max_files: 1, file_gap_ms: 1500, api_gap_ms: 1500 },
-            _ => SiteLimits { max_files: 3, file_gap_ms: 0, api_gap_ms: 350 },
+            crate::sites::SiteId::Pawchive => SiteLimits {
+                max_files: 1,
+                file_gap_ms: 1500,
+                api_gap_ms: 1500,
+            },
+            _ => SiteLimits {
+                max_files: 3,
+                file_gap_ms: 0,
+                api_gap_ms: 350,
+            },
         }
     }
 
@@ -127,7 +135,10 @@ impl Settings {
     pub fn ordered_sites(&self) -> Vec<crate::sites::SiteId> {
         let mut sites = crate::sites::SiteId::ALL.to_vec();
         let rank = |s: &crate::sites::SiteId| {
-            self.site_order.iter().position(|o| o == s.as_str()).unwrap_or(usize::MAX)
+            self.site_order
+                .iter()
+                .position(|o| o == s.as_str())
+                .unwrap_or(usize::MAX)
         };
         // Stable sort keeps the default order for sites the user never moved.
         sites.sort_by_key(rank);
@@ -136,7 +147,11 @@ impl Settings {
 
     /// The request limits in force for a site.
     pub fn limits(&self, site: crate::sites::SiteId) -> SiteLimits {
-        self.site_limits.get(site.as_str()).copied().unwrap_or_else(|| SiteLimits::default_for(site)).clamped()
+        self.site_limits
+            .get(site.as_str())
+            .copied()
+            .unwrap_or_else(|| SiteLimits::default_for(site))
+            .clamped()
     }
 
     pub fn site_enabled(&self, site: crate::sites::SiteId) -> bool {
@@ -151,7 +166,11 @@ impl Settings {
     /// Services of a site that are shown (None when nothing is hidden).
     pub fn visible_services(&self, site: crate::sites::SiteId) -> Option<Vec<&'static str>> {
         let all = site.services();
-        let shown: Vec<_> = all.iter().copied().filter(|sv| !self.service_hidden(site, sv)).collect();
+        let shown: Vec<_> = all
+            .iter()
+            .copied()
+            .filter(|sv| !self.service_hidden(site, sv))
+            .collect();
         (shown.len() != all.len()).then_some(shown)
     }
 
@@ -181,8 +200,19 @@ mod tests {
 
     #[test]
     fn site_order() {
-        let s = Settings { site_order: vec!["pawchive".into(), "cumst".into()], ..Default::default() };
-        assert_eq!(s.ordered_sites(), vec![SiteId::Pawchive, SiteId::Cumst, SiteId::Kemono, SiteId::Coomer]);
+        let s = Settings {
+            site_order: vec!["pawchive".into(), "cumst".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            s.ordered_sites(),
+            vec![
+                SiteId::Pawchive,
+                SiteId::Cumst,
+                SiteId::Kemono,
+                SiteId::Coomer
+            ]
+        );
         assert_eq!(Settings::default().ordered_sites(), SiteId::ALL.to_vec());
     }
 
@@ -191,7 +221,14 @@ mod tests {
         let mut s = Settings::default();
         assert_eq!(s.limits(SiteId::Pawchive).max_files, 1);
         assert_eq!(s.limits(SiteId::Kemono).file_gap_ms, 0);
-        s.site_limits.insert("kemono".into(), SiteLimits { max_files: 0, file_gap_ms: 2000, api_gap_ms: 0 });
+        s.site_limits.insert(
+            "kemono".into(),
+            SiteLimits {
+                max_files: 0,
+                file_gap_ms: 2000,
+                api_gap_ms: 0,
+            },
+        );
         let k = s.limits(SiteId::Kemono);
         assert_eq!((k.max_files, k.file_gap_ms, k.api_gap_ms), (1, 2000, 50));
     }

@@ -16,21 +16,51 @@ mod api {
     async fn kemono_family() {
         let http = http();
         for site in [SiteId::Kemono, SiteId::Coomer] {
-            let feed = kemono::posts(&http, site, &PostQuery::default()).await.unwrap();
-            assert!(!feed.items.is_empty(), "{site:?} feed empty");
-            let p = &feed.items[0];
-            println!("{site:?}: {} posts, first {} by {} ({} files)", feed.items.len(), p.id, p.creator_id, p.files.len());
-            let c = kemono::profile(&http, site, &p.service, &p.creator_id).await.unwrap();
-            println!("  creator {} ({:?} posts)", c.name, c.post_count);
-            let posts = kemono::creator_posts(&http, site, &p.service, &p.creator_id, &PostQuery::default(), None)
+            let feed = kemono::posts(&http, site, &PostQuery::default())
                 .await
                 .unwrap();
+            assert!(!feed.items.is_empty(), "{site:?} feed empty");
+            let p = &feed.items[0];
+            println!(
+                "{site:?}: {} posts, first {} by {} ({} files)",
+                feed.items.len(),
+                p.id,
+                p.creator_id,
+                p.files.len()
+            );
+            let c = kemono::profile(&http, site, &p.service, &p.creator_id)
+                .await
+                .unwrap();
+            println!("  creator {} ({:?} posts)", c.name, c.post_count);
+            let posts = kemono::creator_posts(
+                &http,
+                site,
+                &p.service,
+                &p.creator_id,
+                &PostQuery::default(),
+                None,
+            )
+            .await
+            .unwrap();
             assert!(!posts.items.is_empty());
-            let d = kemono::post(&http, site, &p.service, &p.creator_id, &posts.items[0].id).await.unwrap();
+            let d = kemono::post(&http, site, &p.service, &p.creator_id, &posts.items[0].id)
+                .await
+                .unwrap();
             assert!(d.is_detail);
-            println!("  detail '{}' published {} files {:?}", d.title, d.published, d.files.iter().map(|f| &f.url).collect::<Vec<_>>());
+            println!(
+                "  detail '{}' published {} files {:?}",
+                d.title,
+                d.published,
+                d.files.iter().map(|f| &f.url).collect::<Vec<_>>()
+            );
             if let Some(f) = d.files.first() {
-                let r = http.client.get(&f.url).header("Range", "bytes=0-15").send().await.unwrap();
+                let r = http
+                    .client
+                    .get(&f.url)
+                    .header("Range", "bytes=0-15")
+                    .send()
+                    .await
+                    .unwrap();
                 println!("  file GET -> {} ({:?})", r.status(), r.url().host_str());
                 assert!(r.status().is_success());
             }
@@ -42,22 +72,51 @@ mod api {
     async fn onlyhaven() {
         let http = http();
         let site = SiteId::Cumst;
-        let cs = onlyhaven::search_creators(&http, site, &CreatorQuery { q: Some("jade".into()), ..Default::default() })
-            .await
-            .unwrap();
+        let cs = onlyhaven::search_creators(
+            &http,
+            site,
+            &CreatorQuery {
+                q: Some("jade".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         println!("cumst creators matching 'jade': {:?}", cs.total);
         let c = &cs.items[0];
-        let prof = onlyhaven::profile(&http, site, &c.service, &c.id).await.unwrap();
+        let prof = onlyhaven::profile(&http, site, &c.service, &c.id)
+            .await
+            .unwrap();
         println!("  {} ({})", prof.name, prof.service);
-        let posts = onlyhaven::creator_posts(&http, site, &c.service, &c.id, &PostQuery::default(), None).await.unwrap();
-        println!("  {} posts on page, total {:?}", posts.items.len(), posts.total);
+        let posts =
+            onlyhaven::creator_posts(&http, site, &c.service, &c.id, &PostQuery::default(), None)
+                .await
+                .unwrap();
+        println!(
+            "  {} posts on page, total {:?}",
+            posts.items.len(),
+            posts.total
+        );
         let first = posts.items.iter().find(|p| !p.files.is_empty()).unwrap();
-        let d = onlyhaven::post(&http, site, &c.service, &c.id, &first.id).await.unwrap();
+        let d = onlyhaven::post(&http, site, &c.service, &c.id, &first.id)
+            .await
+            .unwrap();
         let f = &d.files[0];
         println!("  file {} -> {}", f.name, f.url);
-        let r = http.client.get(&f.url).header("Range", "bytes=0-15").send().await.unwrap();
+        let r = http
+            .client
+            .get(&f.url)
+            .header("Range", "bytes=0-15")
+            .send()
+            .await
+            .unwrap();
         println!("  file GET -> {}", r.status());
-        let t = http.client.get(f.thumb_url.as_ref().unwrap()).send().await.unwrap();
+        let t = http
+            .client
+            .get(f.thumb_url.as_ref().unwrap())
+            .send()
+            .await
+            .unwrap();
         println!("  thumb GET -> {}", t.status());
     }
 }
@@ -80,20 +139,38 @@ mod e2e {
         std::fs::create_dir_all(&tmp).unwrap();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("test.db")).unwrap();
-        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), ..Default::default() };
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into(),
+            ..Default::default()
+        };
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(&tmp)));
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
         crate::download::spawn_supervisor(core.clone());
 
         let site = SiteId::Cumst;
         let creators = core
-            .search_creators(site, CreatorQuery { q: Some("jade".into()), ..Default::default() })
+            .search_creators(
+                site,
+                CreatorQuery {
+                    q: Some("jade".into()),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
         // Find a post whose files are small enough for a quick test.
         let mut target = None;
         'outer: for c in creators.items.iter().take(5) {
-            let posts = core.creator_posts(site, &c.service, &c.id, &PostQuery::default(), None).await.unwrap();
+            let posts = core
+                .creator_posts(site, &c.service, &c.id, &PostQuery::default(), None)
+                .await
+                .unwrap();
             for p in posts.items {
                 let size: i64 = p.files.iter().map(|f| f.size.unwrap_or(i64::MAX / 4)).sum();
                 if !p.files.is_empty() && size < 15_000_000 {
@@ -103,8 +180,16 @@ mod e2e {
             }
         }
         let (c, p) = target.expect("no small post found");
-        println!("downloading post {} of {} ({} files)", p.id, c.name, p.files.len());
-        let queued = core.download_post(site, &c.service, &c.id, &p.id).await.unwrap();
+        println!(
+            "downloading post {} of {} ({} files)",
+            p.id,
+            c.name,
+            p.files.len()
+        );
+        let queued = core
+            .download_post(site, &c.service, &c.id, &p.id)
+            .await
+            .unwrap();
         assert_eq!(queued, p.files.len());
 
         let start = Instant::now();
@@ -115,7 +200,10 @@ mod e2e {
                 assert_eq!(s.done as usize, queued, "not all files finished: {s:?}");
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(180), "timed out: {s:?}");
+            assert!(
+                start.elapsed() < Duration::from_secs(180),
+                "timed out: {s:?}"
+            );
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         for row in crate::download::list(&core, None, 50, 0).unwrap() {
@@ -123,10 +211,14 @@ mod e2e {
             println!("  {} ({len} bytes)", row.dest);
             assert_eq!(Some(len as i64), row.total_bytes);
         }
-        let meta = std::fs::read_dir(std::path::Path::new(&crate::download::list(&core, None, 1, 0).unwrap()[0].dest).parent().unwrap())
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .any(|e| e.file_name() == "post.json");
+        let meta = std::fs::read_dir(
+            std::path::Path::new(&crate::download::list(&core, None, 1, 0).unwrap()[0].dest)
+                .parent()
+                .unwrap(),
+        )
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .any(|e| e.file_name() == "post.json");
         assert!(meta, "post.json missing");
 
         // Local playback server: full file, a byte range, and the token check.
@@ -138,7 +230,12 @@ mod e2e {
         let full = client.get(format!("{base}/{lib_id}")).send().await.unwrap();
         assert_eq!(full.status(), 200);
         assert_eq!(full.bytes().await.unwrap().len(), bytes.len());
-        let part = client.get(format!("{base}/{lib_id}")).header("Range", "bytes=100-199").send().await.unwrap();
+        let part = client
+            .get(format!("{base}/{lib_id}"))
+            .header("Range", "bytes=100-199")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(part.status(), 206);
         assert_eq!(
             part.headers()["content-range"].to_str().unwrap(),
@@ -146,21 +243,38 @@ mod e2e {
         );
         assert_eq!(&part.bytes().await.unwrap()[..], &bytes[100..200]);
         let port_base = base.rsplit_once('/').unwrap().0;
-        let bad = client.get(format!("{port_base}/wrongtoken/{lib_id}")).send().await.unwrap();
+        let bad = client
+            .get(format!("{port_base}/wrongtoken/{lib_id}"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(bad.status(), 404);
         println!("media server ok: {base}");
 
         // Re-queueing the same post is a no-op.
-        assert_eq!(core.download_post(site, &c.service, &c.id, &p.id).await.unwrap(), 0);
+        assert_eq!(
+            core.download_post(site, &c.service, &c.id, &p.id)
+                .await
+                .unwrap(),
+            0
+        );
 
         // Follow without backfill, then sync: nothing new should be queued.
-        core.subscribe(site, &c.service, &c.id, false, true).await.unwrap();
+        core.subscribe(site, &c.service, &c.id, false, true)
+            .await
+            .unwrap();
         let start = Instant::now();
         while core.subscriptions().unwrap()[0].last_checked == 0 {
-            assert!(start.elapsed() < Duration::from_secs(120), "baseline never finished");
+            assert!(
+                start.elapsed() < Duration::from_secs(120),
+                "baseline never finished"
+            );
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
-        let new = core.sync_subscription(site, &c.service, &c.id).await.unwrap();
+        let new = core
+            .sync_subscription(site, &c.service, &c.id)
+            .await
+            .unwrap();
         println!("sync after baseline: {new} new posts");
         assert_eq!(new, 0);
         let _ = std::fs::remove_dir_all(&tmp);
@@ -174,7 +288,13 @@ mod e2e {
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("test.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, Settings::default(), crate::storage::Dirs::for_test(&tmp)));
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
         for site in [SiteId::Kemono, SiteId::Coomer] {
             let t = Instant::now();
             let n = core.refresh_index(site).await.unwrap();
@@ -182,7 +302,14 @@ mod e2e {
             for q in ["rehab", "ab", "", "studio"] {
                 let t = Instant::now();
                 let page = core
-                    .search_creators(site, CreatorQuery { q: Some(q.into()), limit: 60, ..Default::default() })
+                    .search_creators(
+                        site,
+                        CreatorQuery {
+                            q: Some(q.into()),
+                            limit: 60,
+                            ..Default::default()
+                        },
+                    )
                     .await
                     .unwrap();
                 println!(
@@ -200,7 +327,6 @@ mod e2e {
     }
 }
 
-
 mod cumst_images {
     use crate::db::Db;
     use crate::http::Http;
@@ -211,12 +337,25 @@ mod cumst_images {
     async fn cumst_creator_images() {
         let path = std::env::temp_dir().join(format!("stashddl-img-{}.db", std::process::id()));
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
-        let page = onlyhaven::search_creators(&http, SiteId::Cumst, &CreatorQuery::default()).await.unwrap();
+        let page = onlyhaven::search_creators(&http, SiteId::Cumst, &CreatorQuery::default())
+            .await
+            .unwrap();
         let c = &page.items[0];
-        println!("{} avatar={:?} banner={:?}", c.name, c.avatar_url, c.banner_url);
-        for u in [c.avatar_url.as_ref().unwrap(), c.banner_url.as_ref().unwrap()] {
+        println!(
+            "{} avatar={:?} banner={:?}",
+            c.name, c.avatar_url, c.banner_url
+        );
+        for u in [
+            c.avatar_url.as_ref().unwrap(),
+            c.banner_url.as_ref().unwrap(),
+        ] {
             let r = http.client.get(u).send().await.unwrap();
-            println!("  {} -> {} {:?}", u, r.status(), r.headers().get("content-type"));
+            println!(
+                "  {} -> {} {:?}",
+                u,
+                r.status(),
+                r.headers().get("content-type")
+            );
             assert!(r.status().is_success());
         }
     }
@@ -241,11 +380,23 @@ mod kemono_outage {
         std::fs::create_dir_all(&tmp).unwrap();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
-        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), ..Default::default() };
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into(),
+            ..Default::default()
+        };
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(&tmp)));
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
         crate::download::spawn_supervisor(core.clone());
-        let n = core.download_post(SiteId::Kemono, "patreon", "90822862", "147648418").await.unwrap();
+        let n = core
+            .download_post(SiteId::Kemono, "patreon", "90822862", "147648418")
+            .await
+            .unwrap();
         assert!(n > 0);
         let start = Instant::now();
         loop {
@@ -253,7 +404,11 @@ mod kemono_outage {
             if rows.iter().all(|r| r.attempts >= 1 && r.status == "queued") {
                 for r in &rows {
                     println!("{} -> {} / {:?}", r.name, r.status, r.error);
-                    assert!(r.error.as_deref().unwrap_or("").contains("Retrying automatically"));
+                    assert!(r
+                        .error
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("Retrying automatically"));
                 }
                 break;
             }
@@ -261,7 +416,9 @@ mod kemono_outage {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         assert_eq!(crate::download::clear_all(&core).unwrap(), n);
-        assert!(crate::download::list(&core, None, 10, 0).unwrap().is_empty());
+        assert!(crate::download::list(&core, None, 10, 0)
+            .unwrap()
+            .is_empty());
     }
 }
 
@@ -284,24 +441,56 @@ mod blacklist_paging {
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, Settings::default(), crate::storage::Dirs::for_test(&tmp)));
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
         let site = SiteId::Cumst;
-        let q = |offset| CreatorQuery { offset, limit: 50, ..Default::default() };
+        let q = |offset| CreatorQuery {
+            offset,
+            limit: 50,
+            ..Default::default()
+        };
 
         let p1 = core.search_creators(site, q(0)).await.unwrap();
         let victim = p1.items[3].clone();
-        core.blacklist_add(site, &victim.service, &victim.id).await.unwrap();
+        core.blacklist_add(site, &victim.service, &victim.id)
+            .await
+            .unwrap();
 
         let p1 = core.search_creators(site, q(0)).await.unwrap();
-        assert!(p1.items.iter().all(|c| c.id != victim.id), "blacklisted creator still listed");
-        println!("page 1: {} items, next_offset {} (old logic would use {})", p1.items.len(), p1.next_offset, p1.offset + p1.items.len() as i64);
+        assert!(
+            p1.items.iter().all(|c| c.id != victim.id),
+            "blacklisted creator still listed"
+        );
+        println!(
+            "page 1: {} items, next_offset {} (old logic would use {})",
+            p1.items.len(),
+            p1.next_offset,
+            p1.offset + p1.items.len() as i64
+        );
         let p2 = core.search_creators(site, q(p1.next_offset)).await.unwrap();
         let ids: HashSet<_> = p1.items.iter().map(|c| (&c.service, &c.id)).collect();
-        let dups: Vec<_> = p2.items.iter().filter(|c| ids.contains(&(&c.service, &c.id))).map(|c| &c.name).collect();
+        let dups: Vec<_> = p2
+            .items
+            .iter()
+            .filter(|c| ids.contains(&(&c.service, &c.id)))
+            .map(|c| &c.name)
+            .collect();
         assert!(dups.is_empty(), "duplicates across pages: {dups:?}");
 
-        let old = core.search_creators(site, q(p1.offset + p1.items.len() as i64)).await.unwrap();
-        let old_dups = old.items.iter().filter(|c| ids.contains(&(&c.service, &c.id))).count();
+        let old = core
+            .search_creators(site, q(p1.offset + p1.items.len() as i64))
+            .await
+            .unwrap();
+        let old_dups = old
+            .items
+            .iter()
+            .filter(|c| ids.contains(&(&c.service, &c.id)))
+            .count();
         println!("with the old offset, page 2 would repeat {old_dups} creator(s)");
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -324,27 +513,67 @@ mod pawchive {
         std::fs::create_dir_all(&tmp).unwrap();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
-        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), ..Default::default() };
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into(),
+            ..Default::default()
+        };
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http.clone(), settings, crate::storage::Dirs::for_test(&tmp)));
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http.clone(),
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
         crate::download::spawn_supervisor(core.clone());
         let site = SiteId::Pawchive;
 
         let t = Instant::now();
         let n = core.refresh_index(site).await.unwrap();
         println!("indexed {n} creators in {:?}", t.elapsed());
-        let found = core.search_creators(site, CreatorQuery { q: Some("bokaba".into()), ..Default::default() }).await.unwrap();
-        println!("search 'bokaba': {:?} -> {:?}", found.total, found.items.first().map(|c| (&c.name, &c.avatar_url)));
+        let found = core
+            .search_creators(
+                site,
+                CreatorQuery {
+                    q: Some("bokaba".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        println!(
+            "search 'bokaba': {:?} -> {:?}",
+            found.total,
+            found.items.first().map(|c| (&c.name, &c.avatar_url))
+        );
         let avatar = found.items[0].avatar_url.clone().unwrap();
-        assert_eq!(http.client.get(&avatar).send().await.unwrap().status(), 200, "{avatar}");
+        assert_eq!(
+            http.client.get(&avatar).send().await.unwrap().status(),
+            200,
+            "{avatar}"
+        );
 
         // A post with normal stored files.
-        let p = core.post(site, "patreon", "48046", "177041497").await.unwrap();
-        println!("normal post: {} files: {:?}", p.files.len(), p.files.iter().map(|f| &f.url).collect::<Vec<_>>());
+        let p = core
+            .post(site, "patreon", "48046", "177041497")
+            .await
+            .unwrap();
+        println!(
+            "normal post: {} files: {:?}",
+            p.files.len(),
+            p.files.iter().map(|f| &f.url).collect::<Vec<_>>()
+        );
         assert!(p.files.iter().all(|f| f.url.contains(".pawchive.pw/data/")));
         let thumb = p.files[0].thumb_url.clone().unwrap();
-        assert_eq!(http.client.get(&thumb).send().await.unwrap().status(), 200, "{thumb}");
-        let queued = core.download_post(site, "patreon", "48046", "177041497").await.unwrap();
+        assert_eq!(
+            http.client.get(&thumb).send().await.unwrap().status(),
+            200,
+            "{thumb}"
+        );
+        let queued = core
+            .download_post(site, "patreon", "48046", "177041497")
+            .await
+            .unwrap();
         let t = Instant::now();
         loop {
             let s = crate::download::summary(&core).unwrap();
@@ -356,7 +585,9 @@ mod pawchive {
             assert!(t.elapsed() < Duration::from_secs(120), "{s:?}");
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        let st = core.post_download_states(site, "patreon", "48046", &["177041497".into()]).unwrap();
+        let st = core
+            .post_download_states(site, "patreon", "48046", &["177041497".into()])
+            .unwrap();
         assert_eq!(st[0].state, "complete");
         let stats = core.creator_stats(site, "patreon", "48046").unwrap();
         println!("stats: {stats:?}");
@@ -365,17 +596,52 @@ mod pawchive {
 
         // In the list, a post whose only file is deferred (no link yet) must
         // still count as having media, not as text-only.
-        let list = kemono::creator_posts(&http, site, "patreon", "55678410", &Default::default(), None).await.unwrap();
-        let lp = list.items.iter().find(|p| p.id == "177042915").expect("post in list");
-        println!("list view of deferred post: files {} unlisted {} cover {:?}", lp.files.len(), lp.unlisted_files, lp.cover_url.is_some());
+        let list = kemono::creator_posts(
+            &http,
+            site,
+            "patreon",
+            "55678410",
+            &Default::default(),
+            None,
+        )
+        .await
+        .unwrap();
+        let lp = list
+            .items
+            .iter()
+            .find(|p| p.id == "177042915")
+            .expect("post in list");
+        println!(
+            "list view of deferred post: files {} unlisted {} cover {:?}",
+            lp.files.len(),
+            lp.unlisted_files,
+            lp.cover_url.is_some()
+        );
         assert!(lp.unlisted_files >= 1 || !lp.files.is_empty());
 
         // A deferred file: signed link from the detail.
-        let d = kemono::post_with_ttl(&http, site, "patreon", "55678410", "177042915", None).await.unwrap();
-        println!("deferred post files: {:?} cover {:?}", d.files.iter().map(|f| (&f.name, &f.url)).collect::<Vec<_>>(), d.cover_url);
-        let f = d.files.iter().find(|f| f.url.contains("t1.pawchive.pw")).expect("deferred file");
+        let d = kemono::post_with_ttl(&http, site, "patreon", "55678410", "177042915", None)
+            .await
+            .unwrap();
+        println!(
+            "deferred post files: {:?} cover {:?}",
+            d.files
+                .iter()
+                .map(|f| (&f.name, &f.url))
+                .collect::<Vec<_>>(),
+            d.cover_url
+        );
+        let f = d
+            .files
+            .iter()
+            .find(|f| f.url.contains("t1.pawchive.pw"))
+            .expect("deferred file");
         let r = http.dl_client.get(&f.url).send().await.unwrap();
-        println!("deferred GET -> {} {:?} bytes", r.status(), r.content_length());
+        println!(
+            "deferred GET -> {} {:?} bytes",
+            r.status(),
+            r.content_length()
+        );
         assert!(r.status().is_success());
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -398,12 +664,29 @@ mod health_check {
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, Settings::default(), crate::storage::Dirs::for_test(&tmp)));
-        let checks = futures_util::future::join_all(SiteId::ALL.iter().map(|s| crate::health::check_site(&core, *s))).await;
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let checks = futures_util::future::join_all(
+            SiteId::ALL
+                .iter()
+                .map(|s| crate::health::check_site(&core, *s)),
+        )
+        .await;
         for c in checks {
             println!("{:?}: {}", c.site, if c.ok { "OK" } else { "PROBLEM" });
             for s in c.steps {
-                println!("   {} {:<14} {:>6} ms  {}", if s.ok { "✓" } else { "✗" }, s.name, s.ms, s.detail);
+                println!(
+                    "   {} {:<14} {:>6} ms  {}",
+                    if s.ok { "✓" } else { "✗" },
+                    s.name,
+                    s.ms,
+                    s.detail
+                );
             }
         }
         let _ = std::fs::remove_dir_all(&tmp);
@@ -420,15 +703,40 @@ mod cumst_variants {
     async fn cumst_alternates_parsed() {
         let path = std::env::temp_dir().join(format!("stashddl-var-{}.db", std::process::id()));
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
-        let p = onlyhaven::post(&http, SiteId::Cumst, "fansly", "955104327993667586", "984538492044328960").await.unwrap();
+        let p = onlyhaven::post(
+            &http,
+            SiteId::Cumst,
+            "fansly",
+            "955104327993667586",
+            "984538492044328960",
+        )
+        .await
+        .unwrap();
         let f = &p.files[0];
         println!("{} -> {}", f.name, f.url);
         for a in &f.alternates {
-            let r = http.dl_client.get(&a.url).header("Range", "bytes=0-99").send().await.unwrap();
-            println!("  alternate {} ({:?} bytes) -> {}", a.label, a.size, r.status());
+            let r = http
+                .dl_client
+                .get(&a.url)
+                .header("Range", "bytes=0-99")
+                .send()
+                .await
+                .unwrap();
+            println!(
+                "  alternate {} ({:?} bytes) -> {}",
+                a.label,
+                a.size,
+                r.status()
+            );
             assert!(r.status().is_success());
         }
-        assert_eq!(f.alternates.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["720p", "240p"]);
+        assert_eq!(
+            f.alternates
+                .iter()
+                .map(|a| a.label.as_str())
+                .collect::<Vec<_>>(),
+            ["720p", "240p"]
+        );
     }
 }
 
@@ -449,44 +757,104 @@ mod cumst_dms {
         std::fs::create_dir_all(&tmp).unwrap();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
-        let settings = Settings { download_root: tmp.join("dl").to_string_lossy().into(), ..Default::default() };
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into(),
+            ..Default::default()
+        };
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(&tmp)));
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
         crate::download::spawn_supervisor(core.clone());
         let (site, service) = (SiteId::Cumst, "onlyfans");
 
         // Find a creator with a small DM to download (global DM feed).
-        let feed = core.posts(site, &PostQuery { dms: true, ..Default::default() }).await.unwrap();
+        let feed = core
+            .posts(
+                site,
+                &PostQuery {
+                    dms: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
         println!("global DM feed: {} items", feed.items.len());
         assert!(feed.items.iter().all(|p| p.id.starts_with("dm-")));
         let small = feed
             .items
             .iter()
-            .find(|p| !p.files.is_empty() && p.files.iter().map(|f| f.size.unwrap_or(i64::MAX / 4)).sum::<i64>() < 15_000_000)
+            .find(|p| {
+                !p.files.is_empty()
+                    && p.files
+                        .iter()
+                        .map(|f| f.size.unwrap_or(i64::MAX / 4))
+                        .sum::<i64>()
+                        < 15_000_000
+            })
             .expect("a small DM in the feed")
             .clone();
         let cid = small.creator_id.clone();
-        println!("using DM {} of creator {} ({} files)", small.id, cid, small.files.len());
+        println!(
+            "using DM {} of creator {} ({} files)",
+            small.id,
+            cid,
+            small.files.len()
+        );
 
         // Creator DM list and collect_posts include it.
-        let dms = core.creator_posts(site, service, &cid, &PostQuery { dms: true, ..Default::default() }, None).await.unwrap();
+        let dms = core
+            .creator_posts(
+                site,
+                service,
+                &cid,
+                &PostQuery {
+                    dms: true,
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
         println!("creator DMs: {:?} total", dms.total);
         assert!(dms.items.iter().any(|p| p.id == small.id));
-        let all = core.collect_posts(site, service, &cid, false, |_| {}).await.unwrap();
+        let all = core
+            .collect_posts(site, service, &cid, false, |_| {})
+            .await
+            .unwrap();
         let n_dms = all.iter().filter(|p| p.id.starts_with("dm-")).count();
         println!("collect_posts: {} items, {} DMs", all.len(), n_dms);
         assert!(n_dms > 0);
 
         // Detail has a date and prefixed neighbours; site link uses /dm/.
         let d = core.post(site, service, &cid, &small.id).await.unwrap();
-        println!("detail: published {} prev {:?} next {:?}", d.published, d.prev_id, d.next_id);
+        println!(
+            "detail: published {} prev {:?} next {:?}",
+            d.published, d.prev_id, d.next_id
+        );
         assert!(d.published > 0 && d.is_detail);
-        assert!(d.prev_id.iter().chain(d.next_id.iter()).all(|i| i.starts_with("dm-")));
-        println!("site url: {}", core.post_url(site, service, &cid, &small.id));
-        assert!(core.post_url(site, service, &cid, &small.id).contains("/dm/"));
+        assert!(d
+            .prev_id
+            .iter()
+            .chain(d.next_id.iter())
+            .all(|i| i.starts_with("dm-")));
+        println!(
+            "site url: {}",
+            core.post_url(site, service, &cid, &small.id)
+        );
+        assert!(core
+            .post_url(site, service, &cid, &small.id)
+            .contains("/dm/"));
 
         // Download it.
-        let n = core.download_post(site, service, &cid, &small.id).await.unwrap();
+        let n = core
+            .download_post(site, service, &cid, &small.id)
+            .await
+            .unwrap();
         let t = Instant::now();
         loop {
             let s = crate::download::summary(&core).unwrap();
@@ -499,8 +867,14 @@ mod cumst_dms {
         }
         let row = &crate::download::list(&core, None, 1, 0).unwrap()[0];
         println!("saved: {}", row.dest);
-        assert!(row.dest.contains("DM - ") || row.dest.contains("[dm-"), "{}", row.dest);
-        let st = core.post_download_states(site, service, &cid, std::slice::from_ref(&small.id)).unwrap();
+        assert!(
+            row.dest.contains("DM - ") || row.dest.contains("[dm-"),
+            "{}",
+            row.dest
+        );
+        let st = core
+            .post_download_states(site, service, &cid, std::slice::from_ref(&small.id))
+            .unwrap();
         assert_eq!(st[0].state, "complete");
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -524,22 +898,45 @@ mod link_resolution {
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
-        let core = Arc::new(Core::new(app.handle().clone(), db, http, Settings::default(), crate::storage::Dirs::for_test(&tmp)));
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
 
         // The example: a Pawchive post linking to the creator's own Patreon post.
         let url = "https://www.patreon.com/dmitrys/posts/charlie-mirror-173428608";
-        let t = core.resolve_link(SiteId::Pawchive, "9078764", url).await.unwrap().expect("resolved");
+        let t = core
+            .resolve_link(SiteId::Pawchive, "9078764", url)
+            .await
+            .unwrap()
+            .expect("resolved");
         println!("pawchive: {url} -> {t:?}");
-        assert_eq!((t.site, t.creator_id.as_str(), t.post_id.as_str()), (SiteId::Pawchive, "9078764", "173428608"));
+        assert_eq!(
+            (t.site, t.creator_id.as_str(), t.post_id.as_str()),
+            (SiteId::Pawchive, "9078764", "173428608")
+        );
         let start = Instant::now();
-        let again = core.resolve_link(SiteId::Pawchive, "9078764", url).await.unwrap();
+        let again = core
+            .resolve_link(SiteId::Pawchive, "9078764", url)
+            .await
+            .unwrap();
         println!("cached lookup took {:?}", start.elapsed());
         assert_eq!(again.as_ref(), Some(&t));
-        assert!(start.elapsed().as_millis() < 50, "second lookup should come from the cache");
+        assert!(
+            start.elapsed().as_millis() < 50,
+            "second lookup should come from the cache"
+        );
 
         // Kemono: a link to another creator's post, found via the lookup route.
         let t = core
-            .resolve_link(SiteId::Kemono, "1", "https://www.patreon.com/posts/whatever-147648418")
+            .resolve_link(
+                SiteId::Kemono,
+                "1",
+                "https://www.patreon.com/posts/whatever-147648418",
+            )
             .await
             .unwrap()
             .expect("resolved via lookup");
@@ -547,20 +944,47 @@ mod link_resolution {
         assert_eq!(t.creator_id, "90822862");
 
         // Not a post link / not archived.
-        assert!(core.resolve_link(SiteId::Pawchive, "9078764", "https://www.patreon.com/dmitrys").await.unwrap().is_none());
         assert!(core
-            .resolve_link(SiteId::Pawchive, "9078764", "https://www.patreon.com/posts/x-999999999999")
+            .resolve_link(
+                SiteId::Pawchive,
+                "9078764",
+                "https://www.patreon.com/dmitrys"
+            )
+            .await
+            .unwrap()
+            .is_none());
+        assert!(core
+            .resolve_link(
+                SiteId::Pawchive,
+                "9078764",
+                "https://www.patreon.com/posts/x-999999999999"
+            )
             .await
             .unwrap()
             .is_none());
 
         // cum.st: links the site resolved itself are cached when a post is read.
-        let feed = core.posts(SiteId::Cumst, &Default::default()).await.unwrap();
+        let feed = core
+            .posts(SiteId::Cumst, &Default::default())
+            .await
+            .unwrap();
         let mut checked = 0;
-        for p in feed.items.iter().filter(|p| p.text.contains("onlyfans.com/")).take(10) {
-            let d = core.post(SiteId::Cumst, &p.service, &p.creator_id, &p.id).await.unwrap();
+        for p in feed
+            .items
+            .iter()
+            .filter(|p| p.text.contains("onlyfans.com/"))
+            .take(10)
+        {
+            let d = core
+                .post(SiteId::Cumst, &p.service, &p.creator_id, &p.id)
+                .await
+                .unwrap();
             if let Some(l) = d.links.iter().find(|l| l.resolved) {
-                let t = core.resolve_link(SiteId::Cumst, &p.creator_id, &l.url).await.unwrap().expect("cached from cum.st");
+                let t = core
+                    .resolve_link(SiteId::Cumst, &p.creator_id, &l.url)
+                    .await
+                    .unwrap()
+                    .expect("cached from cum.st");
                 println!("cum.st {} -> {t:?}", l.url);
                 assert_eq!(Some(t.post_id.clone()), l.post_id);
                 checked += 1;
@@ -579,8 +1003,18 @@ mod devalue_live {
     #[tokio::test]
     #[ignore]
     async fn decodes_cumst_data_json() {
-        let client = reqwest::Client::builder().user_agent("StashDDL-test").build().unwrap();
-        let body: serde_json::Value = client.get("https://cum.st/creators/__data.json").send().await.unwrap().json().await.unwrap();
+        let client = reqwest::Client::builder()
+            .user_agent("StashDDL-test")
+            .build()
+            .unwrap();
+        let body: serde_json::Value = client
+            .get("https://cum.st/creators/__data.json")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         let nodes = crate::devalue::sveltekit_nodes(&body);
         println!("layout node: {}", nodes[0]);
         assert!(nodes[0].get("user").is_some(), "layout data decoded");
@@ -600,10 +1034,19 @@ mod logins {
         let path = std::env::temp_dir().join(format!("stashddl-login-{}.db", std::process::id()));
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
         for site in [SiteId::Pawchive, SiteId::Kemono] {
-            let e = kemono::login(&http, site, "zz_nobody_zz_stashddl", "wrong-password-123").await.unwrap_err();
+            let e = kemono::login(&http, site, "zz_nobody_zz_stashddl", "wrong-password-123")
+                .await
+                .unwrap_err();
             println!("{site:?}: {e}");
         }
-        let e = onlyhaven::login(&http, SiteId::Cumst, "zz_nobody_zz_stashddl", "wrong-password-123").await.unwrap_err();
+        let e = onlyhaven::login(
+            &http,
+            SiteId::Cumst,
+            "zz_nobody_zz_stashddl",
+            "wrong-password-123",
+        )
+        .await
+        .unwrap_err();
         println!("Cumst: {e}");
         // Logged-out check reads the layout's user (null).
         assert!(!onlyhaven::logged_in(&http, SiteId::Cumst).await.unwrap());

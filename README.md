@@ -82,6 +82,7 @@ a location you choose.
   post page with a Copy button. Downloaded zip, 7z and rar archives (split `.partN.rar` sets too)
   can be extracted from the post page into a folder next to the archive; the post's passwords are
   tried automatically, and you're asked for one if none of them work. Extraction isn't automatic.
+  The passwords are also saved in the post's `post.json`, so they aren't lost with the database.
 - **Link files**: each post folder gets a `<post id>` link file and each creator folder a
   `<creator id>` one (`.url` on Windows, `.desktop` on Linux, `.webloc` on macOS). Double-click
   one to open that post or creator in StashDDL. They use `stashddl://` links:
@@ -113,8 +114,11 @@ a location you choose.
 - **Filters**: creator pages have a **Downloaded only** switch (every post with files on disk,
   complete, partial or LQ, from the local library) and a **Hide text-only** switch, which the Posts
   feed has too. Hide text-only is remembered between sessions.
-- **Keyboard**: Backspace leaves a post and goes back to where you came from; ←/→ and Esc work in
-  the viewer.
+- **Navigation**: Backspace leaves a post for the creator page, and a creator page for the creator
+  list, each where you left it (scroll position, search and filters kept). In the viewer, ←/→ run
+  on into the newer/older post at either end; Esc closes it. Posts of one to three pictures or
+  videos show them large instead of as small thumbnails, and downloaded posts get an
+  **Open folder** button.
 - **Self-updating**: see [Releases and updates](#releases-and-updates).
 - **Site addresses are configurable**, because these sites move domains every so often.
 

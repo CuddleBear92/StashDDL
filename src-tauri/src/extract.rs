@@ -15,7 +15,11 @@ use crate::error::{Error, Result};
 #[serde(rename_all = "camelCase", tag = "status")]
 pub enum Outcome {
     /// Extracted into `dest`.
-    Done { dest: String, files: usize, password: Option<String> },
+    Done {
+        dest: String,
+        files: usize,
+        password: Option<String>,
+    },
     /// Encrypted, and none of the passwords tried worked.
     NeedsPassword { tried: usize },
 }
@@ -47,19 +51,32 @@ fn kind_of(path: &Path) -> Option<Kind> {
 
 fn is_old_rar_volume(name: &str) -> bool {
     // name.r00, name.r01, ...
-    name.rsplit_once('.').is_some_and(|(_, ext)| ext.len() == 3 && ext.starts_with('r') && ext[1..].chars().all(|c| c.is_ascii_digit()))
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        ext.len() == 3 && ext.starts_with('r') && ext[1..].chars().all(|c| c.is_ascii_digit())
+    })
 }
 
 /// The volume to open for a multi-part RAR set (`x.part01.rar`, or `x.rar`
 /// for old-style `x.r00` volumes), when it exists next to `path`.
 fn first_volume(path: &Path) -> PathBuf {
-    let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { return path.to_path_buf() };
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return path.to_path_buf();
+    };
     let lower = name.to_lowercase();
     let dir = path.parent().unwrap_or(Path::new("."));
     if let Some(i) = lower.rfind(".part") {
-        let digits: String = lower[i + 5..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        let digits: String = lower[i + 5..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
         if !digits.is_empty() && lower[i + 5 + digits.len()..] == *".rar" {
-            let first = format!("{}{:0width$}{}", &name[..i + 5], 1, &name[i + 5 + digits.len()..], width = digits.len());
+            let first = format!(
+                "{}{:0width$}{}",
+                &name[..i + 5],
+                1,
+                &name[i + 5 + digits.len()..],
+                width = digits.len()
+            );
             let p = dir.join(first);
             if p.exists() {
                 return p;
@@ -77,7 +94,10 @@ fn first_volume(path: &Path) -> PathBuf {
 
 /// Folder the archive goes into: next to it, named after it.
 fn dest_for(archive: &Path) -> PathBuf {
-    let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = archive
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut stem = name.as_str();
     for suffix in [".zip", ".7z", ".rar"] {
         if stem.to_lowercase().ends_with(suffix) {
@@ -103,13 +123,21 @@ fn dest_for(archive: &Path) -> PathBuf {
 /// Extract `archive`, trying no password and then each of `passwords`.
 pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
     let kind = kind_of(archive).ok_or_else(|| Error::other("not a zip, 7z or rar archive"))?;
-    let archive = if kind == Kind::Rar { first_volume(archive) } else { archive.to_path_buf() };
+    let archive = if kind == Kind::Rar {
+        first_volume(archive)
+    } else {
+        archive.to_path_buf()
+    };
     let dest = dest_for(&archive);
     let tmp = dest.with_file_name(format!(
         ".{}.extracting",
-        dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        dest.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
     ));
-    let candidates: Vec<Option<&str>> = std::iter::once(None).chain(passwords.iter().map(|p| Some(p.as_str()))).collect();
+    let candidates: Vec<Option<&str>> = std::iter::once(None)
+        .chain(passwords.iter().map(|p| Some(p.as_str())))
+        .collect();
     let mut last_err: Option<Error> = None;
     for pw in &candidates {
         let _ = std::fs::remove_dir_all(&tmp);
@@ -122,7 +150,11 @@ pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
         match attempt {
             Ok(Attempt::Ok(files)) => {
                 std::fs::rename(&tmp, &dest)?;
-                return Ok(Outcome::Done { dest: dest.to_string_lossy().into_owned(), files, password: pw.map(str::to_string) });
+                return Ok(Outcome::Done {
+                    dest: dest.to_string_lossy().into_owned(),
+                    files,
+                    password: pw.map(str::to_string),
+                });
             }
             Ok(Attempt::BadPassword) => {}
             Err(e) => last_err = Some(e),
@@ -132,13 +164,16 @@ pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
     match last_err {
         // Every attempt failed for a reason other than the password.
         Some(e) if candidates.len() == 1 => Err(e),
-        _ => Ok(Outcome::NeedsPassword { tried: passwords.len() }),
+        _ => Ok(Outcome::NeedsPassword {
+            tried: passwords.len(),
+        }),
     }
 }
 
 fn zip_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt> {
     use zip::result::ZipError;
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?).map_err(|e| Error::other(format!("zip: {e}")))?;
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)
+        .map_err(|e| Error::other(format!("zip: {e}")))?;
     let mut files = 0;
     for i in 0..zip.len() {
         let entry = match pw {
@@ -148,11 +183,15 @@ fn zip_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt>
         let mut entry = match entry {
             Ok(e) => e,
             Err(ZipError::InvalidPassword) => return Ok(Attempt::BadPassword),
-            Err(ZipError::UnsupportedArchive(m)) if m == ZipError::PASSWORD_REQUIRED => return Ok(Attempt::BadPassword),
+            Err(ZipError::UnsupportedArchive(m)) if m == ZipError::PASSWORD_REQUIRED => {
+                return Ok(Attempt::BadPassword)
+            }
             Err(e) => return Err(Error::other(format!("zip: {e}"))),
         };
         // Entries that would land outside the folder are skipped.
-        let Some(rel) = entry.enclosed_name() else { continue };
+        let Some(rel) = entry.enclosed_name() else {
+            continue;
+        };
         let out = dest.join(rel);
         if entry.is_dir() {
             std::fs::create_dir_all(&out)?;
@@ -178,7 +217,11 @@ fn zip_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt>
 fn sevenz_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt> {
     use sevenz_rust2::Error as E;
     let r = match pw {
-        Some(p) => sevenz_rust2::decompress_file_with_password(archive, dest, sevenz_rust2::Password::from(p)),
+        Some(p) => sevenz_rust2::decompress_file_with_password(
+            archive,
+            dest,
+            sevenz_rust2::Password::from(p),
+        ),
         None => sevenz_rust2::decompress_file(archive, dest),
     };
     match r {
@@ -226,7 +269,13 @@ fn count_files(dir: &Path) -> usize {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| if e.path().is_dir() { count_files(&e.path()) } else { 1 })
+        .map(|e| {
+            if e.path().is_dir() {
+                count_files(&e.path())
+            } else {
+                1
+            }
+        })
         .sum()
 }
 
@@ -236,7 +285,8 @@ mod tests {
     use std::io::Write;
 
     fn tmpdir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("stashddl-extract-{name}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("stashddl-extract-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -249,7 +299,8 @@ mod tests {
         if let Some(p) = password {
             opts = opts.with_aes_encryption(zip::AesMode::Aes256, p);
         }
-        w.add_directory("set/", SimpleFileOptions::default()).unwrap();
+        w.add_directory("set/", SimpleFileOptions::default())
+            .unwrap();
         w.start_file("set/render 01.png", opts).unwrap();
         w.write_all(b"pixels").unwrap();
         w.start_file("readme.txt", opts).unwrap();
@@ -266,26 +317,41 @@ mod tests {
         let a = d.join("TPATB_All_Dolled_Up.zip");
         make_zip(&a, Some("feeltheglamourinpink"));
         // No password known yet.
-        assert!(matches!(extract(&a, &[]).unwrap(), Outcome::NeedsPassword { .. }));
+        assert!(matches!(
+            extract(&a, &[]).unwrap(),
+            Outcome::NeedsPassword { .. }
+        ));
         assert!(!d.join("TPATB_All_Dolled_Up").exists());
         // The right one among wrong ones.
         let out = extract(&a, &["wrong".into(), "feeltheglamourinpink".into()]).unwrap();
         match out {
-            Outcome::Done { dest, files, password } => {
+            Outcome::Done {
+                dest,
+                files,
+                password,
+            } => {
                 assert_eq!(password.as_deref(), Some("feeltheglamourinpink"));
                 assert_eq!(files, 2);
                 let dest = PathBuf::from(dest);
                 assert_eq!(dest, d.join("TPATB_All_Dolled_Up"));
-                assert_eq!(std::fs::read(dest.join("set/render 01.png")).unwrap(), b"pixels");
+                assert_eq!(
+                    std::fs::read(dest.join("set/render 01.png")).unwrap(),
+                    b"pixels"
+                );
             }
             o => panic!("{o:?}"),
         }
         assert!(!d.join("escape.txt").exists());
         // Extracting again goes to a new folder instead of mixing files.
         let again = extract(&a, &["feeltheglamourinpink".into()]).unwrap();
-        assert!(matches!(again, Outcome::Done { ref dest, .. } if dest.ends_with("TPATB_All_Dolled_Up (2)")));
+        assert!(
+            matches!(again, Outcome::Done { ref dest, .. } if dest.ends_with("TPATB_All_Dolled_Up (2)"))
+        );
         // No temporary folders left.
-        assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".extracting")));
+        assert!(std::fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().ends_with(".extracting")));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -294,18 +360,32 @@ mod tests {
         let d = tmpdir("plain");
         let a = d.join("plain.zip");
         make_zip(&a, None);
-        assert!(matches!(extract(&a, &["unused".into()]).unwrap(), Outcome::Done { password: None, files: 2, .. }));
+        assert!(matches!(
+            extract(&a, &["unused".into()]).unwrap(),
+            Outcome::Done {
+                password: None,
+                files: 2,
+                ..
+            }
+        ));
 
         let src = d.join("src");
         std::fs::create_dir_all(src.join("sub")).unwrap();
         std::fs::write(src.join("sub/a.txt"), b"seven").unwrap();
         let s7 = d.join("pack.7z");
-        sevenz_rust2::compress_to_path_encrypted(&src, &s7, sevenz_rust2::Password::from("pw7")).unwrap();
-        assert!(matches!(extract(&s7, &[]).unwrap(), Outcome::NeedsPassword { .. }));
+        sevenz_rust2::compress_to_path_encrypted(&src, &s7, sevenz_rust2::Password::from("pw7"))
+            .unwrap();
+        assert!(matches!(
+            extract(&s7, &[]).unwrap(),
+            Outcome::NeedsPassword { .. }
+        ));
         match extract(&s7, &["nope".into(), "pw7".into()]).unwrap() {
             Outcome::Done { dest, password, .. } => {
                 assert_eq!(password.as_deref(), Some("pw7"));
-                assert_eq!(std::fs::read(PathBuf::from(dest).join("sub/a.txt")).unwrap(), b"seven");
+                assert_eq!(
+                    std::fs::read(PathBuf::from(dest).join("sub/a.txt")).unwrap(),
+                    b"seven"
+                );
             }
             o => panic!("{o:?}"),
         }
@@ -321,9 +401,17 @@ mod tests {
         for n in ["crypted.rar", "comment-hpw-password.rar", "version.rar"] {
             std::fs::copy(data.join(n), d.join(n)).unwrap();
         }
-        assert!(matches!(extract(&d.join("version.rar"), &[]).unwrap(), Outcome::Done { password: None, .. }));
-        assert!(matches!(extract(&d.join("crypted.rar"), &[]).unwrap(), Outcome::NeedsPassword { .. }));
-        assert!(matches!(extract(&d.join("crypted.rar"), &["x".into(), "unrar".into()]).unwrap(), Outcome::Done { password: Some(ref p), .. } if p == "unrar"));
+        assert!(matches!(
+            extract(&d.join("version.rar"), &[]).unwrap(),
+            Outcome::Done { password: None, .. }
+        ));
+        assert!(matches!(
+            extract(&d.join("crypted.rar"), &[]).unwrap(),
+            Outcome::NeedsPassword { .. }
+        ));
+        assert!(
+            matches!(extract(&d.join("crypted.rar"), &["x".into(), "unrar".into()]).unwrap(), Outcome::Done { password: Some(ref p), .. } if p == "unrar")
+        );
         match extract(&d.join("comment-hpw-password.rar"), &["password".into()]).unwrap() {
             Outcome::Done { dest, .. } => assert!(PathBuf::from(dest).join(".gitignore").exists()),
             o => panic!("{o:?}"),
@@ -337,7 +425,10 @@ mod tests {
         for n in ["Set.part01.rar", "Set.part02.rar", "Old.rar", "Old.r00"] {
             std::fs::write(d.join(n), b"").unwrap();
         }
-        assert_eq!(first_volume(&d.join("Set.part02.rar")), d.join("Set.part01.rar"));
+        assert_eq!(
+            first_volume(&d.join("Set.part02.rar")),
+            d.join("Set.part01.rar")
+        );
         assert_eq!(first_volume(&d.join("Old.r00")), d.join("Old.rar"));
         assert_eq!(dest_for(&d.join("Set.part01.rar")), d.join("Set"));
         let is = |n: &str| kind_of(Path::new(n)).is_some();

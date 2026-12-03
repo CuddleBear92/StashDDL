@@ -24,7 +24,11 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::core::Core;
 
 pub fn mime_for(path: &Path) -> &'static str {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     match ext.as_str() {
         "jpg" | "jpeg" | "jfif" => "image/jpeg",
         "png" => "image/png",
@@ -48,7 +52,12 @@ pub fn mime_for(path: &Path) -> &'static str {
 
 /// Parse a single `bytes=start-end` / `bytes=start-` / `bytes=-suffix` range.
 pub fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
-    let spec = value.trim().strip_prefix("bytes=")?.split(',').next()?.trim();
+    let spec = value
+        .trim()
+        .strip_prefix("bytes=")?
+        .split(',')
+        .next()?
+        .trim();
     let (a, b) = spec.split_once('-')?;
     if len == 0 {
         return None;
@@ -58,7 +67,11 @@ pub fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
         (len.saturating_sub(suffix), len - 1)
     } else {
         let start: u64 = a.parse().ok()?;
-        let end = if b.is_empty() { len - 1 } else { b.parse::<u64>().ok()?.min(len - 1) };
+        let end = if b.is_empty() {
+            len - 1
+        } else {
+            b.parse::<u64>().ok()?.min(len - 1)
+        };
         (start, end)
     };
     (start <= end && start < len).then_some((start, end))
@@ -68,7 +81,11 @@ pub fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
 pub fn dest_for_id(core: &Core, id: i64) -> Option<String> {
     let conn = core.db.conn().ok()?;
     let (dest, size): (String, Option<i64>) = conn
-        .query_row("SELECT dest, size FROM library_files WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row(
+            "SELECT dest, size FROM library_files WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()
         .ok()
         .flatten()?;
@@ -116,7 +133,9 @@ struct Req {
     close: bool,
 }
 
-async fn read_request(r: &mut BufReader<tokio::net::tcp::OwnedReadHalf>) -> std::io::Result<Option<Req>> {
+async fn read_request(
+    r: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
+) -> std::io::Result<Option<Req>> {
     let mut line = String::new();
     if r.read_line(&mut line).await? == 0 {
         return Ok(None);
@@ -146,11 +165,21 @@ async fn read_request(r: &mut BufReader<tokio::net::tcp::OwnedReadHalf>) -> std:
             }
         }
     }
-    Ok(Some(Req { method, path, range, close }))
+    Ok(Some(Req {
+        method,
+        path,
+        range,
+        close,
+    }))
 }
 
-async fn simple(w: &mut tokio::net::tcp::OwnedWriteHalf, status: &str, extra: &str) -> std::io::Result<()> {
-    w.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n{extra}\r\n").as_bytes()).await
+async fn simple(
+    w: &mut tokio::net::tcp::OwnedWriteHalf,
+    status: &str,
+    extra: &str,
+) -> std::io::Result<()> {
+    w.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n{extra}\r\n").as_bytes())
+        .await
 }
 
 async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::Result<()> {
@@ -164,7 +193,10 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
         }
         let mut segs = req.path.trim_start_matches('/').split('/');
         let ok_token = segs.next() == Some(token);
-        let id = segs.next().and_then(|s| s.split('?').next()).and_then(|s| s.parse::<i64>().ok());
+        let id = segs
+            .next()
+            .and_then(|s| s.split('?').next())
+            .and_then(|s| s.parse::<i64>().ok());
         let dest = match (ok_token, id) {
             (true, Some(id)) => dest_for_id(&core, id),
             _ => None,
@@ -183,7 +215,12 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
             Some(r) => match parse_range(r, len) {
                 Some((s, e)) => ("206 Partial Content", s, e),
                 None => {
-                    simple(&mut w, "416 Range Not Satisfiable", &format!("Content-Range: bytes */{len}\r\n")).await?;
+                    simple(
+                        &mut w,
+                        "416 Range Not Satisfiable",
+                        &format!("Content-Range: bytes */{len}\r\n"),
+                    )
+                    .await?;
                     continue;
                 }
             },
