@@ -259,10 +259,20 @@ pub struct Source {
     pub range_in_path: bool,
     pub size: Option<u64>,
     pub mega: Option<MegaKey>,
+    /// Pixeldrain: the account's API key, so the download uses its plan.
+    pub api_key: Option<String>,
 }
 
 impl Source {
     pub fn request(&self, http: &Http, start: u64) -> reqwest::RequestBuilder {
+        let req = self.request_unauthed(http, start);
+        match &self.api_key {
+            Some(k) => req.basic_auth("", Some(k)),
+            None => req,
+        }
+    }
+
+    fn request_unauthed(&self, http: &Http, start: u64) -> reqwest::RequestBuilder {
         if self.range_in_path {
             let end = self
                 .size
@@ -289,6 +299,7 @@ pub async fn source(http: &Http, link: &str) -> Result<Source> {
         range_in_path: false,
         size: None,
         mega: None,
+        api_key: None,
     };
     Ok(match host {
         Host::Mega => mega_source(http, link).await?,
@@ -296,7 +307,10 @@ pub async fn source(http: &Http, link: &str) -> Result<Source> {
         Host::Catbox => plain(link.to_string()),
         Host::Pixeldrain => {
             let id = link.rsplit('/').next().unwrap_or_default();
-            plain(format!("https://pixeldrain.com/api/file/{id}?download"))
+            Source {
+                api_key: http.host_session(PIXELDRAIN),
+                ..plain(format!("https://pixeldrain.com/api/file/{id}?download"))
+            }
         }
         Host::Dropbox => plain(dropbox_direct(link)),
     })
@@ -307,9 +321,8 @@ pub async fn source(http: &Http, link: &str) -> Result<Source> {
 /// Name and size of a single-file link, from the first byte of the download.
 async fn probe(http: &Http, link: &str) -> Result<(String, Option<i64>)> {
     let src = source(http, link).await?;
-    let resp = http
-        .dl_client
-        .get(&src.url)
+    let resp = src
+        .request(http, 0)
         .header(RANGE, "bytes=0-0")
         .send()
         .await?;
@@ -492,9 +505,7 @@ fn gdrive_folder_entries(page: &str) -> Vec<(&'static str, String, String)> {
 
 async fn pixeldrain_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
     let id = link.rsplit('/').next().unwrap_or_default();
-    let v: Value = http
-        .client
-        .get(format!("https://pixeldrain.com/api/list/{id}"))
+    let v: Value = pixeldrain_get(http, &format!("https://pixeldrain.com/api/list/{id}"), None)
         .send()
         .await?
         .error_for_status()?
@@ -515,6 +526,73 @@ async fn pixeldrain_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// Host key for the Pixeldrain API key in `host_accounts`.
+pub const PIXELDRAIN: &str = "pixeldrain";
+
+fn pixeldrain_get(http: &Http, url: &str, key: Option<&str>) -> reqwest::RequestBuilder {
+    let req = http.client.get(url);
+    match key
+        .map(str::to_string)
+        .or_else(|| http.host_session(PIXELDRAIN))
+    {
+        Some(k) => req.basic_auth("", Some(k)),
+        None => req,
+    }
+}
+
+/// Checks a Pixeldrain API key; returns the account's user name.
+pub async fn pixeldrain_login(http: &Http, key: &str) -> Result<String> {
+    let v = pixeldrain_user(http, key.trim()).await?;
+    Ok(v["username"]
+        .as_str()
+        .unwrap_or("Pixeldrain account")
+        .to_string())
+}
+
+async fn pixeldrain_user(http: &Http, key: &str) -> Result<Value> {
+    let resp = pixeldrain_get(http, "https://pixeldrain.com/api/user", Some(key))
+        .send()
+        .await?;
+    let status = resp.status();
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(Error::other(match v["value"].as_str() {
+            Some("authentication_failed") => {
+                "Pixeldrain: the API key is wrong, revoked or expired".to_string()
+            }
+            _ => format!(
+                "Pixeldrain: {}",
+                v["message"].as_str().unwrap_or(status.as_str())
+            ),
+        }));
+    }
+    Ok(v)
+}
+
+pub async fn pixeldrain_quota(http: &Http, key: &str) -> Result<HostQuota> {
+    let v = pixeldrain_user(http, key).await?;
+    let sub = &v["subscription"];
+    let plan = sub["name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Free")
+        .to_string();
+    let limit = sub["monthly_transfer_cap"]
+        .as_u64()
+        .or_else(|| v["monthly_transfer_cap"].as_u64())
+        .filter(|&n| n > 0);
+    let used = v["monthly_transfer_used"].as_u64();
+    let credit = v["balance_micro_eur"]
+        .as_i64()
+        .map(|m| format!("€{:.2} credit", m as f64 / 1_000_000.0));
+    Ok(HostQuota {
+        plan,
+        used: limit.and(used),
+        limit,
+        note: credit,
+    })
 }
 
 fn dropbox_direct(link: &str) -> String {
@@ -607,22 +685,15 @@ async fn mega_source(http: &Http, link: &str) -> Result<Source> {
             String::new(),
         ),
     };
-    let v: Value = http
-        .client
-        .post(format!(
-            "https://g.api.mega.co.nz/cs?id={}{query}",
-            crate::db::now()
-        ))
-        .json(&body)
-        .send()
-        .await?
-        .json()
-        .await?;
-    let first = v
-        .as_array()
-        .and_then(|a| a.first())
-        .cloned()
-        .unwrap_or(v.clone());
+    // Logged in, the download counts against the account's transfer quota
+    // (much larger on paid plans) instead of only this IP address's.
+    let sid = http.host_session(MEGA);
+    let mut first = mega_request(http, &body, &query, sid.as_deref()).await?;
+    if sid.is_some() && first.as_i64() == Some(ESID) {
+        // The session ended (logged out elsewhere, or expired): carry on
+        // without it rather than fail the download.
+        first = mega_request(http, &body, &query, None).await?;
+    }
     if let Some(code) = first.as_i64() {
         return Err(Error::other(mega_code(code)));
     }
@@ -639,7 +710,121 @@ async fn mega_source(http: &Http, link: &str) -> Result<Source> {
             key: *node.aes_key(),
             iv,
         }),
+        api_key: None,
     })
+}
+
+/// Host key for MEGA's session in `host_accounts` and [`Http::host_session`].
+pub const MEGA: &str = "mega";
+const ESID: i64 = -15;
+const EMFAREQUIRED: i64 = -26;
+
+/// Sent to the frontend when MEGA wants the account's 2FA code.
+pub const NEEDS_2FA: &str = "2FA code needed";
+
+async fn mega_request(http: &Http, body: &Value, query: &str, sid: Option<&str>) -> Result<Value> {
+    let sid = sid.map(|s| format!("&sid={s}")).unwrap_or_default();
+    let v: Value = http
+        .client
+        .post(format!(
+            "https://g.api.mega.co.nz/cs?id={}{sid}{query}",
+            crate::db::now()
+        ))
+        .json(body)
+        .send()
+        .await?
+        .json()
+        .await?;
+    Ok(v.as_array().and_then(|a| a.first()).cloned().unwrap_or(v))
+}
+
+/// Logs in to MEGA and returns the session ID. Only the session ID is
+/// kept: it's all a download needs to count against the account, and it
+/// holds none of the account's keys.
+pub async fn mega_login(
+    http: &Http,
+    email: &str,
+    password: &str,
+    code: Option<&str>,
+) -> Result<String> {
+    let mut client = mega_client(http)?;
+    let code = code.map(str::trim).filter(|c| !c.is_empty());
+    if let Err(e) = client.login(email.trim(), password, code).await {
+        return Err(match e {
+            mega::Error::MegaError { code: c } => match c as i64 {
+                EMFAREQUIRED => Error::other(NEEDS_2FA),
+                -9 => Error::other("MEGA: wrong email or password"),
+                -16 => Error::other("MEGA: this account is blocked"),
+                -6 | -4 => Error::other("MEGA: too many attempts; wait a while and try again"),
+                -7 | -2 if code.is_some() => Error::other("MEGA: wrong 2FA code"),
+                n => Error::other(format!("MEGA: login failed ({n})")),
+            },
+            e => mega_err(e),
+        });
+    }
+    let session = client.serialize_session().await.map_err(mega_err)?;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, session)
+        .map_err(|e| Error::other(format!("MEGA session: {e}")))?;
+    // [kind][16-byte key][session ID]
+    let sid = bytes
+        .get(17..)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::other("MEGA gave no session"))?;
+    Ok(base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        sid,
+    ))
+}
+
+/// The account's plan and transfer quota, for the Accounts page.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostQuota {
+    pub plan: String,
+    /// Bytes of transfer quota used and allowed (paid plans).
+    pub used: Option<u64>,
+    pub limit: Option<u64>,
+    /// Anything else worth showing (e.g. prepaid credit).
+    pub note: Option<String>,
+}
+
+pub async fn mega_quota(http: &Http, sid: &str) -> Result<HostQuota> {
+    let body = serde_json::json!([{"a": "uq", "xfer": 1, "pro": 1}]);
+    let v = mega_request(http, &body, "", Some(sid)).await?;
+    if let Some(code) = v.as_i64() {
+        return Err(Error::other(if code == ESID {
+            "the MEGA session has ended; log in again".to_string()
+        } else {
+            mega_code(code)
+        }));
+    }
+    let plan = match v["utype"].as_i64().unwrap_or(0) {
+        0 => "Free",
+        1 => "Pro I",
+        2 => "Pro II",
+        3 => "Pro III",
+        4 => "Pro Lite",
+        _ => "Pro",
+    }
+    .to_string();
+    let limit = v["mxfer"].as_u64().filter(|&n| n > 0);
+    let used = limit.and_then(|_| {
+        v["caxfer"]
+            .as_u64()
+            .map(|a| a + v["csxfer"].as_u64().unwrap_or(0))
+    });
+    Ok(HostQuota {
+        plan,
+        used,
+        limit,
+        note: None,
+    })
+}
+
+/// Ends the session on MEGA's side too (best effort).
+pub async fn mega_logout(http: &Http, sid: &str) {
+    let body = serde_json::json!([{"a": "sml"}]);
+    let _ = mega_request(http, &body, "", Some(sid)).await;
 }
 
 /// The picture MEGA keeps for a file (the larger preview where there is

@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type AccountInfo, type SiteInfo } from "../lib/api";
+import { api, NEEDS_2FA, type AccountInfo, type HostAccountInfo, type SiteInfo } from "../lib/api";
 import { useSites } from "../lib/site";
-import { formatRelative } from "../lib/media";
+import { formatBytes, formatRelative } from "../lib/media";
 import { notify } from "../components/Toasts";
 
 export function AccountsPage() {
   const sites = useSites();
   const accounts = useQuery({ queryKey: ["accounts"], queryFn: api.accounts });
+  const hosts = useQuery({ queryKey: ["hostAccounts"], queryFn: api.hostAccounts });
   return (
     <div className="page">
       <header className="page-head">
@@ -21,6 +22,17 @@ export function AccountsPage() {
         {sites.data
           ?.filter((s) => s.enabled && s.supportsLogin)
           .map((s) => <AccountCard key={s.id} site={s} account={accounts.data?.find((a) => a.site === s.id)} />)}
+      </div>
+      <header className="page-head" style={{ marginTop: 28 }}>
+        <h2>File hosts</h2>
+        <p className="muted">
+          Links in posts to these hosts are downloaded with your account, so they use its plan and transfer quota
+          instead of the much smaller anonymous limits.
+        </p>
+      </header>
+      <div className="cards">
+        {hosts.data?.map((h) => <HostAccountCard key={h.host} account={h} />)}
+        {hosts.isLoading && <div className="muted">Loading…</div>}
       </div>
     </div>
   );
@@ -106,6 +118,134 @@ function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo 
           <button className="btn primary" disabled={!user || !pass || login.isPending}>
             {login.isPending ? "Logging in…" : "Log in"}
           </button>
+        </form>
+      )}
+    </section>
+  );
+}
+
+function HostAccountCard({ account }: { account: HostAccountInfo }) {
+  const qc = useQueryClient();
+  const [user, setUser] = useState("");
+  const [pass, setPass] = useState("");
+  const [code, setCode] = useState("");
+  const [needsCode, setNeedsCode] = useState(false);
+  const refresh = () => qc.invalidateQueries({ queryKey: ["hostAccounts"] });
+  const login = useMutation({
+    mutationFn: () => api.hostLogin(account.host, user, pass, needsCode ? code : undefined),
+    onSuccess: () => {
+      setPass("");
+      setCode("");
+      setNeedsCode(false);
+      notify(account.apiKey ? `${account.label} API key saved` : `Logged in to ${account.label}`);
+      refresh();
+    },
+    onError: (e) => {
+      if (String(e).includes(NEEDS_2FA)) {
+        setNeedsCode(true);
+        return;
+      }
+      setCode("");
+      notify(String(e), "err");
+    },
+  });
+  const logout = useMutation({ mutationFn: () => api.hostLogout(account.host), onSuccess: refresh });
+  const q = account.quota;
+  return (
+    <section className="card">
+      <h2>{account.label}</h2>
+      {account.username ? (
+        <>
+          <p>
+            {account.apiKey ? "Using the API key of" : "Logged in as"} <b>{account.username}</b> (
+            {formatRelative(account.loggedInAt ?? 0)})
+          </p>
+          {q && (
+            <div className="muted small">
+              {q.plan} plan
+              {q.limit != null && ` · ${formatBytes(q.used ?? 0)} of ${formatBytes(q.limit)} transfer used`}
+              {q.note && ` · ${q.note}`}
+            </div>
+          )}
+          {account.quotaError && <div className="small err">{account.quotaError}</div>}
+          <button className="btn ghost" onClick={() => logout.mutate()} disabled={logout.isPending}>
+            {account.apiKey ? "Remove key" : "Log out"}
+          </button>
+        </>
+      ) : (
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            login.mutate();
+          }}
+        >
+          {account.apiKey ? (
+            <>
+              <input
+                placeholder="API key"
+                type="password"
+                value={pass}
+                onChange={(e) => setPass(e.target.value)}
+                autoComplete="off"
+              />
+              <div className="muted small">
+                Make one at pixeldrain.com → Account → API keys. Downloads then use your account's plan and credit.
+              </div>
+            </>
+          ) : (
+            <>
+              <input
+                placeholder="Email"
+                value={user}
+                onChange={(e) => setUser(e.target.value)}
+                autoComplete="username"
+                disabled={needsCode}
+              />
+              <input
+                placeholder="Password"
+                type="password"
+                value={pass}
+                onChange={(e) => setPass(e.target.value)}
+                autoComplete="current-password"
+                disabled={needsCode}
+              />
+              {needsCode && (
+                <input
+                  placeholder="6-digit code from your authenticator app"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  autoFocus
+                />
+              )}
+              <div className="muted small">
+                The password is sent to MEGA once and never stored; only the session is kept. Logging in can take a few
+                seconds (MEGA asks for a proof of work).
+              </div>
+            </>
+          )}
+          <button
+            className="btn primary"
+            disabled={
+              login.isPending || !pass || (!account.apiKey && !user) || (needsCode && code.length !== 6)
+            }
+          >
+            {login.isPending ? "Checking…" : account.apiKey ? "Save key" : needsCode ? "Verify code" : "Log in"}
+          </button>
+          {needsCode && (
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => {
+                setNeedsCode(false);
+                setCode("");
+              }}
+            >
+              Cancel
+            </button>
+          )}
         </form>
       )}
     </section>

@@ -120,6 +120,12 @@ a location you choose.
   has a tag filter with suggestions from the site's popular tags (Kemono, Coomer and cum.st;
   Pawchive's post feed can't be filtered by tag).
 - **Accounts**: log in to each site (Kemono, Coomer, cum.st and Pawchive).
+- **File host accounts** (Accounts → File hosts): log in to **MEGA** (email, password and the
+  6-digit 2FA code if the account has one) and add a **Pixeldrain** API key, so links in posts
+  download with your account's plan, transfer quota or credit instead of the anonymous limits. The
+  page shows each account's plan and transfer use. Only MEGA's session ID and the Pixeldrain key
+  are stored, never the MEGA password. MEGA logins need a short proof of work (MEGA's "hashcash"),
+  which the bundled copy of the `mega` crate in `src-tauri/vendor/mega` adds.
 - **Site favorites** (My creators → ★ Site favorites): favorite creators and posts from every site
   you're logged in to, in one list, re-read every few hours. Follow creators one at a time or all at
   once; once followed, a creator leaves the list. Favorite posts show their download state and can

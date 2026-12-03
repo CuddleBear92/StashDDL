@@ -26,6 +26,8 @@ pub struct Http {
     pub dl_client: reqwest::Client,
     db: Db,
     cookies: RwLock<HashMap<SiteId, String>>,
+    /// Logged-in sessions on file hosts (e.g. MEGA's session ID), by host key.
+    host_sessions: RwLock<HashMap<String, String>>,
     bases: RwLock<HashMap<SiteId, String>>,
     gates: HashMap<SiteId, tokio::sync::Mutex<Instant>>,
     /// Minimum pause between API requests, per site (ms).
@@ -63,6 +65,7 @@ impl Http {
             dl_client,
             db,
             cookies: RwLock::new(HashMap::new()),
+            host_sessions: RwLock::new(HashMap::new()),
             bases: RwLock::new(HashMap::new()),
             gates,
             min_interval_ms: SiteId::ALL
@@ -123,6 +126,22 @@ impl Http {
                 map.remove(&site);
             }
         }
+    }
+
+    pub fn set_host_session(&self, host: &str, session: Option<String>) {
+        let mut map = self.host_sessions.write();
+        match session {
+            Some(s) if !s.is_empty() => {
+                map.insert(host.to_string(), s);
+            }
+            _ => {
+                map.remove(host);
+            }
+        }
+    }
+
+    pub fn host_session(&self, host: &str) -> Option<String> {
+        self.host_sessions.read().get(host).cloned()
     }
 
     pub fn has_session(&self, site: SiteId) -> bool {

@@ -56,3 +56,13 @@ strip = true
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+
+# mega 0.8.0 plus MEGA's login proof of work (HTTP 402 hashcash); see vendor/mega/src/hashcash.rs.
+[patch.crates-io]
+mega = { path = "vendor/mega" }
+
+# MEGA's login proof of work hashes a few GB; keep it quick in debug builds too.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.mega]
+opt-level = 3

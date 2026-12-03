@@ -2756,8 +2756,6 @@ dependencies = [
 [[package]]
 name = "mega"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10db728cc90d3c1c6a723b594fa29222ff6d125cede15c06935d657dcc4563e8"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",

@@ -415,6 +415,28 @@ pub async fn login(core: S<'_>, site_id: String, username: String, password: Str
 }
 
 #[tauri::command]
+pub async fn host_accounts(core: S<'_>) -> Result<Vec<crate::core::HostAccountInfo>> {
+    core.host_accounts().await
+}
+
+#[tauri::command]
+pub async fn host_login(
+    core: S<'_>,
+    host: String,
+    username: String,
+    password: String,
+    code: Option<String>,
+) -> Result<()> {
+    core.host_login(&host, &username, &password, code.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn host_logout(core: S<'_>, host: String) -> Result<()> {
+    core.host_logout(&host).await
+}
+
+#[tauri::command]
 pub fn logout(core: S<'_>, site_id: String) -> Result<()> {
     core.logout(site(&site_id)?)
 }

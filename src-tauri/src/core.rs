@@ -99,6 +99,19 @@ pub struct AccountInfo {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HostAccountInfo {
+    pub host: String,
+    pub label: String,
+    /// Logs in with an API key instead of an email and password.
+    pub api_key: bool,
+    pub username: Option<String>,
+    pub logged_in_at: Option<i64>,
+    pub quota: Option<crate::external::HostQuota>,
+    pub quota_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IndexStatus {
     pub site: SiteId,
     pub creators: i64,
@@ -3144,6 +3157,12 @@ impl Core {
 
     pub fn restore_sessions(&self) -> Result<()> {
         let conn = self.db.conn()?;
+        let mut st = conn.prepare("SELECT host, session FROM host_accounts")?;
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (host, session) = row?;
+            self.http.set_host_session(&host, Some(session));
+        }
+        drop(st);
         let mut st = conn.prepare("SELECT site, cookies FROM accounts")?;
         for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (site, cookies) = row?;
@@ -3199,6 +3218,91 @@ impl Core {
             params![site.as_str(), username, cookies, now()],
         )?;
         self.http.set_cookies(site, Some(cookies));
+        Ok(())
+    }
+
+    // ---- file host accounts (MEGA, ...) --------------------------------------------
+
+    pub async fn host_accounts(&self) -> Result<Vec<HostAccountInfo>> {
+        use crate::external::{MEGA, PIXELDRAIN};
+        let mut out = Vec::new();
+        for (host, label, api_key) in [(MEGA, "MEGA", false), (PIXELDRAIN, "Pixeldrain", true)] {
+            let row: Option<(String, i64, String)> = self
+                .db
+                .conn()?
+                .query_row(
+                    "SELECT username, logged_in_at, session FROM host_accounts WHERE host = ?1",
+                    [host],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let mut info = HostAccountInfo {
+                host: host.into(),
+                label: label.into(),
+                api_key,
+                username: None,
+                logged_in_at: None,
+                quota: None,
+                quota_error: None,
+            };
+            if let Some((user, at, session)) = row {
+                info.username = Some(user);
+                info.logged_in_at = Some(at);
+                let quota = if host == MEGA {
+                    crate::external::mega_quota(&self.http, &session).await
+                } else {
+                    crate::external::pixeldrain_quota(&self.http, &session).await
+                };
+                match quota {
+                    Ok(q) => info.quota = Some(q),
+                    Err(e) => info.quota_error = Some(e.to_string()),
+                }
+            }
+            out.push(info);
+        }
+        Ok(out)
+    }
+
+    pub async fn host_login(
+        &self,
+        host: &str,
+        username: &str,
+        password: &str,
+        code: Option<&str>,
+    ) -> Result<()> {
+        let session = match host {
+            crate::external::MEGA => {
+                crate::external::mega_login(&self.http, username, password, code).await?
+            }
+            crate::external::PIXELDRAIN => password.trim().to_string(),
+            h => return Err(Error::other(format!("no login for {h}"))),
+        };
+        let username = match host {
+            crate::external::PIXELDRAIN => {
+                crate::external::pixeldrain_login(&self.http, &session).await?
+            }
+            _ => username.trim().to_string(),
+        };
+        self.db.conn()?.execute(
+            "INSERT INTO host_accounts (host, username, session, logged_in_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(host) DO UPDATE SET username = excluded.username, session = excluded.session,
+               logged_in_at = excluded.logged_in_at",
+            params![host, username, session, now()],
+        )?;
+        self.http.set_host_session(host, Some(session));
+        Ok(())
+    }
+
+    pub async fn host_logout(&self, host: &str) -> Result<()> {
+        if let Some(sid) = self.http.host_session(host) {
+            if host == crate::external::MEGA {
+                crate::external::mega_logout(&self.http, &sid).await;
+            }
+        }
+        self.db
+            .conn()?
+            .execute("DELETE FROM host_accounts WHERE host = ?1", [host])?;
+        self.http.set_host_session(host, None);
         Ok(())
     }
 

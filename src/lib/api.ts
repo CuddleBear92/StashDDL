@@ -383,6 +383,26 @@ export interface AccountInfo {
   loggedInAt: number | null;
 }
 
+export interface HostQuota {
+  plan: string;
+  used: number | null;
+  limit: number | null;
+  note: string | null;
+}
+
+export interface HostAccountInfo {
+  host: string;
+  label: string;
+  apiKey: boolean;
+  username: string | null;
+  loggedInAt: number | null;
+  quota: HostQuota | null;
+  quotaError: string | null;
+}
+
+/** The error text the backend sends when MEGA wants the 2FA code. */
+export const NEEDS_2FA = "2FA code needed";
+
 export interface IndexStatus {
   site: SiteId;
   creators: number;
@@ -490,6 +510,10 @@ export const api = {
   login: (siteId: SiteId, username: string, password: string) =>
     invoke<void>("login", { siteId, username, password }),
   logout: (siteId: SiteId) => invoke<void>("logout", { siteId }),
+  hostAccounts: () => invoke<HostAccountInfo[]>("host_accounts"),
+  hostLogin: (host: string, username: string, password: string, code?: string) =>
+    invoke<void>("host_login", { host, username, password, code: code || null }),
+  hostLogout: (host: string) => invoke<void>("host_logout", { host }),
   favorites: (siteId: SiteId) => invoke<Creator[]>("get_favorites", { siteId }),
   importFavorites: (siteId: SiteId, backfill: boolean) => invoke<number>("import_favorites", { siteId, backfill }),
 

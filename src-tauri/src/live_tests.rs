@@ -1350,3 +1350,33 @@ mod crosssite {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+mod mega_login {
+    use crate::db::Db;
+    use crate::http::Http;
+
+    #[tokio::test]
+    #[ignore]
+    async fn reports_a_wrong_password() {
+        let path = std::env::temp_dir().join(format!("sddl-mega-{}.db", std::process::id()));
+        let http = Http::new(Db::open(&path).unwrap()).unwrap();
+        let e = crate::external::mega_login(
+            &http,
+            "nobody.stashddl.test@example.com",
+            "not-the-password",
+            None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("wrong email or password"), "{e}");
+        // A made-up session is refused, not mistaken for a working one.
+        assert!(crate::external::mega_quota(&http, "bogus").await.is_err());
+
+        let e = crate::external::pixeldrain_login(&http, "00000000-0000-0000-0000-000000000000")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("API key is wrong"), "{e}");
+    }
+}

@@ -230,3 +230,11 @@ CREATE TABLE IF NOT EXISTS creator_links (
 CREATE INDEX IF NOT EXISTS library_files_by_post_id ON library_files (post_id, service);
 CREATE INDEX IF NOT EXISTS downloads_by_post_id ON downloads (post_id, service);
 CREATE INDEX IF NOT EXISTS library_posts_by_post_id ON library_posts (post_id, service);
+
+-- Logins on file hosts (MEGA, ...): only the session is kept, never the password.
+CREATE TABLE IF NOT EXISTS host_accounts (
+    host         TEXT PRIMARY KEY,
+    username     TEXT NOT NULL,
+    session      TEXT NOT NULL,
+    logged_in_at INTEGER NOT NULL
+);
