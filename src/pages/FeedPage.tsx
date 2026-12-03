@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useUrlState } from "../lib/urlState";
 import { useParams } from "react-router-dom";
-import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { api, isTextOnly, ref, uniquePages, type Post } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
 import { Switch } from "../components/Switch";
@@ -19,13 +19,23 @@ export function FeedPage() {
   const [search, setSearch] = useUrlState("q");
   const [q, setQ] = useState(search);
   const [sort, setSort] = useUrlState("sort");
+  const [tag, setTag] = useUrlState("tag");
+  const [tagText, setTagText] = useState(tag);
+  const siteTags = useQuery({
+    queryKey: ["siteTags", site],
+    queryFn: () => api.siteTags(site),
+    enabled: !!info?.hasTagFeed,
+    staleTime: 6 * 3600_000,
+  });
+  const tagFilter = info?.hasTagFeed ? tag : "";
   const [kindParam, setKind] = useUrlState("kind", "posts");
   const kind: "posts" | "dms" = kindParam === "dms" ? "dms" : "posts";
   const dms = kind === "dms" && !!info?.hasDms;
 
   const posts = useInfiniteQuery({
-    queryKey: ["feed", site, search, sort, dms],
-    queryFn: ({ pageParam }) => api.posts(site, { offset: pageParam, q: search || undefined, sort: sort || undefined, dms }),
+    queryKey: ["feed", site, search, sort, dms, tagFilter],
+    queryFn: ({ pageParam }) =>
+      api.posts(site, { offset: pageParam, q: search || undefined, sort: sort || undefined, dms, tag: tagFilter || undefined }),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
   });
@@ -59,9 +69,35 @@ export function FeedPage() {
           onSubmit={(e) => {
             e.preventDefault();
             setSearch(q.trim());
+            setTag(tagText.trim());
           }}
         >
           <input className="search" placeholder={dms ? "Search DMs (3+ characters)…" : "Search posts: title, post ID or date (3+ characters)…"} value={q} onChange={(e) => setQ(e.target.value)} />
+          {info?.hasTagFeed && !dms && (
+            <>
+              <input
+                className={`tag-input ${tag ? "active-filter" : ""}`}
+                list={`site-tags-${site}`}
+                placeholder="Tag…"
+                title="Only posts with this tag (pick one of the site's most used tags, or type any tag)"
+                value={tagText}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setTagText(v);
+                  // Picked from the list: apply right away.
+                  if (siteTags.data?.some((t) => t.tag === v)) setTag(v);
+                  if (!v) setTag("");
+                }}
+              />
+              <datalist id={`site-tags-${site}`}>
+                {siteTags.data?.map((t) => (
+                  <option key={t.tag} value={t.tag}>
+                    {t.label} ({t.count.toLocaleString()})
+                  </option>
+                ))}
+              </datalist>
+            </>
+          )}
           <button className="btn">Search</button>
           <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
           {site === "cumst" && (

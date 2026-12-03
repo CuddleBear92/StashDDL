@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{i, s, Creator, MediaFile, MediaKind, Page, Post, PostQuery, SiteId};
+use super::{
+    i, junk_tag, s, Creator, MediaFile, MediaKind, Page, Post, PostQuery, SiteId, TagCount,
+};
 use crate::error::{Error, Result};
 use crate::http::Http;
 
@@ -323,6 +325,48 @@ pub async fn profile(http: &Http, site: SiteId, service: &str, id: &str) -> Resu
     parse_creator(http, site, &v).ok_or(Error::NotFound)
 }
 
+fn tag_counts(v: &Value, count_key: &str) -> Vec<TagCount> {
+    v.get("tags")
+        .and_then(|a| a.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| {
+                    let tag = s(t, "slug")?;
+                    let label = s(t, "label").unwrap_or_else(|| tag.clone());
+                    (!junk_tag(&label)).then(|| TagCount {
+                        tag,
+                        label,
+                        count: i(t, count_key).unwrap_or(0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A creator's tags with post counts.
+pub async fn creator_tags(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    id: &str,
+) -> Result<Vec<TagCount>> {
+    let url = api(http, site, &format!("/{}/user/{}/tags", service, enc(id)));
+    let v = http
+        .get_json(site, &url, Some(Duration::from_secs(3600)))
+        .await?;
+    Ok(tag_counts(&v, "count"))
+}
+
+/// The site's most used tags.
+pub async fn site_tags(http: &Http, site: SiteId) -> Result<Vec<TagCount>> {
+    let url = api(http, site, "/tags?n=300");
+    let v = http
+        .get_json(site, &url, Some(Duration::from_secs(6 * 3600)))
+        .await?;
+    Ok(tag_counts(&v, "posts"))
+}
+
 pub async fn creator_posts(
     http: &Http,
     site: SiteId,
@@ -346,6 +390,7 @@ pub async fn creator_posts(
     push_param(&mut url, "q", q.q.as_deref());
     push_param(&mut url, "type", q.media_type.as_deref());
     push_param(&mut url, "sort", q.sort.as_deref());
+    push_param(&mut url, "tag", q.tag.as_deref());
     let v = http.get_json(site, &url, ttl).await?;
     Ok(post_page(http, site, &v, Some(id), q.offset, q.dms))
 }
@@ -361,6 +406,7 @@ pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post
     push_param(&mut url, "service", q.service.as_deref());
     push_param(&mut url, "type", q.media_type.as_deref());
     push_param(&mut url, "sort", q.sort.as_deref());
+    push_param(&mut url, "tag", q.tag.as_deref());
     let v = http
         .get_json(site, &url, Some(Duration::from_secs(300)))
         .await?;

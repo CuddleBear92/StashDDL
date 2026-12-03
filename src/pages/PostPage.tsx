@@ -325,9 +325,14 @@ export function PostPage() {
           {p.tags.length > 0 && (
             <div className="tags">
               {p.tags.map((t) => (
-                <span key={t} className="badge">
+                <Link
+                  key={t}
+                  className="badge tag-link"
+                  title={`${p.creatorName ?? "This creator"}'s posts tagged “${t}”`}
+                  to={`/c/${site}/${service}/${encodeURIComponent(creatorId)}?tag=${encodeURIComponent(t)}`}
+                >
                   #{t}
-                </span>
+                </Link>
               ))}
             </div>
           )}

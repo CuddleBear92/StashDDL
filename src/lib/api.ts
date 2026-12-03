@@ -18,6 +18,8 @@ export interface SiteInfo {
   enabled: boolean;
   hiddenServices: string[];
   defaultLimits: SiteLimits;
+  /** The site-wide feed filters by tag and lists the site's tags (not Pawchive). */
+  hasTagFeed: boolean;
   /** The site-wide post search honours the query (Pawchive's doesn't). */
   hasPostSearch: boolean;
 }
@@ -150,6 +152,21 @@ export interface PostQuery {
   service?: string;
   mediaType?: string;
   sort?: string;
+  /** Only posts with this tag. */
+  tag?: string;
+}
+
+/** A tag and how many posts have it. `tag` is what to filter by (cum.st: the slug). */
+export interface TagCount {
+  tag: string;
+  label: string;
+  count: number;
+}
+
+/** Does the post have this tag (by its filter value or its label)? */
+export function hasTag(p: Post, tag: TagCount | string): boolean {
+  const want = typeof tag === "string" ? [tag] : [tag.tag, tag.label];
+  return p.tags.some((t) => want.some((w) => w.localeCompare(t, undefined, { sensitivity: "accent" }) === 0));
 }
 
 export interface Settings {
@@ -431,6 +448,8 @@ export const api = {
     invoke<Page<Creator>>("search_creators", { siteId, query }),
   creator: (r: Ref) => invoke<Creator>("get_creator", r),
   creatorPosts: (r: Ref, query: PostQuery) => invoke<Page<Post>>("get_creator_posts", { ...r, query }),
+  creatorTags: (r: Ref) => invoke<TagCount[]>("creator_tags", r),
+  siteTags: (siteId: SiteId) => invoke<TagCount[]>("site_tags", { siteId }),
   posts: (siteId: SiteId, query: PostQuery) => invoke<Page<Post>>("get_posts", { siteId, query }),
   post: (r: Ref, postId: string) => invoke<Post>("get_post", { ...r, postId }),
   postStates: (r: Ref, postIds: string[]) =>

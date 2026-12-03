@@ -18,7 +18,9 @@ use std::time::Duration;
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use super::{i, s, ts, Creator, MediaFile, MediaKind, Page, Post, PostQuery, SiteId};
+use super::{
+    i, junk_tag, s, ts, Creator, MediaFile, MediaKind, Page, Post, PostQuery, SiteId, TagCount,
+};
 use crate::error::{Error, Result};
 use crate::http::Http;
 
@@ -191,15 +193,15 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
             .map(|t| strip_html(&t))
             .unwrap_or_default(),
     };
-    let tags = v
-        .get("tags")
-        .and_then(|t| t.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|t| t.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    let tags = match v.get("tags") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|t| t.as_str().map(str::to_string))
+            .collect(),
+        // Pawchive: a Postgres array literal, `{animation,"two words"}`.
+        Some(Value::String(t)) => pg_array(t),
+        _ => Vec::new(),
+    };
     let published = ts(v, "published");
     // A preview image (Pawchive "preview_only") still makes a good card cover.
     let cover_url = v
@@ -345,6 +347,72 @@ pub async fn public_id(
     Ok(s(&v, "public_id"))
 }
 
+/// `{a,"b c",d}` -> ["a", "b c", "d"].
+fn pg_array(t: &str) -> Vec<String> {
+    let inner = t.trim().trim_start_matches('{').trim_end_matches('}');
+    let (mut out, mut cur, mut quoted, mut escaped) = (Vec::new(), String::new(), false, false);
+    for c in inner.chars() {
+        match c {
+            _ if escaped => {
+                cur.push(c);
+                escaped = false;
+            }
+            '\\' => escaped = true,
+            '"' => quoted = !quoted,
+            ',' if !quoted => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out.into_iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && t != "NULL")
+        .collect()
+}
+
+fn tag_counts(v: &Value) -> Vec<TagCount> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| {
+                    let tag = s(t, "tag")?;
+                    (!junk_tag(&tag)).then(|| TagCount {
+                        label: tag.clone(),
+                        tag,
+                        count: i(t, "post_count").unwrap_or(0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A creator's tags with post counts.
+pub async fn creator_tags(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    id: &str,
+) -> Result<Vec<TagCount>> {
+    let url = api(http, site, &format!("/{}/user/{}/tags", service, enc(id)));
+    let v = http
+        .get_json(site, &url, Some(Duration::from_secs(3600)))
+        .await?;
+    Ok(tag_counts(&v))
+}
+
+/// The site's most used tags (Kemono and Coomer; Pawchive has none).
+pub async fn site_tags(http: &Http, site: SiteId) -> Result<Vec<TagCount>> {
+    let v = http
+        .get_json(
+            site,
+            &api(http, site, "/posts/tags"),
+            Some(Duration::from_secs(6 * 3600)),
+        )
+        .await?;
+    Ok(tag_counts(&v))
+}
+
 pub async fn creator_posts(
     http: &Http,
     site: SiteId,
@@ -360,6 +428,9 @@ pub async fn creator_posts(
     );
     if let Some(term) = q.q.as_deref().filter(|t| !t.trim().is_empty()) {
         url.push_str(&format!("&q={}", enc(term.trim())));
+    }
+    if let Some(tag) = q.tag.as_deref().filter(|t| !t.trim().is_empty()) {
+        url.push_str(&format!("&tag={}", enc(tag.trim())));
     }
     let v = match http.get_json(site, &url, ttl).await {
         Ok(v) => v,
@@ -392,6 +463,9 @@ pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post
     let mut url = api(http, site, &format!("/posts?o={}", q.offset));
     if let Some(term) = q.q.as_deref().filter(|t| !t.trim().is_empty()) {
         url.push_str(&format!("&q={}", enc(term.trim())));
+    }
+    if let Some(tag) = q.tag.as_deref().filter(|t| !t.trim().is_empty()) {
+        url.push_str(&format!("&tag={}", enc(tag.trim())));
     }
     let v = http
         .get_json(site, &url, Some(Duration::from_secs(300)))
@@ -590,6 +664,20 @@ pub async fn lookup_post(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pawchive_tags_are_a_postgres_array() {
+        assert_eq!(
+            super::pg_array("{animation,overwatch}"),
+            vec!["animation", "overwatch"]
+        );
+        assert_eq!(
+            super::pg_array(r#"{"two words","with \"quote\"",x}"#),
+            vec!["two words", "with \"quote\"", "x"]
+        );
+        assert!(super::pg_array("{}").is_empty());
+    }
+
     use super::*;
 
     #[test]

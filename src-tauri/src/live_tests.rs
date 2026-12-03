@@ -1269,4 +1269,84 @@ mod crosssite {
         assert!(has("cumst", "coomer", "belledelphine"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    /// Every site lists a creator's tags and filters their posts by one.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn tags_on_every_site() {
+        use crate::sites::PostQuery;
+        let tmp = std::env::temp_dir().join(format!("stashddl-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        use SiteId::*;
+        for (site, service, id) in [
+            (Pawchive, "patreon", "84167799"),
+            (Kemono, "patreon", "84167799"),
+            (Cumst, "patreon", "9728757"),
+            (Coomer, "onlyfans", "belledelphine"),
+        ] {
+            let tags = core.creator_tags(site, service, id).await.unwrap();
+            println!(
+                "{site:?}: {:?}",
+                tags.iter()
+                    .take(5)
+                    .map(|t| (&t.tag, t.count))
+                    .collect::<Vec<_>>()
+            );
+            if site == Coomer {
+                continue; // Belle's are scraping leftovers, all filtered out
+            }
+            let pick = tags.iter().min_by_key(|t| t.count).unwrap();
+            let q = PostQuery {
+                tag: Some(pick.tag.clone()),
+                ..Default::default()
+            };
+            let page = core
+                .creator_posts(site, service, id, &q, None)
+                .await
+                .unwrap();
+            println!(
+                "  tag {} -> {} posts, tags {:?}",
+                pick.tag,
+                page.items.len(),
+                page.items.first().map(|p| &p.tags)
+            );
+            assert!(!page.items.is_empty() && page.items.len() as i64 <= pick.count.max(1) + 1);
+            assert!(page.items.iter().all(|p| {
+                p.tags.iter().any(|t| {
+                    t.eq_ignore_ascii_case(&pick.label) || t.eq_ignore_ascii_case(&pick.tag)
+                })
+            }));
+        }
+        for site in [Kemono, Cumst] {
+            let t = core.site_tags(site).await.unwrap();
+            println!(
+                "{site:?} site tags: {:?}",
+                t.iter().take(5).map(|t| &t.label).collect::<Vec<_>>()
+            );
+            assert!(!t.is_empty());
+            let q = PostQuery {
+                tag: Some("overwatch".into()),
+                ..Default::default()
+            };
+            let page = core.posts(site, &q).await.unwrap();
+            assert!(
+                page.items
+                    .iter()
+                    .all(|p| p.tags.iter().any(|t| t.eq_ignore_ascii_case("overwatch"))),
+                "{site:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

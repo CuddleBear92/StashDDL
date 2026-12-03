@@ -731,6 +731,22 @@ pub async fn resolve_links(
     Ok(out)
 }
 
+#[tauri::command]
+pub async fn creator_tags(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<Vec<crate::sites::TagCount>> {
+    core.creator_tags(site(&site_id)?, &service, &creator_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn site_tags(core: S<'_>, site_id: String) -> Result<Vec<crate::sites::TagCount>> {
+    core.site_tags(site(&site_id)?).await
+}
+
 /// The same creator on the other sites that have them (matched by the
 /// platform's own ID).
 #[tauri::command]

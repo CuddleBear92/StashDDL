@@ -5,7 +5,7 @@ import { useGoUp } from "../lib/nav";
 import { Link, useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, isDm, isTextOnly, ref, uniquePages, type Post, type PostNav } from "../lib/api";
+import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type Post, type PostNav } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
 import { creatorPath, isSiteId, siteUrl, useSite, useSites } from "../lib/site";
 import { formatDate, formatRelative } from "../lib/media";
@@ -34,6 +34,7 @@ export function CreatorPage() {
   const [search, setSearch] = useUrlState("q");
   const [q, setQ] = useState(search);
   const [mediaType, setMediaType] = useUrlState("media");
+  const [tag, setTag] = useUrlState("tag");
 
   const qc = useQueryClient();
   const menu = useCreatorMenu();
@@ -75,9 +76,9 @@ export function CreatorPage() {
     staleTime: 300_000,
   });
   const posts = useInfiniteQuery({
-    queryKey: ["creatorPosts", site, service, creatorId, search, mediaType, kind],
+    queryKey: ["creatorPosts", site, service, creatorId, search, mediaType, kind, tag],
     queryFn: ({ pageParam }) =>
-      api.creatorPosts(r, { offset: pageParam, q: search || undefined, mediaType: mediaType || undefined, dms }),
+      api.creatorPosts(r, { offset: pageParam, q: search || undefined, mediaType: mediaType || undefined, dms, tag: tag || undefined }),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
   });
@@ -98,8 +99,19 @@ export function CreatorPage() {
   const onlineItems = uniquePages(posts.data?.pages, (p) => p.id);
   const onlineStates = usePostStates(onlineItems);
   const [hideText, setHideText] = usePersistent("hideTextOnly", false);
+  const tags = useQuery({
+    queryKey: ["creatorTags", site, service, creatorId],
+    queryFn: () => api.creatorTags(r),
+    enabled: !dms,
+    staleTime: 3600_000,
+  });
+  const tagInfo = tags.data?.find((t) => t.tag === tag);
   const shown = downloadedOnly
-    ? libItems.map((lp) => lp.post).filter((p) => !info?.hasDms || isDm(p.id) === dms)
+    ? libItems
+        .map((lp) => lp.post)
+        .filter((p) => !info?.hasDms || isDm(p.id) === dms)
+        // The site filters the online list; downloaded posts are filtered here.
+        .filter((p) => !tag || hasTag(p, tagInfo ?? tag))
     : onlineItems;
   // Downloaded posts have files on disk by definition, so the filter only
   // applies to the online list.
@@ -110,7 +122,7 @@ export function CreatorPage() {
   const active = downloadedOnly ? libPosts : posts;
   // Opened posts move through this same list when it's filtered; with only
   // "Hide text-only" on, through the site's order minus text-only posts.
-  const filtered = !!search || !!mediaType || downloadedOnly || dms;
+  const filtered = !!search || !!mediaType || !!tag || downloadedOnly || dms;
   const postNav: PostNav | undefined = filtered
     ? { ids: items.map((p) => p.id) }
     : hideText
@@ -233,6 +245,22 @@ export function CreatorPage() {
             </button>
           )}
         </form>
+        {!dms && (tags.data?.length || tag) ? (
+          <select
+            className={tag ? "active-filter" : ""}
+            value={tag}
+            onChange={(e) => setTag(e.target.value)}
+            title="Only posts with this tag (the creator's own tags)"
+          >
+            <option value="">All tags</option>
+            {tag && !tagInfo && <option value={tag}>{tag}</option>}
+            {tags.data?.map((t) => (
+              <option key={t.tag} value={t.tag}>
+                {t.label} ({t.count})
+              </option>
+            ))}
+          </select>
+        ) : null}
         <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
         <Switch
           checked={prefs.data?.skipPreviewGifs ?? false}

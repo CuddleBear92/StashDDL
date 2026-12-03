@@ -20,7 +20,7 @@ use crate::paths;
 use crate::settings::Settings;
 use crate::sites::{
     is_dm_id, kemono, onlyhaven, Creator, CreatorQuery, Family, MediaFile, MediaKind, Page, Post,
-    PostQuery, SiteId, SiteInfo, DM_PREFIX,
+    PostQuery, SiteId, SiteInfo, TagCount, DM_PREFIX,
 };
 use crate::storage::{self, Dirs};
 
@@ -472,6 +472,7 @@ impl Core {
                 has_dms: s.has_dms(),
                 default_limits: crate::settings::SiteLimits::default_for(*s),
                 has_post_search: s.has_post_search(),
+                has_tag_feed: s.has_tag_feed(),
             })
             .collect()
     }
@@ -905,13 +906,40 @@ impl Core {
         // The site's search only knows title/text words; an ID, a date or a
         // pasted folder name finds nothing there, so look in the stored posts.
         let term = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty());
-        if let Some(term) = term.filter(|_| page.items.is_empty() && q.offset == 0) {
+        let tagged = q.tag.as_deref().is_some_and(|t| !t.trim().is_empty());
+        if let Some(term) = term.filter(|_| page.items.is_empty() && q.offset == 0 && !tagged) {
             let local = self.search_stored_posts(site, Some((service, id)), term, 0)?;
             if !local.items.is_empty() {
                 return Ok(local);
             }
         }
         Ok(page)
+    }
+
+    /// A creator's tags, most used first.
+    pub async fn creator_tags(
+        &self,
+        site: SiteId,
+        service: &str,
+        id: &str,
+    ) -> Result<Vec<TagCount>> {
+        let mut tags = match site.family() {
+            Family::Kemono => kemono::creator_tags(&self.http, site, service, id).await?,
+            Family::OnlyHaven => onlyhaven::creator_tags(&self.http, site, service, id).await?,
+        };
+        tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label)));
+        Ok(tags)
+    }
+
+    /// The site's most used tags (none for sites without a tag feed).
+    pub async fn site_tags(&self, site: SiteId) -> Result<Vec<TagCount>> {
+        if !site.has_tag_feed() {
+            return Ok(Vec::new());
+        }
+        match site.family() {
+            Family::Kemono => kemono::site_tags(&self.http, site).await,
+            Family::OnlyHaven => onlyhaven::site_tags(&self.http, site).await,
+        }
     }
 
     pub async fn posts(&self, site: SiteId, q: &PostQuery) -> Result<Page<Post>> {
@@ -938,7 +966,12 @@ impl Core {
         // Nothing from the site's search (an ID, a date, a pasted folder
         // name): try the stored posts.
         let page = match term {
-            Some(t) if page.items.is_empty() && q.offset == 0 && site.has_post_search() => {
+            Some(t)
+                if page.items.is_empty()
+                    && q.offset == 0
+                    && site.has_post_search()
+                    && q.tag.as_deref().is_none_or(|t| t.trim().is_empty()) =>
+            {
                 let local = self.search_stored_posts(site, None, t, 0)?;
                 if local.items.is_empty() {
                     page

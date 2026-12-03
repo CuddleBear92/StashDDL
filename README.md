@@ -115,6 +115,10 @@ a location you choose.
   downloaded a second time from another site (matched by SHA-256), and when a site's file servers
   are down a file is fetched from the same post on another site instead (checked against its
   SHA-256).
+- **Tags**: a creator page has a dropdown of that creator's tags (with post counts) that narrows
+  the current search, and tags on a post page open the creator filtered by that tag. The Posts page
+  has a tag filter with suggestions from the site's popular tags (Kemono, Coomer and cum.st;
+  Pawchive's post feed can't be filtered by tag).
 - **Accounts**: log in to each site (Kemono, Coomer, cum.st and Pawchive).
 - **Site favorites** (My creators → ★ Site favorites): favorite creators and posts from every site
   you're logged in to, in one list, re-read every few hours. Follow creators one at a time or all at

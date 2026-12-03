@@ -203,6 +203,8 @@ pub fn run() {
             commands::sync_subscription,
             commands::sync_all,
             commands::creator_counterparts,
+            commands::creator_tags,
+            commands::site_tags,
             commands::cross_follow_favorites,
             commands::get_accounts,
             commands::login,

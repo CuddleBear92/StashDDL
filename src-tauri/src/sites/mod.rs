@@ -134,6 +134,12 @@ impl SiteId {
         !matches!(self, SiteId::Pawchive)
     }
 
+    /// The site-wide post feed filters by tag and has a tag list (Pawchive's
+    /// doesn't; its creator pages do).
+    pub fn has_tag_feed(self) -> bool {
+        !matches!(self, SiteId::Pawchive)
+    }
+
     /// Has a login we know how to use.
     pub fn supports_login(self) -> bool {
         true
@@ -160,6 +166,7 @@ pub struct SiteInfo {
     pub hidden_services: Vec<String>,
     /// The site's post search covers all posts (Pawchive's ignores the query).
     pub has_post_search: bool,
+    pub has_tag_feed: bool,
     pub default_limits: crate::settings::SiteLimits,
 }
 
@@ -312,6 +319,25 @@ pub struct PostQuery {
     pub sort: Option<String>,
     /// List DMs instead of posts (sites with `has_dms`).
     pub dms: bool,
+    /// Only posts with this tag (a creator's tag, or a site-wide one).
+    pub tag: Option<String>,
+}
+
+/// A tag and how many posts have it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagCount {
+    /// What to filter by (cum.st: the slug).
+    pub tag: String,
+    /// How the site writes it.
+    pub label: String,
+    pub count: i64,
+}
+
+/// Tags that are scraping leftovers ("advertising</p>", "#") rather than tags.
+pub(crate) fn junk_tag(t: &str) -> bool {
+    let t = t.trim();
+    t.is_empty() || t.contains('<') || t.contains('>') || t.chars().all(|c| c == '#')
 }
 
 /// DMs are stored alongside posts with this prefix on their id.
