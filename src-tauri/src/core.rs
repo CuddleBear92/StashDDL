@@ -32,6 +32,10 @@ pub type Rt = tauri::test::MockRuntime;
 
 /// The Kemono creator list is refreshed when older than this.
 const INDEX_MAX_AGE: i64 = 24 * 3600;
+/// How long opening a post waits for the files it links to (MEGA, Drive...).
+const EXTRAS_TIME_LIMIT: Duration = Duration::from_secs(25);
+/// Stored for a link whose host didn't answer in time.
+const SLOW_HOST: &str = "the file host didn't answer in time";
 
 pub struct Core {
     pub app: AppHandle<Rt>,
@@ -1085,10 +1089,22 @@ impl Core {
         }
         let links = crate::external::find_links(p.html.as_deref().unwrap_or(""), &p.text);
         let mut found = Vec::new();
+        // The post opens after this at the latest, with whatever was listed;
+        // a host that's too slow is tried again a little later.
+        let deadline = tokio::time::Instant::now() + EXTRAS_TIME_LIMIT;
         for link in links {
-            match self.external_files(&link).await {
-                Ok(files) => found.extend(files),
-                Err(e) => log::info!("{link}: {e}"),
+            match tokio::time::timeout_at(deadline, self.external_files(&link)).await {
+                Ok(Ok(files)) => found.extend(files),
+                Ok(Err(e)) => log::info!("{link}: {e}"),
+                Err(_) => {
+                    log::info!("{link}: no answer in time");
+                    let _ = self.db.conn().map(|c| {
+                        c.execute(
+                            "INSERT OR REPLACE INTO external_links (link, files, error, fetched_at) VALUES (?1, NULL, ?2, ?3)",
+                            params![link, SLOW_HOST, now()],
+                        )
+                    });
+                }
             }
         }
         for f in crate::external::dedupe(found) {
@@ -1273,7 +1289,9 @@ impl Core {
                 (Some(f), _) if age < 7 * 24 * 3600 => {
                     return Ok(serde_json::from_str(&f).unwrap_or_default())
                 }
-                (_, Some(e)) if age < 6 * 3600 => return Err(Error::other(e)),
+                // Too slow last time: try again after a few minutes.
+                (_, Some(e)) if e == SLOW_HOST && age < 300 => return Err(Error::other(e)),
+                (_, Some(e)) if e != SLOW_HOST && age < 6 * 3600 => return Err(Error::other(e)),
                 _ => {}
             }
         }

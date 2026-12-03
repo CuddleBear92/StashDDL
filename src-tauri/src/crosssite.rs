@@ -373,6 +373,93 @@ impl Core {
     }
 }
 
+impl Core {
+    /// Match a few of "My creators" (followed or downloaded from) on the
+    /// other sites that aren't matched yet, so post states, downloads and the
+    /// fallback can use the links early. Called by the scheduler every
+    /// minute; returns how many lookups it made.
+    pub async fn link_my_creators(self: &Arc<Self>, batch: usize) -> usize {
+        let todo = match self.unlinked_creators(batch) {
+            Ok(t) => t,
+            Err(e) => {
+                log::warn!("linking creators: {e}");
+                return 0;
+            }
+        };
+        for (site, service, id, to) in &todo {
+            if let Err(e) = self.counterpart(*site, service, id, *to).await {
+                // A site error: look again in an hour, so the rest of the
+                // list isn't held up meanwhile.
+                log::info!(
+                    "linking {} {service} {id} on {}: {e}",
+                    site.as_str(),
+                    to.as_str()
+                );
+                let _ = self.db.conn().map(|c| {
+                    c.execute(
+                        "INSERT OR REPLACE INTO creator_links (site, service, creator_id, other_site, other_id, checked_at)
+                         VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
+                        params![site.as_str(), service, id, to.as_str(), now() - RETRY_MISSES_AFTER + 3600],
+                    )
+                });
+            }
+        }
+        todo.len()
+    }
+
+    /// (creator, other site) pairs of My creators with no stored match yet
+    /// (or a miss old enough to look again), at most `limit`.
+    fn unlinked_creators(&self, limit: usize) -> Result<Vec<(SiteId, String, String, SiteId)>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare(
+            "SELECT site, service, creator_id FROM subscriptions
+             UNION SELECT site, service, creator_id FROM library_posts",
+        )?;
+        let mine: Vec<(String, String, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut known = conn.prepare_cached(
+            "SELECT 1 FROM creator_links WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+             AND other_site = ?4 AND (other_id IS NOT NULL OR checked_at > ?5)",
+        )?;
+        let settings = self.settings();
+        let mut out = Vec::new();
+        for (site, service, id) in mine {
+            let Ok(site) = SiteId::parse(&site) else {
+                continue;
+            };
+            if !settings.site_enabled(site) || self.is_blacklisted(site, &service, &id) {
+                continue;
+            }
+            for to in sister_sites(site, &service) {
+                if !settings.site_enabled(to) {
+                    continue;
+                }
+                let stored = known
+                    .query_row(
+                        params![
+                            site.as_str(),
+                            service,
+                            id,
+                            to.as_str(),
+                            now() - RETRY_MISSES_AFTER
+                        ],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                if !stored {
+                    out.push((site, service.clone(), id.clone(), to));
+                    if out.len() >= limit {
+                        return Ok(out);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

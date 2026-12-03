@@ -530,7 +530,12 @@ fn dropbox_direct(link: &str) -> String {
 // ---- MEGA ------------------------------------------------------------------------
 
 fn mega_client(http: &Http) -> Result<mega::Client> {
+    // The defaults (10 retries, 10 s each) can hold a post up for minutes
+    // when MEGA is slow or rate-limiting.
     mega::Client::builder()
+        .max_retries(4)
+        .max_retry_delay(std::time::Duration::from_secs(3))
+        .timeout(Some(std::time::Duration::from_secs(15)))
         .build(http.client.clone())
         .map_err(|e| Error::other(format!("MEGA: {e}")))
 }

@@ -19,6 +19,7 @@ import { CreatorMenuProvider } from "./components/CreatorMenu";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { VersionBadge } from "./components/VersionBadge";
 import { ScrollRestorer } from "./components/ScrollRestorer";
+import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { place, reopen } from "./lib/nav";
 
 /** Follows stashddl:// links (link files in download folders) into the app. */
@@ -70,6 +71,7 @@ export function App() {
           <LinkOpener />
           <ScrollRestorer />
           <main className="content">
+            <PageErrorBoundary>
             <Routes>
               <Route path="/" element={<Navigate to={`/browse/${site}`} replace />} />
               <Route path="/browse/:site" element={<BrowsePage />} />
@@ -84,6 +86,7 @@ export function App() {
               <Route path="/library" element={<LibraryPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            </PageErrorBoundary>
           </main>
           <Toasts />
           <Notifier />

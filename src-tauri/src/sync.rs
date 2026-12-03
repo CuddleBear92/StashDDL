@@ -5,6 +5,9 @@ use std::time::Duration;
 
 use crate::core::Core;
 
+/// Creators matched on other sites per scheduler round (every minute).
+const LINK_BATCH: usize = 6;
+
 pub fn spawn_scheduler(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         // Give the UI a moment to come up before the first round of requests.
@@ -14,6 +17,8 @@ pub fn spawn_scheduler(core: Arc<Core>) {
             let force = first && core.settings().check_all_on_startup;
             first = false;
             run_due(&core, force).await;
+            // Match My creators on the other sites, a few at a time.
+            core.link_my_creators(LINK_BATCH).await;
             // Site favorites/bookmarks, every few hours per logged-in site.
             for site in core.favorites_due() {
                 let _ = core.refresh_favorites(site).await;

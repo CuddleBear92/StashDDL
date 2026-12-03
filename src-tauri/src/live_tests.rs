@@ -1210,4 +1210,63 @@ mod crosssite {
         assert_eq!(added, there.files.len() - 1);
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    /// My creators get matched on the other sites in the background.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn links_my_creators() {
+        use r2d2_sqlite::rusqlite::params;
+        let tmp = std::env::temp_dir().join(format!("stashddl-linkmine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db.clone(),
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let conn = db.conn().unwrap();
+        // Followed on Pawchive; downloaded from on cum.st.
+        conn.execute(
+            "INSERT INTO subscriptions (site, service, creator_id, name, auto_download, created_at) VALUES ('pawchive', 'patreon', '84167799', 'EVILBAKA', 1, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_posts (site, service, creator_id, post_id, file_count, updated_at) VALUES ('cumst', 'onlyfans', '39058172', '1', 1, ?1)",
+            params![0],
+        )
+        .unwrap();
+        drop(conn);
+        // Pawchive EVILBAKA -> Kemono, cum.st; cum.st Belle -> Coomer.
+        let mut rounds = 0;
+        while core.link_my_creators(2).await > 0 {
+            rounds += 1;
+            assert!(rounds < 5);
+        }
+        let conn = db.conn().unwrap();
+        let mut st = conn
+            .prepare(
+                "SELECT site, creator_id, other_site, other_id FROM creator_links ORDER BY 1, 3",
+            )
+            .unwrap();
+        let rows: Vec<(String, String, String, Option<String>)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        println!("{rows:#?}");
+        let has = |a: &str, b: &str, id: &str| {
+            rows.iter()
+                .any(|r| r.0 == a && r.2 == b && r.3.as_deref() == Some(id))
+        };
+        assert!(has("pawchive", "kemono", "84167799"));
+        assert!(has("pawchive", "cumst", "9728757"));
+        assert!(has("cumst", "coomer", "belledelphine"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
