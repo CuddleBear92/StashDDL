@@ -19,7 +19,7 @@ use crate::http::Http;
 use crate::paths;
 use crate::settings::Settings;
 use crate::storage::{self, Dirs};
-use crate::sites::{is_dm_id, DM_PREFIX, kemono, onlyhaven, Creator, CreatorQuery, Family, Page, Post, PostQuery, SiteId, SiteInfo};
+use crate::sites::{is_dm_id, DM_PREFIX, kemono, onlyhaven, Creator, CreatorQuery, Family, MediaFile, MediaKind, Page, Post, PostQuery, SiteId, SiteInfo};
 
 /// Tauri runtime; tests swap in the mock runtime.
 #[cfg(not(test))]
@@ -382,7 +382,7 @@ impl Core {
         Ok(s)
     }
 
-    fn emit_job(&self, kind: &str, key: String, message: String, done: bool) {
+    pub fn emit_job(&self, kind: &str, key: String, message: String, done: bool) {
         let _ = self.app.emit("job", JobEvent { kind, key, message, done });
     }
 
@@ -850,7 +850,97 @@ impl Core {
         if p.creator_name.is_none() {
             p.creator_name = self.local_creator(site, service, creator_id)?.map(|c| c.name);
         }
+        self.add_post_extras(&mut p).await;
         Ok(p)
+    }
+
+    /// Passwords from the post text, and files the post links to on other
+    /// hosts (MEGA, Google Drive, ...) added to its file list.
+    pub async fn add_post_extras(&self, p: &mut Post) {
+        p.passwords = crate::passwords::find(p.html.as_deref(), &p.text);
+        if !self.settings().download_external_links {
+            return;
+        }
+        let links = crate::external::find_links(p.html.as_deref().unwrap_or(""), &p.text);
+        let mut found = Vec::new();
+        for link in links {
+            match self.external_files(&link).await {
+                Ok(files) => found.extend(files),
+                Err(e) => log::info!("{link}: {e}"),
+            }
+        }
+        for f in crate::external::dedupe(found) {
+            if p.files.iter().any(|x| x.url == f.url) {
+                continue;
+            }
+            p.files.push(MediaFile {
+                kind: MediaKind::from_name(&f.name),
+                url: f.url,
+                alternates: vec![],
+                name: f.name,
+                thumb_url: None,
+                thumbhash: None,
+                sha256: None,
+                size: f.size,
+                width: None,
+                height: None,
+                duration_ms: None,
+            });
+        }
+    }
+
+    /// Passwords written in the post a downloaded file belongs to.
+    pub fn post_passwords_for_file(&self, library_id: i64) -> Result<Vec<String>> {
+        let conn = self.db.conn()?;
+        let key: Option<(String, String, String, String)> = conn
+            .query_row(
+                "SELECT site, service, creator_id, post_id FROM library_files WHERE id = ?1",
+                [library_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((site, service, creator_id, post_id)) = key else { return Ok(vec![]) };
+        let Ok(site) = SiteId::parse(&site) else { return Ok(vec![]) };
+        Ok(Self::cached_post_on(&conn, site, &service, &creator_id, &post_id)?
+            .map(|p| {
+                let mut found = crate::passwords::find(p.html.as_deref(), &p.text);
+                for pw in p.passwords {
+                    if !found.contains(&pw) {
+                        found.push(pw);
+                    }
+                }
+                found
+            })
+            .unwrap_or_default())
+    }
+
+    /// The files behind an external link, cached (a week; failures 6 hours).
+    async fn external_files(&self, link: &str) -> Result<Vec<crate::external::ExtFile>> {
+        let cached: Option<(Option<String>, Option<String>, i64)> = self
+            .db
+            .conn()?
+            .query_row("SELECT files, error, fetched_at FROM external_links WHERE link = ?1", [link], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        if let Some((files, error, at)) = cached {
+            let age = now() - at;
+            match (files, error) {
+                (Some(f), _) if age < 7 * 24 * 3600 => return Ok(serde_json::from_str(&f).unwrap_or_default()),
+                (_, Some(e)) if age < 6 * 3600 => return Err(Error::other(e)),
+                _ => {}
+            }
+        }
+        let result = crate::external::list(&self.http, link).await;
+        let (files, error) = match &result {
+            Ok(f) => (Some(serde_json::to_string(f)?), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        self.db.conn()?.execute(
+            "INSERT OR REPLACE INTO external_links (link, files, error, fetched_at) VALUES (?1, ?2, ?3, ?4)",
+            params![link, files, error, now()],
+        )?;
+        result
     }
 
     /// Download state for a batch of posts (for badges in grids). Based on the
@@ -1645,6 +1735,7 @@ impl Core {
                     cover_url: None,
                     unlisted_files: 0,
                     links: vec![],
+                    passwords: Vec::new(),
                 },
             };
             if post.creator_name.is_none() {
@@ -2408,6 +2499,7 @@ mod favorites_tests {
             cover_url: None,
             unlisted_files: 0,
             links: vec![],
+            passwords: Vec::new(),
         }
     }
 

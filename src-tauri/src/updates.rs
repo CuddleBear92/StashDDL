@@ -406,6 +406,7 @@ mod gate_tests {
             cover_url: None,
             unlisted_files: 0,
             links: vec![],
+            passwords: Vec::new(),
         };
         core.enqueue_post(&post, "Tester", 0).unwrap();
         let status = |name: &str| {

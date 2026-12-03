@@ -70,7 +70,26 @@ export interface Post {
   coverUrl: string | null;
   /** Files the listing couldn't represent (still media, not text). */
   unlistedFiles: number;
+  /** Archive passwords found in the post text. */
+  passwords?: string[];
 }
+
+/** Host label for files a post links to on another site (MEGA, Drive...). */
+export function externalHost(url: string): string | null {
+  const host = url.split("://")[1]?.split(/[/?#]/)[0]?.toLowerCase().replace(/^www\./, "") ?? "";
+  if (host === "mega.nz" || host === "mega.co.nz") return "MEGA";
+  if (host.endsWith("google.com")) return "Google Drive";
+  if (host.endsWith("catbox.moe")) return "catbox";
+  if (host.startsWith("pixeldrain.")) return "pixeldrain";
+  if (host.endsWith("dropbox.com") || host.endsWith("dropboxusercontent.com")) return "Dropbox";
+  return null;
+}
+
+export const isArchiveName = (name: string) => /\.(zip|7z|rar)$|\.7z\.\d+$|\.r\d\d$/i.test(name);
+
+export type ExtractOutcome =
+  | { status: "done"; dest: string; files: number; password: string | null }
+  | { status: "needsPassword"; tried: number };
 
 /** DMs are stored like posts, with this id prefix. */
 export const isDm = (id: string) => id.startsWith("dm-");
@@ -134,6 +153,8 @@ export interface Settings {
   siteLimits: Partial<Record<string, SiteLimits>>;
   /** Put a stashddl:// link file in each post and creator folder. */
   writeLinkFiles: boolean;
+  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain and Dropbox. */
+  downloadExternalLinks: boolean;
 }
 
 export interface SiteLimits {
@@ -435,6 +456,7 @@ export const api = {
       "resolve_links",
       { siteId, creatorId, urls },
     ),
+  extractArchive: (id: number, password?: string) => invoke<ExtractOutcome>("extract_archive", { id, password: password ?? null }),
   takePendingRoute: () => invoke<string | null>("take_pending_route"),
   favoritesStatus: () => invoke<FavoritesStatus[]>("favorites_status"),
   refreshFavorites: (siteId?: SiteId) => invoke<void>("refresh_favorites", { siteId: siteId ?? null }),

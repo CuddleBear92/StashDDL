@@ -493,6 +493,9 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
     if tokio::fs::metadata(&job.dest).await.is_ok_and(|m| m.len() > 0) {
         return Ok(()); // already there
     }
+    if crate::external::detect(&job.url).is_some() {
+        return run_external(core, job, cancel).await;
+    }
     let part = part_path(&job.dest);
     let mut hasher = job.sha256.as_ref().map(|_| Sha256::new());
     // How many bytes of the .part file `hasher` has seen.
@@ -659,6 +662,130 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
                     continue;
                 }
             }
+            return Err(Error::Unreachable(format!("connection keeps dropping ({reason}).")));
+        }
+        tokio::time::sleep(Duration::from_secs(1 + stalls as u64)).await;
+    }
+}
+
+/// A file on an external host (MEGA, Google Drive, ...): ask the host for a
+/// fresh direct link, then stream it like any other file, resuming where the
+/// .part file ends. MEGA data is decrypted on the way in.
+async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
+    let part = part_path(&job.dest);
+    let mut src = crate::external::source(&core.http, &job.url).await?;
+    let mut stalls: u32 = 0;
+    let mut refreshed = false;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::other("cancelled"));
+        }
+        let start = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+        if src.size.is_some_and(|s| s > 0 && start >= s) {
+            return finalize(job, &part, None).await;
+        }
+        let resp = match src.request(&core.http, start).send().await {
+            Ok(r) => r,
+            Err(e) if stalls < RECONNECTS => {
+                stalls += 1;
+                log::info!("download {}: {e}; retrying", job.id);
+                tokio::time::sleep(Duration::from_secs(2 * stalls as u64)).await;
+                continue;
+            }
+            Err(e) => return Err(Error::Unreachable(format!("the file host isn't reachable ({e})."))),
+        };
+        let status = resp.status();
+        if status.as_u16() == 509 {
+            return Err(Error::other("the host's download quota is used up for now (MEGA allows a few GB every few hours); it will be retried later"));
+        }
+        if status.as_u16() == 416 && start > 0 {
+            if src.size == Some(start) {
+                return finalize(job, &part, None).await;
+            }
+            let _ = tokio::fs::remove_file(&part).await;
+            continue;
+        }
+        if !status.is_success() {
+            // Links from these hosts expire: get a fresh one once.
+            if !refreshed {
+                refreshed = true;
+                src = crate::external::source(&core.http, &job.url).await?;
+                continue;
+            }
+            return Err(match status.as_u16() {
+                404 => Error::NotFound,
+                s => Error::Api { site: host_of(&src.url).into(), status: s, message: status.to_string() },
+            });
+        }
+        if resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/html")) {
+            return Err(Error::other("the host showed a web page instead of the file (not shared publicly, removed, or over its download limit)"));
+        }
+        // MEGA puts the range in the URL and answers 200; others answer 206.
+        let start = if src.range_in_path || status.as_u16() == 206 { start } else { 0 };
+        let total = src.size.map(|s| s as i64).or_else(|| resp.content_length().map(|l| (l + start) as i64));
+        core.db.conn()?.execute(
+            "UPDATE downloads SET total_bytes = COALESCE(?2, total_bytes), done_bytes = ?3, error = NULL WHERE id = ?1",
+            params![job.id, total, start as i64],
+        )?;
+        let _ = core.app.emit("download-status", job.id);
+        let file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(start > 0)
+            .truncate(start == 0)
+            .open(&part)
+            .await?;
+        let mut out = tokio::io::BufWriter::with_capacity(1 << 20, file);
+        let mut decrypt = src.mega.as_ref().map(|k| k.at(start));
+        let mut stream = resp.bytes_stream();
+        let mut done = start as i64;
+        let (mut last_emit, mut last_save) = (Instant::now(), Instant::now());
+        let mut window = (Instant::now(), done);
+        let mut dropped: Option<String> = None;
+        while let Some(chunk) = stream.next().await {
+            if cancel.load(Ordering::Relaxed) {
+                out.flush().await?;
+                return Err(Error::other("cancelled"));
+            }
+            let chunk = match chunk {
+                Ok(c) => c,
+                Err(e) => {
+                    dropped = Some(e.to_string());
+                    break;
+                }
+            };
+            match decrypt.as_mut() {
+                Some(d) => {
+                    let mut buf = chunk.to_vec();
+                    crate::external::decrypt(d, &mut buf);
+                    out.write_all(&buf).await?;
+                }
+                None => out.write_all(&chunk).await?,
+            }
+            done += chunk.len() as i64;
+            if last_emit.elapsed() >= Duration::from_millis(500) {
+                let secs = window.0.elapsed().as_secs_f64().max(0.001);
+                let speed = (done - window.1) as f64 / secs;
+                window = (Instant::now(), done);
+                last_emit = Instant::now();
+                let _ = core.app.emit("download-progress", Progress { id: job.id, done_bytes: done, total_bytes: total, speed });
+            }
+            if last_save.elapsed() >= Duration::from_secs(3) {
+                last_save = Instant::now();
+                let _ = core.db.conn().map(|c| c.execute("UPDATE downloads SET done_bytes = ?2 WHERE id = ?1", params![job.id, done]));
+            }
+        }
+        out.flush().await?;
+        drop(out);
+        if dropped.is_none() && total.is_some_and(|t| done < t) {
+            dropped = Some(format!("connection closed early ({done} of {} bytes)", total.unwrap_or(0)));
+        }
+        let Some(reason) = dropped else {
+            return finalize(job, &part, None).await;
+        };
+        stalls = if done as u64 > start { 0 } else { stalls + 1 };
+        log::info!("download {}: {reason}; resuming at {done} bytes (try {stalls})", job.id);
+        if stalls >= RECONNECTS {
             return Err(Error::Unreachable(format!("connection keeps dropping ({reason}).")));
         }
         tokio::time::sleep(Duration::from_secs(1 + stalls as u64)).await;
@@ -937,6 +1064,7 @@ mod flaky_server_tests {
             cover_url: None,
             unlisted_files: 0,
             links: vec![],
+            passwords: Vec::new(),
         };
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
 
@@ -1035,6 +1163,7 @@ mod library_tests {
             cover_url: None,
             unlisted_files: 0,
             links: vec![],
+            passwords: Vec::new(),
         }
     }
 
@@ -1279,6 +1408,7 @@ mod fallback_tests {
             cover_url: None,
             unlisted_files: 0,
             links: vec![],
+            passwords: Vec::new(),
         };
         let ids = vec!["p1".to_string()];
         let state = |core: &Core| core.post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids).unwrap()[0].clone();

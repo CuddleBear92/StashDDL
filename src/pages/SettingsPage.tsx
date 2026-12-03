@@ -113,6 +113,10 @@ export function SettingsPage() {
           <input type="checkbox" checked={s.writeLinkFiles} onChange={(e) => set("writeLinkFiles", e.target.checked)} />
           Put a link file in each post and creator folder (named by its ID) that opens it in StashDDL
         </label>
+        <label className="check">
+          <input type="checkbox" checked={s.downloadExternalLinks} onChange={(e) => set("downloadExternalLinks", e.target.checked)} />
+          Also download files a post links to on MEGA, Google Drive, catbox, pixeldrain and Dropbox
+        </label>
       </section>
 
       <section className="card">

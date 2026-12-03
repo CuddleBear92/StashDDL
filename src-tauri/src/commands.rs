@@ -592,3 +592,31 @@ pub async fn download_favorite_posts(core: S<'_>) -> Result<usize> {
 pub fn take_pending_route(pending: State<'_, crate::deeplink::Pending>) -> Option<String> {
     pending.0.lock().take()
 }
+
+/// Extract a downloaded archive next to itself, trying `password` (when
+/// given) and then the passwords found in its post.
+#[tauri::command]
+pub async fn extract_archive(core: S<'_>, id: i64, password: Option<String>) -> Result<crate::extract::Outcome> {
+    let core = core.inner().clone();
+    let dest = crate::media::dest_for_id(&core, id).ok_or(crate::error::Error::NotFound)?;
+    let mut passwords: Vec<String> = password.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    for p in core.post_passwords_for_file(id)? {
+        if !passwords.contains(&p) {
+            passwords.push(p);
+        }
+    }
+    let name = std::path::Path::new(&dest).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let key = format!("extract:{id}");
+    core.emit_job("extract", key.clone(), format!("Extracting {name}…"), false);
+    let path = std::path::PathBuf::from(&dest);
+    let result = tauri::async_runtime::spawn_blocking(move || crate::extract::extract(&path, &passwords))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?;
+    let msg = match &result {
+        Ok(crate::extract::Outcome::Done { files, .. }) => format!("Extracted {files} files from {name}"),
+        Ok(crate::extract::Outcome::NeedsPassword { .. }) => format!("{name} needs a password"),
+        Err(e) => format!("Couldn't extract {name}: {e}"),
+    };
+    core.emit_job("extract", key, msg, true);
+    result
+}

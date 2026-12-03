@@ -195,3 +195,11 @@ CREATE TABLE IF NOT EXISTS site_favorites (
     fetched_at INTEGER NOT NULL,
     PRIMARY KEY (site, kind, service, creator_id, post_id)
 ) WITHOUT ROWID;
+
+-- Files behind external links in posts (MEGA, Google Drive, catbox...), by link.
+CREATE TABLE IF NOT EXISTS external_links (
+    link       TEXT PRIMARY KEY,
+    files      TEXT,
+    error      TEXT,
+    fetched_at INTEGER NOT NULL
+);

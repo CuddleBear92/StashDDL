@@ -251,6 +251,9 @@ pub struct Post {
     /// Links the site already resolved to other posts (cum.st post detail).
     #[serde(default)]
     pub links: Vec<PostLink>,
+    /// Archive passwords found in the post text.
+    #[serde(default)]
+    pub passwords: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

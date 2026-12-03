@@ -3,6 +3,9 @@ mod core;
 mod db;
 mod deeplink;
 mod devalue;
+mod external;
+mod extract;
+mod passwords;
 mod download;
 mod error;
 mod health;
@@ -116,6 +119,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_sites,
             commands::take_pending_route,
+            commands::extract_archive,
             commands::get_settings,
             commands::save_settings,
             commands::search_creators,

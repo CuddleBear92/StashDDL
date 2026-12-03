@@ -39,6 +39,13 @@ minisign-verify = "0.2"
 base64 = "0.22"
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+mega = "0.8"
+aes = "0.8"
+ctr = "0.9"
+regex = "1"
+unrar = "0.5"
+zip = "9"
+sevenz-rust2 = { version = "0.27", features = ["deflate"] }
 
 [profile.release]
 codegen-units = 1

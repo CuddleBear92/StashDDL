@@ -74,6 +74,14 @@ a location you choose.
 
   A `post.json` with the title, text, tags, date and file list is written next to each post's files,
   which is handy for Stash scrapers.
+- **External file hosts**: files a post links to on MEGA (files and folders), Google Drive (files
+  and folders), catbox, pixeldrain and Dropbox are added to the post's files and downloaded with it,
+  with resume (MEGA files are decrypted while downloading). The same file linked on several hosts
+  is downloaded once, from the most direct host. Switch off in Settings.
+- **Archive passwords and extraction**: passwords written in a post ("Password: …") are shown on the
+  post page with a Copy button. Downloaded zip, 7z and rar archives (split `.partN.rar` sets too)
+  can be extracted from the post page into a folder next to the archive; the post's passwords are
+  tried automatically, and you're asked for one if none of them work. Extraction isn't automatic.
 - **Link files**: each post folder gets a `<post id>` link file and each creator folder a
   `<creator id>` one (`.url` on Windows, `.desktop` on Linux, `.webloc` on macOS). Double-click
   one to open that post or creator in StashDDL. They use `stashddl://` links:

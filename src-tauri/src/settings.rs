@@ -56,6 +56,9 @@ pub struct Settings {
     pub site_limits: HashMap<String, SiteLimits>,
     /// Put a `stashddl://` link file in each post and creator folder.
     pub write_link_files: bool,
+    /// Download files the post links to on MEGA, Google Drive, catbox,
+    /// pixeldrain and Dropbox.
+    pub download_external_links: bool,
 }
 
 /// How hard StashDDL may hit one site.
@@ -114,6 +117,7 @@ impl Default for Settings {
             auto_download_favorite_posts: false,
             site_limits: HashMap::new(),
             write_link_files: true,
+            download_external_links: true,
         }
     }
 }

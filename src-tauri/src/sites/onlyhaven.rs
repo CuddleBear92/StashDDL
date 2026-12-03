@@ -196,6 +196,7 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, creator_id: Option<&str>, is
                     .collect()
             })
             .unwrap_or_default(),
+        passwords: Vec::new(),
     })
 }
 

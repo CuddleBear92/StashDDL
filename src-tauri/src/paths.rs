@@ -199,6 +199,7 @@ mod tests {
             cover_url: None,
             unlisted_files: 0,
             links: vec![],
+            passwords: Vec::new(),
         }
     }
 

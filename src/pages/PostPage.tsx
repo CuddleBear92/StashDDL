@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, isDm, ref } from "../lib/api";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { api, externalHost, isArchiveName, isDm, ref, type LocalFile } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
 import { useTauriEvent } from "../lib/events";
@@ -169,6 +169,11 @@ export function PostPage() {
                     thumbhash={f.thumbhash}
                     fallback={<span className="file-icon">{f.kind === "video" ? "▶" : f.kind === "audio" ? "♪" : "📄"}</span>}
                   />
+                  {externalHost(f.url) && (
+                    <span className="badge accent host-badge" title={`Linked from the post, hosted on ${externalHost(f.url)}`}>
+                      {externalHost(f.url)}
+                    </span>
+                  )}
                   {localByUrl.has(f.url) &&
                     (localByUrl.get(f.url)!.quality ? (
                       <span className="badge warn local-badge" title="Only a lower-quality version could be downloaded">
@@ -190,6 +195,24 @@ export function PostPage() {
             </div>
           )}
 
+          {(p.passwords?.length ?? 0) > 0 && (
+            <div className="card passwords">
+              {p.passwords!.map((pw) => (
+                <div key={pw} className="row gap">
+                  <span>🔑 Password:</span>
+                  <code>{pw}</code>
+                  <button
+                    className="btn small"
+                    onClick={() => navigator.clipboard.writeText(pw).then(() => notify("Password copied"))}
+                  >
+                    Copy
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <Archives files={(local.data ?? []).filter((l) => isArchiveName(l.name))} />
+
           <PostBody html={html} text={p.text} site={site} creatorId={creatorId} />
           {p.tags.length > 0 && (
             <div className="tags">
@@ -205,6 +228,62 @@ export function PostPage() {
       {p && viewing != null && (
         <MediaViewer items={items} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />
       )}
+    </div>
+  );
+}
+
+/** Downloaded archives of a post, with Extract (using the post's passwords). */
+function Archives({ files }: { files: LocalFile[] }) {
+  const [busy, setBusy] = useState<number | null>(null);
+  const [done, setDone] = useState<Record<number, string>>({});
+  if (!files.length) return null;
+  const run = async (f: LocalFile, password?: string) => {
+    setBusy(f.id);
+    try {
+      const r = await api.extractArchive(f.id, password);
+      if (r.status === "done") {
+        setDone((d) => ({ ...d, [f.id]: r.dest }));
+        notify(`Extracted ${r.files} files${r.password ? " (password from the post)" : ""}`);
+      } else {
+        const pw = window.prompt(
+          r.tried
+            ? `None of the ${r.tried} password(s) in the post opened ${f.name}. Enter the password:`
+            : `${f.name} is password-protected. Enter the password:`,
+        );
+        if (pw) await run(f, pw);
+      }
+    } catch (e) {
+      notify(String(e), "err");
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="card archives">
+      <h3>Archives</h3>
+      {files.map((f) => (
+        <div key={f.id} className="row between gap archive-row">
+          <span className="ellipsis" title={f.dest}>
+            📦 {f.name} {f.size ? <span className="muted small">· {formatBytes(f.size)}</span> : null}
+          </span>
+          <span className="row gap">
+            {done[f.id] && (
+              <button className="btn small ghost" onClick={() => revealItemInDir(done[f.id])}>
+                Show folder
+              </button>
+            )}
+            <button className="btn small" disabled={busy !== null} onClick={() => run(f)}>
+              {busy === f.id ? (
+                <>
+                  <span className="spinner" /> Extracting…
+                </>
+              ) : (
+                "Extract"
+              )}
+            </button>
+          </span>
+        </div>
+      ))}
     </div>
   );
 }
