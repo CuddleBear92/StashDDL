@@ -9,6 +9,7 @@ import { useTauriEvent } from "../lib/events";
 import { formatBytes, kindFromName, localSrc } from "../lib/media";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { SourceIcon } from "../components/SourceIcon";
+import { notify } from "../components/Toasts";
 
 const TABS: { id: DownloadStatus | undefined; label: string }[] = [
   { id: undefined, label: "All" },
@@ -137,7 +138,16 @@ export function DownloadsPage() {
         </div>
       </div>
       {viewing != null && (
-        <MediaViewer items={playable} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />
+        <MediaViewer
+          items={playable}
+          index={viewing}
+          onIndex={setViewing}
+          onClose={() => setViewing(null)}
+          onDeleted={() => {
+            setViewing(null);
+            refresh();
+          }}
+        />
       )}
     </div>
   );
@@ -202,6 +212,18 @@ function Row({
         {r.status === "done" && (
           <button className="icon-btn" title="Show in folder" onClick={() => revealItemInDir(r.dest)}>
             📂
+          </button>
+        )}
+        {r.status === "done" && r.libraryId != null && (
+          <button
+            className="icon-btn danger-text"
+            title="Delete from disk and never download it again"
+            onClick={async () => {
+              if (!(await ask(`Delete “${r.name}” from disk?\n\nIt won't be downloaded again by post or bulk downloads.`))) return;
+              act(() => api.deleteLibraryFile(r.libraryId!).then(() => notify(`Deleted ${r.name}`)));
+            }}
+          >
+            🗑
           </button>
         )}
         <button className="icon-btn" title="Remove from list" onClick={() => act(() => api.removeDownload(r.id))}>

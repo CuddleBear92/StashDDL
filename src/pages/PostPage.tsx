@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ask } from "../lib/ask";
 import { ArchiveGlyph, FileIcon } from "../components/FileIcon";
 import { SITE_LABELS } from "../lib/site";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -17,6 +18,9 @@ import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { PostBody } from "../components/PostBody";
 import { notify } from "../components/Toasts";
 
+
+/** The skip reason the backend gives files the user deleted by hand. */
+const DELETED = "deleted by you";
 export function PostPage() {
   const params = useParams();
   const site = isSiteId(params.site) ? params.site : "kemono";
@@ -53,6 +57,22 @@ export function PostPage() {
     local.refetch();
     states.refetch();
   });
+  // After a file was deleted or allowed again: its file, the post's skip
+  // list and download state all change.
+  const refreshFiles = () => {
+    local.refetch();
+    states.refetch();
+    post.refetch();
+  };
+  const restore = async (url: string, name: string) => {
+    try {
+      await api.undeleteFile(site, service, creatorId, postId, url);
+      notify(`${name} can be downloaded again`);
+      refreshFiles();
+    } catch (e) {
+      notify(String(e), "err");
+    }
+  };
   const dl = useMutation({
     mutationFn: () => api.downloadPost(r, postId),
     onSuccess: (n) => {
@@ -102,10 +122,11 @@ export function PostPage() {
   // A post of one to three pictures or videos shows them large instead of
   // as a grid of small thumbnails.
   const skipped = useMemo(() => new Map((p?.skipped ?? []).map((x) => [x.url, x.reason])), [p]);
+  const isDeleted = (url: string) => skipped.get(url) === DELETED;
   const skipBadge = (url: string) =>
     skipped.has(url) && !localByUrl.has(url) ? (
       <span className="badge skip-badge local-badge" title={skipped.get(url)}>
-        Skipped
+        {isDeleted(url) ? "Deleted" : "Skipped"}
       </span>
     ) : null;
   const featured = !!p && p.files.length > 0 && p.files.length <= 3 && p.files.every((f) => f.kind === "image" || f.kind === "video");
@@ -261,6 +282,19 @@ export function PostPage() {
                   <FeaturedFile f={f} src={previewSrc(f)}>
                     {localByUrl.has(f.url) && <span className="badge ok local-badge">✓ local</span>}
                     {skipBadge(f.url)}
+                    {isDeleted(f.url) && !localByUrl.has(f.url) && (
+                      <span
+                        role="button"
+                        className="badge restore-overlay"
+                        title="Let post and bulk downloads fetch this file again"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void restore(f.url, f.name);
+                        }}
+                      >
+                        Allow download again
+                      </span>
+                    )}
                   </FeaturedFile>
                 </button>
               ))}
@@ -293,6 +327,19 @@ export function PostPage() {
                   {skipBadge(f.url)}
                   <div className="gallery-caption">
                     <span className="ellipsis" title={f.name}>{f.name}</span>
+                    {isDeleted(f.url) && !localByUrl.has(f.url) && (
+                      <span
+                        role="button"
+                        className="restore-link small"
+                        title="Let post and bulk downloads fetch this file again"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void restore(f.url, f.name);
+                        }}
+                      >
+                        Allow download again
+                      </span>
+                    )}
                     <span className="muted small">
                       {[formatDuration(f.durationMs), f.size ? formatBytes(f.size) : null, f.width && `${f.width}×${f.height}`]
                         .filter(Boolean)
@@ -320,7 +367,7 @@ export function PostPage() {
               ))}
             </div>
           )}
-          <Archives files={(local.data ?? []).filter((l) => isArchiveName(l.name))} />
+          <Archives files={(local.data ?? []).filter((l) => isArchiveName(l.name))} onDeleted={refreshFiles} />
 
           <PostBody html={html} text={p.text} site={site} creatorId={creatorId} />
           {p.tags.length > 0 && (
@@ -347,6 +394,7 @@ export function PostPage() {
           onClose={() => setViewing(null)}
           onPrevPost={newerId ? () => goPost(newerId, "newer", true) : undefined}
           onNextPost={olderId ? () => goPost(olderId, "older", true) : undefined}
+          onDeleted={refreshFiles}
         />
       )}
     </div>
@@ -403,7 +451,7 @@ function FileThumb({ f, src }: { f: MediaFile; src: string | null }) {
 }
 
 /** Downloaded archives of a post, with Extract (using the post's passwords). */
-function Archives({ files }: { files: LocalFile[] }) {
+function Archives({ files, onDeleted }: { files: LocalFile[]; onDeleted: () => void }) {
   const [busy, setBusy] = useState<number | null>(null);
   const [done, setDone] = useState<Record<number, string>>({});
   if (!files.length) return null;
@@ -440,6 +488,23 @@ function Archives({ files }: { files: LocalFile[] }) {
             {f.name} {f.size ? <span className="muted small">· {formatBytes(f.size)}</span> : null}
           </span>
           <span className="row gap">
+            <button
+              className="btn small ghost danger-text"
+              title="Delete from disk and never download it again"
+              disabled={busy !== null}
+              onClick={async () => {
+                if (!(await ask(`Delete “${f.name}” from disk?\n\nIt won't be downloaded again by post or bulk downloads.`))) return;
+                try {
+                  await api.deleteLibraryFile(f.id);
+                  notify(`Deleted ${f.name}`);
+                  onDeleted();
+                } catch (e) {
+                  notify(String(e), "err");
+                }
+              }}
+            >
+              Delete
+            </button>
             {done[f.id] && (
               <button className="btn small ghost" onClick={() => revealItemInDir(done[f.id])}>
                 Show folder

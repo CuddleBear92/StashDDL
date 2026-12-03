@@ -238,3 +238,19 @@ CREATE TABLE IF NOT EXISTS host_accounts (
     session      TEXT NOT NULL,
     logged_in_at INTEGER NOT NULL
 );
+
+-- Files the user deleted by hand: never downloaded again, in any post or
+-- bulk download. Matched by URL, or by SHA-256 for the same post on
+-- another site.
+CREATE TABLE IF NOT EXISTS deleted_files (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    url        TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    sha256     TEXT,
+    deleted_at INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id, post_id, url)
+);
+CREATE INDEX IF NOT EXISTS deleted_files_by_post ON deleted_files (post_id, service);

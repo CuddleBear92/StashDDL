@@ -1659,7 +1659,145 @@ impl Core {
             .creator_prefs(post.site, &post.service, &post.creator_id)
             .map(|p| p.skip_preview_gifs)
             .unwrap_or(false);
-        crate::variants::skipped(&post.files, self.settings().skip_lower_resolutions, gifs)
+        let mut out =
+            crate::variants::skipped(&post.files, self.settings().skip_lower_resolutions, gifs);
+        if let Ok(deleted) = self.deleted_in_post(post) {
+            for f in &post.files {
+                let sha = f
+                    .sha256
+                    .clone()
+                    .or_else(|| crate::download::sha_in_path(&f.url));
+                let gone = deleted.iter().any(|(site, url, h)| {
+                    (*site == post.site.as_str() && *url == f.url) || (h.is_some() && *h == sha)
+                });
+                if gone && !out.iter().any(|x| x.url == f.url) {
+                    out.push(crate::variants::SkippedFile {
+                        url: f.url.clone(),
+                        reason: "deleted by you".into(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// (site, url, sha256) of files deleted from this post, on any site
+    /// (the same platform post ID).
+    fn deleted_in_post(&self, post: &Post) -> Result<Vec<(String, String, Option<String>)>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT site, url, sha256 FROM deleted_files WHERE post_id = ?1 AND service = ?2",
+        )?;
+        let rows = st
+            .query_map(params![post.id, post.service], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Delete a downloaded file from disk and remember it, so no post or
+    /// bulk download fetches it again.
+    pub fn delete_library_file(&self, id: i64) -> Result<String> {
+        let conn = self.db.conn()?;
+        type Row = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+        );
+        let row: Option<Row> = conn
+            .query_row(
+                "SELECT site, service, creator_id, post_id, COALESCE(original_url, url), dest, name, sha256
+                 FROM library_files WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((site, service, creator_id, post_id, url, dest, name, sha)) = row else {
+            return Err(Error::NotFound);
+        };
+        match std::fs::remove_file(&dest) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::other(format!("could not delete {dest}: {e}"))),
+        }
+        let sha = sha.or_else(|| crate::download::sha_in_path(&url));
+        conn.execute(
+            "INSERT OR REPLACE INTO deleted_files
+               (site, service, creator_id, post_id, url, name, sha256, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![site, service, creator_id, post_id, url, name, sha, now()],
+        )?;
+        // Every copy of it from this post (an LQ stand-in and its original).
+        conn.execute(
+            "DELETE FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+               AND post_id = ?4 AND (id = ?5 OR url = ?6 OR original_url = ?6)",
+            params![site, service, creator_id, post_id, id, url],
+        )?;
+        conn.execute(
+            "DELETE FROM downloads WHERE dest = ?1
+               OR (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5 AND url = ?6)",
+            params![dest, site, service, creator_id, post_id, url],
+        )?;
+        // The post is complete with one file fewer.
+        conn.execute(
+            "UPDATE library_posts SET file_count = MAX(0, file_count - 1)
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+            params![site, service, creator_id, post_id],
+        )?;
+        log::info!("deleted {dest} by hand; it won't be downloaded again");
+        Ok(name)
+    }
+
+    /// Allow a file deleted by hand to be downloaded again.
+    pub fn undelete_file(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+        url: &str,
+    ) -> Result<()> {
+        let conn = self.db.conn()?;
+        let mut n = conn.execute(
+            "DELETE FROM deleted_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+               AND post_id = ?4 AND url = ?5",
+            params![site.as_str(), service, creator_id, post_id, url],
+        )?;
+        // Also when it was deleted from the same post on another site.
+        if n == 0 {
+            if let Some(h) = crate::download::sha_in_path(url) {
+                n = conn.execute(
+                    "DELETE FROM deleted_files WHERE post_id = ?1 AND service = ?2 AND sha256 = ?3",
+                    params![post_id, service, h],
+                )?;
+            }
+        }
+        if n == 0 {
+            return Ok(());
+        }
+        conn.execute(
+            "UPDATE library_posts SET file_count = file_count + 1
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+            params![site.as_str(), service, creator_id, post_id],
+        )?;
+        Ok(())
     }
 
     pub fn creator_prefs(

@@ -117,6 +117,23 @@ pub fn get_local_files(
 
 /// Open a finished download in the system's default app.
 #[tauri::command]
+pub fn delete_library_file(core: S<'_>, id: i64) -> Result<String> {
+    core.delete_library_file(id)
+}
+
+#[tauri::command]
+pub fn undelete_file(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    url: String,
+) -> Result<()> {
+    core.undelete_file(site(&site_id)?, &service, &creator_id, &post_id, &url)
+}
+
+#[tauri::command]
 pub fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: i64) -> Result<()> {
     use tauri_plugin_opener::OpenerExt;
     let dest = crate::media::dest_for_id(&core, id).ok_or(crate::error::Error::NotFound)?;

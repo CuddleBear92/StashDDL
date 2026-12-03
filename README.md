@@ -66,6 +66,11 @@ a location you choose.
   - Resume via HTTP Range, `.part` files, sha256 verification when the site provides a hash, and
     retries with backoff.
   - Per-file pause, resume and remove, plus pause-all, and clearing finished, failed or all entries.
+- **Deleting files**: delete a downloaded file from the viewer (Delete button or the Delete
+  key), the Downloads list (🗑) or a post's Archives list. It's removed from disk and remembered, so
+  no post or bulk download fetches it again, also from the same post on another site (matched by
+  SHA-256). The post shows it as **Deleted** and counts as complete without it; "Allow download
+  again" on the post page undoes this. Backspace closes the viewer.
 - **Library**: every fully downloaded file is recorded in a library that's separate from the
   download queue, so clearing the queue or restarting never forgets what's on disk. Posts show
   **✓ saved** when every file is on disk, **◐ 2/5** when only some are, or **⏳ queued**. Files deleted

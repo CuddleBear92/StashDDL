@@ -2,6 +2,8 @@ import { useEffect } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, type MediaKind } from "../lib/api";
 import { Thumb } from "./Thumb";
+import { notify } from "./Toasts";
+import { ask } from "../lib/ask";
 
 export interface ViewerItem {
   /** What the player loads: a media:// URL for local files, else the remote URL. */
@@ -25,18 +27,52 @@ interface Props {
   onPrevPost?: () => void;
   /** Past the last file: the next (older) post, opened at its first file. */
   onNextPost?: () => void;
+  /** After a downloaded file was deleted from disk here. */
+  onDeleted?: (item: ViewerItem) => void;
 }
 
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
-export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost }: Props) {
+export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted }: Props) {
   const f = items[index];
   const atStart = index <= 0;
   const atEnd = index >= items.length - 1;
   const prev = atStart ? onPrevPost : () => onIndex(index - 1);
   const next = atEnd ? onNextPost : () => onIndex(index + 1);
+  const canDelete = f?.localId != null && !!onDeleted;
+  const remove = async () => {
+    if (!f || f.localId == null || !onDeleted) return;
+    if (!(await ask(`Delete “${f.name}” from disk?\n\nIt won't be downloaded again by post or bulk downloads. You can allow it again from the post page.`)))
+      return;
+    try {
+      await api.deleteLibraryFile(f.localId);
+      notify(`Deleted ${f.name}`);
+      onDeleted(f);
+    } catch (e) {
+      notify(String(e), "err");
+    }
+  };
+  // Backspace closes the viewer (before the page's own Backspace, and
+  // before a focused video player can swallow it).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Backspace" || e.altKey || e.ctrlKey || e.metaKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [onClose]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
+      if (e.key === "Delete" && canDelete && !e.repeat) {
+        e.preventDefault();
+        void remove();
+        return;
+      }
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       // Holding an arrow doesn't run on into the next post.
       if (e.repeat && (e.key === "ArrowLeft" ? atStart : atEnd)) return;
@@ -46,7 +82,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [atStart, atEnd, next, prev, onClose]);
+  });
   if (!f) return null;
   return (
     <div className="viewer" onClick={onClose}>
@@ -75,6 +111,11 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         </button>
         {f.localId != null && <button onClick={() => api.openLocalFile(f.localId!)}>Open</button>}
         {f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
+        {canDelete && (
+          <button className="danger" title="Delete from disk and never download it again (Delete key)" onClick={() => void remove()}>
+            Delete
+          </button>
+        )}
         <button onClick={onClose}>Close</button>
       </div>
     </div>

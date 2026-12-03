@@ -148,6 +148,8 @@ pub fn run() {
             commands::get_post_download_states,
             commands::get_local_files,
             commands::open_local_file,
+            commands::delete_library_file,
+            commands::undelete_file,
             commands::open_local_folder,
             commands::external_picture,
             commands::site_icon,

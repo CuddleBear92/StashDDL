@@ -595,7 +595,7 @@ async fn other_site_url(core: &Arc<Core>, job: &Job) -> Option<String> {
 }
 
 /// `…/ab/cd/<sha256>.ext` -> the SHA-256.
-fn sha_in_path(url: &str) -> Option<String> {
+pub(crate) fn sha_in_path(url: &str) -> Option<String> {
     let stem = url
         .split(['?', '#'])
         .next()?

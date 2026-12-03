@@ -209,6 +209,11 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .viewer-bar > span { max-width: 50vw; }
 .viewer-bar button { background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 .viewer-bar button:disabled { opacity: .4; }
+.viewer-bar button.danger { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, var(--line)); }
+.danger-text { color: var(--err); }
+.restore-link { color: var(--accent); cursor: pointer; }
+.restore-link:hover { text-decoration: underline; }
+.restore-overlay { position: absolute; bottom: 8px; right: 8px; z-index: 1; cursor: pointer; background: var(--bg-2); border: 1px solid var(--accent); color: var(--accent); }
 
 /* ---- following ---- */
 .table { width: 100%; border-collapse: collapse; }

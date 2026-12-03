@@ -510,6 +510,9 @@ export const api = {
   login: (siteId: SiteId, username: string, password: string) =>
     invoke<void>("login", { siteId, username, password }),
   logout: (siteId: SiteId) => invoke<void>("logout", { siteId }),
+  deleteLibraryFile: (id: number) => invoke<string>("delete_library_file", { id }),
+  undeleteFile: (siteId: SiteId, service: string, creatorId: string, postId: string, url: string) =>
+    invoke<void>("undelete_file", { siteId, service, creatorId, postId, url }),
   hostAccounts: () => invoke<HostAccountInfo[]>("host_accounts"),
   hostLogin: (host: string, username: string, password: string, code?: string) =>
     invoke<void>("host_login", { host, username, password, code: code || null }),
