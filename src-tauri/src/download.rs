@@ -1393,6 +1393,7 @@ mod flaky_server_tests {
             unlisted_files: 0,
             links: vec![],
             passwords: Vec::new(),
+            skipped: Vec::new(),
         };
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
 
@@ -1499,6 +1500,7 @@ mod library_tests {
             unlisted_files: 0,
             links: vec![],
             passwords: Vec::new(),
+            skipped: Vec::new(),
         }
     }
 
@@ -1852,6 +1854,7 @@ mod fallback_tests {
             unlisted_files: 0,
             links: vec![],
             passwords: Vec::new(),
+            skipped: Vec::new(),
         };
         let ids = vec!["p1".to_string()];
         let state = |core: &Core| {

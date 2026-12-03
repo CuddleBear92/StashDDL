@@ -249,6 +249,7 @@ mod tests {
             unlisted_files: 0,
             links: vec![],
             passwords: Vec::new(),
+            skipped: Vec::new(),
         }
     }
 

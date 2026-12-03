@@ -59,6 +59,9 @@ pub struct Settings {
     /// Download files the post links to on MEGA, Google Drive, catbox,
     /// pixeldrain and Dropbox.
     pub download_external_links: bool,
+    /// When a post has the same video in several resolutions (names that
+    /// differ only by "1080p", "4K", ...), download only the highest.
+    pub skip_lower_resolutions: bool,
 }
 
 /// How hard StashDDL may hit one site.
@@ -126,6 +129,7 @@ impl Default for Settings {
             site_limits: HashMap::new(),
             write_link_files: true,
             download_external_links: true,
+            skip_lower_resolutions: true,
         }
     }
 }

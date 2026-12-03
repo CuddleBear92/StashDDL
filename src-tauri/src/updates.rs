@@ -444,6 +444,7 @@ mod gate_tests {
             unlisted_files: 0,
             links: vec![],
             passwords: Vec::new(),
+            skipped: Vec::new(),
         };
         core.enqueue_post(&post, "Tester", 0).unwrap();
         let status = |name: &str| {

@@ -123,6 +123,14 @@ a location you choose.
   own name, its host and its name on disk. MEGA files show MEGA's own preview picture before
   they're downloaded, and the Downloads page shows each file's source (site or file host) by its
   icon. Switch off in Settings.
+- **One copy of each video**: when a post has the same video in several resolutions (`Scene (1080).mp4`
+  and `Scene (4K).mp4`, `loop_720p` and `loop_2160p`, `[UHD]`, `1920x1080`...), only the highest is
+  downloaded. The names must be the same apart from the resolution (an `Alt` scene is its own video),
+  and videos whose lengths are known and differ are kept. Skipped files are dimmed on the post page,
+  with the reason. Switch off in Settings.
+- **Preview GIFs (per creator)**: some creators upload a small GIF preview next to every video. The
+  *Skip preview GIFs* switch on a creator's page leaves out GIFs uploaded to the site itself when
+  the post also has a video.
 - **Archive passwords and extraction**: passwords written in a post ("Password: …") are shown on the
   post page with a Copy button. Downloaded zip, 7z and rar archives (split `.partN.rar` sets too)
   can be extracted from the post page into a folder next to the archive; the post's passwords are

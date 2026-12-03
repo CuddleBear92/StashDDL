@@ -207,6 +207,15 @@ pub struct LibraryPost {
 }
 
 /// A finished download that still exists on disk, playable via `media://`.
+/// Per-creator choices.
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatorPrefs {
+    /// Leave out GIFs uploaded to the site in posts that have a video (some
+    /// animators add a small low-framerate preview of each one).
+    pub skip_preview_gifs: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalFile {
@@ -1038,13 +1047,21 @@ impl Core {
                 .map(|c| c.name);
         }
         self.add_post_extras(&mut p).await;
+        p.skipped = self.skip_list(&p);
         // Files found on other hosts count towards an already-downloaded
-        // post, so it shows as incomplete until they're downloaded too.
+        // post (so it shows as incomplete until they're downloaded too);
+        // skipped files don't.
         if let Ok(conn) = self.db.conn() {
             let _ = conn.execute(
                 "UPDATE library_posts SET file_count = ?5
-                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND file_count < ?5",
-                params![site.as_str(), service, creator_id, post_id, p.files.len() as i64],
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+                params![
+                    site.as_str(),
+                    service,
+                    creator_id,
+                    post_id,
+                    (p.files.len() - p.skipped.len()) as i64
+                ],
             );
         }
         Ok(p)
@@ -1500,6 +1517,93 @@ impl Core {
         Ok(())
     }
 
+    /// Files of a post that won't be downloaded: lower resolutions of the
+    /// same video (setting), preview GIFs (per creator).
+    pub fn skip_list(&self, post: &Post) -> Vec<crate::variants::SkippedFile> {
+        let gifs = self
+            .creator_prefs(post.site, &post.service, &post.creator_id)
+            .map(|p| p.skip_preview_gifs)
+            .unwrap_or(false);
+        crate::variants::skipped(&post.files, self.settings().skip_lower_resolutions, gifs)
+    }
+
+    pub fn creator_prefs(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+    ) -> Result<CreatorPrefs> {
+        Ok(self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT skip_preview_gifs FROM creator_prefs WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                params![site.as_str(), service, creator_id],
+                |r| Ok(CreatorPrefs { skip_preview_gifs: r.get(0)? }),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Save a creator's choices. Downloaded posts' file counts follow, so
+    /// "downloaded" means everything that's still wanted.
+    pub fn set_creator_prefs(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        prefs: &CreatorPrefs,
+    ) -> Result<()> {
+        let before = self.creator_prefs(site, service, creator_id)?;
+        let conn = self.db.conn()?;
+        conn.execute(
+            "INSERT INTO creator_prefs (site, service, creator_id, skip_preview_gifs) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(site, service, creator_id) DO UPDATE SET skip_preview_gifs = excluded.skip_preview_gifs",
+            params![site.as_str(), service, creator_id, prefs.skip_preview_gifs],
+        )?;
+        if before.skip_preview_gifs == prefs.skip_preview_gifs {
+            return Ok(());
+        }
+        let ids: Vec<String> = conn
+            .prepare("SELECT post_id FROM library_posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3")?
+            .query_map(params![site.as_str(), service, creator_id], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        for id in ids {
+            let Some(p) = Self::cached_post_on(&conn, site, service, creator_id, &id)? else {
+                continue;
+            };
+            // The stored post may not list its MEGA/Drive files, so count
+            // only the preview GIFs and adjust by them.
+            let gifs = crate::variants::skipped(&p.files, false, true).len() as i64;
+            let has_video = gifs > 0
+                || !crate::external::find_links(p.html.as_deref().unwrap_or(""), &p.text)
+                    .is_empty();
+            let n = if gifs > 0 {
+                gifs
+            } else if has_video {
+                p.files
+                    .iter()
+                    .filter(|f| {
+                        f.name.to_ascii_lowercase().ends_with(".gif")
+                            && crate::external::detect(&f.url).is_none()
+                    })
+                    .count() as i64
+            } else {
+                0
+            };
+            if n == 0 {
+                continue;
+            }
+            let delta = if prefs.skip_preview_gifs { -n } else { n };
+            conn.execute(
+                "UPDATE library_posts SET file_count = MAX(0, file_count + ?5)
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+                params![site.as_str(), service, creator_id, id, delta],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Is this file of the post already in the library and on disk?
     /// Matches by URL, or by content hash (URLs change when sites move).
     fn file_in_library(local: &[LocalFile], f: &crate::sites::MediaFile) -> bool {
@@ -1614,6 +1718,8 @@ impl Core {
         // Keep the post's data (title, files, dates) for the Library page,
         // independent of the download queue.
         self.store_posts(std::slice::from_ref(post))?;
+        let skip = self.skip_list(post);
+        let wanted = (post.files.len() - skip.len()) as i64;
         let mut conn = self.db.conn()?;
         let local =
             self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
@@ -1625,7 +1731,7 @@ impl Core {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(site, service, creator_id, post_id)
                  DO UPDATE SET file_count = excluded.file_count, updated_at = excluded.updated_at",
-                params![post.site.as_str(), post.service, post.creator_id, post.id, post.files.len() as i64, now()],
+                params![post.site.as_str(), post.service, post.creator_id, post.id, wanted, now()],
             )?;
             let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO downloads
@@ -1642,6 +1748,9 @@ impl Core {
             )?;
             let count = post.files.len();
             for (idx, f) in post.files.iter().enumerate() {
+                if skip.iter().any(|x| x.url == f.url) {
+                    continue; // a lower resolution of another file, or a preview GIF
+                }
                 if Self::file_in_library(&local, f) {
                     continue; // already downloaded (possibly under an older folder layout)
                 }
@@ -2353,6 +2462,7 @@ impl Core {
                     unlisted_files: 0,
                     links: vec![],
                     passwords: Vec::new(),
+                    skipped: Vec::new(),
                 },
             };
             if post.creator_name.is_none() {
@@ -2518,7 +2628,7 @@ impl Core {
         // Files per post: what we queued (exact) or what the cached list shows.
         let mut per_post: HashMap<String, i64> = HashMap::new();
         let mut counts = conn.prepare_cached(
-            "SELECT p.id, MAX(COALESCE(lp.file_count, 0), json_array_length(p.data, '$.files'))
+            "SELECT p.id, COALESCE(lp.file_count, json_array_length(p.data, '$.files'))
              FROM posts p LEFT JOIN library_posts lp
                ON lp.site = p.site AND lp.service = p.service AND lp.creator_id = p.creator_id AND lp.post_id = p.id
              WHERE p.site = ?1 AND p.service = ?2 AND p.creator_id = ?3",
@@ -3303,6 +3413,7 @@ mod favorites_tests {
             unlisted_files: 0,
             links: vec![],
             passwords: Vec::new(),
+            skipped: Vec::new(),
         }
     }
 

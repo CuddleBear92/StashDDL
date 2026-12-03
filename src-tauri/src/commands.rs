@@ -125,6 +125,27 @@ pub fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: 
         .map_err(|e| crate::error::Error::other(e.to_string()))
 }
 
+#[tauri::command]
+pub fn creator_prefs(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<crate::core::CreatorPrefs> {
+    core.creator_prefs(site(&site_id)?, &service, &creator_id)
+}
+
+#[tauri::command]
+pub fn set_creator_prefs(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    prefs: crate::core::CreatorPrefs,
+) -> Result<()> {
+    core.set_creator_prefs(site(&site_id)?, &service, &creator_id, &prefs)
+}
+
 /// The site's icon URL (load it through the thumb cache).
 #[tauri::command]
 pub async fn site_icon(core: S<'_>, site_id: String) -> Result<Option<String>> {

@@ -47,6 +47,16 @@ export function CreatorPage() {
     },
   });
   const creator = useQuery({ queryKey: ["creator", site, service, creatorId], queryFn: () => api.creator(r) });
+  const prefs = useQuery({ queryKey: ["creatorPrefs", site, service, creatorId], queryFn: () => api.creatorPrefs(r) });
+  const setPrefs = useMutation({
+    mutationFn: (p: { skipPreviewGifs: boolean }) => api.setCreatorPrefs(r, p),
+    onSuccess: () => {
+      for (const key of ["creatorPrefs", "post", "postStates", "libraryPosts", "creatorLibraryPosts", "libraryCreators", "subscriptionStats"]) {
+        qc.invalidateQueries({ queryKey: [key] });
+      }
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
   // Posts or DMs (sites that publish DMs, e.g. cum.st).
   const [kindParam, setKind] = useUrlState("kind", "posts");
   const kind: "posts" | "dms" = kindParam === "dms" ? "dms" : "posts";
@@ -204,6 +214,12 @@ export function CreatorPage() {
           )}
         </form>
         <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
+        <Switch
+          checked={prefs.data?.skipPreviewGifs ?? false}
+          onChange={(v) => setPrefs.mutate({ skipPreviewGifs: v })}
+          label="Skip preview GIFs"
+          title="For this creator only: don't download GIFs uploaded to the site when the post also has a video (low-res previews of it)"
+        />
         <Switch
           checked={downloadedOnly}
           onChange={setDownloadedOnly}

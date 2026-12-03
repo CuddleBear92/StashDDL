@@ -72,6 +72,19 @@ export interface Post {
   unlistedFiles: number;
   /** Archive passwords found in the post text. */
   passwords?: string[];
+  /** Files that won't be downloaded, each with the reason (a lower resolution of the same video, a preview GIF). */
+  skipped?: SkippedFile[];
+}
+
+export interface SkippedFile {
+  url: string;
+  reason: string;
+}
+
+/** Per-creator choices. */
+export interface CreatorPrefs {
+  /** Don't download the small site-hosted GIF previews this creator posts next to the videos. */
+  skipPreviewGifs: boolean;
 }
 
 /** Host label for files a post links to on another site (MEGA, Drive...). */
@@ -163,6 +176,7 @@ export interface Settings {
   writeLinkFiles: boolean;
   /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain and Dropbox. */
   downloadExternalLinks: boolean;
+  skipLowerResolutions: boolean;
 }
 
 export interface SiteLimits {
@@ -446,6 +460,8 @@ export const api = {
   blacklist: () => invoke<BlacklistEntry[]>("list_blacklist"),
   creatorFolder: (r: Ref) => invoke<string | null>("creator_folder", r),
   openCreatorFolder: (r: Ref) => invoke<void>("open_creator_folder", r),
+  creatorPrefs: (r: Ref) => invoke<CreatorPrefs>("creator_prefs", r),
+  setCreatorPrefs: (r: Ref, prefs: CreatorPrefs) => invoke<void>("set_creator_prefs", { ...r, prefs }),
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
   installUpdate: () => invoke<void>("install_update"),
   updateInstallNow: () => invoke<void>("update_install_now"),

@@ -250,6 +250,7 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
         next_id: s(v, "next"),
         id,
         passwords: Vec::new(),
+        skipped: Vec::new(),
     })
 }
 

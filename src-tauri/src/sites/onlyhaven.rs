@@ -232,6 +232,7 @@ fn parse_post(
             })
             .unwrap_or_default(),
         passwords: Vec::new(),
+        skipped: Vec::new(),
     })
 }
 

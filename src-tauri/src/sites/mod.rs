@@ -271,6 +271,10 @@ pub struct Post {
     /// Archive passwords found in the post text.
     #[serde(default)]
     pub passwords: Vec<String>,
+    /// Files that won't be downloaded (lower resolutions of the same video,
+    /// preview GIFs), with why. Set on the post page's copy.
+    #[serde(default)]
+    pub skipped: Vec<crate::variants::SkippedFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

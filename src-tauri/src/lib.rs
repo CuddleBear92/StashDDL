@@ -19,6 +19,7 @@ mod storage;
 mod sync;
 mod thumbs;
 mod updates;
+mod variants;
 
 use std::sync::Arc;
 
@@ -148,6 +149,8 @@ pub fn run() {
             commands::open_local_folder,
             commands::external_picture,
             commands::site_icon,
+            commands::creator_prefs,
+            commands::set_creator_prefs,
             commands::media_base,
             commands::storage_info,
             commands::set_portable,

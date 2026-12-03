@@ -203,3 +203,12 @@ CREATE TABLE IF NOT EXISTS external_links (
     error      TEXT,
     fetched_at INTEGER NOT NULL
 );
+
+-- Per-creator choices.
+CREATE TABLE IF NOT EXISTS creator_prefs (
+    site              TEXT NOT NULL,
+    service           TEXT NOT NULL,
+    creator_id        TEXT NOT NULL,
+    skip_preview_gifs INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;

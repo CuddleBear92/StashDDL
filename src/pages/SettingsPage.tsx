@@ -117,6 +117,10 @@ export function SettingsPage() {
           <input type="checkbox" checked={s.downloadExternalLinks} onChange={(e) => set("downloadExternalLinks", e.target.checked)} />
           Also download files a post links to on MEGA, Google Drive, catbox, pixeldrain and Dropbox
         </label>
+        <label className="check" title="Only when the file names are the same apart from the resolution (1080p, 4K, 720p, 2160p, UHD...) and the videos are the same length">
+          <input type="checkbox" checked={s.skipLowerResolutions} onChange={(e) => set("skipLowerResolutions", e.target.checked)} />
+          Skip lower resolutions when a post has the same video in a higher one (e.g. 1080p next to 4K)
+        </label>
       </section>
 
       <section className="card">

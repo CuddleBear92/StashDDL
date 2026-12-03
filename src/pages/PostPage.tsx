@@ -99,6 +99,13 @@ export function PostPage() {
   };
   // A post of one to three pictures or videos shows them large instead of
   // as a grid of small thumbnails.
+  const skipped = useMemo(() => new Map((p?.skipped ?? []).map((x) => [x.url, x.reason])), [p]);
+  const skipBadge = (url: string) =>
+    skipped.has(url) && !localByUrl.has(url) ? (
+      <span className="badge skip-badge local-badge" title={skipped.get(url)}>
+        Skipped
+      </span>
+    ) : null;
   const featured = !!p && p.files.length > 0 && p.files.length <= 3 && p.files.every((f) => f.kind === "image" || f.kind === "video");
   const postLink = (id: string) => `/p/${site}/${service}/${encodeURIComponent(creatorId)}/${encodeURIComponent(id)}`;
   // Newer/older posts: from the list the creator page showed (its search
@@ -191,6 +198,9 @@ export function PostPage() {
             </h1>
             <div className="muted">
               {formatDate(p.published)} · {p.files.length} files
+              {skipped.size > 0 && (
+                <span title={[...skipped.values()].join("\n")}> ({skipped.size} skipped)</span>
+              )}
               {st && (
                 <>
                   {" "}·{" "}
@@ -242,12 +252,13 @@ export function PostPage() {
               {p.files.map((f, i) => (
                 <button
                   key={f.url}
-                  className={`feature-item kind-${f.kind}`}
+                  className={`feature-item kind-${f.kind}${skipped.has(f.url) ? " skipped" : ""}`}
                   onClick={() => setViewing(i)}
                   title={f.name}
                 >
                   <FeaturedFile f={f} src={previewSrc(f)}>
                     {localByUrl.has(f.url) && <span className="badge ok local-badge">✓ local</span>}
+                    {skipBadge(f.url)}
                   </FeaturedFile>
                 </button>
               ))}
@@ -257,7 +268,12 @@ export function PostPage() {
           {p.files.length > 0 && !featured && (
             <div className="gallery">
               {p.files.map((f, i) => (
-                <button key={f.url} className={`gallery-item kind-${f.kind}`} onClick={() => setViewing(i)}>
+                <button
+                  key={f.url}
+                  className={`gallery-item kind-${f.kind}${skipped.has(f.url) ? " skipped" : ""}`}
+                  onClick={() => setViewing(i)}
+                  title={skipped.get(f.url)}
+                >
                   <FileThumb f={f} src={previewSrc(f)} />
                   {externalHost(f.url) && (
                     <span className="badge accent host-badge" title={`Linked from the post, hosted on ${externalHost(f.url)}`}>
@@ -272,6 +288,7 @@ export function PostPage() {
                     ) : (
                       <span className="badge ok local-badge">✓ local</span>
                     ))}
+                  {skipBadge(f.url)}
                   <div className="gallery-caption">
                     <span className="ellipsis" title={f.name}>{f.name}</span>
                     <span className="muted small">
