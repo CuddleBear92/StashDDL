@@ -49,8 +49,10 @@ zip = "9"
 sevenz-rust2 = { version = "0.27", features = ["deflate"] }
 
 [profile.release]
-codegen-units = 1
-lto = true
+# Thin LTO over 16 codegen units halves release build time (CI builds every
+# push) for a ~6 MB larger binary; full LTO with 1 unit took twice as long.
+codegen-units = 16
+lto = "thin"
 opt-level = 3
 strip = true
 
