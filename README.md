@@ -16,6 +16,7 @@
   <a href="https://github.com/CuddleBear92/StashDDL/actions/workflows/build.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/CuddleBear92/StashDDL/build.yml?style=flat-square&label=build"></a>
   <a href="https://github.com/CuddleBear92/StashDDL/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/CuddleBear92/StashDDL/ci.yml?style=flat-square&label=ci"></a>
   <a href="https://github.com/CuddleBear92/StashDDL/commits"><img alt="Last commit" src="https://img.shields.io/github/last-commit/CuddleBear92/StashDDL?style=flat-square"></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/github/license/CuddleBear92/StashDDL?style=flat-square"></a>
   <a href="https://github.com/CuddleBear92/StashDDL/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/CuddleBear92/StashDDL?style=flat-square"></a>
 </p>
 
@@ -288,3 +289,7 @@ or both in `StashDDL-data/` next to the app in portable mode.
   try every server for each file, then stay queued with a "Retrying automatically" note and back off
   up to 30 minutes between tries, for about a day. They pick up again on their own when the servers
   return, and failed ones can be retried from the Downloads page.
+
+## License
+
+[MIT](LICENSE) © 2026 CuddleBear92

@@ -3,6 +3,7 @@ name = "stashddl"
 version = "0.1.0"
 description = "Download manager and follow/sync tool for Kemono-family sites"
 authors = ["CuddleBear92"]
+license = "MIT"
 edition = "2021"
 rust-version = "1.85"
 
