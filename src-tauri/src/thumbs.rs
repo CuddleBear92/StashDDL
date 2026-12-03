@@ -15,6 +15,16 @@ use crate::core::Core;
 
 const MAX_BYTES: usize = 25 * 1024 * 1024;
 
+/// Icons of the external file hosts, shown next to downloads. (The sites'
+/// own icons are on their own hosts, which are allowed anyway.)
+const HOST_ICONS: [&str; 5] = [
+    "https://mega.nz/favicon.ico",
+    "https://drive.google.com/favicon.ico",
+    "https://catbox.moe/favicon.ico",
+    "https://pixeldrain.com/favicon.ico",
+    "https://www.dropbox.com/favicon.ico",
+];
+
 fn cache_path(dir: &Path, url: &str) -> PathBuf {
     let key = hex::encode(Sha256::digest(url.as_bytes()));
     dir.join(&key[..2]).join(&key)
@@ -27,6 +37,7 @@ fn sniff(b: &[u8]) -> &'static str {
         [b'G', b'I', b'F', ..] => "image/gif",
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
         [_, _, _, _, b'f', b't', b'y', b'p', b'a', b'v', b'i', b'f', ..] => "image/avif",
+        [0, 0, 1, 0, ..] => "image/x-icon",
         _ if b.starts_with(b"<svg") || b.starts_with(b"<?xml") => "image/svg+xml",
         _ => "application/octet-stream",
     }
@@ -53,7 +64,9 @@ pub async fn handle(core: Arc<Core>, req: Request<Vec<u8>>) -> Response<Vec<u8>>
         Ok(u) => u.into_owned(),
         Err(_) => return respond(StatusCode::BAD_REQUEST, b"bad url".to_vec()),
     };
-    if !url.starts_with("https://") || !core.http.is_known_host(&url) {
+    if !url.starts_with("https://")
+        || !(core.http.is_known_host(&url) || HOST_ICONS.contains(&url.as_str()))
+    {
         return respond(StatusCode::FORBIDDEN, b"host not allowed".to_vec());
     }
     let path = cache_path(&core.thumbs_dir, &url);

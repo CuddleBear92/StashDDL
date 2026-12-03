@@ -637,6 +637,30 @@ async fn mega_source(http: &Http, link: &str) -> Result<Source> {
     })
 }
 
+/// The picture MEGA keeps for a file (the larger preview where there is
+/// one, else the small thumbnail), as JPEG bytes. MEGA makes these for
+/// images and videos when they're uploaded from its apps.
+pub async fn mega_picture(http: &Http, link: &str) -> Result<Option<Vec<u8>>> {
+    let client = mega_client(http)?;
+    let (root, child) = mega_parts(link);
+    let nodes = client.fetch_public_nodes(&root).await.map_err(mega_err)?;
+    let node = match &child {
+        Some(c) => nodes.get_node_by_handle(c),
+        None => nodes.iter().find(|n| n.kind() == mega::NodeKind::File),
+    }
+    .ok_or_else(|| Error::other("MEGA: the file isn't in that link any more"))?;
+    let mut out = futures_util::io::Cursor::new(Vec::new());
+    if client.download_preview_image(node, &mut out).await.is_ok() && !out.get_ref().is_empty() {
+        return Ok(Some(out.into_inner()));
+    }
+    let mut out = futures_util::io::Cursor::new(Vec::new());
+    match client.download_thumbnail(node, &mut out).await {
+        Ok(()) if !out.get_ref().is_empty() => Ok(Some(out.into_inner())),
+        Ok(()) | Err(mega::Error::NodeAttributeNotFound) => Ok(None),
+        Err(e) => Err(mega_err(e)),
+    }
+}
+
 fn mega_code(code: i64) -> String {
     match code {
         -3 => "MEGA is busy; try again shortly".into(),

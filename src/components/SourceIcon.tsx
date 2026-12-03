@@ -1,0 +1,38 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api, externalHost, type SiteId } from "../lib/api";
+import { cached } from "../lib/media";
+import { useSites } from "../lib/site";
+
+/** Icons of the external file hosts (the app's image cache allows these). */
+const HOST_ICONS: Record<string, string> = {
+  MEGA: "https://mega.nz/favicon.ico",
+  "Google Drive": "https://drive.google.com/favicon.ico",
+  catbox: "https://catbox.moe/favicon.ico",
+  pixeldrain: "https://pixeldrain.com/favicon.ico",
+  Dropbox: "https://www.dropbox.com/favicon.ico",
+};
+
+/** The icon of where a file comes from: its file host, else the site. */
+export function SourceIcon({ site, url }: { site: SiteId; url: string }) {
+  const sites = useSites();
+  const [failed, setFailed] = useState(false);
+  const host = externalHost(url);
+  const info = sites.data?.find((s) => s.id === site);
+  const label = host ? `${host} (linked from ${info?.label ?? site})` : (info?.label ?? site);
+  const siteIcon = useQuery({
+    queryKey: ["siteIcon", site],
+    queryFn: () => api.siteIcon(site),
+    enabled: !host,
+    staleTime: Infinity,
+  });
+  const icon = host ? HOST_ICONS[host] : (siteIcon.data ?? null);
+  if (!icon || failed) {
+    return (
+      <span className="src-icon src-icon-text" title={label}>
+        {(host ?? info?.label ?? site).slice(0, 1).toUpperCase()}
+      </span>
+    );
+  }
+  return <img className="src-icon" src={cached(icon)} alt="" title={label} onError={() => setFailed(true)} draggable={false} />;
+}

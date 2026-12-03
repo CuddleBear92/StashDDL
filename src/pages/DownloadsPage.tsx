@@ -7,6 +7,7 @@ import { api, type DownloadRow, type DownloadStatus, type Progress } from "../li
 import { useTauriEvent } from "../lib/events";
 import { formatBytes, kindFromName, localSrc } from "../lib/media";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
+import { SourceIcon } from "../components/SourceIcon";
 
 const TABS: { id: DownloadStatus | undefined; label: string }[] = [
   { id: undefined, label: "All" },
@@ -146,7 +147,7 @@ function Row({
     <>
       <div className="dl-main">
         <div className="ellipsis" title={r.dest}>
-          <span className={`status-dot ${r.status}`} /> {r.name}
+          <span className={`status-dot ${r.status}`} /> <SourceIcon site={r.site} url={r.url} /> {r.name}
           {r.quality && (
             <span className="badge warn" title="The original couldn't be downloaded, so a lower-quality version is used">
               LQ {r.quality}

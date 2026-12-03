@@ -146,6 +146,8 @@ pub fn run() {
             commands::get_local_files,
             commands::open_local_file,
             commands::open_local_folder,
+            commands::external_picture,
+            commands::site_icon,
             commands::media_base,
             commands::storage_info,
             commands::set_portable,

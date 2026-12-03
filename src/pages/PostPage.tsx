@@ -246,17 +246,9 @@ export function PostPage() {
                   onClick={() => setViewing(i)}
                   title={f.name}
                 >
-                  <FeatureMedia
-                    full={f.kind === "image" ? previewSrc(f) : null}
-                    videoSrc={f.kind === "video" && !f.thumbUrl ? previewSrc(f) : null}
-                    thumb={f.thumbUrl}
-                    thumbhash={f.thumbhash}
-                    width={f.width}
-                    height={f.height}
-                    video={f.kind === "video"}
-                  >
+                  <FeaturedFile f={f} src={previewSrc(f)}>
                     {localByUrl.has(f.url) && <span className="badge ok local-badge">✓ local</span>}
-                  </FeatureMedia>
+                  </FeaturedFile>
                 </button>
               ))}
             </div>
@@ -337,11 +329,45 @@ export function PostPage() {
   );
 }
 
+/** A file of a featured (few-file) post, shown large. */
+function FeaturedFile({ f, src, children }: { f: MediaFile; src: string | null; children?: React.ReactNode }) {
+  const picture = useHostPicture(f, src);
+  return (
+    <FeatureMedia
+      full={f.kind === "image" ? src : null}
+      videoSrc={f.kind === "video" && !f.thumbUrl ? src : null}
+      thumb={f.thumbUrl ?? picture}
+      thumbhash={f.thumbhash}
+      width={f.width}
+      height={f.height}
+      video={f.kind === "video"}
+    >
+      {children}
+    </FeatureMedia>
+  );
+}
+
+/** The picture a file host keeps for a file (MEGA), for files with no
+ * thumbnail on the site and no copy on disk yet. */
+function useHostPicture(f: MediaFile, src: string | null): string | null {
+  const want = !f.thumbUrl && !src && externalHost(f.url) === "MEGA" && (f.kind === "image" || f.kind === "video");
+  const q = useQuery({
+    queryKey: ["hostPicture", f.url],
+    queryFn: () => api.externalPicture(f.url),
+    enabled: want,
+    staleTime: Infinity,
+    retry: false,
+  });
+  return want ? (q.data ?? null) : null;
+}
+
 /** A gallery tile's picture: the site's thumbnail, else the file itself
  * (a video shows a frame from near its start). */
 function FileThumb({ f, src }: { f: MediaFile; src: string | null }) {
   const icon = <span className="file-icon">{f.kind === "video" ? "▶" : f.kind === "audio" ? "♪" : "📄"}</span>;
+  const picture = useHostPicture(f, src);
   if (f.thumbUrl) return <Thumb url={f.thumbUrl} thumbhash={f.thumbhash} fallback={icon} />;
+  if (picture) return <Thumb url={picture} direct thumbhash={f.thumbhash} fallback={icon} />;
   if (src && f.kind === "image") return <Thumb url={src} direct thumbhash={f.thumbhash} fallback={icon} />;
   if (src && f.kind === "video")
     return (

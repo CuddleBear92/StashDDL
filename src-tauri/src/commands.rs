@@ -125,6 +125,18 @@ pub fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: 
         .map_err(|e| crate::error::Error::other(e.to_string()))
 }
 
+/// The site's icon URL (load it through the thumb cache).
+#[tauri::command]
+pub async fn site_icon(core: S<'_>, site_id: String) -> Result<Option<String>> {
+    core.site_icon(site(&site_id)?).await
+}
+
+/// A picture for an external file without a thumbnail (data: URL), if the host has one.
+#[tauri::command]
+pub async fn external_picture(core: S<'_>, url: String) -> Result<Option<String>> {
+    core.external_picture(&url).await
+}
+
 /// Open the folder holding a downloaded file (its post's folder).
 #[tauri::command]
 pub fn open_local_folder(

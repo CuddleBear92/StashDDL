@@ -40,7 +40,7 @@ export function FeatureMedia({ full, thumb, thumbhash, width, height, video, vid
       }}
     >
       {thumb && !thumbFailed && !fullLoaded && (
-        <img src={cached(thumb)} alt="" draggable={false} onLoad={learn} onError={() => setThumbFailed(true)} />
+        <img src={thumb.startsWith("data:") ? thumb : cached(thumb)} alt="" draggable={false} onLoad={learn} onError={() => setThumbFailed(true)} />
       )}
       {!video && full && (
         <img
@@ -54,7 +54,7 @@ export function FeatureMedia({ full, thumb, thumbhash, width, height, video, vid
           }}
         />
       )}
-      {video && videoSrc && !thumb && (
+      {video && videoSrc && (
         <video
           src={`${videoSrc}#t=1`}
           preload="metadata"

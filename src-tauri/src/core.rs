@@ -1126,6 +1126,110 @@ impl Core {
         Ok(found)
     }
 
+    /// The site's own icon, from the `<link rel="icon">` on its home page
+    /// (each site keeps it somewhere else, and the name can change).
+    /// Remembered for a week, and until the site's address changes.
+    pub async fn site_icon(&self, site: SiteId) -> Result<Option<String>> {
+        let base = self.http.base(site);
+        let key = format!("siteicon.{}", site.as_str());
+        if let Some(v) = self.db.get_setting(&key)? {
+            let mut parts = v.splitn(3, '|');
+            if let (Some(b), Some(t), Some(u)) = (parts.next(), parts.next(), parts.next()) {
+                if b == base && t.parse::<i64>().is_ok_and(|t| now() - t < 7 * 86_400) {
+                    return Ok((!u.is_empty()).then(|| u.to_string()));
+                }
+            }
+        }
+        static LINK: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r#"(?is)<link\b[^>]*>"#).unwrap());
+        static HREF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"(?i)href\s*=\s*["']([^"']+)["']"#).unwrap()
+        });
+        let page = self
+            .http
+            .client
+            .get(format!("{base}/"))
+            .send()
+            .await?
+            .text()
+            .await
+            .unwrap_or_default();
+        let found = LINK
+            .find_iter(&page)
+            .map(|m| m.as_str())
+            .filter(|l| {
+                let l = l.to_ascii_lowercase();
+                l.contains("rel=\"icon\"")
+                    || l.contains("rel=\"shortcut icon\"")
+                    || l.contains("rel='icon'")
+            })
+            .find_map(|l| HREF.captures(l).map(|c| c[1].to_string()))
+            .map(|h| {
+                if h.starts_with("http") {
+                    h
+                } else if let Some(rest) = h.strip_prefix("//") {
+                    format!("https://{rest}")
+                } else {
+                    format!("{base}/{}", h.trim_start_matches('/'))
+                }
+            });
+        self.db.set_setting(
+            &key,
+            &format!("{base}|{}|{}", now(), found.as_deref().unwrap_or("")),
+        )?;
+        Ok(found)
+    }
+
+    /// A picture for an external file that has no thumbnail on the site
+    /// (MEGA keeps one for most images and videos), as a data: URL. Cached
+    /// on disk, and so is "there's none" (for a day).
+    pub async fn external_picture(&self, link: &str) -> Result<Option<String>> {
+        use base64::Engine;
+        use sha2::Digest;
+        if crate::external::detect(link) != Some(crate::external::Host::Mega) {
+            return Ok(None);
+        }
+        let dir = self.dirs.thumbs.join("external");
+        let key = hex::encode(sha2::Sha256::digest(link.as_bytes()))[..32].to_string();
+        let (pic, none) = (
+            dir.join(format!("{key}.jpg")),
+            dir.join(format!("{key}.none")),
+        );
+        let as_url = |b: &[u8]| {
+            format!(
+                "data:image/jpeg;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(b)
+            )
+        };
+        if let Ok(b) = std::fs::read(&pic) {
+            return Ok(Some(as_url(&b)));
+        }
+        let fresh = |p: &std::path::Path| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() < 86_400))
+        };
+        if fresh(&none) {
+            return Ok(None);
+        }
+        std::fs::create_dir_all(&dir)?;
+        match crate::external::mega_picture(&self.http, link).await {
+            Ok(Some(b)) => {
+                std::fs::write(&pic, &b)?;
+                Ok(Some(as_url(&b)))
+            }
+            Ok(None) => {
+                std::fs::write(&none, b"")?;
+                Ok(None)
+            }
+            Err(e) => {
+                log::info!("{link}: no picture ({e})");
+                std::fs::write(&none, b"")?;
+                Ok(None)
+            }
+        }
+    }
+
     /// The files behind an external link, cached (a week; failures 6 hours).
     async fn external_files(&self, link: &str) -> Result<Vec<crate::external::ExtFile>> {
         let cached: Option<(Option<String>, Option<String>, i64)> = self

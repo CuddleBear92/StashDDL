@@ -120,7 +120,9 @@ a location you choose.
   files are compared by SHA-256 (a copy is never kept twice). catbox replaces file names with random ones, so a catbox file takes
   the real name from the same file on MEGA, Google Drive or another host when there is one. Hosts rarely give hashes, so each
   external file's SHA-256 is worked out after download and stored; `post.json` keeps each file's
-  own name, its host and its name on disk. Switch off in Settings.
+  own name, its host and its name on disk. MEGA files show MEGA's own preview picture before
+  they're downloaded, and the Downloads page shows each file's source (site or file host) by its
+  icon. Switch off in Settings.
 - **Archive passwords and extraction**: passwords written in a post ("Password: …") are shown on the
   post page with a Copy button. Downloaded zip, 7z and rar archives (split `.partN.rar` sets too)
   can be extracted from the post page into a folder next to the archive; the post's passwords are
