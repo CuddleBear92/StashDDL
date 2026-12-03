@@ -225,3 +225,8 @@ CREATE TABLE IF NOT EXISTS creator_links (
     checked_at INTEGER NOT NULL,
     PRIMARY KEY (site, service, creator_id, other_site)
 ) WITHOUT ROWID;
+
+-- The same post on another site (post IDs are the platform's own).
+CREATE INDEX IF NOT EXISTS library_files_by_post_id ON library_files (post_id, service);
+CREATE INDEX IF NOT EXISTS downloads_by_post_id ON downloads (post_id, service);
+CREATE INDEX IF NOT EXISTS library_posts_by_post_id ON library_posts (post_id, service);

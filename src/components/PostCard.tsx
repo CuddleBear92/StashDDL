@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { SITE_LABELS } from "../lib/site";
 import { useLinkState } from "../lib/nav";
 import { isDm, type Post, type PostDownloadState, type PostNav } from "../lib/api";
 import { formatDate, formatDuration } from "../lib/media";
@@ -70,6 +71,19 @@ export function PostCard({ post, state, showCreator, onDownload, postNav }: Prop
 
 /** Downloaded / partially downloaded / queued badge for a post. */
 export function SavedBadge({ state }: { state: PostDownloadState }) {
+  const badge = savedBadge(state);
+  if (!badge || !state.via) return badge;
+  // Downloaded from the same post on another site.
+  const via = SITE_LABELS[state.via];
+  return (
+    <span title={`The same post, downloaded from ${via}`} className="via-badge">
+      {badge}
+      <span className="badge">via {via}</span>
+    </span>
+  );
+}
+
+function savedBadge(state: PostDownloadState) {
   switch (state.state) {
     case "complete":
       return <span className="badge ok" title="All files downloaded">✓ saved</span>;

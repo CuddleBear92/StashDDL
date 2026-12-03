@@ -385,6 +385,8 @@ export interface PostDownloadState {
   /** Of `done`, files that are only a lower-quality stand-in. */
   lowq: number;
   state: "complete" | "lowq" | "partial" | "queued" | "none";
+  /** The state is the same post's on this other site (nothing of it here). */
+  via?: SiteId | null;
 }
 
 export interface LocalFile {

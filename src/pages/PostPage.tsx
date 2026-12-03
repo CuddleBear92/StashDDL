@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { SITE_LABELS } from "../lib/site";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useBackspace } from "../lib/useBackspace";
 import { useGoUp } from "../lib/nav";
@@ -205,14 +206,14 @@ export function PostPage() {
                 <>
                   {" "}·{" "}
                   {st.state === "complete" ? (
-                    <span className="ok">all files downloaded</span>
+                    <span className="ok">all files downloaded{st.via ? ` from ${SITE_LABELS[st.via]}` : ""}</span>
                   ) : st.state === "lowq" ? (
                     <span className="warn-text">
                       all files saved, {st.lowq} only in lower quality (the original couldn't be downloaded)
                     </span>
                   ) : (
                     <span className={st.done ? "warn-text" : ""}>
-                      {st.done}/{st.total} downloaded{st.queued ? ` · ${st.queued} in the queue` : ""}
+                      {st.done}/{st.total} downloaded{st.via ? ` from ${SITE_LABELS[st.via]}` : ""}{st.queued ? ` · ${st.queued} in the queue` : ""}
                       {st.failed ? ` · ${st.failed} failed` : ""}
                     </span>
                   )}

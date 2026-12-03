@@ -368,3 +368,6 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 /* Where a download comes from: the file host's or the site's icon. */
 .src-icon { width: 14px; height: 14px; vertical-align: -2px; margin-right: 2px; border-radius: 3px; object-fit: contain; }
 .src-icon-text { display: inline-grid; place-items: center; font-size: 9px; font-weight: 700; background: var(--bg-3); color: var(--muted); }
+
+/* A post's state taken from the same post on another site. */
+.via-badge { display: inline-flex; gap: 3px; }

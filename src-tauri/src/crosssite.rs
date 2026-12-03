@@ -335,6 +335,44 @@ impl Core {
     }
 }
 
+impl Core {
+    /// The same file (same SHA-256) in the same post (same platform post ID)
+    /// on another site: a fallback when this site's file servers are down.
+    /// Returns the other site and the file's URL there.
+    pub async fn file_on_other_site(
+        self: &Arc<Self>,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+        sha256: &str,
+    ) -> Option<(SiteId, String)> {
+        for to in sister_sites(site, service) {
+            if !self.settings().site_enabled(to) {
+                continue;
+            }
+            let Ok(Some(c)) = self.counterpart(site, service, creator_id, to).await else {
+                continue;
+            };
+            let post = match to.family() {
+                Family::Kemono => kemono::post(&self.http, to, service, &c.id, post_id).await,
+                Family::OnlyHaven => onlyhaven::post(&self.http, to, service, &c.id, post_id).await,
+            };
+            let Ok(post) = post else {
+                continue;
+            };
+            if let Some(f) = post.files.into_iter().find(|f| {
+                f.sha256
+                    .as_deref()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(sha256))
+            }) {
+                return Some((to, f.url));
+            }
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

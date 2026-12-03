@@ -577,11 +577,41 @@ async fn refresh_url(core: &Core, job: &Job) -> Option<String> {
     Some(fresh)
 }
 
+/// The job's file from the same post on another site, matched by SHA-256
+/// (the hash the site gave, or the one in a Kemono-style file path).
+async fn other_site_url(core: &Arc<Core>, job: &Job) -> Option<String> {
+    let site = SiteId::parse(&job.site).ok()?;
+    let sha = job.sha256.clone().or_else(|| sha_in_path(&job.url))?;
+    let (other, url) = core
+        .file_on_other_site(site, &job.service, &job.creator_id, &job.post_id, &sha)
+        .await?;
+    log::info!(
+        "download {}: {} unreachable, getting the same file from {}",
+        job.id,
+        site.label(),
+        other.label()
+    );
+    Some(url)
+}
+
+/// `…/ab/cd/<sha256>.ext` -> the SHA-256.
+fn sha_in_path(url: &str) -> Option<String> {
+    let stem = url
+        .split(['?', '#'])
+        .next()?
+        .rsplit('/')
+        .next()?
+        .split('.')
+        .next()?;
+    (stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| stem.to_ascii_lowercase())
+}
+
 /// Reconnects in a row without receiving any new bytes before giving up on
 /// this attempt (progress resets the count).
 const RECONNECTS: u32 = 5;
 
-async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
+async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
     if let Some(dir) = job.dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
@@ -601,6 +631,7 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
     let mut stalls: u32 = 0;
     let mut url = job.url.clone();
     let mut refreshed = false;
+    let mut tried_other_site = false;
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -623,6 +654,15 @@ async fn run(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
                     refreshed = true;
                     if let Some(fresh) = refresh_url(core, job).await {
                         url = fresh;
+                        continue;
+                    }
+                }
+                // The same file in the same post on another site (Kemono's
+                // servers down: Pawchive or cum.st, by SHA-256).
+                if !tried_other_site && matches!(e, Error::Unreachable(_) | Error::NotFound) {
+                    tried_other_site = true;
+                    if let Some(alt) = other_site_url(core, job).await {
+                        url = alt;
                         continue;
                     }
                 }

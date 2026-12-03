@@ -118,6 +118,9 @@ pub struct PostDownloadState {
     pub lowq: i64,
     /// "complete" | "lowq" (all there, some lower quality) | "partial" | "queued" | "none"
     pub state: &'static str,
+    /// Set when the state is the same post's on another site (nothing of it
+    /// downloaded or queued on this one).
+    pub via: Option<SiteId>,
 }
 
 /// Stats for a followed creator, from the cached post list and the library.
@@ -1307,6 +1310,67 @@ impl Core {
         creator_id: &str,
         post_ids: &[String],
     ) -> Result<Vec<PostDownloadState>> {
+        let mut own = self.own_post_states(conn, site, service, creator_id, post_ids)?;
+        // Posts with nothing here: the same post (same platform post ID)
+        // downloaded or queued from another site counts.
+        let mut others = conn.prepare_cached(
+            "SELECT DISTINCT site, creator_id FROM library_posts
+             WHERE post_id = ?1 AND service = ?2 AND site != ?3",
+        )?;
+        let rank = |s: &str| match s {
+            "complete" => 5,
+            "lowq" => 4,
+            "partial" => 3,
+            "queued" => 2,
+            _ => 1,
+        };
+        for pid in post_ids {
+            let mine = own.iter().position(|o| &o.post_id == pid);
+            if mine.is_some_and(|i| own[i].done > 0 || own[i].queued > 0) {
+                continue;
+            }
+            let found: Vec<(String, String)> = others
+                .query_map(params![pid, service, site.as_str()], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<std::result::Result<_, _>>()?;
+            let mut best: Option<PostDownloadState> = None;
+            for (osite, ocreator) in found {
+                let Ok(osite) = SiteId::parse(&osite) else {
+                    continue;
+                };
+                if let Some(mut st) = self
+                    .own_post_states(conn, osite, service, &ocreator, std::slice::from_ref(pid))?
+                    .pop()
+                {
+                    if st.done == 0 && st.queued == 0 {
+                        continue;
+                    }
+                    st.via = Some(osite);
+                    if best.as_ref().is_none_or(|b| rank(st.state) > rank(b.state)) {
+                        best = Some(st);
+                    }
+                }
+            }
+            if let Some(b) = best {
+                match mine {
+                    Some(i) => own[i] = b,
+                    None => own.push(b),
+                }
+            }
+        }
+        Ok(own)
+    }
+
+    /// Download states from this site's own downloads and library.
+    fn own_post_states(
+        &self,
+        conn: &crate::db::Conn,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_ids: &[String],
+    ) -> Result<Vec<PostDownloadState>> {
         let mut count_st = conn.prepare_cached(
             "SELECT file_count FROM library_posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
         )?;
@@ -1363,6 +1427,7 @@ impl Core {
                 queued,
                 failed,
                 state,
+                via: None,
             });
         }
         Ok(out)
@@ -1725,8 +1790,19 @@ impl Core {
         // independent of the download queue.
         self.store_posts(std::slice::from_ref(post))?;
         let skip = self.skip_list(post);
-        let wanted = (post.files.len() - skip.len()) as i64;
         let mut conn = self.db.conn()?;
+        // Files of this post already downloaded or queued from another site
+        // (same platform post ID): same SHA-256, or the same linked file.
+        let elsewhere = self.post_files_elsewhere(&conn, post)?;
+        let on_other_site = |f: &MediaFile| {
+            f.sha256.as_ref().is_some_and(|h| elsewhere.contains(h))
+                || (crate::external::detect(&f.url).is_some() && elsewhere.contains(&f.url))
+        };
+        let wanted = post
+            .files
+            .iter()
+            .filter(|f| !skip.iter().any(|x| x.url == f.url) && !on_other_site(f))
+            .count() as i64;
         let local =
             self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
         let tx = conn.transaction()?;
@@ -1756,6 +1832,9 @@ impl Core {
             for (idx, f) in post.files.iter().enumerate() {
                 if skip.iter().any(|x| x.url == f.url) {
                     continue; // a lower resolution of another file, or a preview GIF
+                }
+                if on_other_site(f) {
+                    continue; // the same post's file, from another site
                 }
                 if Self::file_in_library(&local, f) {
                     continue; // already downloaded (possibly under an older folder layout)
@@ -1805,6 +1884,45 @@ impl Core {
             let _ = self.app.emit("downloads-changed", ());
         }
         Ok(added)
+    }
+
+    /// SHA-256s (and linked file URLs) of the files of this post that are
+    /// on disk or in the queue from another site.
+    fn post_files_elsewhere(&self, conn: &crate::db::Conn, post: &Post) -> Result<HashSet<String>> {
+        let mut out = HashSet::new();
+        let key = params![post.id, post.service, post.site.as_str()];
+        let mut st = conn.prepare_cached(
+            "SELECT sha256, url, dest, size FROM library_files
+             WHERE post_id = ?1 AND service = ?2 AND site != ?3",
+        )?;
+        let rows = st.query_map(key, |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (sha, url, dest, size) = row?;
+            if library_file_ok(&dest, size) {
+                out.extend(sha);
+                out.insert(url);
+            }
+        }
+        let mut st = conn.prepare_cached(
+            "SELECT sha256, url FROM downloads
+             WHERE post_id = ?1 AND service = ?2 AND site != ?3 AND status IN ('queued', 'active', 'paused')",
+        )?;
+        let rows = st.query_map(key, |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (sha, url) = row?;
+            out.extend(sha);
+            out.insert(url);
+        }
+        Ok(out)
     }
 
     /// `stashddl://` link files: `<post id>` in the post folder and

@@ -109,6 +109,11 @@ a location you choose.
   down. Kemono, Pawchive and Coomer share IDs; cum.st is matched by the OnlyFans number (Coomer's
   `public_id`), the Fansly ID, or the Patreon vanity name (Kemono uses the Patreon user ID, cum.st
   the campaign ID). Matches are stored; creators not found are looked up again after a few days.
+  Posts keep the platform's own post ID on every site, so the same post is linked too: a post
+  downloaded from one site shows as downloaded on the others ("via Pawchive"), its files aren't
+  downloaded a second time from another site (matched by SHA-256), and when a site's file servers
+  are down a file is fetched from the same post on another site instead (checked against its
+  SHA-256).
 - **Accounts**: log in to each site (Kemono, Coomer, cum.st and Pawchive).
 - **Site favorites** (My creators → ★ Site favorites): favorite creators and posts from every site
   you're logged in to, in one list, re-read every few hours. Follow creators one at a time or all at

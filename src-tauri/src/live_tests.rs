@@ -1124,4 +1124,90 @@ mod crosssite {
         assert_eq!(back.unwrap().id, "144649089");
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    /// A file whose server is down comes from the same post on another site
+    /// (by SHA-256), and the post then counts as downloaded on both sites.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn falls_back_to_another_site_and_shares_the_state() {
+        use crate::sites::{MediaFile, MediaKind};
+        let tmp = std::env::temp_dir().join(format!("stashddl-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into(),
+            write_metadata: false,
+            ..Default::default()
+        };
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        crate::download::spawn_supervisor(core.clone());
+        // Belle Delphine's OnlyFans post on Coomer, its file server "down".
+        let sha = "7ab0ac72461470b87d63918e60073ea296e9f629cfa7b86480f0fa443ee0cc8a";
+        let mut post = core
+            .post(SiteId::Coomer, "onlyfans", "belledelphine", "1103388334")
+            .await
+            .unwrap();
+        post.files = vec![MediaFile {
+            url: format!("http://127.0.0.1:9/data/7a/b0/{sha}.jpg"),
+            alternates: vec![],
+            name: "photo.jpg".into(),
+            kind: MediaKind::Image,
+            thumb_url: None,
+            thumbhash: None,
+            sha256: Some(sha.into()),
+            size: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+        }];
+        assert_eq!(core.enqueue_post(&post, "belledelphine", 0).unwrap(), 1);
+        let t = std::time::Instant::now();
+        loop {
+            let row = &crate::download::list(&core, None, 5, 0).unwrap()[0];
+            if row.status == "done" {
+                let bytes = std::fs::read(&row.dest).unwrap();
+                use sha2::Digest;
+                assert_eq!(hex::encode(sha2::Sha256::digest(&bytes)), sha);
+                break;
+            }
+            assert!(
+                row.status != "failed" && t.elapsed().as_secs() < 90,
+                "{row:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        // The same post on cum.st counts as downloaded (via Coomer)...
+        let st = core
+            .post_download_states(
+                SiteId::Cumst,
+                "onlyfans",
+                "39058172",
+                &["1103388334".to_string()],
+            )
+            .unwrap();
+        println!("cum.st state: {st:?}");
+        assert_eq!(st[0].via, Some(SiteId::Coomer));
+        assert_eq!(st[0].state, "complete");
+        // ...and queueing it there doesn't download that file again.
+        let there = core
+            .post(SiteId::Cumst, "onlyfans", "39058172", "1103388334")
+            .await
+            .unwrap();
+        let added = core.enqueue_post(&there, "belledelphine", 0).unwrap();
+        println!(
+            "cum.st post has {} files, {added} queued",
+            there.files.len()
+        );
+        assert_eq!(added, there.files.len() - 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
