@@ -37,6 +37,13 @@ impl Host {
         }
     }
 
+    /// Hosts that drop the uploader's file name for a generated one (catbox:
+    /// `a1b2c3.mp4`). When the same file is also on a host that keeps names,
+    /// that name is used instead.
+    pub fn generated_names(self) -> bool {
+        matches!(self, Host::Catbox)
+    }
+
     /// When the same file is on several hosts, the lowest rank is kept:
     /// plain direct downloads first, MEGA (bandwidth quota) last.
     fn rank(self) -> u8 {
@@ -203,10 +210,18 @@ pub fn dedupe(mut files: Vec<ExtFile>) -> Vec<ExtFile> {
     files.sort_by_key(|f| f.host.rank());
     let mut out: Vec<ExtFile> = Vec::new();
     for f in files {
-        let dup = f
+        let same = f
             .size
-            .is_some_and(|s| s > 0 && out.iter().any(|o| o.size == Some(s)));
-        if !dup && !out.iter().any(|o| o.url == f.url) {
+            .filter(|s| *s > 0)
+            .and_then(|s| out.iter_mut().find(|o| o.size == Some(s)));
+        if let Some(kept) = same {
+            // The kept copy takes the real name when its host made one up.
+            if kept.host.generated_names() && !f.host.generated_names() {
+                kept.name = f.name;
+            }
+            continue;
+        }
+        if !out.iter().any(|o| o.url == f.url) {
             out.push(f);
         }
     }
@@ -722,6 +737,24 @@ mod tests {
                 "https://drive.google.com/file/d/aaaaaaaaaaaa"
             ]
         );
+        // catbox's made-up name gives way to the name on another host.
+        let named = dedupe(vec![
+            ExtFile {
+                name: "Full Video 4K.mp4".into(),
+                ..f("https://mega.nz/file/a#b", Some(100), Host::Mega)
+            },
+            ExtFile {
+                name: "q7w8e9.mp4".into(),
+                ..f(
+                    "https://files.catbox.moe/q7w8e9.mp4",
+                    Some(100),
+                    Host::Catbox,
+                )
+            },
+        ]);
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].url, "https://files.catbox.moe/q7w8e9.mp4");
+        assert_eq!(named[0].name, "Full Video 4K.mp4");
     }
 
     #[test]

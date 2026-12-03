@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { useLinkState } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type FavoriteCreator, type Post } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
@@ -15,6 +16,7 @@ import { useCreatorMenu } from "./CreatorMenu";
  * Creators you follow drop out of the list; posts show their download state.
  */
 export function FavoritesView() {
+  const linkState = useLinkState();
   const qc = useQueryClient();
   const sites = useSites();
   const menu = useCreatorMenu();
@@ -138,7 +140,7 @@ export function FavoritesView() {
                   className="fav-row"
                   onContextMenu={(e) => menu({ site: c.site, service: c.service, id: c.id, name: c.displayName || c.name }, e)}
                 >
-                  <Link to={`/c/${c.site}/${c.service}/${encodeURIComponent(c.id)}`} className="row gap follow-name">
+                  <Link to={`/c/${c.site}/${c.service}/${encodeURIComponent(c.id)}`} state={linkState} className="row gap follow-name">
                     <Thumb url={c.avatarUrl} thumbhash={c.avatarThumbhash} className="avatar small" fallback={c.name[0]} />
                     <span className="ellipsis">
                       {c.displayName || c.name}

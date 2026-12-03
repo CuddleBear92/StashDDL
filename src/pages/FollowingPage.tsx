@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
+import { useUrlState } from "../lib/urlState";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type ManagedCreator } from "../lib/api";
@@ -34,9 +35,20 @@ const sortValue: Record<SortKey, (c: ManagedCreator) => number | string> = {
 export function FollowingPage() {
   const qc = useQueryClient();
   const menu = useCreatorMenu();
-  const [filter, setFilter] = useState<Filter>("all");
-  const [q, setQ] = useState("");
-  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "follow", desc: true });
+  // Filter, search and sort live in the URL, so coming back here restores them.
+  const [filterParam, setFilterParam] = useUrlState("filter", "all");
+  const filter = filterParam as Filter;
+  const setFilter = (f: Filter) => setFilterParam(f);
+  const [q, setQ] = useUrlState("q");
+  const [sortParam, setSortParam] = useUrlState("sort", "follow-desc");
+  const sort = useMemo(() => {
+    const [key, dir] = sortParam.split("-");
+    return { key: key as SortKey, desc: dir !== "asc" };
+  }, [sortParam]);
+  const setSort = (f: (s: { key: SortKey; desc: boolean }) => { key: SortKey; desc: boolean }) => {
+    const n = f(sort);
+    setSortParam(`${n.key}-${n.desc ? "desc" : "asc"}`);
+  };
   const data = useQuery({ queryKey: ["managedCreators"], queryFn: api.managedCreators, refetchInterval: 15_000 });
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const refresh = () => {

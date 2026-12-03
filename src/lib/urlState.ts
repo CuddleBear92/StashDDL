@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 
 /**
  * A string kept in the page's URL (?key=value), so the browser history keeps
@@ -8,6 +8,8 @@ import { useSearchParams } from "react-router-dom";
  */
 export function useUrlState(key: string, fallback = ""): [string, (v: string) => void] {
   const [params, setParams] = useSearchParams();
+  // Keep the page's state (where it was opened from) through filter changes.
+  const state = useLocation().state;
   const value = params.get(key) ?? fallback;
   const set = useCallback(
     (v: string) => {
@@ -19,10 +21,10 @@ export function useUrlState(key: string, fallback = ""): [string, (v: string) =>
           else next.set(key, v);
           return next;
         },
-        { replace: true, preventScrollReset: true },
+        { replace: true, preventScrollReset: true, state },
       );
     },
-    [key, fallback, value, setParams],
+    [key, fallback, value, setParams, state],
   );
   return [value, set];
 }

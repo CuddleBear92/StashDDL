@@ -1,8 +1,11 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigationType } from "react-router-dom";
+import { rememberPlace, type NavState } from "../lib/nav";
 
 /** Scroll position of the main pane per history entry. */
 const positions = new Map<string, number>();
+/** ...and per page address (path with search), for pages opened again from memory. */
+const byAddress = new Map<string, number>();
 
 /**
  * Keeps the main pane's scroll position per history entry: going back (or
@@ -14,11 +17,15 @@ export function ScrollRestorer() {
   const type = useNavigationType();
   const key = useRef(loc.key);
   const path = useRef(loc.pathname);
+  const address = useRef(loc.pathname + loc.search);
 
   useEffect(() => {
     const el = document.querySelector<HTMLElement>(".content");
     if (!el) return;
-    const onScroll = () => positions.set(key.current, el.scrollTop);
+    const onScroll = () => {
+      positions.set(key.current, el.scrollTop);
+      byAddress.set(address.current, el.scrollTop);
+    };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
   }, []);
@@ -28,12 +35,17 @@ export function ScrollRestorer() {
     const samePage = path.current === loc.pathname;
     key.current = loc.key;
     path.current = loc.pathname;
+    address.current = loc.pathname + loc.search;
+    rememberPlace(loc);
     if (!el) return;
     if (type === "REPLACE" && samePage) {
       positions.set(loc.key, el.scrollTop);
+      byAddress.set(address.current, el.scrollTop);
       return;
     }
-    const target = type === "POP" ? (positions.get(loc.key) ?? 0) : 0;
+    const restore = (loc.state as NavState | null)?.restore;
+    const target =
+      type === "POP" ? (positions.get(loc.key) ?? 0) : restore ? (byAddress.get(address.current) ?? 0) : 0;
     el.scrollTop = target;
     if (target === 0) return;
     // The page may still be filling in (lists from the cache, images):
@@ -60,7 +72,7 @@ export function ScrollRestorer() {
       window.removeEventListener("keydown", stop);
       el.removeEventListener("mousedown", stop);
     };
-  }, [loc.key, loc.pathname, type]);
+  }, [loc.key, loc.pathname, loc.search, type]);
 
   return null;
 }

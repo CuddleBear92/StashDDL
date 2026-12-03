@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from "react-router-dom";
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type SiteId } from "./lib/api";
 import { CurrentSiteContext, isSiteId, useCurrentSite, useEnabledSites, useSites } from "./lib/site";
@@ -19,6 +19,7 @@ import { CreatorMenuProvider } from "./components/CreatorMenu";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { VersionBadge } from "./components/VersionBadge";
 import { ScrollRestorer } from "./components/ScrollRestorer";
+import { place, reopen } from "./lib/nav";
 
 /** Follows stashddl:// links (link files in download folders) into the app. */
 function LinkOpener() {
@@ -93,6 +94,25 @@ export function App() {
   );
 }
 
+/** A sidebar link back to the last place visited in its section, with its
+ * search, filters and scroll position. */
+function MemLink({ section, to, children }: { section: string; to: string; children: React.ReactNode }) {
+  const nav = useNavigate();
+  return (
+    <NavLink
+      to={to}
+      onClick={(e) => {
+        if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+        e.preventDefault();
+        const p = place(section, to);
+        reopen(nav, p.path, p.state);
+      }}
+    >
+      {children}
+    </NavLink>
+  );
+}
+
 function Sidebar() {
   const { site, setSite } = useCurrentSite();
   const sites = useSites();
@@ -102,6 +122,7 @@ function Sidebar() {
     if (enabled.length && !enabled.includes(site)) setSite(enabled[0]);
   }, [enabled, site, setSite]);
   const nav = useNavigate();
+  const location = useLocation();
   const qc = useQueryClient();
   const summary = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, refetchInterval: 5000 });
   useTauriEvent("downloads-changed", () => qc.invalidateQueries({ queryKey: ["dlSummary"] }));
@@ -120,7 +141,11 @@ function Sidebar() {
             className={site === id ? "active" : ""}
             onClick={() => {
               setSite(id);
-              nav(`/browse/${id}`);
+              // Back to where this site was left (creator, filters, scroll);
+              // clicking the open site's tab again goes to its creator list.
+              const here = new RegExp(`^/(browse|feed|c|p)/${id}(/|$)`).test(location.pathname);
+              const p = here ? place(`browse:${id}`, `/browse/${id}`) : place(`site:${id}`, `/browse/${id}`);
+              reopen(nav, p.path, p.state);
             }}
           >
             {sites.data?.find((x) => x.id === id)?.label ?? id}
@@ -128,11 +153,11 @@ function Sidebar() {
         ))}
       </div>
       <div className="nav-group">Browse</div>
-      <NavLink to={`/browse/${site}`}>Creators</NavLink>
-      <NavLink to={`/feed/${site}`}>Posts</NavLink>
+      <MemLink section={`browse:${site}`} to={`/browse/${site}`}>Creators</MemLink>
+      <MemLink section={`feed:${site}`} to={`/feed/${site}`}>Posts</MemLink>
       <div className="nav-group">Library</div>
-      <NavLink to="/library">Downloaded</NavLink>
-      <NavLink to="/following">My creators</NavLink>
+      <MemLink section="page:/library" to="/library">Downloaded</MemLink>
+      <MemLink section="page:/following" to="/following">My creators</MemLink>
       <NavLink to="/downloads">
         Downloads
         {pending > 0 && <span className="count">{pending}</span>}

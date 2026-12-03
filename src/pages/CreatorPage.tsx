@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useUrlState } from "../lib/urlState";
-import { canGoBack, useBackspace } from "../lib/useBackspace";
-import { useParams, useNavigate } from "react-router-dom";
+import { useBackspace } from "../lib/useBackspace";
+import { useGoUp } from "../lib/nav";
+import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, isDm, isTextOnly, ref, uniquePages, type Post, type PostNav } from "../lib/api";
@@ -26,9 +27,9 @@ export function CreatorPage() {
   const creatorId = params.id!;
   const r = ref(site, service, creatorId);
   const info = useSite(site);
-  const nav = useNavigate();
   // Backspace goes back to the creator list (with its search kept).
-  useBackspace(() => (canGoBack() ? nav(-1) : nav(`/browse/${site}`)));
+  const goUp = useGoUp();
+  useBackspace(() => goUp(`/browse/${site}`));
   // Search and filters live in the URL, so going back here restores them.
   const [search, setSearch] = useUrlState("q");
   const [q, setQ] = useState(search);

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useUrlState } from "../lib/urlState";
 import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { api, isTextOnly, ref, uniquePages, type Post } from "../lib/api";
@@ -14,10 +15,12 @@ export function FeedPage() {
   const { site: raw } = useParams();
   const site = isSiteId(raw) ? raw : "kemono";
   const info = useSite(site);
-  const [q, setQ] = useState("");
-  const [search, setSearch] = useState("");
-  const [sort, setSort] = useState("");
-  const [kind, setKind] = useState<"posts" | "dms">("posts");
+  // Search and filters live in the URL, so coming back here restores them.
+  const [search, setSearch] = useUrlState("q");
+  const [q, setQ] = useState(search);
+  const [sort, setSort] = useUrlState("sort");
+  const [kindParam, setKind] = useUrlState("kind", "posts");
+  const kind: "posts" | "dms" = kindParam === "dms" ? "dms" : "posts";
   const dms = kind === "dms" && !!info?.hasDms;
 
   const posts = useInfiniteQuery({

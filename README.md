@@ -117,7 +117,8 @@ a location you choose.
   with resume (MEGA files are decrypted while downloading). The same file linked on several hosts
   is downloaded once, from the most direct host: files of equal size are matched before download,
   a download whose first megabyte matches a file the post already has is stopped, and finished
-  files are compared by SHA-256 (a copy is never kept twice). Hosts rarely give hashes, so each
+  files are compared by SHA-256 (a copy is never kept twice). catbox replaces file names with random ones, so a catbox file takes
+  the real name from the same file on MEGA, Google Drive or another host when there is one. Hosts rarely give hashes, so each
   external file's SHA-256 is worked out after download and stored; `post.json` keeps each file's
   own name, its host and its name on disk. Switch off in Settings.
 - **Archive passwords and extraction**: passwords written in a post ("Password: …") are shown on the
@@ -156,8 +157,12 @@ a location you choose.
 - **Filters**: creator pages have a **Downloaded only** switch (every post with files on disk,
   complete, partial or LQ, from the local library) and a **Hide text-only** switch, which the Posts
   feed has too. Hide text-only is remembered between sessions.
-- **Navigation**: Backspace leaves a post for the creator page, and a creator page for the creator
-  list, each where you left it (scroll position, search and filters kept). In the viewer, ←/→ run
+- **Navigation**: Backspace goes up from a post to the page it was opened from, and from a creator
+  page to the creator list, each where you left it (scroll position, search and filters kept). The
+  creator name on a post does the same when you came from that creator's page, and opens the
+  creator page otherwise. The site tabs and sidebar links return to where you last were in that
+  section, and lists stay loaded for a few hours. ← and → move between posts on a post page; with a
+  filter on the creator page, they follow the filtered list. In the viewer, ←/→ run
   on into the newer/older post at either end; Esc closes it. Posts of one to three pictures or
   videos show them large instead of as small thumbnails, and downloaded posts get an
   **Open folder** button.

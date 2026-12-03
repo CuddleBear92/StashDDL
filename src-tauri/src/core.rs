@@ -1332,6 +1332,67 @@ impl Core {
                dest = excluded.dest, sha256 = excluded.sha256, size = excluded.size, completed_at = excluded.completed_at",
             params![download_id, existing, size, now()],
         )?;
+        drop(conn);
+        if let Err(e) = self.adopt_real_name(download_id, existing) {
+            log::warn!("could not rename {existing}: {e}");
+        }
+        Ok(())
+    }
+
+    /// The kept copy of a file came from a host that makes up names
+    /// (catbox) and the duplicate has the real one: rename the file on disk
+    /// and in the library to the real name.
+    fn adopt_real_name(&self, download_id: i64, existing: &str) -> Result<()> {
+        let conn = self.db.conn()?;
+        let (dup_url, real): (String, String) = conn.query_row(
+            "SELECT url, name FROM downloads WHERE id = ?1",
+            [download_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let made_up = |u: &str| crate::external::detect(u).is_some_and(|h| h.generated_names());
+        if made_up(&dup_url) {
+            return Ok(());
+        }
+        let kept: Option<(i64, String, String)> = conn
+            .query_row(
+                "SELECT id, url, name FROM library_files WHERE dest = ?1 AND url != ?2 ORDER BY id LIMIT 1",
+                params![existing, dup_url],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((kept_id, kept_url, kept_name)) = kept else {
+            return Ok(());
+        };
+        if !made_up(&kept_url) || kept_name == real {
+            return Ok(());
+        }
+        let old = std::path::Path::new(existing);
+        let Some(base) = old.file_name().map(|b| b.to_string_lossy().into_owned()) else {
+            return Ok(());
+        };
+        let made_up_part = paths::sanitize(&kept_name);
+        if !base.contains(&made_up_part) {
+            return Ok(());
+        }
+        let new = old.with_file_name(base.replacen(&made_up_part, &paths::sanitize(&real), 1));
+        if new.exists() {
+            return Ok(());
+        }
+        std::fs::rename(old, &new)?;
+        let new_s = new.to_string_lossy().into_owned();
+        conn.execute(
+            "UPDATE library_files SET dest = ?2 WHERE dest = ?1",
+            params![existing, new_s],
+        )?;
+        conn.execute(
+            "UPDATE library_files SET name = ?2 WHERE id = ?1",
+            params![kept_id, real],
+        )?;
+        conn.execute(
+            "UPDATE OR IGNORE downloads SET dest = ?2, name = ?3 WHERE dest = ?1",
+            params![existing, new_s, real],
+        )?;
+        log::info!("renamed {existing} to {new_s} (the name it has on another host)");
         Ok(())
     }
 

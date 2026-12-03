@@ -9,7 +9,9 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 60_000,
-      gcTime: 30 * 60_000,
+      // Lists stay in memory for a while, so going back to a page shows it
+      // as it was instead of loading it again.
+      gcTime: 3 * 60 * 60_000,
       retry: 1,
       refetchOnWindowFocus: false,
     },

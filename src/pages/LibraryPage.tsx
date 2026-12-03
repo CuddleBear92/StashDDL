@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useUrlState } from "../lib/urlState";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type SiteId } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
@@ -24,10 +25,15 @@ export function LibraryPage() {
   const qc = useQueryClient();
   const sites = useSites();
   const [tab, setTab] = useState<Tab>(() => (localStorageGet("libraryTab") as Tab) || "creators");
-  const [site, setSite] = useState<SiteId | "all">("all");
-  const [q, setQ] = useState("");
-  const [sort, setSort] = useState("recent");
+  // Search and filters live in the URL, so coming back here restores them.
+  const [siteParam, setSiteParam] = useUrlState("site", "all");
+  const site = siteParam as SiteId | "all";
+  const setSite = (s: SiteId | "all") => setSiteParam(s);
+  const [urlQ, setUrlQ] = useUrlState("q");
+  const [q, setQ] = useState(urlQ);
+  const [sort, setSort] = useUrlState("sort", "recent");
   const dq = useDebounced(q);
+  useEffect(() => setUrlQ(dq), [dq, setUrlQ]);
 
   useEffect(() => localStorageSet("libraryTab", tab), [tab]);
   const refresh = () => {

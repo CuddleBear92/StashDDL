@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { useBackspace, canGoBack } from "../lib/useBackspace";
+import { useBackspace } from "../lib/useBackspace";
+import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, externalHost, isArchiveName, isDm, ref, isTextOnly, type LocalFile, type MediaFile, type PostNav } from "../lib/api";
@@ -25,10 +26,15 @@ export function PostPage() {
 
   // Backspace leaves the post: back to wherever the user came from (usually
   // the creator page), or to the creator page when opened directly.
+  // Backspace goes up to where the post was opened from (with its filters
+  // and scroll position), or to the creator page. The creator link does
+  // the same when the post was opened from that creator's page, and opens
+  // the creator page fresh otherwise.
+  const creatorPath = `/c/${site}/${service}/${encodeURIComponent(creatorId)}`;
+  const goUp = useGoUp();
   useBackspace(() => {
     if (viewing != null) setViewing(null);
-    else if (canGoBack()) nav(-1);
-    else nav(`/c/${site}/${service}/${encodeURIComponent(creatorId)}`);
+    else goUp(creatorPath);
   });
 
   const post = useQuery({ queryKey: ["post", site, service, creatorId, postId], queryFn: () => api.post(r, postId) });
@@ -154,7 +160,16 @@ export function PostPage() {
   return (
     <div className="page post-page">
       <div className="crumbs">
-        <Link to={`/c/${site}/${service}/${encodeURIComponent(creatorId)}`}>← {p?.creatorName ?? creatorId}</Link>
+        <Link
+          to={creatorPath}
+          onClick={(e) => {
+            if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+            e.preventDefault();
+            goUp(creatorPath, (from) => from.split("?")[0] === creatorPath);
+          }}
+        >
+          ← {p?.creatorName ?? creatorId}
+        </Link>
         <div className="row gap">
           {/* The API's "prev" is the newer post. */}
           <button className="btn ghost" disabled={!newerId} onClick={() => newerId && goPost(newerId, "newer")}>

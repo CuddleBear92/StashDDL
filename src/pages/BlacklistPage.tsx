@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { useLinkState } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type BlacklistEntry } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
@@ -7,6 +8,7 @@ import { Thumb } from "../components/Thumb";
 import { refreshCreatorState } from "../components/CreatorMenu";
 
 export function BlacklistPage() {
+  const linkState = useLinkState();
   const qc = useQueryClient();
   const list = useQuery({ queryKey: ["blacklist"], queryFn: api.blacklist });
   useTauriEvent("blacklist-changed", () => qc.invalidateQueries({ queryKey: ["blacklist"] }));
@@ -30,7 +32,7 @@ export function BlacklistPage() {
           {items.map((b) => (
             <tr key={`${b.site}:${b.service}:${b.creatorId}`}>
               <td>
-                <Link to={`/c/${b.site}/${b.service}/${encodeURIComponent(b.creatorId)}`} className="row gap">
+                <Link to={`/c/${b.site}/${b.service}/${encodeURIComponent(b.creatorId)}`} state={linkState} className="row gap">
                   <Thumb url={b.avatarUrl} className="avatar small" fallback={b.name[0]} />
                   <span>
                     {b.name}
