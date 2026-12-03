@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-555?style=flat-square">
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-555?style=flat-square">
   <a href="https://github.com/CuddleBear92/StashDDL"><img alt="Top language" src="https://img.shields.io/github/languages/top/CuddleBear92/StashDDL?style=flat-square"></a>
   <img alt="Code size" src="https://img.shields.io/github/languages/code-size/CuddleBear92/StashDDL?style=flat-square">
   <br>
@@ -217,7 +217,8 @@ there when you want a new series. Each release has:
 
 - **Windows**: `-setup.exe` (NSIS), `.msi`, and `-portable.zip` (`StashDDL.exe` plus a `portable`
   marker).
-- **macOS**: a universal `.dmg`.
+- **macOS**: a universal `.dmg` (paused for now; macOS builds aren't made until they're switched
+  back on in `.github/workflows/build.yml`).
 - **Linux**: `.AppImage`, `.deb` and `.rpm`.
 - `latest.json`, the manifest the in-app updater reads.
 
