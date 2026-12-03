@@ -1,7 +1,44 @@
-# StashDDL
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo-light.svg" alt="StashDDL" width="360">
+  </picture>
+</p>
 
-A desktop download manager and follow/sync tool for **kemono.cr**, **coomer.st**, **cum.st** and
-**pawchive.pw**.
+<p align="center">
+  A desktop download manager and follow/sync tool for<br>
+  <b>kemono.cr</b> · <b>coomer.st</b> · <b>cum.st</b> · <b>pawchive.pw</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/CuddleBear92/StashDDL/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/CuddleBear92/StashDDL?style=flat-square&color=ec4899&label=release"></a>
+  <a href="https://github.com/CuddleBear92/StashDDL/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/CuddleBear92/StashDDL/total?style=flat-square&color=ec4899"></a>
+  <a href="https://github.com/CuddleBear92/StashDDL/actions/workflows/build.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/CuddleBear92/StashDDL/build.yml?style=flat-square&label=build"></a>
+  <a href="https://github.com/CuddleBear92/StashDDL/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/CuddleBear92/StashDDL/ci.yml?style=flat-square&label=ci"></a>
+  <a href="https://github.com/CuddleBear92/StashDDL/commits"><img alt="Last commit" src="https://img.shields.io/github/last-commit/CuddleBear92/StashDDL?style=flat-square"></a>
+  <a href="https://github.com/CuddleBear92/StashDDL/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/CuddleBear92/StashDDL?style=flat-square"></a>
+</p>
+
+<p align="center">
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-555?style=flat-square">
+  <a href="https://github.com/CuddleBear92/StashDDL"><img alt="Top language" src="https://img.shields.io/github/languages/top/CuddleBear92/StashDDL?style=flat-square"></a>
+  <img alt="Code size" src="https://img.shields.io/github/languages/code-size/CuddleBear92/StashDDL?style=flat-square">
+  <br>
+  <a href="https://tauri.app"><img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-24C8D8?style=flat-square&logo=tauri&logoColor=white"></a>
+  <a href="https://www.rust-lang.org"><img alt="Rust" src="https://img.shields.io/badge/Rust-backend-CE422B?style=flat-square&logo=rust&logoColor=white"></a>
+  <a href="https://react.dev"><img alt="React 19" src="https://img.shields.io/badge/React-19-149ECA?style=flat-square&logo=react&logoColor=white"></a>
+  <a href="https://www.typescriptlang.org"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white"></a>
+  <a href="https://www.sqlite.org"><img alt="SQLite" src="https://img.shields.io/badge/SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/CuddleBear92/StashDDL/releases/latest"><b>Download</b></a> ·
+  <a href="#features">Features</a> ·
+  <a href="#known-gaps">Known gaps</a> ·
+  <a href="#releases-and-updates">Releases and updates</a>
+</p>
+
+---
 
 Browse creators and posts in a fast native gallery, download a single post or a whole creator, and
 follow creators so new posts download automatically. Files are sorted into per-creator folders under
