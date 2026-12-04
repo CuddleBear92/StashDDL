@@ -1275,37 +1275,6 @@ impl Core {
             .flatten()
     }
 
-    /// How many archives the post of this library file has: from the
-    /// stored post when there is one, else the downloaded files.
-    pub fn archives_in_post(&self, library_id: i64) -> usize {
-        let is_archive = |n: &str| crate::extract::is_archive(std::path::Path::new(n));
-        let Ok(conn) = self.db.conn() else { return 0 };
-        let key: Option<(String, String, String, String)> = conn
-            .query_row(
-                "SELECT site, service, creator_id, post_id FROM library_files WHERE id = ?1",
-                [library_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .ok();
-        let Some((site, service, creator_id, post_id)) = key else {
-            return 0;
-        };
-        if let Ok(site_id) = SiteId::parse(&site) {
-            if let Ok(Some(p)) =
-                Self::cached_post_on(&conn, site_id, &service, &creator_id, &post_id)
-            {
-                return p.files.iter().filter(|f| is_archive(&f.name)).count();
-            }
-        }
-        conn.prepare("SELECT name FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4")
-            .and_then(|mut st| {
-                st.query_map(params![site, service, creator_id, post_id], |r| r.get::<_, String>(0))?
-                    .collect::<std::result::Result<Vec<_>, _>>()
-            })
-            .map(|names| names.iter().filter(|n| is_archive(n)).count())
-            .unwrap_or(0)
-    }
-
     pub fn post_passwords_for_file(&self, library_id: i64) -> Result<Vec<String>> {
         let conn = self.db.conn()?;
         let key: Option<(String, String, String, String, String)> = conn

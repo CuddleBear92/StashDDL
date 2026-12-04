@@ -1000,11 +1000,11 @@ pub async fn extract_archive(
         .collect();
     let from_text = core.post_passwords_for_file(id)?;
     // The password the site keeps for this very archive (Kemono/Coomer's
-    // file API, or what users entered on Pawchive) costs a request. Ask
-    // first when the post's text can't be enough on its own: no password
-    // in it, or several archives (one password each, often run together).
-    // Otherwise only when the text's passwords don't open it.
-    let ask_site_first = from_text.is_empty() || core.archives_in_post(id) > 1;
+    // file API, or what users entered on Pawchive) costs a request: asked
+    // first only when the post's text has no password, else only when the
+    // text's passwords don't open it (a wrong one fails within a moment,
+    // and one password often opens all of a post's archives).
+    let ask_site_first = from_text.is_empty();
     if ask_site_first {
         if let Some(p) = core.site_archive_password(id).await {
             if !passwords.contains(&p) {
