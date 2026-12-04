@@ -1275,6 +1275,93 @@ impl Core {
             .flatten()
     }
 
+    /// Archive name -> the password that opened it, for a post's archives.
+    pub fn archive_passwords_of_post(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> std::collections::BTreeMap<String, String> {
+        let Ok(conn) = self.db.conn() else {
+            return Default::default();
+        };
+        conn.prepare(
+            "SELECT l.name, a.password FROM archive_passwords a JOIN library_files l ON l.id = a.archive_id
+             WHERE l.site = ?1 AND l.service = ?2 AND l.creator_id = ?3 AND l.post_id = ?4",
+        )
+        .and_then(|mut st| {
+            st.query_map(params![site.as_str(), service, creator_id, post_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Keep the password that opened an archive: in the database, and in
+    /// the post.json next to it (when there is one).
+    pub fn remember_archive_password(&self, library_id: i64, password: &str) -> Result<()> {
+        let conn = self.db.conn()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO archive_passwords (archive_id, password, found_at) VALUES (?1, ?2, ?3)",
+            params![library_id, password, now()],
+        )?;
+        let row: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT dest, name, post_id FROM library_files WHERE id = ?1",
+                [library_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((dest, name, post_id)) = row else {
+            return Ok(());
+        };
+        let Some(dir) = std::path::Path::new(&dest).parent() else {
+            return Ok(());
+        };
+        for file in [
+            "post.json".to_string(),
+            format!("{}.json", paths::sanitize(&post_id)),
+        ] {
+            let path = dir.join(file);
+            let Ok(body) = std::fs::read(&path) else {
+                continue;
+            };
+            let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+                continue;
+            };
+            if v.get("id")
+                .and_then(|x| x.as_str())
+                .is_some_and(|id| id != post_id)
+            {
+                continue;
+            }
+            let Some(obj) = v.as_object_mut() else {
+                continue;
+            };
+            let pws = obj
+                .entry("passwords")
+                .or_insert_with(|| serde_json::json!([]));
+            if let Some(a) = pws.as_array_mut() {
+                if !a.iter().any(|x| x.as_str() == Some(password)) {
+                    a.push(password.into());
+                }
+            }
+            let map = obj
+                .entry("archivePasswords")
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(m) = map.as_object_mut() {
+                m.insert(name.clone(), password.into());
+            }
+            let tmp = path.with_extension("json.tmp");
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&v)?)?;
+            std::fs::rename(&tmp, &path)?;
+            break;
+        }
+        Ok(())
+    }
+
     pub fn post_passwords_for_file(&self, library_id: i64) -> Result<Vec<String>> {
         let conn = self.db.conn()?;
         let key: Option<(String, String, String, String, String)> = conn
@@ -1296,6 +1383,11 @@ impl Core {
             }
         };
         if let Ok(site) = SiteId::parse(&site) {
+            // What opened this post's other archives: often the same.
+            add(self
+                .archive_passwords_of_post(site, &service, &creator_id, &post_id)
+                .into_values()
+                .collect());
             if let Some(p) = Self::cached_post_on(&conn, site, &service, &creator_id, &post_id)? {
                 let names: Vec<String> = p.files.iter().map(|f| f.name.clone()).collect();
                 add(crate::passwords::find(p.html.as_deref(), &p.text, &names));
@@ -2509,7 +2601,17 @@ impl Core {
         // Archive passwords, kept here too so they survive without the app's database.
         let names: Vec<String> = post.files.iter().map(|f| f.name.clone()).collect();
         let mut passwords = crate::passwords::find(post.html.as_deref(), &post.text, &names);
-        for pw in &post.passwords {
+        // Passwords that opened this post's archives, and those an earlier
+        // post.json had (the post's text may have changed since).
+        let archive_pws =
+            self.archive_passwords_of_post(post.site, &post.service, &post.creator_id, &post.id);
+        let earlier = passwords_in_file(path, &post.id);
+        for pw in post
+            .passwords
+            .iter()
+            .chain(archive_pws.values())
+            .chain(earlier.iter())
+        {
             if !passwords.contains(pw) {
                 passwords.push(pw.clone());
             }
@@ -2527,6 +2629,7 @@ impl Core {
             "added": iso(post.added),
             "tags": post.tags,
             "passwords": passwords,
+            "archivePasswords": archive_pws,
             "link": post.embed,
             "files": post.files.iter().enumerate().map(|(i, f)| serde_json::json!({
                 // `name` is the file's own name (on external hosts, the
@@ -4828,6 +4931,30 @@ mod favorites_tests {
 }
 
 /// Passwords saved in the post.json (or `{post_id}.json`) beside a downloaded file.
+/// The passwords a post.json at `path` lists (when it is this post's).
+fn passwords_in_file(path: &std::path::Path, post_id: &str) -> Vec<String> {
+    let Ok(body) = std::fs::read(path) else {
+        return vec![];
+    };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return vec![];
+    };
+    if v.get("id")
+        .and_then(|x| x.as_str())
+        .is_some_and(|id| id != post_id)
+    {
+        return vec![];
+    }
+    v.get("passwords")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn passwords_from_metadata(file: &std::path::Path, post_id: &str) -> Vec<String> {
     let Some(dir) = file.parent() else {
         return vec![];

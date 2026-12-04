@@ -1068,6 +1068,15 @@ pub async fn extract_archive(
         }
         r => r,
     };
+    // Keep the password that worked, wherever it came from.
+    if let Ok(crate::extract::Outcome::Done {
+        password: Some(p), ..
+    }) = &result
+    {
+        if let Err(e) = core.remember_archive_password(id, p) {
+            log::warn!("saving the password of archive {id}: {e}");
+        }
+    }
     let msg = match &result {
         Ok(crate::extract::Outcome::Done { files, .. }) => {
             format!("Extracted {files} files from {name}")

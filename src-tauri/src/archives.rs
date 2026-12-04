@@ -353,4 +353,47 @@ mod tests {
         assert!(tmp.join("p2/b.png").exists(), "nothing is deleted");
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn the_password_that_worked_is_kept() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-apw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("post")).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(
+            app.handle().clone(),
+            db.clone(),
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        );
+        let zip = tmp.join("post/Bonus.zip");
+        std::fs::write(&zip, b"zip").unwrap();
+        std::fs::write(
+            tmp.join("post/post.json"),
+            br#"{"id":"p1","passwords":["fromtext"]}"#,
+        )
+        .unwrap();
+        db.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO library_files (id, site, service, creator_id, post_id, url, dest, name, size, completed_at)
+                 VALUES (7, 'pawchive', 'patreon', 'c', 'p1', 'https://x/Bonus.zip', ?1, 'Bonus.zip', 3, 0)",
+                [zip.to_string_lossy()],
+            )
+            .unwrap();
+        core.remember_archive_password(7, "fromsite").unwrap();
+        let v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(tmp.join("post/post.json")).unwrap()).unwrap();
+        assert_eq!(v["passwords"], serde_json::json!(["fromtext", "fromsite"]));
+        assert_eq!(v["archivePasswords"]["Bonus.zip"], "fromsite");
+        // Other archives of the post try it too.
+        assert!(core
+            .post_passwords_for_file(7)
+            .unwrap()
+            .contains(&"fromsite".to_string()));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

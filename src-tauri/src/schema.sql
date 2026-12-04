@@ -181,6 +181,15 @@ CREATE TABLE IF NOT EXISTS archive_files (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS archive_files_sha ON archive_files (sha256);
 
+-- The password that opened an extracted archive (a library file), kept
+-- whatever its source (the post text, the site, typed in) so it isn't lost
+-- when the post or the site's copy of it changes. Also in post.json.
+CREATE TABLE IF NOT EXISTS archive_passwords (
+    archive_id INTEGER PRIMARY KEY,
+    password   TEXT NOT NULL,
+    found_at   INTEGER NOT NULL
+);
+
 -- How many files each queued post has, to tell complete from partial.
 CREATE TABLE IF NOT EXISTS library_posts (
     site       TEXT NOT NULL,
