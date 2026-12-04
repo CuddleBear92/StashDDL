@@ -301,6 +301,19 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                     "UPDATE downloads SET status = 'failed', error = ?2, attempts = ?3, updated_at = ?4 WHERE id = ?1",
                     params![job.id, e.to_string(), attempts, now()],
                 )?;
+                // A creator's RedGifs copies, left out while this was wanted.
+                if crate::external::detect(&job.url) != Some(crate::external::Host::Redgifs) {
+                    // Hand this connection back first (queueing takes others).
+                    drop(conn);
+                    if let Err(e) = core.queue_redgifs_backup(
+                        &job.site,
+                        &job.service,
+                        &job.creator_id,
+                        &job.post_id,
+                    ) {
+                        log::warn!("could not queue RedGifs copies: {e}");
+                    }
+                }
             } else {
                 let delay = 30 * 2i64.pow(attempts as u32 - 1); // 30s, 1m, 2m, 4m, 8m
                 conn.execute(

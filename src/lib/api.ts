@@ -87,6 +87,8 @@ export interface SkippedFile {
 export interface CreatorPrefs {
   /** Don't download the small site-hosted GIF previews this creator posts next to the videos. */
   skipPreviewGifs: boolean;
+  /** Don't download RedGifs videos when the post has the video elsewhere (e.g. MEGA); they're fetched if that copy fails. */
+  skipRedgifsCopies: boolean;
 }
 
 /** Host label for files a post links to on another site (MEGA, Drive...). */

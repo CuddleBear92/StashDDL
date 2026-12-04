@@ -170,6 +170,11 @@ a location you choose.
 - **Preview GIFs (per creator)**: some creators upload a small GIF preview next to every video. The
   *Skip preview GIFs* switch on a creator's page leaves out GIFs uploaded to the site itself when
   the post also has a video.
+- **RedGifs copies (per creator)**: some creators link each video on RedGifs as a lower-quality
+  "watch" copy next to the real download (MEGA and so on). The *Skip RedGifs copies* switch on a
+  creator's page leaves out a post's RedGifs videos when the post has a video anywhere else. If
+  one of those other videos fails to download for good, the RedGifs copies are downloaded after
+  all, as a backup. Posts with only RedGifs videos are downloaded as usual. Off by default.
 - **Archive passwords and extraction**: passwords written in a post ("Password: …") are shown on the
   post page with a Copy button. Downloaded zip, 7z and rar archives (split `.partN.rar` sets too)
   can be extracted from the post page into a folder next to the archive; the post's passwords are

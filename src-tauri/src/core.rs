@@ -236,7 +236,17 @@ pub struct CreatorPrefs {
     /// Leave out GIFs uploaded to the site in posts that have a video (some
     /// animators add a small low-framerate preview of each one).
     pub skip_preview_gifs: bool,
+    /// Leave out RedGifs videos in posts that also have a video elsewhere
+    /// (MEGA, Drive, the site...): creators who post RedGifs as a
+    /// lower-quality watch link next to the real download. Downloaded after
+    /// all when one of the post's other videos fails for good.
+    #[serde(default)]
+    pub skip_redgifs_copies: bool,
 }
+
+/// Why a RedGifs file of a post was skipped.
+pub const REDGIFS_COPY: &str =
+    "RedGifs copy: this post has the video elsewhere (downloaded if that copy fails)";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1638,14 +1648,26 @@ impl Core {
     }
 
     /// Files of a post that won't be downloaded: lower resolutions of the
-    /// same video (setting), preview GIFs (per creator).
+    /// same video (setting), preview GIFs and RedGifs copies (per creator).
     pub fn skip_list(&self, post: &Post) -> Vec<crate::variants::SkippedFile> {
-        let gifs = self
+        let prefs = self
             .creator_prefs(post.site, &post.service, &post.creator_id)
-            .map(|p| p.skip_preview_gifs)
-            .unwrap_or(false);
-        let mut out =
-            crate::variants::skipped(&post.files, self.settings().skip_lower_resolutions, gifs);
+            .unwrap_or_default();
+        let mut out = crate::variants::skipped(
+            &post.files,
+            self.settings().skip_lower_resolutions,
+            prefs.skip_preview_gifs,
+        );
+        if prefs.skip_redgifs_copies {
+            for url in self.redgifs_copies(post) {
+                if !out.iter().any(|x| x.url == url) {
+                    out.push(crate::variants::SkippedFile {
+                        url,
+                        reason: REDGIFS_COPY.into(),
+                    });
+                }
+            }
+        }
         for url in self.filtered_files(post) {
             if !out.iter().any(|x| x.url == url) {
                 out.push(crate::variants::SkippedFile {
@@ -1672,6 +1694,135 @@ impl Core {
             }
         }
         out
+    }
+
+    /// RedGifs videos of a post that also has a video somewhere else (a
+    /// file host or the site), unless one of those other videos failed to
+    /// download for good: then the RedGifs copies are the backup.
+    fn redgifs_copies(&self, post: &Post) -> Vec<String> {
+        use crate::external::{detect, Host};
+        let is_video = |f: &&MediaFile| f.kind == MediaKind::Video;
+        let rg: Vec<&MediaFile> = post
+            .files
+            .iter()
+            .filter(is_video)
+            .filter(|f| detect(&f.url) == Some(Host::Redgifs))
+            .collect();
+        let others: Vec<&MediaFile> = post
+            .files
+            .iter()
+            .filter(is_video)
+            .filter(|f| detect(&f.url) != Some(Host::Redgifs))
+            .collect();
+        if rg.is_empty() || others.is_empty() {
+            return Vec::new();
+        }
+        let failed: Vec<String> = self
+            .db
+            .conn()
+            .and_then(|conn| {
+                let mut st = conn.prepare_cached(
+                    "SELECT url FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+                       AND post_id = ?4 AND status = 'failed'",
+                )?;
+                let rows = st
+                    .query_map(
+                        params![post.site.as_str(), post.service, post.creator_id, post.id],
+                        |r| r.get(0),
+                    )?
+                    .collect::<std::result::Result<_, _>>()?;
+                Ok(rows)
+            })
+            .unwrap_or_default();
+        if others.iter().any(|f| failed.contains(&f.url)) {
+            return Vec::new();
+        }
+        rg.into_iter().map(|f| f.url.clone()).collect()
+    }
+
+    /// After "skip RedGifs copies" changed: drop queued RedGifs copies (when
+    /// switched on) and recount downloaded posts.
+    fn recount_redgifs_posts(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        on: bool,
+    ) -> Result<()> {
+        if on {
+            let conn = self.db.conn()?;
+            let rows: Vec<(i64, String, String)> = conn
+                .prepare(
+                    "SELECT id, post_id, url FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+                       AND status IN ('queued', 'paused', 'failed') AND url LIKE '%redgifs.com/%'",
+                )?
+                .query_map(params![site.as_str(), service, creator_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<std::result::Result<_, _>>()?;
+            for (id, post_id, url) in rows {
+                let Some(p) = Self::cached_post_on(&conn, site, service, creator_id, &post_id)?
+                else {
+                    continue;
+                };
+                let p = self.with_cached_extras(&conn, p);
+                if self.redgifs_copies(&p).contains(&url) {
+                    conn.execute("DELETE FROM downloads WHERE id = ?1", [id])?;
+                }
+            }
+            let _ = self.app.emit("downloads-changed", ());
+        }
+        self.recount_group_posts(&[(site, creator_id.to_string())], service)
+    }
+
+    /// A video of the post failed for good: queue the RedGifs copies that
+    /// were left out because of it (creators who post both).
+    pub fn queue_redgifs_backup(
+        &self,
+        site: &str,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<usize> {
+        let Ok(site) = SiteId::parse(site) else {
+            return Ok(0);
+        };
+        if !self
+            .creator_prefs(site, service, creator_id)?
+            .skip_redgifs_copies
+        {
+            return Ok(0);
+        }
+        let conn = self.db.conn()?;
+        let Some(p) = Self::cached_post_on(&conn, site, service, creator_id, post_id)? else {
+            return Ok(0);
+        };
+        let p = self.with_cached_extras(&conn, p);
+        let creator_name: String = conn
+            .query_row(
+                "SELECT creator_name FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+                   AND post_id = ?4 LIMIT 1",
+                params![site.as_str(), service, creator_id, post_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| creator_id.to_string());
+        drop(conn);
+        // Not skipped any more now that the other copy failed.
+        let rg: Vec<String> = p
+            .files
+            .iter()
+            .filter(|f| crate::external::detect(&f.url) == Some(crate::external::Host::Redgifs))
+            .map(|f| f.url.clone())
+            .collect();
+        if rg.is_empty() || !self.redgifs_copies(&p).is_empty() {
+            return Ok(0);
+        }
+        let n = self.enqueue_post_files(&p, &creator_name, 0, Some(&rg))?;
+        if n > 0 {
+            log::info!("post {post_id}: a video failed to download; queued {n} RedGifs copy/copies instead");
+        }
+        Ok(n)
     }
 
     /// (site, url, sha256) of files deleted from this post, on any site
@@ -1803,9 +1954,15 @@ impl Core {
             .db
             .conn()?
             .query_row(
-                "SELECT skip_preview_gifs FROM creator_prefs WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                "SELECT skip_preview_gifs, CAST(COALESCE(skip_redgifs_copies, 0) AS INTEGER) FROM creator_prefs
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
                 params![site.as_str(), service, creator_id],
-                |r| Ok(CreatorPrefs { skip_preview_gifs: r.get(0)? }),
+                |r| {
+                    Ok(CreatorPrefs {
+                        skip_preview_gifs: r.get(0)?,
+                        skip_redgifs_copies: r.get(1)?,
+                    })
+                },
             )
             .optional()?
             .unwrap_or_default())
@@ -1823,10 +1980,20 @@ impl Core {
         let before = self.creator_prefs(site, service, creator_id)?;
         let conn = self.db.conn()?;
         conn.execute(
-            "INSERT INTO creator_prefs (site, service, creator_id, skip_preview_gifs) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(site, service, creator_id) DO UPDATE SET skip_preview_gifs = excluded.skip_preview_gifs",
-            params![site.as_str(), service, creator_id, prefs.skip_preview_gifs],
+            "INSERT INTO creator_prefs (site, service, creator_id, skip_preview_gifs, skip_redgifs_copies)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(site, service, creator_id) DO UPDATE SET
+               skip_preview_gifs = excluded.skip_preview_gifs, skip_redgifs_copies = excluded.skip_redgifs_copies",
+            params![site.as_str(), service, creator_id, prefs.skip_preview_gifs, prefs.skip_redgifs_copies],
         )?;
+        if before.skip_redgifs_copies != prefs.skip_redgifs_copies {
+            drop(conn);
+            self.recount_redgifs_posts(site, service, creator_id, prefs.skip_redgifs_copies)?;
+            if before.skip_preview_gifs == prefs.skip_preview_gifs {
+                return Ok(());
+            }
+            return self.set_creator_prefs(site, service, creator_id, prefs);
+        }
         if before.skip_preview_gifs == prefs.skip_preview_gifs {
             return Ok(());
         }
@@ -1968,6 +2135,17 @@ impl Core {
     /// earlier download failed or was paused are queued again. Returns the
     /// number of files (re)queued.
     pub fn enqueue_post(&self, post: &Post, creator_name: &str, priority: i64) -> Result<usize> {
+        self.enqueue_post_files(post, creator_name, priority, None)
+    }
+
+    /// `enqueue_post`, limited to the files in `only` when given.
+    fn enqueue_post_files(
+        &self,
+        post: &Post,
+        creator_name: &str,
+        priority: i64,
+        only: Option<&[String]>,
+    ) -> Result<usize> {
         let mut s = self.settings();
         s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
             .to_string_lossy()
@@ -2025,6 +2203,9 @@ impl Core {
             )?;
             let count = post.files.len();
             for (idx, f) in post.files.iter().enumerate() {
+                if only.is_some_and(|o| !o.contains(&f.url)) {
+                    continue;
+                }
                 if skip.iter().any(|x| x.url == f.url) {
                     continue; // a lower resolution of another file, or a preview GIF
                 }
@@ -3825,6 +4006,95 @@ mod favorites_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
         }
+    }
+
+    #[test]
+    fn redgifs_copies_are_skipped_until_the_other_copy_fails() {
+        use crate::sites::{MediaFile, MediaKind};
+        let tmp = std::env::temp_dir().join(format!("stashddl-rg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db.clone(),
+            http,
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let file = |url: &str, name: &str| MediaFile {
+            kind: MediaKind::Video,
+            url: url.into(),
+            alternates: vec![],
+            name: name.into(),
+            thumb_url: None,
+            thumbhash: None,
+            sha256: None,
+            size: Some(1000),
+            width: None,
+            height: None,
+            duration_ms: None,
+        };
+        let rg = "https://www.redgifs.com/watch/wideoverduemammoth";
+        let mega = "https://mega.nz/file/abc#key";
+        let mut p = post("87975080", "Sombra [Animation]", 0);
+        p.files = vec![
+            file(rg, "WideOverdueMammoth.mp4"),
+            file(mega, "Sombra (White).mp4"),
+        ];
+        let urls = |_: &Core| -> Vec<String> {
+            db.conn()
+                .unwrap()
+                .prepare("SELECT url FROM downloads ORDER BY id")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|u| u.unwrap())
+                .collect()
+        };
+
+        // Off (the default): both are downloaded.
+        assert!(core.skip_list(&p).is_empty());
+
+        let prefs = super::CreatorPrefs {
+            skip_preview_gifs: false,
+            skip_redgifs_copies: true,
+        };
+        core.set_creator_prefs(SiteId::Pawchive, "patreon", "12116330", &prefs)
+            .unwrap();
+        let skipped = core.skip_list(&p);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].url, rg);
+        assert_eq!(skipped[0].reason, super::REDGIFS_COPY);
+        core.enqueue_post(&p, "aphy3d", 0).unwrap();
+        assert_eq!(urls(&core), vec![mega.to_string()]);
+
+        // A RedGifs-only post keeps its video.
+        let mut only = post("1", "RedGifs only", 0);
+        only.files = vec![file(rg, "WideOverdueMammoth.mp4")];
+        assert!(core.skip_list(&only).is_empty());
+
+        // The MEGA copy fails for good: the RedGifs copy is queued instead.
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE downloads SET status = 'failed' WHERE url = ?1",
+                params![mega],
+            )
+            .unwrap();
+        let n = core
+            .queue_redgifs_backup("pawchive", "patreon", "12116330", "87975080")
+            .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(urls(&core), vec![mega.to_string(), rg.to_string()]);
+        assert!(core.skip_list(&p).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -78,6 +78,17 @@ impl Db {
                 "DELETE FROM external_links WHERE link LIKE 'https://mega.nz/%'",
                 [],
             )?;
+        }
+        if version < 5 {
+            // v5: per-creator "skip RedGifs copies".
+            let exists = conn
+                .prepare("SELECT 1 FROM pragma_table_info('creator_prefs') WHERE name = 'skip_redgifs_copies'")?
+                .exists([])?;
+            if !exists {
+                conn.execute_batch(
+                    "ALTER TABLE creator_prefs ADD COLUMN skip_redgifs_copies INTEGER NOT NULL DEFAULT 0",
+                )?;
+            }
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;

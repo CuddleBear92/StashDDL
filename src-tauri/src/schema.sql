@@ -210,6 +210,7 @@ CREATE TABLE IF NOT EXISTS creator_prefs (
     service           TEXT NOT NULL,
     creator_id        TEXT NOT NULL,
     skip_preview_gifs INTEGER NOT NULL DEFAULT 0,
+    skip_redgifs_copies INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (site, service, creator_id)
 ) WITHOUT ROWID;
 

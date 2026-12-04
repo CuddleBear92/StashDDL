@@ -184,7 +184,7 @@ impl Core {
 
     /// A stored post with the files it links to on other hosts, from what
     /// was found before (nothing is fetched).
-    fn with_cached_extras(&self, conn: &crate::db::Conn, mut p: Post) -> Post {
+    pub(crate) fn with_cached_extras(&self, conn: &crate::db::Conn, mut p: Post) -> Post {
         let links = crate::external::find_links(p.html.as_deref().unwrap_or(""), &p.text);
         let mut found = Vec::new();
         for link in links {
@@ -440,7 +440,11 @@ impl Core {
 
     /// Downloaded posts' file counts after a filter change, from the
     /// stored posts (and files they link to, as found before).
-    fn recount_group_posts(&self, group: &[(SiteId, String)], service: &str) -> Result<()> {
+    pub(crate) fn recount_group_posts(
+        &self,
+        group: &[(SiteId, String)],
+        service: &str,
+    ) -> Result<()> {
         let conn = self.db.conn()?;
         for (s, id) in group {
             let ids: Vec<String> = conn

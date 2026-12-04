@@ -5,7 +5,7 @@ import { useGoUp } from "../lib/nav";
 import { Link, useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type Post, type PostNav } from "../lib/api";
+import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type CreatorPrefs, type Post, type PostNav } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
 import { creatorPath, isSiteId, siteUrl, useSite, useSites } from "../lib/site";
 import { formatDate, formatRelative } from "../lib/media";
@@ -60,7 +60,8 @@ export function CreatorPage() {
   const savedFilter = useQuery({ queryKey: ["creatorFilter", site, service, creatorId], queryFn: () => api.creatorFilter(r) });
   const prefs = useQuery({ queryKey: ["creatorPrefs", site, service, creatorId], queryFn: () => api.creatorPrefs(r) });
   const setPrefs = useMutation({
-    mutationFn: (p: { skipPreviewGifs: boolean }) => api.setCreatorPrefs(r, p),
+    mutationFn: (p: Partial<CreatorPrefs>) =>
+      api.setCreatorPrefs(r, { skipPreviewGifs: false, skipRedgifsCopies: false, ...prefs.data, ...p }),
     onSuccess: () => {
       for (const key of ["creatorPrefs", "post", "postStates", "libraryPosts", "creatorLibraryPosts", "libraryCreators", "subscriptionStats"]) {
         qc.invalidateQueries({ queryKey: [key] });
@@ -277,6 +278,12 @@ export function CreatorPage() {
           onChange={(v) => setPrefs.mutate({ skipPreviewGifs: v })}
           label="Skip preview GIFs"
           title="For this creator only: don't download GIFs uploaded to the site when the post also has a video (low-res previews of it)"
+        />
+        <Switch
+          checked={prefs.data?.skipRedgifsCopies ?? false}
+          onChange={(v) => setPrefs.mutate({ skipRedgifsCopies: v })}
+          label="Skip RedGifs copies"
+          title="For this creator only: don't download RedGifs videos when the post also has the video elsewhere (MEGA, Drive, the site). If that other copy fails to download, the RedGifs copy is downloaded instead."
         />
         <Switch
           checked={downloadedOnly}
