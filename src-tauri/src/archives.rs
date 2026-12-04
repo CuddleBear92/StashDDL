@@ -73,13 +73,17 @@ pub struct ExtractedListing {
 
 /// The files an archive (library id) was extracted into, read from disk.
 pub fn list_extracted(core: &Core, archive_id: i64) -> Result<ExtractedListing> {
-    let folder = crate::media::extracted_folder_of(core, archive_id).ok_or(crate::error::Error::NotFound)?;
+    let folder =
+        crate::media::extracted_folder_of(core, archive_id).ok_or(crate::error::Error::NotFound)?;
     let mut found = Vec::new();
     walk(&folder, &folder, &mut found);
     let files = found
         .into_iter()
         .map(|(rel, path)| ExtractedFile {
-            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             size: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
             rel_path: rel,
         })

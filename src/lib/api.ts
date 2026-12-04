@@ -275,6 +275,47 @@ export interface Settings {
   /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox and RedGifs. */
   downloadExternalLinks: boolean;
   skipLowerResolutions: boolean;
+  /** Download sources switched off: site ids (the site's own files) and external host keys. */
+  disabledSources: string[];
+  /** Hosts left out of the unsupported link host log. */
+  ignoredLinkHosts: string[];
+}
+
+export interface SourceInfo {
+  key: string;
+  label: string;
+  external: boolean;
+}
+
+export interface SourceHold {
+  source: string;
+  label: string;
+  reason: string;
+  since: number;
+  /** Unix seconds. */
+  until: number;
+}
+
+export interface HoldState {
+  sources: SourceHold[];
+  disk: { path: string; need: number; free: number | null; since: number } | null;
+}
+
+export interface HostExample {
+  site: string;
+  service: string;
+  creatorId: string;
+  postId: string;
+  link: string;
+  seenAt: number;
+}
+
+export interface UnsupportedHost {
+  host: string;
+  posts: number;
+  firstSeen: number;
+  lastSeen: number;
+  examples: HostExample[];
 }
 
 export interface SiteLimits {
@@ -632,6 +673,13 @@ export const api = {
   openLocalFolder: (id: number) => invoke<void>("open_local_folder", { id }),
   openExtractedFolder: (id: number) => invoke<void>("open_extracted_folder", { id }),
   listExtracted: (id: number) => invoke<ExtractedListing>("list_extracted", { id }),
+  downloadSources: () => invoke<SourceInfo[]>("download_sources"),
+  downloadHolds: () => invoke<HoldState>("download_holds"),
+  /** Lift a source's hold, or (no source) the full-drive hold. */
+  releaseDownloadHold: (source: string | null) => invoke<void>("release_download_hold", { source }),
+  unsupportedHosts: () => invoke<UnsupportedHost[]>("unsupported_hosts"),
+  forgetLinkHost: (host: string) => invoke<void>("forget_link_host", { host }),
+  exportUnsupportedHosts: (path: string) => invoke<void>("export_unsupported_hosts", { path }),
   externalPicture: (url: string) => invoke<string | null>("external_picture", { url }),
   /** A direct URL to play a file from before it's downloaded (RedGifs). */
   externalMedia: (url: string) => invoke<string | null>("external_media", { url }),

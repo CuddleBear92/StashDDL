@@ -28,6 +28,27 @@ pub enum Host {
 }
 
 impl Host {
+    pub const ALL: [Host; 6] = [
+        Host::Mega,
+        Host::GoogleDrive,
+        Host::Pixeldrain,
+        Host::Dropbox,
+        Host::Catbox,
+        Host::Redgifs,
+    ];
+
+    /// Stable id (as serialized), used for download sources in the settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            Host::Mega => "mega",
+            Host::GoogleDrive => "googledrive",
+            Host::Catbox => "catbox",
+            Host::Pixeldrain => "pixeldrain",
+            Host::Dropbox => "dropbox",
+            Host::Redgifs => "redgifs",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Host::Mega => "MEGA",
@@ -892,8 +913,17 @@ async fn mega_source(http: &Http, link: &str) -> Result<Source> {
         // without it rather than fail the download.
         first = mega_request(http, &body, &query, None).await?;
     }
-    if let Some(code) = first.as_i64() {
-        return Err(Error::other(mega_code(code)));
+    match first.as_i64() {
+        // Transfer quota used up: every MEGA file waits.
+        Some(-17) => {
+            return Err(Error::source_limit(
+                None,
+                "MEGA's download quota is used up for now",
+            ))
+        }
+        Some(-3) => return Err(Error::source_limit(Some(60), "MEGA is busy")),
+        Some(code) => return Err(Error::other(mega_code(code))),
+        None => {}
     }
     let url = first["g"]
         .as_str()

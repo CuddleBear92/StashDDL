@@ -8,6 +8,7 @@ import { useSites } from "../lib/site";
 import { formatBytes } from "../lib/media";
 import { notify } from "../components/Toasts";
 import { SitesCard } from "../components/SitesCard";
+import { SourcesCard, UnsupportedHostsCard } from "../components/SourcesCard";
 import { UsageBar } from "../components/UsageBar";
 import { useTauriEvent } from "../lib/events";
 
@@ -232,6 +233,8 @@ export function SettingsPage() {
         </label>
       </section>
 
+      <SourcesCard s={s} set={set} />
+
       <SitesCard s={s} set={set} />
 
       <section className="card">
@@ -334,6 +337,8 @@ export function SettingsPage() {
           GitHub page).
         </p>
       </section>
+
+      <UnsupportedHostsCard s={s} set={set} />
 
       <section className="card">
         <h2>Storage</h2>

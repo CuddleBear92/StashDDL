@@ -69,6 +69,8 @@ pub struct Core {
     pub update_gate: crate::updates::UpdateGate,
     /// Download speed limit shared by all downloads.
     pub throttle: crate::throttle::Throttle,
+    /// Download sources on hold (quota, rate limits) and a full drive.
+    pub holds: crate::sources::Holds,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -348,6 +350,7 @@ impl Core {
             blacklist: RwLock::new(HashSet::new()),
             update_gate: Default::default(),
             throttle,
+            holds: Default::default(),
         }
     }
 
@@ -495,12 +498,43 @@ impl Core {
             s.download_root = storage::default_download_root(&self.dirs);
         }
         s.save(&self.db)?;
+        let sources_changed = self.settings().disabled_sources != s.disabled_sources;
         self.http.apply_settings(&s);
         self.throttle.set_rate(s.speed_limit_bytes());
         *self.settings.write() = s.clone();
+        if sources_changed {
+            if let Err(e) = self.note_disabled_sources(&s.disabled_sources) {
+                log::warn!("could not mark downloads of switched-off sources: {e}");
+            }
+        }
         self.dl_wake.notify_one();
         self.sync_wake.notify_one();
         Ok(s)
+    }
+
+    /// Queued files of switched-off sources stay queued (they start once the
+    /// source is on again); say why they wait.
+    fn note_disabled_sources(&self, off: &[String]) -> Result<()> {
+        let conn = self.db.conn()?;
+        let rows: Vec<(i64, String, String, Option<String>)> = conn
+            .prepare("SELECT id, url, site, error FROM downloads WHERE status = 'queued'")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let note = format!("Waiting: {}.", crate::sources::SOURCE_OFF);
+        for (id, url, site, error) in rows {
+            let is_off = off.contains(&crate::sources::source_of(&url, &site));
+            let noted = error.as_deref() == Some(note.as_str());
+            if is_off && !noted {
+                conn.execute(
+                    "UPDATE downloads SET error = ?2 WHERE id = ?1",
+                    params![id, note],
+                )?;
+            } else if !is_off && noted {
+                conn.execute("UPDATE downloads SET error = NULL WHERE id = ?1", [id])?;
+            }
+        }
+        let _ = self.app.emit("download-status", -1);
+        Ok(())
     }
 
     pub fn emit_job(&self, kind: &str, key: String, message: String, done: bool) {
@@ -1214,6 +1248,7 @@ impl Core {
     pub async fn add_post_extras(&self, p: &mut Post) {
         let names: Vec<String> = p.files.iter().map(|f| f.name.clone()).collect();
         p.passwords = crate::passwords::find(p.html.as_deref(), &p.text, &names);
+        self.log_unsupported_links(p);
         if !self.settings().download_external_links {
             return;
         }
@@ -1922,6 +1957,18 @@ impl Core {
                     out.push(crate::variants::SkippedFile {
                         url,
                         reason: REDGIFS_COPY.into(),
+                    });
+                }
+            }
+        }
+        let off = self.settings().disabled_sources;
+        if !off.is_empty() {
+            for f in &post.files {
+                let src = crate::sources::source_of(&f.url, post.site.as_str());
+                if off.contains(&src) && !out.iter().any(|x| x.url == f.url) {
+                    out.push(crate::variants::SkippedFile {
+                        url: f.url.clone(),
+                        reason: crate::sources::SOURCE_OFF.into(),
                     });
                 }
             }

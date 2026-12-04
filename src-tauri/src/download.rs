@@ -161,11 +161,22 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
     if s.paused || core.update_gate.draining.load(Ordering::SeqCst) {
         return Ok(None);
     }
+    // The download drive filled up: wait for space (checked again each time).
+    if core.holds.disk_full() {
+        return Ok(Some(Duration::from_secs(30)));
+    }
     let mut wait = None;
     while core.active.lock().len() < s.max_concurrent_downloads {
         let (blocked, w) = blocked_sites(core, &s);
         wait = w;
-        let Some(job) = claim_next(core, &blocked)? else {
+        // Sources on hold, or switched off in the settings.
+        let mut skip = core.holds.held();
+        skip.extend(s.disabled_sources.iter().cloned());
+        if let Some(end) = core.holds.next_end() {
+            let w = Duration::from_secs((end - now()).max(1) as u64);
+            wait = Some(wait.map_or(w, |x: Duration| x.min(w)));
+        }
+        let Some(job) = claim_next(core, &blocked, &skip)? else {
             break;
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -186,10 +197,12 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
     Ok(wait)
 }
 
-fn claim_next(core: &Core, blocked: &[&str]) -> Result<Option<Job>> {
+/// Claim the next queued file, leaving out sites at their limit (`blocked`)
+/// and files whose source is in `skip` (on hold or switched off).
+fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<Job>> {
     let conn = core.db.conn()?;
     // Site ids are fixed identifiers (SiteId::as_str), never user input.
-    let skip = if blocked.is_empty() {
+    let not_blocked = if blocked.is_empty() {
         String::new()
     } else {
         format!(
@@ -201,15 +214,37 @@ fn claim_next(core: &Core, blocked: &[&str]) -> Result<Option<Job>> {
                 .join(",")
         )
     };
+    // The source is worked out from the link, so candidates are read a page
+    // at a time until one isn't skipped.
+    let page = if skip.is_empty() { 1 } else { 500 };
+    let mut offset = 0;
+    let id = loop {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT id, url, site FROM downloads WHERE status = 'queued' AND next_attempt_at <= ?1{not_blocked}
+             ORDER BY priority DESC, id LIMIT ?2 OFFSET ?3"
+        ))?;
+        let rows: Vec<(i64, String, String)> = stmt
+            .query_map(params![now(), page, offset], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        if let Some((id, ..)) = rows
+            .iter()
+            .find(|(_, url, site)| !skip.contains(&crate::sources::source_of(url, site)))
+        {
+            break *id;
+        }
+        if (rows.len() as i64) < page {
+            return Ok(None);
+        }
+        offset += page;
+    };
     let job = conn
         .query_row(
-            &format!(
-                "UPDATE downloads SET status = 'active', updated_at = ?1
-                 WHERE id = (SELECT id FROM downloads WHERE status = 'queued' AND next_attempt_at <= ?1{skip}
-                             ORDER BY priority DESC, id LIMIT 1)
-                 RETURNING id, url, dest, sha256, attempts, site, service, creator_id, post_id, name"
-            ),
-            [now()],
+            "UPDATE downloads SET status = 'active', updated_at = ?1
+             WHERE id = ?2 AND status = 'queued'
+             RETURNING id, url, dest, sha256, attempts, site, service, creator_id, post_id, name",
+            params![now(), id],
             |r| {
                 Ok(Job {
                     id: r.get(0)?,
@@ -250,6 +285,8 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             // Hand this connection back first: holding one while taking
             // another can starve the pool when many files finish at once.
             drop(conn);
+            core.holds
+                .succeeded(&crate::sources::source_of(&job.url, &job.site));
             core.record_in_library(job.id)?;
         }
         // Another host's copy of a file the post already has.
@@ -264,6 +301,43 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
         // Paused or removed by the user: the command already set the status.
         Err(_) if cancelled => {
             record_partial(&conn, job);
+        }
+        // The host said to wait: every file from it waits, this one first in
+        // line again, without counting as a failed attempt.
+        Err(Error::SourceLimit { wait, message }) => {
+            record_partial(&conn, job);
+            let source = crate::sources::source_of(&job.url, &job.site);
+            let until = core.holds.hold(&source, wait, &message);
+            conn.execute(
+                "UPDATE downloads SET status = 'queued', error = ?2, next_attempt_at = ?3, updated_at = ?4 WHERE id = ?1",
+                params![job.id, format!("{message}; all {} downloads wait until it's over.", crate::sources::label(&source)), until, now()],
+            )?;
+            let _ = core.app.emit("download-holds", ());
+        }
+        // The drive is full: hold the whole queue rather than fail file
+        // after file; it starts again once there's space.
+        Err(e) if crate::sources::is_disk_full(&e) => {
+            record_partial(&conn, job);
+            let (total, done): (Option<i64>, i64) = conn
+                .query_row(
+                    "SELECT total_bytes, done_bytes FROM downloads WHERE id = ?1",
+                    [job.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap_or((None, 0));
+            let remaining = total.map(|t| (t - done).max(0) as u64).unwrap_or(0);
+            let root = job.dest.parent().unwrap_or(&job.dest);
+            core.holds
+                .hold_disk(root, crate::sources::space_needed(remaining));
+            conn.execute(
+                "UPDATE downloads SET status = 'queued', error = ?2, updated_at = ?3 WHERE id = ?1",
+                params![
+                    job.id,
+                    "The download drive is full; downloads start again once there's space.",
+                    now()
+                ],
+            )?;
+            let _ = core.app.emit("download-holds", ());
         }
         Err(e) => {
             record_partial(&conn, job);
@@ -508,6 +582,38 @@ async fn open_stream(core: &Core, url: &str, start: u64) -> Result<reqwest::Resp
     Err(Error::Unreachable(what))
 }
 
+/// A host saying to slow down (429) or that its bandwidth quota is used up
+/// (509, MEGA's transfer quota): every file from it waits as long as it says.
+fn limit_error(resp: &reqwest::Response, who: &str) -> Option<Error> {
+    let h = resp.headers();
+    match resp.status().as_u16() {
+        429 => Some(Error::source_limit(
+            crate::sources::retry_after(h),
+            format!("{who} asked to slow down"),
+        )),
+        509 => {
+            // MEGA says how long until the quota allows more.
+            let wait = h
+                .get("X-MEGA-Time-Left")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|n| *n > 0)
+                .or_else(|| crate::sources::retry_after(h));
+            Some(Error::source_limit(
+                wait,
+                format!("{who}'s download quota is used up for now"),
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn host_label(url: &str) -> &'static str {
+    crate::external::detect(url)
+        .map(|h| h.label())
+        .unwrap_or("The file host")
+}
+
 fn host_of(url: &str) -> &str {
     url.split("://")
         .nth(1)
@@ -683,6 +789,14 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
             }
         };
         let status = resp.status();
+        if let Some(e) = limit_error(
+            &resp,
+            &SiteId::parse(&job.site)
+                .map(|s| s.label().to_string())
+                .unwrap_or_default(),
+        ) {
+            return Err(e);
+        }
         if status.as_u16() == 416 && start > 0 {
             // Range not satisfiable. Either the .part file is already the
             // whole file, or the server doesn't do ranges at all (Pawchive's
@@ -883,8 +997,8 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             }
         };
         let status = resp.status();
-        if status.as_u16() == 509 {
-            return Err(Error::other("the host's download quota is used up for now (MEGA allows a few GB every few hours); it will be retried later"));
+        if let Some(e) = limit_error(&resp, host_label(&job.url)) {
+            return Err(e);
         }
         if status.as_u16() == 416 && start > 0 {
             if src.size == Some(start) {

@@ -82,6 +82,12 @@ pub struct Settings {
     /// When a post has the same video in several resolutions (names that
     /// differ only by "1080p", "4K", ...), download only the highest.
     pub skip_lower_resolutions: bool,
+    /// Download sources switched off (site ids for the sites' own file
+    /// servers, host keys for external hosts). Their files are skipped; the
+    /// sites are still used to list creators and posts.
+    pub disabled_sources: Vec<String>,
+    /// Hosts left out of the log of unsupported link hosts.
+    pub ignored_link_hosts: Vec<String>,
 }
 
 /// How hard StashDDL may hit one site.
@@ -156,6 +162,11 @@ impl Default for Settings {
             delete_archives_after_extract: false,
             download_external_links: true,
             skip_lower_resolutions: true,
+            disabled_sources: Vec::new(),
+            ignored_link_hosts: crate::sources::DEFAULT_IGNORED_HOSTS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         }
     }
 }

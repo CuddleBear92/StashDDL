@@ -1140,3 +1140,62 @@ pub async fn extract_archive(
     core.emit_job("extract", key, msg, true);
     result
 }
+
+// ---- download sources ---------------------------------------------------------
+
+#[tauri::command]
+pub fn download_sources() -> Vec<crate::sources::SourceInfo> {
+    crate::sources::all()
+}
+
+#[tauri::command]
+pub fn download_holds(core: S<'_>) -> crate::sources::HoldState {
+    core.holds.state()
+}
+
+/// Lift a hold by hand: a source's (`source`), or the full-drive hold (none).
+#[tauri::command]
+pub fn release_download_hold(core: S<'_>, source: Option<String>) -> Result<()> {
+    match source {
+        Some(src) => {
+            core.holds.release(&src);
+            // Its files were set to wait until the hold's end.
+            let conn = core.db.conn()?;
+            let rows: Vec<(i64, String, String)> = conn
+                .prepare("SELECT id, url, site FROM downloads WHERE status = 'queued' AND next_attempt_at > ?1")?
+                .query_map([crate::db::now()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            for (id, url, site) in rows {
+                if crate::sources::source_of(&url, &site) == src {
+                    conn.execute(
+                        "UPDATE downloads SET next_attempt_at = 0 WHERE id = ?1",
+                        [id],
+                    )?;
+                }
+            }
+        }
+        None => {
+            core.holds.release_disk();
+        }
+    }
+    core.dl_wake.notify_one();
+    let _ = tauri::Emitter::emit(&core.app, "download-holds", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn unsupported_hosts(core: S<'_>) -> Result<Vec<crate::sources::UnsupportedHost>> {
+    core.unsupported_hosts(5)
+}
+
+#[tauri::command]
+pub fn forget_link_host(core: S<'_>, host: String) -> Result<()> {
+    core.forget_link_host(&host)
+}
+
+/// Save the unsupported-host log as JSON at `path`.
+#[tauri::command]
+pub fn export_unsupported_hosts(core: S<'_>, path: String) -> Result<()> {
+    std::fs::write(&path, core.export_unsupported_hosts()?)?;
+    Ok(())
+}

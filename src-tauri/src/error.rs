@@ -31,11 +31,22 @@ pub enum Error {
     /// host's copy); holds that file's path.
     #[error("same file as {0}")]
     Duplicate(String),
+    /// The file host said to slow down or that a download quota is used up:
+    /// every file from it waits (`wait` seconds when the host said).
+    #[error("{message}")]
+    SourceLimit { wait: Option<u64>, message: String },
 }
 
 impl Error {
     pub fn other(msg: impl Into<String>) -> Self {
         Error::Other(msg.into())
+    }
+
+    pub fn source_limit(wait: Option<u64>, message: impl Into<String>) -> Self {
+        Error::SourceLimit {
+            wait,
+            message: message.into(),
+        }
     }
 }
 

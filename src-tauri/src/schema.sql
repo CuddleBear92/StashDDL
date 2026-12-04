@@ -299,3 +299,22 @@ CREATE TABLE IF NOT EXISTS creator_filters (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (site, service, creator_id)
 ) WITHOUT ROWID;
+
+-- Hosts of external links in posts that can't be downloaded from (yet),
+-- logged so they can be reported. Posts are kept by id only, up to a few
+-- hundred per host.
+CREATE TABLE IF NOT EXISTS link_hosts (
+    host       TEXT PRIMARY KEY,
+    first_seen INTEGER NOT NULL,
+    last_seen  INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS link_host_posts (
+    host       TEXT NOT NULL,
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    link       TEXT NOT NULL,
+    seen_at    INTEGER NOT NULL,
+    PRIMARY KEY (host, site, service, creator_id, post_id)
+) WITHOUT ROWID;

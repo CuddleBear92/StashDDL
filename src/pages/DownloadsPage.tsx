@@ -27,6 +27,15 @@ async function listFor(tab: DownloadStatus | undefined): Promise<DownloadRow[]> 
   return [...running, ...queued];
 }
 
+/** "14:05" today, else with the date. */
+function untilText(unix: number): string {
+  const d = new Date(unix * 1000);
+  const mins = Math.max(1, Math.round((unix * 1000 - Date.now()) / 60000));
+  const left = mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
+  const time = d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleString();
+  return `${time} (in ${left})`;
+}
+
 export function DownloadsPage() {
   const qc = useQueryClient();
   const [tab, setTab] = useState<DownloadStatus | undefined>(undefined);
@@ -35,6 +44,13 @@ export function DownloadsPage() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const holding = useQuery({ queryKey: ["updateHolding"], queryFn: api.updateHoldingQueue, refetchInterval: 2000 });
   const summary = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, refetchInterval: 3000 });
+  const holds = useQuery({ queryKey: ["downloadHolds"], queryFn: api.downloadHolds, refetchInterval: 5000 });
+  useTauriEvent("download-holds", () => qc.invalidateQueries({ queryKey: ["downloadHolds"] }));
+  const lift = (source: string | null) =>
+    api.releaseDownloadHold(source).then(() => {
+      qc.invalidateQueries({ queryKey: ["downloadHolds"] });
+      refresh();
+    });
   const rows = useQuery({ queryKey: ["downloads", tab], queryFn: () => listFor(tab), refetchInterval: 4000 });
 
   useTauriEvent<Progress>("download-progress", (p) => setProgress((m) => ({ ...m, [p.id]: p })));
@@ -110,6 +126,30 @@ export function DownloadsPage() {
             </span>
           )}
         </div>
+        {holds.data?.disk && (
+          <div className="hold-banner">
+            <span>
+              <b>The download drive is full.</b> Downloads wait until there's{" "}
+              {formatBytes(holds.data.disk.need)} free
+              {holds.data.disk.free != null && <> (now {formatBytes(holds.data.disk.free)})</>} and start again by
+              themselves.
+            </span>
+            <button className="btn small" onClick={() => lift(null)} title="Start the downloads now">
+              Try now
+            </button>
+          </div>
+        )}
+        {holds.data?.sources.map((h) => (
+          <div key={h.source} className="hold-banner">
+            <span>
+              <b>{h.label}</b>: {h.reason}. Its downloads wait until {untilText(h.until)} and then start again by
+              themselves.
+            </span>
+            <button className="btn small" onClick={() => lift(h.source)} title="Start this host's downloads now">
+              Try now
+            </button>
+          </div>
+        ))}
         {holding.data && (
           <div className="notice">
             An update is waiting for the running downloads to finish, so no new downloads start until it's installed.

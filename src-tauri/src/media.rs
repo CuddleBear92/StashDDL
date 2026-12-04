@@ -83,7 +83,11 @@ pub fn extracted_folder_of(core: &Core, id: i64) -> Option<std::path::PathBuf> {
         .db
         .conn()
         .ok()?
-        .query_row("SELECT extracted_to FROM library_files WHERE id = ?1", [id], |r| r.get(0))
+        .query_row(
+            "SELECT extracted_to FROM library_files WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
         .ok()
         .flatten();
     dir.map(std::path::PathBuf::from).filter(|d| d.is_dir())
@@ -235,7 +239,11 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
             // /<token>/x/<archive id>/<path>: a file extracted from an archive.
             (true, Some("x")) => {
                 let id = segs.next().and_then(|s| s.parse::<i64>().ok());
-                let rel = segs.next().map(|r| urlencoding::decode(r).map(|c| c.into_owned()).unwrap_or_default());
+                let rel = segs.next().map(|r| {
+                    urlencoding::decode(r)
+                        .map(|c| c.into_owned())
+                        .unwrap_or_default()
+                });
                 match (id, rel) {
                     (Some(id), Some(rel)) => extracted_file(&core, id, &rel),
                     _ => None,

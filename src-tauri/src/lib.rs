@@ -20,6 +20,7 @@ mod paths;
 mod relocate;
 mod settings;
 mod sites;
+mod sources;
 mod storage;
 mod sync;
 mod throttle;
@@ -170,6 +171,12 @@ pub fn run() {
             commands::archive_links,
             commands::open_extracted_folder,
             commands::list_extracted,
+            commands::download_sources,
+            commands::download_holds,
+            commands::release_download_hold,
+            commands::unsupported_hosts,
+            commands::forget_link_host,
+            commands::export_unsupported_hosts,
             commands::storage_info,
             commands::set_portable,
             commands::is_blacklisted,
