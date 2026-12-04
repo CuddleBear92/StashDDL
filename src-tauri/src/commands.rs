@@ -274,6 +274,33 @@ pub fn storage_info(core: S<'_>) -> StorageInfo {
     }
 }
 
+/// How full the drive of the download folder (or of `path`, a folder the
+/// user is about to choose) is.
+#[tauri::command]
+pub async fn disk_usage(core: S<'_>, path: Option<String>) -> Result<crate::relocate::DiskUsage> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = path
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| core.settings().download_root);
+        let abs = crate::storage::absolute_root(&core.dirs, root.trim());
+        crate::relocate::disk_usage(&core, &abs)
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+/// Switch to another download folder, moving the downloads there first
+/// when asked.
+#[tauri::command]
+pub async fn change_download_root(
+    core: S<'_>,
+    path: String,
+    move_files: bool,
+) -> Result<crate::relocate::MoveProgress> {
+    crate::relocate::change_root(core.inner().clone(), path, move_files).await
+}
+
 /// Copy the database to the other storage mode and restart the app.
 #[tauri::command]
 pub fn set_portable(

@@ -3,11 +3,13 @@ import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
-import { api, type Settings } from "../lib/api";
+import { api, type DiskUsage, type MoveProgress, type Settings } from "../lib/api";
 import { useSites } from "../lib/site";
 import { formatBytes } from "../lib/media";
 import { notify } from "../components/Toasts";
 import { SitesCard } from "../components/SitesCard";
+import { UsageBar } from "../components/UsageBar";
+import { useTauriEvent } from "../lib/events";
 
 export function SettingsPage() {
   const qc = useQueryClient();
@@ -37,6 +39,54 @@ export function SettingsPage() {
     onError: (e) => notify(String(e), "err"),
   });
   const clear = useMutation({ mutationFn: api.clearCache, onSuccess: () => cache.refetch() });
+  const disk = useQuery({ queryKey: ["diskUsage"], queryFn: () => api.diskUsage(), refetchInterval: 60_000 });
+  const [moving, setMoving] = useState<MoveProgress | null>(null);
+  useTauriEvent<MoveProgress>("move-progress", (p) => setMoving(p.finished ? null : p));
+  // A new download folder: offer to move what's downloaded there.
+  const changeRoot = async (dir: string) => {
+    const cur = disk.data;
+    if (!cur || dir === cur.root) return;
+    let target: DiskUsage | null = null;
+    try {
+      target = await api.diskUsage(dir);
+    } catch {
+      /* shown as unknown */
+    }
+    const space = target?.free != null ? `\n\nFree space there: ${formatBytes(target.free)}.` : "";
+    let move = false;
+    if (cur.libraryFiles > 0) {
+      move = await ask(
+        `Move your downloads to the new folder?\n\n${cur.libraryFiles.toLocaleString()} files (${formatBytes(cur.libraryBytes)}) from\n${cur.root}\nto\n${dir}${space}\n\nOK moves them (running downloads pause meanwhile and carry on after). Cancel lets you keep them where they are.`,
+      );
+      if (
+        !move &&
+        !(await ask(
+          `Keep the downloaded files in\n${cur.root}\nand save new downloads to\n${dir}?\n\nFiles already downloaded keep working from where they are.`,
+        ))
+      )
+        return;
+    }
+    try {
+      if (move) setMoving({ doneBytes: 0, totalBytes: cur.libraryBytes, files: 0, conflicts: [], finished: false, error: null });
+      const res = await api.changeDownloadRoot(dir, move);
+      const fresh = await api.settings();
+      qc.setQueryData(["settings"], fresh);
+      setS((prev) => (prev ? { ...prev, downloadRoot: fresh.downloadRoot } : fresh));
+      notify(
+        move
+          ? `Moved ${res.files.toLocaleString()} item${res.files === 1 ? "" : "s"} to the new folder${
+              res.conflicts.length ? `; ${res.conflicts.length} stayed behind (a file of the same name was already there)` : ""
+            }`
+          : "New downloads go to the new folder",
+      );
+    } catch (e) {
+      notify(String(e), "err");
+    } finally {
+      setMoving(null);
+      qc.invalidateQueries({ queryKey: ["diskUsage"] });
+      qc.invalidateQueries({ queryKey: ["storageInfo"] });
+    }
+  };
 
   if (!s) return <div className="page muted">Loading…</div>;
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
@@ -75,17 +125,32 @@ export function SettingsPage() {
       <section className="card">
         <h2>Download location</h2>
         <div className="row gap">
-          <input className="grow" value={s.downloadRoot} onChange={(e) => set("downloadRoot", e.target.value)} />
+          <input className="grow" value={s.downloadRoot} readOnly title="Use Change… to pick another folder" />
           <button
             className="btn"
+            disabled={!!moving}
             onClick={async () => {
-              const dir = await open({ directory: true, defaultPath: s.downloadRoot });
-              if (typeof dir === "string") set("downloadRoot", dir);
+              const dir = await open({ directory: true, defaultPath: disk.data?.root ?? s.downloadRoot });
+              if (typeof dir === "string") await changeRoot(dir);
             }}
           >
-            Browse…
+            Change…
           </button>
         </div>
+        {moving ? (
+          <div className="move-progress">
+            <UsageBar
+              total={moving.totalBytes}
+              parts={[{ label: "moved", bytes: moving.doneBytes, tone: "accent" }]}
+            />
+            <span className="muted small">
+              Moving downloads… {formatBytes(moving.doneBytes)} of {formatBytes(moving.totalBytes)}. Downloads carry on
+              when it's done.
+            </span>
+          </div>
+        ) : (
+          disk.data && <DriveUsage d={disk.data} />
+        )}
         <label>
           Creator folder <span className="muted small">{"{site} {service} {creator} {creator_id}"}</span>
           <input value={s.creatorTemplate} onChange={(e) => set("creatorTemplate", e.target.value)} />
@@ -283,9 +348,25 @@ export function SettingsPage() {
 
       <section className="card">
         <h2>Cache</h2>
-        <p className="muted small">
-          Thumbnails: {formatBytes(cache.data?.thumbBytes)} in <code>{cache.data?.thumbsDir}</code>
-        </p>
+        {cache.data && (
+          <div className="usage">
+            <UsageBar
+              total={Math.max(s.thumbCacheMb * 1024 * 1024, cache.data.thumbBytes)}
+              parts={[
+                {
+                  label: "thumbnails",
+                  bytes: cache.data.thumbBytes,
+                  tone: cache.data.thumbBytes > s.thumbCacheMb * 1024 * 1024 * 0.9 ? "warn" : "accent",
+                },
+              ]}
+            />
+            <span className="muted small">
+              Thumbnails: {formatBytes(cache.data.thumbBytes)} of {formatBytes(s.thumbCacheMb * 1024 * 1024)} (
+              {Math.round((cache.data.thumbBytes / (s.thumbCacheMb * 1024 * 1024)) * 100)}% of the limit) in{" "}
+              <code>{cache.data.thumbsDir}</code>
+            </span>
+          </div>
+        )}
         <label>
           Thumbnail cache limit (MB)
           <input type="number" min={100} value={s.thumbCacheMb} onChange={(e) => set("thumbCacheMb", +e.target.value)} />
@@ -294,6 +375,42 @@ export function SettingsPage() {
           Clear cache
         </button>
       </section>
+    </div>
+  );
+}
+
+/** The download folder's drive: StashDDL's files, everything else, free. */
+function DriveUsage({ d }: { d: DiskUsage }) {
+  if (d.total == null || d.free == null) {
+    return (
+      <span className="muted small">
+        {d.libraryFiles.toLocaleString()} downloaded files ({formatBytes(d.libraryBytes)}). The drive's free space
+        couldn't be read.
+      </span>
+    );
+  }
+  const used = d.total - d.free;
+  const other = Math.max(0, used - d.libraryBytes);
+  const low = d.free < d.total * 0.05;
+  const parts = [
+    { label: "StashDDL downloads", bytes: Math.min(d.libraryBytes, used), tone: "accent" as const },
+    { label: "Other files", bytes: other, tone: "other" as const },
+    { label: "Free", bytes: d.free, tone: low ? ("warn" as const) : ("free" as const) },
+  ];
+  return (
+    <div className="usage">
+      <UsageBar total={d.total} parts={parts} title={`Drive of ${d.root}`} />
+      <div className="usage-legend small">
+        {parts.map((p) => (
+          <span key={p.label}>
+            <span className={`usage-dot tone-${p.tone}`} />
+            {p.label}: {formatBytes(p.bytes)}
+            {p.label === "StashDDL downloads" ? ` (${d.libraryFiles.toLocaleString()} files)` : ""}
+          </span>
+        ))}
+        <span className="muted">of {formatBytes(d.total)}</span>
+      </div>
+      {low && <span className="warn-text small">The drive is almost full.</span>}
     </div>
   );
 }

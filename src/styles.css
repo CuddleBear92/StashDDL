@@ -417,3 +417,18 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .gallery-small.gallery .gallery-item.kind-video .thumb::after { font-size: 24px; }
 .gallery-small .host-label { display: none; }
 .gallery-small .host-badge { padding: 2px 4px; }
+
+/* Storage bars (Settings): how full the download drive and the cache are. */
+.usage { display: flex; flex-direction: column; gap: 4px; }
+.usage-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--bg-3); border: 1px solid var(--line); }
+.usage-seg { height: 100%; }
+.usage-seg.tone-accent { background: var(--accent); }
+.usage-seg.tone-other { background: color-mix(in srgb, var(--muted) 55%, transparent); }
+.usage-seg.tone-warn { background: var(--warn); }
+.usage-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.usage-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
+.usage-dot.tone-accent { background: var(--accent); }
+.usage-dot.tone-other { background: color-mix(in srgb, var(--muted) 55%, transparent); }
+.usage-dot.tone-free { background: var(--bg-3); border: 1px solid var(--line); }
+.usage-dot.tone-warn { background: var(--warn); }
+.move-progress { display: flex; flex-direction: column; gap: 6px; }

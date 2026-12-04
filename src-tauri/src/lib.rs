@@ -16,6 +16,7 @@ mod links;
 mod media;
 mod passwords;
 mod paths;
+mod relocate;
 mod settings;
 mod sites;
 mod storage;
@@ -159,6 +160,8 @@ pub fn run() {
             commands::open_local_folder,
             commands::external_picture,
             commands::external_media,
+            commands::disk_usage,
+            commands::change_download_root,
             commands::site_icon,
             commands::creator_prefs,
             commands::set_creator_prefs,

@@ -91,6 +91,24 @@ export interface CreatorPrefs {
   skipRedgifsCopies: boolean;
 }
 
+export interface DiskUsage {
+  root: string;
+  total: number | null;
+  free: number | null;
+  libraryBytes: number;
+  libraryFiles: number;
+}
+
+/** Sent as the "move-progress" event while downloads move to a new folder. */
+export interface MoveProgress {
+  doneBytes: number;
+  totalBytes: number;
+  files: number;
+  conflicts: string[];
+  finished: boolean;
+  error: string | null;
+}
+
 /** Host label for files a post links to on another site (MEGA, Drive...). */
 export function externalHost(url: string): string | null {
   const host = url.split("://")[1]?.split(/[/?#]/)[0]?.toLowerCase().replace(/^www\./, "") ?? "";
@@ -630,6 +648,11 @@ export const api = {
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   setPortable: (portable: boolean) => invoke<void>("set_portable", { portable }),
   cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string }>("cache_info"),
+  /** How full the drive of the download folder (or of `path`) is. */
+  diskUsage: (path?: string) => invoke<DiskUsage>("disk_usage", { path: path ?? null }),
+  /** Use another download folder, moving the downloads there first when `moveFiles`. */
+  changeDownloadRoot: (path: string, moveFiles: boolean) =>
+    invoke<MoveProgress>("change_download_root", { path, moveFiles }),
   clearCache: () => invoke<void>("clear_cache"),
 };
 

@@ -187,6 +187,12 @@ a location you choose.
   `stashddl://creator/<site>/<service>/<creator id>`. The app registers the scheme each time it
   starts (installers do too), and a link opened while it runs goes to the open window. Posts
   downloaded before this get their link files once, at the next start. Switch off in Settings.
+- **Changing the download folder**: Settings → Download location → *Change…*. If there are
+  downloads, the app offers to move them to the new folder (running downloads pause meanwhile and
+  carry on after) or to leave them where they are and only save new downloads to the new folder.
+  Only StashDDL's own folders are moved, so other things kept in the old folder stay put. A bar
+  shows how full the folder's drive is (StashDDL's downloads, other files, free space), and the
+  Cache section shows the thumbnail cache against its limit.
 - **Portable mode**: put a file named `portable` next to the app, or use Settings → Storage, and
   the database, settings and caches live in `StashDDL-data/` beside it. A relative download folder
   (the portable default is `Downloads`) is resolved from the app folder, so the whole thing can move
