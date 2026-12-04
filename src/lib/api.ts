@@ -142,6 +142,7 @@ export function externalHost(url: string): string | null {
   if (host.startsWith("pixeldrain.")) return "pixeldrain";
   if (host.endsWith("dropbox.com") || host.endsWith("dropboxusercontent.com")) return "Dropbox";
   if (host.endsWith("redgifs.com")) return "RedGifs";
+  if (host === "gofile.io") return "Gofile";
   return null;
 }
 
@@ -200,14 +201,14 @@ export interface PostNav {
   skipText?: boolean;
 }
 
-/** Text with no files of its own and no links to files on MEGA, Google Drive, catbox, pixeldrain, Dropbox or RedGifs. */
+/** Text with no files of its own and no links to files on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs or Gofile. */
 export function isTextOnly(p: Post): boolean {
   return p.files.length === 0 && !p.unlistedFiles && !p.coverUrl && !FILE_HOST_LINK.test(`${p.html ?? ""} ${p.text}`);
 }
 
 /** Links of the file hosts that get downloaded with a post (as in external.rs). */
 const FILE_HOST_LINK =
-  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com|(?:v3\.|i\.|media\.)?redgifs\.com)\//i;
+  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com|(?:v3\.|i\.|media\.)?redgifs\.com|gofile\.io)\//i;
 
 export interface Page<T> {
   items: T[];
@@ -287,7 +288,7 @@ export interface Settings {
   /** Put a stashddl:// link file in each post and creator folder. */
   writeLinkFiles: boolean;
   deleteArchivesAfterExtract: boolean;
-  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox and RedGifs. */
+  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs and Gofile. */
   downloadExternalLinks: boolean;
   skipLowerResolutions: boolean;
   /** Download sources switched off: site ids (the site's own files) and external host keys. */

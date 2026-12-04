@@ -152,7 +152,7 @@ a location you choose.
   A `post.json` with the title, text, tags, date and file list is written next to each post's files,
   which is handy for Stash scrapers.
 - **External file hosts**: files a post links to on MEGA (files and folders), Google Drive (files
-  and folders), catbox, pixeldrain, Dropbox and RedGifs are added to the post's files and downloaded with it,
+  and folders), catbox, pixeldrain, Dropbox, RedGifs and Gofile are added to the post's files and downloaded with it,
   with resume (MEGA files are decrypted while downloading). The same file linked on several hosts
   is downloaded once, from the most direct host: files of equal size are matched before download,
   a download whose first megabyte matches a file the post already has is stopped, and finished

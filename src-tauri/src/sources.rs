@@ -569,7 +569,7 @@ mod tests {
     #[test]
     fn only_unsupported_hosts_are_logged() {
         let html = r#"<a href="https://mega.nz/file/abc#key">mega</a>
-            <a href="https://gofile.io/d/xyz">gofile</a> https://gofile.io/d/other
+            <a href="https://gofile.io/d/xyz">gofile</a> https://krakenfiles.com/view/a/file.html
             <a href="https://www.patreon.com/posts/1">patreon</a>
             <a href="https://kemono.cr/patreon/user/1">self</a>
             https://cdn.patreon.com/x.png https://www.mediafire.com/file/q/x.zip."#;
@@ -579,7 +579,8 @@ mod tests {
             .collect();
         let found = unsupported_links(html, "", None, |u| site_domain(SiteId::Kemono, u), &ignored);
         let hosts: Vec<&str> = found.iter().map(|(h, _)| h.as_str()).collect();
-        assert_eq!(hosts, ["gofile.io", "mediafire.com"]);
+        // Gofile is supported now, so not logged.
+        assert_eq!(hosts, ["krakenfiles.com", "mediafire.com"]);
         assert_eq!(found[1].1, "https://www.mediafire.com/file/q/x.zip");
     }
 

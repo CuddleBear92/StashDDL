@@ -1934,7 +1934,8 @@ mod library_tests {
     use crate::settings::Settings;
     use crate::sites::{MediaFile, MediaKind, Post, SiteId};
 
-    /// 200 KB for any path, except paths containing "missing" (404).
+    /// 200 KB for any path, except paths containing "missing" (404); paths
+    /// containing "slow" take a moment, so downloads overlap.
     async fn server() -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1948,6 +1949,9 @@ mod library_tests {
                     if req.lines().next().unwrap_or("").contains("missing") {
                         let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                         return;
+                    }
+                    if req.lines().next().unwrap_or("").contains("slow") {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
                     }
                     let body = vec![42u8; 200 * 1024];
                     let _ = sock
@@ -2112,7 +2116,7 @@ mod library_tests {
         }
         // The creator is "c2" on Coomer; its copy of post S has the same files
         // (and one the cum.st post doesn't list).
-        let mut other = post(port, "S", &["s1", "s2", "s3", "s4", "extra"]);
+        let mut other = post(port, "S", &["slow1", "slow2", "slow3", "slow4", "extra"]);
         other.site = SiteId::Coomer;
         other.creator_id = "c2".into();
         for f in other.files.iter_mut() {
@@ -2135,8 +2139,12 @@ mod library_tests {
         crate::download::spawn_supervisor(core.clone());
         let start = Instant::now();
         assert_eq!(
-            core.enqueue_post(&post(port, "S", &["s1", "s2", "s3", "s4"]), "Tester", 0)
-                .unwrap(),
+            core.enqueue_post(
+                &post(port, "S", &["slow1", "slow2", "slow3", "slow4"]),
+                "Tester",
+                0
+            )
+            .unwrap(),
             4
         );
         core.dl_wake.notify_one();

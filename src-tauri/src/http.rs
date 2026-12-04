@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 use crate::settings::Settings;
 use crate::sites::{Family, SiteId};
 
-const USER_AGENT: &str = concat!("StashDDL/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("StashDDL/", env!("CARGO_PKG_VERSION"));
 const MAX_RETRIES: u32 = 4;
 
 pub struct Http {
