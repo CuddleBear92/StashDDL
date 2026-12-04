@@ -998,15 +998,21 @@ pub async fn extract_archive(
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
         .collect();
+    let from_text = core.post_passwords_for_file(id)?;
     // The password the site keeps for this very archive (Kemono/Coomer's
-    // file API, or what users entered on Pawchive) is tried before the
-    // ones read from the post's text.
-    if let Some(p) = core.site_archive_password(id).await {
-        if !passwords.contains(&p) {
-            passwords.push(p);
+    // file API, or what users entered on Pawchive) costs a request. Ask
+    // first when the post's text can't be enough on its own: no password
+    // in it, or several archives (one password each, often run together).
+    // Otherwise only when the text's passwords don't open it.
+    let ask_site_first = from_text.is_empty() || core.archives_in_post(id) > 1;
+    if ask_site_first {
+        if let Some(p) = core.site_archive_password(id).await {
+            if !passwords.contains(&p) {
+                passwords.push(p);
+            }
         }
     }
-    for p in core.post_passwords_for_file(id)? {
+    for p in from_text {
         if !passwords.contains(&p) {
             passwords.push(p);
         }
@@ -1019,8 +1025,9 @@ pub async fn extract_archive(
     core.emit_job("extract", key.clone(), format!("Extracting {name}…"), false);
     let path = std::path::PathBuf::from(&dest);
     let core2 = core.clone();
+    let tries = passwords.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let r = crate::extract::extract(&path, &passwords);
+        let r = crate::extract::extract(&path, &tries);
         // Hash what came out so the creator's loose copies link to it.
         if let Ok(crate::extract::Outcome::Done { dest, .. }) = &r {
             if let Err(e) = crate::archives::index(&core2, id, std::path::Path::new(dest)) {
@@ -1031,6 +1038,36 @@ pub async fn extract_archive(
     })
     .await
     .map_err(|e| crate::error::Error::other(e.to_string()))?;
+    let result = match result {
+        Ok(crate::extract::Outcome::NeedsPassword { tried }) if !ask_site_first => {
+            match core.site_archive_password(id).await {
+                Some(p) if !passwords.contains(&p) => {
+                    let path = std::path::PathBuf::from(&dest);
+                    let core2 = core.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let r = crate::extract::extract(&path, &[p]);
+                        if let Ok(crate::extract::Outcome::Done { dest, .. }) = &r {
+                            if let Err(e) =
+                                crate::archives::index(&core2, id, std::path::Path::new(dest))
+                            {
+                                log::warn!("indexing extracted archive {id}: {e}");
+                            }
+                        }
+                        r.map(|o| match o {
+                            crate::extract::Outcome::NeedsPassword { tried: t } => {
+                                crate::extract::Outcome::NeedsPassword { tried: tried + t }
+                            }
+                            done => done,
+                        })
+                    })
+                    .await
+                    .map_err(|e| crate::error::Error::other(e.to_string()))?
+                }
+                _ => Ok(crate::extract::Outcome::NeedsPassword { tried }),
+            }
+        }
+        r => r,
+    };
     let msg = match &result {
         Ok(crate::extract::Outcome::Done { files, .. }) => {
             format!("Extracted {files} files from {name}")
