@@ -2766,7 +2766,7 @@ impl Core {
                     // Some sites only give real file links in the post detail.
                     let detail;
                     // DM lists have no dates, so DMs get their detail too.
-                    let p = if (site.files_need_detail() || is_dm_id(&p.id)) && !p.is_detail {
+                    let p = if (site.downloads_need_detail() || is_dm_id(&p.id)) && !p.is_detail {
                         if i % 10 == 0 {
                             me.emit_job(
                                 "creator",
@@ -3682,7 +3682,7 @@ impl Core {
             if auto_download {
                 // Small batches get full post text for post.json; big backfills
                 // use the list data to keep request counts polite.
-                let fetch_detail = site.files_need_detail()
+                let fetch_detail = site.downloads_need_detail()
                     || (self.settings().write_metadata && new_posts.len() <= 25);
                 for p in &new_posts {
                     let post = if (fetch_detail || is_dm_id(&p.id)) && !p.is_detail {

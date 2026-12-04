@@ -1554,3 +1554,27 @@ mod creator_sync {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+mod kemono_inline {
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::sites::SiteId;
+
+    /// Kemono keeps images placed in the post text only in its HTML; they
+    /// are files of the post too (Pawchive lists the same post's 9 files).
+    #[tokio::test]
+    #[ignore]
+    async fn inline_images_are_listed() {
+        let path = std::env::temp_dir().join(format!("sddl-ki-{}.db", std::process::id()));
+        let http = Http::new(Db::open(&path).unwrap()).unwrap();
+        let p =
+            crate::sites::kemono::post(&http, SiteId::Kemono, "patreon", "77270334", "147744452")
+                .await
+                .unwrap();
+        for f in &p.files {
+            println!("{} {}", f.name, f.url);
+        }
+        assert_eq!(p.files.len(), 9);
+        let _ = std::fs::remove_file(&path);
+    }
+}

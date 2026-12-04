@@ -13,6 +13,7 @@
 //! Thumbnails: https://img.{host}/thumbnail/data{path}
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use reqwest::Method;
@@ -168,6 +169,13 @@ impl MediaKind {
     }
 }
 
+static INLINE_IMG: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r#"(?i)<img\b[^>]*?\bsrc\s*=\s*["'](?:https?://[^/"']+)?(/inline/[^"']+|/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{64}\.[a-z0-9]+)["']"#,
+    )
+    .unwrap()
+});
+
 fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<Post> {
     let id = s(v, "id")?;
     let mut seen = HashSet::new();
@@ -187,6 +195,22 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
         }
     }
     let html = s(v, "content");
+    // Images placed in the post text: Kemono and Coomer keep them only in
+    // the HTML (`<img src="/ab/cd/<sha256>.png">` or `/inline/...`).
+    if let Some(h) = &html {
+        let mut known: HashSet<String> = files.iter().filter_map(|f| f.sha256.clone()).collect();
+        for c in INLINE_IMG.captures_iter(h) {
+            if let Some(mf) = parse_file(http, site, &json!({ "path": &c[1] })) {
+                // The same file as one already listed (same hash).
+                if mf.sha256.as_ref().is_some_and(|s| !known.insert(s.clone())) {
+                    continue;
+                }
+                if seen.insert(mf.url.clone()) {
+                    files.push(mf);
+                }
+            }
+        }
+    }
     let text = match &html {
         Some(h) => strip_html(h),
         None => s(v, "substring")
@@ -682,6 +706,35 @@ pub async fn lookup_post(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn images_in_the_post_text_are_files() {
+        use crate::db::Db;
+        use crate::http::Http;
+        use crate::sites::SiteId;
+        let path = std::env::temp_dir().join(format!("sddl-inl-{}.db", std::process::id()));
+        let http = Http::new(Db::open(&path).unwrap()).unwrap();
+        let a = "afe48f1c2c5c9542bf5fd817a9aae23efb0233d9bbb0070cf9cbf3cb55ccce1e";
+        let b = "63495e5ed142309357bfb6619ed7965dedd1f07e8330556aceae2219f6553599";
+        let v = serde_json::json!({
+            "id": "147744452", "user": "77270334", "service": "patreon", "title": "Update",
+            "content": format!(
+                "<p>Hey</p><img src=\"/af/e4/{a}.gif\"><p><img alt=x src='https://kemono.cr/63/49/{b}.gif'></p>\
+                 <img src=\"/30/6b/{a}.gif\"><img src=\"https://example.com/x.png\">"
+            ),
+            "file": {"name": "mercy_intro.png", "path": format!("/30/6b/{b}.png")},
+            "attachments": [],
+        });
+        let p = super::parse_post(&http, SiteId::Kemono, &v, true).unwrap();
+        let names: Vec<_> = p.files.iter().map(|f| f.name.as_str()).collect();
+        // The file, then the first inline image; the second inline image is
+        // the same file as the post's own (same hash), and other sites' images
+        // aren't files of the post.
+        assert_eq!(
+            names,
+            vec!["mercy_intro.png".to_string(), format!("{a}.gif")]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn pawchive_tags_are_a_postgres_array() {

@@ -113,6 +113,13 @@ impl SiteId {
         matches!(self, SiteId::Pawchive)
     }
 
+    /// Post lists miss some files: images placed in the post text (Kemono,
+    /// Coomer keep them only in the detail's HTML; Pawchive lists them as
+    /// attachments) or links only the detail has. Downloads read the detail.
+    pub fn downloads_need_detail(self) -> bool {
+        matches!(self, SiteId::Pawchive | SiteId::Kemono | SiteId::Coomer)
+    }
+
     /// Avatars/banners live on img.<host> (Kemono, Coomer) or on the main
     /// host (Pawchive).
     pub fn icons_on_img_host(self) -> bool {
