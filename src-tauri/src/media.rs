@@ -10,6 +10,9 @@
 //! token keeps other local programs and web pages out, and only files in the
 //! library (finished downloads) can be served, so no arbitrary paths are exposed.
 //! HTTP Range is supported so playback can seek.
+//!
+//! `/<token>/r/<url>` streams a remote file through the app instead, for
+//! when a proxy is set: the webview's own connections don't use it.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -235,6 +238,23 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
         let mut segs = path_only.trim_start_matches('/').splitn(4, '/');
         let ok_token = segs.next() == Some(token);
         let first = segs.next();
+        // /<token>/r/<url>: a remote file streamed through the app, so it
+        // goes out through the proxy setting like everything else.
+        if ok_token && first == Some("r") {
+            let rest = req.path.split_once("/r/").map(|(_, r)| r).unwrap_or("");
+            let url = urlencoding::decode(rest)
+                .map(|u| u.into_owned())
+                .unwrap_or_default();
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                simple(&mut w, "404 Not Found", "").await?;
+                continue;
+            }
+            relay(&core, &url, &req, head, &mut w).await?;
+            if req.close {
+                break;
+            }
+            continue;
+        }
         let dest = match (ok_token, first) {
             // /<token>/x/<archive id>/<path>: a file extracted from an archive.
             (true, Some("x")) => {
@@ -305,6 +325,71 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
     Ok(())
 }
 
+/// Pass a remote file on to the webview, Range and all.
+async fn relay(
+    core: &Core,
+    url: &str,
+    req: &Req,
+    head: bool,
+    w: &mut tokio::net::tcp::OwnedWriteHalf,
+) -> std::io::Result<()> {
+    use futures_util::StreamExt;
+    let mut r = core.http.dl_client().get(url);
+    if let Some(range) = &req.range {
+        r = r.header(reqwest::header::RANGE, range);
+    }
+    let resp = match r.send().await {
+        Ok(resp) => resp,
+        Err(e) => {
+            log::info!("relaying {url}: {e}");
+            return simple(w, "502 Bad Gateway", "").await;
+        }
+    };
+    let status = resp.status();
+    let mut headers = format!(
+        "HTTP/1.1 {} {}\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\n",
+        status.as_u16(),
+        status.canonical_reason().unwrap_or("")
+    );
+    for name in [
+        "content-type",
+        "content-length",
+        "content-range",
+        "accept-ranges",
+    ] {
+        if let Some(v) = resp.headers().get(name).and_then(|v| v.to_str().ok()) {
+            headers.push_str(&format!("{name}: {v}\r\n"));
+        }
+    }
+    let chunked = resp.headers().get("content-length").is_none() && !head;
+    if chunked {
+        headers.push_str("Transfer-Encoding: chunked\r\n");
+    }
+    if req.close {
+        headers.push_str("Connection: close\r\n");
+    }
+    headers.push_str("\r\n");
+    w.write_all(headers.as_bytes()).await?;
+    if !head {
+        let mut body = resp.bytes_stream();
+        while let Some(chunk) = body.next().await {
+            let Ok(chunk) = chunk else { break };
+            if chunked {
+                w.write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                    .await?;
+                w.write_all(&chunk).await?;
+                w.write_all(b"\r\n").await?;
+            } else {
+                w.write_all(&chunk).await?;
+            }
+        }
+        if chunked {
+            w.write_all(b"0\r\n\r\n").await?;
+        }
+    }
+    w.flush().await
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_range;
@@ -317,5 +402,73 @@ mod tests {
         assert_eq!(parse_range("bytes=-10", 100), Some((90, 99)));
         assert_eq!(parse_range("bytes=100-", 100), None);
         assert_eq!(parse_range("items=0-1", 100), None);
+    }
+
+    /// A remote file streams through `/r/`, with its Range and headers.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn relays_remote_files() {
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let oport = origin.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut sock, _) = origin.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(req.contains("range: bytes=2-4"), "{req}");
+            sock.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Length: 3\r\nContent-Range: bytes 2-4/10\r\n\r\ncde",
+            )
+            .await
+            .unwrap();
+        });
+        let tmp = std::env::temp_dir().join(format!("stashddl-relay-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let core = Arc::new(crate::core::Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            crate::settings::Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let bases = super::start(core).await.unwrap();
+        let url = format!(
+            "{}/r/{}",
+            bases[0],
+            urlencoding::encode(&format!("http://127.0.0.1:{oport}/v.mp4"))
+        );
+        let r = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(&url)
+            .header("Range", "bytes=2-4")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 206);
+        assert_eq!(r.headers()["content-range"], "bytes 2-4/10");
+        assert_eq!(r.headers()["content-type"], "video/mp4");
+        assert_eq!(r.text().await.unwrap(), "cde");
+        // Only with the token.
+        let no_token = format!(
+            "http://{}/nope/r/{}",
+            bases[0].split('/').nth(2).unwrap(),
+            urlencoding::encode("http://127.0.0.1:1/")
+        );
+        let r = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(&no_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 404);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

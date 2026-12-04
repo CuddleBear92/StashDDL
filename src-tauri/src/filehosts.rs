@@ -216,9 +216,10 @@ async fn submit_password(
 
 /// A browser-like session with its own cookies (bot checks and unlocked
 /// passwords are kept in cookies).
-fn session() -> Result<(reqwest::Client, Arc<reqwest::cookie::Jar>)> {
+fn session(http: &Http) -> Result<(reqwest::Client, Arc<reqwest::cookie::Jar>)> {
     let jar = Arc::new(reqwest::cookie::Jar::default());
-    let c = reqwest::Client::builder()
+    let c = http
+        .builder()?
         .cookie_provider(jar.clone())
         .user_agent(BROWSER_UA)
         .connect_timeout(std::time::Duration::from_secs(20))
@@ -266,7 +267,7 @@ fn size_text(s: &str) -> Option<i64> {
 
 async fn get_page(http: &Http, url: &str, host: Host) -> Result<String> {
     let resp = http
-        .client
+        .client()
         .get(url)
         .header(USER_AGENT, BROWSER_UA)
         .send()
@@ -291,7 +292,7 @@ const MEDIAFIRE: &str = "https://www.mediafire.com/";
 
 async fn mediafire_api(http: &Http, path: &str, query: &[(&str, String)]) -> Result<Value> {
     let v: Value = http
-        .client
+        .client()
         .get(format!("{MEDIAFIRE}api/1.4/{path}"))
         .query(query)
         .query(&[("response_format", "json")])
@@ -554,7 +555,7 @@ async fn bunkr_source(http: &Http, link: &str) -> Result<(Source, String)> {
         }
     };
     let v: Value = http
-        .client
+        .client()
         .post("https://dl.bunkr.cr/api/_001_v2")
         .header(REFERER, "https://dl.bunkr.cr/")
         .header("Origin", "https://dl.bunkr.cr")
@@ -579,7 +580,7 @@ async fn bunkr_source(http: &Http, link: &str) -> Result<(Source, String)> {
         .or(name)
         .unwrap_or_else(|| path.rsplit('/').next().unwrap_or("bunkr").to_string());
     let sign: Value = http
-        .client
+        .client()
         .get("https://glb-apisign.cdn.cr/sign")
         .query(&[("path", path)])
         .send()
@@ -616,7 +617,7 @@ fn kraken_hash(link: &str) -> Option<String> {
 async fn krakenfiles_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
     let h = kraken_hash(link).ok_or_else(|| Error::other("not a KrakenFiles link"))?;
     let resp = http
-        .client
+        .client()
         .get(format!("https://krakenfiles.com/json/{h}"))
         .send()
         .await?;
@@ -680,7 +681,7 @@ async fn krakenfiles_source(http: &Http, link: &str) -> Result<Source> {
     let (action, fields) = kraken_form(&page)
         .ok_or_else(|| Error::other("KrakenFiles: no download form on that page"))?;
     let v: Value = http
-        .client
+        .client()
         .post(action)
         .header("hash", &h)
         .header(REFERER, link)
@@ -916,7 +917,7 @@ fn workupload_archive_files(page: &str) -> Vec<ExtFile> {
 
 async fn workupload_list(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
     let (kind, id) = workupload_parts(link).ok_or_else(|| Error::other("not a Workupload link"))?;
-    let (c, _) = session()?;
+    let (c, _) = session(http)?;
     let mut page = workupload_page(&c, &format!("{WORKUPLOAD}{kind}/{id}")).await?;
     let mut opened_with = None;
     if page.contains("passwordprotected_") {
@@ -955,7 +956,7 @@ async fn workupload_list(http: &Http, link: &str, passwords: &[String]) -> Resul
 
 async fn workupload_source(http: &Http, link: &str) -> Result<Source> {
     let (_, id) = workupload_parts(link).ok_or_else(|| Error::other("not a Workupload link"))?;
-    let (c, _) = session()?;
+    let (c, _) = session(http)?;
     let file_url = format!("{WORKUPLOAD}file/{id}");
     let page = workupload_page(&c, &file_url).await?;
     if page.contains("passwordprotected_file") {
@@ -1106,7 +1107,7 @@ async fn filesfm_source(http: &Http, link: &str) -> Result<Source> {
         return Ok(direct(url, Vec::new()));
     };
     let (upload, pw) = saved.split_once('\n').unwrap_or(("", saved.as_str()));
-    let (c, jar) = session()?;
+    let (c, jar) = session(http)?;
     filesfm_unlock(&c, upload, &[pw.to_string()]).await?;
     use reqwest::cookie::CookieStore;
     let mut headers = vec![("User-Agent", BROWSER_UA.to_string())];
@@ -1159,7 +1160,7 @@ async fn filesfm_list(http: &Http, link: &str, passwords: &[String]) -> Result<V
     let mut out: Vec<ExtFile> = Vec::new();
     let mut seen = vec![root.clone()];
     let mut queue = vec![(root.clone(), 0u8)];
-    let (c, _) = session()?;
+    let (c, _) = session(http)?;
     // The password that opened the upload (subfolders take it too).
     let mut opened_with: Option<String> = None;
     let saved_key = format!("filesfm-upload:{root}");
@@ -1240,7 +1241,7 @@ async fn onedrive_token(http: &Http, fresh: bool) -> Result<String> {
         }
     }
     let v: Value = http
-        .client
+        .client()
         .post("https://api-badgerp.svc.ms/v1.0/token")
         .header("AppId", "1141147648")
         .json(&serde_json::json!({ "appId": "5cbed6ac-a083-4e14-b191-b4ba07653de2" }))
@@ -1281,7 +1282,7 @@ async fn onedrive_get(http: &Http, url: &str) -> Result<Value> {
     loop {
         let token = onedrive_token(http, fresh).await?;
         let resp = http
-            .client
+            .client()
             .get(url)
             .header("Authorization", format!("Badger {token}"))
             .header("Prefer", "autoredeem")

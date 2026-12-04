@@ -5,7 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { api, type DiskUsage, type MoveProgress, type Settings } from "../lib/api";
 import { useSites } from "../lib/site";
-import { formatBytes } from "../lib/media";
+import { formatBytes, setRemoteThroughApp } from "../lib/media";
 import { notify } from "../components/Toasts";
 import { SitesCard } from "../components/SitesCard";
 import { SourcesCard, UnsupportedHostsCard } from "../components/SourcesCard";
@@ -32,6 +32,7 @@ export function SettingsPage() {
     mutationFn: (v: Settings) => api.saveSettings(v),
     onSuccess: (v) => {
       qc.setQueryData(["settings"], v);
+      setRemoteThroughApp(v.proxy.mode === "manual");
       qc.invalidateQueries({ queryKey: ["storageInfo"] });
       qc.invalidateQueries({ queryKey: ["sites"] });
       setS(v);
@@ -340,6 +341,8 @@ export function SettingsPage() {
         ))}
       </section>
 
+      <ProxyCard s={s} set={set} />
+
       <section className="card">
         <h2>Display</h2>
         <label className="check">
@@ -529,5 +532,96 @@ function IntervalInput({ hours, onChange }: { hours: number; onChange: (hours: n
         <option value="days">{value === 1 ? "day" : "days"}</option>
       </select>
     </span>
+  );
+}
+
+/** Network proxy: used by every connection the app makes. */
+function ProxyCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
+  const p = s.proxy;
+  const put = (patch: Partial<Settings["proxy"]>) => set("proxy", { ...p, ...patch });
+  const [testing, setTesting] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const test = async () => {
+    setTesting(true);
+    setResult(null);
+    try {
+      setResult({ ok: true, text: await api.testProxy(p) });
+    } catch (e) {
+      setResult({ ok: false, text: String(e) });
+    } finally {
+      setTesting(false);
+    }
+  };
+  return (
+    <section className="card">
+      <h2>Network proxy</h2>
+      <p className="muted small">
+        Used for everything the app does online: the sites, downloads, file hosts, thumbnails, playing files that aren't
+        downloaded yet, and updates. Takes effect when you save.
+      </p>
+      <label>
+        Connection
+        <select value={p.mode} onChange={(e) => put({ mode: e.target.value as Settings["proxy"]["mode"] })}>
+          <option value="system">System (the computer's proxy settings, or the HTTP_PROXY / HTTPS_PROXY variables)</option>
+          <option value="none">Direct (no proxy)</option>
+          <option value="manual">Manual proxy</option>
+        </select>
+      </label>
+      {p.mode === "manual" && (
+        <>
+          <div className="row gap wrap">
+            <label>
+              Type
+              <select value={p.scheme} onChange={(e) => put({ scheme: e.target.value as Settings["proxy"]["scheme"] })}>
+                <option value="http">HTTP</option>
+                <option value="https">HTTPS</option>
+                <option value="socks5">SOCKS5</option>
+                <option value="socks5h">SOCKS5 (names looked up by the proxy)</option>
+              </select>
+            </label>
+            <label className="grow">
+              Host
+              <input placeholder="proxy.example.com or 192.168.1.10" value={p.host} onChange={(e) => put({ host: e.target.value })} />
+            </label>
+            <label>
+              Port
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={p.port}
+                onChange={(e) => put({ port: Math.max(1, Math.min(65535, Number(e.target.value) || 0)) })}
+              />
+            </label>
+          </div>
+          <div className="row gap wrap">
+            <label className="grow">
+              User name <span className="muted small">(optional)</span>
+              <input value={p.username} autoComplete="off" onChange={(e) => put({ username: e.target.value })} />
+            </label>
+            <label className="grow">
+              Password <span className="muted small">(stored in the app's settings)</span>
+              <input type="password" value={p.password} autoComplete="new-password" onChange={(e) => put({ password: e.target.value })} />
+            </label>
+          </div>
+          <label>
+            Don't use the proxy for <span className="muted small">comma separated: hosts, .domains, IP ranges</span>
+            <input placeholder="localhost, 127.0.0.1, .example.com, 192.168.0.0/16" value={p.bypass} onChange={(e) => put({ bypass: e.target.value })} />
+          </label>
+        </>
+      )}
+      <div className="row gap">
+        <button className="btn" onClick={() => void test()} disabled={testing}>
+          {testing ? (
+            <>
+              <span className="spinner" /> Testing…
+            </>
+          ) : (
+            "Test connection"
+          )}
+        </button>
+        {result && <span className={`small ${result.ok ? "ok-text" : "err"}`}>{result.ok ? `✓ ${result.text}` : result.text}</span>}
+      </div>
+    </section>
   );
 }

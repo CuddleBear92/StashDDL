@@ -344,6 +344,36 @@ pub async fn relayout_library(
     .await
 }
 
+/// Try a proxy setting (before saving it): reach the first enabled site
+/// through it.
+#[tauri::command]
+pub async fn test_proxy(core: S<'_>, proxy: crate::settings::ProxySettings) -> Result<String> {
+    let client = crate::proxy::apply(reqwest::Client::builder(), &proxy)?
+        .user_agent(crate::http::USER_AGENT)
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+    let s = core.settings();
+    let site = s
+        .ordered_sites()
+        .into_iter()
+        .find(|x| s.site_enabled(*x))
+        .unwrap_or(crate::sites::SiteId::Kemono);
+    let url = core.http.base(site);
+    let t = std::time::Instant::now();
+    let r = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| crate::error::Error::other(format!("couldn't reach {url}: {e}")))?;
+    Ok(format!(
+        "{} answered {} in {} ms",
+        core.http.host(site),
+        r.status().as_u16(),
+        t.elapsed().as_millis()
+    ))
+}
+
 /// Copy the database to the other storage mode and restart the app.
 #[tauri::command]
 pub fn set_portable(

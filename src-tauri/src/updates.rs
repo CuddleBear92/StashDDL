@@ -95,7 +95,9 @@ fn check_error(e: tauri_plugin_updater::Error) -> Error {
 pub async fn check(app: &AppHandle<Rt>, portable: bool) -> Result<UpdateInfo> {
     let current = app.package_info().version.to_string();
     let update = app
-        .updater()
+        .updater_builder()
+        .with_proxy_of(app)?
+        .build()
         .map_err(|e| Error::other(e.to_string()))?
         .check()
         .await
@@ -144,7 +146,9 @@ pub async fn install(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
 async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
     let portable = core.dirs.portable;
     let update = app
-        .updater()
+        .updater_builder()
+        .with_proxy_of(app)?
+        .build()
         .map_err(|e| Error::other(e.to_string()))?
         .check()
         .await
@@ -173,7 +177,7 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
             app.restart();
         }
         UpdateKind::Portable => {
-            let bytes = download_portable(app, &update.version).await?;
+            let bytes = download_portable(app, core, &update.version).await?;
             wait_for_idle(app, core).await?;
             emit_state(app, "installing", 0);
             swap_portable(app, &update.version, &bytes)
@@ -261,9 +265,11 @@ pub fn cleanup_old_exe() {
     }
 }
 
-async fn download_portable(app: &AppHandle<Rt>, version: &str) -> Result<Vec<u8>> {
+async fn download_portable(app: &AppHandle<Rt>, core: &Core, version: &str) -> Result<Vec<u8>> {
     let base = format!("https://github.com/{REPO}/releases/download/v{version}/StashDDL_{version}_x64-portable.exe");
-    let client = reqwest::Client::builder()
+    let client = core
+        .http
+        .builder()?
         .user_agent("StashDDL-updater")
         .build()?;
     let sig = client
@@ -485,5 +491,25 @@ mod gate_tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+/// The updater uses the app's proxy setting too.
+trait WithProxy: Sized {
+    fn with_proxy_of(self, app: &AppHandle<Rt>) -> Result<Self>;
+}
+
+impl WithProxy for tauri_plugin_updater::UpdaterBuilder {
+    fn with_proxy_of(self, app: &AppHandle<Rt>) -> Result<Self> {
+        use tauri::Manager;
+        let Some(core) = app.try_state::<Arc<Core>>() else {
+            return Ok(self);
+        };
+        let p = core.http.proxy();
+        Ok(match (p.mode.as_str(), crate::proxy::url(&p)?) {
+            ("manual", Some(u)) => self.proxy(u),
+            ("none", _) => self.no_proxy(),
+            _ => self,
+        })
     }
 }

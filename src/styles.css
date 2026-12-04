@@ -322,6 +322,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .version-badge:hover { color: var(--text); background: var(--bg-3); }
 .badge.warn { background: #92400e; }
 .warn-text { color: var(--warn); }
+.ok-text { color: var(--ok); }
 
 /* ---- progress rings ---- */
 .ring { position: relative; flex-shrink: 0; }

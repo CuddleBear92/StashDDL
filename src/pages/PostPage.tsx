@@ -9,7 +9,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type LocalFile, type MediaFile, type Post, type PostEmbed, type PostNav } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
-import { cached, formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
+import { cached, formatBytes, formatDate, formatDuration, localSrc, remote } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
 import { JustifiedRows } from "../components/JustifiedRows";
 import { ExtractedView } from "../components/ExtractedView";
@@ -751,7 +751,7 @@ function FileThumb({ f, src, play }: { f: MediaFile; src: string | null; play?: 
   if (play && src)
     return (
       <div className="thumb playing">
-        <LoopVideo src={src} poster={cached(f.thumbUrl)} />
+        <LoopVideo src={remote(src)} poster={cached(f.thumbUrl)} />
       </div>
     );
   if (f.thumbUrl) return <Thumb url={f.thumbUrl} thumbhash={f.thumbhash} fallback={icon} />;
@@ -760,7 +760,7 @@ function FileThumb({ f, src, play }: { f: MediaFile; src: string | null; play?: 
   if (src && f.kind === "video")
     return (
       <div className="thumb">
-        <video src={`${src}#t=1`} preload="metadata" muted playsInline />
+        <video src={`${remote(src)}#t=1`} preload="metadata" muted playsInline />
       </div>
     );
   return <Thumb url={null} thumbhash={f.thumbhash} fallback={icon} />;

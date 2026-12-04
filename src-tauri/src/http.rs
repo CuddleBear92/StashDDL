@@ -20,10 +20,9 @@ pub const USER_AGENT: &str = concat!("StashDDL/", env!("CARGO_PKG_VERSION"));
 const MAX_RETRIES: u32 = 4;
 
 pub struct Http {
-    pub client: reqwest::Client,
-    /// For file downloads: no automatic gzip/brotli decoding, so Content-Length
-    /// and Range offsets always refer to the real file bytes.
-    pub dl_client: reqwest::Client,
+    /// Both clients are rebuilt when the proxy setting changes.
+    clients: RwLock<Clients>,
+    proxy: RwLock<crate::settings::ProxySettings>,
     db: Db,
     cookies: RwLock<HashMap<SiteId, String>>,
     /// Logged-in sessions on file hosts (e.g. MEGA's session ID), by host key.
@@ -34,15 +33,24 @@ pub struct Http {
     min_interval_ms: HashMap<SiteId, AtomicU64>,
 }
 
-impl Http {
-    pub fn new(db: Db) -> Result<Self> {
-        let client = reqwest::Client::builder()
+#[derive(Clone)]
+struct Clients {
+    client: reqwest::Client,
+    /// For file downloads: no automatic gzip/brotli decoding, so Content-Length
+    /// and Range offsets always refer to the real file bytes.
+    dl_client: reqwest::Client,
+}
+
+impl Clients {
+    fn build(proxy: &crate::settings::ProxySettings) -> Result<Self> {
+        let p = |b| crate::proxy::apply(b, proxy);
+        let client = p(reqwest::Client::builder())?
             .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(20))
             .read_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(8)
             .build()?;
-        let dl_client = reqwest::Client::builder()
+        let dl_client = p(reqwest::Client::builder())?
             .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(20))
             // A stalled transfer errors out and gets resumed with Range.
@@ -51,6 +59,35 @@ impl Http {
             .no_brotli()
             .pool_max_idle_per_host(8)
             .build()?;
+        Ok(Clients { client, dl_client })
+    }
+}
+
+impl Http {
+    /// The client for API requests and pages.
+    pub fn client(&self) -> reqwest::Client {
+        self.clients.read().client.clone()
+    }
+
+    /// The client for file downloads (no content decoding).
+    pub fn dl_client(&self) -> reqwest::Client {
+        self.clients.read().dl_client.clone()
+    }
+
+    /// A client builder with the proxy setting applied, for clients of
+    /// their own (separate cookies, no redirects, ...).
+    pub fn builder(&self) -> Result<reqwest::ClientBuilder> {
+        crate::proxy::apply(reqwest::Client::builder(), &self.proxy.read())
+    }
+
+    /// The proxy setting in use.
+    pub fn proxy(&self) -> crate::settings::ProxySettings {
+        self.proxy.read().clone()
+    }
+
+    pub fn new(db: Db) -> Result<Self> {
+        let proxy = crate::settings::ProxySettings::default();
+        let clients = Clients::build(&proxy)?;
         let gates = SiteId::ALL
             .iter()
             .map(|s| {
@@ -61,8 +98,8 @@ impl Http {
             })
             .collect();
         Ok(Http {
-            client,
-            dl_client,
+            clients: RwLock::new(clients),
+            proxy: RwLock::new(proxy),
             db,
             cookies: RwLock::new(HashMap::new()),
             host_sessions: RwLock::new(HashMap::new()),
@@ -81,6 +118,16 @@ impl Http {
     }
 
     pub fn apply_settings(&self, s: &Settings) {
+        if *self.proxy.read() != s.proxy {
+            match Clients::build(&s.proxy) {
+                Ok(c) => {
+                    *self.clients.write() = c;
+                    *self.proxy.write() = s.proxy.clone();
+                }
+                // Checked before saving; keep the working clients.
+                Err(e) => log::warn!("proxy setting not applied: {e}"),
+            }
+        }
         for site in SiteId::ALL {
             self.min_interval_ms[&site].store(s.limits(site).api_gap_ms, Ordering::Relaxed);
         }
@@ -224,7 +271,7 @@ impl Http {
         loop {
             self.gate(site).await;
             let mut req: RequestBuilder = self
-                .client
+                .client()
                 .request(method.clone(), url)
                 .headers(self.api_headers(site));
             if let Some(b) = body {
@@ -334,7 +381,7 @@ impl Http {
     pub async fn post_for_cookies(&self, site: SiteId, url: &str, body: &Value) -> Result<String> {
         self.gate(site).await;
         let r = self
-            .client
+            .client()
             .post(url)
             .headers(self.api_headers(site))
             .json(body)

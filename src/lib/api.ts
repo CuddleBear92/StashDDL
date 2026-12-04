@@ -307,6 +307,8 @@ export interface Settings {
   shareDownloadLoad: boolean;
   /** Read favorite and followed creators' posts in the background for their links. */
   scanCreatorLinks: boolean;
+  /** How every connection the app makes goes out. */
+  proxy: ProxySettings;
 }
 
 /** The background read of favorite and followed creators' posts. */
@@ -381,6 +383,19 @@ export interface CreatorSite {
   followed: boolean;
   /** In the user's favorites on that site. */
   favorited: boolean;
+}
+
+/** The network proxy for all of the app's connections. */
+export interface ProxySettings {
+  /** "system": HTTP_PROXY/HTTPS_PROXY/ALL_PROXY if set; "none": direct; "manual": the fields below. */
+  mode: "system" | "none" | "manual";
+  scheme: "http" | "https" | "socks5" | "socks5h";
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  /** Hosts that connect directly, comma separated. */
+  bypass: string;
 }
 
 export interface FavoriteCreator {
@@ -853,6 +868,8 @@ export const api = {
   changeDownloadRoot: (path: string, moveFiles: boolean) =>
     invoke<MoveProgress>("change_download_root", { path, moveFiles }),
   /** Move what's downloaded into a new folder pattern (counts in the result are posts). */
+  /** Try a proxy setting before saving it; says which site answered how fast. */
+  testProxy: (proxy: ProxySettings) => invoke<string>("test_proxy", { proxy }),
   relayoutLibrary: (creatorTemplate: string, postTemplate: string, fileTemplate: string) =>
     invoke<MoveProgress>("relayout_library", { creatorTemplate, postTemplate, fileTemplate }),
   clearCache: () => invoke<void>("clear_cache"),

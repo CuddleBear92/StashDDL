@@ -240,6 +240,13 @@ a location you choose.
   **Open folder** button.
 - **Self-updating**: see [Releases and updates](#releases-and-updates).
 - **Site addresses are configurable**, because these sites move domains every so often.
+- **Network proxy** (Settings → Network proxy): *System* (the default) follows the computer's proxy
+  settings or the `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` variables; *None* always connects
+  directly; *Manual* takes an HTTP, HTTPS, SOCKS5 or SOCKS5h proxy with optional username and
+  password and a bypass list. It covers everything the app fetches: site APIs, downloads, file
+  hosts, thumbnails and the updater. Remote pictures and videos the viewer streams are relayed
+  through the app (on 127.0.0.1) so they use the proxy too. *Test connection* checks a site through
+  the proxy before saving.
 
 ## Sites
 

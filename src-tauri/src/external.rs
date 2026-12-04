@@ -525,7 +525,7 @@ fn redgifs_id(url: &str) -> Option<String> {
 }
 
 /// A temporary API token. RedGifs ties it to the address and user agent
-/// that asked for it, so it's always used with `http.client`.
+/// that asked for it, so it's always used with `http.client()`.
 static REDGIFS_TOKEN: std::sync::Mutex<Option<(String, i64)>> = std::sync::Mutex::new(None);
 
 async fn redgifs_token(http: &Http, fresh: bool) -> Result<String> {
@@ -538,7 +538,7 @@ async fn redgifs_token(http: &Http, fresh: bool) -> Result<String> {
         }
     }
     let v: Value = http
-        .client
+        .client()
         .get("https://api.redgifs.com/v2/auth/temporary")
         .send()
         .await?
@@ -562,7 +562,7 @@ async fn redgifs_gif(http: &Http, link: &str) -> Result<(String, Option<String>)
     let mut fresh = false;
     loop {
         let token = redgifs_token(http, fresh).await?;
-        let resp = http.client.get(&url).bearer_auth(&token).send().await?;
+        let resp = http.client().get(&url).bearer_auth(&token).send().await?;
         let status = resp.status().as_u16();
         if status == 401 && !fresh {
             fresh = true;
@@ -605,7 +605,7 @@ pub async fn redgifs_picture(http: &Http, link: &str) -> Result<Option<Vec<u8>>>
     let Some(url) = picture.or_else(|| (!media.ends_with(".mp4")).then_some(media)) else {
         return Ok(None);
     };
-    let resp = http.dl_client.get(url).send().await?.error_for_status()?;
+    let resp = http.dl_client().get(url).send().await?.error_for_status()?;
     Ok(Some(resp.bytes().await?.to_vec()))
 }
 
@@ -637,7 +637,7 @@ async fn gofile_token(http: &Http, fresh: bool) -> Result<String> {
         }
     }
     let v: Value = http
-        .client
+        .client()
         .post(format!("{GOFILE_API}/accounts"))
         .send()
         .await?
@@ -669,7 +669,7 @@ async fn gofile_secret(http: &Http, fresh: bool) -> Result<String> {
         }
     }
     let js = http
-        .client
+        .client()
         .get("https://gofile.io/js/wt.obf.js")
         .send()
         .await?
@@ -813,7 +813,7 @@ async fn gofile_content(
             query.push(("password", pw.to_string()));
         }
         let resp = http
-            .client
+            .client()
             .get(format!("{GOFILE_API}/contents/{id}"))
             .query(&query)
             .bearer_auth(&token)
@@ -1031,9 +1031,9 @@ impl Source {
                 .map(|s| s.saturating_sub(1))
                 .map(|e| e.to_string())
                 .unwrap_or_default();
-            http.dl_client.get(format!("{}/{start}-{end}", self.url))
+            http.dl_client().get(format!("{}/{start}-{end}", self.url))
         } else {
-            let req = http.dl_client.get(&self.url);
+            let req = http.dl_client().get(&self.url);
             if start > 0 {
                 req.header(RANGE, format!("bytes={start}-"))
             } else {
@@ -1164,7 +1164,7 @@ async fn gdrive_download_url(http: &Http, link: &str) -> Result<String> {
     let url =
         format!("https://drive.usercontent.google.com/download?id={id}&export=download&confirm=t");
     let resp = http
-        .dl_client
+        .dl_client()
         .get(&url)
         .header(RANGE, "bytes=0-0")
         .send()
@@ -1216,7 +1216,7 @@ fn gdrive_folder<'a>(
     Box::pin(async move {
         let id = gdrive_id(link).ok_or_else(|| Error::other("not a Google Drive folder link"))?;
         let page = http
-            .client
+            .client()
             .get(format!(
                 "https://drive.google.com/embeddedfolderview?id={id}"
             ))
@@ -1363,7 +1363,7 @@ impl ExtFile {
 pub const PIXELDRAIN: &str = "pixeldrain";
 
 fn pixeldrain_get(http: &Http, url: &str, key: Option<&str>) -> reqwest::RequestBuilder {
-    let req = http.client.get(url);
+    let req = http.client().get(url);
     match key
         .map(str::to_string)
         .or_else(|| http.host_session(PIXELDRAIN))
@@ -1445,7 +1445,7 @@ fn mega_client(http: &Http) -> Result<mega::Client> {
         .max_retries(4)
         .max_retry_delay(std::time::Duration::from_secs(3))
         .timeout(Some(std::time::Duration::from_secs(15)))
-        .build(http.client.clone())
+        .build(http.client().clone())
         .map_err(|e| Error::other(format!("MEGA: {e}")))
 }
 
@@ -1568,7 +1568,7 @@ pub const NEEDS_2FA: &str = "2FA code needed";
 async fn mega_request(http: &Http, body: &Value, query: &str, sid: Option<&str>) -> Result<Value> {
     let sid = sid.map(|s| format!("&sid={s}")).unwrap_or_default();
     let v: Value = http
-        .client
+        .client()
         .post(format!(
             "https://g.api.mega.co.nz/cs?id={}{sid}{query}",
             crate::db::now()

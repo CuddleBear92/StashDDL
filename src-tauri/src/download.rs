@@ -790,7 +790,7 @@ async fn open_stream(core: &Core, url: &str, start: u64) -> Result<reqwest::Resp
     let mut last = String::new();
     let candidates = candidate_urls(core, url);
     for (i, u) in candidates.iter().enumerate() {
-        let mut req = core.http.dl_client.get(u);
+        let mut req = core.http.dl_client().get(u);
         if start > 0 {
             req = req.header(RANGE, format!("bytes={start}-"));
         }

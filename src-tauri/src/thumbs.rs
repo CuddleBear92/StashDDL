@@ -99,7 +99,7 @@ pub async fn handle(core: Arc<Core>, req: Request<Vec<u8>>) -> Response<Vec<u8>>
 async fn fetch(core: &Core, url: &str) -> Result<Vec<u8>, StatusCode> {
     let r = core
         .http
-        .client
+        .client()
         .get(url)
         .send()
         .await

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { cached, thumbhashUrl } from "../lib/media";
+import { cached, remote, thumbhashUrl } from "../lib/media";
 import { LoopVideo } from "./LoopVideo";
 
 interface Props {
@@ -57,7 +57,7 @@ export function FeatureMedia({ full, thumb, thumbhash, width, height, video, vid
       )}
       {!video && full && (
         <img
-          src={full}
+          src={remote(full)}
           alt=""
           draggable={false}
           className={fullLoaded ? "loaded" : "loading"}
@@ -68,11 +68,11 @@ export function FeatureMedia({ full, thumb, thumbhash, width, height, video, vid
         />
       )}
       {video && videoSrc && play && (
-        <LoopVideo src={videoSrc} poster={thumb && !thumb.startsWith("data:") ? cached(thumb) : thumb ?? undefined} onRatio={(x) => !ratio && setRatio(x)} />
+        <LoopVideo src={remote(videoSrc)} poster={thumb && !thumb.startsWith("data:") ? cached(thumb) : thumb ?? undefined} onRatio={(x) => !ratio && setRatio(x)} />
       )}
       {video && videoSrc && !play && (
         <video
-          src={`${videoSrc}#t=1`}
+          src={`${remote(videoSrc)}#t=1`}
           preload="metadata"
           muted
           playsInline

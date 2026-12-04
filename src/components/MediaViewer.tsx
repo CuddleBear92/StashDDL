@@ -6,6 +6,7 @@ import { api, externalHost, type MediaKind } from "../lib/api";
 import { Thumb } from "./Thumb";
 import { notify } from "./Toasts";
 import { ask } from "../lib/ask";
+import { remote } from "../lib/media";
 
 export interface ViewerItem {
   /** What the player loads: a media:// URL for local files, else the remote URL. */
@@ -208,7 +209,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           src && (
             <video
               key={src}
-              src={src}
+              src={remote(src)}
               controls
               autoPlay
               controlsList="nofullscreen"
@@ -219,7 +220,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
             />
           )
         ) : f.kind === "audio" ? (
-          <audio key={f.src} src={f.src} controls autoPlay />
+          <audio key={f.src} src={remote(f.src)} controls autoPlay />
         ) : f.kind === "image" ? (
           <Thumb key={src ?? f.src} url={src} thumbhash={f.thumbhash} direct className="viewer-img" />
         ) : (
@@ -231,9 +232,9 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           it.kind === "video" ? (
             // Only the start of a video (its header and first frames), not
             // the whole file: enough to start playing straight away.
-            <video key={it.src} src={it.src} preload="metadata" muted playsInline />
+            <video key={it.src} src={remote(it.src)} preload="metadata" muted playsInline />
           ) : (
-            <img key={it.src} src={it.src} alt="" decoding="async" />
+            <img key={it.src} src={remote(it.src)} alt="" decoding="async" />
           ),
         )}
       </div>

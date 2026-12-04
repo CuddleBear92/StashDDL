@@ -704,7 +704,8 @@ pub async fn login(http: &Http, site: SiteId, username: &str, password: &str) ->
 /// Pawchive: POST the website's login form. A wrong password redirects back
 /// to the login page; a right one redirects on and sets the `session` cookie.
 async fn form_login(http: &Http, site: SiteId, username: &str, password: &str) -> Result<String> {
-    let client = reqwest::Client::builder()
+    let client = http
+        .builder()?
         .user_agent(concat!("StashDDL/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;

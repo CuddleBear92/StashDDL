@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { cached, thumbhashUrl } from "../lib/media";
+import { cached, remote, thumbhashUrl } from "../lib/media";
 
 interface Props {
   url?: string | null;
@@ -16,7 +16,7 @@ export function Thumb({ url, thumbhash, alt = "", className = "", direct, fallba
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const placeholder = thumbhashUrl(thumbhash);
-  const src = direct ? url ?? undefined : cached(url);
+  const src = direct ? remote(url) : cached(url);
   return (
     <div
       className={`thumb ${className}`}

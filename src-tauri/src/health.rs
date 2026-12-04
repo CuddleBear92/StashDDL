@@ -105,7 +105,7 @@ pub async fn check_site(core: &Arc<Core>, site: SiteId) -> SiteCheck {
         t,
         match thumb {
             None => Err("no recent post has a thumbnail".into()),
-            Some(u) => match core.http.client.get(&u).send().await {
+            Some(u) => match core.http.client().get(&u).send().await {
                 Ok(r) if r.status().is_success() => {
                     Ok(format!("{} answered {}", host(&u), r.status()))
                 }

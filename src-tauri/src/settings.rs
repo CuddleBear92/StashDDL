@@ -102,6 +102,44 @@ pub struct Settings {
     /// Read favorite and followed creators' posts in the background (slowly)
     /// for the links they hold.
     pub scan_creator_links: bool,
+    /// How every connection the app makes goes out.
+    pub proxy: ProxySettings,
+}
+
+/// The network proxy for all of the app's connections (site APIs,
+/// downloads, file hosts, thumbnails, playback of remote media, updates).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProxySettings {
+    /// "system": the computer's proxy settings (Windows/macOS) or the
+    /// HTTP_PROXY / HTTPS_PROXY / ALL_PROXY variables, if any (the default);
+    /// "none": always connect directly; "manual": the proxy below.
+    pub mode: String,
+    /// "http", "https", "socks5" (names looked up locally) or "socks5h"
+    /// (names looked up by the proxy).
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    /// Optional login for the proxy.
+    pub username: String,
+    pub password: String,
+    /// Hosts that connect directly, comma separated (`localhost`,
+    /// `.example.com`, `192.168.0.0/16`).
+    pub bypass: String,
+}
+
+impl Default for ProxySettings {
+    fn default() -> Self {
+        ProxySettings {
+            mode: "system".into(),
+            scheme: "http".into(),
+            host: String::new(),
+            port: 8080,
+            username: String::new(),
+            password: String::new(),
+            bypass: "localhost, 127.0.0.1, ::1".into(),
+        }
+    }
 }
 
 /// How hard StashDDL may hit one site.
@@ -187,6 +225,7 @@ impl Default for Settings {
             download_earlier_versions: false,
             share_download_load: true,
             scan_creator_links: true,
+            proxy: ProxySettings::default(),
         }
     }
 }

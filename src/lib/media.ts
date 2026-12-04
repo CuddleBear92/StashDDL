@@ -10,6 +10,22 @@ export function cached(url: string | null | undefined): string | undefined {
 
 let mediaBases: string[] = [""];
 
+/** With a proxy set, remote pictures and videos the webview shows are
+ * streamed through the app (the webview's own connections don't use it). */
+let throughApp = false;
+export function setRemoteThroughApp(on: boolean) {
+  throughApp = on;
+}
+
+/** The URL to load a remote file from in the webview. */
+export function remote(url: string): string;
+export function remote(url: string | null | undefined): string | undefined;
+export function remote(url: string | null | undefined): string | undefined {
+  if (!url) return url ?? undefined;
+  if (!throughApp || !/^https?:\/\//.test(url) || url.startsWith("http://127.0.0.1")) return url;
+  return `${mediaBases[0]}/r/${encodeURIComponent(url)}`;
+}
+
 /** Fetch the local playback server's addresses; call once before rendering. */
 export async function initMediaBase(): Promise<void> {
   try {

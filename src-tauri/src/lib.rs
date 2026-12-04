@@ -20,6 +20,7 @@ mod media;
 mod mirrors;
 mod passwords;
 mod paths;
+mod proxy;
 mod relayout;
 mod relocate;
 mod revisions;
@@ -172,6 +173,7 @@ pub fn run() {
             commands::disk_usage,
             commands::change_download_root,
             commands::relayout_library,
+            commands::test_proxy,
             commands::site_icon,
             commands::creator_prefs,
             commands::set_creator_prefs,

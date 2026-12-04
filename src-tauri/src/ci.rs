@@ -177,7 +177,7 @@ enum Fetched {
 
 async fn fetch(http: &Http, etag: Option<&str>) -> Result<Fetched> {
     let mut req = http
-        .client
+        .client()
         .get(format!(
             "https://api.github.com/repos/{REPO}/actions/workflows/build.yml/runs?branch=main&per_page=12"
         ))

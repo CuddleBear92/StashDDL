@@ -522,6 +522,10 @@ impl Core {
     }
 
     pub fn update_settings(&self, mut s: Settings) -> Result<Settings> {
+        // A proxy setting that can't be used isn't saved.
+        if s.proxy != self.settings().proxy {
+            crate::proxy::apply(reqwest::Client::builder(), &s.proxy)?.build()?;
+        }
         s.download_root = storage::portable_relative(&self.dirs, s.download_root.trim());
         if s.download_root.is_empty() {
             s.download_root = storage::default_download_root(&self.dirs);
@@ -1635,7 +1639,7 @@ impl Core {
         });
         let page = self
             .http
-            .client
+            .client()
             .get(format!("{base}/"))
             .send()
             .await?

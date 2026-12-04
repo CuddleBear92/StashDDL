@@ -55,7 +55,7 @@ mod api {
             );
             if let Some(f) = d.files.first() {
                 let r = http
-                    .client
+                    .client()
                     .get(&f.url)
                     .header("Range", "bytes=0-15")
                     .send()
@@ -104,7 +104,7 @@ mod api {
         let f = &d.files[0];
         println!("  file {} -> {}", f.name, f.url);
         let r = http
-            .client
+            .client()
             .get(&f.url)
             .header("Range", "bytes=0-15")
             .send()
@@ -112,7 +112,7 @@ mod api {
             .unwrap();
         println!("  file GET -> {}", r.status());
         let t = http
-            .client
+            .client()
             .get(f.thumb_url.as_ref().unwrap())
             .send()
             .await
@@ -350,7 +350,7 @@ mod cumst_images {
             c.avatar_url.as_ref().unwrap(),
             c.banner_url.as_ref().unwrap(),
         ] {
-            let r = http.client.get(u).send().await.unwrap();
+            let r = http.client().get(u).send().await.unwrap();
             println!(
                 "  {} -> {} {:?}",
                 u,
@@ -549,7 +549,7 @@ mod pawchive {
         );
         let avatar = found.items[0].avatar_url.clone().unwrap();
         assert_eq!(
-            http.client.get(&avatar).send().await.unwrap().status(),
+            http.client().get(&avatar).send().await.unwrap().status(),
             200,
             "{avatar}"
         );
@@ -567,7 +567,7 @@ mod pawchive {
         assert!(p.files.iter().all(|f| f.url.contains(".pawchive.pw/data/")));
         let thumb = p.files[0].thumb_url.clone().unwrap();
         assert_eq!(
-            http.client.get(&thumb).send().await.unwrap().status(),
+            http.client().get(&thumb).send().await.unwrap().status(),
             200,
             "{thumb}"
         );
@@ -637,7 +637,7 @@ mod pawchive {
             .iter()
             .find(|f| f.url.contains("t1.pawchive.pw"))
             .expect("deferred file");
-        let r = http.dl_client.get(&f.url).send().await.unwrap();
+        let r = http.dl_client().get(&f.url).send().await.unwrap();
         println!(
             "deferred GET -> {} {:?} bytes",
             r.status(),
@@ -717,7 +717,7 @@ mod cumst_variants {
         println!("{} -> {}", f.name, f.url);
         for a in &f.alternates {
             let r = http
-                .dl_client
+                .dl_client()
                 .get(&a.url)
                 .header("Range", "bytes=0-99")
                 .send()
