@@ -3,15 +3,27 @@ import { useLocation } from "react-router-dom";
 
 /**
  * Shows a page's error instead of a blank screen. Resets when you go to
- * another page.
+ * another page, or change the page's query (filters).
+ *
+ * Only the path remounts the page: a page that tidies its own query string
+ * (the post page drops `?dir=…&view=1` once the viewer is open) must keep
+ * its state.
  */
 export function PageErrorBoundary({ children }: { children: ReactNode }) {
   const location = useLocation();
-  return <Boundary key={location.pathname + location.search}>{children}</Boundary>;
+  return (
+    <Boundary key={location.pathname} query={location.search}>
+      {children}
+    </Boundary>
+  );
 }
 
-class Boundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+class Boundary extends Component<{ children: ReactNode; query: string }, { error: Error | null }> {
   state = { error: null as Error | null };
+
+  componentDidUpdate(prev: { query: string }) {
+    if (this.state.error && prev.query !== this.props.query) this.setState({ error: null });
+  }
 
   static getDerivedStateFromError(error: Error) {
     return { error };
