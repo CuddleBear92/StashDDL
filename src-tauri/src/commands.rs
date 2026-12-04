@@ -985,6 +985,12 @@ pub async fn extract_archive(
             passwords.push(p);
         }
     }
+    // Kemono/Coomer may know the password too (one request, cached a day).
+    if let Some(p) = core.site_archive_password(id).await {
+        if !passwords.contains(&p) {
+            passwords.push(p);
+        }
+    }
     let name = std::path::Path::new(&dest)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

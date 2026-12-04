@@ -1068,6 +1068,16 @@ fn mega_code(code: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finds_links_glued_to_text() {
+        let l = super::find_links(
+            "",
+            "DLhttps://drive.google.com/file/d/12xu1sSju74p9OTaBLYQFn6hg9nEn4MzU/view?usp=sharing",
+        );
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert!(l[0].contains("12xu1sSju74p9OTaBLYQFn6hg9nEn4MzU"));
+    }
+
     use super::*;
 
     #[test]

@@ -31,6 +31,18 @@ fn api(http: &Http, site: SiteId, path: &str) -> String {
     format!("{}/api/v1{}", http.base(site), path)
 }
 
+/// The archive password the site keeps for a file (Kemono/Coomer's file
+/// API: `{"file": {...}, "password": "..."}`), if it knows one.
+pub async fn archive_password(http: &Http, site: SiteId, sha256: &str) -> Result<Option<String>> {
+    let url = api(http, site, &format!("/file/{}", enc(sha256)));
+    let v = http
+        .get_json(site, &url, Some(Duration::from_secs(24 * 3600)))
+        .await?;
+    Ok(s(&v, "password")
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty()))
+}
+
 fn enc(s: &str) -> String {
     urlencoding::encode(s).into_owned()
 }
@@ -71,7 +83,7 @@ fn parse_creator(http: &Http, site: SiteId, v: &Value) -> Option<Creator> {
     })
 }
 
-fn sha_from_path(path: &str) -> Option<String> {
+pub(crate) fn sha_from_path(path: &str) -> Option<String> {
     // Files are stored under their sha256: /ab/cd/<sha256>.<ext>
     let stem = path
         .rsplit('/')

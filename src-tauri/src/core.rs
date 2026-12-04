@@ -1237,6 +1237,29 @@ impl Core {
     }
 
     /// Passwords written in the post a downloaded file belongs to.
+    /// The password Kemono/Coomer keep for a downloaded archive, by its hash.
+    pub async fn site_archive_password(&self, library_id: i64) -> Option<String> {
+        let (site, url, sha): (String, String, Option<String>) = self
+            .db
+            .conn()
+            .ok()?
+            .query_row(
+                "SELECT site, url, sha256 FROM library_files WHERE id = ?1",
+                [library_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok()?;
+        let site = SiteId::parse(&site).ok()?;
+        if !matches!(site, SiteId::Kemono | SiteId::Coomer) {
+            return None;
+        }
+        let hash = sha.or_else(|| kemono::sha_from_path(&url))?;
+        kemono::archive_password(&self.http, site, &hash)
+            .await
+            .ok()
+            .flatten()
+    }
+
     pub fn post_passwords_for_file(&self, library_id: i64) -> Result<Vec<String>> {
         let conn = self.db.conn()?;
         let key: Option<(String, String, String, String, String)> = conn
