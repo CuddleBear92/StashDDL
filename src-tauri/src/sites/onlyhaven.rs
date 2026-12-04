@@ -206,12 +206,14 @@ fn parse_post(
         files,
         tags,
         is_detail,
+        // This API's "prev" is the older post and "next" the newer one: the
+        // other way round from Kemono's, which `prev_id`/`next_id` follow.
         prev_id: v
-            .get("prev")
+            .get("next")
             .and_then(|p| s(p, "id"))
             .map(|id| format!("{pre}{id}")),
         next_id: v
-            .get("next")
+            .get("prev")
             .and_then(|p| s(p, "id"))
             .map(|id| format!("{pre}{id}")),
         cover_url: None,

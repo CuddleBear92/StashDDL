@@ -1440,3 +1440,58 @@ mod redgifs {
         assert_eq!(&pic[..3], &[0xFF, 0xD8, 0xFF]);
     }
 }
+
+#[cfg(test)]
+mod cumst_neighbours {
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::sites::SiteId;
+
+    /// `prev_id` is the newer post and `next_id` the older one, on cum.st
+    /// as on Kemono (cum.st's own API names them the other way round).
+    #[tokio::test]
+    #[ignore]
+    async fn next_is_the_older_post() {
+        let path = std::env::temp_dir().join(format!("sddl-cn-{}.db", std::process::id()));
+        let http = Http::new(Db::open(&path).unwrap()).unwrap();
+        let p = crate::sites::onlyhaven::post(
+            &http,
+            SiteId::Cumst,
+            "fansly",
+            "510884658381070336",
+            "983544431909031937",
+        )
+        .await
+        .unwrap();
+        let older = crate::sites::onlyhaven::post(
+            &http,
+            SiteId::Cumst,
+            "fansly",
+            "510884658381070336",
+            p.next_id.as_deref().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            older.published < p.published,
+            "{} !< {}",
+            older.published,
+            p.published
+        );
+        let newer = crate::sites::onlyhaven::post(
+            &http,
+            SiteId::Cumst,
+            "fansly",
+            "510884658381070336",
+            p.prev_id.as_deref().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            newer.published > p.published,
+            "{} !> {}",
+            newer.published,
+            p.published
+        );
+    }
+}

@@ -261,7 +261,9 @@ pub struct Post {
     pub tags: Vec<String>,
     /// True when fetched from the post-detail endpoint (full text).
     pub is_detail: bool,
+    /// The creator's next newer post (Kemono's "prev").
     pub prev_id: Option<String>,
+    /// The creator's next older post.
     pub next_id: Option<String>,
     /// Card image when the files themselves have no thumbnail (e.g. a
     /// preview-only image on Pawchive).
