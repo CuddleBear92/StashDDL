@@ -344,6 +344,44 @@ pub async fn relayout_library(
     .await
 }
 
+/// Every Hydrus client's status, in the order of the settings.
+#[tauri::command]
+pub fn hydrus_status(core: S<'_>) -> Vec<crate::hydrus::HydrusStatus> {
+    core.hydrus.statuses(&core.settings().hydrus)
+}
+
+/// Check a Hydrus client now (Settings → Test connection), saved or not.
+#[tauri::command]
+pub async fn hydrus_test(
+    core: S<'_>,
+    client: crate::hydrus::HydrusClient,
+) -> Result<crate::hydrus::HydrusStatus> {
+    crate::hydrus::test(core.inner(), client).await
+}
+
+/// Ask a Hydrus client for an access key with the permissions StashDDL
+/// needs; the user allows it in Hydrus's "add from api request" window.
+#[tauri::command]
+pub async fn hydrus_request_access(url: String, name: String) -> Result<String> {
+    let c = crate::hydrus::HydrusClient {
+        url,
+        name: name.clone(),
+        ..Default::default()
+    };
+    let label = if name.trim().is_empty() {
+        "StashDDL".to_string()
+    } else {
+        format!("StashDDL ({})", name.trim())
+    };
+    crate::hydrus::Api::new(&c)?.request_access(&label).await
+}
+
+/// Check every Hydrus client again now.
+#[tauri::command]
+pub fn hydrus_recheck(core: S<'_>) {
+    core.hydrus.recheck();
+}
+
 /// Try a proxy setting (before saving it): reach the first enabled site
 /// through it.
 #[tauri::command]

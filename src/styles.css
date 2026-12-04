@@ -561,3 +561,21 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
   border-left: 2px solid var(--line);
   padding-left: 10px;
 }
+
+/* Hydrus clients: status lights in the sidebar and rows in Settings. */
+.hydrus-lights { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; }
+.hydrus-light {
+  display: flex; align-items: center; gap: 7px; width: 100%; padding: 4px 10px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--muted); font-size: 12px; text-align: left; cursor: pointer; min-width: 0;
+}
+.hydrus-light:hover { background: var(--bg-3); color: var(--text); }
+.hydrus-light .name { color: var(--text); flex: 0 1 auto; }
+.hydrus-light .msg { flex: 1 1 0; min-width: 0; }
+.hydrus-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); vertical-align: middle; }
+.hydrus-dot.online { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+.hydrus-dot.busy { background: var(--warn); }
+.hydrus-dot.checking { background: var(--warn); opacity: .6; }
+.hydrus-dot.offline, .hydrus-dot.error, .hydrus-dot.unauthorized { background: var(--err); }
+.hydrus-dot.disabled { background: var(--line); }
+.hydrus-client { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.hydrus-state { line-height: 1.6; }

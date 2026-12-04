@@ -3,7 +3,8 @@ import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
-import { api, type DiskUsage, type MoveProgress, type Settings } from "../lib/api";
+import { api, type DiskUsage, type HydrusClient, type HydrusStatus, type MoveProgress, type Settings } from "../lib/api";
+import { HydrusDot, STATE_LABEL } from "../components/HydrusLights";
 import { useSites } from "../lib/site";
 import { formatBytes, setRemoteThroughApp } from "../lib/media";
 import { notify } from "../components/Toasts";
@@ -33,6 +34,7 @@ export function SettingsPage() {
     onSuccess: (v) => {
       qc.setQueryData(["settings"], v);
       setRemoteThroughApp(v.proxy.mode === "manual");
+      qc.invalidateQueries({ queryKey: ["hydrusStatus"] });
       qc.invalidateQueries({ queryKey: ["storageInfo"] });
       qc.invalidateQueries({ queryKey: ["sites"] });
       setS(v);
@@ -343,6 +345,8 @@ export function SettingsPage() {
 
       <ProxyCard s={s} set={set} />
 
+      <HydrusCard s={s} set={set} />
+
       <section className="card">
         <h2>Display</h2>
         <label className="check">
@@ -536,6 +540,229 @@ function IntervalInput({ hours, onChange }: { hours: number; onChange: (hours: n
 }
 
 /** Network proxy: used by every connection the app makes. */
+/** Hydrus Network clients: name, address, access key, and their status. */
+function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
+  const qc = useQueryClient();
+  const h = s.hydrus;
+  const status = useQuery({ queryKey: ["hydrusStatus"], queryFn: api.hydrusStatus, refetchInterval: 60_000 });
+  useTauriEvent<HydrusStatus[]>("hydrus-status", (list) => qc.setQueryData(["hydrusStatus"], list));
+  // Opened from the status lights: bring this card into view.
+  useEffect(() => {
+    if (window.location.hash === "#hydrus") document.getElementById("hydrus")?.scrollIntoView({ block: "start" });
+  }, []);
+  const put = (i: number, patch: Partial<HydrusClient>) =>
+    set("hydrus", { ...h, clients: h.clients.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+  const add = () => {
+    const n = h.clients.length;
+    const port = 45869;
+    set("hydrus", {
+      ...h,
+      clients: [...h.clients, { id: "", name: n ? `Hydrus ${n + 1}` : "Hydrus", url: `http://127.0.0.1:${port}`, accessKey: "", enabled: true }],
+    });
+  };
+  const remove = async (i: number) => {
+    const c = h.clients[i];
+    if (!(await ask(`Remove the Hydrus client “${c.name}”? (Nothing in Hydrus is changed.)`))) return;
+    const clients = h.clients.filter((_, j) => j !== i);
+    set("hydrus", { ...h, clients, defaultClient: h.defaultClient === c.id ? (clients[0]?.id ?? "") : h.defaultClient });
+  };
+  const savedIds = new Set((status.data ?? []).map((x) => x.id));
+  return (
+    <section className="card" id="hydrus">
+      <h2>Hydrus Network</h2>
+      <p className="muted small">
+        Connect StashDDL to one or more Hydrus clients through their Client API. In Hydrus, switch the API on under
+        services → manage services → client api. Each client has a name and its own access key, and its status shows in
+        the lower left of the window. Sending files and tags comes in later updates.
+      </p>
+      {h.clients.map((c, i) => (
+        <HydrusClientRow
+          key={c.id || `new-${i}`}
+          client={c}
+          saved={!!c.id && savedIds.has(c.id)}
+          live={status.data?.find((x) => x.id === c.id)}
+          isDefault={!!c.id && h.defaultClient === c.id}
+          put={(patch) => put(i, patch)}
+          remove={() => void remove(i)}
+          makeDefault={() => set("hydrus", { ...h, defaultClient: c.id })}
+        />
+      ))}
+      <div className="row gap wrap">
+        <button className="btn" onClick={add}>
+          + Add Hydrus client
+        </button>
+        {h.clients.length > 0 && (
+          <button className="btn" onClick={() => void api.hydrusRecheck()}>
+            Check all now
+          </button>
+        )}
+      </div>
+      {h.clients.length > 0 && (
+        <>
+          <label>
+            Default client <span className="muted small">(where files go unless a creator, post or site says otherwise)</span>
+            <select value={h.defaultClient} onChange={(e) => set("hydrus", { ...h, defaultClient: e.target.value })}>
+              {h.clients.map((c, i) =>
+                c.id ? (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ) : (
+                  <option key={`new-${i}`} disabled>
+                    {c.name} (save first)
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={h.alwaysPush} onChange={(e) => set("hydrus", { ...h, alwaysPush: e.target.checked })} />
+            Always send My creators to Hydrus (the default client){" "}
+            <span className="muted small">— saved now, used once sending is added</span>
+          </label>
+        </>
+      )}
+    </section>
+  );
+}
+
+function HydrusClientRow({
+  client: c,
+  saved,
+  live,
+  isDefault,
+  put,
+  remove,
+  makeDefault,
+}: {
+  client: HydrusClient;
+  saved: boolean;
+  live?: HydrusStatus;
+  isDefault: boolean;
+  put: (patch: Partial<HydrusClient>) => void;
+  remove: () => void;
+  makeDefault: () => void;
+}) {
+  const [busy, setBusy] = useState<"test" | "request" | null>(null);
+  const [tested, setTested] = useState<HydrusStatus | null>(null);
+  const [requestErr, setRequestErr] = useState<string | null>(null);
+  // A test of the fields as typed wins until they're saved and checked again.
+  const shown = tested ?? (saved ? live : undefined);
+  const test = async () => {
+    setBusy("test");
+    try {
+      setTested(await api.hydrusTest(c));
+    } catch (e) {
+      notify(String(e), "err");
+    } finally {
+      setBusy(null);
+    }
+  };
+  const request = async () => {
+    setBusy("request");
+    setRequestErr(null);
+    try {
+      const key = await api.hydrusRequestAccess(c.url, c.name);
+      put({ accessKey: key });
+      setTested(await api.hydrusTest({ ...c, accessKey: key }));
+      notify(`Got an access key from ${c.name}. Save to keep it.`);
+    } catch (e) {
+      setRequestErr(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const edit = (patch: Partial<HydrusClient>) => {
+    setTested(null);
+    put(patch);
+  };
+  const tags = shown?.services.filter((x) => x.tagService) ?? [];
+  return (
+    <div className="hydrus-client">
+      <div className="row gap wrap">
+        <label className="grow">
+          Name
+          <input value={c.name} onChange={(e) => edit({ name: e.target.value })} placeholder="e.g. Home, NAS, Art" />
+        </label>
+        <label className="grow">
+          Client API address
+          <input value={c.url} onChange={(e) => edit({ url: e.target.value })} placeholder="http://127.0.0.1:45869" />
+        </label>
+      </div>
+      <div className="row gap wrap">
+        <label className="grow">
+          Access key <span className="muted small">(stored in the app's settings)</span>
+          <input
+            type="password"
+            value={c.accessKey}
+            autoComplete="off"
+            placeholder="Paste one from Hydrus, or use Request access"
+            onChange={(e) => edit({ accessKey: e.target.value })}
+          />
+        </label>
+      </div>
+      <div className="row gap wrap">
+        <button className="btn" onClick={() => void request()} disabled={!!busy} title="Ask Hydrus for a key with the permissions StashDDL needs">
+          {busy === "request" ? (
+            <>
+              <span className="spinner" /> Waiting for Hydrus…
+            </>
+          ) : (
+            "Request access"
+          )}
+        </button>
+        <button className="btn" onClick={() => void test()} disabled={!!busy}>
+          {busy === "test" ? (
+            <>
+              <span className="spinner" /> Testing…
+            </>
+          ) : (
+            "Test connection"
+          )}
+        </button>
+        <label className="check">
+          <input type="checkbox" checked={c.enabled} onChange={(e) => edit({ enabled: e.target.checked })} />
+          On
+        </label>
+        {isDefault ? (
+          <span className="badge ok">default</span>
+        ) : (
+          saved && (
+            <button className="btn" onClick={makeDefault}>
+              Make default
+            </button>
+          )
+        )}
+        <span className="grow" />
+        <button className="btn danger" onClick={remove}>
+          Remove
+        </button>
+      </div>
+      {requestErr && (
+        <p className="err small">
+          {requestErr}
+        </p>
+      )}
+      {shown ? (
+        <div className="hydrus-state small">
+          <HydrusDot state={shown.state} /> <b>{STATE_LABEL[shown.state]}</b>
+          {shown.message && <span className="muted"> · {shown.message}</span>}
+          {shown.latencyMs != null && <span className="muted"> · {shown.latencyMs} ms</span>}
+          {shown.apiVersion != null && <span className="muted"> · API v{shown.apiVersion}</span>}
+          {shown.keyName && <span className="muted"> · key “{shown.keyName}”</span>}
+          {tags.length > 0 && (
+            <div className="muted">
+              Tag services: {tags.map((t) => `${t.name}${t.tagRepository ? " (repository)" : ""}`).join(", ")}
+            </div>
+          )}
+        </div>
+      ) : (
+        !saved && <p className="muted small">Not saved yet: test it, then save.</p>
+      )}
+    </div>
+  );
+}
+
 function ProxyCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
   const p = s.proxy;
   const put = (patch: Partial<Settings["proxy"]>) => set("proxy", { ...p, ...patch });

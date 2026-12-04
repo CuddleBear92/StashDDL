@@ -14,6 +14,7 @@ mod filehosts;
 mod filters;
 mod health;
 mod http;
+mod hydrus;
 mod links;
 mod linkscan;
 mod media;
@@ -127,6 +128,7 @@ pub fn run() {
             mirrors::spawn(core.clone());
             linkscan::spawn(core.clone());
             sync::spawn_scheduler(core.clone());
+            hydrus::spawn(core.clone());
 
             // Housekeeping off the main thread.
             let hk = core.clone();
@@ -149,6 +151,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_sites,
+            commands::hydrus_status,
+            commands::hydrus_test,
+            commands::hydrus_request_access,
+            commands::hydrus_recheck,
             commands::take_pending_route,
             commands::extract_archive,
             commands::get_settings,

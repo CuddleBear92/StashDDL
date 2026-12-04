@@ -240,6 +240,13 @@ a location you choose.
   **Open folder** button.
 - **Self-updating**: see [Releases and updates](#releases-and-updates).
 - **Site addresses are configurable**, because these sites move domains every so often.
+- **Hydrus Network** (Settings → Hydrus Network, work in progress toward v0.2, see
+  [issue 1](https://github.com/CuddleBear92/StashDDL/issues/1)): connect one or more named Hydrus
+  clients through their Client API. *Request access* asks Hydrus for a key with the permissions
+  StashDDL needs (open services → review services → client api → add → from api request in Hydrus
+  first). Each client gets a status light in the lower left of the window (online, busy, offline,
+  needs access), checked every 30 seconds. Hydrus connections never go through the proxy, and a
+  self-signed https certificate is accepted.
 - **Network proxy** (Settings → Network proxy): *System* (the default) follows the computer's proxy
   settings or the `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` variables; *None* always connects
   directly; *Manual* takes an HTTP, HTTPS, SOCKS5 or SOCKS5h proxy with optional username and

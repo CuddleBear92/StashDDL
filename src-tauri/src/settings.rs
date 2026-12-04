@@ -104,6 +104,8 @@ pub struct Settings {
     pub scan_creator_links: bool,
     /// How every connection the app makes goes out.
     pub proxy: ProxySettings,
+    /// Hydrus Network clients to send files and metadata to.
+    pub hydrus: crate::hydrus::HydrusSettings,
 }
 
 /// The network proxy for all of the app's connections (site APIs,
@@ -226,6 +228,7 @@ impl Default for Settings {
             share_download_load: true,
             scan_creator_links: true,
             proxy: ProxySettings::default(),
+            hydrus: Default::default(),
         }
     }
 }
@@ -312,6 +315,7 @@ impl Settings {
         s.max_concurrent_downloads = s.max_concurrent_downloads.clamp(1, 16);
         s.check_interval_hours = s.check_interval_hours.clamp(1, 24 * 365);
         s.favorites_refresh_hours = s.favorites_refresh_hours.clamp(1, 168);
+        s.hydrus.normalize();
         Ok(s)
     }
 

@@ -73,6 +73,8 @@ pub struct Core {
     pub holds: crate::sources::Holds,
     /// Load sharing between sites: file server health, posts to look up.
     pub mirrors: crate::mirrors::Mirrors,
+    /// Hydrus clients' statuses.
+    pub hydrus: crate::hydrus::Hydrus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -380,6 +382,7 @@ impl Core {
             throttle,
             holds: Default::default(),
             mirrors: Default::default(),
+            hydrus: Default::default(),
         }
     }
 
@@ -526,6 +529,8 @@ impl Core {
         if s.proxy != self.settings().proxy {
             crate::proxy::apply(reqwest::Client::builder(), &s.proxy)?.build()?;
         }
+        s.hydrus.normalize();
+        let hydrus_changed = s.hydrus != self.settings().hydrus;
         s.download_root = storage::portable_relative(&self.dirs, s.download_root.trim());
         if s.download_root.is_empty() {
             s.download_root = storage::default_download_root(&self.dirs);
@@ -539,6 +544,9 @@ impl Core {
             if let Err(e) = self.note_disabled_sources(&s.disabled_sources) {
                 log::warn!("could not mark downloads of switched-off sources: {e}");
             }
+        }
+        if hydrus_changed {
+            self.hydrus.recheck();
         }
         self.dl_wake.notify_one();
         self.sync_wake.notify_one();

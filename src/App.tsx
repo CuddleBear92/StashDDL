@@ -19,6 +19,7 @@ import { CreatorMenuProvider } from "./components/CreatorMenu";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { BuildTracker } from "./components/BuildTracker";
 import { VersionBadge } from "./components/VersionBadge";
+import { HydrusLights } from "./components/HydrusLights";
 import { ScrollRestorer } from "./components/ScrollRestorer";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { place, reopen } from "./lib/nav";
@@ -172,6 +173,7 @@ function Sidebar() {
       <NavLink to="/accounts">Accounts</NavLink>
       <NavLink to="/settings">Settings</NavLink>
       <div className="grow" />
+      <HydrusLights />
       <BuildTracker />
       <UpdateBanner />
       <VersionBadge />

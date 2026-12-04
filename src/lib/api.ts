@@ -309,6 +309,7 @@ export interface Settings {
   scanCreatorLinks: boolean;
   /** How every connection the app makes goes out. */
   proxy: ProxySettings;
+  hydrus: HydrusSettings;
 }
 
 /** The background read of favorite and followed creators' posts. */
@@ -396,6 +397,50 @@ export interface ProxySettings {
   password: string;
   /** Hosts that connect directly, comma separated. */
   bypass: string;
+}
+
+export interface HydrusClient {
+  /** Fixed id (empty for a new client; the app fills it in). */
+  id: string;
+  name: string;
+  /** Client API address, e.g. http://127.0.0.1:45869 */
+  url: string;
+  accessKey: string;
+  enabled: boolean;
+}
+
+export interface HydrusSettings {
+  clients: HydrusClient[];
+  /** Id of the client files go to unless a creator, post or site says otherwise. */
+  defaultClient: string;
+  /** Send everything from My creators to the default client. */
+  alwaysPush: boolean;
+}
+
+export type HydrusState = "disabled" | "checking" | "online" | "busy" | "offline" | "unauthorized" | "error";
+
+export interface HydrusService {
+  key: string;
+  name: string;
+  kind: number;
+  kindName: string;
+  tagService: boolean;
+  tagRepository: boolean;
+}
+
+export interface HydrusStatus {
+  id: string;
+  name: string;
+  state: HydrusState;
+  message: string;
+  apiVersion: number | null;
+  hydrusVersion: number | null;
+  keyName: string | null;
+  missingPermissions: string[];
+  services: HydrusService[];
+  latencyMs: number | null;
+  checkedAt: number;
+  onlineSince: number | null;
 }
 
 export interface FavoriteCreator {
@@ -870,6 +915,10 @@ export const api = {
   /** Move what's downloaded into a new folder pattern (counts in the result are posts). */
   /** Try a proxy setting before saving it; says which site answered how fast. */
   testProxy: (proxy: ProxySettings) => invoke<string>("test_proxy", { proxy }),
+  hydrusStatus: () => invoke<HydrusStatus[]>("hydrus_status"),
+  hydrusTest: (client: HydrusClient) => invoke<HydrusStatus>("hydrus_test", { client }),
+  hydrusRequestAccess: (url: string, name: string) => invoke<string>("hydrus_request_access", { url, name }),
+  hydrusRecheck: () => invoke<void>("hydrus_recheck"),
   relayoutLibrary: (creatorTemplate: string, postTemplate: string, fileTemplate: string) =>
     invoke<MoveProgress>("relayout_library", { creatorTemplate, postTemplate, fileTemplate }),
   clearCache: () => invoke<void>("clear_cache"),
