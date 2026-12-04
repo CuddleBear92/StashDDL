@@ -1,7 +1,9 @@
 import { useMemo } from "react";
 import { ask } from "../lib/ask";
 import { useUrlState } from "../lib/urlState";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { SITE_LABELS } from "../lib/site";
+import { SourceIcon } from "../components/SourceIcon";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type ManagedCreator } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
@@ -16,20 +18,25 @@ type Filter = "all" | "following" | "notFollowing" | "favorites";
 type SortKey = "follow" | "name" | "posts" | "latest" | "downloaded" | "disk" | "total" | "checked" | "auto" | "on";
 
 const keyOf = (c: ManagedCreator) => `${c.site}:${c.service}:${c.creatorId}`;
+/** The row's follow: on its own site, else on another of its sites. */
+const subOf = (c: ManagedCreator) => c.subscription ?? c.subscriptions[0] ?? null;
+/** Every site's copy of the row's creator, as refs. */
+const refsOf = (c: ManagedCreator) => c.sites.map((m) => ref(m.site, c.service, m.creatorId));
+const subRefs = (c: ManagedCreator) => c.subscriptions.map((x) => ref(x.site, x.service, x.creatorId));
 const pctOf = (c: ManagedCreator) => (c.stats.postsWithFiles > 0 ? c.stats.completePosts / c.stats.postsWithFiles : 0);
 
 /** Value each column sorts by. */
 const sortValue: Record<SortKey, (c: ManagedCreator) => number | string> = {
-  follow: (c) => (c.subscription ? 1 : 0),
+  follow: (c) => (c.subscriptions.length ? 1 : 0),
   name: (c) => c.name.toLowerCase(),
   posts: (c) => c.stats.postCount ?? c.stats.postsKnown,
   latest: (c) => c.stats.latestPost,
   downloaded: (c) => pctOf(c) * 1e9 + c.stats.completePosts,
   disk: (c) => c.stats.diskBytes,
   total: (c) => c.stats.totalBytes,
-  checked: (c) => c.subscription?.lastChecked ?? -1,
-  auto: (c) => (c.subscription ? (c.subscription.autoDownload ? 2 : 1) : 0),
-  on: (c) => (c.subscription ? (c.subscription.enabled ? 2 : 1) : 0),
+  checked: (c) => Math.max(-1, ...c.subscriptions.map((x) => x.lastChecked ?? -1)),
+  auto: (c) => (c.subscriptions.length ? (c.subscriptions.some((x) => x.autoDownload) ? 2 : 1) : 0),
+  on: (c) => (c.subscriptions.length ? (c.subscriptions.some((x) => x.enabled) ? 2 : 1) : 0),
 };
 
 /** Followed creators and everyone you've downloaded from, with stats. */
@@ -72,8 +79,8 @@ export function FollowingPage() {
     const needle = q.trim().toLowerCase();
     const list = all.filter(
       (c) =>
-        (filter === "all" || (filter === "following") === !!c.subscription) &&
-        (!needle || c.name.toLowerCase().includes(needle) || c.creatorId.toLowerCase() === needle),
+        (filter === "all" || (filter === "following") === c.subscriptions.length > 0) &&
+        (!needle || c.name.toLowerCase().includes(needle) || c.sites.some((m) => m.creatorId.toLowerCase() === needle)),
     );
     const f = sortValue[sort.key];
     return [...list].sort((a, b) => {
@@ -85,7 +92,7 @@ export function FollowingPage() {
     });
   }, [all, filter, q, sort]);
 
-  const followedCount = all.filter((c) => c.subscription).length;
+  const followedCount = all.filter((c) => c.subscriptions.length).length;
   const totals = rows.reduce(
     (a, c) => ({ disk: a.disk + c.stats.diskBytes, complete: a.complete + c.stats.completePosts, posts: a.posts + c.stats.postsWithFiles }),
     { disk: 0, complete: 0, posts: 0 },
@@ -102,15 +109,17 @@ export function FollowingPage() {
     </button>
   );
 
+  // A row is one creator on all its sites: following follows it on the
+  // row's own site (the others are used for load sharing and fallback);
+  // unfollowing, checking and the switches act on every site it's followed on.
   const toggleFollow = async (c: ManagedCreator, follow: boolean) => {
-    const r = ref(c.site, c.service, c.creatorId);
     if (follow) {
       act.mutate(async () => {
-        await api.subscribe(r, false);
+        await api.subscribe(ref(c.site, c.service, c.creatorId), false);
         notify(`Following ${c.name}. New posts will download.`);
       });
-    } else if (await ask(`Unfollow ${c.name}? Files already downloaded are kept.`)) {
-      act.mutate(() => api.unsubscribe(r));
+    } else if (await ask(`Unfollow ${c.name}${c.subscriptions.length > 1 ? ` on all ${c.subscriptions.length} sites` : ""}? Files already downloaded are kept.`)) {
+      act.mutate(() => Promise.all(subRefs(c).map((r) => api.unsubscribe(r))));
     }
   };
 
@@ -180,12 +189,14 @@ export function FollowingPage() {
               onMenu={(e) => menu({ site: c.site, service: c.service, id: c.creatorId, name: c.name }, e)}
               onDownload={() =>
                 act.mutate(async () => {
-                  await api.downloadCreator(ref(c.site, c.service, c.creatorId));
+                  // Every site's copy: posts one site lacks come from another,
+                  // and files already there from another site are left out.
+                  for (const r of refsOf(c)) await api.downloadCreator(r);
                   notify(`Queueing everything from ${c.name} that isn't downloaded yet…`);
                 })
               }
-              onCheck={() => act.mutate(() => api.syncSubscription(ref(c.site, c.service, c.creatorId)))}
-              onPatch={(patch) => act.mutate(() => api.updateSubscription(ref(c.site, c.service, c.creatorId), patch))}
+              onCheck={() => act.mutate(() => Promise.all(subRefs(c).map((r) => api.syncSubscription(r))))}
+              onPatch={(patch) => act.mutate(() => Promise.all(subRefs(c).map((r) => api.updateSubscription(r, patch))))}
             />
           ))}
         </div>
@@ -211,7 +222,8 @@ function Row({
   onPatch: (p: { enabled?: boolean; autoDownload?: boolean }) => void;
 }) {
   const st = c.stats;
-  const s = c.subscription;
+  const s = subOf(c);
+  const subs = c.subscriptions;
   const postFrac = pctOf(c);
   // Bytes ring only when every file's size is known.
   const sizesKnown = st.totalFiles > 0 && st.sizedFiles === st.totalFiles && st.totalBytes > 0;
@@ -220,9 +232,10 @@ function Row({
   const incomplete = st.postCount != null && st.postsKnown < st.postCount;
   const link = `/c/${c.site}/${c.service}/${encodeURIComponent(c.creatorId)}`;
   const r = ref(c.site, c.service, c.creatorId);
+  const nav = useNavigate();
 
   return (
-    <div className={`follow-row ${s && !s.enabled ? "dim" : ""}`} onContextMenu={onMenu}>
+    <div className={`follow-row ${s && !subs.some((x) => x.enabled) ? "dim" : ""}`} onContextMenu={onMenu}>
       <input
         type="checkbox"
         title={s ? "Following. Untick to unfollow." : "Not followed. Tick to follow (new posts download automatically)."}
@@ -242,8 +255,23 @@ function Row({
         <Thumb url={c.avatarUrl} thumbhash={c.avatarThumbhash} className="avatar small" fallback={c.name[0]} />
         <span className="ellipsis">
           {c.name}
-          <div className="muted small">
-            {c.site} · {c.service}
+          <div className="muted small row gap-xs">
+            {c.service} ·
+            {c.sites.map((m) => (
+              <span
+                key={m.site}
+                role="link"
+                className={`site-chip${m.followed ? " followed" : ""}`}
+                title={`${SITE_LABELS[m.site]}${m.followed ? " (followed)" : ""}: open this creator there`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  nav(`/c/${m.site}/${c.service}/${encodeURIComponent(m.creatorId)}`);
+                }}
+              >
+                <SourceIcon site={m.site} url="" />
+              </span>
+            ))}
           </div>
         </span>
       </Link>
@@ -287,29 +315,32 @@ function Row({
       <span>
         {s ? (
           <>
-            {formatRelative(s.lastChecked)}
+            {formatRelative(Math.max(...subs.map((x) => x.lastChecked ?? 0)))}
             {s.lastNewAt > 0 && (
               <div className="muted small">
                 {s.lastNewCount} new {formatRelative(s.lastNewAt)}
               </div>
             )}
-            {s.lastError && (
-              <div className="err small" title={s.lastError}>
-                ⚠ {s.lastError.slice(0, 40)}
-              </div>
-            )}
+            {subs
+              .filter((x) => x.lastError)
+              .map((x) => (
+                <div key={x.site} className="err small" title={`${SITE_LABELS[x.site]}: ${x.lastError}`}>
+                  ⚠ {subs.length > 1 && `${SITE_LABELS[x.site]}: `}
+                  {x.lastError!.slice(0, 40)}
+                </div>
+              ))}
           </>
         ) : (
           <span className="muted small">not followed</span>
         )}
       </span>
       {s ? (
-        <input type="checkbox" checked={s.autoDownload} onChange={(e) => onPatch({ autoDownload: e.target.checked })} />
+        <input type="checkbox" checked={subs.some((x) => x.autoDownload)} onChange={(e) => onPatch({ autoDownload: e.target.checked })} />
       ) : (
         <span className="muted">—</span>
       )}
       {s ? (
-        <input type="checkbox" checked={s.enabled} onChange={(e) => onPatch({ enabled: e.target.checked })} />
+        <input type="checkbox" checked={subs.some((x) => x.enabled)} onChange={(e) => onPatch({ enabled: e.target.checked })} />
       ) : (
         <span className="muted">—</span>
       )}

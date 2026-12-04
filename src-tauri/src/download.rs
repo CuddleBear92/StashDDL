@@ -2446,6 +2446,36 @@ mod library_tests {
             ),
             (3, 1)
         );
+        assert_eq!(managed[0].sites.len(), 1);
+        // The same creator on Coomer (matched by OnlyFans ID) joins the row,
+        // its files counting towards it.
+        {
+            let extra = tmp.join("coomer-c.bin");
+            std::fs::write(&extra, b"12345").unwrap();
+            let conn = core.db.conn().unwrap();
+            conn.execute(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, size, completed_at)
+                 VALUES ('coomer', 'onlyfans', 'user1', 'C', 'u-c', ?1, 'c.bin', 5, 0)",
+                r2d2_sqlite::rusqlite::params![extra.to_string_lossy()],
+            )
+            .unwrap();
+            for (a, a_id, b, b_id) in [
+                ("cumst", "c1", "coomer", "user1"),
+                ("coomer", "user1", "cumst", "c1"),
+            ] {
+                conn.execute(
+                    "INSERT OR REPLACE INTO creator_links (site, service, creator_id, other_site, other_id, checked_at)
+                     VALUES (?1, 'onlyfans', ?2, ?3, ?4, 1)",
+                    r2d2_sqlite::rusqlite::params![a, a_id, b, b_id],
+                )
+                .unwrap();
+            }
+        }
+        let managed = core.managed_creators().unwrap();
+        assert_eq!(managed.len(), 1);
+        let sites: Vec<_> = managed[0].sites.iter().map(|m| m.site).collect();
+        assert_eq!(sites, vec![SiteId::Cumst, SiteId::Coomer]);
+        assert_eq!(managed[0].stats.files_on_disk, 4);
         // Creator page "downloaded only": this creator's posts with files on disk.
         let mine = core
             .library_posts_filtered(

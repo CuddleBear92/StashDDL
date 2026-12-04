@@ -405,9 +405,14 @@ export interface ManagedCreator {
   name: string;
   avatarUrl: string | null;
   avatarThumbhash: string | null;
-  /** Present when followed. */
+  /** Present when followed (on this site; see `subscriptions`). */
   subscription: Subscription | null;
+  /** Over all of `sites` (a post the sites share counts once). */
   stats: CreatorStats;
+  /** The same creator on every site that has them, this row's own first. */
+  sites: { site: SiteId; creatorId: string; followed: boolean }[];
+  /** Follows of this creator on any of its sites. */
+  subscriptions: Subscription[];
 }
 
 export interface LibraryPost {

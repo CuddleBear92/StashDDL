@@ -202,6 +202,9 @@ pub struct LibraryCreator {
     pub followed: bool,
 }
 
+/// A post's files as (kind, size), for creator stats.
+type PostFileKinds = Vec<(Option<String>, Option<i64>)>;
+
 /// A row of the "My creators" page: followed and/or downloaded creators.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -212,9 +215,24 @@ pub struct ManagedCreator {
     pub name: String,
     pub avatar_url: Option<String>,
     pub avatar_thumbhash: Option<String>,
-    /// Present when followed.
+    /// Present when followed (on this site; see `subscriptions`).
     pub subscription: Option<Subscription>,
+    /// Stats over all of `sites` (a shared post counts once).
     pub stats: CreatorStats,
+    /// The same creator on every site that has them (matched by the
+    /// platform's own ID), this row's own site first.
+    pub sites: Vec<CreatorSite>,
+    /// Follows of this creator on any of `sites`.
+    pub subscriptions: Vec<Subscription>,
+}
+
+/// One site's copy of a creator in a merged "My creators" row.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatorSite {
+    pub site: SiteId,
+    pub creator_id: String,
+    pub followed: bool,
 }
 
 /// A creator favorited on a site (My creators > Site favorites).
@@ -3966,7 +3984,11 @@ impl Core {
         {
             let conn = self.db.conn()?;
             let mut st =
-                conn.prepare("SELECT DISTINCT site, service, creator_id FROM library_files")?;
+                conn.prepare(
+                // Most files first: of a creator downloaded from several
+                // sites, that site's copy heads the row.
+                "SELECT site, service, creator_id FROM library_files GROUP BY 1, 2, 3 ORDER BY COUNT(*) DESC",
+            )?;
             for row in st.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -3983,19 +4005,82 @@ impl Core {
                 }
             }
         }
+        // One row per creator: the same creator on other sites (as matched
+        // in `creator_links`) joins the row of whichever comes first
+        // (followed before downloaded-only).
+        let mut grouped: HashSet<(SiteId, String, String)> = HashSet::new();
+        let mut groups: Vec<(String, Vec<(SiteId, String)>)> = Vec::new();
+        {
+            let conn = self.db.conn()?;
+            let mut links = conn.prepare_cached(
+                "SELECT other_site, other_id FROM creator_links
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND other_id IS NOT NULL",
+            )?;
+            let settings = self.settings();
+            for (site, service, id) in &keys {
+                if grouped.contains(&(*site, service.clone(), id.clone())) {
+                    continue;
+                }
+                let mut members = Vec::new();
+                let mut todo = vec![(*site, id.clone())];
+                while let Some((s, cid)) = todo.pop() {
+                    if !grouped.insert((s, service.clone(), cid.clone())) {
+                        continue;
+                    }
+                    let next: Vec<(String, String)> = links
+                        .query_map(params![s.as_str(), service, cid], |r| {
+                            Ok((r.get(0)?, r.get(1)?))
+                        })?
+                        .filter_map(|r| r.ok())
+                        .collect();
+                    members.push((s, cid));
+                    for (o, oid) in next {
+                        if let Ok(o) = SiteId::parse(&o) {
+                            if settings.site_enabled(o)
+                                || seen.contains(&(o, service.clone(), oid.clone()))
+                            {
+                                todo.push((o, oid));
+                            }
+                        }
+                    }
+                }
+                groups.push((service.clone(), members));
+            }
+        }
         let mut out = Vec::new();
-        for (site, service, id) in keys {
-            let stats = self.creator_stats(site, &service, &id)?;
-            let subscription = subs
+        for (service, members) in groups {
+            let (site, id) = members[0].clone();
+            let stats = self.group_stats(&service, &members)?;
+            let subscriptions: Vec<Subscription> = subs
                 .iter()
-                .find(|s| s.site == site && s.service == service && s.creator_id == id)
+                .filter(|s| {
+                    s.service == service
+                        && members
+                            .iter()
+                            .any(|(ms, mid)| *ms == s.site && *mid == s.creator_id)
+                })
+                .cloned()
+                .collect();
+            let subscription = subscriptions
+                .iter()
+                .find(|s| s.site == site && s.creator_id == id)
                 .cloned();
             // Library-only creators must still have something on disk.
-            if subscription.is_none() && stats.files_on_disk == 0 {
+            if subscriptions.is_empty() && stats.files_on_disk == 0 {
                 continue;
             }
+            let sites = members
+                .iter()
+                .map(|(s, cid)| CreatorSite {
+                    site: *s,
+                    creator_id: cid.clone(),
+                    followed: subscriptions
+                        .iter()
+                        .any(|x| x.site == *s && x.creator_id == *cid),
+                })
+                .collect();
             let local = self.local_creator(site, &service, &id)?;
-            let name = match (&subscription, &local) {
+            let name = match (subscriptions.first(), &local) {
                 (Some(s), _) => s.name.clone(),
                 (None, Some(c)) => c.display_name.clone().unwrap_or(c.name.clone()),
                 (None, None) => self
@@ -4018,6 +4103,8 @@ impl Core {
                 name,
                 subscription,
                 stats,
+                sites,
+                subscriptions,
             });
         }
         Ok(out)
@@ -4031,92 +4118,123 @@ impl Core {
         service: &str,
         creator_id: &str,
     ) -> Result<CreatorStats> {
+        self.group_stats(service, &[(site, creator_id.to_string())])
+    }
+
+    /// Stats of one creator on several sites (`members`, the first named in
+    /// the result): a post the sites share counts once, with its fullest
+    /// copy; files on disk from any of the sites count towards it.
+    pub fn group_stats(&self, service: &str, members: &[(SiteId, String)]) -> Result<CreatorStats> {
         let conn = self.db.conn()?;
-        let key = params![site.as_str(), service, creator_id];
+        let (site0, id0) = members
+            .first()
+            .cloned()
+            .ok_or_else(|| Error::other("no creator"))?;
         let mut st = CreatorStats {
-            site: site.as_str().into(),
+            site: site0.as_str().into(),
             service: service.into(),
-            creator_id: creator_id.into(),
+            creator_id: id0,
             ..Default::default()
         };
-        let (known, latest): (i64, Option<i64>) = conn.query_row(
-            "SELECT COUNT(*), MAX(published) FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
-            key,
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        st.posts_known = known;
-        let creator = self.local_creator_on(&conn, site, service, creator_id)?;
-        st.post_count = creator.as_ref().and_then(|c| c.post_count);
-        st.latest_post = latest
-            .filter(|t| *t > 0)
-            .or(creator.as_ref().map(|c| c.updated))
-            .unwrap_or(0);
-
-        // Files by kind, with sizes where the site gives them.
-        let mut kinds = conn.prepare_cached(
-            "SELECT json_extract(f.value, '$.kind'), COUNT(*), SUM(json_extract(f.value, '$.size')),
-                    COUNT(json_extract(f.value, '$.size'))
-             FROM posts p, json_each(p.data, '$.files') f
-             WHERE p.site = ?1 AND p.service = ?2 AND p.creator_id = ?3
-             GROUP BY 1",
-        )?;
-        for row in kinds.query_map(key, |r| {
-            Ok((
-                r.get::<_, Option<String>>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, Option<i64>>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        })? {
-            let (kind, n, bytes, sized) = row?;
-            match kind.as_deref() {
-                Some("image") => st.images += n,
-                Some("video") => st.videos += n,
-                _ => st.other_files += n,
-            }
-            st.total_files += n;
-            st.total_bytes += bytes.unwrap_or(0);
-            st.sized_files += sized;
-        }
-
-        // Files per post: what we queued (exact) or what the cached list shows.
+        // Per post: its files (kind, size) in the fullest copy, and the
+        // number of files it should have.
+        let mut files: HashMap<String, PostFileKinds> = HashMap::new();
         let mut per_post: HashMap<String, i64> = HashMap::new();
+        let mut latest = 0i64;
+        let mut fallback_latest = 0i64;
+        let mut kinds = conn.prepare_cached(
+            "SELECT p.id, json_extract(f.value, '$.kind'), json_extract(f.value, '$.size')
+             FROM posts p, json_each(p.data, '$.files') f
+             WHERE p.site = ?1 AND p.service = ?2 AND p.creator_id = ?3",
+        )?;
         let mut counts = conn.prepare_cached(
-            "SELECT p.id, COALESCE(lp.file_count, json_array_length(p.data, '$.files'))
+            "SELECT p.id, COALESCE(lp.file_count, json_array_length(p.data, '$.files')), p.published
              FROM posts p LEFT JOIN library_posts lp
                ON lp.site = p.site AND lp.service = p.service AND lp.creator_id = p.creator_id AND lp.post_id = p.id
              WHERE p.site = ?1 AND p.service = ?2 AND p.creator_id = ?3",
         )?;
-        for row in counts.query_map(key, |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-            let (id, n) = row?;
-            per_post.insert(id, n);
-        }
-
-        // What's actually on disk.
-        let mut on_disk: HashMap<String, i64> = HashMap::new();
         let mut lib = conn.prepare_cached(
             "SELECT post_id, dest, size, quality IS NOT NULL FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
         )?;
-        for row in lib.query_map(key, |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<i64>>(2)?,
-                r.get::<_, bool>(3)?,
-            ))
-        })? {
-            let (post_id, dest, size, lowq) = row?;
-            if let Ok(m) = std::fs::metadata(&dest) {
-                if m.is_file() && size.is_none_or(|sz| sz <= 0 || m.len() as i64 == sz) {
-                    st.disk_bytes += m.len() as i64;
-                    st.files_on_disk += 1;
-                    if lowq {
-                        // On disk, but the post isn't "fully downloaded" until the original is.
-                        st.lowq_files += 1;
-                        on_disk.entry(post_id).or_default();
-                    } else {
-                        *on_disk.entry(post_id).or_default() += 1;
+        let mut on_disk: HashMap<String, i64> = HashMap::new();
+        let mut seen_dest: HashSet<String> = HashSet::new();
+        for (site, creator_id) in members {
+            let key = params![site.as_str(), service, creator_id];
+            if let Some(c) = self.local_creator_on(&conn, *site, service, creator_id)? {
+                st.post_count = st.post_count.max(c.post_count);
+                fallback_latest = fallback_latest.max(c.updated);
+            }
+            let mut copy: HashMap<String, PostFileKinds> = HashMap::new();
+            for row in kinds.query_map(key, |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            })? {
+                let (id, kind, size) = row?;
+                copy.entry(id).or_default().push((kind, size));
+            }
+            for (id, list) in copy {
+                let have = files.entry(id).or_default();
+                if list.len() > have.len() {
+                    *have = list;
+                }
+            }
+            for row in counts.query_map(key, |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })? {
+                let (id, n, published) = row?;
+                latest = latest.max(published);
+                let e = per_post.entry(id).or_default();
+                *e = (*e).max(n);
+            }
+            // What's actually on disk.
+            for row in lib.query_map(key, |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, bool>(3)?,
+                ))
+            })? {
+                let (post_id, dest, size, lowq) = row?;
+                if !seen_dest.insert(dest.clone()) {
+                    continue;
+                }
+                if let Ok(m) = std::fs::metadata(&dest) {
+                    if m.is_file() && size.is_none_or(|sz| sz <= 0 || m.len() as i64 == sz) {
+                        st.disk_bytes += m.len() as i64;
+                        st.files_on_disk += 1;
+                        if lowq {
+                            // On disk, but the post isn't "fully downloaded" until the original is.
+                            st.lowq_files += 1;
+                            on_disk.entry(post_id).or_default();
+                        } else {
+                            *on_disk.entry(post_id).or_default() += 1;
+                        }
                     }
+                }
+            }
+        }
+        st.posts_known = per_post.len() as i64;
+        st.latest_post = if latest > 0 { latest } else { fallback_latest };
+        // Files by kind, with sizes where the site gives them.
+        for list in files.values() {
+            for (kind, size) in list {
+                match kind.as_deref() {
+                    Some("image") => st.images += 1,
+                    Some("video") => st.videos += 1,
+                    _ => st.other_files += 1,
+                }
+                st.total_files += 1;
+                if let Some(sz) = size {
+                    st.total_bytes += sz;
+                    st.sized_files += 1;
                 }
             }
         }
