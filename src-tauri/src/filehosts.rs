@@ -1,0 +1,1292 @@
+//! More file hosts posts link to: MediaFire, Bunkr, KrakenFiles,
+//! Workupload, files.fm and OneDrive. Each gives a stable link form
+//! (`canonical`), its files (`list`) and a fresh direct download
+//! (`source`). The rest (detection, ranking, downloading) is in
+//! `external.rs`.
+
+use std::sync::LazyLock;
+
+use base64::Engine;
+use regex::Regex;
+use reqwest::header::{ACCEPT, REFERER, USER_AGENT};
+use serde_json::Value;
+
+use crate::error::{Error, Result};
+use crate::external::{html_unescape, ExtFile, Host, Source};
+use crate::http::Http;
+
+/// Some hosts show their download page only to browsers.
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/// Most files listed from one link (folders can be huge).
+const MAX_FILES: usize = 1000;
+/// How deep subfolders are followed.
+const MAX_DEPTH: u8 = 5;
+
+fn removed(host: Host) -> Error {
+    Error::other(format!("removed from {}", host.label()))
+}
+
+fn direct(url: String, headers: Vec<(&'static str, String)>) -> Source {
+    Source {
+        url,
+        range_in_path: false,
+        size: None,
+        mega: None,
+        api_key: None,
+        headers,
+    }
+}
+
+/// The stable form of a link of one of these hosts.
+pub fn canonical(host: Host, url: &str) -> Option<String> {
+    match host {
+        Host::Mediafire => {
+            static MF: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r"(?i)mediafire\.com/(?:(?:file|file_premium|view|download)/([a-z0-9]+)|folder/([a-z0-9]+)|\?([a-z0-9]{8,})(?:$|[/#&]))").unwrap()
+            });
+            let c = MF.captures(url)?;
+            Some(match (c.get(1).or(c.get(3)), c.get(2)) {
+                (Some(k), _) => format!("{MEDIAFIRE}file/{}", k.as_str().to_lowercase()),
+                (_, Some(k)) => format!("{MEDIAFIRE}folder/{}", k.as_str().to_lowercase()),
+                _ => return None,
+            })
+        }
+        Host::Bunkr => {
+            let (kind, id, file) = bunkr_parts(url)?;
+            Some(match (kind, file) {
+                ("a", _) => format!("{BUNKR}a/{id}"),
+                (_, Some(f)) => format!("{BUNKR}f/{id}#{f}"),
+                _ => format!("{BUNKR}f/{id}"),
+            })
+        }
+        Host::Krakenfiles => {
+            static KF: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r"(?i)krakenfiles\.com/(?:view|embed-video)/([a-z0-9]+)").unwrap()
+            });
+            let h = KF.captures(url)?[1].to_lowercase();
+            Some(format!("https://krakenfiles.com/view/{h}/file.html"))
+        }
+        Host::Workupload => {
+            let (kind, id) = workupload_parts(url)?;
+            Some(format!("{WORKUPLOAD}{kind}/{id}"))
+        }
+        Host::FilesFm => {
+            static FM: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(
+                    r"(?i)files\.fm/(?:u/([a-z0-9]+)|f/([a-z0-9]+)|down\.php\?i=([a-z0-9]+))",
+                )
+                .unwrap()
+            });
+            let c = FM.captures(url)?;
+            Some(match (c.get(1), c.get(2).or(c.get(3))) {
+                (Some(u), _) => format!("{FILESFM}u/{}", u.as_str()),
+                (_, Some(f)) => format!("{FILESFM}f/{}", f.as_str()),
+                _ => return None,
+            })
+        }
+        Host::OneDrive => {
+            // Share links carry their own key; keep them as they are.
+            let lower = url.to_ascii_lowercase();
+            let host = lower.split("://").nth(1)?.split(['/', '?', '#']).next()?;
+            let ok = if host == "1drv.ms" {
+                url.split("1drv.ms/").nth(1).is_some_and(|p| p.len() > 3)
+            } else {
+                ["redeem=", "authkey=", "resid=", "/redir?", "?id="]
+                    .iter()
+                    .any(|k| lower.contains(k))
+            };
+            ok.then(|| url.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// The files behind a link of one of these hosts.
+pub async fn list(http: &Http, host: Host, link: &str) -> Result<Vec<ExtFile>> {
+    match host {
+        Host::Mediafire => mediafire_list(http, link).await,
+        Host::Bunkr => bunkr_list(http, link).await,
+        Host::Krakenfiles => krakenfiles_list(http, link).await,
+        Host::Workupload => workupload_list(http, link).await,
+        Host::FilesFm => filesfm_list(http, link).await,
+        Host::OneDrive => onedrive_list(http, link).await,
+        _ => Err(Error::other("not a supported file host")),
+    }
+}
+
+/// A fresh direct download for a file link of one of these hosts.
+pub async fn source(http: &Http, host: Host, link: &str) -> Result<Source> {
+    match host {
+        Host::Mediafire => mediafire_source(http, link).await,
+        Host::Bunkr => Ok(bunkr_source(http, link).await?.0),
+        Host::Krakenfiles => krakenfiles_source(http, link).await,
+        Host::Workupload => workupload_source(http, link).await,
+        Host::FilesFm => {
+            let id = link.rsplit('/').next().unwrap_or_default();
+            Ok(direct(format!("{FILESFM}down.php?i={id}"), Vec::new()))
+        }
+        Host::OneDrive => onedrive_source(http, link).await,
+        _ => Err(Error::other("not a supported file host")),
+    }
+}
+
+// ---- page helpers ------------------------------------------------------------
+
+/// The value of an attribute in one HTML tag.
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let re = Regex::new(&format!(
+        r#"(?is)\s{}\s*=\s*(?:"([^"]*)"|'([^']*)')"#,
+        regex::escape(name)
+    ))
+    .ok()?;
+    let c = re.captures(tag)?;
+    Some(html_unescape(c.get(1).or(c.get(2))?.as_str()))
+}
+
+/// The `og:title` of a page.
+fn og_title(page: &str) -> Option<String> {
+    static OG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<meta\b[^>]*property\s*=\s*["']og:title["'][^>]*>"#).unwrap()
+    });
+    attr(OG.find(page)?.as_str(), "content").filter(|t| !t.trim().is_empty())
+}
+
+/// A size as hosts write it ("12.3 MB", "1,5 GB", "512 B") in bytes.
+fn size_text(s: &str) -> Option<i64> {
+    static SIZE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(\d+(?:[.,]\d+)?)\s*(b|bytes?|[kmgt]i?b?)\b").unwrap());
+    let c = SIZE.captures(s.trim())?;
+    let n: f64 = c[1].replace(',', ".").parse().ok()?;
+    let unit = c[2].to_ascii_lowercase();
+    let pow = match unit.chars().next()? {
+        'k' => 1,
+        'm' => 2,
+        'g' => 3,
+        't' => 4,
+        _ => 0,
+    };
+    Some((n * 1024f64.powi(pow)).round() as i64)
+}
+
+async fn get_page(http: &Http, url: &str, host: Host) -> Result<String> {
+    let resp = http
+        .client
+        .get(url)
+        .header(USER_AGENT, BROWSER_UA)
+        .send()
+        .await?;
+    let status = resp.status().as_u16();
+    if status == 404 || status == 410 {
+        return Err(removed(host));
+    }
+    if !(200..300).contains(&status) {
+        return Err(Error::Api {
+            site: host.label().into(),
+            status,
+            message: format!("HTTP {status}"),
+        });
+    }
+    Ok(resp.text().await?)
+}
+
+// ---- MediaFire ---------------------------------------------------------------
+
+const MEDIAFIRE: &str = "https://www.mediafire.com/";
+
+async fn mediafire_api(http: &Http, path: &str, query: &[(&str, String)]) -> Result<Value> {
+    let v: Value = http
+        .client
+        .get(format!("{MEDIAFIRE}api/1.4/{path}"))
+        .query(query)
+        .query(&[("response_format", "json")])
+        .send()
+        .await?
+        .json()
+        .await?;
+    let r = &v["response"];
+    if r["result"] == "Success" {
+        return Ok(r.clone());
+    }
+    let code = r["error"]
+        .as_i64()
+        .or_else(|| r["error"].as_str().and_then(|s| s.parse().ok()));
+    Err(match code {
+        // Removed, or never existed.
+        Some(105 | 110 | 112) => removed(Host::Mediafire),
+        _ => Error::other(format!(
+            "MediaFire: {}",
+            r["message"].as_str().unwrap_or("no answer")
+        )),
+    })
+}
+
+fn mediafire_file(f: &Value) -> Option<ExtFile> {
+    Some(ExtFile {
+        url: format!("{MEDIAFIRE}file/{}", f["quickkey"].as_str()?),
+        name: f["filename"].as_str()?.to_string(),
+        size: f["size"]
+            .as_i64()
+            .or_else(|| f["size"].as_str().and_then(|s| s.parse().ok())),
+        host: Host::Mediafire,
+    })
+}
+
+async fn mediafire_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+    let key = link
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    if link.contains("/file/") {
+        let r = mediafire_api(http, "file/get_info.php", &[("quick_key", key.to_string())]).await?;
+        let mut info = r["file_info"].clone();
+        info["quickkey"] = Value::String(key.to_string());
+        return Ok(mediafire_file(&info).into_iter().collect());
+    }
+    let mut out = Vec::new();
+    let mut folders = vec![(key.to_string(), 0u8)];
+    while let Some((folder, depth)) = folders.pop() {
+        for kind in ["files", "folders"] {
+            for chunk in 1..=20 {
+                let r = mediafire_api(
+                    http,
+                    "folder/get_content.php",
+                    &[
+                        ("folder_key", folder.clone()),
+                        ("content_type", kind.to_string()),
+                        ("chunk", chunk.to_string()),
+                        ("chunk_size", "1000".to_string()),
+                        ("filter", "public".to_string()),
+                    ],
+                )
+                .await?;
+                let content = &r["folder_content"];
+                for item in content[kind].as_array().into_iter().flatten() {
+                    if kind == "files" {
+                        out.extend(mediafire_file(item));
+                    } else if depth < MAX_DEPTH {
+                        if let Some(k) = item["folderkey"].as_str() {
+                            folders.push((k.to_string(), depth + 1));
+                        }
+                    }
+                }
+                if content["more_chunks"] != "yes" {
+                    break;
+                }
+            }
+        }
+        if out.len() >= MAX_FILES {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// The download button's address on a file's page (sometimes base64 in
+/// `data-scrambled-url`).
+fn mediafire_button(page: &str) -> Option<String> {
+    static BTN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<a\b[^>]*\bid\s*=\s*["']downloadButton["'][^>]*>"#).unwrap()
+    });
+    let tag = BTN.find(page)?.as_str();
+    if let Some(s) = attr(tag, "data-scrambled-url") {
+        let s = s.trim_end_matches('=');
+        let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
+            .decode(s)
+            .ok()?;
+        return String::from_utf8(bytes)
+            .ok()
+            .filter(|u| u.starts_with("http"));
+    }
+    attr(tag, "href").filter(|u| u.starts_with("http"))
+}
+
+async fn mediafire_source(http: &Http, link: &str) -> Result<Source> {
+    let page = get_page(http, link, Host::Mediafire).await?;
+    if page.contains("Something appears to be missing") {
+        return Err(removed(Host::Mediafire));
+    }
+    let url = mediafire_button(&page).ok_or_else(|| {
+        Error::other("MediaFire showed no download button (removed, or blocked for now)")
+    })?;
+    Ok(direct(url, vec![("User-Agent", BROWSER_UA.to_string())]))
+}
+
+// ---- Bunkr -------------------------------------------------------------------
+
+const BUNKR: &str = "https://bunkr.cr/";
+/// Bunkr's domains; one is often blocked or behind a bot check.
+const BUNKR_HOSTS: [&str; 3] = ["bunkr.cr", "bunkr.site", "bunkr.ph"];
+
+/// ("a" album | "f" file, id or slug, the file's id when listed from an album).
+fn bunkr_parts(url: &str) -> Option<(&'static str, String, Option<String>)> {
+    static B: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)bunkrr?\.[a-z]+/(a|f|v|d|i)/([A-Za-z0-9._-]+)(?:[^#]*#(\d+))?").unwrap()
+    });
+    let c = B.captures(url)?;
+    let kind = if c[1].eq_ignore_ascii_case("a") {
+        "a"
+    } else {
+        "f"
+    };
+    Some((
+        kind,
+        c[2].to_string(),
+        c.get(3).map(|m| m.as_str().to_string()),
+    ))
+}
+
+/// A page on whichever Bunkr domain answers.
+async fn bunkr_page(http: &Http, path: &str) -> Result<String> {
+    let mut last = Error::other("Bunkr didn't answer");
+    for host in BUNKR_HOSTS {
+        match get_page(http, &format!("https://{host}{path}"), Host::Bunkr).await {
+            Ok(p) => return Ok(p),
+            Err(e) if e.to_string().starts_with("removed") => return Err(e),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// The files of an album page (`window.albumFiles = [...]`, JavaScript
+/// objects with unquoted keys).
+fn bunkr_album_files(page: &str) -> Vec<ExtFile> {
+    static KEYS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"([{,]\s*)(id|name|original|slug|type|extension|size|timestamp|thumbnail|cdnEndpoint)\s*:").unwrap()
+    });
+    static TRAILING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r",(\s*[\]}])").unwrap());
+    let Some(start) = page.find("window.albumFiles") else {
+        return Vec::new();
+    };
+    let rest = &page[start..];
+    let (Some(open), Some(close)) = (rest.find('['), rest.find("];")) else {
+        return Vec::new();
+    };
+    if close < open {
+        return Vec::new();
+    }
+    let js = rest[open..=close].replace("\\'", "'");
+    let json = KEYS.replace_all(&js, "$1\"$2\":");
+    let json = TRAILING.replace_all(&json, "$1");
+    let items: Vec<Value> = serde_json::from_str(&json).unwrap_or_default();
+    items
+        .iter()
+        .filter_map(|f| {
+            let slug = f["slug"].as_str()?;
+            let id = f["id"]
+                .as_i64()
+                .map(|i| i.to_string())
+                .or_else(|| f["id"].as_str().map(str::to_string));
+            let name = f["original"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or(f["name"].as_str())?;
+            Some(ExtFile {
+                url: match id {
+                    Some(id) => format!("{BUNKR}f/{slug}#{id}"),
+                    None => format!("{BUNKR}f/{slug}"),
+                },
+                name: name.to_string(),
+                size: f["size"]
+                    .as_i64()
+                    .or_else(|| f["size"].as_str().and_then(|s| s.parse().ok())),
+                host: Host::Bunkr,
+            })
+        })
+        .collect()
+}
+
+async fn bunkr_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+    let (kind, id, _) = bunkr_parts(link).ok_or_else(|| Error::other("not a Bunkr link"))?;
+    if kind == "a" {
+        let page = bunkr_page(http, &format!("/a/{id}?advanced=1")).await?;
+        let files = bunkr_album_files(&page);
+        if files.is_empty() {
+            return Err(Error::other("Bunkr: no files found in that album"));
+        }
+        return Ok(files);
+    }
+    let (src, name) = bunkr_source(http, link).await?;
+    let size = src.size.map(|s| s as i64);
+    Ok(vec![ExtFile {
+        url: link.to_string(),
+        name,
+        size,
+        host: Host::Bunkr,
+    }])
+}
+
+/// The id Bunkr's download API takes, from a file's page.
+fn bunkr_file_id(page: &str) -> Option<String> {
+    static BTN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<a\b[^>]*class\s*=\s*["'][^"']*ic-download-01[^"']*["'][^>]*>"#).unwrap()
+    });
+    let href = attr(BTN.find(page)?.as_str(), "href")?;
+    let id = href
+        .split(['?', '#'])
+        .next()?
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()?;
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// A signed download URL and the file's name.
+async fn bunkr_source(http: &Http, link: &str) -> Result<(Source, String)> {
+    let (_, slug, id) = bunkr_parts(link).ok_or_else(|| Error::other("not a Bunkr link"))?;
+    let mut name = None;
+    let id = match id {
+        Some(id) => id,
+        None => {
+            let page = bunkr_page(http, &format!("/f/{slug}")).await?;
+            if page.contains("Server under maintenance") {
+                return Err(Error::source_limit(
+                    Some(1800),
+                    "Bunkr's file server is under maintenance",
+                ));
+            }
+            name = og_title(&page);
+            bunkr_file_id(&page).ok_or_else(|| Error::other("Bunkr: no download on that page"))?
+        }
+    };
+    let v: Value = http
+        .client
+        .post("https://dl.bunkr.cr/api/_001_v2")
+        .header(REFERER, "https://dl.bunkr.cr/")
+        .header("Origin", "https://dl.bunkr.cr")
+        .json(&serde_json::json!({ "id": id }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let (Some(server), Some(path)) = (v["mediafiles"].as_str(), v["path"].as_str()) else {
+        return Err(removed(Host::Bunkr));
+    };
+    let origin = server.trim_end_matches('/');
+    let origin = origin
+        .find("://")
+        .and_then(|i| origin[i + 3..].find('/').map(|j| &origin[..i + 3 + j]))
+        .unwrap_or(origin);
+    let name = v["original"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or(name)
+        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or("bunkr").to_string());
+    let sign: Value = http
+        .client
+        .get("https://glb-apisign.cdn.cr/sign")
+        .query(&[("path", path)])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let token = sign["token"]
+        .as_str()
+        .ok_or_else(|| Error::other("Bunkr didn't sign the download"))?;
+    let ex = match &sign["ex"] {
+        Value::String(s) => s.clone(),
+        v => v.to_string(),
+    };
+    let url = format!(
+        "{origin}{path}?token={}&ex={}&n={}",
+        urlencoding::encode(token),
+        urlencoding::encode(&ex),
+        urlencoding::encode(&name)
+    );
+    Ok((direct(url, vec![("Referer", BUNKR.to_string())]), name))
+}
+
+// ---- KrakenFiles -------------------------------------------------------------
+
+fn kraken_hash(link: &str) -> Option<String> {
+    link.split("/view/")
+        .nth(1)?
+        .split('/')
+        .next()
+        .map(str::to_string)
+}
+
+async fn krakenfiles_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+    let h = kraken_hash(link).ok_or_else(|| Error::other("not a KrakenFiles link"))?;
+    let resp = http
+        .client
+        .get(format!("https://krakenfiles.com/json/{h}"))
+        .send()
+        .await?;
+    if resp.status().as_u16() == 404 {
+        return Err(removed(Host::Krakenfiles));
+    }
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    // An unknown id gives an empty list instead of the file.
+    if !v["hash"]
+        .as_str()
+        .is_some_and(|x| x.eq_ignore_ascii_case(&h))
+    {
+        return Err(removed(Host::Krakenfiles));
+    }
+    let name = v["title"]
+        .as_str()
+        .ok_or_else(|| removed(Host::Krakenfiles))?;
+    Ok(vec![ExtFile {
+        url: link.to_string(),
+        name: name.to_string(),
+        size: v["size"]
+            .as_i64()
+            .or_else(|| v["size"].as_str().and_then(size_text)),
+        host: Host::Krakenfiles,
+    }])
+}
+
+/// The download form of a page: its address and fields.
+fn kraken_form(page: &str) -> Option<(String, Vec<(String, String)>)> {
+    static FORM: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?is)(<form\b[^>]*>)(.*?)</form>"#).unwrap());
+    static INPUT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<input\b[^>]*>").unwrap());
+    for c in FORM.captures_iter(page) {
+        let Some(action) = attr(&c[1], "action").filter(|a| a.contains("download/")) else {
+            continue;
+        };
+        let fields = INPUT
+            .find_iter(&c[2])
+            .filter_map(|i| {
+                Some((
+                    attr(i.as_str(), "name")?,
+                    attr(i.as_str(), "value").unwrap_or_default(),
+                ))
+            })
+            .collect();
+        let action = if action.starts_with("http") {
+            action
+        } else {
+            format!("https://krakenfiles.com/{}", action.trim_start_matches('/'))
+        };
+        return Some((action, fields));
+    }
+    None
+}
+
+async fn krakenfiles_source(http: &Http, link: &str) -> Result<Source> {
+    let h = kraken_hash(link).ok_or_else(|| Error::other("not a KrakenFiles link"))?;
+    let page = get_page(http, link, Host::Krakenfiles).await?;
+    let (action, fields) = kraken_form(&page)
+        .ok_or_else(|| Error::other("KrakenFiles: no download form on that page"))?;
+    let v: Value = http
+        .client
+        .post(action)
+        .header("hash", &h)
+        .header(REFERER, link)
+        .form(&fields)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let url = v["url"]
+        .as_str()
+        .filter(|u| u.starts_with("http"))
+        .ok_or_else(|| Error::other("KrakenFiles gave no download link"))?;
+    Ok(direct(url.to_string(), Vec::new()))
+}
+
+// ---- Workupload --------------------------------------------------------------
+
+const WORKUPLOAD: &str = "https://workupload.com/";
+
+/// ("file" | "archive", id).
+fn workupload_parts(url: &str) -> Option<(&'static str, String)> {
+    static W: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)workupload\.com/(file|start|report|archive)/([A-Za-z0-9]+)").unwrap()
+    });
+    let c = W.captures(url)?;
+    let kind = if c[1].eq_ignore_ascii_case("archive") {
+        "archive"
+    } else {
+        "file"
+    };
+    Some((kind, c[2].to_string()))
+}
+
+/// A browser-like session: Workupload keeps its bot check's pass in a cookie.
+fn workupload_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .cookie_store(true)
+        .user_agent(BROWSER_UA)
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .build()?)
+}
+
+/// Workupload's bot check: numbers below `range` whose SHA-256 of
+/// `puzzle` + the number is one of `find`, space-separated.
+fn workupload_solve(puzzle: &str, range: u64, find: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut out = String::new();
+    for i in 0..range {
+        let h = hex::encode(Sha256::digest(format!("{puzzle}{i}").as_bytes()));
+        if find.iter().any(|f| f.eq_ignore_ascii_case(&h)) {
+            out.push_str(&i.to_string());
+            out.push(' ');
+        }
+    }
+    out
+}
+
+async fn workupload_page(c: &reqwest::Client, url: &str) -> Result<String> {
+    for attempt in 0..2 {
+        let resp = c.get(url).send().await?;
+        let status = resp.status().as_u16();
+        let page = resp.text().await.unwrap_or_default();
+        if status == 404
+            || status == 410
+            || page.contains("img/404.jpg")
+            || page.contains(">Whoops! 404")
+            || page.contains("> Datei gesperrt")
+        {
+            return Err(removed(Host::Workupload));
+        }
+        if !page.contains("fa-shield-check") {
+            return Ok(page);
+        }
+        if attempt == 1 {
+            break;
+        }
+        let v: Value = c
+            .get(format!("{WORKUPLOAD}puzzle"))
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header(ACCEPT, "application/json, text/javascript, */*; q=0.01")
+            .send()
+            .await?
+            .json()
+            .await?;
+        let d = &v["data"];
+        let puzzle = d["puzzle"].as_str().unwrap_or_default().to_string();
+        let range = d["range"].as_u64().unwrap_or(0).min(10_000_000);
+        let find: Vec<String> = d["find"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f.as_str().map(str::to_string))
+            .collect();
+        let answer = tokio::task::spawn_blocking(move || workupload_solve(&puzzle, range, &find))
+            .await
+            .map_err(|e| Error::other(e.to_string()))?;
+        if answer.is_empty() {
+            break;
+        }
+        c.post(format!("{WORKUPLOAD}captcha"))
+            .form(&[("captcha", answer)])
+            .send()
+            .await?;
+    }
+    Err(Error::source_limit(
+        Some(600),
+        "Workupload's bot check didn't let StashDDL through",
+    ))
+}
+
+fn workupload_file_info(page: &str) -> (Option<String>, Option<i64>) {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<td>\s*(?:Dateiname|File ?name)\s*:\s*</td>\s*<td>([^<>"]*?)<"#).unwrap()
+    });
+    static INTRO: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?is)class="intro">\s*<b>([^<>"]+)</b>"#).unwrap());
+    static SIZE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<td>\s*(?:Dateigröße|File ?size)\s*:\s*</td>\s*<td>([^<>"]*?)<"#)
+            .unwrap()
+    });
+    let name = NAME
+        .captures(page)
+        .or_else(|| INTRO.captures(page))
+        .map(|c| html_unescape(c[1].trim()))
+        .filter(|n| !n.is_empty());
+    let size = SIZE.captures(page).and_then(|c| size_text(&c[1]));
+    (name, size)
+}
+
+fn workupload_archive_files(page: &str) -> Vec<ExtFile> {
+    static TABLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<table[^>]*>(.*?)</table>").unwrap());
+    static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"/file/([A-Za-z0-9]+)"#).unwrap());
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)class="filename[^"]*?">\s*<p>([^<>"]+)<|class="filecontent"[^>]*data-content="([^"]+)"|class="vertical-middle td-overflow"><b>([^<]+)</b>"#).unwrap()
+    });
+    static SIZE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)class="filesize[^"]*?">([^<>"]+)<|class="vertical-middle text-right">\s*(\d+[^<]+)</td>"#).unwrap()
+    });
+    let mut out: Vec<ExtFile> = Vec::new();
+    let Some(table) = TABLE.captures(page) else {
+        return out;
+    };
+    for row in table[1].split("</tr>") {
+        let Some(id) = LINK.captures(row) else {
+            continue;
+        };
+        let url = format!("{WORKUPLOAD}file/{}", &id[1]);
+        if out.iter().any(|f| f.url == url) {
+            continue;
+        }
+        let name = NAME
+            .captures(row)
+            .and_then(|c| {
+                c.get(1)
+                    .or(c.get(2))
+                    .or(c.get(3))
+                    .map(|m| html_unescape(m.as_str().trim()))
+            })
+            .unwrap_or_else(|| id[1].to_string());
+        let size = SIZE
+            .captures(row)
+            .and_then(|c| c.get(1).or(c.get(2)).and_then(|m| size_text(m.as_str())));
+        out.push(ExtFile {
+            url,
+            name,
+            size,
+            host: Host::Workupload,
+        });
+    }
+    out
+}
+
+async fn workupload_list(_http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+    let (kind, id) = workupload_parts(link).ok_or_else(|| Error::other("not a Workupload link"))?;
+    let c = workupload_client()?;
+    let page = workupload_page(&c, &format!("{WORKUPLOAD}{kind}/{id}")).await?;
+    if page.contains("passwordprotected_") {
+        return Err(Error::other("this Workupload link has a password"));
+    }
+    if kind == "archive" {
+        let files = workupload_archive_files(&page);
+        if files.is_empty() {
+            return Err(Error::other("Workupload: no files found in that archive"));
+        }
+        return Ok(files);
+    }
+    let (name, size) = workupload_file_info(&page);
+    Ok(vec![ExtFile {
+        url: format!("{WORKUPLOAD}file/{id}"),
+        name: name.unwrap_or(id),
+        size,
+        host: Host::Workupload,
+    }])
+}
+
+async fn workupload_source(_http: &Http, link: &str) -> Result<Source> {
+    let (_, id) = workupload_parts(link).ok_or_else(|| Error::other("not a Workupload link"))?;
+    let c = workupload_client()?;
+    let file_url = format!("{WORKUPLOAD}file/{id}");
+    let page = workupload_page(&c, &file_url).await?;
+    if page.contains("passwordprotected_file_password") {
+        return Err(Error::other("this Workupload link has a password"));
+    }
+    workupload_page(&c, &format!("{WORKUPLOAD}start/{id}")).await?;
+    let v: Value = c
+        .get(format!("{WORKUPLOAD}api/file/getDownloadServer/{id}"))
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header(ACCEPT, "application/json, text/javascript, */*; q=0.01")
+        .header(REFERER, &file_url)
+        .send()
+        .await?
+        .json()
+        .await?;
+    let url = v["data"]["url"]
+        .as_str()
+        .filter(|u| u.starts_with("http"))
+        .ok_or_else(|| Error::source_limit(Some(600), "Workupload gave no download server"))?;
+    Ok(direct(
+        url.to_string(),
+        vec![
+            ("Referer", file_url),
+            ("User-Agent", BROWSER_UA.to_string()),
+        ],
+    ))
+}
+
+// ---- files.fm ----------------------------------------------------------------
+
+const FILESFM: &str = "https://files.fm/";
+
+/// The files of an upload (folder) page, and its subfolders' ids.
+fn filesfm_items(page: &str) -> (Vec<ExtFile>, Vec<String>) {
+    static ROW: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?s)id="report_[^"]+".*?class="OrderID""#).unwrap());
+    static NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"class="full-file-name">([^<>"]+)<"#).unwrap());
+    static EXT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"class="filename-extension"[^>]*>([^<>"]+)<"#).unwrap());
+    static SIZE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"class="file_size">([^<>}"]*?)<"#).unwrap());
+    static ID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?:\?|&|&amp;)i=([a-z0-9]+)|id="report_([a-z0-9]+)""#).unwrap()
+    });
+    static FOLDER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"files\.fm/u/([a-z0-9]+)").unwrap());
+    let mut files: Vec<ExtFile> = Vec::new();
+    for row in ROW.find_iter(page).map(|m| m.as_str()) {
+        let Some(id) = ID
+            .captures(row)
+            .and_then(|c| c.get(1).or(c.get(2)).map(|m| m.as_str().to_string()))
+        else {
+            continue;
+        };
+        let mut name = NAME
+            .captures(row)
+            .map(|c| html_unescape(c[1].trim()))
+            .unwrap_or_else(|| id.clone());
+        if let Some(ext) = EXT.captures(row).map(|c| html_unescape(c[1].trim())) {
+            if !ext.is_empty() && !name.to_lowercase().ends_with(&ext.to_lowercase()) {
+                name.push_str(&ext);
+            }
+        }
+        let url = format!("{FILESFM}f/{id}");
+        if files.iter().any(|f| f.url == url) {
+            continue;
+        }
+        files.push(ExtFile {
+            url,
+            name,
+            size: SIZE.captures(row).and_then(|c| size_text(&c[1])),
+            host: Host::FilesFm,
+        });
+    }
+    let mut folders: Vec<String> = Vec::new();
+    for c in FOLDER.captures_iter(page) {
+        if !folders.contains(&c[1].to_string()) {
+            folders.push(c[1].to_string());
+        }
+    }
+    (files, folders)
+}
+
+async fn filesfm_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+    let Some(root) = link
+        .strip_prefix(&format!("{FILESFM}u/"))
+        .map(str::to_string)
+    else {
+        // One file: its name and size come from the download itself.
+        let src = source(http, Host::FilesFm, link).await?;
+        let resp = src
+            .request(http, 0)
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(removed(Host::FilesFm));
+        }
+        let name = resp
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(crate::external::disposition_name)
+            .unwrap_or_else(|| link.rsplit('/').next().unwrap_or("file").to_string());
+        let size = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|n| n.trim().parse().ok());
+        return Ok(vec![ExtFile {
+            url: link.to_string(),
+            name,
+            size,
+            host: Host::FilesFm,
+        }]);
+    };
+    let mut out: Vec<ExtFile> = Vec::new();
+    let mut seen = vec![root.clone()];
+    let mut queue = vec![(root, 0u8)];
+    while let Some((id, depth)) = queue.pop() {
+        let page = get_page(
+            http,
+            &format!("{FILESFM}u/{id}?view=gallery&items_only=true&index=0&count=10000"),
+            Host::FilesFm,
+        )
+        .await?;
+        if page.contains("name=\"upl_passw\"") {
+            return Err(Error::other("this files.fm link has a password"));
+        }
+        if [
+            "This link does not contain any files",
+            "These files are deleted by the owner",
+            "The expiry date of these files is over",
+            "class=\"deleted_wrapper\"",
+        ]
+        .iter()
+        .any(|s| page.contains(s))
+        {
+            if out.is_empty() && depth == 0 {
+                return Err(removed(Host::FilesFm));
+            }
+            continue;
+        }
+        let (files, folders) = filesfm_items(&page);
+        for f in files {
+            if !out.iter().any(|o| o.url == f.url) {
+                out.push(f);
+            }
+        }
+        if depth < MAX_DEPTH {
+            for f in folders {
+                if !seen.contains(&f) {
+                    seen.push(f.clone());
+                    queue.push((f, depth + 1));
+                }
+            }
+        }
+        if out.len() >= MAX_FILES {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+// ---- OneDrive ----------------------------------------------------------------
+
+const ONEDRIVE_API: &str = "https://my.microsoftpersonalcontent.com/_api/v2.0/shares/";
+
+/// The token OneDrive's own web page uses for anonymous visitors.
+static ONEDRIVE_TOKEN: std::sync::Mutex<Option<(String, i64)>> = std::sync::Mutex::new(None);
+
+async fn onedrive_token(http: &Http, fresh: bool) -> Result<String> {
+    let now = crate::db::now();
+    if !fresh {
+        if let Some((t, until)) = ONEDRIVE_TOKEN.lock().unwrap().clone() {
+            if until > now {
+                return Ok(t);
+            }
+        }
+    }
+    let v: Value = http
+        .client
+        .post("https://api-badgerp.svc.ms/v1.0/token")
+        .header("AppId", "1141147648")
+        .json(&serde_json::json!({ "appId": "5cbed6ac-a083-4e14-b191-b4ba07653de2" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let t = v["token"]
+        .as_str()
+        .ok_or_else(|| Error::other("OneDrive gave no access token"))?
+        .to_string();
+    *ONEDRIVE_TOKEN.lock().unwrap() = Some((t.clone(), now + 20 * 3600));
+    Ok(t)
+}
+
+/// The share id OneDrive's API takes for a share link: `u!` and the link
+/// in base64url (or the `redeem` value the link already carries).
+fn onedrive_share(link: &str) -> String {
+    let share = link.split('#').next().unwrap_or(link);
+    let redeem = share
+        .split(['?', '&'])
+        .find_map(|p| p.strip_prefix("redeem="))
+        .map(|r| {
+            urlencoding::decode(r)
+                .map(|d| d.into_owned())
+                .unwrap_or_else(|_| r.to_string())
+        });
+    let id =
+        redeem.unwrap_or_else(|| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(share));
+    format!("u!{id}")
+}
+
+/// One item of a share (`path` after the share id), retrying once with a
+/// new token.
+async fn onedrive_get(http: &Http, url: &str) -> Result<Value> {
+    let mut fresh = false;
+    loop {
+        let token = onedrive_token(http, fresh).await?;
+        let resp = http
+            .client
+            .get(url)
+            .header("Authorization", format!("Badger {token}"))
+            .header("Prefer", "autoredeem")
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        if status == 401 && !fresh {
+            fresh = true;
+            continue;
+        }
+        if status == 404 || status == 410 {
+            return Err(removed(Host::OneDrive));
+        }
+        if status == 403 {
+            return Err(Error::other("this OneDrive link isn't shared publicly"));
+        }
+        if status == 429 {
+            return Err(Error::source_limit(
+                Some(120),
+                "OneDrive is limiting requests",
+            ));
+        }
+        if !(200..300).contains(&status) {
+            return Err(Error::Api {
+                site: "OneDrive".into(),
+                status,
+                message: resp.text().await.unwrap_or_default(),
+            });
+        }
+        return Ok(resp.json().await?);
+    }
+}
+
+fn onedrive_file(link: &str, item: &Value, root_is_file: bool) -> Option<ExtFile> {
+    item.get("file")?;
+    let share = link.split('#').next().unwrap_or(link);
+    Some(ExtFile {
+        url: if root_is_file {
+            share.to_string()
+        } else {
+            format!("{share}#{}", item["id"].as_str()?)
+        },
+        name: item["name"].as_str()?.to_string(),
+        size: item["size"].as_i64(),
+        host: Host::OneDrive,
+    })
+}
+
+async fn onedrive_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+    let base = format!("{ONEDRIVE_API}{}", onedrive_share(link));
+    let root = onedrive_get(http, &format!("{base}/driveitem")).await?;
+    if root.get("folder").is_none() {
+        return Ok(onedrive_file(link, &root, true).into_iter().collect());
+    }
+    let mut out = Vec::new();
+    let mut folders = vec![(format!("{base}/driveitem/children"), 0u8)];
+    while let Some((first, depth)) = folders.pop() {
+        let mut next = Some(first);
+        let mut pages = 0;
+        while let Some(url) = next.take() {
+            let v = onedrive_get(http, &url).await?;
+            for item in v["value"].as_array().into_iter().flatten() {
+                if item.get("folder").is_some() {
+                    if depth < MAX_DEPTH {
+                        if let Some(id) = item["id"].as_str() {
+                            folders.push((format!("{base}/items/{id}/children"), depth + 1));
+                        }
+                    }
+                } else {
+                    out.extend(onedrive_file(link, item, false));
+                }
+            }
+            pages += 1;
+            if pages < 50 {
+                next = v["@odata.nextLink"].as_str().map(str::to_string);
+            }
+        }
+        if out.len() >= MAX_FILES {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+async fn onedrive_source(http: &Http, link: &str) -> Result<Source> {
+    let base = format!("{ONEDRIVE_API}{}", onedrive_share(link));
+    let url = match link.split_once('#') {
+        Some((_, id)) if !id.is_empty() => format!("{base}/items/{id}"),
+        _ => format!("{base}/driveitem"),
+    };
+    let item = onedrive_get(http, &url).await?;
+    let dl = item["@content.downloadUrl"]
+        .as_str()
+        .ok_or_else(|| Error::other("OneDrive gave no download link"))?;
+    let mut src = direct(dl.to_string(), Vec::new());
+    src.size = item["size"].as_u64();
+    Ok(src)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links() {
+        let c = |h, u| canonical(h, u);
+        assert_eq!(
+            c(
+                Host::Mediafire,
+                "https://www.mediafire.com/file/AbC123xyz/Some_File.zip/file"
+            )
+            .as_deref(),
+            Some("https://www.mediafire.com/file/abc123xyz")
+        );
+        assert_eq!(
+            c(
+                Host::Mediafire,
+                "https://www.mediafire.com/folder/k3y9abcdefg12/Stuff"
+            )
+            .as_deref(),
+            Some("https://www.mediafire.com/folder/k3y9abcdefg12")
+        );
+        assert_eq!(
+            c(Host::Mediafire, "http://mediafire.com/?abcdef12345").as_deref(),
+            Some("https://www.mediafire.com/file/abcdef12345")
+        );
+        assert_eq!(
+            c(Host::Mediafire, "https://www.mediafire.com/upgrade/"),
+            None
+        );
+        assert_eq!(
+            c(Host::Bunkr, "https://bunkr.si/a/AbCdEf12").as_deref(),
+            Some("https://bunkr.cr/a/AbCdEf12")
+        );
+        assert_eq!(
+            c(Host::Bunkr, "https://bunkrr.su/v/my-video-AbC123.mp4").as_deref(),
+            Some("https://bunkr.cr/f/my-video-AbC123.mp4")
+        );
+        assert_eq!(
+            c(
+                Host::Krakenfiles,
+                "https://krakenfiles.com/view/ab12cd34/file.html"
+            )
+            .as_deref(),
+            Some("https://krakenfiles.com/view/ab12cd34/file.html")
+        );
+        assert_eq!(
+            c(Host::Workupload, "https://workupload.com/start/AbCd1234").as_deref(),
+            Some("https://workupload.com/file/AbCd1234")
+        );
+        assert_eq!(
+            c(Host::Workupload, "https://workupload.com/archive/XyZ98765").as_deref(),
+            Some("https://workupload.com/archive/XyZ98765")
+        );
+        assert_eq!(
+            c(Host::FilesFm, "https://files.fm/u/abc123def").as_deref(),
+            Some("https://files.fm/u/abc123def")
+        );
+        assert_eq!(
+            c(Host::FilesFm, "https://files.fm/down.php?i=zz99&n=a.zip").as_deref(),
+            Some("https://files.fm/f/zz99")
+        );
+        assert_eq!(
+            c(
+                Host::OneDrive,
+                "https://1drv.ms/f/s!AtOM4nXMml6LhVtwL9LELS4JOEN7?e=294Cws"
+            )
+            .as_deref(),
+            Some("https://1drv.ms/f/s!AtOM4nXMml6LhVtwL9LELS4JOEN7?e=294Cws")
+        );
+        assert_eq!(c(Host::OneDrive, "https://onedrive.live.com/about/"), None);
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(size_text("512 B"), Some(512));
+        assert_eq!(size_text("1.5 KB"), Some(1536));
+        assert_eq!(size_text("2,5 MB"), Some(2_621_440));
+        assert_eq!(size_text(" 1 GB "), Some(1_073_741_824));
+        assert_eq!(size_text("big"), None);
+    }
+
+    #[test]
+    fn mediafire_download_button() {
+        let page = r#"<a class="input popsok" aria-label="Download file" href="https://download1234.mediafire.com/abc/def/a%20b.zip" id="downloadButton" rel="nofollow">"#;
+        assert_eq!(
+            mediafire_button(page).as_deref(),
+            Some("https://download1234.mediafire.com/abc/def/a%20b.zip")
+        );
+        let url = "https://download9.mediafire.com/x/y.zip";
+        let scrambled = base64::engine::general_purpose::STANDARD.encode(url);
+        let page = format!(
+            r#"<a id="downloadButton" href="javascript:void(0)" data-scrambled-url="{scrambled}">"#
+        );
+        assert_eq!(mediafire_button(&page).as_deref(), Some(url));
+    }
+
+    #[test]
+    fn bunkr_album() {
+        let page = r#"<script>window.albumFiles = [
+            { id: 111, name: "a-AbC.mp4", original: "Part 1.mp4", slug: "a-AbC.mp4", type: "video/mp4", extension: ".mp4", size: 1048576, timestamp: "12:30:00 01/02/2025", thumbnail: "https://x/t.png", cdnEndpoint: "/f/a-AbC.mp4" },
+            { id: 222, name: "b-Xy.jpg", original: "", slug: "b-Xy", type: "image/jpeg", extension: ".jpg", size: 2048, timestamp: "12:31:00 01/02/2025", thumbnail: "https://x/u.png", cdnEndpoint: "/f/b-Xy" },
+        ];</script>"#;
+        let files = bunkr_album_files(page);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].url, "https://bunkr.cr/f/a-AbC.mp4#111");
+        assert_eq!(
+            (files[0].name.as_str(), files[0].size),
+            ("Part 1.mp4", Some(1048576))
+        );
+        assert_eq!(files[1].name, "b-Xy.jpg");
+        assert_eq!(
+            bunkr_parts(&files[0].url),
+            Some(("f", "a-AbC.mp4".to_string(), Some("111".to_string())))
+        );
+        let page = r#"<a class="btn btn-main ic-download-01" href="https://get.bunkrr.su/file/31415">Download</a>"#;
+        assert_eq!(bunkr_file_id(page).as_deref(), Some("31415"));
+    }
+
+    #[test]
+    fn kraken_download_form() {
+        let page = r#"<form id="dl-form" action="/download/ab12cd34" method="post">
+            <input type="hidden" id="dl-token" name="token" value="t0k3n">
+            <button type="submit">Download</button></form>"#;
+        let (action, fields) = kraken_form(page).unwrap();
+        assert_eq!(action, "https://krakenfiles.com/download/ab12cd34");
+        assert_eq!(fields, vec![("token".to_string(), "t0k3n".to_string())]);
+    }
+
+    #[test]
+    fn workupload_pages() {
+        // The bot check: indices whose sha256(puzzle + i) is wanted.
+        use sha2::{Digest, Sha256};
+        let want: Vec<String> = [3u64, 17]
+            .iter()
+            .map(|i| hex::encode(Sha256::digest(format!("pz{i}").as_bytes())))
+            .collect();
+        assert_eq!(workupload_solve("pz", 100, &want), "3 17 ");
+        let page = r#"<table><tr><td>Dateiname:</td><td>clip &amp; more.mp4</td></tr>
+            <tr><td>Dateigröße:</td><td>12.5 MB</td></tr></table>"#;
+        assert_eq!(
+            workupload_file_info(page),
+            (Some("clip & more.mp4".to_string()), Some(13_107_200))
+        );
+        let archive = r#"<table class="x"><tr><td class="filename"><p>a.zip</p></td><td class="filesize">1 KB</td><td><a href="/file/AAA111">x</a></td></tr>
+            <tr><td class="filename"><p>b.zip</p></td><td class="filesize">2 KB</td><td><a href="/file/BBB222">x</a></td></tr></table>"#;
+        let files = workupload_archive_files(archive);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[1].url, "https://workupload.com/file/BBB222");
+        assert_eq!(
+            (files[1].name.as_str(), files[1].size),
+            ("b.zip", Some(2048))
+        );
+    }
+
+    #[test]
+    fn filesfm_folder() {
+        let page = r#"<div id="report_abc1" class="item file"><a href="/down.php?i=abc1&n=Part1"></a>
+            <div class="full-file-name">Part1</div><span class="filename-extension">.zip</span>
+            <div class="file_size">1.0 MB</div><span class="OrderID"></span></div>
+            <a href="https://files.fm/u/sub999">Subfolder</a>"#;
+        let (files, folders) = filesfm_items(page);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].url, "https://files.fm/f/abc1");
+        assert_eq!(
+            (files[0].name.as_str(), files[0].size),
+            ("Part1.zip", Some(1_048_576))
+        );
+        assert_eq!(folders, vec!["sub999".to_string()]);
+    }
+
+    #[test]
+    fn onedrive_share_ids() {
+        // As Microsoft documents it: base64url of the link, no padding.
+        assert_eq!(
+            onedrive_share("https://1drv.ms/f/s!Abc?e=1"),
+            format!(
+                "u!{}",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode("https://1drv.ms/f/s!Abc?e=1")
+            )
+        );
+        assert_eq!(
+            onedrive_share("https://onedrive.live.com/?redeem=aHR0cHM6Ly8xZHJ2Lm1zL2Y&id=X#item1"),
+            "u!aHR0cHM6Ly8xZHJ2Lm1zL2Y"
+        );
+    }
+}

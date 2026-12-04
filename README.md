@@ -152,7 +152,8 @@ a location you choose.
   A `post.json` with the title, text, tags, date and file list is written next to each post's files,
   which is handy for Stash scrapers.
 - **External file hosts**: files a post links to on MEGA (files and folders), Google Drive (files
-  and folders), catbox, pixeldrain, Dropbox, RedGifs and Gofile are added to the post's files and downloaded with it,
+  and folders), catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload,
+  files.fm and OneDrive (files and folders where the host has them) are added to the post's files and downloaded with it,
   with resume (MEGA files are decrypted while downloading). A MEGA link posted without its key is
   joined up with the key written elsewhere in the post (when it's clear which key goes with which
   link), and a passworded Gofile folder is opened with the post's passwords. The same file linked on several hosts

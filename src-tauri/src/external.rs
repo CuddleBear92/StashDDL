@@ -1,5 +1,7 @@
 //! Files that creators host elsewhere and link from a post: MEGA, Google
-//! Drive, catbox, pixeldrain, Dropbox, RedGifs and Gofile. Links are found in the post body,
+//! Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, and (in
+//! `filehosts.rs`) MediaFire, Bunkr, KrakenFiles, Workupload, files.fm and
+//! OneDrive. Links are found in the post body,
 //! listed (folder links give several files) with their names and sizes, and
 //! become ordinary files of the post. At download time each link is turned
 //! into a fresh direct URL (`source`); MEGA files arrive encrypted and are
@@ -26,10 +28,16 @@ pub enum Host {
     Dropbox,
     Redgifs,
     Gofile,
+    Mediafire,
+    Bunkr,
+    Krakenfiles,
+    Workupload,
+    FilesFm,
+    OneDrive,
 }
 
 impl Host {
-    pub const ALL: [Host; 7] = [
+    pub const ALL: [Host; 13] = [
         Host::Mega,
         Host::GoogleDrive,
         Host::Pixeldrain,
@@ -37,6 +45,12 @@ impl Host {
         Host::Catbox,
         Host::Redgifs,
         Host::Gofile,
+        Host::Mediafire,
+        Host::Bunkr,
+        Host::Krakenfiles,
+        Host::Workupload,
+        Host::FilesFm,
+        Host::OneDrive,
     ];
 
     /// Stable id (as serialized), used for download sources in the settings.
@@ -49,6 +63,12 @@ impl Host {
             Host::Dropbox => "dropbox",
             Host::Redgifs => "redgifs",
             Host::Gofile => "gofile",
+            Host::Mediafire => "mediafire",
+            Host::Bunkr => "bunkr",
+            Host::Krakenfiles => "krakenfiles",
+            Host::Workupload => "workupload",
+            Host::FilesFm => "filesfm",
+            Host::OneDrive => "onedrive",
         }
     }
 
@@ -61,6 +81,12 @@ impl Host {
             Host::Dropbox => "Dropbox",
             Host::Redgifs => "RedGifs",
             Host::Gofile => "Gofile",
+            Host::Mediafire => "MediaFire",
+            Host::Bunkr => "Bunkr",
+            Host::Krakenfiles => "KrakenFiles",
+            Host::Workupload => "Workupload",
+            Host::FilesFm => "files.fm",
+            Host::OneDrive => "OneDrive",
         }
     }
 
@@ -80,8 +106,14 @@ impl Host {
             Host::Pixeldrain => 2,
             Host::Dropbox => 3,
             Host::Gofile => 4,
-            Host::GoogleDrive => 5,
-            Host::Mega => 6,
+            Host::OneDrive => 5,
+            Host::Mediafire => 6,
+            Host::FilesFm => 7,
+            Host::Krakenfiles => 8,
+            Host::Bunkr => 9,
+            Host::Workupload => 10,
+            Host::GoogleDrive => 11,
+            Host::Mega => 12,
         }
     }
 }
@@ -121,6 +153,15 @@ pub fn detect(url: &str) -> Option<Host> {
             Some(Host::Redgifs)
         }
         "gofile.io" => Some(Host::Gofile),
+        "mediafire.com" => Some(Host::Mediafire),
+        "krakenfiles.com" => Some(Host::Krakenfiles),
+        "workupload.com" | "en.workupload.com" => Some(Host::Workupload),
+        "files.fm" => Some(Host::FilesFm),
+        "1drv.ms" | "onedrive.live.com" => Some(Host::OneDrive),
+        // bunkr.cr, bunkr.si, bunkrr.su, ...: the domain keeps changing.
+        h if matches!(h.split_once('.'), Some(("bunkr" | "bunkrr", tld)) if !tld.contains('.')) => {
+            Some(Host::Bunkr)
+        }
         _ => None,
     }
 }
@@ -198,6 +239,7 @@ pub fn canonical(url: &str) -> Option<String> {
                 None => format!("{GOFILE_PAGE}{id}"),
             })
         }
+        h => crate::filehosts::canonical(h, &url),
     }
 }
 
@@ -345,7 +387,7 @@ pub fn link_labels(html: &str) -> std::collections::HashMap<String, String> {
     out
 }
 
-fn html_unescape(s: &str) -> String {
+pub(crate) fn html_unescape(s: &str) -> String {
     s.replace("&amp;", "&")
         .replace("&#x2F;", "/")
         .replace("&#47;", "/")
@@ -384,6 +426,12 @@ async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec
         Host::GoogleDrive if link.contains("/folders/") => gdrive_folder(http, link, 0).await?,
         Host::Pixeldrain if link.contains("/l/") => pixeldrain_list(http, link).await?,
         Host::Gofile => gofile_list(http, link, passwords).await?,
+        h @ (Host::Mediafire
+        | Host::Bunkr
+        | Host::Krakenfiles
+        | Host::Workupload
+        | Host::FilesFm
+        | Host::OneDrive) => crate::filehosts::list(http, h, link).await?,
         Host::Redgifs => {
             let (media, _) = redgifs_gif(http, link).await?;
             let (_, size) = probe(http, link).await?;
@@ -937,15 +985,16 @@ pub struct Source {
     pub mega: Option<MegaKey>,
     /// Pixeldrain: the account's API key, so the download uses its plan.
     pub api_key: Option<String>,
-    /// Gofile: the account cookie its file servers want.
-    pub cookie: Option<String>,
+    /// Extra headers the file server wants (Gofile's account cookie, a
+    /// Referer).
+    pub headers: Vec<(&'static str, String)>,
 }
 
 impl Source {
     pub fn request(&self, http: &Http, start: u64) -> reqwest::RequestBuilder {
         let mut req = self.request_unauthed(http, start);
-        if let Some(c) = &self.cookie {
-            req = req.header(reqwest::header::COOKIE, c);
+        for (k, v) in &self.headers {
+            req = req.header(*k, v);
         }
         match &self.api_key {
             Some(k) => req.basic_auth("", Some(k)),
@@ -985,7 +1034,7 @@ async fn source_inner(http: &Http, link: &str) -> Result<Source> {
         size: None,
         mega: None,
         api_key: None,
-        cookie: None,
+        headers: Vec::new(),
     };
     Ok(match host {
         Host::Mega => mega_source(http, link).await?,
@@ -1003,10 +1052,11 @@ async fn source_inner(http: &Http, link: &str) -> Result<Source> {
         Host::Gofile => {
             let (url, token) = gofile_direct(http, link).await?;
             Source {
-                cookie: Some(format!("accountToken={token}")),
+                headers: vec![("Cookie", format!("accountToken={token}"))],
                 ..plain(url)
             }
         }
+        h => crate::filehosts::source(http, h, link).await?,
     })
 }
 
@@ -1414,7 +1464,7 @@ async fn mega_source(http: &Http, link: &str) -> Result<Source> {
             iv,
         }),
         api_key: None,
-        cookie: None,
+        headers: Vec::new(),
     })
 }
 

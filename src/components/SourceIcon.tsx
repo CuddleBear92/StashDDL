@@ -13,6 +13,12 @@ const HOST_ICONS: Record<string, string> = {
   Dropbox: "https://www.dropbox.com/favicon.ico",
   RedGifs: "https://www.redgifs.com/favicon.ico",
   Gofile: "https://gofile.io/favicon.ico",
+  MediaFire: "https://www.mediafire.com/favicon.ico",
+  Bunkr: "https://bunkr.cr/favicon.ico",
+  KrakenFiles: "https://krakenfiles.com/favicon.ico",
+  Workupload: "https://workupload.com/favicon.ico",
+  "files.fm": "https://files.fm/favicon.ico",
+  OneDrive: "https://onedrive.live.com/favicon.ico",
 };
 
 /** The icon of where a file comes from: its file host, else the site. */

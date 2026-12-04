@@ -569,19 +569,19 @@ mod tests {
     #[test]
     fn only_unsupported_hosts_are_logged() {
         let html = r#"<a href="https://mega.nz/file/abc#key">mega</a>
-            <a href="https://gofile.io/d/xyz">gofile</a> https://krakenfiles.com/view/a/file.html
+            <a href="https://gofile.io/d/xyz">gofile</a> https://www.sendgb.com/AbCdEf
             <a href="https://www.patreon.com/posts/1">patreon</a>
             <a href="https://kemono.cr/patreon/user/1">self</a>
-            https://cdn.patreon.com/x.png https://www.mediafire.com/file/q/x.zip."#;
+            https://cdn.patreon.com/x.png https://www.terabox.com/s/1q2w3e."#;
         let ignored: Vec<String> = DEFAULT_IGNORED_HOSTS
             .iter()
             .map(|s| s.to_string())
             .collect();
         let found = unsupported_links(html, "", None, |u| site_domain(SiteId::Kemono, u), &ignored);
         let hosts: Vec<&str> = found.iter().map(|(h, _)| h.as_str()).collect();
-        // Gofile is supported now, so not logged.
-        assert_eq!(hosts, ["krakenfiles.com", "mediafire.com"]);
-        assert_eq!(found[1].1, "https://www.mediafire.com/file/q/x.zip");
+        // Supported hosts (MEGA, Gofile, ...) aren't logged.
+        assert_eq!(hosts, ["sendgb.com", "terabox.com"]);
+        assert_eq!(found[1].1, "https://www.terabox.com/s/1q2w3e");
     }
 
     #[test]

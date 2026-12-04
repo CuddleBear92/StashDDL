@@ -143,6 +143,12 @@ export function externalHost(url: string): string | null {
   if (host.endsWith("dropbox.com") || host.endsWith("dropboxusercontent.com")) return "Dropbox";
   if (host.endsWith("redgifs.com")) return "RedGifs";
   if (host === "gofile.io") return "Gofile";
+  if (host === "mediafire.com") return "MediaFire";
+  if (/^bunkrr?\.[a-z]+$/.test(host)) return "Bunkr";
+  if (host === "krakenfiles.com") return "KrakenFiles";
+  if (host === "workupload.com" || host === "en.workupload.com") return "Workupload";
+  if (host === "files.fm") return "files.fm";
+  if (host === "1drv.ms" || host === "onedrive.live.com") return "OneDrive";
   return null;
 }
 
@@ -201,14 +207,14 @@ export interface PostNav {
   skipText?: boolean;
 }
 
-/** Text with no files of its own and no links to files on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs or Gofile. */
+/** Text with no files of its own and no links to files on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile and the other supported file hosts. */
 export function isTextOnly(p: Post): boolean {
   return p.files.length === 0 && !p.unlistedFiles && !p.coverUrl && !FILE_HOST_LINK.test(`${p.html ?? ""} ${p.text}`);
 }
 
 /** Links of the file hosts that get downloaded with a post (as in external.rs). */
 const FILE_HOST_LINK =
-  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com|(?:v3\.|i\.|media\.)?redgifs\.com|gofile\.io)\//i;
+  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com|(?:v3\.|i\.|media\.)?redgifs\.com|gofile\.io|mediafire\.com|bunkrr?\.[a-z]+|krakenfiles\.com|(?:en\.)?workupload\.com|files\.fm|1drv\.ms|onedrive\.live\.com)\//i;
 
 export interface Page<T> {
   items: T[];
@@ -288,7 +294,7 @@ export interface Settings {
   /** Put a stashddl:// link file in each post and creator folder. */
   writeLinkFiles: boolean;
   deleteArchivesAfterExtract: boolean;
-  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs and Gofile. */
+  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm and OneDrive. */
   downloadExternalLinks: boolean;
   skipLowerResolutions: boolean;
   /** Download sources switched off: site ids (the site's own files) and external host keys. */

@@ -10,6 +10,7 @@ mod download;
 mod error;
 mod external;
 mod extract;
+mod filehosts;
 mod filters;
 mod health;
 mod http;

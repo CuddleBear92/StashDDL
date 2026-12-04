@@ -17,7 +17,7 @@ const MAX_BYTES: usize = 25 * 1024 * 1024;
 
 /// Icons of the external file hosts, shown next to downloads. (The sites'
 /// own icons are on their own hosts, which are allowed anyway.)
-const HOST_ICONS: [&str; 7] = [
+const HOST_ICONS: [&str; 13] = [
     "https://mega.nz/favicon.ico",
     "https://drive.google.com/favicon.ico",
     "https://catbox.moe/favicon.ico",
@@ -25,6 +25,12 @@ const HOST_ICONS: [&str; 7] = [
     "https://www.dropbox.com/favicon.ico",
     "https://www.redgifs.com/favicon.ico",
     "https://gofile.io/favicon.ico",
+    "https://www.mediafire.com/favicon.ico",
+    "https://bunkr.cr/favicon.ico",
+    "https://krakenfiles.com/favicon.ico",
+    "https://workupload.com/favicon.ico",
+    "https://files.fm/favicon.ico",
+    "https://onedrive.live.com/favicon.ico",
 ];
 
 fn cache_path(dir: &Path, url: &str) -> PathBuf {
