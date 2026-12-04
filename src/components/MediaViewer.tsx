@@ -41,11 +41,12 @@ interface Props {
 const AHEAD = 3;
 const BEHIND = 1;
 
-/** What can be loaded ahead: files on disk, and files the site serves
- * directly (not host pages such as MEGA or RedGifs links). */
+/** What can be loaded ahead: pictures on disk, and pictures and videos the
+ * site serves directly (not host pages such as MEGA or RedGifs links).
+ * Videos on disk start at once anyway. */
 function preloadable(it: ViewerItem): boolean {
   if (it.kind !== "image" && it.kind !== "video") return false;
-  if (it.localId != null) return true;
+  if (it.localId != null) return it.kind === "image";
   const host = externalHost(it.src);
   return !host || host === "catbox";
 }
@@ -228,7 +229,9 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
       <div className="viewer-preload" aria-hidden>
         {preload.map((it) =>
           it.kind === "video" ? (
-            <video key={it.src} src={it.src} preload="auto" muted playsInline />
+            // Only the start of a video (its header and first frames), not
+            // the whole file: enough to start playing straight away.
+            <video key={it.src} src={it.src} preload="metadata" muted playsInline />
           ) : (
             <img key={it.src} src={it.src} alt="" decoding="async" />
           ),
