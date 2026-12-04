@@ -33,6 +33,8 @@ struct Job {
     url: String,
     dest: PathBuf,
     sha256: Option<String>,
+    /// The MD5 the host gave (Gofile), or the one worked out earlier.
+    md5: Option<String>,
     attempts: i64,
     site: String,
     service: String,
@@ -366,7 +368,7 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
         .query_row(
             "UPDATE downloads SET status = 'active', updated_at = ?1, via = ?3
              WHERE id = ?2 AND status = 'queued'
-             RETURNING id, url, dest, sha256, attempts, site, service, creator_id, post_id, name",
+             RETURNING id, url, dest, sha256, attempts, site, service, creator_id, post_id, name, md5",
             params![now(), id, via_site],
             |r| {
                 Ok(Job {
@@ -380,6 +382,7 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
                     creator_id: r.get(7)?,
                     post_id: r.get(8)?,
                     name: r.get(9)?,
+                    md5: r.get(10)?,
                     via: None,
                 })
             },
@@ -708,7 +711,29 @@ fn part_path(dest: &Path) -> PathBuf {
     PathBuf::from(p)
 }
 
-async fn hash_file(path: &Path, hasher: &mut Sha256) -> Result<()> {
+/// A file's SHA-256 and MD5, worked out as it downloads.
+#[derive(Clone, Default)]
+struct Hashes {
+    sha: Sha256,
+    md5: md5::Md5,
+}
+
+impl Hashes {
+    fn update(&mut self, b: &[u8]) {
+        self.sha.update(b);
+        self.md5.update(b);
+    }
+
+    /// (SHA-256, MD5) as lower-case hex.
+    fn finish(self) -> (String, String) {
+        (
+            hex::encode(self.sha.finalize()),
+            hex::encode(self.md5.finalize()),
+        )
+    }
+}
+
+async fn hash_file(path: &Path, hasher: &mut Hashes) -> Result<()> {
     let mut f = tokio::fs::File::open(path).await?;
     let mut buf = vec![0u8; 1 << 20];
     loop {
@@ -964,7 +989,7 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
         return run_external(core, job, cancel).await;
     }
     let part = part_path(&job.dest);
-    let mut hasher = job.sha256.as_ref().map(|_| Sha256::new());
+    let mut hasher = Hashes::default();
     // How many bytes of the .part file `hasher` has seen.
     let mut hashed: u64 = 0;
     let mut stalls: u32 = 0;
@@ -1028,13 +1053,11 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
                 .and_then(|v| v.rsplit('/').next())
                 .and_then(|n| n.trim().parse::<u64>().ok());
             if full == Some(start) {
-                if let Some(h) = hasher.as_mut() {
-                    if hashed != start {
-                        *h = Sha256::new();
-                        hash_file(&part, h).await?;
-                    }
+                if hashed != start {
+                    hasher = Hashes::default();
+                    hash_file(&part, &mut hasher).await?;
                 }
-                return finalize(job, &part, hasher).await;
+                return finalize(core, job, &part, hasher).await;
             }
             log::info!(
                 "download {}: server can't resume, starting the file over",
@@ -1042,9 +1065,7 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
             );
             let _ = tokio::fs::remove_file(&part).await;
             hashed = 0;
-            if let Some(h) = hasher.as_mut() {
-                *h = Sha256::new();
-            }
+            hasher = Hashes::default();
             continue;
         }
         // Signed links (Pawchive deferred files) expire: get a fresh one once.
@@ -1078,14 +1099,12 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
         )?;
         let _ = core.app.emit("download-status", job.id);
 
-        if let Some(h) = hasher.as_mut() {
-            if hashed != start {
-                *h = Sha256::new();
-                hashed = 0;
-                if start > 0 {
-                    hash_file(&part, h).await?;
-                    hashed = start;
-                }
+        if hashed != start {
+            hasher = Hashes::default();
+            hashed = 0;
+            if start > 0 {
+                hash_file(&part, &mut hasher).await?;
+                hashed = start;
             }
         }
         let file = tokio::fs::OpenOptions::new()
@@ -1115,9 +1134,7 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
             };
             core.throttle.take(chunk.len()).await;
             out.write_all(&chunk).await?;
-            if let Some(h) = hasher.as_mut() {
-                h.update(&chunk);
-            }
+            hasher.update(&chunk);
             hashed += chunk.len() as u64;
             done += chunk.len() as i64;
             if last_emit.elapsed() >= Duration::from_millis(500) {
@@ -1154,7 +1171,7 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
             ));
         }
         let Some(reason) = dropped else {
-            return finalize(job, &part, hasher).await;
+            return finalize(core, job, &part, hasher).await;
         };
         // Dropped mid-file: reconnect and continue from where it stopped.
         if done as u64 > start {
@@ -1410,8 +1427,13 @@ async fn file_starts_with(path: &Path, bytes: &[u8]) -> bool {
 }
 
 pub(crate) fn sha256_of(path: &Path) -> std::io::Result<String> {
+    hashes_of(path).map(|(sha, _)| sha)
+}
+
+/// A file's (SHA-256, MD5).
+fn hashes_of(path: &Path) -> std::io::Result<(String, String)> {
     let mut f = std::fs::File::open(path)?;
-    let mut h = Sha256::new();
+    let mut h = Hashes::default();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let n = std::io::Read::read(&mut f, &mut buf)?;
@@ -1420,29 +1442,25 @@ pub(crate) fn sha256_of(path: &Path) -> std::io::Result<String> {
         }
         h.update(&buf[..n]);
     }
-    Ok(hex::encode(h.finalize()))
+    Ok(h.finish())
 }
 
 /// An external file is complete: keep its hash (hosts don't give one), and
 /// drop it if the post already has the same file from another host.
 async fn finish_external(core: &Core, job: &Job, part: &Path) -> Result<()> {
-    finalize(job, part, None).await?;
+    tokio::fs::rename(part, &job.dest).await?;
     let dest = job.dest.clone();
-    let sha = tokio::task::spawn_blocking(move || sha256_of(&dest))
+    let (sha, md5) = tokio::task::spawn_blocking(move || hashes_of(&dest))
         .await
         .map_err(|e| Error::other(e.to_string()))??;
-    // The host told us the file's SHA-256: the download must match it.
-    if let Some(expected) = &job.sha256 {
-        if !expected.eq_ignore_ascii_case(&sha) {
-            let _ = tokio::fs::remove_file(&job.dest).await;
-            return Err(Error::other(format!(
-                "checksum mismatch (expected {expected}, got {sha})"
-            )));
-        }
+    // The host told us the file's hash: the download must match it.
+    if let Err(e) = check_hashes(job, &sha, &md5) {
+        let _ = tokio::fs::remove_file(&job.dest).await;
+        return Err(e);
     }
     core.db.conn()?.execute(
-        "UPDATE downloads SET sha256 = ?2 WHERE id = ?1",
-        params![job.id, sha],
+        "UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
+        params![job.id, sha, md5],
     )?;
     let size = std::fs::metadata(&job.dest).map(|m| m.len() as i64)?;
     let dest = job.dest.to_string_lossy().into_owned();
@@ -1472,17 +1490,32 @@ async fn finish_external(core: &Core, job: &Job, part: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn finalize(job: &Job, part: &Path, hasher: Option<Sha256>) -> Result<()> {
-    if let (Some(expected), Some(h)) = (&job.sha256, hasher) {
-        let got = hex::encode(h.finalize());
-        if !got.eq_ignore_ascii_case(expected) {
-            let _ = tokio::fs::remove_file(part).await;
-            return Err(Error::other(format!(
-                "checksum mismatch (expected {expected}, got {got})"
-            )));
-        }
+async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result<()> {
+    let (sha, md5) = hasher.finish();
+    if let Err(e) = check_hashes(job, &sha, &md5) {
+        let _ = tokio::fs::remove_file(part).await;
+        return Err(e);
     }
     tokio::fs::rename(part, &job.dest).await?;
+    // The MD5 is kept for every file (the SHA-256 stays the site's own).
+    core.db.conn()?.execute(
+        "UPDATE downloads SET md5 = ?2 WHERE id = ?1",
+        params![job.id, md5],
+    )?;
+    Ok(())
+}
+
+/// The file against the hashes its site or host gave, if any.
+fn check_hashes(job: &Job, sha: &str, md5: &str) -> Result<()> {
+    for (expected, got) in [(&job.sha256, sha), (&job.md5, md5)] {
+        if let Some(expected) = expected {
+            if !expected.eq_ignore_ascii_case(got) {
+                return Err(Error::other(format!(
+                    "checksum mismatch (expected {expected}, got {got})"
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1780,6 +1813,7 @@ mod flaky_server_tests {
                 thumb_url: None,
                 thumbhash: None,
                 sha256: Some(sha),
+                md5: None,
                 size: Some(data.len() as i64),
                 width: None,
                 height: None,
@@ -1872,6 +1906,7 @@ mod flaky_server_tests {
                 thumb_url: None,
                 thumbhash: None,
                 sha256: Some(sha),
+                md5: None,
                 size: Some(data.len() as i64),
                 width: None,
                 height: None,
@@ -1995,6 +2030,7 @@ mod library_tests {
                     thumb_url: None,
                     thumbhash: None,
                     sha256: None,
+                    md5: None,
                     size: None,
                     width: None,
                     height: None,
@@ -2572,6 +2608,7 @@ mod fallback_tests {
                 thumb_url: None,
                 thumbhash: None,
                 sha256: None,
+                md5: None,
                 size: Some(50 * 1024),
                 width: None,
                 height: None,

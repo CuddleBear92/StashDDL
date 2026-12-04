@@ -234,6 +234,9 @@ pub struct MediaFile {
     pub thumb_url: Option<String>,
     pub thumbhash: Option<String>,
     pub sha256: Option<String>,
+    /// The file's MD5, when the host gives one (Gofile) or once downloaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub md5: Option<String>,
     pub size: Option<i64>,
     pub width: Option<i64>,
     pub height: Option<i64>,

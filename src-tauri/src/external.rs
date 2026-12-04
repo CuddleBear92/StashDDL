@@ -131,6 +131,9 @@ pub struct ExtFile {
     /// the download is checked against it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// The file's MD5, when the host gives one (Gofile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub md5: Option<String>,
 }
 
 static HREF: LazyLock<Regex> =
@@ -455,6 +458,7 @@ async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec
                 size,
                 host,
                 sha256: None,
+                md5: None,
             }]
         }
         _ => {
@@ -465,6 +469,7 @@ async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec
                 size,
                 host,
                 sha256: None,
+                md5: None,
             }]
         }
     };
@@ -476,12 +481,13 @@ pub fn dedupe(mut files: Vec<ExtFile>) -> Vec<ExtFile> {
     files.sort_by_key(|f| f.host.rank());
     let mut out: Vec<ExtFile> = Vec::new();
     for f in files {
-        // The same file: the same SHA-256, or else the same size.
-        let same = match &f.sha256 {
-            Some(h) if out.iter().any(|o| o.sha256.as_ref() == Some(h)) => {
-                out.iter_mut().find(|o| o.sha256.as_ref() == Some(h))
-            }
-            _ => f
+        // The same file: the same SHA-256 or MD5, or else the same size.
+        let by_hash = out
+            .iter()
+            .position(|o| f.same_hash(o.sha256.as_deref(), o.md5.as_deref()));
+        let same = match by_hash {
+            Some(i) => out.get_mut(i),
+            None => f
                 .size
                 .filter(|s| *s > 0)
                 .and_then(|s| out.iter_mut().find(|o| o.size == Some(s))),
@@ -889,6 +895,7 @@ fn gofile_file(code: &str, f: &Value) -> Option<ExtFile> {
         size: f["size"].as_i64(),
         host: Host::Gofile,
         sha256: None,
+        md5: md5_hex(&f["md5"]),
     })
 }
 
@@ -1236,6 +1243,7 @@ fn gdrive_folder<'a>(
                     size: None,
                     host: Host::GoogleDrive,
                     sha256: None,
+                    md5: None,
                 });
             }
         }
@@ -1282,6 +1290,7 @@ async fn pixeldrain_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
                         size: f["size"].as_i64(),
                         host: Host::Pixeldrain,
                         sha256: sha256_hex(&f["hash_sha256"]),
+                        md5: None,
                     })
                 })
                 .collect()
@@ -1320,14 +1329,34 @@ async fn pixeldrain_file(http: &Http, link: &str) -> Result<ExtFile> {
         size: f["size"].as_i64(),
         host: Host::Pixeldrain,
         sha256: sha256_hex(&f["hash_sha256"]),
+        md5: None,
     })
 }
 
 /// A SHA-256 a host sent, as lower-case hex (anything else is ignored).
 pub(crate) fn sha256_hex(v: &Value) -> Option<String> {
+    hex_of_len(v, 64)
+}
+
+/// An MD5 a host sent, as lower-case hex (anything else is ignored).
+pub(crate) fn md5_hex(v: &Value) -> Option<String> {
+    hex_of_len(v, 32)
+}
+
+fn hex_of_len(v: &Value, len: usize) -> Option<String> {
     v.as_str()
-        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|h| h.len() == len && h.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(str::to_ascii_lowercase)
+}
+
+impl ExtFile {
+    /// The same file as `o` by a hash both hosts gave.
+    pub fn same_hash(&self, sha256: Option<&str>, md5: Option<&str>) -> bool {
+        let eq = |a: Option<&str>, b: Option<&str>| {
+            a.zip(b).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        };
+        eq(self.sha256.as_deref(), sha256) || eq(self.md5.as_deref(), md5)
+    }
 }
 
 /// Host key for the Pixeldrain API key in `host_accounts`.
@@ -1460,6 +1489,7 @@ async fn mega_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
             size: Some(n.size() as i64),
             host: Host::Mega,
             sha256: None,
+            md5: None,
         });
         if out.len() >= 1000 {
             break;
@@ -1798,6 +1828,7 @@ mod tests {
             size,
             host,
             sha256: None,
+            md5: None,
         };
         let out = dedupe(vec![
             f("https://mega.nz/file/a#b", Some(100), Host::Mega),
@@ -1823,16 +1854,30 @@ mod tests {
         let hashed = dedupe(vec![
             ExtFile {
                 sha256: sha256_hex(&Value::String(h.clone())),
+                md5: None,
                 ..f("https://www.mediafire.com/file/q", None, Host::Mediafire)
             },
             ExtFile {
                 sha256: sha256_hex(&Value::String(h.to_lowercase())),
+                md5: None,
                 ..f("https://pixeldrain.com/u/y", Some(5), Host::Pixeldrain)
             },
         ]);
         assert_eq!(hashed.len(), 1);
         assert_eq!(hashed[0].url, "https://pixeldrain.com/u/y");
         assert_eq!(sha256_hex(&Value::String("abc".into())), None);
+        let m = "0123456789abcdef".repeat(2);
+        let by_md5 = dedupe(vec![
+            ExtFile {
+                md5: md5_hex(&Value::String(m.clone())),
+                ..f("https://gofile.io/d/a#1", None, Host::Gofile)
+            },
+            ExtFile {
+                md5: md5_hex(&Value::String(m.to_uppercase())),
+                ..f("https://gofile.io/d/b#2", None, Host::Gofile)
+            },
+        ]);
+        assert_eq!(by_md5.len(), 1);
         // catbox's made-up name gives way to the name on another host.
         let named = dedupe(vec![
             ExtFile {

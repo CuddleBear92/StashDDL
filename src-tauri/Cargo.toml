@@ -48,6 +48,7 @@ unrar = "0.5"
 zip = "9"
 sevenz-rust2 = { version = "0.27", features = ["deflate"] }
 fs4 = { version = "1", default-features = false, features = ["sync"] }
+md-5 = "0.11"
 
 [profile.release]
 # Thin LTO over 16 codegen units halves release build time (CI builds every

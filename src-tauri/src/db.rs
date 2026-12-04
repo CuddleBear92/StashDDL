@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -105,6 +105,12 @@ impl Db {
             // v8: downloads.via, the site a file came from when another
             // site's copy of the post was used (load sharing).
             add_column_if_missing(&conn, "downloads", "via")?;
+        }
+        if version < 9 {
+            // v9: each file's MD5 (given by Gofile, else worked out on
+            // download).
+            add_column_if_missing(&conn, "downloads", "md5")?;
+            add_column_if_missing(&conn, "library_files", "md5")?;
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;

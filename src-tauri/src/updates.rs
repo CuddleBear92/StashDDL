@@ -393,6 +393,7 @@ mod gate_tests {
             thumb_url: None,
             thumbhash: None,
             sha256: None,
+            md5: None,
             size: Some(1 << 20),
             width: None,
             height: None,

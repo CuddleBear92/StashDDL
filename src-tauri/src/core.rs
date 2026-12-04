@@ -1980,10 +1980,11 @@ impl Core {
             params![download_id, format!("Same file as “{shown}”, already in this post; not kept twice."), size, now()],
         )?;
         conn.execute(
-            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at)
-             SELECT site, service, creator_id, post_id, url, ?2, name, sha256, ?3, ?4 FROM downloads WHERE id = ?1
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, md5)
+             SELECT site, service, creator_id, post_id, url, ?2, name, sha256, ?3, ?4, md5 FROM downloads WHERE id = ?1
              ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
-               dest = excluded.dest, sha256 = excluded.sha256, size = excluded.size, completed_at = excluded.completed_at",
+               dest = excluded.dest, sha256 = excluded.sha256, size = excluded.size, completed_at = excluded.completed_at,
+               md5 = COALESCE(excluded.md5, md5)",
             params![download_id, existing, size, now()],
         )?;
         drop(conn);
@@ -2604,8 +2605,8 @@ impl Core {
             let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO downloads
                    (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, sha256, total_bytes,
-                    status, priority, created_at, updated_at, fallbacks)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15)",
+                    status, priority, created_at, updated_at, fallbacks, md5)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15, ?16)",
             )?;
             // An existing entry for this file: retry it unless it's running,
             // waiting, or genuinely done (file still on disk).
@@ -2649,7 +2650,8 @@ impl Core {
                     priority,
                     now(),
                     (!f.alternates.is_empty())
-                        .then(|| serde_json::to_string(&f.alternates).unwrap_or_default())
+                        .then(|| serde_json::to_string(&f.alternates).unwrap_or_default()),
+                    f.md5,
                 ])?;
                 if on_disk {
                     tx.execute(
@@ -2710,8 +2712,8 @@ impl Core {
         let mut insert = conn.prepare_cached(
             "INSERT OR IGNORE INTO downloads
                (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, sha256, total_bytes,
-                status, priority, created_at, updated_at, revision)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?13, ?13, ?14)",
+                status, priority, created_at, updated_at, revision, md5)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?13, ?13, ?14, ?15)",
         )?;
         let mut requeue = conn.prepare_cached(
             "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0, error = NULL,
@@ -2748,7 +2750,8 @@ impl Core {
                     f.size,
                     priority,
                     now(),
-                    r.id
+                    r.id,
+                    f.md5,
                 ])?;
                 added += if n > 0 {
                     n
@@ -2995,7 +2998,7 @@ impl Core {
                 // host's name for it); `savedAs` is the name on disk.
                 "name": f.name, "savedAs": paths::file_name(&s, post, f, i, post.files.len()),
                 "url": f.url, "host": crate::external::detect(&f.url).map(|h| h.label()),
-                "sha256": f.sha256, "size": f.size,
+                "sha256": f.sha256, "md5": f.md5, "size": f.size,
                 "width": f.width, "height": f.height, "durationMs": f.duration_ms,
             })).collect::<Vec<_>>(),
             "savedBy": concat!("StashDDL ", env!("CARGO_PKG_VERSION")),
@@ -3341,13 +3344,13 @@ impl Core {
     pub fn record_in_library(&self, download_id: i64) -> Result<()> {
         let conn = self.db.conn()?;
         conn.execute(
-            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, quality, original_url, revision)
-             SELECT site, service, creator_id, post_id, url, dest, name, sha256, total_bytes, ?2, quality, original_url, revision
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, quality, original_url, revision, md5)
+             SELECT site, service, creator_id, post_id, url, dest, name, sha256, total_bytes, ?2, quality, original_url, revision, md5
              FROM downloads WHERE id = ?1
              ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
                dest = excluded.dest, name = excluded.name, sha256 = excluded.sha256, size = excluded.size,
                completed_at = excluded.completed_at, quality = excluded.quality, original_url = excluded.original_url,
-               revision = excluded.revision",
+               revision = excluded.revision, md5 = excluded.md5",
             params![download_id, now()],
         )?;
         let row: Option<(String, String, String, String, String, Option<String>)> = conn
@@ -5124,6 +5127,7 @@ mod favorites_tests {
             thumb_url: None,
             thumbhash: None,
             sha256: None,
+            md5: None,
             size: Some(1000),
             width: None,
             height: None,
@@ -5382,17 +5386,13 @@ mod metadata_password_tests {
 }
 
 /// Add files a post links to on other hosts to its file list, leaving out
-/// ones the post already has (same URL, same SHA-256, or exactly the same
-/// size).
+/// ones the post already has (same URL, same SHA-256 or MD5, or exactly the
+/// same size).
 pub(crate) fn merge_external_files(p: &mut Post, found: Vec<crate::external::ExtFile>) {
     for f in crate::external::dedupe(found) {
         if p.files.iter().any(|x| {
             x.url == f.url
-                || (f.sha256.is_some()
-                    && x.sha256
-                        .as_deref()
-                        .zip(f.sha256.as_deref())
-                        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)))
+                || f.same_hash(x.sha256.as_deref(), x.md5.as_deref())
                 || (f.size.is_some_and(|s| s > 0) && x.size == f.size)
         }) {
             continue;
@@ -5405,6 +5405,7 @@ pub(crate) fn merge_external_files(p: &mut Post, found: Vec<crate::external::Ext
             thumb_url: None,
             thumbhash: None,
             sha256: f.sha256,
+            md5: f.md5,
             size: f.size,
             width: None,
             height: None,

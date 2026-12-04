@@ -326,6 +326,7 @@ fn mediafire_file(f: &Value) -> Option<ExtFile> {
         host: Host::Mediafire,
         // MediaFire's `hash` is the file's SHA-256.
         sha256: crate::external::sha256_hex(&f["hash"]),
+        md5: None,
     })
 }
 
@@ -491,6 +492,7 @@ fn bunkr_album_files(page: &str) -> Vec<ExtFile> {
                     .or_else(|| f["size"].as_str().and_then(|s| s.parse().ok())),
                 host: Host::Bunkr,
                 sha256: None,
+                md5: None,
             })
         })
         .collect()
@@ -514,6 +516,7 @@ async fn bunkr_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
         size,
         host: Host::Bunkr,
         sha256: None,
+        md5: None,
     }])
 }
 
@@ -639,6 +642,7 @@ async fn krakenfiles_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
             .or_else(|| v["size"].as_str().and_then(size_text)),
         host: Host::Krakenfiles,
         sha256: None,
+        md5: None,
     }])
 }
 
@@ -904,6 +908,7 @@ fn workupload_archive_files(page: &str) -> Vec<ExtFile> {
             size,
             host: Host::Workupload,
             sha256: None,
+            md5: None,
         });
     }
     out
@@ -944,6 +949,7 @@ async fn workupload_list(http: &Http, link: &str, passwords: &[String]) -> Resul
         size,
         host: Host::Workupload,
         sha256: None,
+        md5: None,
     }])
 }
 
@@ -1028,6 +1034,7 @@ fn filesfm_items(page: &str) -> (Vec<ExtFile>, Vec<String>) {
             size: SIZE.captures(row).and_then(|c| size_text(&c[1])),
             host: Host::FilesFm,
             sha256: None,
+            md5: None,
         });
     }
     let mut folders: Vec<String> = Vec::new();
@@ -1146,6 +1153,7 @@ async fn filesfm_list(http: &Http, link: &str, passwords: &[String]) -> Result<V
             size,
             host: Host::FilesFm,
             sha256: None,
+            md5: None,
         }]);
     };
     let mut out: Vec<ExtFile> = Vec::new();
@@ -1320,6 +1328,7 @@ fn onedrive_file(link: &str, item: &Value, root_is_file: bool) -> Option<ExtFile
         size: item["size"].as_i64(),
         host: Host::OneDrive,
         sha256: crate::external::sha256_hex(&item["file"]["hashes"]["sha256Hash"]),
+        md5: None,
     })
 }
 

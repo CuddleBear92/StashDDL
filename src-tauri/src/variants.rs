@@ -148,6 +148,7 @@ mod tests {
             thumb_url: None,
             thumbhash: None,
             sha256: None,
+            md5: None,
             size: None,
             width: None,
             height: None,
