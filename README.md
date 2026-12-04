@@ -160,8 +160,9 @@ a location you choose.
   is downloaded once, from the most direct host: files of equal size are matched before download,
   a download whose first megabyte matches a file the post already has is stopped, and finished
   files are compared by SHA-256 (a copy is never kept twice). catbox and RedGifs replace file names with made-up ones, so such a file takes
-  the real name from the same file on MEGA, Google Drive or another host when there is one. Hosts rarely give hashes, so each
-  external file's SHA-256 is worked out after download and stored; `post.json` keeps each file's
+  the real name from the same file on MEGA, Google Drive or another host when there is one. Pixeldrain, MediaFire and OneDrive
+  give each file's SHA-256: such files are matched by it before download and the download is
+  checked against it. For other hosts the SHA-256 is worked out after download and stored; `post.json` keeps each file's
   own name, its host and its name on disk. MEGA files show MEGA's own preview picture before
   they're downloaded, and RedGifs videos their poster frame (they also stream in the viewer), and the Downloads page shows each file's source (site or file host) by its
   icon. Switch off in Settings.

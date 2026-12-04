@@ -324,6 +324,8 @@ fn mediafire_file(f: &Value) -> Option<ExtFile> {
             .as_i64()
             .or_else(|| f["size"].as_str().and_then(|s| s.parse().ok())),
         host: Host::Mediafire,
+        // MediaFire's `hash` is the file's SHA-256.
+        sha256: crate::external::sha256_hex(&f["hash"]),
     })
 }
 
@@ -488,6 +490,7 @@ fn bunkr_album_files(page: &str) -> Vec<ExtFile> {
                     .as_i64()
                     .or_else(|| f["size"].as_str().and_then(|s| s.parse().ok())),
                 host: Host::Bunkr,
+                sha256: None,
             })
         })
         .collect()
@@ -510,6 +513,7 @@ async fn bunkr_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
         name,
         size,
         host: Host::Bunkr,
+        sha256: None,
     }])
 }
 
@@ -634,6 +638,7 @@ async fn krakenfiles_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
             .as_i64()
             .or_else(|| v["size"].as_str().and_then(size_text)),
         host: Host::Krakenfiles,
+        sha256: None,
     }])
 }
 
@@ -898,6 +903,7 @@ fn workupload_archive_files(page: &str) -> Vec<ExtFile> {
             name,
             size,
             host: Host::Workupload,
+            sha256: None,
         });
     }
     out
@@ -937,6 +943,7 @@ async fn workupload_list(http: &Http, link: &str, passwords: &[String]) -> Resul
         name: name.unwrap_or(id),
         size,
         host: Host::Workupload,
+        sha256: None,
     }])
 }
 
@@ -1020,6 +1027,7 @@ fn filesfm_items(page: &str) -> (Vec<ExtFile>, Vec<String>) {
             name,
             size: SIZE.captures(row).and_then(|c| size_text(&c[1])),
             host: Host::FilesFm,
+            sha256: None,
         });
     }
     let mut folders: Vec<String> = Vec::new();
@@ -1137,6 +1145,7 @@ async fn filesfm_list(http: &Http, link: &str, passwords: &[String]) -> Result<V
             name,
             size,
             host: Host::FilesFm,
+            sha256: None,
         }]);
     };
     let mut out: Vec<ExtFile> = Vec::new();
@@ -1310,6 +1319,7 @@ fn onedrive_file(link: &str, item: &Value, root_is_file: bool) -> Option<ExtFile
         name: item["name"].as_str()?.to_string(),
         size: item["size"].as_i64(),
         host: Host::OneDrive,
+        sha256: crate::external::sha256_hex(&item["file"]["hashes"]["sha256Hash"]),
     })
 }
 

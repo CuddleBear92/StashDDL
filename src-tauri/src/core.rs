@@ -5382,13 +5382,19 @@ mod metadata_password_tests {
 }
 
 /// Add files a post links to on other hosts to its file list, leaving out
-/// ones the post already has (same URL, or exactly the same size).
+/// ones the post already has (same URL, same SHA-256, or exactly the same
+/// size).
 pub(crate) fn merge_external_files(p: &mut Post, found: Vec<crate::external::ExtFile>) {
     for f in crate::external::dedupe(found) {
-        if p.files
-            .iter()
-            .any(|x| x.url == f.url || (f.size.is_some_and(|s| s > 0) && x.size == f.size))
-        {
+        if p.files.iter().any(|x| {
+            x.url == f.url
+                || (f.sha256.is_some()
+                    && x.sha256
+                        .as_deref()
+                        .zip(f.sha256.as_deref())
+                        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)))
+                || (f.size.is_some_and(|s| s > 0) && x.size == f.size)
+        }) {
             continue;
         }
         p.files.push(MediaFile {
@@ -5398,7 +5404,7 @@ pub(crate) fn merge_external_files(p: &mut Post, found: Vec<crate::external::Ext
             name: f.name,
             thumb_url: None,
             thumbhash: None,
-            sha256: None,
+            sha256: f.sha256,
             size: f.size,
             width: None,
             height: None,

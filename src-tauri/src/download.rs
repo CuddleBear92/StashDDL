@@ -1431,6 +1431,15 @@ async fn finish_external(core: &Core, job: &Job, part: &Path) -> Result<()> {
     let sha = tokio::task::spawn_blocking(move || sha256_of(&dest))
         .await
         .map_err(|e| Error::other(e.to_string()))??;
+    // The host told us the file's SHA-256: the download must match it.
+    if let Some(expected) = &job.sha256 {
+        if !expected.eq_ignore_ascii_case(&sha) {
+            let _ = tokio::fs::remove_file(&job.dest).await;
+            return Err(Error::other(format!(
+                "checksum mismatch (expected {expected}, got {sha})"
+            )));
+        }
+    }
     core.db.conn()?.execute(
         "UPDATE downloads SET sha256 = ?2 WHERE id = ?1",
         params![job.id, sha],

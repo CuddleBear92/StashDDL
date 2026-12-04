@@ -126,6 +126,11 @@ pub struct ExtFile {
     pub name: String,
     pub size: Option<i64>,
     pub host: Host,
+    /// The file's SHA-256 when the host gives one (pixeldrain, MediaFire,
+    /// OneDrive): files already on disk are skipped before downloading, and
+    /// the download is checked against it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 static HREF: LazyLock<Regex> =
@@ -425,6 +430,7 @@ async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec
         Host::Mega => mega_list(http, link).await?,
         Host::GoogleDrive if link.contains("/folders/") => gdrive_folder(http, link, 0).await?,
         Host::Pixeldrain if link.contains("/l/") => pixeldrain_list(http, link).await?,
+        Host::Pixeldrain => vec![pixeldrain_file(http, link).await?],
         Host::Gofile => gofile_list(http, link, passwords).await?,
         h @ (Host::Mediafire
         | Host::Bunkr
@@ -448,6 +454,7 @@ async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec
                 name,
                 size,
                 host,
+                sha256: None,
             }]
         }
         _ => {
@@ -457,6 +464,7 @@ async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec
                 name,
                 size,
                 host,
+                sha256: None,
             }]
         }
     };
@@ -468,10 +476,16 @@ pub fn dedupe(mut files: Vec<ExtFile>) -> Vec<ExtFile> {
     files.sort_by_key(|f| f.host.rank());
     let mut out: Vec<ExtFile> = Vec::new();
     for f in files {
-        let same = f
-            .size
-            .filter(|s| *s > 0)
-            .and_then(|s| out.iter_mut().find(|o| o.size == Some(s)));
+        // The same file: the same SHA-256, or else the same size.
+        let same = match &f.sha256 {
+            Some(h) if out.iter().any(|o| o.sha256.as_ref() == Some(h)) => {
+                out.iter_mut().find(|o| o.sha256.as_ref() == Some(h))
+            }
+            _ => f
+                .size
+                .filter(|s| *s > 0)
+                .and_then(|s| out.iter_mut().find(|o| o.size == Some(s))),
+        };
         if let Some(kept) = same {
             // The kept copy takes the real name when its host made one up.
             if kept.host.generated_names() && !f.host.generated_names() {
@@ -874,6 +888,7 @@ fn gofile_file(code: &str, f: &Value) -> Option<ExtFile> {
         name: f["name"].as_str()?.to_string(),
         size: f["size"].as_i64(),
         host: Host::Gofile,
+        sha256: None,
     })
 }
 
@@ -1220,6 +1235,7 @@ fn gdrive_folder<'a>(
                     name,
                     size: None,
                     host: Host::GoogleDrive,
+                    sha256: None,
                 });
             }
         }
@@ -1265,11 +1281,53 @@ async fn pixeldrain_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
                         name: f["name"].as_str()?.to_string(),
                         size: f["size"].as_i64(),
                         host: Host::Pixeldrain,
+                        sha256: sha256_hex(&f["hash_sha256"]),
                     })
                 })
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// A single Pixeldrain file, from its info (which has the file's SHA-256).
+async fn pixeldrain_file(http: &Http, link: &str) -> Result<ExtFile> {
+    let id = link
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    let resp = pixeldrain_get(
+        http,
+        &format!("https://pixeldrain.com/api/file/{id}/info"),
+        None,
+    )
+    .send()
+    .await?;
+    if resp.status().as_u16() == 404 {
+        return Err(Error::other("the file was removed from Pixeldrain"));
+    }
+    let f: Value = resp.error_for_status()?.json().await?;
+    Ok(ExtFile {
+        url: format!("https://pixeldrain.com/u/{id}"),
+        name: f["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(id)
+            .to_string(),
+        size: f["size"].as_i64(),
+        host: Host::Pixeldrain,
+        sha256: sha256_hex(&f["hash_sha256"]),
+    })
+}
+
+/// A SHA-256 a host sent, as lower-case hex (anything else is ignored).
+pub(crate) fn sha256_hex(v: &Value) -> Option<String> {
+    v.as_str()
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
 }
 
 /// Host key for the Pixeldrain API key in `host_accounts`.
@@ -1401,6 +1459,7 @@ async fn mega_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
             name: n.name().to_string(),
             size: Some(n.size() as i64),
             host: Host::Mega,
+            sha256: None,
         });
         if out.len() >= 1000 {
             break;
@@ -1738,6 +1797,7 @@ mod tests {
             name: "x.mp4".into(),
             size,
             host,
+            sha256: None,
         };
         let out = dedupe(vec![
             f("https://mega.nz/file/a#b", Some(100), Host::Mega),
@@ -1758,6 +1818,21 @@ mod tests {
                 "https://drive.google.com/file/d/aaaaaaaaaaaa"
             ]
         );
+        // The same SHA-256 is the same file, with or without a size.
+        let h = "AB".repeat(32);
+        let hashed = dedupe(vec![
+            ExtFile {
+                sha256: sha256_hex(&Value::String(h.clone())),
+                ..f("https://www.mediafire.com/file/q", None, Host::Mediafire)
+            },
+            ExtFile {
+                sha256: sha256_hex(&Value::String(h.to_lowercase())),
+                ..f("https://pixeldrain.com/u/y", Some(5), Host::Pixeldrain)
+            },
+        ]);
+        assert_eq!(hashed.len(), 1);
+        assert_eq!(hashed[0].url, "https://pixeldrain.com/u/y");
+        assert_eq!(sha256_hex(&Value::String("abc".into())), None);
         // catbox's made-up name gives way to the name on another host.
         let named = dedupe(vec![
             ExtFile {
