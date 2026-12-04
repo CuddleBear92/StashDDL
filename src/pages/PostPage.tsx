@@ -9,7 +9,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type LocalFile, type MediaFile, type PostNav } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
-import { formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
+import { cached, formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
+import { LoopVideo } from "../components/LoopVideo";
 import { useTauriEvent } from "../lib/events";
 import { sanitizePostHtml } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
@@ -102,6 +103,13 @@ export function PostPage() {
   });
 
   const post = useQuery({ queryKey: ["post", site, service, creatorId, postId], queryFn: () => api.post(r, postId) });
+  // The creator's name while a post loads (same query as the creator page,
+  // so it's usually cached already).
+  const creatorInfo = useQuery({
+    queryKey: ["creator", site, service, creatorId],
+    queryFn: () => api.creator(r),
+    staleTime: 600_000,
+  });
   const states = useQuery({
     queryKey: ["postStates", site, service, creatorId, "single", postId],
     queryFn: () => api.postStates(r, [postId]),
@@ -292,7 +300,7 @@ export function PostPage() {
         onClick={() => setViewing(i)}
         title={g.skipReason}
       >
-        <FileThumb f={thumbFile(g)} src={previewSrc(g)} />
+        <FileThumb f={thumbFile(g)} src={previewSrc(g)} play={!!g.local && g.file.kind === "video"} />
         {sourceBadge(g)}
         {g.local &&
           (g.local.quality ? (
@@ -341,7 +349,7 @@ export function PostPage() {
             goUp(creatorPath, (from) => from.split("?")[0] === creatorPath);
           }}
         >
-          ← {p?.creatorName ?? creatorId}
+          ← {p?.creatorName ?? (creatorInfo.data?.displayName || creatorInfo.data?.name || creatorId)}
         </Link>
         <div className="row gap">
           {/* The API's "prev" is the newer post. */}
@@ -425,7 +433,7 @@ export function PostPage() {
                   onClick={() => setViewing(i)}
                   title={g.file.name}
                 >
-                  <FeaturedFile f={thumbFile(g)} src={previewSrc(g)}>
+                  <FeaturedFile f={thumbFile(g)} src={previewSrc(g)} play={!!g.local && g.file.kind === "video"}>
                     {sourceBadge(g)}
                     {g.local && <span className="badge ok local-badge">✓ local</span>}
                   </FeaturedFile>
@@ -498,12 +506,13 @@ export function PostPage() {
 }
 
 /** A file of a featured (few-file) post, shown large. */
-function FeaturedFile({ f, src, children }: { f: MediaFile; src: string | null; children?: React.ReactNode }) {
+function FeaturedFile({ f, src, play, children }: { f: MediaFile; src: string | null; play?: boolean; children?: React.ReactNode }) {
   const picture = useHostPicture(f, src);
   return (
     <FeatureMedia
       full={f.kind === "image" ? src : null}
-      videoSrc={f.kind === "video" && !f.thumbUrl ? src : null}
+      videoSrc={f.kind === "video" && (play || !f.thumbUrl) ? src : null}
+      play={play}
       thumb={f.thumbUrl ?? picture}
       thumbhash={f.thumbhash}
       width={f.width}
@@ -531,9 +540,16 @@ function useHostPicture(f: MediaFile, src: string | null): string | null {
 
 /** A gallery tile's picture: the site's thumbnail, else the file itself
  * (a video shows a frame from near its start). */
-function FileThumb({ f, src }: { f: MediaFile; src: string | null }) {
+function FileThumb({ f, src, play }: { f: MediaFile; src: string | null; play?: boolean }) {
   const icon = <FileIcon name={f.name} kind={f.kind} />;
   const picture = useHostPicture(f, src);
+  // Downloaded videos play muted in the tile.
+  if (play && src)
+    return (
+      <div className="thumb playing">
+        <LoopVideo src={src} poster={cached(f.thumbUrl)} />
+      </div>
+    );
   if (f.thumbUrl) return <Thumb url={f.thumbUrl} thumbhash={f.thumbhash} fallback={icon} />;
   if (picture) return <Thumb url={picture} direct thumbhash={f.thumbhash} fallback={icon} />;
   if (src && f.kind === "image") return <Thumb url={src} direct thumbhash={f.thumbhash} fallback={icon} />;

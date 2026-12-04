@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { cached, thumbhashUrl } from "../lib/media";
+import { LoopVideo } from "./LoopVideo";
 
 interface Props {
   /** Full-size image (images only); videos show their thumbnail. */
@@ -11,6 +12,8 @@ interface Props {
   video?: boolean;
   /** For a video without a thumbnail: the video itself, showing an early frame. */
   videoSrc?: string | null;
+  /** Play `videoSrc` muted on a loop (a downloaded video). */
+  play?: boolean;
   /** Badges drawn over the corner. */
   children?: React.ReactNode;
 }
@@ -20,7 +23,7 @@ interface Props {
  * image over it once loaded, in a frame shaped like the picture and no taller
  * than the window.
  */
-export function FeatureMedia({ full, thumb, thumbhash, width, height, video, videoSrc, children }: Props) {
+export function FeatureMedia({ full, thumb, thumbhash, width, height, video, videoSrc, play, children }: Props) {
   const [ratio, setRatio] = useState<number | null>(width && height ? width / height : null);
   const [fullLoaded, setFullLoaded] = useState(false);
   const [thumbFailed, setThumbFailed] = useState(false);
@@ -41,7 +44,7 @@ export function FeatureMedia({ full, thumb, thumbhash, width, height, video, vid
         backgroundImage: placeholder ? `url(${placeholder})` : undefined,
       }}
     >
-      {thumb && !thumbFailed && !fullLoaded && (
+      {thumb && !thumbFailed && !fullLoaded && !(play && videoSrc) && (
         <img src={thumb.startsWith("data:") ? thumb : cached(thumb)} alt="" draggable={false} onLoad={learn} onError={() => setThumbFailed(true)} />
       )}
       {!video && full && (
@@ -56,7 +59,10 @@ export function FeatureMedia({ full, thumb, thumbhash, width, height, video, vid
           }}
         />
       )}
-      {video && videoSrc && (
+      {video && videoSrc && play && (
+        <LoopVideo src={videoSrc} poster={thumb && !thumb.startsWith("data:") ? cached(thumb) : thumb ?? undefined} onRatio={(x) => !ratio && setRatio(x)} />
+      )}
+      {video && videoSrc && !play && (
         <video
           src={`${videoSrc}#t=1`}
           preload="metadata"
@@ -68,7 +74,7 @@ export function FeatureMedia({ full, thumb, thumbhash, width, height, video, vid
           }}
         />
       )}
-      {video && <span className="feature-play">▶</span>}
+      {video && !play && <span className="feature-play">▶</span>}
       {children}
     </div>
   );

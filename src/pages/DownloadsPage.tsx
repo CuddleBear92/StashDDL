@@ -179,7 +179,10 @@ function Row({
           )}
         </div>
         <div className="muted small ellipsis">
-          {r.creatorName} ·{" "}
+          <Link to={`/c/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}`} title="Open this creator's page">
+            {r.creatorName}
+          </Link>{" "}
+          ·{" "}
           <Link to={`/p/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}/${encodeURIComponent(r.postId)}`}>
             {r.postTitle ?? r.postId}
           </Link>

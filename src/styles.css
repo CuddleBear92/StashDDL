@@ -454,3 +454,5 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .toolbar .search { min-width: 0; width: 220px; flex: none; transition: width .15s; padding-right: 28px; }
 .toolbar .search:focus, .toolbar .search.has-value { width: 340px; }
 .search-wrap .search-clear { position: absolute; right: 4px; }
+/* Downloaded videos play in their tile: no ▶ over them. */
+.gallery-item.kind-video .thumb.playing::after { content: none; }
