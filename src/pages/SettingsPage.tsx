@@ -284,6 +284,20 @@ export function SettingsPage() {
           On creator pages and feeds, a post whose video is on disk shows the video playing muted instead of its
           thumbnail. Only the cards on screen play, but each one is a full-size video, so this needs a capable computer.
         </p>
+        <label>
+          Most videos playing at once
+          <input
+            type="number"
+            min={0}
+            value={s.cardVideosMax}
+            onChange={(e) => set("cardVideosMax", Math.max(0, Math.floor(+e.target.value || 0)))}
+          />
+        </label>
+        <p className="muted small">
+          0 plays every video on screen. If playback stutters with many videos visible, set a number here: the
+          first ones to come into view play and the rest wait until one scrolls away. Also applies to the large
+          previews on post pages.
+        </p>
       </section>
 
       <section className="card">

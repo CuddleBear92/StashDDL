@@ -324,7 +324,7 @@ pub fn set_portable(
 
 /// Base URL for local playback: `<base>/<download id>`.
 #[tauri::command]
-pub fn media_base(core: S<'_>) -> String {
+pub fn media_base(core: S<'_>) -> Vec<String> {
     core.media_base.get().cloned().unwrap_or_default()
 }
 

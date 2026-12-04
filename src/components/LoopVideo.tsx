@@ -1,4 +1,31 @@
 import { useEffect, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "../lib/api";
+
+// Videos on screen, in the order they came into view. The first `limit` of
+// them play; the rest wait for a slot (Settings → Display, 0 = no limit).
+const visible: HTMLVideoElement[] = [];
+let limit = 0;
+
+function reconcile() {
+  visible.forEach((v, i) => {
+    if (limit === 0 || i < limit) {
+      if (v.paused) void v.play().catch(() => {});
+    } else if (!v.paused) v.pause();
+  });
+}
+
+function show(v: HTMLVideoElement) {
+  if (!visible.includes(v)) visible.push(v);
+  reconcile();
+}
+
+function hide(v: HTMLVideoElement) {
+  const i = visible.indexOf(v);
+  if (i >= 0) visible.splice(i, 1);
+  v.pause();
+  reconcile();
+}
 
 /**
  * A downloaded video playing muted on a loop in place of its thumbnail.
@@ -17,18 +44,23 @@ export function LoopVideo({
   className?: string;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Infinity });
+  const max = settings.data?.cardVideosMax ?? 0;
+  useEffect(() => {
+    if (limit !== max) {
+      limit = max;
+      reconcile();
+    }
+  }, [max]);
   useEffect(() => {
     const v = ref.current;
     if (!v) return;
-    const io = new IntersectionObserver(
-      ([e]) => {
-        if (e.isIntersecting) void v.play().catch(() => {});
-        else v.pause();
-      },
-      { threshold: 0.25 },
-    );
+    const io = new IntersectionObserver(([e]) => (e.isIntersecting ? show(v) : hide(v)), { threshold: 0.25 });
     io.observe(v);
-    return () => io.disconnect();
+    return () => {
+      io.disconnect();
+      hide(v);
+    };
   }, [src]);
   return (
     <video

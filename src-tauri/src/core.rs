@@ -62,7 +62,7 @@ pub struct Core {
     pub dl_wake: Notify,
     pub sync_wake: Notify,
     /// Base URL of the local playback server (set once at startup).
-    pub media_base: std::sync::OnceLock<String>,
+    pub media_base: std::sync::OnceLock<Vec<String>>,
     index_busy: Mutex<HashSet<SiteId>>,
     creator_jobs: Mutex<HashSet<String>>,
     blacklist: RwLock<HashSet<(SiteId, String, String)>>,

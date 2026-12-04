@@ -100,30 +100,40 @@ fn random_token() -> String {
     format!("{:016x}{:016x}", a, h.finish())
 }
 
-/// Start the server and return its base URL (`http://127.0.0.1:<port>/<token>`).
-pub async fn start(core: Arc<Core>) -> std::io::Result<String> {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-    let port = listener.local_addr()?.port();
+/// How many loopback ports the server listens on. The webview opens at most
+/// about six connections to one host:port, and every playing video keeps one
+/// busy, so a single port caps how many videos can stream at once.
+const PORTS: usize = 16;
+
+/// Start the server and return its base URLs (`http://127.0.0.1:<port>/<token>`),
+/// one per port. They all serve the same files.
+pub async fn start(core: Arc<Core>) -> std::io::Result<Vec<String>> {
     let token = random_token();
-    let base = format!("http://127.0.0.1:{port}/{token}");
-    log::info!("local media server on 127.0.0.1:{port}");
-    tauri::async_runtime::spawn(async move {
-        loop {
-            match listener.accept().await {
-                Ok((sock, _)) => {
-                    let (core, token) = (core.clone(), token.clone());
-                    tauri::async_runtime::spawn(async move {
-                        let _ = serve_conn(core, sock, &token).await;
-                    });
-                }
-                Err(e) => {
-                    log::warn!("media server accept: {e}");
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let mut bases = Vec::with_capacity(PORTS);
+    for _ in 0..PORTS {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        bases.push(format!("http://127.0.0.1:{port}/{token}"));
+        let (core, token) = (core.clone(), token.clone());
+        tauri::async_runtime::spawn(async move {
+            loop {
+                match listener.accept().await {
+                    Ok((sock, _)) => {
+                        let (core, token) = (core.clone(), token.clone());
+                        tauri::async_runtime::spawn(async move {
+                            let _ = serve_conn(core, sock, &token).await;
+                        });
+                    }
+                    Err(e) => {
+                        log::warn!("media server accept: {e}");
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    }
                 }
             }
-        }
-    });
-    Ok(base)
+        });
+    }
+    log::info!("local media server on {} loopback ports", bases.len());
+    Ok(bases)
 }
 
 struct Req {

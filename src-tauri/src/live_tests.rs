@@ -222,7 +222,8 @@ mod e2e {
         assert!(meta, "post.json missing");
 
         // Local playback server: full file, a byte range, and the token check.
-        let base = crate::media::start(core.clone()).await.unwrap();
+        let bases = crate::media::start(core.clone()).await.unwrap();
+        let base = bases.last().unwrap().clone();
         let row = &crate::download::list(&core, None, 1, 0).unwrap()[0];
         let lib_id = row.library_id.expect("finished file is in the library");
         let bytes = std::fs::read(&row.dest).unwrap();

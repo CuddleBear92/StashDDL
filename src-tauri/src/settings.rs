@@ -52,6 +52,8 @@ pub struct Settings {
     /// Downloaded videos play muted in place of the thumbnail on post cards
     /// (creator pages, feeds). Off by default: many videos at once is heavy.
     pub card_videos: bool,
+    /// Most card videos playing at once; 0 means no limit.
+    pub card_videos_max: u32,
     /// Sites switched off: hidden from the app, followed creators not checked.
     pub disabled_sites: Vec<String>,
     /// "site:service" pairs hidden from search and feeds (e.g. "kemono:discord").
@@ -138,6 +140,7 @@ impl Default for Settings {
             auto_check_updates: true,
             auto_install_updates: false,
             card_videos: false,
+            card_videos_max: 0,
             disabled_sites: Vec::new(),
             hidden_services: Vec::new(),
             site_order: Vec::new(),

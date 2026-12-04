@@ -8,20 +8,26 @@ export function cached(url: string | null | undefined): string | undefined {
   return convertFileSrc(url, "thumb");
 }
 
-let mediaBase = "";
+let mediaBases: string[] = [""];
 
-/** Fetch the local playback server's address; call once before rendering. */
+/** Fetch the local playback server's addresses; call once before rendering. */
 export async function initMediaBase(): Promise<void> {
   try {
-    mediaBase = await invoke<string>("media_base");
+    const bases = await invoke<string[]>("media_base");
+    mediaBases = bases.length ? bases : [""];
   } catch {
-    mediaBase = "";
+    mediaBases = [""];
   }
 }
 
-/** URL that streams a finished download from disk via the local media server. */
+/**
+ * URL that streams a finished download from disk via the local media server.
+ * The server listens on several ports and files are spread across them: the
+ * webview keeps only a handful of connections open per port, and each playing
+ * video holds one, so one port would stall the rest.
+ */
 export function localSrc(downloadId: number): string {
-  return `${mediaBase}/${downloadId}`;
+  return `${mediaBases[downloadId % mediaBases.length]}/${downloadId}`;
 }
 
 export function kindFromName(name: string): MediaKind {

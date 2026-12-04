@@ -230,6 +230,7 @@ export interface Settings {
   autoInstallUpdates: boolean;
   /** Downloaded videos play muted on post cards instead of the thumbnail. */
   cardVideos: boolean;
+  cardVideosMax: number;
   disabledSites: string[];
   /** "site:service" pairs */
   hiddenServices: string[];
