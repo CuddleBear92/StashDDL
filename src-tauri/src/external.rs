@@ -431,7 +431,7 @@ async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec
         | Host::Krakenfiles
         | Host::Workupload
         | Host::FilesFm
-        | Host::OneDrive) => crate::filehosts::list(http, h, link).await?,
+        | Host::OneDrive) => crate::filehosts::list(http, h, link, passwords).await?,
         Host::Redgifs => {
             let (media, _) = redgifs_gif(http, link).await?;
             let (_, size) = probe(http, link).await?;

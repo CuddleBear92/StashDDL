@@ -4,7 +4,7 @@
 //! (`source`). The rest (detection, ranking, downloading) is in
 //! `external.rs`.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use base64::Engine;
 use regex::Regex;
@@ -102,13 +102,20 @@ pub fn canonical(host: Host, url: &str) -> Option<String> {
 }
 
 /// The files behind a link of one of these hosts.
-pub async fn list(http: &Http, host: Host, link: &str) -> Result<Vec<ExtFile>> {
+/// `passwords` are the post's, tried on a passworded link (Workupload,
+/// files.fm); the one that works is kept for the downloads.
+pub async fn list(
+    http: &Http,
+    host: Host,
+    link: &str,
+    passwords: &[String],
+) -> Result<Vec<ExtFile>> {
     match host {
         Host::Mediafire => mediafire_list(http, link).await,
         Host::Bunkr => bunkr_list(http, link).await,
         Host::Krakenfiles => krakenfiles_list(http, link).await,
-        Host::Workupload => workupload_list(http, link).await,
-        Host::FilesFm => filesfm_list(http, link).await,
+        Host::Workupload => workupload_list(http, link, passwords).await,
+        Host::FilesFm => filesfm_list(http, link, passwords).await,
         Host::OneDrive => onedrive_list(http, link).await,
         _ => Err(Error::other("not a supported file host")),
     }
@@ -121,10 +128,7 @@ pub async fn source(http: &Http, host: Host, link: &str) -> Result<Source> {
         Host::Bunkr => Ok(bunkr_source(http, link).await?.0),
         Host::Krakenfiles => krakenfiles_source(http, link).await,
         Host::Workupload => workupload_source(http, link).await,
-        Host::FilesFm => {
-            let id = link.rsplit('/').next().unwrap_or_default();
-            Ok(direct(format!("{FILESFM}down.php?i={id}"), Vec::new()))
-        }
+        Host::FilesFm => filesfm_source(http, link).await,
         Host::OneDrive => onedrive_source(http, link).await,
         _ => Err(Error::other("not a supported file host")),
     }
@@ -141,6 +145,98 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     .ok()?;
     let c = re.captures(tag)?;
     Some(html_unescape(c.get(1).or(c.get(2))?.as_str()))
+}
+
+/// A form on a page that holds `marker` (a field name): where it goes,
+/// whether it's a POST, and its fields with their values.
+struct PageForm {
+    action: Option<String>,
+    post: bool,
+    fields: Vec<(String, String)>,
+}
+
+fn page_form(page: &str, marker: &str) -> Option<PageForm> {
+    static FORM: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?is)(<form\b[^>]*>)(.*?)</form>"#).unwrap());
+    static INPUT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<(?:input|button)\b[^>]*>").unwrap());
+    let c = FORM.captures_iter(page).find(|c| c[0].contains(marker))?;
+    let fields = INPUT
+        .find_iter(&c[2])
+        .filter_map(|i| {
+            let tag = i.as_str();
+            let kind = attr(tag, "type").unwrap_or_default().to_ascii_lowercase();
+            if matches!(kind.as_str(), "checkbox" | "radio") && !tag.contains("checked") {
+                return None;
+            }
+            Some((attr(tag, "name")?, attr(tag, "value").unwrap_or_default()))
+        })
+        .collect();
+    Some(PageForm {
+        action: attr(&c[1], "action").filter(|a| !a.trim().is_empty() && !a.starts_with('#')),
+        post: attr(&c[1], "method").is_none_or(|m| !m.eq_ignore_ascii_case("get")),
+        fields,
+    })
+}
+
+/// Fill a form's password field(s) (names containing `field`) and send it
+/// from `page_url`; the page that comes back.
+async fn submit_password(
+    c: &reqwest::Client,
+    page_url: &str,
+    form: &PageForm,
+    field: &str,
+    password: &str,
+) -> Result<String> {
+    let fields: Vec<(String, String)> = form
+        .fields
+        .iter()
+        .map(|(k, v)| {
+            if k.contains(field) {
+                (k.clone(), password.to_string())
+            } else {
+                (k.clone(), v.clone())
+            }
+        })
+        .collect();
+    let to = match &form.action {
+        Some(a) => reqwest::Url::parse(page_url)
+            .and_then(|u| u.join(a))
+            .map(|u| u.to_string())
+            .unwrap_or_else(|_| page_url.to_string()),
+        None => page_url.to_string(),
+    };
+    let req = if form.post {
+        c.post(&to).form(&fields)
+    } else {
+        c.get(&to).query(&fields)
+    };
+    Ok(req.header(REFERER, page_url).send().await?.text().await?)
+}
+
+/// A browser-like session with its own cookies (bot checks and unlocked
+/// passwords are kept in cookies).
+fn session() -> Result<(reqwest::Client, Arc<reqwest::cookie::Jar>)> {
+    let jar = Arc::new(reqwest::cookie::Jar::default());
+    let c = reqwest::Client::builder()
+        .cookie_provider(jar.clone())
+        .user_agent(BROWSER_UA)
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .build()?;
+    Ok((c, jar))
+}
+
+/// The passwords to try: the one that opened the link before, then the
+/// post's.
+fn candidates(http: &Http, key: &str, passwords: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = http.link_password(key).into_iter().collect();
+    for p in passwords {
+        if !p.is_empty() && !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
+    out
 }
 
 /// The `og:title` of a page.
@@ -610,14 +706,70 @@ fn workupload_parts(url: &str) -> Option<(&'static str, String)> {
     Some((kind, c[2].to_string()))
 }
 
-/// A browser-like session: Workupload keeps its bot check's pass in a cookie.
-fn workupload_client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
-        .cookie_store(true)
-        .user_agent(BROWSER_UA)
-        .connect_timeout(std::time::Duration::from_secs(20))
-        .read_timeout(std::time::Duration::from_secs(60))
-        .build()?)
+fn workupload_key(file_id: &str) -> String {
+    format!("workupload:{file_id}")
+}
+
+/// Open a passworded Workupload page (a file's or an archive's) with the
+/// first of `passwords` that works: the page that comes back, and that
+/// password.
+async fn workupload_unlock(
+    c: &reqwest::Client,
+    kind: &str,
+    id: &str,
+    page: &str,
+    passwords: &[String],
+) -> Result<(String, String)> {
+    let url = format!("{WORKUPLOAD}{kind}/{id}");
+    let marker = if kind == "archive" {
+        "passwordprotected_archive"
+    } else {
+        "passwordprotected_file"
+    };
+    for pw in passwords {
+        let back = match page_form(page, marker) {
+            Some(form) => submit_password(c, &url, &form, "[password]", pw).await?,
+            // How Workupload's own page sends it.
+            None => {
+                c.post(&url)
+                    .form(&[
+                        ("passwordprotected_file[password]", pw.as_str()),
+                        ("passwordprotected_file[submit]", ""),
+                        ("passwordprotected_file[key]", id),
+                    ])
+                    .header(REFERER, &url)
+                    .send()
+                    .await?
+                    .text()
+                    .await?
+            }
+        };
+        let locked = |p: &str| {
+            p.contains(&format!("{marker}_password")) || p.contains(&format!("name=\"{marker}"))
+        };
+        if locked(&back) {
+            continue;
+        }
+        // Unlocked: the reply itself when it shows the file or the archive,
+        // else the page as it is now.
+        let shows = if kind == "archive" {
+            !workupload_archive_files(&back).is_empty()
+        } else {
+            workupload_file_info(&back).0.is_some()
+        };
+        if shows {
+            return Ok((back, pw.clone()));
+        }
+        let now = workupload_page(c, &url).await?;
+        if !locked(&now) {
+            return Ok((now, pw.clone()));
+        }
+    }
+    Err(Error::other(if passwords.is_empty() {
+        "this Workupload link has a password"
+    } else {
+        "this Workupload link has a password, and none of the post's passwords open it"
+    }))
 }
 
 /// Workupload's bot check: numbers below `range` whose SHA-256 of
@@ -751,17 +903,31 @@ fn workupload_archive_files(page: &str) -> Vec<ExtFile> {
     out
 }
 
-async fn workupload_list(_http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+async fn workupload_list(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
     let (kind, id) = workupload_parts(link).ok_or_else(|| Error::other("not a Workupload link"))?;
-    let c = workupload_client()?;
-    let page = workupload_page(&c, &format!("{WORKUPLOAD}{kind}/{id}")).await?;
+    let (c, _) = session()?;
+    let mut page = workupload_page(&c, &format!("{WORKUPLOAD}{kind}/{id}")).await?;
+    let mut opened_with = None;
     if page.contains("passwordprotected_") {
-        return Err(Error::other("this Workupload link has a password"));
+        let tries = candidates(http, &workupload_key(&id), passwords);
+        let (p, pw) = workupload_unlock(&c, kind, &id, &page, &tries).await?;
+        log::info!("Workupload {kind} {id}: opened with a password from the post");
+        http.set_link_password(&workupload_key(&id), &pw);
+        page = p;
+        opened_with = Some(pw);
     }
     if kind == "archive" {
         let files = workupload_archive_files(&page);
         if files.is_empty() {
             return Err(Error::other("Workupload: no files found in that archive"));
+        }
+        // The archive's password opens its files too.
+        if let Some(pw) = &opened_with {
+            for f in &files {
+                if let Some((_, fid)) = workupload_parts(&f.url) {
+                    http.set_link_password(&workupload_key(&fid), pw);
+                }
+            }
         }
         return Ok(files);
     }
@@ -774,13 +940,17 @@ async fn workupload_list(_http: &Http, link: &str) -> Result<Vec<ExtFile>> {
     }])
 }
 
-async fn workupload_source(_http: &Http, link: &str) -> Result<Source> {
+async fn workupload_source(http: &Http, link: &str) -> Result<Source> {
     let (_, id) = workupload_parts(link).ok_or_else(|| Error::other("not a Workupload link"))?;
-    let c = workupload_client()?;
+    let (c, _) = session()?;
     let file_url = format!("{WORKUPLOAD}file/{id}");
     let page = workupload_page(&c, &file_url).await?;
-    if page.contains("passwordprotected_file_password") {
-        return Err(Error::other("this Workupload link has a password"));
+    if page.contains("passwordprotected_file") {
+        let known: Vec<String> = http
+            .link_password(&workupload_key(&id))
+            .into_iter()
+            .collect();
+        workupload_unlock(&c, "file", &id, &page, &known).await?;
     }
     workupload_page(&c, &format!("{WORKUPLOAD}start/{id}")).await?;
     let v: Value = c
@@ -861,7 +1031,81 @@ fn filesfm_items(page: &str) -> (Vec<ExtFile>, Vec<String>) {
     (files, folders)
 }
 
-async fn filesfm_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+fn filesfm_key(file_id: &str) -> String {
+    format!("filesfm:{file_id}")
+}
+
+fn filesfm_listing(id: &str) -> String {
+    format!("{FILESFM}u/{id}?view=gallery&items_only=true&index=0&count=10000")
+}
+
+async fn filesfm_get(c: &reqwest::Client, url: &str) -> Result<String> {
+    let resp = c.get(url).send().await?;
+    if matches!(resp.status().as_u16(), 404 | 410) {
+        return Err(removed(Host::FilesFm));
+    }
+    Ok(resp.error_for_status()?.text().await?)
+}
+
+/// Open a passworded upload with the first of `passwords` its own password
+/// form takes: the listing as it is then, and that password.
+async fn filesfm_unlock(
+    c: &reqwest::Client,
+    upload: &str,
+    passwords: &[String],
+) -> Result<(String, String)> {
+    let page_url = format!("{FILESFM}u/{upload}");
+    let page = filesfm_get(c, &page_url).await?;
+    let form = page_form(&page, "upl_passw");
+    for pw in passwords {
+        match &form {
+            Some(f) => {
+                submit_password(c, &page_url, f, "upl_passw", pw).await?;
+            }
+            None => {
+                c.post(&page_url)
+                    .form(&[("upl_passw", pw.as_str())])
+                    .header(REFERER, &page_url)
+                    .send()
+                    .await?;
+            }
+        }
+        let listing = filesfm_get(c, &filesfm_listing(upload)).await?;
+        if !listing.contains("upl_passw") {
+            return Ok((listing, pw.clone()));
+        }
+    }
+    Err(Error::other(if passwords.is_empty() {
+        "this files.fm link has a password"
+    } else {
+        "this files.fm link has a password, and none of the post's passwords open it"
+    }))
+}
+
+/// A file's download: `down.php`, with the session that opened its upload
+/// when the upload has a password.
+async fn filesfm_source(http: &Http, link: &str) -> Result<Source> {
+    let id = link.rsplit('/').next().unwrap_or_default();
+    let url = format!("{FILESFM}down.php?i={id}");
+    let Some(saved) = http.link_password(&filesfm_key(id)) else {
+        return Ok(direct(url, Vec::new()));
+    };
+    let (upload, pw) = saved.split_once('\n').unwrap_or(("", saved.as_str()));
+    let (c, jar) = session()?;
+    filesfm_unlock(&c, upload, &[pw.to_string()]).await?;
+    use reqwest::cookie::CookieStore;
+    let mut headers = vec![("User-Agent", BROWSER_UA.to_string())];
+    if let Some(cookies) = reqwest::Url::parse(&url)
+        .ok()
+        .and_then(|u| jar.cookies(&u))
+        .and_then(|v| v.to_str().ok().map(str::to_string))
+    {
+        headers.push(("Cookie", cookies));
+    }
+    Ok(direct(url, headers))
+}
+
+async fn filesfm_list(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
     let Some(root) = link
         .strip_prefix(&format!("{FILESFM}u/"))
         .map(str::to_string)
@@ -897,16 +1141,30 @@ async fn filesfm_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
     };
     let mut out: Vec<ExtFile> = Vec::new();
     let mut seen = vec![root.clone()];
-    let mut queue = vec![(root, 0u8)];
+    let mut queue = vec![(root.clone(), 0u8)];
+    let (c, _) = session()?;
+    // The password that opened the upload (subfolders take it too).
+    let mut opened_with: Option<String> = None;
+    let saved_key = format!("filesfm-upload:{root}");
     while let Some((id, depth)) = queue.pop() {
-        let page = get_page(
-            http,
-            &format!("{FILESFM}u/{id}?view=gallery&items_only=true&index=0&count=10000"),
-            Host::FilesFm,
-        )
-        .await?;
-        if page.contains("name=\"upl_passw\"") {
-            return Err(Error::other("this files.fm link has a password"));
+        let mut page = filesfm_get(&c, &filesfm_listing(&id)).await?;
+        if page.contains("upl_passw") {
+            let tries = match &opened_with {
+                Some(pw) => vec![pw.clone()],
+                None => candidates(http, &saved_key, passwords),
+            };
+            match filesfm_unlock(&c, &id, &tries).await {
+                Ok((listing, pw)) => {
+                    if opened_with.is_none() {
+                        log::info!("files.fm upload {id}: opened with a password from the post");
+                        http.set_link_password(&saved_key, &pw);
+                    }
+                    page = listing;
+                    opened_with = Some(pw);
+                }
+                Err(e) if depth == 0 => return Err(e),
+                Err(_) => continue,
+            }
         }
         if [
             "This link does not contain any files",
@@ -925,6 +1183,11 @@ async fn filesfm_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
         let (files, folders) = filesfm_items(&page);
         for f in files {
             if !out.iter().any(|o| o.url == f.url) {
+                // Downloads open the upload again with its password.
+                if let Some(pw) = &opened_with {
+                    let fid = f.url.rsplit('/').next().unwrap_or_default();
+                    http.set_link_password(&filesfm_key(fid), &format!("{id}\n{pw}"));
+                }
                 out.push(f);
             }
         }
@@ -1255,6 +1518,43 @@ mod tests {
             (files[1].name.as_str(), files[1].size),
             ("b.zip", Some(2048))
         );
+    }
+
+    #[test]
+    fn password_forms() {
+        // Workupload's archive form (as JDownloader fills it).
+        let page = r#"<form name="passwordprotected_archive" method="post">
+            <input type="password" id="passwordprotected_archive_password" name="passwordprotected_archive[password]" required>
+            <button type="submit" id="passwordprotected_archive_submit" name="passwordprotected_archive[submit]">OK</button>
+            <input type="hidden" id="passwordprotected_archive__token" name="passwordprotected_archive[_token]" value="tok123">
+            </form>"#;
+        let f = page_form(page, "passwordprotected_archive").unwrap();
+        assert!(f.post);
+        assert_eq!(f.action, None);
+        assert_eq!(
+            f.fields,
+            vec![
+                (
+                    "passwordprotected_archive[password]".to_string(),
+                    String::new()
+                ),
+                (
+                    "passwordprotected_archive[submit]".to_string(),
+                    String::new()
+                ),
+                (
+                    "passwordprotected_archive[_token]".to_string(),
+                    "tok123".to_string()
+                ),
+            ]
+        );
+        // A files.fm-style form: its own address and hidden fields are kept.
+        let page = r#"<form action="/u/abc123?pw=1" method="POST"><input type="hidden" name="upl_hash" value="abc123">
+            <input type="password" name="upl_passw"><input type="checkbox" name="remember"></form>"#;
+        let f = page_form(page, "upl_passw").unwrap();
+        assert_eq!(f.action.as_deref(), Some("/u/abc123?pw=1"));
+        assert_eq!(f.fields.len(), 2, "unchecked boxes aren't sent");
+        assert!(page_form(page, "nothing_like_this").is_none());
     }
 
     #[test]

@@ -156,7 +156,7 @@ a location you choose.
   files.fm and OneDrive (files and folders where the host has them) are added to the post's files and downloaded with it,
   with resume (MEGA files are decrypted while downloading). A MEGA link posted without its key is
   joined up with the key written elsewhere in the post (when it's clear which key goes with which
-  link), and a passworded Gofile folder is opened with the post's passwords. The same file linked on several hosts
+  link), and passworded Gofile, Workupload and files.fm links are opened with the post's passwords. The same file linked on several hosts
   is downloaded once, from the most direct host: files of equal size are matched before download,
   a download whose first megabyte matches a file the post already has is stopped, and finished
   files are compared by SHA-256 (a copy is never kept twice). catbox and RedGifs replace file names with made-up ones, so such a file takes
