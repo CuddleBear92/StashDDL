@@ -171,10 +171,15 @@ jobs:
             src-tauri/target/**/release/bundle/rpm/*.rpm
             src-tauri/target/**/release/bundle/appimage/*.AppImage*
 
+  # Publishes once Windows and Linux are built; macOS is added when its build
+  # succeeded. GitHub sometimes has no Mac runner free and cancels that job
+  # unstarted, which shouldn't hold up a release. Re-running the failed macOS
+  # job later re-runs this one too, which then fills the Mac files (and the
+  # Mac entries of latest.json) into the release that already exists.
   release:
     name: Publish release
     needs: [version, build]
-    if: needs.version.outputs.release == 'true'
+    if: ${{ !cancelled() && needs.version.outputs.release == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -200,13 +205,36 @@ jobs:
         with:
           path: artifacts
 
+      - name: Check which builds are there
+        id: builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          has() { [ -n "$(find "artifacts/StashDDL-$1" -type f 2>/dev/null | head -1)" ]; }
+          for os in windows linux; do
+            if ! has "$os"; then
+              echo "::error::The $os build is missing: no release"
+              exit 1
+            fi
+          done
+          if has macos; then
+            echo "mac=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "mac=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No macOS build: releasing without it. Re-run the failed macOS job to add it."
+          fi
+
       - name: Collect files and write latest.json
         shell: bash
+        env:
+          MAC: ${{ steps.builds.outputs.mac }}
         run: |
           set -euo pipefail
           mkdir dist
           find artifacts -type f -exec mv {} dist/ \;
-          PREV=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""' || true)
+          # The newest release before this one (on a re-run, this one exists already).
+          PREV=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-pre-releases --limit 5 --json tagName \
+            --jq "[.[].tagName | select(. != \"v${VERSION}\")][0] // \"\"" || true)
           {
             git log -1 --format='%s%n%n%b' | grep -v '^Claude-Session:'
             if [ -n "$PREV" ]; then
@@ -221,6 +249,10 @@ jobs:
               echo
               echo "**All changes:** https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...v${VERSION}"
             fi
+            if [ "$MAC" != "true" ]; then
+              echo
+              echo "_The macOS build isn't in this release yet (no Mac build machine was available); it is added when that build is re-run._"
+            fi
           } > notes.md
           node scripts/latest-json.mjs dist "$VERSION" "$GITHUB_REPOSITORY" notes.md \
             || echo "::warning::No signed update files: this release has no latest.json, so apps won't be offered it as an update"
@@ -230,10 +262,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git push origin "HEAD:refs/tags/v${VERSION}"
-          gh release create "v${VERSION}" -R "$GITHUB_REPOSITORY" \
-            --title "StashDDL v${VERSION}" --notes-file notes.md --latest --verify-tag \
-            dist/*
+          if gh release view "v${VERSION}" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # A re-run (e.g. the macOS build arrived later): fill in the release.
+            gh release upload "v${VERSION}" -R "$GITHUB_REPOSITORY" --clobber dist/*
+            gh release edit "v${VERSION}" -R "$GITHUB_REPOSITORY" --notes-file notes.md
+          else
+            git push origin "HEAD:refs/tags/v${VERSION}"
+            gh release create "v${VERSION}" -R "$GITHUB_REPOSITORY" \
+              --title "StashDDL v${VERSION}" --notes-file notes.md --latest --verify-tag \
+              dist/*
+          fi
 
       # One-time cleanup of the old rolling pre-release.
       - name: Remove the old nightly release
