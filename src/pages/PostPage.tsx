@@ -195,18 +195,25 @@ export function PostPage() {
         {isDeleted(g) ? "Deleted" : "Skipped"}
       </span>
     ) : null;
+  // Sources in the pill: the site first, then file hosts in the post's own
+  // order (the order the post lists or links them).
+  const pillOrder = (g: FileGroup) => {
+    const pos = (f: MediaFile) => p?.files.indexOf(f) ?? 0;
+    const byPost = [...g.sources].sort((a, b) => pos(a) - pos(b));
+    return [...byPost.filter((f) => !externalHost(f.url)), ...byPost.filter((f) => externalHost(f.url))];
+  };
   // Where the file comes from: a Merged pill with every source's icon, or
   // the file host's badge.
   const sourceBadge = (g: FileGroup) =>
     g.sources.length > 1 ? (
       <span
         className="badge merged-badge host-badge"
-        title={`The same file from ${g.sources.length} sources (matched by size and hash):\n${g.sources
+        title={`The same file from ${g.sources.length} sources (matched by size and hash):\n${pillOrder(g)
           .map((f) => `${externalHost(f.url) ?? SITE_LABELS[site]}: ${f.name}`)
           .join("\n")}`}
       >
         <span className="host-label">Merged</span>
-        {g.sources.map((f) => (
+        {pillOrder(g).map((f) => (
           <SourceIcon key={f.url} site={site} url={f.url} />
         ))}
       </span>
