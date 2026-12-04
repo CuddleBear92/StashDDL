@@ -208,8 +208,16 @@ jobs:
           find artifacts -type f -exec mv {} dist/ \;
           PREV=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""' || true)
           {
-            git log -1 --format='%s%n%n%b'
+            git log -1 --format='%s%n%n%b' | grep -v '^Claude-Session:'
             if [ -n "$PREV" ]; then
+              # Pushes whose own run was superseded are released here too.
+              OTHERS=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV}...${GITHUB_SHA}" \
+                --jq '.commits[:-1] | reverse | .[] | "- " + (.commit.message | split("\n")[0])' || true)
+              if [ -n "$OTHERS" ]; then
+                echo
+                echo "**Also in this release:**"
+                echo "$OTHERS"
+              fi
               echo
               echo "**All changes:** https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...v${VERSION}"
             fi
