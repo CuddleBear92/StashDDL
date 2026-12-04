@@ -97,6 +97,7 @@ export function externalHost(url: string): string | null {
   if (host.endsWith("catbox.moe")) return "catbox";
   if (host.startsWith("pixeldrain.")) return "pixeldrain";
   if (host.endsWith("dropbox.com") || host.endsWith("dropboxusercontent.com")) return "Dropbox";
+  if (host.endsWith("redgifs.com")) return "RedGifs";
   return null;
 }
 
@@ -118,14 +119,14 @@ export interface PostNav {
   skipText?: boolean;
 }
 
-/** Text with no files of its own and no links to files on MEGA, Google Drive, catbox, pixeldrain or Dropbox. */
+/** Text with no files of its own and no links to files on MEGA, Google Drive, catbox, pixeldrain, Dropbox or RedGifs. */
 export function isTextOnly(p: Post): boolean {
   return p.files.length === 0 && !p.unlistedFiles && !p.coverUrl && !FILE_HOST_LINK.test(`${p.html ?? ""} ${p.text}`);
 }
 
 /** Links of the file hosts that get downloaded with a post (as in external.rs). */
 const FILE_HOST_LINK =
-  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com)\//i;
+  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com|(?:v3\.|i\.|media\.)?redgifs\.com)\//i;
 
 export interface Page<T> {
   items: T[];
@@ -201,7 +202,7 @@ export interface Settings {
   siteLimits: Partial<Record<string, SiteLimits>>;
   /** Put a stashddl:// link file in each post and creator folder. */
   writeLinkFiles: boolean;
-  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain and Dropbox. */
+  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox and RedGifs. */
   downloadExternalLinks: boolean;
   skipLowerResolutions: boolean;
 }
@@ -534,6 +535,8 @@ export const api = {
   openLocalFile: (id: number) => invoke<void>("open_local_file", { id }),
   openLocalFolder: (id: number) => invoke<void>("open_local_folder", { id }),
   externalPicture: (url: string) => invoke<string | null>("external_picture", { url }),
+  /** A direct URL to play a file from before it's downloaded (RedGifs). */
+  externalMedia: (url: string) => invoke<string | null>("external_media", { url }),
   siteIcon: (site: SiteId) => invoke<string | null>("site_icon", { siteId: site }),
   indexStatus: () => invoke<IndexStatus[]>("get_index_status"),
   refreshIndex: (siteId: SiteId) => invoke<number>("refresh_index", { siteId }),

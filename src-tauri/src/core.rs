@@ -1247,12 +1247,14 @@ impl Core {
     }
 
     /// A picture for an external file that has no thumbnail on the site
-    /// (MEGA keeps one for most images and videos), as a data: URL. Cached
+    /// (MEGA keeps one for most images and videos, RedGifs a poster frame), as a data: URL. Cached
     /// on disk, and so is "there's none" (for a day).
     pub async fn external_picture(&self, link: &str) -> Result<Option<String>> {
+        use crate::external::Host;
         use base64::Engine;
         use sha2::Digest;
-        if crate::external::detect(link) != Some(crate::external::Host::Mega) {
+        let host = crate::external::detect(link);
+        if !matches!(host, Some(Host::Mega | Host::Redgifs)) {
             return Ok(None);
         }
         let dir = self.dirs.thumbs.join("external");
@@ -1279,7 +1281,12 @@ impl Core {
             return Ok(None);
         }
         std::fs::create_dir_all(&dir)?;
-        match crate::external::mega_picture(&self.http, link).await {
+        let got = if host == Some(Host::Redgifs) {
+            crate::external::redgifs_picture(&self.http, link).await
+        } else {
+            crate::external::mega_picture(&self.http, link).await
+        };
+        match got {
             Ok(Some(b)) => {
                 std::fs::write(&pic, &b)?;
                 Ok(Some(as_url(&b)))

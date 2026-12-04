@@ -11,6 +11,7 @@ const HOST_ICONS: Record<string, string> = {
   catbox: "https://catbox.moe/favicon.ico",
   pixeldrain: "https://pixeldrain.com/favicon.ico",
   Dropbox: "https://www.dropbox.com/favicon.ico",
+  RedGifs: "https://www.redgifs.com/favicon.ico",
 };
 
 /** The icon of where a file comes from: its file host, else the site. */

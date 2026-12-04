@@ -1,5 +1,5 @@
 //! Files that creators host elsewhere and link from a post: MEGA, Google
-//! Drive, catbox, pixeldrain and Dropbox. Links are found in the post body,
+//! Drive, catbox, pixeldrain, Dropbox and RedGifs. Links are found in the post body,
 //! listed (folder links give several files) with their names and sizes, and
 //! become ordinary files of the post. At download time each link is turned
 //! into a fresh direct URL (`source`); MEGA files arrive encrypted and are
@@ -24,6 +24,7 @@ pub enum Host {
     Catbox,
     Pixeldrain,
     Dropbox,
+    Redgifs,
 }
 
 impl Host {
@@ -34,14 +35,15 @@ impl Host {
             Host::Catbox => "catbox",
             Host::Pixeldrain => "pixeldrain",
             Host::Dropbox => "Dropbox",
+            Host::Redgifs => "RedGifs",
         }
     }
 
     /// Hosts that drop the uploader's file name for a generated one (catbox:
-    /// `a1b2c3.mp4`). When the same file is also on a host that keeps names,
-    /// that name is used instead.
+    /// `a1b2c3.mp4`, RedGifs: `WideOverdueMammoth.mp4`). When the same file
+    /// is also on a host that keeps names, that name is used instead.
     pub fn generated_names(self) -> bool {
-        matches!(self, Host::Catbox)
+        matches!(self, Host::Catbox | Host::Redgifs)
     }
 
     /// When the same file is on several hosts, the lowest rank is kept:
@@ -49,10 +51,11 @@ impl Host {
     fn rank(self) -> u8 {
         match self {
             Host::Catbox => 0,
-            Host::Pixeldrain => 1,
-            Host::Dropbox => 2,
-            Host::GoogleDrive => 3,
-            Host::Mega => 4,
+            Host::Redgifs => 1,
+            Host::Pixeldrain => 2,
+            Host::Dropbox => 3,
+            Host::GoogleDrive => 4,
+            Host::Mega => 5,
         }
     }
 }
@@ -88,6 +91,9 @@ pub fn detect(url: &str) -> Option<Host> {
         "files.catbox.moe" | "litter.catbox.moe" => Some(Host::Catbox),
         "pixeldrain.com" | "pixeldrain.net" => Some(Host::Pixeldrain),
         "dropbox.com" | "dl.dropboxusercontent.com" => Some(Host::Dropbox),
+        "redgifs.com" | "v3.redgifs.com" | "i.redgifs.com" | "media.redgifs.com" => {
+            Some(Host::Redgifs)
+        }
         _ => None,
     }
 }
@@ -157,6 +163,7 @@ pub fn canonical(url: &str) -> Option<String> {
             }
             Some(base.to_string())
         }
+        Host::Redgifs => Some(format!("{REDGIFS_WATCH}{}", redgifs_id(&url)?)),
     }
 }
 
@@ -245,6 +252,24 @@ async fn list_inner(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
         Host::Mega => mega_list(http, link).await?,
         Host::GoogleDrive if link.contains("/folders/") => gdrive_folder(http, link, 0).await?,
         Host::Pixeldrain if link.contains("/l/") => pixeldrain_list(http, link).await?,
+        Host::Redgifs => {
+            let (media, _) = redgifs_gif(http, link).await?;
+            let (_, size) = probe(http, link).await?;
+            // The media file's own name (`WideOverdueMammoth.mp4`): RedGifs
+            // sends no Content-Disposition.
+            let name = media
+                .rsplit('/')
+                .next()
+                .and_then(|n| n.split(['?', '#']).next())
+                .unwrap_or("redgifs.mp4")
+                .to_string();
+            vec![ExtFile {
+                url: link.to_string(),
+                name,
+                size,
+                host,
+            }]
+        }
         _ => {
             let (name, size) = probe(http, link).await?;
             vec![ExtFile {
@@ -279,6 +304,109 @@ pub fn dedupe(mut files: Vec<ExtFile>) -> Vec<ExtFile> {
         }
     }
     out
+}
+
+// ---- RedGifs ---------------------------------------------------------------------
+
+const REDGIFS_WATCH: &str = "https://www.redgifs.com/watch/";
+
+/// The id of a RedGifs link: watch pages, embeds (`/ifr/`), image pages
+/// (`i.redgifs.com/i/`) and the media files themselves
+/// (`media.redgifs.com/WideOverdueMammoth-mobile.mp4`). Ids are lower case
+/// in the API; the media files use the capitalized form.
+fn redgifs_id(url: &str) -> Option<String> {
+    static PAGE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)redgifs\.com/(?:watch|ifr|i)/([a-z]+)").unwrap());
+    static MEDIA: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)media\.redgifs\.com/([a-z]+)(?:-[a-z]+)?\.[a-z0-9]+").unwrap()
+    });
+    let c = PAGE.captures(url).or_else(|| MEDIA.captures(url))?;
+    Some(c[1].to_ascii_lowercase())
+}
+
+/// A temporary API token. RedGifs ties it to the address and user agent
+/// that asked for it, so it's always used with `http.client`.
+static REDGIFS_TOKEN: std::sync::Mutex<Option<(String, i64)>> = std::sync::Mutex::new(None);
+
+async fn redgifs_token(http: &Http, fresh: bool) -> Result<String> {
+    let now = crate::db::now();
+    if !fresh {
+        if let Some((t, until)) = REDGIFS_TOKEN.lock().unwrap().clone() {
+            if until > now {
+                return Ok(t);
+            }
+        }
+    }
+    let v: Value = http
+        .client
+        .get("https://api.redgifs.com/v2/auth/temporary")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let t = v["token"]
+        .as_str()
+        .ok_or_else(|| Error::other("RedGifs gave no access token"))?
+        .to_string();
+    // Tokens last a day; renew well before that.
+    *REDGIFS_TOKEN.lock().unwrap() = Some((t.clone(), now + 12 * 3600));
+    Ok(t)
+}
+
+/// The best media file of a RedGifs link (the HD video, or the full
+/// picture) and a picture for its tile.
+async fn redgifs_gif(http: &Http, link: &str) -> Result<(String, Option<String>)> {
+    let id = redgifs_id(link).ok_or_else(|| Error::other("not a RedGifs link"))?;
+    let url = format!("https://api.redgifs.com/v2/gifs/{id}");
+    let mut fresh = false;
+    loop {
+        let token = redgifs_token(http, fresh).await?;
+        let resp = http.client.get(&url).bearer_auth(&token).send().await?;
+        let status = resp.status().as_u16();
+        if status == 401 && !fresh {
+            fresh = true;
+            continue;
+        }
+        if status == 404 || status == 410 {
+            return Err(Error::other("removed from RedGifs"));
+        }
+        if !(200..300).contains(&status) {
+            return Err(Error::Api {
+                site: "RedGifs".into(),
+                status,
+                message: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let v: Value = resp.json().await?;
+        let urls = &v["gif"]["urls"];
+        let media = ["hd", "sd"]
+            .iter()
+            .find_map(|k| urls[*k].as_str())
+            .ok_or_else(|| Error::other("RedGifs lists no file for this link"))?
+            .to_string();
+        let picture = ["poster", "thumbnail"]
+            .iter()
+            .find_map(|k| urls[*k].as_str())
+            .map(str::to_string);
+        return Ok((media, picture));
+    }
+}
+
+/// A URL the viewer can play a RedGifs link from before it's downloaded.
+pub async fn redgifs_media(http: &Http, link: &str) -> Result<String> {
+    guarded(async { Ok(redgifs_gif(http, link).await?.0) }).await
+}
+
+/// The picture RedGifs keeps for a video (its poster frame).
+pub async fn redgifs_picture(http: &Http, link: &str) -> Result<Option<Vec<u8>>> {
+    let (media, picture) = redgifs_gif(http, link).await?;
+    // For pictures the media file is the picture.
+    let Some(url) = picture.or_else(|| (!media.ends_with(".mp4")).then_some(media)) else {
+        return Ok(None);
+    };
+    let resp = http.dl_client.get(url).send().await?.error_for_status()?;
+    Ok(Some(resp.bytes().await?.to_vec()))
 }
 
 // ---- downloading ---------------------------------------------------------------
@@ -370,6 +498,7 @@ async fn source_inner(http: &Http, link: &str) -> Result<Source> {
             }
         }
         Host::Dropbox => plain(dropbox_direct(link)),
+        Host::Redgifs => plain(redgifs_gif(http, link).await?.0),
     })
 }
 
@@ -928,6 +1057,31 @@ fn mega_code(code: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redgifs_links_become_watch_links() {
+        for u in [
+            "https://www.redgifs.com/watch/wideoverduemammoth",
+            "https://redgifs.com/watch/WideOverdueMammoth#rel=x",
+            "https://www.redgifs.com/ifr/wideoverduemammoth",
+            "https://media.redgifs.com/WideOverdueMammoth-mobile.mp4",
+            "https://media.redgifs.com/WideOverdueMammoth.mp4",
+        ] {
+            assert_eq!(
+                canonical(u).as_deref(),
+                Some("https://www.redgifs.com/watch/wideoverduemammoth"),
+                "{u}"
+            );
+        }
+        assert_eq!(canonical("https://www.redgifs.com/users/aphy3d"), None);
+        let html = r#"<a href="https://www.redgifs.com/watch/wideoverduemammoth">(White)</a>"#;
+        assert_eq!(
+            link_labels(html)
+                .get("https://www.redgifs.com/watch/wideoverduemammoth")
+                .map(String::as_str),
+            Some("(White)")
+        );
+    }
 
     #[test]
     fn catbox_link_text_is_kept_as_a_label() {

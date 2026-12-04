@@ -423,10 +423,10 @@ function FeaturedFile({ f, src, children }: { f: MediaFile; src: string | null; 
   );
 }
 
-/** The picture a file host keeps for a file (MEGA), for files with no
+/** The picture a file host keeps for a file (MEGA, RedGifs), for files with no
  * thumbnail on the site and no copy on disk yet. */
 function useHostPicture(f: MediaFile, src: string | null): string | null {
-  const want = !f.thumbUrl && !src && externalHost(f.url) === "MEGA" && (f.kind === "image" || f.kind === "video");
+  const want = !f.thumbUrl && !src && ["MEGA", "RedGifs"].includes(externalHost(f.url) ?? "") && (f.kind === "image" || f.kind === "video");
   const q = useQuery({
     queryKey: ["hostPicture", f.url],
     queryFn: () => api.externalPicture(f.url),

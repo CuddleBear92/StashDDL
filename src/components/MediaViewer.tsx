@@ -1,6 +1,7 @@
 import { useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, type MediaKind } from "../lib/api";
+import { api, externalHost, type MediaKind } from "../lib/api";
 import { Thumb } from "./Thumb";
 import { notify } from "./Toasts";
 import { ask } from "../lib/ask";
@@ -36,6 +37,17 @@ interface Props {
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
 export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted }: Props) {
   const f = items[index];
+  // Links to hosts whose page isn't the file (RedGifs) play from the
+  // host's media URL until the file is downloaded.
+  const resolve = !!f && f.localId == null && externalHost(f.src) === "RedGifs";
+  const media = useQuery({
+    queryKey: ["externalMedia", f?.src],
+    queryFn: () => api.externalMedia(f!.src),
+    enabled: resolve,
+    staleTime: 30 * 60_000,
+    retry: false,
+  });
+  const src = resolve ? (media.data ?? null) : (f?.src ?? null);
   // The nearest files that aren't skipped, either way.
   let before = index - 1;
   while (before >= 0 && items[before]?.skipped) before--;
@@ -95,11 +107,11 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
     <div className="viewer" onClick={onClose}>
       <div className="viewer-stage" onClick={(e) => e.stopPropagation()}>
         {f.kind === "video" ? (
-          <video key={f.src} src={f.src} controls autoPlay />
+          src && <video key={src} src={src} controls autoPlay />
         ) : f.kind === "audio" ? (
           <audio key={f.src} src={f.src} controls autoPlay />
         ) : f.kind === "image" ? (
-          <Thumb key={f.src} url={f.src} thumbhash={f.thumbhash} direct className="viewer-img" />
+          <Thumb key={src ?? f.src} url={src} thumbhash={f.thumbhash} direct className="viewer-img" />
         ) : (
           <div className="muted">This file type can't be previewed. {f.localId != null && "Use “Open” to view it."}</div>
         )}

@@ -223,6 +223,16 @@ pub async fn site_icon(core: S<'_>, site_id: String) -> Result<Option<String>> {
 
 /// A picture for an external file without a thumbnail (data: URL), if the host has one.
 #[tauri::command]
+pub async fn external_media(core: S<'_>, url: String) -> Result<Option<String>> {
+    if crate::external::detect(&url) != Some(crate::external::Host::Redgifs) {
+        return Ok(None);
+    }
+    crate::external::redgifs_media(&core.http, &url)
+        .await
+        .map(Some)
+}
+
+#[tauri::command]
 pub async fn external_picture(core: S<'_>, url: String) -> Result<Option<String>> {
     core.external_picture(&url).await
 }

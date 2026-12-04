@@ -152,15 +152,15 @@ a location you choose.
   A `post.json` with the title, text, tags, date and file list is written next to each post's files,
   which is handy for Stash scrapers.
 - **External file hosts**: files a post links to on MEGA (files and folders), Google Drive (files
-  and folders), catbox, pixeldrain and Dropbox are added to the post's files and downloaded with it,
+  and folders), catbox, pixeldrain, Dropbox and RedGifs are added to the post's files and downloaded with it,
   with resume (MEGA files are decrypted while downloading). The same file linked on several hosts
   is downloaded once, from the most direct host: files of equal size are matched before download,
   a download whose first megabyte matches a file the post already has is stopped, and finished
-  files are compared by SHA-256 (a copy is never kept twice). catbox replaces file names with random ones, so a catbox file takes
+  files are compared by SHA-256 (a copy is never kept twice). catbox and RedGifs replace file names with made-up ones, so such a file takes
   the real name from the same file on MEGA, Google Drive or another host when there is one. Hosts rarely give hashes, so each
   external file's SHA-256 is worked out after download and stored; `post.json` keeps each file's
   own name, its host and its name on disk. MEGA files show MEGA's own preview picture before
-  they're downloaded, and the Downloads page shows each file's source (site or file host) by its
+  they're downloaded, and RedGifs videos their poster frame (they also stream in the viewer), and the Downloads page shows each file's source (site or file host) by its
   icon. Switch off in Settings.
 - **One copy of each video**: when a post has the same video in several resolutions (`Scene (1080).mp4`
   and `Scene (4K).mp4`, `loop_720p` and `loop_2160p`, `[UHD]`, `1920x1080`...), only the highest is

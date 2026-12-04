@@ -158,6 +158,7 @@ pub fn run() {
             commands::undelete_file,
             commands::open_local_folder,
             commands::external_picture,
+            commands::external_media,
             commands::site_icon,
             commands::creator_prefs,
             commands::set_creator_prefs,

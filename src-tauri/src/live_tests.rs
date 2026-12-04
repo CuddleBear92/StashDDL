@@ -1406,3 +1406,37 @@ mod mega_folder {
             .any(|f| f.name == "Shion 047 Full Alt (4K) EVILBAKA.mp4"));
     }
 }
+
+#[cfg(test)]
+mod redgifs {
+    use crate::db::Db;
+    use crate::http::Http;
+
+    #[tokio::test]
+    #[ignore]
+    async fn lists_and_resolves_a_watch_link() {
+        let path = std::env::temp_dir().join(format!("sddl-rg-{}.db", std::process::id()));
+        let http = Http::new(Db::open(&path).unwrap()).unwrap();
+        let link = "https://www.redgifs.com/watch/wideoverduemammoth";
+        let files = crate::external::list(&http, link).await.unwrap();
+        println!("{files:?}");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, "WideOverdueMammoth.mp4");
+        assert!(files[0].size.unwrap_or(0) > 1_000_000);
+        let src = crate::external::source(&http, link).await.unwrap();
+        let resp = src
+            .request(&http, 0)
+            .header("Range", "bytes=0-7")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 206);
+        let b = resp.bytes().await.unwrap();
+        assert_eq!(&b[4..8], b"ftyp");
+        let pic = crate::external::redgifs_picture(&http, link)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&pic[..3], &[0xFF, 0xD8, 0xFF]);
+    }
+}
