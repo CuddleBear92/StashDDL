@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -94,6 +94,12 @@ impl Db {
             // v6: library_files.extracted_to, the folder an archive was
             // extracted into (also its `dest` once the archive is deleted).
             add_column_if_missing(&conn, "library_files", "extracted_to")?;
+        }
+        if version < 7 {
+            // v7: files from an earlier version of a post (the revision id);
+            // they don't count towards the post being complete.
+            add_column_if_missing(&conn, "downloads", "revision")?;
+            add_column_if_missing(&conn, "library_files", "revision")?;
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;

@@ -19,6 +19,7 @@ import { Thumb } from "../components/Thumb";
 import { FeatureMedia } from "../components/FeatureMedia";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { PostBody } from "../components/PostBody";
+import { EarlierVersions } from "../components/EarlierVersions";
 import { notify } from "../components/Toasts";
 import { SourceIcon } from "../components/SourceIcon";
 
@@ -549,6 +550,9 @@ export function PostPage() {
                 <div key={pw} className="row gap">
                   <span>🔑 Password:</span>
                   <code>{pw}</code>
+                  {p.revisions?.some((r) => r.passwords.includes(pw)) && (
+                    <span className="muted small">(from an earlier version)</span>
+                  )}
                   <button
                     className="btn small"
                     onClick={() => navigator.clipboard.writeText(pw).then(() => notify("Password copied"))}
@@ -570,6 +574,15 @@ export function PostPage() {
 
           <PostBody html={html} text={p.text} site={site} creatorId={creatorId} />
           {p.embed && <EmbedCard embed={p.embed} />}
+          <EarlierVersions
+            revisions={p.revisions ?? []}
+            site={site}
+            service={service}
+            creatorId={creatorId}
+            postId={postId}
+            baseUrl={info?.baseUrl ?? ""}
+            local={local.data ?? []}
+          />
           {p.tags.length > 0 && (
             <div className="tags">
               {p.tags.map((t) => (

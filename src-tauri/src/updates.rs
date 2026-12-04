@@ -446,6 +446,7 @@ mod gate_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             embed: None,
+            revisions: Vec::new(),
         };
         core.enqueue_post(&post, "Tester", 0).unwrap();
         let status = |name: &str| {

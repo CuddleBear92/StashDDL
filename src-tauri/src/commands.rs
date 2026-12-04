@@ -1199,3 +1199,24 @@ pub fn export_unsupported_hosts(core: S<'_>, path: String) -> Result<()> {
     std::fs::write(&path, core.export_unsupported_hosts()?)?;
     Ok(())
 }
+
+/// Download the files of one earlier version of a post (or of all of them).
+#[tauri::command]
+pub async fn download_revision(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    revision: Option<String>,
+) -> Result<usize> {
+    let site = site(&site_id)?;
+    let post = core.post(site, &service, &creator_id, &post_id).await?;
+    let name = post
+        .creator_name
+        .clone()
+        .unwrap_or_else(|| creator_id.clone());
+    core.enqueue_revision_files(&post, &name, 10, |r, _| {
+        revision.as_ref().is_none_or(|id| *id == r.id)
+    })
+}

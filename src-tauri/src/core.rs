@@ -308,6 +308,8 @@ pub struct LocalFile {
     /// For an archive: the folder it was extracted into. Equal to `dest`
     /// when the archive itself was deleted afterwards.
     pub extracted_to: Option<String>,
+    /// Set for a file from an earlier version of the post (revision id).
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -933,6 +935,18 @@ impl Core {
     // ---- posts --------------------------------------------------------------
 
     fn store_posts(&self, posts: &[Post]) -> Result<()> {
+        // A post's detail replaces the cached one: carry its earlier
+        // versions over (and the cached copy, if the post changed).
+        let kept: Vec<Option<Post>> = posts
+            .iter()
+            .map(|p| {
+                p.is_detail.then(|| {
+                    let mut p = p.clone();
+                    self.keep_revisions(&mut p);
+                    p
+                })
+            })
+            .collect();
         let mut conn = self.db.conn()?;
         let tx = conn.transaction()?;
         {
@@ -944,7 +958,8 @@ impl Core {
                    data = CASE WHEN excluded.has_detail >= has_detail THEN excluded.data ELSE data END,
                    has_detail = MAX(has_detail, excluded.has_detail)",
             )?;
-            for p in posts {
+            for (p, kept) in posts.iter().zip(&kept) {
+                let p = kept.as_ref().unwrap_or(p);
                 st.execute(params![
                     p.site.as_str(),
                     p.service,
@@ -1208,7 +1223,8 @@ impl Core {
             }
         };
         let mut p = match fetched {
-            Ok(p) => {
+            Ok(mut p) => {
+                self.keep_revisions(&mut p);
                 self.store_posts(std::slice::from_ref(&p))?;
                 self.cache_site_links(&p);
                 p
@@ -1243,11 +1259,38 @@ impl Core {
         Ok(p)
     }
 
+    /// Earlier versions stay with the post: the ones cached before (the site
+    /// may drop them), and the cached copy itself when the post changed
+    /// since (for sites that don't keep versions).
+    fn keep_revisions(&self, p: &mut Post) {
+        let Ok(Some(old)) = self.cached_post(p.site, &p.service, &p.creator_id, &p.id) else {
+            return;
+        };
+        let mut older = old.revisions.clone();
+        if old.is_detail {
+            let id = format!("local-{}", now());
+            if let Some(r) = crate::revisions::diff(p, &old, id, 0, now()) {
+                log::info!(
+                    "post {} changed since it was cached; keeping the earlier version",
+                    p.id
+                );
+                older.push(r);
+            }
+        }
+        crate::revisions::merge(p, older);
+    }
+
     /// Passwords from the post text, and files the post links to on other
     /// hosts (MEGA, Google Drive, ...) added to its file list.
     pub async fn add_post_extras(&self, p: &mut Post) {
         let names: Vec<String> = p.files.iter().map(|f| f.name.clone()).collect();
         p.passwords = crate::passwords::find(p.html.as_deref(), &p.text, &names);
+        // Passwords only an earlier version mentions are worth trying too.
+        for pw in p.revisions.iter().flat_map(|r| r.passwords.iter()) {
+            if !p.passwords.contains(pw) {
+                p.passwords.push(pw.clone());
+            }
+        }
         self.log_unsupported_links(p);
         if !self.settings().download_external_links {
             return;
@@ -1273,6 +1316,29 @@ impl Core {
             }
         }
         merge_external_files(p, found);
+        // Links only earlier versions had: their files are listed with that
+        // version (an old link may still work when the new one doesn't).
+        for ri in 0..p.revisions.len() {
+            let links = p.revisions[ri].links.clone();
+            let mut found = Vec::new();
+            for link in links {
+                match tokio::time::timeout_at(deadline, self.external_files(&link)).await {
+                    Ok(Ok(files)) => found.extend(files),
+                    Ok(Err(e)) => log::info!("{link} (earlier version): {e}"),
+                    Err(_) => break,
+                }
+            }
+            if found.is_empty() {
+                continue;
+            }
+            let mut scratch = p.clone();
+            scratch
+                .files
+                .extend(p.revisions.iter().flat_map(|r| r.files.iter().cloned()));
+            let before = scratch.files.len();
+            merge_external_files(&mut scratch, found);
+            p.revisions[ri].files.extend(scratch.files.drain(before..));
+        }
     }
 
     /// Passwords written in the post a downloaded file belongs to.
@@ -1720,13 +1786,15 @@ impl Core {
         )?;
         let mut queue_st = conn.prepare_cached(
             "SELECT COUNT(*), SUM(status IN ('queued', 'active', 'paused')), SUM(status = 'failed') FROM downloads
-             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND revision IS NULL",
         )?;
         let mut out = Vec::new();
         for pid in post_ids {
             let key = params![site.as_str(), service, creator_id, pid];
             let file_count: Option<i64> = count_st.query_row(key, |r| r.get(0)).optional()?;
-            let local = self.library_for_post(conn, site, service, creator_id, pid)?;
+            let mut local = self.library_for_post(conn, site, service, creator_id, pid)?;
+            // Files of earlier versions are extras, not part of the post.
+            local.retain(|l| l.revision.is_none());
             let full = local.iter().filter(|l| l.quality.is_none()).count() as i64;
             let full_urls: HashSet<&str> = local
                 .iter()
@@ -1794,7 +1862,7 @@ impl Core {
         post_id: &str,
     ) -> Result<Vec<LocalFile>> {
         let mut st = conn.prepare_cached(
-            "SELECT id, url, name, dest, size, sha256, quality, original_url, extracted_to FROM library_files
+            "SELECT id, url, name, dest, size, sha256, quality, original_url, extracted_to, revision FROM library_files
              WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 ORDER BY quality IS NOT NULL, id",
         )?;
         let rows = st.query_map(params![site.as_str(), service, creator_id, post_id], |r| {
@@ -1808,6 +1876,7 @@ impl Core {
                 quality: r.get(6)?,
                 original_url: r.get(7)?,
                 extracted_to: r.get(8)?,
+                revision: r.get(9)?,
             })
         })?;
         let mut out = Vec::new();
@@ -2558,11 +2627,138 @@ impl Core {
         tx.commit()?;
         drop(conn);
         self.mark_handled(std::slice::from_ref(post))?;
+        if s.download_earlier_versions && only.is_none() && !post.revisions.is_empty() {
+            added += self.enqueue_revision_files(post, creator_name, priority, |_, _| true)?;
+        }
         if added > 0 {
             self.dl_wake.notify_one();
             let _ = self.app.emit("downloads-changed", ());
         }
         Ok(added)
+    }
+
+    /// Queue files of the post's earlier versions that `want` picks, into
+    /// `<post folder>/Earlier versions/<date> [<revision>]/` under their own
+    /// names. Returns how many were queued.
+    pub fn enqueue_revision_files(
+        &self,
+        post: &Post,
+        creator_name: &str,
+        priority: i64,
+        want: impl Fn(&crate::revisions::Revision, &MediaFile) -> bool,
+    ) -> Result<usize> {
+        let mut s = self.settings();
+        s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
+            .to_string_lossy()
+            .into_owned();
+        let pp = paths::post_paths(&s, post, creator_name);
+        let conn = self.db.conn()?;
+        let local =
+            self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
+        let mut insert = conn.prepare_cached(
+            "INSERT OR IGNORE INTO downloads
+               (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, sha256, total_bytes,
+                status, priority, created_at, updated_at, revision)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?13, ?13, ?14)",
+        )?;
+        let mut requeue = conn.prepare_cached(
+            "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0, error = NULL,
+               priority = MAX(priority, ?2), updated_at = ?3
+             WHERE dest = ?1 AND status IN ('failed', 'paused')",
+        )?;
+        let off = &s.disabled_sources;
+        let mut added = 0;
+        for r in &post.revisions {
+            let dir = pp
+                .post_dir
+                .join(crate::revisions::FOLDER)
+                .join(paths::sanitize(&r.folder()));
+            for f in &r.files {
+                if !want(r, f)
+                    || Self::file_in_library(&local, f)
+                    || off.contains(&crate::sources::source_of(&f.url, post.site.as_str()))
+                {
+                    continue;
+                }
+                let dest = dir.join(paths::sanitize(&f.name));
+                let dest_s = dest.to_string_lossy().into_owned();
+                let n = insert.execute(params![
+                    post.site.as_str(),
+                    post.service,
+                    post.creator_id,
+                    creator_name,
+                    post.id,
+                    paths::post_title(post),
+                    f.url,
+                    dest_s,
+                    f.name,
+                    f.sha256,
+                    f.size,
+                    priority,
+                    now(),
+                    r.id
+                ])?;
+                added += if n > 0 {
+                    n
+                } else {
+                    requeue.execute(params![dest_s, priority, now()])?
+                };
+            }
+        }
+        if added > 0 {
+            log::info!(
+                "post {}: queued {added} file(s) of earlier versions",
+                post.id
+            );
+            self.dl_wake.notify_one();
+            let _ = self.app.emit("downloads-changed", ());
+        }
+        Ok(added)
+    }
+
+    /// A file of the post failed for good: queue what earlier versions have
+    /// in its place, if anything (the old link of a dead external link; a
+    /// file of the same name). Returns how many were queued.
+    pub fn queue_revision_backup(
+        &self,
+        site: &str,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+        failed_url: &str,
+        failed_name: &str,
+    ) -> Result<usize> {
+        let Ok(site) = SiteId::parse(site) else {
+            return Ok(0);
+        };
+        let Some(post) = self.cached_post(site, service, creator_id, post_id)? else {
+            return Ok(0);
+        };
+        if post.revisions.is_empty() {
+            return Ok(0);
+        }
+        let creator_name: String = self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT creator_name FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 LIMIT 1",
+                params![site.as_str(), service, creator_id, post_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| creator_id.to_string());
+        let external = crate::external::detect(failed_url).is_some();
+        let n = self.enqueue_revision_files(&post, &creator_name, 0, |_, f| {
+            if external {
+                crate::external::detect(&f.url).is_some()
+            } else {
+                f.name.eq_ignore_ascii_case(failed_name)
+            }
+        })?;
+        if n > 0 {
+            log::info!("post {post_id}: {failed_name} can't be had; queued {n} file(s) from earlier versions instead");
+        }
+        Ok(n)
     }
 
     /// SHA-256s (and linked file URLs) of the files of this post that are
@@ -3093,12 +3289,13 @@ impl Core {
     pub fn record_in_library(&self, download_id: i64) -> Result<()> {
         let conn = self.db.conn()?;
         conn.execute(
-            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, quality, original_url)
-             SELECT site, service, creator_id, post_id, url, dest, name, sha256, total_bytes, ?2, quality, original_url
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, quality, original_url, revision)
+             SELECT site, service, creator_id, post_id, url, dest, name, sha256, total_bytes, ?2, quality, original_url, revision
              FROM downloads WHERE id = ?1
              ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
                dest = excluded.dest, name = excluded.name, sha256 = excluded.sha256, size = excluded.size,
-               completed_at = excluded.completed_at, quality = excluded.quality, original_url = excluded.original_url",
+               completed_at = excluded.completed_at, quality = excluded.quality, original_url = excluded.original_url,
+               revision = excluded.revision",
             params![download_id, now()],
         )?;
         let row: Option<(String, String, String, String, String, Option<String>)> = conn
@@ -3503,6 +3700,7 @@ impl Core {
                     passwords: Vec::new(),
                     skipped: Vec::new(),
                     embed: None,
+                    revisions: Vec::new(),
                 });
             if post.creator_name.is_none() {
                 post.creator_name = self
@@ -3662,6 +3860,7 @@ impl Core {
                     passwords: Vec::new(),
                     skipped: Vec::new(),
                     embed: None,
+                    revisions: Vec::new(),
                 },
             };
             if post.creator_name.is_none() {
@@ -4762,6 +4961,7 @@ mod favorites_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             embed: None,
+            revisions: Vec::new(),
         }
     }
 

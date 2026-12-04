@@ -78,6 +78,21 @@ export interface Post {
   skipped?: SkippedFile[];
   /** A link the creator attached to the post, with the site's preview of it. */
   embed?: PostEmbed | null;
+  /** Earlier versions, each with only what the current version lacks. */
+  revisions?: Revision[];
+}
+
+export interface Revision {
+  /** The site's revision id, or "local-<time>" for a version cached by the app. */
+  id: string;
+  edited: number;
+  added: number;
+  title: string | null;
+  html: string | null;
+  text: string | null;
+  files: MediaFile[];
+  links: string[];
+  passwords: string[];
 }
 
 export interface PostEmbed {
@@ -279,6 +294,8 @@ export interface Settings {
   disabledSources: string[];
   /** Hosts left out of the unsupported link host log. */
   ignoredLinkHosts: string[];
+  /** Also download files only earlier versions of a post had. */
+  downloadEarlierVersions: boolean;
 }
 
 export interface SourceInfo {
@@ -631,6 +648,8 @@ export interface LocalFile {
   /** For an archive: the folder it was extracted into (= dest once the
    * archive was deleted after extracting). */
   extractedTo: string | null;
+  /** Set for a file of an earlier version of the post. */
+  revision: string | null;
 }
 
 export interface StorageInfo {
@@ -680,6 +699,9 @@ export const api = {
   unsupportedHosts: () => invoke<UnsupportedHost[]>("unsupported_hosts"),
   forgetLinkHost: (host: string) => invoke<void>("forget_link_host", { host }),
   exportUnsupportedHosts: (path: string) => invoke<void>("export_unsupported_hosts", { path }),
+  /** Queue the files of one earlier version (or all, without an id). */
+  downloadRevision: (r: Ref, postId: string, revision: string | null) =>
+    invoke<number>("download_revision", { ...r, postId, revision }),
   externalPicture: (url: string) => invoke<string | null>("external_picture", { url }),
   /** A direct URL to play a file from before it's downloaded (RedGifs). */
   externalMedia: (url: string) => invoke<string | null>("external_media", { url }),

@@ -18,6 +18,7 @@ mod media;
 mod passwords;
 mod paths;
 mod relocate;
+mod revisions;
 mod settings;
 mod sites;
 mod sources;
@@ -177,6 +178,7 @@ pub fn run() {
             commands::unsupported_hosts,
             commands::forget_link_host,
             commands::export_unsupported_hosts,
+            commands::download_revision,
             commands::storage_info,
             commands::set_portable,
             commands::is_blacklisted,

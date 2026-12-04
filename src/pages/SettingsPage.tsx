@@ -196,6 +196,17 @@ export function SettingsPage() {
           <input type="checkbox" checked={s.skipLowerResolutions} onChange={(e) => set("skipLowerResolutions", e.target.checked)} />
           Skip lower resolutions when a post has the same video in a higher one (e.g. 1080p next to 4K)
         </label>
+        <label
+          className="check"
+          title="Earlier versions are always kept with the post and shown on its page. Off: their files are only downloaded when the current file can't be had (an old link may still work), or when you click Download on the post page."
+        >
+          <input
+            type="checkbox"
+            checked={s.downloadEarlierVersions}
+            onChange={(e) => set("downloadEarlierVersions", e.target.checked)}
+          />
+          Also download files only earlier versions of a post had (into the post folder's “Earlier versions”)
+        </label>
       </section>
 
       <section className="card">

@@ -295,6 +295,10 @@ pub struct Post {
     /// an article, a video page, a file host), shown as a preview card.
     #[serde(default)]
     pub embed: Option<PostEmbed>,
+    /// Earlier versions of the post, with what they had that this one
+    /// doesn't (files, links, passwords, text).
+    #[serde(default)]
+    pub revisions: Vec<crate::revisions::Revision>,
 }
 
 /// A post's attached link and the site's preview of it.

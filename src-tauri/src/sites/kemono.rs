@@ -342,6 +342,7 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
         passwords: Vec::new(),
         skipped: Vec::new(),
         embed: parse_embed(v),
+        revisions: Vec::new(),
     })
 }
 
@@ -637,7 +638,45 @@ pub async fn post_with_ttl(
     );
     let v = http.get_json(site, &url, ttl).await?;
     let p = v.get("post").unwrap_or(&v);
-    parse_post(http, site, p, true).ok_or(Error::NotFound)
+    let mut post = parse_post(http, site, p, true).ok_or(Error::NotFound)?;
+    post.revisions = parse_revisions(http, site, &v, &post);
+    Ok(post)
+}
+
+/// Earlier versions the site kept (`props.revisions`: `[[n, post], ...]`;
+/// the current version is the one without a `revision_id`), each reduced
+/// to what it has that the current version doesn't.
+fn parse_revisions(
+    http: &Http,
+    site: SiteId,
+    v: &Value,
+    current: &Post,
+) -> Vec<crate::revisions::Revision> {
+    let Some(list) = v.pointer("/props/revisions").and_then(|r| r.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list {
+        let r = item.get(1).unwrap_or(item);
+        let Some(id) = r.get("revision_id").and_then(|i| {
+            i.as_i64()
+                .map(|n| n.to_string())
+                .or_else(|| i.as_str().map(str::to_string))
+        }) else {
+            continue;
+        };
+        let Some(old) = parse_post(http, site, r, true) else {
+            continue;
+        };
+        if let Some(d) = crate::revisions::diff(current, &old, id, ts(r, "edited"), ts(r, "added"))
+        {
+            out.push(d);
+        }
+    }
+    let mut p = current.clone();
+    p.revisions = out;
+    crate::revisions::merge(&mut p, Vec::new());
+    p.revisions
 }
 
 pub async fn login(http: &Http, site: SiteId, username: &str, password: &str) -> Result<String> {

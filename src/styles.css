@@ -533,3 +533,22 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
   border: 1px solid var(--warn);
   background: color-mix(in srgb, var(--warn) 12%, transparent);
 }
+
+/* Earlier versions of a post */
+.earlier-versions .revision {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.revision-files {
+  margin: 0 0 0 16px;
+  padding: 0;
+  word-break: break-all;
+}
+.revision-text {
+  border-left: 2px solid var(--line);
+  padding-left: 10px;
+}

@@ -88,6 +88,10 @@ pub struct Settings {
     pub disabled_sources: Vec<String>,
     /// Hosts left out of the log of unsupported link hosts.
     pub ignored_link_hosts: Vec<String>,
+    /// Also download files only an earlier version of a post had (into the
+    /// post folder's "Earlier versions"). Off: they're only downloaded when
+    /// the current file can't be had.
+    pub download_earlier_versions: bool,
 }
 
 /// How hard StashDDL may hit one site.
@@ -167,6 +171,7 @@ impl Default for Settings {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+            download_earlier_versions: false,
         }
     }
 }

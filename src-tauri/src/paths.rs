@@ -224,11 +224,11 @@ pub fn file_name(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::sites::{MediaKind, SiteId};
 
-    fn post() -> Post {
+    pub(crate) fn post() -> Post {
         Post {
             site: SiteId::Kemono,
             service: "patreon".into(),
@@ -251,6 +251,7 @@ mod tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             embed: None,
+            revisions: Vec::new(),
         }
     }
 

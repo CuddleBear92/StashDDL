@@ -375,10 +375,24 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                     "UPDATE downloads SET status = 'failed', error = ?2, attempts = ?3, updated_at = ?4 WHERE id = ?1",
                     params![job.id, e.to_string(), attempts, now()],
                 )?;
+                // Hand this connection back first (queueing takes others).
+                drop(conn);
+                // What an earlier version of the post had in its place (not
+                // for files that are themselves from an earlier version).
+                if !is_revision_file(core, job.id) {
+                    if let Err(e) = core.queue_revision_backup(
+                        &job.site,
+                        &job.service,
+                        &job.creator_id,
+                        &job.post_id,
+                        &job.url,
+                        &job.name,
+                    ) {
+                        log::warn!("could not queue earlier versions: {e}");
+                    }
+                }
                 // A creator's RedGifs copies, left out while this was wanted.
                 if crate::external::detect(&job.url) != Some(crate::external::Host::Redgifs) {
-                    // Hand this connection back first (queueing takes others).
-                    drop(conn);
                     if let Err(e) = core.queue_redgifs_backup(
                         &job.site,
                         &job.service,
@@ -401,6 +415,21 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
     }
     emit_status(core, job.id);
     Ok(())
+}
+
+fn is_revision_file(core: &Core, id: i64) -> bool {
+    core.db
+        .conn()
+        .ok()
+        .and_then(|c| {
+            c.query_row(
+                "SELECT revision IS NOT NULL FROM downloads WHERE id = ?1",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .ok()
+        })
+        .unwrap_or(false)
 }
 
 /// `name.ext` -> `name [LQ 720p].ext`, in the same folder.
@@ -1565,6 +1594,7 @@ mod flaky_server_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             embed: None,
+            revisions: Vec::new(),
         };
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
 
@@ -1656,6 +1686,7 @@ mod flaky_server_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             embed: None,
+            revisions: Vec::new(),
         };
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
 
@@ -1775,6 +1806,7 @@ mod library_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             embed: None,
+            revisions: Vec::new(),
         }
     }
 
@@ -2189,6 +2221,7 @@ mod fallback_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             embed: None,
+            revisions: Vec::new(),
         };
         let ids = vec!["p1".to_string()];
         let state = |core: &Core| {
