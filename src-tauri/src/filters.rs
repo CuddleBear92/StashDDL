@@ -313,7 +313,7 @@ impl Core {
                         service: p.service.clone(),
                         creator_id: p.creator_id.clone(),
                         post_id: p.id.clone(),
-                        post_title: p.title.clone(),
+                        post_title: crate::paths::post_title(&p),
                         published: p.published,
                         name: f.name.clone(),
                         url: f.url.clone(),

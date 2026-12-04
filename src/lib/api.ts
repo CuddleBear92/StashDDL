@@ -130,6 +130,16 @@ export type ExtractOutcome =
 /** DMs are stored like posts, with this id prefix. */
 export const isDm = (id: string) => id.startsWith("dm-");
 
+/** A post's display title: its title, else the first line of its text (cum.st posts and DMs
+ *  have only a caption), else "Direct message" / "Post <id>". */
+export function postDisplayTitle(p: { id: string; title: string; text: string }): string {
+  const title = p.title.trim();
+  if (title) return title;
+  const line = p.text.split("\n").map((l) => l.trim()).find((l) => l.length > 0);
+  if (line) return line.length > 100 ? `${line.slice(0, 100).trimEnd()}…` : line;
+  return isDm(p.id) ? "Direct message" : `Post ${p.id}`;
+}
+
 /** A post with no images, videos or other files. */
 /** How a post page moves to newer/older posts, handed over by the page that
  * listed it: `ids` is the list as shown there (newest first); `skipText`

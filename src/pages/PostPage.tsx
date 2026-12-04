@@ -7,7 +7,7 @@ import { useBackspace } from "../lib/useBackspace";
 import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, externalHost, isArchiveName, isDm, ref, isTextOnly, type LocalFile, type MediaFile, type PostNav } from "../lib/api";
+import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type LocalFile, type MediaFile, type PostNav } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
 import { useTauriEvent } from "../lib/events";
@@ -360,7 +360,7 @@ export function PostPage() {
           <header className="page-head">
             <h1>
               {isDm(p.id) && <span className="badge accent dm-badge">DM</span>}
-              {p.title || (isDm(p.id) ? p.text.split("\n")[0].slice(0, 80) || "Direct message" : `Post ${p.id}`)}
+              {postDisplayTitle(p)}
             </h1>
             <div className="muted">
               {formatDate(p.published)} · {ordered.length} files

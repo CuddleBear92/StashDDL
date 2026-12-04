@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { SITE_LABELS } from "../lib/site";
 import { useLinkState } from "../lib/nav";
-import { isDm, type Post, type PostDownloadState, type PostNav } from "../lib/api";
+import { isDm, postDisplayTitle, type Post, type PostDownloadState, type PostNav } from "../lib/api";
 import { formatDate, formatDuration } from "../lib/media";
 import { Thumb } from "./Thumb";
 
@@ -20,7 +20,7 @@ export function PostCard({ post, state, showCreator, onDownload, postNav }: Prop
   const images = post.files.filter((f) => f.kind === "image").length;
   const videos = post.files.filter((f) => f.kind === "video");
   const longest = videos.reduce((m, v) => Math.max(m, v.durationMs ?? 0), 0);
-  const title = post.title || post.text.split("\n")[0] || (isDm(post.id) ? "Direct message" : `Post ${post.id}`);
+  const title = postDisplayTitle(post);
   const link = `/p/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}/${encodeURIComponent(post.id)}`;
   return (
     <div className="post-card">
