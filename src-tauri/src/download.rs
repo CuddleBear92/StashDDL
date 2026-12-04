@@ -1450,6 +1450,7 @@ mod flaky_server_tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            embed: None,
         };
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
 
@@ -1540,6 +1541,7 @@ mod flaky_server_tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            embed: None,
         };
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
 
@@ -1658,6 +1660,7 @@ mod library_tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            embed: None,
         }
     }
 
@@ -2012,6 +2015,7 @@ mod fallback_tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            embed: None,
         };
         let ids = vec!["p1".to_string()];
         let state = |core: &Core| {

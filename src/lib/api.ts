@@ -76,6 +76,15 @@ export interface Post {
   passwords?: string[];
   /** Files that won't be downloaded, each with the reason (a lower resolution of the same video, a preview GIF). */
   skipped?: SkippedFile[];
+  /** A link the creator attached to the post, with the site's preview of it. */
+  embed?: PostEmbed | null;
+}
+
+export interface PostEmbed {
+  url: string;
+  subject: string | null;
+  description: string | null;
+  provider: string | null;
 }
 
 export interface SkippedFile {

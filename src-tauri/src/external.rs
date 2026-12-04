@@ -185,6 +185,18 @@ pub fn find_links(html: &str, text: &str) -> Vec<String> {
     out
 }
 
+/// Supported external links of a post: in its body, and its attached link
+/// (`embed`, e.g. a MEGA folder posted as a link post).
+pub fn post_links(p: &crate::sites::Post) -> Vec<String> {
+    let mut out = find_links(p.html.as_deref().unwrap_or(""), &p.text);
+    if let Some(c) = p.embed.as_ref().and_then(|e| canonical(&e.url)) {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 static ANCHOR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#).unwrap()
 });

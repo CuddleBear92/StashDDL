@@ -456,3 +456,8 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .search-wrap .search-clear { position: absolute; right: 4px; }
 /* Downloaded videos play in their tile: no ▶ over them. */
 .gallery-item.kind-video .thumb.playing::after { content: none; }
+/* A post's attached link (Patreon link posts). */
+.embed-card { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); background: var(--bg-2); color: inherit; text-decoration: none; max-width: 720px; }
+.embed-card:hover { border-color: var(--accent); }
+.embed-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.embed-url { color: var(--accent-2); overflow-wrap: anywhere; }

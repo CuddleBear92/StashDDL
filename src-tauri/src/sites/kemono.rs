@@ -253,6 +253,24 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
         id,
         passwords: Vec::new(),
         skipped: Vec::new(),
+        embed: parse_embed(v),
+    })
+}
+
+/// The post's attached link (`embed`), if it has a usable URL.
+fn parse_embed(v: &Value) -> Option<crate::sites::PostEmbed> {
+    let e = v.get("embed")?;
+    let url = s(e, "url").filter(|u| u.starts_with("http://") || u.starts_with("https://"))?;
+    let text = |k: &str| {
+        s(e, k)
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+    };
+    Some(crate::sites::PostEmbed {
+        url,
+        subject: text("subject"),
+        description: text("description"),
+        provider: text("provider"),
     })
 }
 

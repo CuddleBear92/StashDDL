@@ -7,7 +7,7 @@ import { useBackspace } from "../lib/useBackspace";
 import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type LocalFile, type MediaFile, type PostNav } from "../lib/api";
+import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type LocalFile, type MediaFile, type PostEmbed, type PostNav } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
@@ -474,6 +474,7 @@ export function PostPage() {
           <Archives files={(local.data ?? []).filter((l) => isArchiveName(l.name))} onDeleted={refreshFiles} />
 
           <PostBody html={html} text={p.text} site={site} creatorId={creatorId} />
+          {p.embed && <EmbedCard embed={p.embed} />}
           {p.tags.length > 0 && (
             <div className="tags">
               {p.tags.map((t) => (
@@ -560,6 +561,32 @@ function FileThumb({ f, src, play }: { f: MediaFile; src: string | null; play?: 
       </div>
     );
   return <Thumb url={null} thumbhash={f.thumbhash} fallback={icon} />;
+}
+
+/** The link attached to a post (Patreon link posts), with its preview. */
+function EmbedCard({ embed }: { embed: PostEmbed }) {
+  let host = embed.url;
+  try {
+    host = new URL(embed.url).hostname.replace(/^www\./, "");
+  } catch {
+    /* shown as is */
+  }
+  return (
+    <a
+      className="embed-card"
+      href={embed.url}
+      title={embed.url}
+      onClick={(e) => {
+        e.preventDefault();
+        void openUrl(embed.url);
+      }}
+    >
+      <span className="muted small">🔗 Linked{embed.provider ? ` · ${embed.provider}` : ""}</span>
+      <b>{embed.subject || host}</b>
+      {embed.description && <span className="muted small embed-desc">{embed.description}</span>}
+      <span className="small embed-url">{embed.url} ↗</span>
+    </a>
+  );
 }
 
 /** Downloaded archives of a post, with Extract (using the post's passwords). */

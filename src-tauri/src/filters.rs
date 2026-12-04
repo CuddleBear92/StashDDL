@@ -185,7 +185,7 @@ impl Core {
     /// A stored post with the files it links to on other hosts, from what
     /// was found before (nothing is fetched).
     pub(crate) fn with_cached_extras(&self, conn: &crate::db::Conn, mut p: Post) -> Post {
-        let links = crate::external::find_links(p.html.as_deref().unwrap_or(""), &p.text);
+        let links = crate::external::post_links(&p);
         let mut found = Vec::new();
         for link in links {
             let files: Option<String> = conn

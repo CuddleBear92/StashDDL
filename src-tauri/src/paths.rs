@@ -250,6 +250,7 @@ mod tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            embed: None,
         }
     }
 

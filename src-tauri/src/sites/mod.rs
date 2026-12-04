@@ -284,6 +284,20 @@ pub struct Post {
     /// preview GIFs), with why. Set on the post page's copy.
     #[serde(default)]
     pub skipped: Vec<crate::variants::SkippedFile>,
+    /// A link the creator attached to the post (Patreon's link posts:
+    /// an article, a video page, a file host), shown as a preview card.
+    #[serde(default)]
+    pub embed: Option<PostEmbed>,
+}
+
+/// A post's attached link and the site's preview of it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostEmbed {
+    pub url: String,
+    pub subject: Option<String>,
+    pub description: Option<String>,
+    pub provider: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

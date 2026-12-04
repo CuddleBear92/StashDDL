@@ -1187,7 +1187,7 @@ impl Core {
         if !self.settings().download_external_links {
             return;
         }
-        let links = crate::external::find_links(p.html.as_deref().unwrap_or(""), &p.text);
+        let links = crate::external::post_links(&p);
         let mut found = Vec::new();
         // The post opens after this at the latest, with whatever was listed;
         // a host that's too slow is tried again a little later.
@@ -2059,9 +2059,7 @@ impl Core {
             // The stored post may not list its MEGA/Drive files, so count
             // only the preview GIFs and adjust by them.
             let gifs = crate::variants::skipped(&p.files, false, true).len() as i64;
-            let has_video = gifs > 0
-                || !crate::external::find_links(p.html.as_deref().unwrap_or(""), &p.text)
-                    .is_empty();
+            let has_video = gifs > 0 || !crate::external::post_links(&p).is_empty();
             let n = if gifs > 0 {
                 gifs
             } else if has_video {
@@ -2463,6 +2461,7 @@ impl Core {
             "added": iso(post.added),
             "tags": post.tags,
             "passwords": passwords,
+            "link": post.embed,
             "files": post.files.iter().enumerate().map(|(i, f)| serde_json::json!({
                 // `name` is the file's own name (on external hosts, the
                 // host's name for it); `savedAs` is the name on disk.
@@ -3206,6 +3205,7 @@ impl Core {
                     links: vec![],
                     passwords: Vec::new(),
                     skipped: Vec::new(),
+                    embed: None,
                 },
             };
             if post.creator_name.is_none() {
@@ -4301,6 +4301,7 @@ mod favorites_tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            embed: None,
         }
     }
 
