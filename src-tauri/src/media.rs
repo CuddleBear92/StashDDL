@@ -77,6 +77,26 @@ pub fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
     (start <= end && start < len).then_some((start, end))
 }
 
+/// The folder an archive (library id) was extracted into, if it is there.
+pub fn extracted_folder_of(core: &Core, id: i64) -> Option<std::path::PathBuf> {
+    let dir: Option<String> = core
+        .db
+        .conn()
+        .ok()?
+        .query_row("SELECT extracted_to FROM library_files WHERE id = ?1", [id], |r| r.get(0))
+        .ok()
+        .flatten();
+    dir.map(std::path::PathBuf::from).filter(|d| d.is_dir())
+}
+
+/// A file inside an archive's extracted folder (`rel` is relative to it),
+/// only if it really is inside that folder.
+pub fn extracted_file(core: &Core, id: i64, rel: &str) -> Option<String> {
+    let root = extracted_folder_of(core, id)?.canonicalize().ok()?;
+    let p = root.join(rel).canonicalize().ok()?;
+    (p.starts_with(&root) && p.is_file()).then(|| p.to_string_lossy().into_owned())
+}
+
 /// Path of a library file (by library id), if it is still on disk as a file.
 pub fn dest_for_id(core: &Core, id: i64) -> Option<String> {
     library_path(core, id).filter(|d| Path::new(d).is_file())
@@ -207,14 +227,21 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
             simple(&mut w, "405 Method Not Allowed", "Allow: GET, HEAD\r\n").await?;
             continue;
         }
-        let mut segs = req.path.trim_start_matches('/').split('/');
+        let path_only = req.path.split('?').next().unwrap_or("");
+        let mut segs = path_only.trim_start_matches('/').splitn(4, '/');
         let ok_token = segs.next() == Some(token);
-        let id = segs
-            .next()
-            .and_then(|s| s.split('?').next())
-            .and_then(|s| s.parse::<i64>().ok());
-        let dest = match (ok_token, id) {
-            (true, Some(id)) => dest_for_id(&core, id),
+        let first = segs.next();
+        let dest = match (ok_token, first) {
+            // /<token>/x/<archive id>/<path>: a file extracted from an archive.
+            (true, Some("x")) => {
+                let id = segs.next().and_then(|s| s.parse::<i64>().ok());
+                let rel = segs.next().map(|r| urlencoding::decode(r).map(|c| c.into_owned()).unwrap_or_default());
+                match (id, rel) {
+                    (Some(id), Some(rel)) => extracted_file(&core, id, &rel),
+                    _ => None,
+                }
+            }
+            (true, Some(id)) => id.parse::<i64>().ok().and_then(|id| dest_for_id(&core, id)),
             _ => None,
         };
         let Some(dest) = dest else {

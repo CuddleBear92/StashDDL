@@ -492,3 +492,8 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .archive-count { display: inline-flex; align-items: center; gap: 3px; }
 .archive-count svg { color: var(--warn); }
 .extracted-folder .thumb { display: grid; place-items: center; }
+.extracted-overlay { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.6); display: flex; padding: 32px; }
+.extracted-panel { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; overflow-y: auto; }
+.extracted-grid { margin-bottom: 0; }
+.extracted-thumb { display: grid; place-items: center; }
+.extracted-thumb img, .extracted-thumb video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }

@@ -30,6 +30,12 @@ export function localSrc(downloadId: number): string {
   return `${mediaBases[downloadId % mediaBases.length]}/${downloadId}`;
 }
 
+/** URL that streams a file extracted from an archive (by the archive's
+ * library id and the file's path inside its folder). */
+export function extractedSrc(archiveId: number, relPath: string): string {
+  return `${mediaBases[archiveId % mediaBases.length]}/x/${archiveId}/${encodeURIComponent(relPath)}`;
+}
+
 export function kindFromName(name: string): MediaKind {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
   if (["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "jfif"].includes(ext)) return "image";

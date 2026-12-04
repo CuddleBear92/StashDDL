@@ -151,6 +151,12 @@ export interface PostArchiveLinks {
   archives: ArchiveOverlap[];
 }
 
+/** The files an archive was extracted into, read from disk. */
+export interface ExtractedListing {
+  folder: string;
+  files: { relPath: string; name: string; size: number }[];
+}
+
 export const isArchiveName = (name: string) => /\.(zip|7z|rar)$|\.7z\.\d+$|\.r\d\d$/i.test(name);
 
 export type ExtractOutcome =
@@ -625,6 +631,7 @@ export const api = {
   openLocalFile: (id: number) => invoke<void>("open_local_file", { id }),
   openLocalFolder: (id: number) => invoke<void>("open_local_folder", { id }),
   openExtractedFolder: (id: number) => invoke<void>("open_extracted_folder", { id }),
+  listExtracted: (id: number) => invoke<ExtractedListing>("list_extracted", { id }),
   externalPicture: (url: string) => invoke<string | null>("external_picture", { url }),
   /** A direct URL to play a file from before it's downloaded (RedGifs). */
   externalMedia: (url: string) => invoke<string | null>("external_media", { url }),

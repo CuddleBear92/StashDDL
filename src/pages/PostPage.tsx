@@ -12,6 +12,7 @@ import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
 import { JustifiedRows } from "../components/JustifiedRows";
+import { ExtractedView } from "../components/ExtractedView";
 import { useTauriEvent } from "../lib/events";
 import { sanitizePostHtml } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
@@ -93,6 +94,8 @@ export function PostPage() {
   const info = useSite(site);
   const nav = useNavigate();
   const [viewing, setViewing] = useState<number | null>(null);
+  // An extracted archive's files, shown over the page.
+  const [browsing, setBrowsing] = useState<{ id: number; name: string } | null>(null);
   // Shapes of large previews learned from the pictures themselves (when the
   // site gave no size), for the row layout.
   const [learnedRatio, setLearnedRatio] = useState<Record<string, number>>({});
@@ -339,8 +342,15 @@ export function PostPage() {
         <button
           key={f.url}
           className="gallery-item extracted-folder"
-          onClick={() => api.openExtractedFolder(g.local!.id).catch((e) => notify(String(e), "err"))}
-          title={`Open the folder it was extracted into:\n${folder}`}
+          onClick={() => setBrowsing({ id: g.local!.id, name: f.name })}
+          // Middle click: the folder in the file manager.
+          onAuxClick={(e) => {
+            if (e.button !== 1) return;
+            e.preventDefault();
+            api.openExtractedFolder(g.local!.id).catch((err) => notify(String(err), "err"));
+          }}
+          onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+          title={`Show the files it was extracted into (middle click: open the folder)\n${folder}`}
         >
           <div className="thumb">
             <span className="file-icon file-glyph archive">
@@ -354,7 +364,7 @@ export function PostPage() {
             <span className="ellipsis" title={f.name}>
               {f.name}
             </span>
-            <span className="muted small">Open folder</span>
+            <span className="muted small">Show files</span>
           </div>
         </button>
       );
@@ -555,6 +565,7 @@ export function PostPage() {
             postLink={postLink}
             onDeleted={refreshFiles}
             onExtracted={refreshFiles}
+            onBrowse={(id, name) => setBrowsing({ id, name })}
           />
 
           <PostBody html={html} text={p.text} site={site} creatorId={creatorId} />
@@ -586,6 +597,7 @@ export function PostPage() {
           onDeleted={refreshFiles}
         />
       )}
+      {browsing && <ExtractedView archiveId={browsing.id} name={browsing.name} onClose={() => setBrowsing(null)} />}
     </div>
   );
 }
@@ -699,12 +711,15 @@ function Archives({
   postLink,
   onDeleted,
   onExtracted,
+  onBrowse,
 }: {
   files: LocalFile[];
   overlap: ArchiveOverlap[];
   postLink: (id: string) => string;
   onDeleted: () => void;
   onExtracted: () => void;
+  /** Show an extracted archive's files over the page. */
+  onBrowse: (id: number, name: string) => void;
 }) {
   const [open, setOpen] = useState<number | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
@@ -747,7 +762,14 @@ function Archives({
             <span className="archive-glyph">
               <ArchiveGlyph />
             </span>{" "}
-            {f.name} {f.size ? <span className="muted small">· {formatBytes(f.size)}</span> : null}
+            {f.extractedTo ? (
+              <button className="link-btn" title="Show the extracted files" onClick={() => onBrowse(f.id, f.name)}>
+                {f.name}
+              </button>
+            ) : (
+              f.name
+            )}{" "}
+            {f.size ? <span className="muted small">· {formatBytes(f.size)}</span> : null}
             {gone && <span className="muted small"> · deleted after extracting</span>}
           </span>
           <span className="row gap">

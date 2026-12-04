@@ -194,6 +194,15 @@ pub fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: 
         .map_err(|e| crate::error::Error::other(e.to_string()))
 }
 
+/// The files an archive was extracted into, read from disk.
+#[tauri::command]
+pub async fn list_extracted(core: S<'_>, id: i64) -> Result<crate::archives::ExtractedListing> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::archives::list_extracted(&core, id))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
 /// Open the folder an archive was extracted into.
 #[tauri::command]
 pub fn open_extracted_folder(
@@ -202,21 +211,9 @@ pub fn open_extracted_folder(
     id: i64,
 ) -> Result<()> {
     use tauri_plugin_opener::OpenerExt;
-    let dir: Option<String> = core
-        .db
-        .conn()?
-        .query_row(
-            "SELECT extracted_to FROM library_files WHERE id = ?1",
-            [id],
-            |r| r.get(0),
-        )
-        .ok()
-        .flatten();
-    let dir = dir
-        .filter(|d| std::path::Path::new(d).is_dir())
-        .ok_or(crate::error::Error::NotFound)?;
+    let dir = crate::media::extracted_folder_of(&core, id).ok_or(crate::error::Error::NotFound)?;
     app.opener()
-        .open_path(dir, None::<&str>)
+        .open_path(dir.to_string_lossy(), None::<&str>)
         .map_err(|e| crate::error::Error::other(e.to_string()))
 }
 

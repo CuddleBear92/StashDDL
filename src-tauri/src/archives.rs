@@ -54,6 +54,42 @@ pub struct PostArchiveLinks {
     pub archives: Vec<ArchiveOverlap>,
 }
 
+/// A file in an archive's extracted folder.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedFile {
+    /// Relative to the folder, with `/` between parts.
+    pub rel_path: String,
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedListing {
+    pub folder: String,
+    pub files: Vec<ExtractedFile>,
+}
+
+/// The files an archive (library id) was extracted into, read from disk.
+pub fn list_extracted(core: &Core, archive_id: i64) -> Result<ExtractedListing> {
+    let folder = crate::media::extracted_folder_of(core, archive_id).ok_or(crate::error::Error::NotFound)?;
+    let mut found = Vec::new();
+    walk(&folder, &folder, &mut found);
+    let files = found
+        .into_iter()
+        .map(|(rel, path)| ExtractedFile {
+            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            size: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+            rel_path: rel,
+        })
+        .collect();
+    Ok(ExtractedListing {
+        folder: folder.to_string_lossy().into_owned(),
+        files,
+    })
+}
+
 fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();

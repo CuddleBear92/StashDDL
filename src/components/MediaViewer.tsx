@@ -205,7 +205,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         <span className="ellipsis">
           {index + 1} / {items.length} · {f.name}
           {f.skipped && <span className="badge skip-badge">skipped</span>}
-          {f.localId != null ? <span className="badge ok">local</span> : <span className="badge">streaming</span>}
+          {f.localId != null || f.dest ? <span className="badge ok">local</span> : <span className="badge">streaming</span>}
           {f.quality && <span className="badge warn" title="Only a lower-quality version could be downloaded">LQ {f.quality}</span>}
         </span>
         <button disabled={!next} onClick={() => next?.()}>

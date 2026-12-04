@@ -169,6 +169,7 @@ pub fn run() {
             commands::media_base,
             commands::archive_links,
             commands::open_extracted_folder,
+            commands::list_extracted,
             commands::storage_info,
             commands::set_portable,
             commands::is_blacklisted,
