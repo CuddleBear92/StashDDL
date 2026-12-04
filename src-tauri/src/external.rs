@@ -209,11 +209,95 @@ pub fn find_links(html: &str, text: &str) -> Vec<String> {
         .map(|c| c[1].to_string())
         .chain(BARE.find_iter(html).map(|m| m.as_str().to_string()))
         .chain(BARE.find_iter(text).map(|m| m.as_str().to_string()));
+    let mut keyless: Vec<(&'static str, String)> = Vec::new();
     for u in found {
         if let Some(c) = canonical(&u) {
             if !out.contains(&c) {
                 out.push(c);
             }
+        } else if let Some(k) = mega_keyless(&u) {
+            if !keyless.contains(&k) {
+                keyless.push(k);
+            }
+        }
+    }
+    if !keyless.is_empty() {
+        // A handle also linked with its key needs nothing more.
+        keyless.retain(|(kind, h)| {
+            !out.iter()
+                .any(|l| l.starts_with(&format!("https://mega.nz/{kind}/{h}#")))
+        });
+        for link in mega_pair_keys(
+            &keyless,
+            &format!("{}\n{text}", crate::passwords::html_to_text(html)),
+        ) {
+            if !out.contains(&link) {
+                out.push(link);
+            }
+        }
+    }
+    out
+}
+
+/// A MEGA link without its key: ("file" | "folder", handle). Posts often
+/// give the key apart from the link ("Key: ...").
+fn mega_keyless(url: &str) -> Option<(&'static str, String)> {
+    static KEYLESS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^https?://(?:www\.)?mega\.(?:nz|co\.nz|io)/(?:(file|folder)/([A-Za-z0-9_-]{8})#?|#(F?)!([A-Za-z0-9_-]{8})!?)$").unwrap()
+    });
+    let url = html_unescape(url.trim().trim_end_matches(['.', ',', ')', ']']));
+    let c = KEYLESS.captures(&url)?;
+    Some(match (c.get(1), c.get(2), c.get(3), c.get(4)) {
+        (Some(k), Some(h), _, _) => (
+            if k.as_str().eq_ignore_ascii_case("folder") {
+                "folder"
+            } else {
+                "file"
+            },
+            h.as_str().to_string(),
+        ),
+        (_, _, Some(f), Some(h)) => (
+            if f.as_str().is_empty() {
+                "file"
+            } else {
+                "folder"
+            },
+            h.as_str().to_string(),
+        ),
+        _ => return None,
+    })
+}
+
+/// MEGA links put back together from keyless links and the keys written
+/// elsewhere in the post: folder keys are 22 characters, file keys 43.
+/// Keys go to links in the order both appear, and only when there are as
+/// many keys of a length as links needing them (anything else would be a
+/// guess).
+fn mega_pair_keys(keyless: &[(&'static str, String)], body: &str) -> Vec<String> {
+    static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_-]+").unwrap());
+    // Keys aren't parts of links.
+    let body = BARE.replace_all(body, " ");
+    let mut keys: Vec<&str> = Vec::new();
+    for t in TOKEN.find_iter(&body).map(|m| m.as_str()) {
+        let looks_random =
+            t.bytes().any(|b| b.is_ascii_uppercase()) && t.bytes().any(|b| b.is_ascii_lowercase());
+        if (t.len() == 22 || t.len() == 43) && looks_random && !keys.contains(&t) {
+            keys.push(t);
+        }
+    }
+    let mut out = Vec::new();
+    for (kind, len) in [("folder", 22), ("file", 43)] {
+        let links: Vec<&String> = keyless
+            .iter()
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, h)| h)
+            .collect();
+        let ks: Vec<&str> = keys.iter().copied().filter(|k| k.len() == len).collect();
+        if links.is_empty() || links.len() != ks.len() {
+            continue;
+        }
+        for (h, k) in links.into_iter().zip(ks) {
+            out.push(format!("https://mega.nz/{kind}/{h}#{k}"));
         }
     }
     out
@@ -269,8 +353,9 @@ fn html_unescape(s: &str) -> String {
 }
 
 /// The files behind a link (several for folder links).
-pub async fn list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
-    guarded(list_inner(http, link)).await
+/// `passwords` are the post's, tried on a passworded link (Gofile).
+pub async fn list(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
+    guarded(list_inner(http, link, passwords)).await
 }
 
 /// Runs a host lookup so that a panic in a host's client (the MEGA crate
@@ -292,13 +377,13 @@ async fn guarded<T>(fut: impl std::future::Future<Output = Result<T>>) -> Result
     }
 }
 
-async fn list_inner(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
     let host = detect(link).ok_or_else(|| Error::other("not a supported file host"))?;
     let files = match host {
         Host::Mega => mega_list(http, link).await?,
         Host::GoogleDrive if link.contains("/folders/") => gdrive_folder(http, link, 0).await?,
         Host::Pixeldrain if link.contains("/l/") => pixeldrain_list(http, link).await?,
-        Host::Gofile => gofile_list(http, link).await?,
+        Host::Gofile => gofile_list(http, link, passwords).await?,
         Host::Redgifs => {
             let (media, _) = redgifs_gif(http, link).await?;
             let (_, size) = probe(http, link).await?;
@@ -573,9 +658,72 @@ fn gofile_err(status: &str) -> Error {
     }
 }
 
+const GOFILE_PASSWORD: &str = "this Gofile link has a password";
+
+fn gofile_needs_password(e: &Error) -> bool {
+    matches!(e, Error::Other(m) if m == GOFILE_PASSWORD)
+}
+
+/// What Gofile takes for a password: its SHA-256, in hex.
+fn gofile_password_hash(password: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(password.as_bytes()))
+}
+
+/// One content of the link `code` (the link's folder, or a folder or file
+/// in it). A passworded link is opened with the password that opened it
+/// before, else with each of `passwords` (the post's) until one works;
+/// that one is kept for later listings and downloads. Subfolders and files
+/// take their link's password.
+async fn gofile_open(
+    http: &Http,
+    code: &str,
+    id: &str,
+    page: u32,
+    passwords: &[String],
+) -> Result<(Value, u32)> {
+    let known = http.link_password(&gofile_key(code));
+    match gofile_content(http, id, page, known.as_deref()).await {
+        Err(e) if gofile_needs_password(&e) => {}
+        r => return r,
+    }
+    let mut tried: Vec<String> = known.into_iter().collect();
+    for pw in passwords {
+        let hash = gofile_password_hash(pw);
+        if pw.trim().is_empty() || tried.contains(&hash) {
+            continue;
+        }
+        match gofile_content(http, id, page, Some(&hash)).await {
+            Err(e) if gofile_needs_password(&e) => tried.push(hash),
+            r => {
+                if r.is_ok() {
+                    log::info!("Gofile link {code}: opened with a password from the post");
+                    http.set_link_password(&gofile_key(code), &hash);
+                }
+                return r;
+            }
+        }
+    }
+    Err(Error::other(if passwords.is_empty() {
+        GOFILE_PASSWORD
+    } else {
+        "this Gofile link has a password, and none of the post's passwords open it"
+    }))
+}
+
+/// The key a Gofile link's password is kept under.
+fn gofile_key(code: &str) -> String {
+    format!("gofile:{code}")
+}
+
 /// One content (folder or file) with its children, retrying once with a
 /// new account and secret when Gofile turns the old ones down.
-async fn gofile_content(http: &Http, id: &str, page: u32) -> Result<(Value, u32)> {
+async fn gofile_content(
+    http: &Http,
+    id: &str,
+    page: u32,
+    password: Option<&str>,
+) -> Result<(Value, u32)> {
     let mut fresh = false;
     loop {
         let token = gofile_token(http, fresh).await?;
@@ -587,15 +735,19 @@ async fn gofile_content(http: &Http, id: &str, page: u32) -> Result<(Value, u32)
             crate::db::now(),
             &secret,
         );
+        let mut query = vec![
+            ("page", page.to_string()),
+            ("pageSize", "100".to_string()),
+            ("sortField", "name".to_string()),
+            ("sortDirection", "1".to_string()),
+        ];
+        if let Some(pw) = password {
+            query.push(("password", pw.to_string()));
+        }
         let resp = http
             .client
             .get(format!("{GOFILE_API}/contents/{id}"))
-            .query(&[
-                ("page", page.to_string()),
-                ("pageSize", "100".to_string()),
-                ("sortField", "name".to_string()),
-                ("sortDirection", "1".to_string()),
-            ])
+            .query(&query)
             .bearer_auth(&token)
             .header("X-Website-Token", wt)
             .header("X-BL", GOFILE_LANG)
@@ -626,7 +778,7 @@ async fn gofile_content(http: &Http, id: &str, page: u32) -> Result<(Value, u32)
         let data = v["data"].clone();
         if data["canAccess"] == false {
             return Err(Error::other(if data["password"] == true {
-                "this Gofile link has a password"
+                GOFILE_PASSWORD
             } else if data["expire"].is_number() {
                 "this Gofile link has expired"
             } else {
@@ -639,11 +791,16 @@ async fn gofile_content(http: &Http, id: &str, page: u32) -> Result<(Value, u32)
 }
 
 /// The children of a folder, every page of them.
-async fn gofile_children(http: &Http, id: &str) -> Result<(Value, Vec<Value>)> {
-    let (first, pages) = gofile_content(http, id, 1).await?;
+async fn gofile_children(
+    http: &Http,
+    code: &str,
+    id: &str,
+    passwords: &[String],
+) -> Result<(Value, Vec<Value>)> {
+    let (first, pages) = gofile_open(http, code, id, 1, passwords).await?;
     let mut kids: Vec<Value> = gofile_kids(&first);
     for page in 2..=pages.min(20) {
-        let (more, _) = gofile_content(http, id, page).await?;
+        let (more, _) = gofile_open(http, code, id, page, passwords).await?;
         kids.extend(gofile_kids(&more));
     }
     Ok((first, kids))
@@ -673,17 +830,17 @@ fn gofile_file(code: &str, f: &Value) -> Option<ExtFile> {
 }
 
 /// The files of a Gofile link: a folder (with its subfolders, a few levels
-/// deep) or one file.
-async fn gofile_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+/// deep) or one file. `passwords` are the post's, for a passworded link.
+async fn gofile_list(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
     let (id, file) = gofile_parts(link).ok_or_else(|| Error::other("not a Gofile link"))?;
     if let Some(f) = file {
-        let (data, _) = gofile_content(http, &f, 1).await?;
+        let (data, _) = gofile_open(http, &id, &f, 1, passwords).await?;
         return Ok(gofile_file(&id, &data).into_iter().collect());
     }
     let mut out = Vec::new();
     let mut folders = vec![(id.clone(), 0u8)];
     while let Some((folder, depth)) = folders.pop() {
-        let (data, kids) = gofile_children(http, &folder).await?;
+        let (data, kids) = gofile_children(http, &id, &folder, passwords).await?;
         if data["type"] == "file" {
             out.extend(gofile_file(&id, &data));
             continue;
@@ -710,7 +867,7 @@ async fn gofile_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
 /// cookie (the listing's own account).
 async fn gofile_direct(http: &Http, link: &str) -> Result<(String, String)> {
     let (id, file) = gofile_parts(link).ok_or_else(|| Error::other("not a Gofile link"))?;
-    let (data, _) = gofile_content(http, file.as_deref().unwrap_or(&id), 1).await?;
+    let (data, _) = gofile_open(http, &id, file.as_deref().unwrap_or(&id), 1, &[]).await?;
     let f = if data["type"] == "file" {
         data
     } else {
@@ -1638,6 +1795,11 @@ mod tests {
              var o={'@jqGWY':function(a,b){return a+b;},'@yjTyp':'@12af056dacea0b','@hCknM':'@k8olocic9'};",
         );
         assert_eq!(gofile_secret_in(&js).as_deref(), Some("12af056dacea0b"));
+        // Passwords go as their SHA-256, like gofile.io sends a typed one.
+        assert_eq!(
+            gofile_password_hash("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         // Two candidates: don't guess.
         let two = format!(
             "{js}var p={{{}:{}}};",
@@ -1676,6 +1838,60 @@ mod tests {
         assert_eq!(
             gofile_parts(&f.url),
             Some(("AbC123".to_string(), Some("f1".to_string())))
+        );
+    }
+
+    #[test]
+    fn mega_keys_given_apart_from_the_link() {
+        let fk = "iTyzjIuiSa-ae-Wkp_n7CQ";
+        let html = format!(
+            r#"<p>Folder: <a href="https://mega.nz/folder/i7IEFRwL">https://mega.nz/folder/i7IEFRwL</a></p><p>Key: {fk}</p>"#
+        );
+        assert_eq!(
+            find_links(&html, ""),
+            vec![format!("https://mega.nz/folder/i7IEFRwL#{fk}")]
+        );
+        // Legacy form, key with a "#" in front, in the plain text.
+        let file_key = "Ab3dEfGhIjKlMnOpQrStUvWxYz0123456789_-abcdE";
+        assert_eq!(file_key.len(), 43);
+        assert_eq!(
+            find_links(
+                "",
+                &format!("https://mega.nz/#!AbCd1234\ndecryption key: #{file_key}")
+            ),
+            vec![format!("https://mega.nz/file/AbCd1234#{file_key}")]
+        );
+        // Two folders, two keys: in order.
+        let k2 = "ZZyyXXwwVVuuTTssRRqq12";
+        assert_eq!(
+            find_links(
+                "",
+                &format!("Part 1 mega.nz https://mega.nz/folder/aaaaaaaa key {fk}\nPart 2 https://mega.nz/folder/bbbbbbbb key {k2}")
+            ),
+            vec![
+                format!("https://mega.nz/folder/aaaaaaaa#{fk}"),
+                format!("https://mega.nz/folder/bbbbbbbb#{k2}")
+            ]
+        );
+        // Two folders, one key: no guessing.
+        assert!(find_links(
+            "",
+            &format!("https://mega.nz/folder/aaaaaaaa https://mega.nz/folder/bbbbbbbb key {fk}")
+        )
+        .is_empty());
+        // A plain word of that length, or a key inside another link, isn't a key.
+        assert!(find_links(
+            "",
+            "https://mega.nz/folder/aaaaaaaa thisisjustaverylongwor https://example.com/iTyzjIuiSa-ae-Wkp_n7CQ"
+        )
+        .is_empty());
+        // A handle that's also linked with its key stays as that link.
+        assert_eq!(
+            find_links(
+                "",
+                &format!("https://mega.nz/folder/i7IEFRwL#{fk} https://mega.nz/folder/i7IEFRwL")
+            ),
+            vec![format!("https://mega.nz/folder/i7IEFRwL#{fk}")]
         );
     }
 }

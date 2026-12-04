@@ -153,7 +153,9 @@ a location you choose.
   which is handy for Stash scrapers.
 - **External file hosts**: files a post links to on MEGA (files and folders), Google Drive (files
   and folders), catbox, pixeldrain, Dropbox, RedGifs and Gofile are added to the post's files and downloaded with it,
-  with resume (MEGA files are decrypted while downloading). The same file linked on several hosts
+  with resume (MEGA files are decrypted while downloading). A MEGA link posted without its key is
+  joined up with the key written elsewhere in the post (when it's clear which key goes with which
+  link), and a passworded Gofile folder is opened with the post's passwords. The same file linked on several hosts
   is downloaded once, from the most direct host: files of equal size are matched before download,
   a download whose first megabyte matches a file the post already has is stopped, and finished
   files are compared by SHA-256 (a copy is never kept twice). catbox and RedGifs replace file names with made-up ones, so such a file takes

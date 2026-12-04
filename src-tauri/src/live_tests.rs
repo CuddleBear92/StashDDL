@@ -1394,6 +1394,7 @@ mod mega_folder {
         let files = crate::external::list(
             &http,
             "https://mega.nz/folder/i7IEFRwL#iTyzjIuiSa-ae-Wkp_n7CQ",
+            &[],
         )
         .await
         .unwrap();
@@ -1419,7 +1420,7 @@ mod redgifs {
         let path = std::env::temp_dir().join(format!("sddl-rg-{}.db", std::process::id()));
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
         let link = "https://www.redgifs.com/watch/wideoverduemammoth";
-        let files = crate::external::list(&http, link).await.unwrap();
+        let files = crate::external::list(&http, link, &[]).await.unwrap();
         println!("{files:?}");
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].name, "WideOverdueMammoth.mp4");

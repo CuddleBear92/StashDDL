@@ -190,6 +190,15 @@ CREATE TABLE IF NOT EXISTS archive_passwords (
     found_at   INTEGER NOT NULL
 );
 
+-- The password (as the host wants it: Gofile takes its SHA-256) that
+-- opened a passworded external link, by the host's content id, so
+-- downloads from it can open it again.
+CREATE TABLE IF NOT EXISTS link_passwords (
+    link       TEXT PRIMARY KEY,
+    password   TEXT NOT NULL,
+    found_at   INTEGER NOT NULL
+);
+
 -- How many files each queued post has, to tell complete from partial.
 CREATE TABLE IF NOT EXISTS library_posts (
     site       TEXT NOT NULL,

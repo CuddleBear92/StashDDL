@@ -144,6 +144,29 @@ impl Http {
         self.host_sessions.read().get(host).cloned()
     }
 
+    /// The password that opened a passworded external link (see the
+    /// `link_passwords` table).
+    pub fn link_password(&self, link: &str) -> Option<String> {
+        self.db
+            .conn()
+            .ok()?
+            .query_row(
+                "SELECT password FROM link_passwords WHERE link = ?1",
+                [link],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    pub fn set_link_password(&self, link: &str, password: &str) {
+        if let Ok(c) = self.db.conn() {
+            let _ = c.execute(
+                "INSERT OR REPLACE INTO link_passwords (link, password, found_at) VALUES (?1, ?2, ?3)",
+                r2d2_sqlite::rusqlite::params![link, password, now()],
+            );
+        }
+    }
+
     pub fn has_session(&self, site: SiteId) -> bool {
         self.cookies.read().contains_key(&site)
     }

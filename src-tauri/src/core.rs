@@ -1309,7 +1309,8 @@ impl Core {
         // a host that's too slow is tried again a little later.
         let deadline = tokio::time::Instant::now() + EXTRAS_TIME_LIMIT;
         for link in links {
-            match tokio::time::timeout_at(deadline, self.external_files(&link)).await {
+            match tokio::time::timeout_at(deadline, self.external_files(&link, &p.passwords)).await
+            {
                 Ok(Ok(files)) => found.extend(files),
                 Ok(Err(e)) => log::info!("{link}: {e}"),
                 Err(_) => {
@@ -1330,7 +1331,9 @@ impl Core {
             let links = p.revisions[ri].links.clone();
             let mut found = Vec::new();
             for link in links {
-                match tokio::time::timeout_at(deadline, self.external_files(&link)).await {
+                match tokio::time::timeout_at(deadline, self.external_files(&link, &p.passwords))
+                    .await
+                {
                     Ok(Ok(files)) => found.extend(files),
                     Ok(Err(e)) => log::info!("{link} (earlier version): {e}"),
                     Err(_) => break,
@@ -1673,7 +1676,11 @@ impl Core {
     }
 
     /// The files behind an external link, cached (a week; failures 6 hours).
-    async fn external_files(&self, link: &str) -> Result<Vec<crate::external::ExtFile>> {
+    async fn external_files(
+        &self,
+        link: &str,
+        passwords: &[String],
+    ) -> Result<Vec<crate::external::ExtFile>> {
         let cached: Option<(Option<String>, Option<String>, i64)> = self
             .db
             .conn()?
@@ -1695,7 +1702,7 @@ impl Core {
                 _ => {}
             }
         }
-        let result = crate::external::list(&self.http, link).await;
+        let result = crate::external::list(&self.http, link, passwords).await;
         let (files, error) = match &result {
             Ok(f) => (Some(serde_json::to_string(f)?), None),
             Err(e) => (None, Some(e.to_string())),
