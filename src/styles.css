@@ -489,3 +489,5 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .link-btn:hover { text-decoration: underline; }
 .overlap-posts { margin: 4px 0 2px; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
 .overlap-posts a { color: var(--accent); }
+.archive-count { display: inline-flex; align-items: center; gap: 3px; }
+.archive-count svg { color: var(--warn); }

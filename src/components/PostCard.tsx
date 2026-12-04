@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { cached, formatDate, formatDuration, localSrc } from "../lib/media";
 import { LoopVideo } from "./LoopVideo";
 import { Thumb } from "./Thumb";
+import { ArchiveGlyph, FileIcon, isArchive } from "./FileIcon";
 
 interface Props {
   post: Post;
@@ -21,6 +22,7 @@ export function PostCard({ post, state, showCreator, onDownload, postNav }: Prop
   const cover = post.files.find((f) => f.thumbUrl || f.thumbhash) ?? post.files[0];
   const images = post.files.filter((f) => f.kind === "image").length;
   const videos = post.files.filter((f) => f.kind === "video");
+  const archives = post.files.filter((f) => isArchive(f.name)).length;
   const longest = videos.reduce((m, v) => Math.max(m, v.durationMs ?? 0), 0);
   const title = postDisplayTitle(post);
   // Opt-in (Settings → Display): the post's downloaded video plays muted
@@ -39,12 +41,17 @@ export function PostCard({ post, state, showCreator, onDownload, postNav }: Prop
           <Thumb
             url={cover?.thumbUrl ?? post.coverUrl}
             thumbhash={cover?.thumbhash}
-            fallback={<span className="muted">{post.files.length ? cover?.kind : "text"}</span>}
+            fallback={cover ? <FileIcon name={cover.name} kind={cover.kind} /> : <span className="muted">text</span>}
           />
         )}
         <div className="post-badges">
           {isDm(post.id) && <span className="badge accent">DM</span>}
           {images > 0 && <span className="badge">🖼 {images}</span>}
+          {archives > 0 && (
+            <span className="badge archive-count" title={`${archives} archive${archives === 1 ? "" : "s"}`}>
+              <ArchiveGlyph size={12} /> {archives}
+            </span>
+          )}
           {videos.length > 0 && (
             <span className="badge">▶ {videos.length}{longest ? ` · ${formatDuration(longest)}` : ""}</span>
           )}
