@@ -705,7 +705,7 @@ fn record_partial(conn: &crate::db::Conn, job: &Job) {
     }
 }
 
-fn part_path(dest: &Path) -> PathBuf {
+pub(crate) fn part_path(dest: &Path) -> PathBuf {
     let mut p = dest.as_os_str().to_owned();
     p.push(".part");
     PathBuf::from(p)

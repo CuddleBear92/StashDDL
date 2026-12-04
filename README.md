@@ -147,6 +147,9 @@ a location you choose.
 - **Folder templates** (defaults):
   - Creator folder: `{service}/{creator}` (by platform, so a creator's posts from all four sites share one
     folder; installs that already downloaded with the old `{site}/{service}/{creator}` keep it)
+  - Changing the pattern later offers to rearrange what's downloaded: files are moved and renamed
+    (with post.json, link files and extracted archives), the library follows, identical files that
+    land in the same place are kept once, and emptied folders are removed.
   - Post folder: `{date} {title} [{post_id}]`
   - File name: `{index} {filename}`
 

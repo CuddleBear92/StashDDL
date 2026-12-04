@@ -20,6 +20,7 @@ mod media;
 mod mirrors;
 mod passwords;
 mod paths;
+mod relayout;
 mod relocate;
 mod revisions;
 mod settings;
@@ -170,6 +171,7 @@ pub fn run() {
             commands::external_media,
             commands::disk_usage,
             commands::change_download_root,
+            commands::relayout_library,
             commands::site_icon,
             commands::creator_prefs,
             commands::set_creator_prefs,

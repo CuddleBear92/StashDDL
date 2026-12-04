@@ -840,6 +840,9 @@ export const api = {
   /** Use another download folder, moving the downloads there first when `moveFiles`. */
   changeDownloadRoot: (path: string, moveFiles: boolean) =>
     invoke<MoveProgress>("change_download_root", { path, moveFiles }),
+  /** Move what's downloaded into a new folder pattern (counts in the result are posts). */
+  relayoutLibrary: (creatorTemplate: string, postTemplate: string, fileTemplate: string) =>
+    invoke<MoveProgress>("relayout_library", { creatorTemplate, postTemplate, fileTemplate }),
   clearCache: () => invoke<void>("clear_cache"),
 };
 

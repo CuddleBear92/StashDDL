@@ -324,6 +324,26 @@ pub async fn change_download_root(
     crate::relocate::change_root(core.inner().clone(), path, move_files).await
 }
 
+/// Move what's downloaded into a new folder pattern, then use it for new
+/// downloads.
+#[tauri::command]
+pub async fn relayout_library(
+    core: S<'_>,
+    creator_template: String,
+    post_template: String,
+    file_template: String,
+) -> Result<crate::relocate::MoveProgress> {
+    crate::relayout::relayout(
+        core.inner().clone(),
+        crate::relayout::Pattern {
+            creator: creator_template,
+            post: post_template,
+            file: file_template,
+        },
+    )
+    .await
+}
+
 /// Copy the database to the other storage mode and restart the app.
 #[tauri::command]
 pub fn set_portable(

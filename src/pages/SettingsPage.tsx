@@ -41,8 +41,9 @@ export function SettingsPage() {
   });
   const clear = useMutation({ mutationFn: api.clearCache, onSuccess: () => cache.refetch() });
   const disk = useQuery({ queryKey: ["diskUsage"], queryFn: () => api.diskUsage(), refetchInterval: 60_000 });
-  const [moving, setMoving] = useState<MoveProgress | null>(null);
-  useTauriEvent<MoveProgress>("move-progress", (p) => setMoving(p.finished ? null : p));
+  // `posts`: rearranging into a new folder pattern (counts are posts).
+  const [moving, setMoving] = useState<(MoveProgress & { posts?: boolean }) | null>(null);
+  useTauriEvent<MoveProgress>("move-progress", (p) => setMoving((m) => (p.finished ? null : { ...p, posts: m?.posts })));
   // A new download folder: offer to move what's downloaded there.
   const changeRoot = async (dir: string) => {
     const cur = disk.data;
@@ -89,6 +90,39 @@ export function SettingsPage() {
     }
   };
 
+  // A new folder pattern: offer to rearrange what's downloaded into it.
+  const saveAll = async () => {
+    if (!s) return;
+    const was = saved.data;
+    const changed =
+      !!was &&
+      (was.creatorTemplate !== s.creatorTemplate || was.postTemplate !== s.postTemplate || was.fileTemplate !== s.fileTemplate);
+    const files = disk.data?.libraryFiles ?? 0;
+    if (changed && files > 0) {
+      const rearrange = await ask(
+        `Rearrange your downloads into the new folder pattern?\n\n${files.toLocaleString()} files (${formatBytes(disk.data?.libraryBytes ?? 0)}) are moved and renamed to where the new pattern puts them, with their post.json, link files and extracted archives, and the library follows. Running downloads pause meanwhile and carry on after.\n\nOK rearranges them. Cancel keeps them where they are (new downloads use the new pattern).`,
+      );
+      if (rearrange) {
+        setMoving({ doneBytes: 0, totalBytes: 0, files: 0, conflicts: [], finished: false, error: null, posts: true });
+        try {
+          const res = await api.relayoutLibrary(s.creatorTemplate, s.postTemplate, s.fileTemplate);
+          notify(
+            `Rearranged ${res.totalBytes.toLocaleString()} post${res.totalBytes === 1 ? "" : "s"}${
+              res.conflicts.length ? `; ${res.conflicts.length} file${res.conflicts.length === 1 ? "" : "s"} stayed where they were (a different file of the same name was already there)` : ""
+            }`,
+          );
+        } catch (e) {
+          notify(String(e), "err");
+          return;
+        } finally {
+          setMoving(null);
+          qc.invalidateQueries({ queryKey: ["diskUsage"] });
+        }
+      }
+    }
+    save.mutate(s);
+  };
+
   if (!s) return <div className="page muted">Loading…</div>;
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
   const sep = s.downloadRoot.includes("\\") ? "\\" : "/";
@@ -118,7 +152,7 @@ export function SettingsPage() {
     <div className="page settings">
       <header className="page-head row between">
         <h1>Settings</h1>
-        <button className="btn primary" onClick={() => save.mutate(s)} disabled={save.isPending}>
+        <button className="btn primary" onClick={() => void saveAll()} disabled={save.isPending || !!moving}>
           Save
         </button>
       </header>
@@ -145,8 +179,10 @@ export function SettingsPage() {
               parts={[{ label: "moved", bytes: moving.doneBytes, tone: "accent" }]}
             />
             <span className="muted small">
-              Moving downloads… {formatBytes(moving.doneBytes)} of {formatBytes(moving.totalBytes)}. Downloads carry on
-              when it's done.
+              {moving.posts
+                ? `Rearranging downloads… ${moving.doneBytes.toLocaleString()} of ${moving.totalBytes.toLocaleString()} posts.`
+                : `Moving downloads… ${formatBytes(moving.doneBytes)} of ${formatBytes(moving.totalBytes)}.`}{" "}
+              Downloads carry on when it's done.
             </span>
           </div>
         ) : (

@@ -79,7 +79,7 @@ pub struct MoveProgress {
     pub error: Option<String>,
 }
 
-fn emit(core: &Core, p: &MoveProgress) {
+pub(crate) fn emit(core: &Core, p: &MoveProgress) {
     let _ = core.app.emit("move-progress", p.clone());
 }
 
@@ -100,7 +100,7 @@ fn tree_bytes(p: &Path) -> u64 {
 /// Move `from` to `to`: folders are merged into existing ones, files are
 /// renamed (or copied and deleted across drives). Existing files at `to`
 /// are never overwritten.
-fn move_tree(core: &Core, from: &Path, to: &Path, p: &mut MoveProgress) -> Result<()> {
+pub(crate) fn move_tree(core: &Core, from: &Path, to: &Path, p: &mut MoveProgress) -> Result<()> {
     let m = std::fs::symlink_metadata(from)?;
     if m.is_dir() {
         if !to.exists() && std::fs::rename(from, to).is_ok() {
@@ -289,7 +289,7 @@ fn same_device(a: &Path, b: &Path) -> bool {
 
 /// Stop new downloads and pause the running ones (their partial files move
 /// with the rest). Returns the paused download IDs.
-async fn hold_queue(core: &Core) -> Result<Vec<i64>> {
+pub(crate) async fn hold_queue(core: &Core) -> Result<Vec<i64>> {
     core.update_gate.draining.store(true, Ordering::SeqCst);
     let ids: Vec<i64> = core.active.lock().keys().copied().collect();
     for id in &ids {
@@ -308,7 +308,7 @@ async fn hold_queue(core: &Core) -> Result<Vec<i64>> {
     Ok(ids)
 }
 
-fn release_queue(core: &Core, paused: &[i64]) {
+pub(crate) fn release_queue(core: &Core, paused: &[i64]) {
     for id in paused {
         let _ = crate::download::resume(core, *id);
     }
