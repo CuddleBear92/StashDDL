@@ -6,6 +6,9 @@ use crate::db::Db;
 use crate::error::Result;
 
 const KEY: &str = "app";
+pub const DEFAULT_CREATOR_TEMPLATE: &str = "{service}/{creator}";
+/// The earlier default (by site): installs that downloaded with it keep it.
+const OLD_CREATOR_TEMPLATE: &str = "{site}/{service}/{creator}";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -144,7 +147,10 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             download_root: String::new(),
-            creator_template: "{site}/{service}/{creator}".into(),
+            // By platform, not by site: the same creator's posts from
+            // Kemono, Pawchive, Coomer and cum.st share one folder (post
+            // folders carry the platform's own post ID).
+            creator_template: DEFAULT_CREATOR_TEMPLATE.into(),
             post_template: "{date} {title} [{post_id}]".into(),
             file_template: "{index} {filename}".into(),
             write_metadata: true,
@@ -246,7 +252,20 @@ impl Settings {
     pub fn load(db: &Db, default_root: &str) -> Result<Self> {
         let mut s: Settings = match db.get_setting(KEY)? {
             Some(json) => serde_json::from_str(&json).unwrap_or_default(),
-            None => Settings::default(),
+            None => {
+                let mut s = Settings::default();
+                // Settings never saved but files already downloaded (with
+                // the old default): keep their layout.
+                let downloaded: i64 = db
+                    .conn()?
+                    .query_row("SELECT COUNT(*) FROM downloads", [], |r| r.get(0))
+                    .unwrap_or(0);
+                if downloaded > 0 {
+                    s.creator_template = OLD_CREATOR_TEMPLATE.into();
+                    s.save(db)?;
+                }
+                s
+            }
         };
         if s.download_root.trim().is_empty() {
             s.download_root = default_root.to_string();

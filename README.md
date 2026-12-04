@@ -145,7 +145,8 @@ a location you choose.
   all be downloaded at once. Settings can auto-follow new favorite creators (optionally with their
   back catalogue) and auto-download new favorite posts.
 - **Folder templates** (defaults):
-  - Creator folder: `{site}/{service}/{creator}`
+  - Creator folder: `{service}/{creator}` (by platform, so a creator's posts from all four sites share one
+    folder; installs that already downloaded with the old `{site}/{service}/{creator}` keep it)
   - Post folder: `{date} {title} [{post_id}]`
   - File name: `{index} {filename}`
 

@@ -272,7 +272,7 @@ pub(crate) mod tests {
         let p = post_paths(&s, &post(), "Some Artist");
         assert_eq!(
             p.post_dir,
-            PathBuf::from("/dl/kemono/patreon/Some Artist/2026-01-07 Hello_ World _ Part_ [999]")
+            PathBuf::from("/dl/patreon/Some Artist/2026-01-07 Hello_ World _ Part_ [999]")
         );
         let f = MediaFile {
             alternates: vec![],
