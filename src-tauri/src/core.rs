@@ -32,6 +32,17 @@ pub type Rt = tauri::test::MockRuntime;
 
 /// The Kemono creator list is refreshed when older than this.
 const INDEX_MAX_AGE: i64 = 24 * 3600;
+
+/// Sites whose creator "updated" time moves whenever posts are added
+/// (Kemono, Coomer, Pawchive: it is the last import), so an unchanged one
+/// means the stored post list is still complete.
+fn trusts_updated(site: SiteId) -> bool {
+    site.family() == Family::Kemono
+}
+/// How long "Download all" trusts a creator's stored post list before
+/// reading it in full again, to catch edits to older posts that the
+/// creator's "updated" time doesn't always show.
+const FULL_RESYNC_SECS: i64 = 7 * 24 * 3600;
 /// How long opening a post waits for the files it links to (MEGA, Drive...).
 const EXTRAS_TIME_LIMIT: Duration = Duration::from_secs(25);
 /// Stored for a link whose host didn't answer in time.
@@ -912,6 +923,36 @@ impl Core {
     }
 
     pub async fn creator_posts(
+        &self,
+        site: SiteId,
+        service: &str,
+        id: &str,
+        q: &PostQuery,
+        ttl: Option<Duration>,
+    ) -> Result<Page<Post>> {
+        // A complete, up-to-date stored list: page through it locally. The
+        // first page looks at the creator's "updated" time (the profile is
+        // cached for a few minutes); later pages trust the stored one.
+        if self.creator_sync(site, service, id)?.is_some() {
+            let updated = if q.offset == 0 {
+                self.creator(site, service, id)
+                    .await
+                    .map(|c| c.updated)
+                    .unwrap_or(0)
+            } else {
+                self.local_creator(site, service, id)?
+                    .map(|c| c.updated)
+                    .unwrap_or(0)
+            };
+            if let Some(page) = self.stored_posts_page(site, service, id, q, updated)? {
+                return Ok(page);
+            }
+        }
+        self.fetch_creator_posts(site, service, id, q, ttl).await
+    }
+
+    /// A page of a creator's posts from the site (stored as they come).
+    async fn fetch_creator_posts(
         &self,
         site: SiteId,
         service: &str,
@@ -2445,6 +2486,198 @@ impl Core {
     /// Page through a creator's posts newest-first. With `stop_at_handled`,
     /// paging stops at the first page made up entirely of handled posts and
     /// only unhandled posts are returned.
+    /// A creator's whole post list (posts and DMs). After one full read,
+    /// the stored list is kept up to date from the creator's "updated" time:
+    /// unchanged, the stored list is used as it is; changed, only the newest
+    /// pages are read (until one holds nothing new). The site is read in full
+    /// again when the last full read is older than `full_every` seconds
+    /// (0: always), to catch edits to older posts that "updated" may not show.
+    pub async fn all_creator_posts(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        full_every: Option<i64>,
+        progress: impl Fn(usize),
+    ) -> Result<Vec<Post>> {
+        if !trusts_updated(site) {
+            return self
+                .collect_posts(site, service, creator_id, false, progress)
+                .await;
+        }
+        let updated = self
+            .creator(site, service, creator_id)
+            .await
+            .map(|c| c.updated)
+            .unwrap_or(0);
+        let sync = self
+            .creator_sync(site, service, creator_id)?
+            .filter(|s| full_every.is_none_or(|every| now() - s.1 < every));
+        if let Some((synced, _)) = sync {
+            if !(updated > 0 && updated <= synced) {
+                self.collect_new_posts(site, service, creator_id, &progress)
+                    .await?;
+                self.mark_synced(site, service, creator_id, updated, false)?;
+            }
+            let posts = self.stored_creator_posts(site, service, creator_id)?;
+            progress(posts.len());
+            return Ok(posts);
+        }
+        let posts = self
+            .collect_posts(site, service, creator_id, false, progress)
+            .await?;
+        self.mark_synced(site, service, creator_id, updated, true)?;
+        Ok(posts)
+    }
+
+    /// Read a creator's newest pages (posts, then DMs) into the stored list,
+    /// stopping at the first page that holds only posts already stored.
+    async fn collect_new_posts(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        progress: &impl Fn(usize),
+    ) -> Result<()> {
+        let known: HashSet<String> = self
+            .stored_creator_posts(site, service, creator_id)?
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        let kinds: &[bool] = if site.has_dms() {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        let mut found = 0;
+        for &dms in kinds {
+            let mut q = PostQuery {
+                dms,
+                ..Default::default()
+            };
+            loop {
+                let page = self
+                    .fetch_creator_posts(site, service, creator_id, &q, None)
+                    .await?;
+                let n = page.items.len();
+                let new = page.items.iter().filter(|p| !known.contains(&p.id)).count();
+                found += new;
+                progress(found);
+                if new == 0 || !page.has_more || n == 0 {
+                    break;
+                }
+                q.offset = page.next_offset;
+            }
+        }
+        Ok(())
+    }
+
+    /// A creator's stored posts, newest first.
+    fn stored_creator_posts(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+    ) -> Result<Vec<Post>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT data FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 ORDER BY published DESC",
+        )?;
+        let rows = st
+            .query_map(params![site.as_str(), service, creator_id], |r| {
+                json_col::<Post>(r.get(0)?)
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(rows)
+    }
+
+    /// (the creator's "updated" time at the last read, when the list was
+    /// last read in full).
+    fn creator_sync(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+    ) -> Result<Option<(i64, i64)>> {
+        Ok(self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT updated, full_at FROM creator_sync WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                params![site.as_str(), service, creator_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    fn mark_synced(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        updated: i64,
+        full: bool,
+    ) -> Result<()> {
+        self.db.conn()?.execute(
+            "INSERT INTO creator_sync (site, service, creator_id, updated, full_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(site, service, creator_id) DO UPDATE SET
+               updated = excluded.updated,
+               full_at = CASE WHEN ?6 THEN excluded.full_at ELSE full_at END",
+            params![site.as_str(), service, creator_id, updated, now(), full],
+        )?;
+        Ok(())
+    }
+
+    /// A page of a creator's posts from the stored list, when it is complete
+    /// and up to date (see `all_creator_posts`): no request to the site, and
+    /// pages as long as the stored list allows.
+    fn stored_posts_page(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        q: &PostQuery,
+        updated: i64,
+    ) -> Result<Option<Page<Post>>> {
+        let plain = |o: &Option<String>| o.as_deref().is_none_or(|s| s.trim().is_empty());
+        if q.dms || !plain(&q.q) || !plain(&q.tag) || !plain(&q.media_type) || !plain(&q.sort) {
+            return Ok(None);
+        }
+        let Some((synced, _)) = self.creator_sync(site, service, creator_id)? else {
+            return Ok(None);
+        };
+        if updated <= 0 || updated > synced {
+            return Ok(None);
+        }
+        const PAGE: i64 = 100;
+        let conn = self.db.conn()?;
+        let total: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id NOT LIKE 'dm-%'",
+            params![site.as_str(), service, creator_id],
+            |r| r.get(0),
+        )?;
+        let mut st = conn.prepare_cached(
+            "SELECT data FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id NOT LIKE 'dm-%'
+             ORDER BY published DESC, id DESC LIMIT ?4 OFFSET ?5",
+        )?;
+        let items: Vec<Post> = st
+            .query_map(
+                params![site.as_str(), service, creator_id, PAGE, q.offset.max(0)],
+                |r| json_col::<Post>(r.get(0)?),
+            )?
+            .filter_map(|r| r.ok())
+            .collect();
+        let next_offset = q.offset.max(0) + items.len() as i64;
+        Ok(Some(Page {
+            has_more: next_offset < total,
+            offset: q.offset,
+            next_offset,
+            total: Some(total),
+            items,
+        }))
+    }
+
     pub async fn collect_posts(
         &self,
         site: SiteId,
@@ -2467,7 +2700,7 @@ impl Core {
             };
             loop {
                 let page = self
-                    .creator_posts(site, service, creator_id, &q, None)
+                    .fetch_creator_posts(site, service, creator_id, &q, None)
                     .await?;
                 let n = page.items.len() as i64;
                 let mut all_known = n > 0;
@@ -2504,7 +2737,7 @@ impl Core {
             let name = me.creator_name(site, &service, &creator_id).await;
             let result = async {
                 let posts = me
-                    .collect_posts(site, &service, &creator_id, false, |n| {
+                    .all_creator_posts(site, &service, &creator_id, Some(FULL_RESYNC_SECS), |n| {
                         me.emit_job(
                             "creator",
                             key.clone(),
@@ -3199,7 +3432,7 @@ impl Core {
             let name = me.creator_name(site, &service, &creator_id).await;
             let key = format!("refresh:{}:{}:{}", site.as_str(), service, creator_id);
             let r = me
-                .collect_posts(site, &service, &creator_id, false, |n| {
+                .all_creator_posts(site, &service, &creator_id, Some(0), |n| {
                     me.emit_job(
                         "refresh",
                         key.clone(),
@@ -3365,6 +3598,61 @@ impl Core {
     }
 
     /// Check one followed creator for new posts and queue them.
+    /// A followed creator's posts not handled yet, newest first. On sites
+    /// whose "updated" time can be trusted, the creator's whole post list is
+    /// kept stored (read in full once, then only when "updated" changes, and
+    /// only as far as the newest unhandled posts); elsewhere pages are read
+    /// until one holds only handled posts.
+    async fn new_posts_of(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+    ) -> Result<Vec<Post>> {
+        if !trusts_updated(site) {
+            return self
+                .collect_posts(site, service, creator_id, true, |_| {})
+                .await;
+        }
+        let updated = self
+            .creator(site, service, creator_id)
+            .await
+            .map(|c| c.updated)
+            .unwrap_or(0);
+        match self.creator_sync(site, service, creator_id)? {
+            Some((synced, _)) if updated > 0 && updated <= synced => Ok(Vec::new()),
+            Some(_) => {
+                let posts = self
+                    .collect_posts(site, service, creator_id, true, |_| {})
+                    .await?;
+                self.mark_synced(site, service, creator_id, updated, false)?;
+                Ok(posts)
+            }
+            None => {
+                // First check since this was added: read the whole list once.
+                let all = self
+                    .collect_posts(site, service, creator_id, false, |_| {})
+                    .await?;
+                self.mark_synced(site, service, creator_id, updated, true)?;
+                // Same as paging until a page of only handled posts.
+                let mut out = Vec::new();
+                for page in all.chunks(50) {
+                    let mut any = false;
+                    for p in page {
+                        if !self.is_handled(site, service, creator_id, &p.id)? {
+                            out.push(p.clone());
+                            any = true;
+                        }
+                    }
+                    if !any {
+                        break;
+                    }
+                }
+                Ok(out)
+            }
+        }
+    }
+
     pub async fn sync_subscription(
         &self,
         site: SiteId,
@@ -3379,9 +3667,7 @@ impl Core {
         )?;
         self.emit_job("sync", key.clone(), format!("Checking {name}…"), false);
         let result = async {
-            let new_posts = self
-                .collect_posts(site, service, creator_id, true, |_| {})
-                .await?;
+            let new_posts = self.new_posts_of(site, service, creator_id).await?;
             let fresh_name = self.creator_name(site, service, creator_id).await;
             if auto_download {
                 // Small batches get full post text for post.json; big backfills
@@ -4006,6 +4292,82 @@ mod favorites_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
         }
+    }
+
+    #[test]
+    fn stored_post_list_is_used_while_updated_is_unchanged() {
+        use crate::sites::PostQuery;
+        let tmp = std::env::temp_dir().join(format!("stashddl-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(
+            app.handle().clone(),
+            db.clone(),
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        );
+        let (site, svc, cid) = (SiteId::Pawchive, "patreon", "12116330");
+        let posts: Vec<_> = (0..130)
+            .map(|i| post(&format!("{}", 1000 + i), "t", 1000 + i))
+            .collect();
+        core.store_posts(&posts).unwrap();
+        let q = PostQuery::default();
+        // Never read in full: nothing to trust.
+        assert!(core
+            .stored_posts_page(site, svc, cid, &q, 500)
+            .unwrap()
+            .is_none());
+        core.mark_synced(site, svc, cid, 500, true).unwrap();
+        let page = core
+            .stored_posts_page(site, svc, cid, &q, 500)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (page.items.len(), page.total, page.has_more),
+            (100, Some(130), true)
+        );
+        assert_eq!(page.items[0].id, "1129");
+        let rest = core
+            .stored_posts_page(
+                site,
+                svc,
+                cid,
+                &PostQuery {
+                    offset: page.next_offset,
+                    ..Default::default()
+                },
+                500,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!((rest.items.len(), rest.has_more), (30, false));
+        // The creator changed since: read the site again.
+        assert!(core
+            .stored_posts_page(site, svc, cid, &q, 501)
+            .unwrap()
+            .is_none());
+        // Searches and tags go to the site.
+        let search = PostQuery {
+            q: Some("x".into()),
+            ..Default::default()
+        };
+        assert!(core
+            .stored_posts_page(site, svc, cid, &search, 500)
+            .unwrap()
+            .is_none());
+        // An incremental read keeps the full-read time.
+        let (_, full_at) = core.creator_sync(site, svc, cid).unwrap().unwrap();
+        core.mark_synced(site, svc, cid, 501, false).unwrap();
+        assert_eq!(
+            core.creator_sync(site, svc, cid).unwrap(),
+            Some((501, full_at))
+        );
+        drop(core);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

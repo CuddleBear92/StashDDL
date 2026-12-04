@@ -69,6 +69,18 @@ CREATE TABLE IF NOT EXISTS posts (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS posts_by_creator ON posts (site, service, creator_id, published DESC);
 
+-- When a creator's whole post list was last read into `posts`, and the
+-- creator's "updated" time then. While that time hasn't changed, the stored
+-- list is complete and is used instead of reading every page again.
+CREATE TABLE IF NOT EXISTS creator_sync (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    updated    INTEGER NOT NULL,
+    full_at    INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;
+
 -- Posts that were handed to the downloader (or baselined when following with
 -- "only new posts"). Sync stops paging once it reaches posts listed here.
 CREATE TABLE IF NOT EXISTS handled_posts (

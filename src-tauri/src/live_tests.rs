@@ -1495,3 +1495,62 @@ mod cumst_neighbours {
         );
     }
 }
+
+mod creator_sync {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::{PostQuery, SiteId};
+
+    /// The first read pages through the whole list; the next one, with the
+    /// creator unchanged, uses the stored list and makes no page requests.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn second_read_uses_the_stored_list() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-cs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        );
+        let (site, svc, cid) = (SiteId::Pawchive, "patreon", "84167799");
+        let t = Instant::now();
+        let first = core
+            .all_creator_posts(site, svc, cid, None, |_| {})
+            .await
+            .unwrap();
+        let t1 = t.elapsed();
+        let t = Instant::now();
+        let second = core
+            .all_creator_posts(site, svc, cid, None, |_| {})
+            .await
+            .unwrap();
+        let t2 = t.elapsed();
+        println!(
+            "first {} posts in {t1:?}, second {} in {t2:?}",
+            first.len(),
+            second.len()
+        );
+        assert!(first.len() > 50);
+        assert_eq!(first.len(), second.len());
+        // The creator page pages through the stored list too.
+        let page = core
+            .creator_posts(site, svc, cid, &PostQuery::default(), None)
+            .await
+            .unwrap();
+        assert_eq!(page.total, Some(first.len() as i64));
+        assert_eq!(page.items.len(), 100.min(first.len()));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
