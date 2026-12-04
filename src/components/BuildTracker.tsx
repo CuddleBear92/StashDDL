@@ -65,7 +65,11 @@ export function BuildTracker() {
 
   const building = status.data?.building ?? [];
   if (!enabled || building.length === 0) return null;
-  const run: BuildRun = building[building.length - 1];
+  // Follow the build that's actually running; newer ones wait for it (and
+  // the newest queued one replaces any in between).
+  const run: BuildRun = building.find((r) => r.status === "in_progress") ?? building[building.length - 1];
+  const after = building[building.length - 1];
+  const next = after.number > run.number ? after : null;
   const typical = status.data?.typicalSecs ?? null;
   const running = run.status === "in_progress";
   const elapsed = running ? Math.max(0, now - run.startedAt) : 0;
@@ -86,15 +90,14 @@ export function BuildTracker() {
       </div>
       <div className="small muted">
         {!running
-          ? building.length > 1
-            ? `Waiting for v${building[0].version} to finish building`
-            : "Waiting for a build machine"
+          ? "Waiting for a build machine"
           : left == null
             ? `${minutes(elapsed)} so far`
             : left > 30
               ? `About ${minutes(left)} left`
               : "Almost done…"}
       </div>
+      {next && <div className="small muted">v{next.version} is queued after it</div>}
       <label className="check small">
         <input type="checkbox" checked={armed} disabled={setArmed.isPending} onChange={(e) => setArmed.mutate(e.target.checked)} />
         Install as soon as it's ready
