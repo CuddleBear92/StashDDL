@@ -30,8 +30,10 @@ env:
     git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
     AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
     git config http.extraheader "AUTHORIZATION: basic $AUTH"
-    git fetch -q --no-tags --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/checkout"
-    git checkout -q --detach refs/remotes/origin/checkout
+    # The run's own commit, not the branch's newest: a run that waited in
+    # the queue would otherwise build, tag and describe a later push.
+    git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+    git checkout -q --detach FETCH_HEAD
     git log -1 --oneline
 
 jobs:
