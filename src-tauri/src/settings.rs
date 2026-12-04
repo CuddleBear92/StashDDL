@@ -96,6 +96,9 @@ pub struct Settings {
     /// same post, same creator) and capacity, spreading downloads over the
     /// sites' servers.
     pub share_download_load: bool,
+    /// Read favorite and followed creators' posts in the background (slowly)
+    /// for the links they hold.
+    pub scan_creator_links: bool,
 }
 
 /// How hard StashDDL may hit one site.
@@ -177,6 +180,7 @@ impl Default for Settings {
                 .collect(),
             download_earlier_versions: false,
             share_download_load: true,
+            scan_creator_links: true,
         }
     }
 }

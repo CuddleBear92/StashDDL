@@ -982,6 +982,32 @@ impl Core {
             }
         }
         tx.commit()?;
+        // Every post that passes through is looked at for links to hosts
+        // StashDDL can't download from (lists too, as far as they go).
+        for p in posts {
+            self.log_unsupported_links(p);
+        }
+        Ok(())
+    }
+
+    /// Fetch a post's full version and store it (no file host lookups):
+    /// for reading posts in the background.
+    pub async fn fetch_post_detail(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<()> {
+        let mut p = match site.family() {
+            Family::Kemono => kemono::post(&self.http, site, service, creator_id, post_id).await?,
+            Family::OnlyHaven => {
+                onlyhaven::post(&self.http, site, service, creator_id, post_id).await?
+            }
+        };
+        self.keep_revisions(&mut p);
+        self.store_posts(std::slice::from_ref(&p))?;
+        self.cache_site_links(&p);
         Ok(())
     }
 
@@ -4658,6 +4684,9 @@ impl Core {
                     }
                 }
                 tx.commit()?;
+            }
+            for p in &posts {
+                self.log_unsupported_links(p);
             }
             self.db.set_setting(&format!("favorites.{}.at", site.as_str()), &now().to_string())?;
             self.db.set_setting(&format!("favorites.{}.error", site.as_str()), "")?;

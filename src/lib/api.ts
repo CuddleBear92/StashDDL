@@ -305,6 +305,18 @@ export interface Settings {
   downloadEarlierVersions: boolean;
   /** Get each file from whichever site has the same post and room (load sharing). */
   shareDownloadLoad: boolean;
+  /** Read favorite and followed creators' posts in the background for their links. */
+  scanCreatorLinks: boolean;
+}
+
+/** The background read of favorite and followed creators' posts. */
+export interface LinkScanStatus {
+  running: boolean;
+  creators: number;
+  /** Posts still to read in full. */
+  postsLeft: number;
+  current: string | null;
+  waiting: string | null;
 }
 
 export interface SourceInfo {
@@ -719,6 +731,7 @@ export const api = {
   unsupportedHosts: () => invoke<UnsupportedHost[]>("unsupported_hosts"),
   forgetLinkHost: (host: string) => invoke<void>("forget_link_host", { host }),
   exportUnsupportedHosts: (path: string) => invoke<void>("export_unsupported_hosts", { path }),
+  linkScanStatus: () => invoke<LinkScanStatus>("link_scan_status"),
   /** Queue the files of one earlier version (or all, without an id). */
   downloadRevision: (r: Ref, postId: string, revision: string | null) =>
     invoke<number>("download_revision", { ...r, postId, revision }),

@@ -199,6 +199,16 @@ CREATE TABLE IF NOT EXISTS link_passwords (
     found_at   INTEGER NOT NULL
 );
 
+-- When a favorite or followed creator's post list was last read for
+-- links (linkscan.rs).
+CREATE TABLE IF NOT EXISTS link_scans (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    listed_at  INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;
+
 -- How many files each queued post has, to tell complete from partial.
 CREATE TABLE IF NOT EXISTS library_posts (
     site       TEXT NOT NULL,

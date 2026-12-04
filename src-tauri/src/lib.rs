@@ -15,6 +15,7 @@ mod filters;
 mod health;
 mod http;
 mod links;
+mod linkscan;
 mod media;
 mod mirrors;
 mod passwords;
@@ -122,6 +123,7 @@ pub fn run() {
 
             download::spawn_supervisor(core.clone());
             mirrors::spawn(core.clone());
+            linkscan::spawn(core.clone());
             sync::spawn_scheduler(core.clone());
 
             // Housekeeping off the main thread.
@@ -183,6 +185,7 @@ pub fn run() {
             commands::export_unsupported_hosts,
             commands::download_revision,
             commands::site_health,
+            commands::link_scan_status,
             commands::storage_info,
             commands::set_portable,
             commands::is_blacklisted,

@@ -58,6 +58,7 @@ export function SourcesCard({ s, set }: { s: Settings; set: Set }) {
 export function UnsupportedHostsCard({ s, set }: { s: Settings; set: Set }) {
   const qc = useQueryClient();
   const hosts = useQuery({ queryKey: ["unsupportedHosts"], queryFn: api.unsupportedHosts });
+  const scan = useQuery({ queryKey: ["linkScanStatus"], queryFn: api.linkScanStatus, refetchInterval: 10_000 });
   const [open, setOpen] = useState<string | null>(null);
   const [showIgnored, setShowIgnored] = useState(false);
   const [adding, setAdding] = useState("");
@@ -104,10 +105,25 @@ export function UnsupportedHostsCard({ s, set }: { s: Settings; set: Set }) {
         request support for a host. <b>Ignore</b> hides a host for good (social sites and creator platforms are ignored
         from the start); ignoring takes effect when you save.
       </p>
+      <label className="check">
+        <input type="checkbox" checked={s.scanCreatorLinks} onChange={(e) => set("scanCreatorLinks", e.target.checked)} />
+        Read all posts of my favorite and followed creators for links, slowly in the background
+      </label>
+      {s.scanCreatorLinks && scan.data && scan.data.creators > 0 && (
+        <div className="muted small">
+          {scan.data.waiting
+            ? `Paused: ${scan.data.waiting}`
+            : scan.data.postsLeft > 0
+              ? `${scan.data.postsLeft.toLocaleString()} post${scan.data.postsLeft === 1 ? "" : "s"} left to read across ${scan.data.creators} creators${scan.data.current ? ` · now: ${scan.data.current}` : ""}`
+              : scan.data.running
+                ? `Reading post lists of ${scan.data.creators} creators${scan.data.current ? ` · now: ${scan.data.current}` : ""}`
+                : `All ${scan.data.creators} creators' posts read; new posts are read as they come.`}
+        </div>
+      )}
       {hosts.isLoading ? (
         <div className="muted small">Loading…</div>
       ) : !visible.length ? (
-        <div className="muted small">None seen yet. Hosts show up here as you open and download posts.</div>
+        <div className="muted small">None seen yet. Hosts show up here as posts are read.</div>
       ) : (
         <div className="link-hosts">
           {visible.map((h) => (

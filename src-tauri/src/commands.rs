@@ -1222,6 +1222,12 @@ pub async fn download_revision(
 }
 
 /// What's known about each site's file servers (site checks and downloads).
+/// How far the background read of favorite and followed creators' posts is.
+#[tauri::command]
+pub fn link_scan_status() -> crate::linkscan::ScanStatus {
+    crate::linkscan::status()
+}
+
 #[tauri::command]
 pub fn site_health(core: S<'_>) -> Vec<crate::mirrors::SiteHealth> {
     core.mirrors.health()
