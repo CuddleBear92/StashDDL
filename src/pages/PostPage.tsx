@@ -104,13 +104,13 @@ export function PostPage() {
     }
     return m;
   }, [local.data, post.data?.files]);
-  // Files that won't be downloaded (and aren't on disk): Prev/Next in the
+  // Files that won't be downloaded (even if already on disk): Prev/Next in the
   // viewer pass over them; clicking one still opens it.
   const skippedUrls = new Set((p?.skipped ?? []).map((x) => x.url));
   const items: ViewerItem[] = (p?.files ?? []).map((f) => {
     const l = localByUrl.get(f.url);
     return l
-      ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality }
+      ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality, skipped: skippedUrls.has(f.url) }
       : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skippedUrls.has(f.url) };
   });
   const viewable = items.map((it, i) => (it.skipped ? -1 : i)).filter((i) => i >= 0);
