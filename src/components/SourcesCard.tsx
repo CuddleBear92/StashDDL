@@ -107,7 +107,8 @@ export function UnsupportedHostsCard({ s, set }: { s: Settings; set: Set }) {
       </p>
       <label className="check">
         <input type="checkbox" checked={s.scanCreatorLinks} onChange={(e) => set("scanCreatorLinks", e.target.checked)} />
-        Read all posts of my favorite and followed creators for links, slowly in the background
+        Read and keep all posts of my favorite and followed creators (and the same creators on the other sites), slowly in the
+        background: their text and links, not their files
       </label>
       {s.scanCreatorLinks && scan.data && scan.data.creators > 0 && (
         <div className="muted small">
