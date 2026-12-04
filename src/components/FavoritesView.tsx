@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { ask } from "../lib/ask";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useLinkState } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type CrossImport, type FavoriteCreator, type Post, type SiteId } from "../lib/api";
@@ -11,16 +11,20 @@ import { Thumb } from "./Thumb";
 import { PostCard } from "./PostCard";
 import { notify } from "./Toasts";
 import { useCreatorMenu } from "./CreatorMenu";
+import { SourceIcon } from "./SourceIcon";
 
 /**
  * Favorites/bookmarks from the logged-in accounts on every site, in one list.
- * Creators you follow drop out of the list; posts show their download state.
+ * The same creator favorited on several sites (or matched there by the
+ * platform's own ID) is one entry; creators followed on any of their sites
+ * drop out of the list. Posts show their download state.
  */
 export function FavoritesView() {
   const linkState = useLinkState();
   const qc = useQueryClient();
   const sites = useSites();
   const menu = useCreatorMenu();
+  const nav = useNavigate();
   const [tab, setTab] = useState<"creators" | "posts">("creators");
   const [backfill, setBackfill] = useState(false);
   const status = useQuery({ queryKey: ["favoritesStatus"], queryFn: api.favoritesStatus });
@@ -45,8 +49,12 @@ export function FavoritesView() {
   const pairs = useMemo(() => {
     const out: { from: SiteId; to: SiteId; count: number; services: string[] }[] = [];
     const enabled = (sites.data ?? []).filter((x) => x.enabled);
+    // Every site's favorite, from the merged entries.
+    const perSite = (everyFav.data ?? []).flatMap((f) =>
+      (f.sites?.length ? f.sites.filter((m) => m.favorited) : [{ site: f.creator.site }]).map((m) => ({ site: m.site, service: f.creator.service })),
+    );
     for (const a of enabled) {
-      const mine = (everyFav.data ?? []).filter((f) => f.creator.site === a.id);
+      const mine = perSite.filter((f) => f.site === a.id).map((f) => ({ creator: f }));
       for (const b of enabled) {
         if (b.id === a.id) continue;
         const shared = mine.filter((f) => b.services.includes(f.creator.service));
@@ -74,7 +82,18 @@ export function FavoritesView() {
   const st = status.data ?? [];
   const loggedIn = st.filter((s) => s.loggedIn);
   const favCreators = creators.data ?? [];
-  const favPosts = posts.data ?? [];
+  // The same post favorited on several sites shows once (its most
+  // downloaded copy).
+  const favPosts = useMemo(() => {
+    const rank = (s?: string) => (s === "complete" ? 2 : s === "partial" ? 1 : 0);
+    const best = new Map<string, NonNullable<typeof posts.data>[number]>();
+    for (const lp of posts.data ?? []) {
+      const k = `${lp.post.service}:${lp.post.id}`;
+      const had = best.get(k);
+      if (!had || rank(lp.state?.state) > rank(had.state?.state)) best.set(k, lp);
+    }
+    return [...best.values()];
+  }, [posts.data]);
 
   const follow = (f: FavoriteCreator, all: boolean) =>
     act.mutate(async () => {
@@ -219,8 +238,23 @@ export function FavoritesView() {
                     <Thumb url={c.avatarUrl} thumbhash={c.avatarThumbhash} className="avatar small" fallback={c.name[0]} />
                     <span className="ellipsis">
                       {c.displayName || c.name}
-                      <div className="muted small">
-                        {label(c.site)} · {c.service}
+                      <div className="muted small row gap-xs">
+                        {c.service} ·
+                        {(f.sites?.length ? f.sites : [{ site: c.site, creatorId: c.id, followed: false, favorited: true }]).map((m) => (
+                          <span
+                            key={m.site}
+                            role="link"
+                            className={`site-chip${m.favorited ? " followed" : ""}`}
+                            title={`${label(m.site)}${m.favorited ? " (in your favorites there)" : ""}: open this creator there`}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              nav(`/c/${m.site}/${c.service}/${encodeURIComponent(m.creatorId)}`, { state: linkState });
+                            }}
+                          >
+                            <SourceIcon site={m.site} url="" />
+                          </span>
+                        ))}
                         {c.postCount != null && <> · {c.postCount} posts</>}
                       </div>
                     </span>

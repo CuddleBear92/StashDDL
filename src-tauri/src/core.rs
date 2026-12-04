@@ -233,6 +233,8 @@ pub struct CreatorSite {
     pub site: SiteId,
     pub creator_id: String,
     pub followed: bool,
+    /// In the user's favorites on that site.
+    pub favorited: bool,
 }
 
 /// A creator favorited on a site (My creators > Site favorites).
@@ -241,6 +243,10 @@ pub struct CreatorSite {
 pub struct FavoriteCreator {
     pub creator: Creator,
     pub followed: bool,
+    /// In the merged list: the same creator on every site that has them
+    /// (favorited there or matched by the platform's own ID), this one first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<CreatorSite>,
 }
 
 /// Per-site state of favorites reading.
@@ -4077,6 +4083,7 @@ impl Core {
                     followed: subscriptions
                         .iter()
                         .any(|x| x.site == *s && x.creator_id == *cid),
+                    favorited: false,
                 })
                 .collect();
             let local = self.local_creator(site, &service, &id)?;
@@ -4950,7 +4957,73 @@ impl Core {
             out.push(FavoriteCreator {
                 creator: c,
                 followed,
+                sites: Vec::new(),
             });
+        }
+        Ok(out)
+    }
+
+    /// Favorite creators from all sites, one entry per creator: favorites
+    /// that are the same creator (matched by the platform's own ID in
+    /// `creator_links`) join the first one's entry. A creator followed on
+    /// any of their sites counts as followed.
+    pub fn merged_favorite_creators(&self, include_followed: bool) -> Result<Vec<FavoriteCreator>> {
+        let favs = self.favorite_creator_list(None, true)?;
+        let favorited: HashSet<(SiteId, String, String)> = favs
+            .iter()
+            .map(|f| {
+                (
+                    f.creator.site,
+                    f.creator.service.clone(),
+                    f.creator.id.clone(),
+                )
+            })
+            .collect();
+        let conn = self.db.conn()?;
+        let mut links = conn.prepare_cached(
+            "SELECT other_site, other_id FROM creator_links
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND other_id IS NOT NULL",
+        )?;
+        let settings = self.settings();
+        let mut grouped: HashSet<(SiteId, String, String)> = HashSet::new();
+        let mut out = Vec::new();
+        for mut f in favs {
+            let service = f.creator.service.clone();
+            if grouped.contains(&(f.creator.site, service.clone(), f.creator.id.clone())) {
+                continue;
+            }
+            let mut sites = Vec::new();
+            let mut todo = vec![(f.creator.site, f.creator.id.clone())];
+            while let Some((s, cid)) = todo.pop() {
+                if !grouped.insert((s, service.clone(), cid.clone())) {
+                    continue;
+                }
+                let next: Vec<(String, String)> = links
+                    .query_map(params![s.as_str(), service, cid], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?
+                    .filter_map(|r| r.ok())
+                    .collect();
+                for (o, oid) in next {
+                    if let Ok(o) = SiteId::parse(&o) {
+                        if settings.site_enabled(o) {
+                            todo.push((o, oid));
+                        }
+                    }
+                }
+                sites.push(CreatorSite {
+                    site: s,
+                    followed: self.is_subscribed_on(&conn, s, &service, &cid)?,
+                    favorited: favorited.contains(&(s, service.clone(), cid.clone())),
+                    creator_id: cid,
+                });
+            }
+            f.followed = sites.iter().any(|m| m.followed);
+            if f.followed && !include_followed {
+                continue;
+            }
+            f.sites = sites;
+            out.push(f);
         }
         Ok(out)
     }
@@ -5006,7 +5079,9 @@ impl Core {
 
     /// Follow every favorited creator not followed yet. Returns how many.
     pub async fn follow_all_favorites(self: &Arc<Self>, backfill: bool) -> Result<usize> {
-        let list = self.favorite_creator_list(None, false)?;
+        // One follow per creator: their other sites are used for load
+        // sharing and as a fallback anyway.
+        let list = self.merged_favorite_creators(false)?;
         let mut n = 0;
         for f in &list {
             let c = &f.creator;

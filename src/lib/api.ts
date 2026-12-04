@@ -374,9 +374,21 @@ export interface CrossImport {
   failed: string[];
 }
 
+/** One site's copy of a creator in a merged row. */
+export interface CreatorSite {
+  site: SiteId;
+  creatorId: string;
+  followed: boolean;
+  /** In the user's favorites on that site. */
+  favorited: boolean;
+}
+
 export interface FavoriteCreator {
   creator: Creator;
+  /** Followed on any of `sites`. */
   followed: boolean;
+  /** The same creator on every site that has them, this one first. */
+  sites?: CreatorSite[];
 }
 
 export interface FavoritesStatus {
@@ -410,7 +422,7 @@ export interface ManagedCreator {
   /** Over all of `sites` (a post the sites share counts once). */
   stats: CreatorStats;
   /** The same creator on every site that has them, this row's own first. */
-  sites: { site: SiteId; creatorId: string; followed: boolean }[];
+  sites: CreatorSite[];
   /** Follows of this creator on any of its sites. */
   subscriptions: Subscription[];
 }

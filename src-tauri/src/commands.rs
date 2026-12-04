@@ -981,7 +981,7 @@ pub fn favorite_creators_list(
     core: S<'_>,
     include_followed: Option<bool>,
 ) -> Result<Vec<FavoriteCreator>> {
-    core.favorite_creator_list(None, include_followed.unwrap_or(false))
+    core.merged_favorite_creators(include_followed.unwrap_or(false))
 }
 
 #[tauri::command]
