@@ -17,10 +17,68 @@ import { FeatureMedia } from "../components/FeatureMedia";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { PostBody } from "../components/PostBody";
 import { notify } from "../components/Toasts";
+import { SourceIcon } from "../components/SourceIcon";
 
 
 /** The skip reason the backend gives files the user deleted by hand. */
 const DELETED = "deleted by you";
+
+/** One file of a post as shown: the same file from several sources (the
+ * site and MEGA, say) is one entry. */
+interface FileGroup {
+  /** The source whose name and picture are shown. */
+  file: MediaFile;
+  /** Every source of this file, `file` first. */
+  sources: MediaFile[];
+  local?: LocalFile;
+  /** Set when every source is skipped. */
+  skipReason?: string;
+}
+
+/** Hosts that make up file names; a source with the real name is shown instead. */
+const MADE_UP_NAMES = new Set(["catbox", "RedGifs"]);
+
+const byName = (a: FileGroup, b: FileGroup) =>
+  a.file.name.localeCompare(b.file.name, undefined, { numeric: true, sensitivity: "base" });
+
+/** Group a post's files that are the same file: downloaded to the same
+ * place (a copy found to be identical by size and hash), or with the same
+ * SHA-256. Wanted files come first, by name; skipped ones after, by name. */
+function groupFiles(
+  files: MediaFile[],
+  localByUrl: Map<string, LocalFile>,
+  skipped: Map<string, string>,
+): { wanted: FileGroup[]; skippedGroups: FileGroup[] } {
+  const lists: MediaFile[][] = [];
+  const byKey = new Map<string, number>();
+  for (const f of files) {
+    const l = localByUrl.get(f.url);
+    const keys = [l && !l.quality ? `dest:${l.dest}` : null, f.sha256 ? `sha:${f.sha256.toLowerCase()}` : null].filter(
+      (k): k is string => !!k,
+    );
+    const at = keys.map((k) => byKey.get(k)).find((i) => i !== undefined);
+    const i = at ?? lists.push([]) - 1;
+    lists[i].push(f);
+    for (const k of keys) if (!byKey.has(k)) byKey.set(k, i);
+  }
+  const rank = (f: MediaFile) =>
+    (skipped.has(f.url) ? 4 : 0) + (MADE_UP_NAMES.has(externalHost(f.url) ?? "") ? 2 : 0) + (externalHost(f.url) ? 1 : 0);
+  const groups = lists.map((list): FileGroup => {
+    const file = [...list].sort((a, b) => rank(a) - rank(b))[0];
+    const sources = [file, ...list.filter((f) => f !== file)];
+    const locals = sources.map((f) => localByUrl.get(f.url)).filter((l): l is LocalFile => !!l);
+    return {
+      file,
+      sources,
+      local: locals.find((l) => !l.quality) ?? locals[0],
+      skipReason: sources.every((f) => skipped.has(f.url)) ? skipped.get(file.url) : undefined,
+    };
+  });
+  return {
+    wanted: groups.filter((g) => !g.skipReason).sort(byName),
+    skippedGroups: groups.filter((g) => g.skipReason).sort(byName),
+  };
+}
 export function PostPage() {
   const params = useParams();
   const site = isSiteId(params.site) ? params.site : "kemono";
@@ -104,36 +162,63 @@ export function PostPage() {
     }
     return m;
   }, [local.data, post.data?.files]);
-  // Files that won't be downloaded (even if already on disk): Prev/Next in the
-  // viewer pass over them; clicking one still opens it.
-  const skippedUrls = new Set((p?.skipped ?? []).map((x) => x.url));
-  const items: ViewerItem[] = (p?.files ?? []).map((f) => {
-    const l = localByUrl.get(f.url);
-    return l
-      ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality, skipped: skippedUrls.has(f.url) }
-      : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skippedUrls.has(f.url) };
-  });
+  const skipped = useMemo(() => new Map((p?.skipped ?? []).map((x) => [x.url, x.reason])), [p]);
+  // One entry per file (copies from several sources merged), wanted files
+  // first by name, then the skipped ones (their own row).
+  const { wanted, skippedGroups } = useMemo(
+    () => groupFiles(p?.files ?? [], localByUrl, skipped),
+    [p?.files, localByUrl, skipped],
+  );
+  const ordered = [...wanted, ...skippedGroups];
+  // Skipped files (even if already on disk): Prev/Next in the viewer pass
+  // over them; clicking one still opens it.
+  const items: ViewerItem[] = ordered.map(({ file: f, local: l, skipReason }) =>
+    l
+      ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality, skipped: !!skipReason }
+      : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: !!skipReason },
+  );
   const viewable = items.map((it, i) => (it.skipped ? -1 : i)).filter((i) => i >= 0);
   // What can show a file's picture without a thumbnail: the downloaded
-  // copy, or the file itself where the host serves it directly (not MEGA
+  // copy, or a source the host serves directly (the site, catbox; not MEGA
   // or Google Drive, whose links are pages or encrypted).
-  const previewSrc = (f: MediaFile): string | null => {
-    const l = localByUrl.get(f.url);
-    if (l) return localSrc(l.id);
-    const host = externalHost(f.url);
-    return !host || host === "catbox" ? f.url : null;
+  const previewSrc = (g: FileGroup): string | null => {
+    if (g.local) return localSrc(g.local.id);
+    const direct = g.sources.find((f) => !externalHost(f.url) || externalHost(f.url) === "catbox");
+    return direct?.url ?? null;
   };
-  // A post of one to three pictures or videos shows them large instead of
-  // as a grid of small thumbnails.
-  const skipped = useMemo(() => new Map((p?.skipped ?? []).map((x) => [x.url, x.reason])), [p]);
-  const isDeleted = (url: string) => skipped.get(url) === DELETED;
-  const skipBadge = (url: string) =>
-    skipped.has(url) && !localByUrl.has(url) ? (
-      <span className="badge skip-badge local-badge" title={skipped.get(url)}>
-        {isDeleted(url) ? "Deleted" : "Skipped"}
+  // The source with a thumbnail on the site, if any.
+  const thumbFile = (g: FileGroup) => g.sources.find((f) => f.thumbUrl) ?? g.file;
+  const isDeleted = (g: FileGroup) => g.skipReason === DELETED;
+  const skipBadge = (g: FileGroup) =>
+    g.skipReason && !g.local ? (
+      <span className="badge skip-badge local-badge" title={g.skipReason}>
+        {isDeleted(g) ? "Deleted" : "Skipped"}
       </span>
     ) : null;
-  const featured = !!p && p.files.length > 0 && p.files.length <= 3 && p.files.every((f) => f.kind === "image" || f.kind === "video");
+  // Where the file comes from: a Merged pill with every source's icon, or
+  // the file host's badge.
+  const sourceBadge = (g: FileGroup) =>
+    g.sources.length > 1 ? (
+      <span
+        className="badge merged-badge host-badge"
+        title={`The same file from ${g.sources.length} sources (matched by size and hash):\n${g.sources
+          .map((f) => `${externalHost(f.url) ?? SITE_LABELS[site]}: ${f.name}`)
+          .join("\n")}`}
+      >
+        <span className="host-label">Merged</span>
+        {g.sources.map((f) => (
+          <SourceIcon key={f.url} site={site} url={f.url} />
+        ))}
+      </span>
+    ) : externalHost(g.file.url) ? (
+      <span className="badge accent host-badge" title={`Linked from the post, hosted on ${externalHost(g.file.url)}`}>
+        <SourceIcon site={site} url={g.file.url} />
+        <span className="host-label">{externalHost(g.file.url)}</span>
+      </span>
+    ) : null;
+  // A post of one to three wanted pictures or videos shows them large
+  // instead of as a grid of small thumbnails.
+  const featured = wanted.length > 0 && wanted.length <= 3 && wanted.every((g) => g.file.kind === "image" || g.file.kind === "video");
   const postLink = (id: string) => `/p/${site}/${service}/${encodeURIComponent(creatorId)}/${encodeURIComponent(id)}`;
   // Newer/older posts: from the list the creator page showed (its search
   // and filters) when it passed one, else the site's own order.
@@ -191,6 +276,53 @@ export function PostPage() {
     }
   }, [viewing != null, newerId, olderId]);
 
+  const tile = (g: FileGroup, i: number) => {
+    const f = g.file;
+    return (
+      <button
+        key={f.url}
+        className={`gallery-item kind-${f.kind}${g.skipReason ? " skipped" : ""}`}
+        onClick={() => setViewing(i)}
+        title={g.skipReason}
+      >
+        <FileThumb f={thumbFile(g)} src={previewSrc(g)} />
+        {sourceBadge(g)}
+        {g.local &&
+          (g.local.quality ? (
+            <span className="badge warn local-badge" title="Only a lower-quality version could be downloaded">
+              LQ {g.local.quality}
+            </span>
+          ) : (
+            <span className="badge ok local-badge">✓ local</span>
+          ))}
+        {skipBadge(g)}
+        <div className="gallery-caption">
+          <span className="ellipsis" title={f.name}>
+            {f.name}
+          </span>
+          {isDeleted(g) && !g.local && (
+            <span
+              role="button"
+              className="restore-link small"
+              title="Let post and bulk downloads fetch this file again"
+              onClick={(e) => {
+                e.stopPropagation();
+                void restore(f.url, f.name);
+              }}
+            >
+              Allow download again
+            </span>
+          )}
+          <span className="muted small">
+            {[formatDuration(f.durationMs), f.size ? formatBytes(f.size) : null, f.width && `${f.width}×${f.height}`]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+        </div>
+      </button>
+    );
+  };
+
   return (
     <div className="page post-page">
       <div className="crumbs">
@@ -224,9 +356,12 @@ export function PostPage() {
               {p.title || (isDm(p.id) ? p.text.split("\n")[0].slice(0, 80) || "Direct message" : `Post ${p.id}`)}
             </h1>
             <div className="muted">
-              {formatDate(p.published)} · {p.files.length} files
-              {skipped.size > 0 && (
-                <span title={[...skipped.values()].join("\n")}> ({skipped.size} skipped)</span>
+              {formatDate(p.published)} · {ordered.length} files
+              {skippedGroups.length > 0 && (
+                <span title={skippedGroups.map((g) => `${g.file.name}: ${g.skipReason}`).join("\n")}>
+                  {" "}
+                  ({skippedGroups.length} skipped)
+                </span>
               )}
               {st && (
                 <>
@@ -276,83 +411,33 @@ export function PostPage() {
 
           {featured && (
             <div className="feature">
-              {p.files.map((f, i) => (
+              {wanted.map((g, i) => (
                 <button
-                  key={f.url}
-                  className={`feature-item kind-${f.kind}${skipped.has(f.url) ? " skipped" : ""}`}
+                  key={g.file.url}
+                  className={`feature-item kind-${g.file.kind}`}
                   onClick={() => setViewing(i)}
-                  title={f.name}
+                  title={g.file.name}
                 >
-                  <FeaturedFile f={f} src={previewSrc(f)}>
-                    {localByUrl.has(f.url) && <span className="badge ok local-badge">✓ local</span>}
-                    {skipBadge(f.url)}
-                    {isDeleted(f.url) && !localByUrl.has(f.url) && (
-                      <span
-                        role="button"
-                        className="badge restore-overlay"
-                        title="Let post and bulk downloads fetch this file again"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void restore(f.url, f.name);
-                        }}
-                      >
-                        Allow download again
-                      </span>
-                    )}
+                  <FeaturedFile f={thumbFile(g)} src={previewSrc(g)}>
+                    {sourceBadge(g)}
+                    {g.local && <span className="badge ok local-badge">✓ local</span>}
                   </FeaturedFile>
                 </button>
               ))}
             </div>
           )}
 
-          {p.files.length > 0 && !featured && (
-            <div className="gallery">
-              {p.files.map((f, i) => (
-                <button
-                  key={f.url}
-                  className={`gallery-item kind-${f.kind}${skipped.has(f.url) ? " skipped" : ""}`}
-                  onClick={() => setViewing(i)}
-                  title={skipped.get(f.url)}
-                >
-                  <FileThumb f={f} src={previewSrc(f)} />
-                  {externalHost(f.url) && (
-                    <span className="badge accent host-badge" title={`Linked from the post, hosted on ${externalHost(f.url)}`}>
-                      {externalHost(f.url)}
-                    </span>
-                  )}
-                  {localByUrl.has(f.url) &&
-                    (localByUrl.get(f.url)!.quality ? (
-                      <span className="badge warn local-badge" title="Only a lower-quality version could be downloaded">
-                        LQ {localByUrl.get(f.url)!.quality}
-                      </span>
-                    ) : (
-                      <span className="badge ok local-badge">✓ local</span>
-                    ))}
-                  {skipBadge(f.url)}
-                  <div className="gallery-caption">
-                    <span className="ellipsis" title={f.name}>{f.name}</span>
-                    {isDeleted(f.url) && !localByUrl.has(f.url) && (
-                      <span
-                        role="button"
-                        className="restore-link small"
-                        title="Let post and bulk downloads fetch this file again"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void restore(f.url, f.name);
-                        }}
-                      >
-                        Allow download again
-                      </span>
-                    )}
-                    <span className="muted small">
-                      {[formatDuration(f.durationMs), f.size ? formatBytes(f.size) : null, f.width && `${f.width}×${f.height}`]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                  </div>
-                </button>
-              ))}
-            </div>
+          {wanted.length > 0 && !featured && (
+            <div className="gallery">{wanted.map((g, i) => tile(g, i))}</div>
+          )}
+
+          {skippedGroups.length > 0 && (
+            <>
+              <div className="muted small skipped-head">Skipped ({skippedGroups.length})</div>
+              <div className="gallery gallery-small">
+                {skippedGroups.map((g, i) => tile(g, wanted.length + i))}
+              </div>
+            </>
           )}
 
           {(p.passwords?.length ?? 0) > 0 && (
