@@ -117,6 +117,58 @@ pub fn get_local_files(
 
 /// Open a finished download in the system's default app.
 #[tauri::command]
+pub fn creator_filter(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<Option<String>> {
+    core.creator_filter(site(&site_id)?, &service, &creator_id)
+}
+
+#[tauri::command]
+pub async fn filter_preview(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    pattern: String,
+) -> Result<crate::filters::FilterPreview> {
+    let core = core.inner().clone();
+    let site = site(&site_id)?;
+    // Scanning a big creator's posts takes a moment: off the async threads.
+    tauri::async_runtime::spawn_blocking(move || {
+        core.filter_preview(site, &service, &creator_id, &pattern)
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn set_creator_filter(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    pattern: String,
+) -> Result<crate::filters::FilterResult> {
+    let r = core.set_creator_filter(site(&site_id)?, &service, &creator_id, &pattern)?;
+    core.dl_wake.notify_one();
+    Ok(r)
+}
+
+#[tauri::command]
+pub fn delete_filtered_files(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    pattern: String,
+) -> Result<crate::filters::FilterResult> {
+    core.delete_filtered_files(site(&site_id)?, &service, &creator_id, &pattern)
+}
+
+#[tauri::command]
 pub fn delete_library_file(core: S<'_>, id: i64) -> Result<String> {
     core.delete_library_file(id)
 }

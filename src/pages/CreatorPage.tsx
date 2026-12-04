@@ -18,6 +18,7 @@ import { usePostStates } from "./usePostStates";
 import { refreshCreatorState, useCreatorMenu } from "../components/CreatorMenu";
 import { useQueryClient } from "@tanstack/react-query";
 import { Switch } from "../components/Switch";
+import { FileFilterPanel } from "../components/FileFilterPanel";
 import { useTauriEvent } from "../lib/events";
 
 export function CreatorPage() {
@@ -55,6 +56,8 @@ export function CreatorPage() {
     queryFn: () => api.creatorCounterparts(r),
     staleTime: 3600_000,
   });
+  const [showFilter, setShowFilter] = useState(false);
+  const savedFilter = useQuery({ queryKey: ["creatorFilter", site, service, creatorId], queryFn: () => api.creatorFilter(r) });
   const prefs = useQuery({ queryKey: ["creatorPrefs", site, service, creatorId], queryFn: () => api.creatorPrefs(r) });
   const setPrefs = useMutation({
     mutationFn: (p: { skipPreviewGifs: boolean }) => api.setCreatorPrefs(r, p),
@@ -262,6 +265,13 @@ export function CreatorPage() {
           </select>
         ) : null}
         <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
+        <button
+          className={`btn${savedFilter.data ? " active-filter" : ""}`}
+          onClick={() => setShowFilter(!showFilter)}
+          title={savedFilter.data ? `File filter: ${savedFilter.data}` : "Skip files of this creator by their name (regular expression)"}
+        >
+          {savedFilter.data ? "File filter ✓" : "File filter"}
+        </button>
         <Switch
           checked={prefs.data?.skipPreviewGifs ?? false}
           onChange={(v) => setPrefs.mutate({ skipPreviewGifs: v })}
@@ -284,6 +294,7 @@ export function CreatorPage() {
         )}
       </div>
 
+      {showFilter && <FileFilterPanel site={site} service={service} creatorId={creatorId} />}
       {active.isError && <div className="error">{String(active.error)}</div>}
       {active.isLoading && <div className="muted pad"><span className="spinner" /> Loading posts…</div>}
       {downloadedOnly && libPosts.data && (

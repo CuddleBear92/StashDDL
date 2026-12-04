@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -70,6 +70,14 @@ impl Db {
             ] {
                 add_column_if_missing(&conn, table, column)?;
             }
+        }
+        if version < 4 && version > 0 {
+            // v4: MEGA folders listed before files with several share keys
+            // were read correctly may be missing files; list them again.
+            conn.execute(
+                "DELETE FROM external_links WHERE link LIKE 'https://mega.nz/%'",
+                [],
+            )?;
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;

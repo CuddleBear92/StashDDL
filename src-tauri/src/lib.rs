@@ -9,6 +9,7 @@ mod download;
 mod error;
 mod external;
 mod extract;
+mod filters;
 mod health;
 mod http;
 mod links;
@@ -150,6 +151,10 @@ pub fn run() {
             commands::get_local_files,
             commands::open_local_file,
             commands::delete_library_file,
+            commands::creator_filter,
+            commands::filter_preview,
+            commands::set_creator_filter,
+            commands::delete_filtered_files,
             commands::undelete_file,
             commands::open_local_folder,
             commands::external_picture,

@@ -254,3 +254,14 @@ CREATE TABLE IF NOT EXISTS deleted_files (
     PRIMARY KEY (site, service, creator_id, post_id, url)
 );
 CREATE INDEX IF NOT EXISTS deleted_files_by_post ON deleted_files (post_id, service);
+
+-- Per-creator file-name filter (a regular expression): matching files are
+-- skipped by every download. Saved on each linked site of the creator.
+CREATE TABLE IF NOT EXISTS creator_filters (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    pattern    TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;

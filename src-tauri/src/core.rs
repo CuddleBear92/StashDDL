@@ -1153,29 +1153,7 @@ impl Core {
                 }
             }
         }
-        for f in crate::external::dedupe(found) {
-            // Already in the post itself (same URL, or exactly the same size
-            // as one of its own files).
-            if p.files
-                .iter()
-                .any(|x| x.url == f.url || (f.size.is_some_and(|s| s > 0) && x.size == f.size))
-            {
-                continue;
-            }
-            p.files.push(MediaFile {
-                kind: MediaKind::from_name(&f.name),
-                url: f.url,
-                alternates: vec![],
-                name: f.name,
-                thumb_url: None,
-                thumbhash: None,
-                sha256: None,
-                size: f.size,
-                width: None,
-                height: None,
-                duration_ms: None,
-            });
-        }
+        merge_external_files(p, found);
     }
 
     /// Passwords written in the post a downloaded file belongs to.
@@ -1661,6 +1639,14 @@ impl Core {
             .unwrap_or(false);
         let mut out =
             crate::variants::skipped(&post.files, self.settings().skip_lower_resolutions, gifs);
+        for url in self.filtered_files(post) {
+            if !out.iter().any(|x| x.url == url) {
+                out.push(crate::variants::SkippedFile {
+                    url,
+                    reason: crate::filters::FILTERED.into(),
+                });
+            }
+        }
         if let Ok(deleted) = self.deleted_in_post(post) {
             for f in &post.files {
                 let sha = f
@@ -4003,5 +3989,31 @@ mod metadata_password_tests {
         // Another post's metadata is not used.
         assert!(super::passwords_from_metadata(&dir.join("a.zip"), "43").is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Add files a post links to on other hosts to its file list, leaving out
+/// ones the post already has (same URL, or exactly the same size).
+pub(crate) fn merge_external_files(p: &mut Post, found: Vec<crate::external::ExtFile>) {
+    for f in crate::external::dedupe(found) {
+        if p.files
+            .iter()
+            .any(|x| x.url == f.url || (f.size.is_some_and(|s| s > 0) && x.size == f.size))
+        {
+            continue;
+        }
+        p.files.push(MediaFile {
+            kind: MediaKind::from_name(&f.name),
+            url: f.url,
+            alternates: vec![],
+            name: f.name,
+            thumb_url: None,
+            thumbhash: None,
+            sha256: None,
+            size: f.size,
+            width: None,
+            height: None,
+            duration_ms: None,
+        });
     }
 }

@@ -66,6 +66,14 @@ a location you choose.
   - Resume via HTTP Range, `.part` files, sha256 verification when the site provides a hash, and
     retries with backoff.
   - Per-file pause, resume and remove, plus pause-all, and clearing finished, failed or all entries.
+- **File filter** (per creator, *File filter* on the creator page): a regular expression matched
+  against file names, e.g. `\bAlt\b` to skip a creator's alternate versions. Matching files are
+  skipped by every download (post, Download all, automatic checks), and saving the filter removes
+  matching files still waiting in the queue. It applies to the creator on every linked site.
+  While typing, a preview shows every matching file across the creator's stored posts on all those
+  sites, with thumbnails and the matched part highlighted, and how many are already on disk;
+  *Delete N matching files on disk* removes those (removing the filter later allows them again).
+  Catbox gives files made-up names, so for catbox links the text of the post's link is matched too.
 - **Deleting files**: delete a downloaded file from the viewer (Delete button or the Delete
   key), the Downloads list (🗑) or a post's Archives list. It's removed from disk and remembered, so
   no post or bulk download fetches it again, also from the same post on another site (matched by

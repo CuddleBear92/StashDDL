@@ -178,6 +178,36 @@ pub fn find_links(html: &str, text: &str) -> Vec<String> {
     out
 }
 
+static ANCHOR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#).unwrap()
+});
+static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").unwrap());
+
+/// The text of links to hosts that make up file names (catbox), by link:
+/// often the file's real name or what it is ("Alt 4K"), which a file
+/// filter can match on.
+pub fn link_labels(html: &str) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for c in ANCHOR.captures_iter(html) {
+        let Some(link) = canonical(&c[1]) else {
+            continue;
+        };
+        if !detect(&link).is_some_and(|h| h.generated_names()) {
+            continue;
+        }
+        let text = html_unescape(&TAG.replace_all(&c[2], " "))
+            .replace("&nbsp;", " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if text.is_empty() || canonical(&text).is_some() || text.starts_with("http") {
+            continue;
+        }
+        out.entry(link).or_insert(text);
+    }
+    out
+}
+
 fn html_unescape(s: &str) -> String {
     s.replace("&amp;", "&")
         .replace("&#x2F;", "/")
@@ -898,6 +928,20 @@ fn mega_code(code: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catbox_link_text_is_kept_as_a_label() {
+        let html = r#"<p><a href="https://files.catbox.moe/yeawet.mp4">Shion <b>Alt</b> 4K</a>
+            <a href="https://files.catbox.moe/abc123.mp4">https://files.catbox.moe/abc123.mp4</a>
+            <a href="https://mega.nz/file/XNZgGAYD#key">Alt folder</a></p>"#;
+        let l = link_labels(html);
+        assert_eq!(
+            l.get("https://files.catbox.moe/yeawet.mp4")
+                .map(String::as_str),
+            Some("Shion Alt 4K")
+        );
+        assert_eq!(l.len(), 1);
+    }
 
     #[test]
     fn finds_and_canonicalises_links() {

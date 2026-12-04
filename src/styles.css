@@ -282,6 +282,14 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   display: flex; gap: 12px; align-items: center; justify-content: space-between; background: #3b2a10;
   border: 1px solid #7c5a17; color: #fde68a; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px;
 }
+.filter-panel { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.filter-panel h3 { margin: 0; }
+.regex-input { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; flex: 1; min-width: 260px; max-width: 520px; }
+.filter-panel .check { display: flex; gap: 6px; align-items: center; }
+.filter-gallery { max-height: 60vh; overflow-y: auto; margin-bottom: 0; }
+.filter-gallery .gallery-item { text-decoration: none; color: inherit; }
+.filter-gallery mark { background: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--text); border-radius: 2px; }
+.dim { opacity: .55; }
 .build-tracker {
   margin-top: 12px; background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; padding: 10px;
   display: flex; flex-direction: column; gap: 6px;

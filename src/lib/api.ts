@@ -308,6 +308,43 @@ export interface BlacklistEntry {
   avatarUrl: string | null;
 }
 
+export interface FilterMatch {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  postTitle: string;
+  published: number;
+  name: string;
+  url: string;
+  kind: MediaKind;
+  thumbUrl: string | null;
+  thumbhash: string | null;
+  size: number | null;
+  libraryId: number | null;
+  /** Matched part, as character offsets [start, end) of `label ?? name`. */
+  hit: [number, number];
+  /** Catbox: the post's link text, when that's what matched. */
+  label: string | null;
+}
+
+export interface FilterPreview {
+  matches: FilterMatch[];
+  matchCount: number;
+  matchPosts: number;
+  filesScanned: number;
+  postsScanned: number;
+  postsOnSite: number | null;
+  onDisk: number;
+  onDiskBytes: number;
+  sites: SiteId[];
+}
+
+export interface FilterResult {
+  files: number;
+  bytes: number;
+}
+
 export interface BuildRun {
   number: number;
   version: string;
@@ -545,6 +582,10 @@ export const api = {
   creatorFolder: (r: Ref) => invoke<string | null>("creator_folder", r),
   openCreatorFolder: (r: Ref) => invoke<void>("open_creator_folder", r),
   creatorPrefs: (r: Ref) => invoke<CreatorPrefs>("creator_prefs", r),
+  creatorFilter: (r: Ref) => invoke<string | null>("creator_filter", r),
+  filterPreview: (r: Ref, pattern: string) => invoke<FilterPreview>("filter_preview", { ...r, pattern }),
+  setCreatorFilter: (r: Ref, pattern: string) => invoke<FilterResult>("set_creator_filter", { ...r, pattern }),
+  deleteFilteredFiles: (r: Ref, pattern: string) => invoke<FilterResult>("delete_filtered_files", { ...r, pattern }),
   setCreatorPrefs: (r: Ref, prefs: CreatorPrefs) => invoke<void>("set_creator_prefs", { ...r, prefs }),
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
   buildStatus: () => invoke<BuildStatus>("build_status"),
