@@ -1,0 +1,356 @@
+//! Matching extracted archives to the creator's loose files.
+//!
+//! Creators often post images one by one and later release them all again in
+//! a zip. When an archive is extracted, every file in it is hashed and kept in
+//! `archive_files`; any library file of the same creator with the same sha256
+//! is then known to be in that archive. Nothing is deleted or moved: the link
+//! only lives in the database and is shown on the post pages.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use r2d2_sqlite::rusqlite::{params, OptionalExtension};
+use serde::Serialize;
+
+use crate::core::Core;
+use crate::error::Result;
+
+/// The archive (by library id), the post it is in, and the post's title.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveRef {
+    pub archive_id: i64,
+    pub name: String,
+    pub post_id: String,
+    pub post_title: Option<String>,
+}
+
+/// One post holding loose copies of files from an archive.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlapPost {
+    pub post_id: String,
+    pub post_title: Option<String>,
+    pub files: i64,
+}
+
+/// What an archive of this post shares with the creator's other files.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveOverlap {
+    pub archive_id: i64,
+    /// Files in the archive (0 = not extracted yet).
+    pub members: i64,
+    /// How many of them are also loose files somewhere.
+    pub matched: i64,
+    pub posts: Vec<OverlapPost>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostArchiveLinks {
+    /// Library id of a file in this post -> archives that contain it.
+    pub files: HashMap<i64, Vec<ArchiveRef>>,
+    pub archives: Vec<ArchiveOverlap>,
+}
+
+fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            walk(&p, base, out);
+        } else if let Ok(rel) = p.strip_prefix(base) {
+            out.push((rel.to_string_lossy().replace('\\', "/"), p));
+        }
+    }
+}
+
+/// Hash every file in `folder` (the extracted archive `archive_id`) and
+/// record them, then hash the creator's files that could match. Blocking.
+pub fn index(core: &Core, archive_id: i64, folder: &Path) -> Result<usize> {
+    let mut files = Vec::new();
+    walk(folder, folder, &mut files);
+    let mut rows = Vec::with_capacity(files.len());
+    for (rel, path) in files {
+        let Ok(size) = std::fs::metadata(&path).map(|m| m.len() as i64) else {
+            continue;
+        };
+        if size == 0 {
+            continue;
+        }
+        if let Ok(sha) = crate::download::sha256_of(&path) {
+            rows.push((rel, size, sha));
+        }
+    }
+    let mut conn = core.db.conn()?;
+    let tx = conn.transaction()?;
+    tx.execute(
+        "DELETE FROM archive_files WHERE archive_id = ?1",
+        [archive_id],
+    )?;
+    {
+        let mut st = tx.prepare(
+            "INSERT OR REPLACE INTO archive_files (archive_id, rel_path, size, sha256) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for (rel, size, sha) in &rows {
+            st.execute(params![archive_id, rel, size, sha])?;
+        }
+    }
+    tx.commit()?;
+    drop(conn);
+    hash_candidates(core, archive_id, None)?;
+    Ok(rows.len())
+}
+
+/// Library files of the archive's creator (or only of `post_id`) have no
+/// hash when the site gave none: fill in the hash of those whose size matches
+/// a file in any of the creator's archives, so they can be matched.
+fn hash_candidates(core: &Core, archive_id: i64, post_id: Option<&str>) -> Result<()> {
+    let conn = core.db.conn()?;
+    let key: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT site, service, creator_id FROM library_files WHERE id = ?1",
+            [archive_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((site, service, creator_id)) = key else {
+        return Ok(());
+    };
+    let sizes: HashSet<i64> = conn
+        .prepare(
+            "SELECT DISTINCT af.size FROM archive_files af JOIN library_files a ON a.id = af.archive_id
+             WHERE a.site = ?1 AND a.service = ?2 AND a.creator_id = ?3",
+        )?
+        .query_map(params![site, service, creator_id], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    if sizes.is_empty() {
+        return Ok(());
+    }
+    let todo: Vec<(i64, String, String, Option<i64>)> = conn
+        .prepare(
+            "SELECT id, url, dest, size FROM library_files
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND sha256 IS NULL
+               AND (?4 IS NULL OR post_id = ?4)",
+        )?
+        .query_map(params![site, service, creator_id, post_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    drop(conn);
+    for (id, url, dest, size) in todo {
+        let size = size.or_else(|| std::fs::metadata(&dest).ok().map(|m| m.len() as i64));
+        if !size.is_some_and(|s| sizes.contains(&s)) {
+            continue;
+        }
+        let sha = crate::download::sha_in_path(&url)
+            .or_else(|| crate::download::sha256_of(Path::new(&dest)).ok());
+        if let Some(sha) = sha {
+            core.db.conn()?.execute(
+                "UPDATE library_files SET sha256 = ?2 WHERE id = ?1",
+                params![id, sha.to_ascii_lowercase()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Archive links for one post: which of its files are in an archive, and
+/// what its archives share with other posts. Archives extracted before
+/// matching existed are indexed here the first time. Blocking.
+pub fn post_links(
+    core: &Core,
+    site: &str,
+    service: &str,
+    creator_id: &str,
+    post_id: &str,
+) -> Result<PostArchiveLinks> {
+    let conn = core.db.conn()?;
+    let post_files: Vec<(i64, String)> = conn
+        .prepare(
+            "SELECT id, dest FROM library_files
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+        )?
+        .query_map(params![site, service, creator_id, post_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    let archives: Vec<(i64, String)> = post_files
+        .iter()
+        .filter(|(_, d)| crate::extract::is_archive(Path::new(d)))
+        .cloned()
+        .collect();
+    drop(conn);
+    for (id, dest) in &archives {
+        let indexed = core
+            .db
+            .conn()?
+            .prepare_cached("SELECT 1 FROM archive_files WHERE archive_id = ?1 LIMIT 1")?
+            .exists([id])?;
+        if !indexed {
+            if let Some(folder) = crate::extract::extracted_folder(Path::new(dest)) {
+                index(core, *id, &folder)?;
+            }
+        }
+    }
+    // Files of this post downloaded after an archive was indexed.
+    if let Some((any, _)) = archives.first().or(post_files.first()) {
+        hash_candidates(core, *any, Some(post_id))?;
+    }
+
+    let conn = core.db.conn()?;
+    let mut out = PostArchiveLinks::default();
+    let mut st = conn.prepare(
+        "SELECT DISTINCT lf.id, a.id, a.name, a.post_id, p.title
+         FROM library_files lf
+         JOIN archive_files af ON af.sha256 = lower(lf.sha256)
+         JOIN library_files a ON a.id = af.archive_id
+              AND a.site = lf.site AND a.service = lf.service AND a.creator_id = lf.creator_id
+         LEFT JOIN posts p ON p.site = a.site AND p.service = a.service
+              AND p.creator_id = a.creator_id AND p.id = a.post_id
+         WHERE lf.site = ?1 AND lf.service = ?2 AND lf.creator_id = ?3 AND lf.post_id = ?4
+           AND lf.id != a.id",
+    )?;
+    let rows = st.query_map(params![site, service, creator_id, post_id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            ArchiveRef {
+                archive_id: r.get(1)?,
+                name: r.get(2)?,
+                post_id: r.get(3)?,
+                post_title: r.get(4)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (id, a) = row?;
+        out.files.entry(id).or_default().push(a);
+    }
+
+    for (id, _) in &archives {
+        let members: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM archive_files WHERE archive_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        let matched: i64 = conn.query_row(
+            "SELECT COUNT(DISTINCT af.rel_path) FROM archive_files af
+             JOIN library_files a ON a.id = af.archive_id
+             JOIN library_files lf ON lower(lf.sha256) = af.sha256 AND lf.id != a.id
+                  AND lf.site = a.site AND lf.service = a.service AND lf.creator_id = a.creator_id
+             WHERE af.archive_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        let posts = conn
+            .prepare(
+                "SELECT lf.post_id, p.title, COUNT(DISTINCT af.rel_path) AS n
+                 FROM archive_files af
+                 JOIN library_files a ON a.id = af.archive_id
+                 JOIN library_files lf ON lower(lf.sha256) = af.sha256 AND lf.id != a.id
+                      AND lf.site = a.site AND lf.service = a.service AND lf.creator_id = a.creator_id
+                 LEFT JOIN posts p ON p.site = lf.site AND p.service = lf.service
+                      AND p.creator_id = lf.creator_id AND p.id = lf.post_id
+                 WHERE af.archive_id = ?1
+                 GROUP BY lf.post_id ORDER BY n DESC, lf.post_id",
+            )?
+            .query_map([id], |r| {
+                Ok(OverlapPost {
+                    post_id: r.get(0)?,
+                    post_title: r.get(1)?,
+                    files: r.get(2)?,
+                })
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        out.archives.push(ArchiveOverlap {
+            archive_id: *id,
+            members,
+            matched,
+            posts,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use r2d2_sqlite::rusqlite::params;
+
+    use crate::core::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+
+    #[test]
+    fn loose_files_link_to_the_archive_that_bundles_them() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-arch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(
+            app.handle().clone(),
+            db.clone(),
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        );
+        // Two posts with loose images, a third with the bundle, extracted
+        // earlier (folder named after the zip, next to it).
+        let files = [
+            ("p1", "a.png", b"image A".as_slice()),
+            ("p2", "b.png", b"image B".as_slice()),
+            ("p2", "c.png", b"not in the zip".as_slice()),
+            ("p3", "Pack.zip", b"zip bytes".as_slice()),
+        ];
+        let conn = db.conn().unwrap();
+        for (i, (post, name, bytes)) in files.iter().enumerate() {
+            let dir = tmp.join(post);
+            std::fs::create_dir_all(&dir).unwrap();
+            let dest = dir.join(name);
+            std::fs::write(&dest, bytes).unwrap();
+            conn.execute(
+                "INSERT INTO library_files (id, site, service, creator_id, post_id, url, dest, name, size, completed_at)
+                 VALUES (?1, 'pawchive', 'patreon', 'c', ?2, ?3, ?4, ?5, ?6, 0)",
+                params![i as i64 + 1, post, format!("https://x/{name}"), dest.to_string_lossy(), name, bytes.len() as i64],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let pack = tmp.join("p3/Pack");
+        std::fs::create_dir_all(pack.join("sub")).unwrap();
+        std::fs::write(pack.join("a.png"), b"image A").unwrap();
+        std::fs::write(pack.join("sub/b.png"), b"image B").unwrap();
+        std::fs::write(pack.join("extra.png"), b"only in the zip").unwrap();
+
+        // Opening the archive's post indexes the earlier extraction.
+        let l = super::post_links(&core, "pawchive", "patreon", "c", "p3").unwrap();
+        assert_eq!(l.archives.len(), 1);
+        let a = &l.archives[0];
+        assert_eq!((a.archive_id, a.members, a.matched), (4, 3, 2));
+        let mut posts: Vec<_> = a
+            .posts
+            .iter()
+            .map(|p| (p.post_id.as_str(), p.files))
+            .collect();
+        posts.sort();
+        assert_eq!(posts, vec![("p1", 1), ("p2", 1)]);
+
+        let l = super::post_links(&core, "pawchive", "patreon", "c", "p2").unwrap();
+        assert_eq!(l.files.len(), 1, "only b.png is in the zip");
+        let refs = &l.files[&2];
+        assert_eq!(
+            (
+                refs[0].archive_id,
+                refs[0].name.as_str(),
+                refs[0].post_id.as_str()
+            ),
+            (4, "Pack.zip", "p3")
+        );
+        assert!(tmp.join("p2/b.png").exists(), "nothing is deleted");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

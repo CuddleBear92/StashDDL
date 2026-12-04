@@ -965,6 +965,24 @@ pub fn take_pending_route(pending: State<'_, crate::deeplink::Pending>) -> Optio
     pending.0.lock().take()
 }
 
+/// Which files of a post are also inside one of the creator's extracted
+/// archives, and what the post's own archives share with other posts.
+#[tauri::command]
+pub async fn archive_links(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<crate::archives::PostArchiveLinks> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::archives::post_links(&core, &site_id, &service, &creator_id, &post_id)
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
 /// Extract a downloaded archive next to itself, trying `password` (when
 /// given) and then the passwords found in its post.
 #[tauri::command]
@@ -998,10 +1016,19 @@ pub async fn extract_archive(
     let key = format!("extract:{id}");
     core.emit_job("extract", key.clone(), format!("Extracting {name}…"), false);
     let path = std::path::PathBuf::from(&dest);
-    let result =
-        tauri::async_runtime::spawn_blocking(move || crate::extract::extract(&path, &passwords))
-            .await
-            .map_err(|e| crate::error::Error::other(e.to_string()))?;
+    let core2 = core.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let r = crate::extract::extract(&path, &passwords);
+        // Hash what came out so the creator's loose copies link to it.
+        if let Ok(crate::extract::Outcome::Done { dest, .. }) = &r {
+            if let Err(e) = crate::archives::index(&core2, id, std::path::Path::new(dest)) {
+                log::warn!("indexing extracted archive {id}: {e}");
+            }
+        }
+        r
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?;
     let msg = match &result {
         Ok(crate::extract::Outcome::Done { files, .. }) => {
             format!("Extracted {files} files from {name}")

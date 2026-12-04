@@ -1,3 +1,4 @@
+mod archives;
 mod ci;
 mod commands;
 mod core;
@@ -166,6 +167,7 @@ pub fn run() {
             commands::creator_prefs,
             commands::set_creator_prefs,
             commands::media_base,
+            commands::archive_links,
             commands::storage_info,
             commands::set_portable,
             commands::is_blacklisted,

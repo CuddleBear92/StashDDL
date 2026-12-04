@@ -7,7 +7,7 @@ import { useBackspace } from "../lib/useBackspace";
 import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type LocalFile, type MediaFile, type PostEmbed, type PostNav } from "../lib/api";
+import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type LocalFile, type MediaFile, type PostEmbed, type PostNav } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
@@ -39,12 +39,16 @@ interface FileGroup {
 /** Hosts that make up file names; a source with the real name is shown instead. */
 const MADE_UP_NAMES = new Set(["catbox", "RedGifs"]);
 
+// By name, but archives last: a zip sits after the pictures and videos
+// whatever it is called.
 const byName = (a: FileGroup, b: FileGroup) =>
+  Number(isArchiveName(a.file.name)) - Number(isArchiveName(b.file.name)) ||
   a.file.name.localeCompare(b.file.name, undefined, { numeric: true, sensitivity: "base" });
 
 /** Group a post's files that are the same file: downloaded to the same
  * place (a copy found to be identical by size and hash), or with the same
- * SHA-256. Wanted files come first, by name; skipped ones after, by name. */
+ * SHA-256. Wanted files come first, by name; skipped ones after, by name
+ * (archives last in each). */
 function groupFiles(
   files: MediaFile[],
   localByUrl: Map<string, LocalFile>,
@@ -118,16 +122,24 @@ export function PostPage() {
     queryKey: ["localFiles", site, service, creatorId, postId],
     queryFn: () => api.localFiles(r, postId),
   });
+  // Files of this post that are also in one of the creator's extracted
+  // archives, and what this post's archives share with other posts.
+  const archiveLinks = useQuery({
+    queryKey: ["archiveLinks", site, service, creatorId, postId],
+    queryFn: () => api.archiveLinks(r, postId),
+  });
   // Pick up files as soon as their downloads finish.
   useTauriEvent("download-status", () => {
     local.refetch();
     states.refetch();
+    archiveLinks.refetch();
   });
   // After a file was deleted or allowed again: its file, the post's skip
   // list and download state all change.
   const refreshFiles = () => {
     local.refetch();
     states.refetch();
+    archiveLinks.refetch();
     post.refetch();
   };
   const restore = async (url: string, name: string) => {
@@ -231,6 +243,28 @@ export function PostPage() {
         <span className="host-label">{externalHost(g.file.url)}</span>
       </span>
     ) : null;
+  // The file is also inside an archive the creator released (matched by
+  // hash after extracting it); clicking goes to the archive's post.
+  const archiveBadge = (g: FileGroup) => {
+    const refs = g.local ? archiveLinks.data?.files[g.local.id] : undefined;
+    if (!refs?.length) return null;
+    const other = refs.find((a) => a.postId !== postId);
+    return (
+      <span
+        className="badge archive-badge"
+        title={`Also inside ${refs
+          .map((a) => `${a.name}${a.postId === postId ? " (this post)" : ` in “${a.postTitle || a.postId}”`}`)
+          .join(", ")}${other ? "\nClick to open that post" : ""}`}
+        onClick={(e) => {
+          if (!other) return;
+          e.stopPropagation();
+          nav(postLink(other.postId));
+        }}
+      >
+        <ArchiveGlyph size={13} /> {other ? "in zip" : "in zip here"}
+      </span>
+    );
+  };
   // A post of one to three wanted pictures or videos shows them large
   // instead of as a grid of small thumbnails.
   const featured = wanted.length > 0 && wanted.length <= 3 && wanted.every((g) => g.file.kind === "image" || g.file.kind === "video");
@@ -302,6 +336,7 @@ export function PostPage() {
       >
         <FileThumb f={thumbFile(g)} src={previewSrc(g)} play={!!g.local && g.file.kind === "video"} />
         {sourceBadge(g)}
+        {archiveBadge(g)}
         {g.local &&
           (g.local.quality ? (
             <span className="badge warn local-badge" title="Only a lower-quality version could be downloaded">
@@ -435,6 +470,7 @@ export function PostPage() {
                 >
                   <FeaturedFile f={thumbFile(g)} src={previewSrc(g)} play={!!g.local && g.file.kind === "video"}>
                     {sourceBadge(g)}
+                    {archiveBadge(g)}
                     {g.local && <span className="badge ok local-badge">✓ local</span>}
                   </FeaturedFile>
                 </button>
@@ -471,7 +507,13 @@ export function PostPage() {
               ))}
             </div>
           )}
-          <Archives files={(local.data ?? []).filter((l) => isArchiveName(l.name))} onDeleted={refreshFiles} />
+          <Archives
+            files={(local.data ?? []).filter((l) => isArchiveName(l.name))}
+            overlap={archiveLinks.data?.archives ?? []}
+            postLink={postLink}
+            onDeleted={refreshFiles}
+            onExtracted={() => archiveLinks.refetch()}
+          />
 
           <PostBody html={html} text={p.text} site={site} creatorId={creatorId} />
           {p.embed && <EmbedCard embed={p.embed} />}
@@ -590,7 +632,20 @@ function EmbedCard({ embed }: { embed: PostEmbed }) {
 }
 
 /** Downloaded archives of a post, with Extract (using the post's passwords). */
-function Archives({ files, onDeleted }: { files: LocalFile[]; onDeleted: () => void }) {
+function Archives({
+  files,
+  overlap,
+  postLink,
+  onDeleted,
+  onExtracted,
+}: {
+  files: LocalFile[];
+  overlap: ArchiveOverlap[];
+  postLink: (id: string) => string;
+  onDeleted: () => void;
+  onExtracted: () => void;
+}) {
+  const [open, setOpen] = useState<number | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
   const [done, setDone] = useState<Record<number, string>>({});
   if (!files.length) return null;
@@ -600,6 +655,7 @@ function Archives({ files, onDeleted }: { files: LocalFile[]; onDeleted: () => v
       const r = await api.extractArchive(f.id, password);
       if (r.status === "done") {
         setDone((d) => ({ ...d, [f.id]: r.dest }));
+        onExtracted();
         notify(`Extracted ${r.files} files${r.password ? " (password from the post)" : ""}`);
       } else {
         const pw = window.prompt(
@@ -618,8 +674,11 @@ function Archives({ files, onDeleted }: { files: LocalFile[]; onDeleted: () => v
   return (
     <div className="card archives">
       <h3>Archives</h3>
-      {files.map((f) => (
-        <div key={f.id} className="row between gap archive-row">
+      {files.map((f) => {
+        const o = overlap.find((x) => x.archiveId === f.id);
+        return (
+        <div key={f.id} className="archive-entry">
+        <div className="row between gap archive-row">
           <span className="ellipsis" title={f.dest}>
             <span className="archive-glyph">
               <ArchiveGlyph />
@@ -660,7 +719,35 @@ function Archives({ files, onDeleted }: { files: LocalFile[]; onDeleted: () => v
             </button>
           </span>
         </div>
-      ))}
+        {o && o.members > 0 && (
+          <div className="muted small archive-overlap">
+            {o.members} files
+            {o.matched > 0 ? (
+              <>
+                {" · "}
+                <button className="link-btn" onClick={() => setOpen(open === f.id ? null : f.id)}>
+                  {o.matched} also posted on their own in {o.posts.length} post{o.posts.length === 1 ? "" : "s"}{" "}
+                  {open === f.id ? "▴" : "▾"}
+                </button>
+              </>
+            ) : (
+              " · none posted elsewhere"
+            )}
+            {open === f.id && (
+              <ul className="overlap-posts">
+                {o.posts.map((p) => (
+                  <li key={p.postId}>
+                    <Link to={postLink(p.postId)}>{p.postTitle || p.postId}</Link>{" "}
+                    <span className="muted">· {p.files} file{p.files === 1 ? "" : "s"}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        </div>
+        );
+      })}
     </div>
   );
 }

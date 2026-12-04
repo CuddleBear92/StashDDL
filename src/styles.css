@@ -105,7 +105,9 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .sidebar .count { margin-left: auto; background: var(--accent); color: #fff; font-size: 11px; border-radius: 999px; padding: 0 7px; }
 .sidebar .count.err { background: #7f1d1d; margin-left: 4px; }
 .content { flex: 1; overflow-y: auto; }
-.page { padding: 24px 28px 60px; max-width: 1800px; margin: 0 auto; }
+.page { padding: 24px 28px 60px; margin: 0 auto; }
+/* Grids fill the window; a post page stays readable. */
+.post-page { max-width: 1800px; }
 .page-head { margin-bottom: 16px; display: flex; flex-direction: column; gap: 10px; }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
 .search { min-width: 280px; flex: 1; max-width: 520px; }
@@ -476,3 +478,11 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .num-range { display: inline-flex; align-items: center; gap: 4px; }
 .num-range input { width: 64px; }
+
+.archive-badge { position: absolute; top: 34px; right: 6px; z-index: 1; display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+.archive-entry { display: flex; flex-direction: column; gap: 2px; }
+.archive-overlap { padding-left: 24px; }
+.link-btn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+.link-btn:hover { text-decoration: underline; }
+.overlap-posts { margin: 4px 0 2px; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
+.overlap-posts a { color: var(--accent); }

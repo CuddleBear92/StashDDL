@@ -169,6 +169,18 @@ CREATE TABLE IF NOT EXISTS library_files (
 CREATE INDEX IF NOT EXISTS library_files_post ON library_files (site, service, creator_id, post_id);
 CREATE INDEX IF NOT EXISTS library_files_dest ON library_files (dest);
 
+-- Files that came out of an extracted archive (a library file), with their
+-- hashes, so loose files the creator posted elsewhere can be matched to the
+-- archive that bundles them. Matching is by sha256 against library_files.
+CREATE TABLE IF NOT EXISTS archive_files (
+    archive_id INTEGER NOT NULL,
+    rel_path   TEXT NOT NULL,
+    size       INTEGER NOT NULL,
+    sha256     TEXT NOT NULL,
+    PRIMARY KEY (archive_id, rel_path)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS archive_files_sha ON archive_files (sha256);
+
 -- How many files each queued post has, to tell complete from partial.
 CREATE TABLE IF NOT EXISTS library_posts (
     site       TEXT NOT NULL,

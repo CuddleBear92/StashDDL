@@ -130,6 +130,27 @@ export function externalHost(url: string): string | null {
   return null;
 }
 
+/** An extracted archive that also holds a file of another post. */
+export interface ArchiveRef {
+  archiveId: number;
+  name: string;
+  postId: string;
+  postTitle: string | null;
+}
+export interface ArchiveOverlap {
+  archiveId: number;
+  /** Files in the archive; 0 = not extracted yet. */
+  members: number;
+  /** How many of them the creator also posted as loose files. */
+  matched: number;
+  posts: { postId: string; postTitle: string | null; files: number }[];
+}
+export interface PostArchiveLinks {
+  /** Library id of a file in the post -> archives that contain it. */
+  files: Record<number, ArchiveRef[]>;
+  archives: ArchiveOverlap[];
+}
+
 export const isArchiveName = (name: string) => /\.(zip|7z|rar)$|\.7z\.\d+$|\.r\d\d$/i.test(name);
 
 export type ExtractOutcome =
@@ -595,6 +616,7 @@ export const api = {
   post: (r: Ref, postId: string) => invoke<Post>("get_post", { ...r, postId }),
   postStates: (r: Ref, postIds: string[]) =>
     invoke<PostDownloadState[]>("get_post_download_states", { ...r, postIds }),
+  archiveLinks: (r: Ref, postId: string) => invoke<PostArchiveLinks>("archive_links", { ...r, postId }),
   localFiles: (r: Ref, postId: string) => invoke<LocalFile[]>("get_local_files", { ...r, postId }),
   openLocalFile: (id: number) => invoke<void>("open_local_file", { id }),
   openLocalFolder: (id: number) => invoke<void>("open_local_folder", { id }),

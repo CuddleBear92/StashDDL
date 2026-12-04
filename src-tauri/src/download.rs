@@ -1075,7 +1075,7 @@ async fn file_starts_with(path: &Path, bytes: &[u8]) -> bool {
     f.read_exact(&mut buf).await.is_ok() && buf == bytes
 }
 
-fn sha256_of(path: &Path) -> std::io::Result<String> {
+pub(crate) fn sha256_of(path: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];

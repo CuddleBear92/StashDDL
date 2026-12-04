@@ -93,7 +93,7 @@ fn first_volume(path: &Path) -> PathBuf {
 }
 
 /// Folder the archive goes into: next to it, named after it.
-fn dest_for(archive: &Path) -> PathBuf {
+fn dest_for(archive: &Path, unique: bool) -> PathBuf {
     let name = archive
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -112,12 +112,29 @@ fn dest_for(archive: &Path) -> PathBuf {
     }
     let dir = archive.parent().unwrap_or(Path::new("."));
     let mut dest = dir.join(stem);
+    if !unique {
+        return dest;
+    }
     let mut n = 2;
     while dest.exists() {
         dest = dir.join(format!("{stem} ({n})"));
         n += 1;
     }
     dest
+}
+
+/// Whether `path` is an archive this module can extract.
+pub fn is_archive(path: &Path) -> bool {
+    kind_of(path).is_some()
+}
+
+/// The folder an earlier extraction of `archive` went into, if it is there.
+pub fn extracted_folder(archive: &Path) -> Option<PathBuf> {
+    let archive = match kind_of(archive)? {
+        Kind::Rar => first_volume(archive),
+        _ => archive.to_path_buf(),
+    };
+    Some(dest_for(&archive, false)).filter(|d| d.is_dir())
 }
 
 /// Extract `archive`, trying no password and then each of `passwords`.
@@ -128,7 +145,7 @@ pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
     } else {
         archive.to_path_buf()
     };
-    let dest = dest_for(&archive);
+    let dest = dest_for(&archive, true);
     let tmp = dest.with_file_name(format!(
         ".{}.extracting",
         dest.file_name()
@@ -430,7 +447,7 @@ mod tests {
             d.join("Set.part01.rar")
         );
         assert_eq!(first_volume(&d.join("Old.r00")), d.join("Old.rar"));
-        assert_eq!(dest_for(&d.join("Set.part01.rar")), d.join("Set"));
+        assert_eq!(dest_for(&d.join("Set.part01.rar"), true), d.join("Set"));
         let is = |n: &str| kind_of(Path::new(n)).is_some();
         assert!(is("a.ZIP") && is("b.part3.rar") && is("c.7z") && !is("d.mp4"));
         let _ = std::fs::remove_dir_all(&d);
