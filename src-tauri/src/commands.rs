@@ -784,17 +784,14 @@ pub async fn library_creators(
 #[tauri::command]
 pub async fn library_posts(
     core: S<'_>,
-    site_id: Option<String>,
-    q: Option<String>,
+    query: crate::core::LibraryQuery,
     offset: Option<i64>,
     limit: Option<i64>,
 ) -> Result<Page<LibraryPost>> {
     let core = core.inner().clone();
-    let site = opt_site(site_id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        core.library_posts(
-            site,
-            q.as_deref().unwrap_or(""),
+        core.library_search(
+            &query,
             offset.unwrap_or(0),
             limit.unwrap_or(60).clamp(1, 200),
         )

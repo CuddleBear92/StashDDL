@@ -240,6 +240,32 @@ pub struct LibraryPost {
     pub post: Post,
     pub state: Option<PostDownloadState>,
     pub last_download: i64,
+    /// Size of the post's files on disk.
+    pub bytes: i64,
+}
+
+/// Filters and order for the Downloaded → Posts page.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LibraryQuery {
+    pub site: Option<String>,
+    /// Every word must appear in the title, text, tags, creator name or ID.
+    pub q: String,
+    /// Creators as "site:service:creator_id": only these (when any) ...
+    pub include: Vec<String>,
+    /// ... and never these.
+    pub exclude: Vec<String>,
+    /// "video" | "image" | "archive" | "other": posts with a file of any of
+    /// these kinds on disk.
+    pub kinds: Vec<String>,
+    /// "" | "complete" (all files there, also lower-quality stand-ins) | "partial"
+    pub state: String,
+    /// Files on disk.
+    pub min_files: Option<i64>,
+    pub max_files: Option<i64>,
+    /// "downloaded" | "published" | "size" | "files" | "duration"
+    pub sort: String,
+    pub asc: bool,
 }
 
 /// A finished download that still exists on disk, playable via `media://`.
@@ -3110,15 +3136,191 @@ impl Core {
         Ok(out)
     }
 
-    /// Downloaded posts, newest download first.
-    pub fn library_posts(
+    /// Downloaded posts matching the Downloaded page's filters, in its order.
+    pub fn library_search(
         &self,
-        site: Option<SiteId>,
-        q: &str,
+        q: &LibraryQuery,
         offset: i64,
         limit: i64,
     ) -> Result<Page<LibraryPost>> {
-        self.library_posts_filtered(site, None, q, "downloaded", offset, limit)
+        let conn = self.db.conn()?;
+        let site = q.site.as_deref().map(SiteId::parse).transpose()?;
+        let words: Vec<String> =
+            q.q.split_whitespace()
+                .map(|w| w.to_lowercase())
+                .take(12)
+                .collect();
+        let include: HashSet<&str> = q.include.iter().map(String::as_str).collect();
+        let exclude: HashSet<&str> = q.exclude.iter().map(String::as_str).collect();
+        let mut st = conn.prepare(
+            "SELECT l.site, l.service, l.creator_id, l.post_id, MAX(l.completed_at) AS last,
+                    MAX(d.post_title), MAX(d.creator_name)
+             FROM library_files l
+             LEFT JOIN downloads d ON d.dest = l.dest
+             WHERE (?1 IS NULL OR l.site = ?1)
+             GROUP BY l.site, l.service, l.creator_id, l.post_id",
+        )?;
+        let rows: Vec<(
+            String,
+            String,
+            String,
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+        )> = st
+            .query_map(params![site.map(|s| s.as_str())], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        // (post, state, last download, bytes, files on disk, longest video)
+        let mut found: Vec<(LibraryPost, i64, Option<i64>)> = Vec::new();
+        for (site_s, service, cid, pid, last, title, cname) in rows {
+            let Ok(site) = SiteId::parse(&site_s) else {
+                continue;
+            };
+            let key = format!("{site_s}:{service}:{cid}");
+            if (!include.is_empty() && !include.contains(key.as_str()))
+                || exclude.contains(key.as_str())
+            {
+                continue;
+            }
+            let Some(state) = self
+                .post_download_states_on(&conn, site, &service, &cid, std::slice::from_ref(&pid))?
+                .into_iter()
+                .next()
+                .filter(|s| s.done > 0)
+            else {
+                continue;
+            };
+            match q.state.as_str() {
+                "complete" if !matches!(state.state, "complete" | "lowq") => continue,
+                "partial" if state.state != "partial" => continue,
+                _ => {}
+            }
+            if q.min_files.is_some_and(|m| state.done < m)
+                || q.max_files.is_some_and(|m| state.done > m)
+            {
+                continue;
+            }
+            let local = self.library_for_post(&conn, site, &service, &cid, &pid)?;
+            if !q.kinds.is_empty() {
+                let has = local.iter().any(|l| {
+                    let k = match MediaKind::from_name(&l.name) {
+                        MediaKind::Video => "video",
+                        MediaKind::Image => "image",
+                        MediaKind::Archive => "archive",
+                        _ => "other",
+                    };
+                    q.kinds.iter().any(|w| w == k)
+                });
+                if !has {
+                    continue;
+                }
+            }
+            let mut post =
+                Self::cached_post_on(&conn, site, &service, &cid, &pid)?.unwrap_or_else(|| Post {
+                    site,
+                    service: service.clone(),
+                    creator_id: cid.clone(),
+                    creator_name: None,
+                    id: pid.clone(),
+                    title: title.clone().unwrap_or_default(),
+                    text: String::new(),
+                    html: None,
+                    published: 0,
+                    added: 0,
+                    files: vec![],
+                    tags: vec![],
+                    is_detail: false,
+                    prev_id: None,
+                    next_id: None,
+                    cover_url: None,
+                    unlisted_files: 0,
+                    links: vec![],
+                    passwords: Vec::new(),
+                    skipped: Vec::new(),
+                    embed: None,
+                });
+            if post.creator_name.is_none() {
+                post.creator_name = self
+                    .local_creator_on(&conn, site, &service, &cid)?
+                    .map(|c| c.display_name.unwrap_or(c.name))
+                    .or(cname);
+            }
+            if !words.is_empty() {
+                let hay = format!(
+                    "{}\n{}\n{}\n{}\n{}",
+                    post.title,
+                    post.text,
+                    post.tags.join(" "),
+                    post.creator_name.as_deref().unwrap_or(""),
+                    post.id
+                )
+                .to_lowercase();
+                if !words.iter().all(|w| hay.contains(w.as_str())) {
+                    continue;
+                }
+            }
+            let bytes = local.iter().filter_map(|l| l.size).sum();
+            let longest = post
+                .files
+                .iter()
+                .filter(|f| f.kind == MediaKind::Video)
+                .filter_map(|f| f.duration_ms)
+                .max();
+            let done = state.done;
+            found.push((
+                LibraryPost {
+                    post,
+                    state: Some(state),
+                    last_download: last,
+                    bytes,
+                },
+                done,
+                longest,
+            ));
+        }
+        // Newest/largest first, unless ascending. Unknown durations go last
+        // either way.
+        found.sort_by(|a, b| {
+            let o = match q.sort.as_str() {
+                "published" => a.0.post.published.cmp(&b.0.post.published),
+                "size" => a.0.bytes.cmp(&b.0.bytes),
+                "files" => a.1.cmp(&b.1),
+                "duration" => match (a.2, b.2) {
+                    (Some(x), Some(y)) => x.cmp(&y),
+                    (Some(_), None) => return std::cmp::Ordering::Less,
+                    (None, Some(_)) => return std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                },
+                _ => a.0.last_download.cmp(&b.0.last_download),
+            };
+            let o = if q.asc { o } else { o.reverse() };
+            o.then_with(|| b.0.last_download.cmp(&a.0.last_download))
+        });
+        let total = found.len() as i64;
+        let items: Vec<LibraryPost> = found
+            .into_iter()
+            .skip(offset.max(0) as usize)
+            .take(limit.max(0) as usize)
+            .map(|f| f.0)
+            .collect();
+        Ok(Page {
+            has_more: offset + (items.len() as i64) < total,
+            offset,
+            next_offset: offset + items.len() as i64,
+            total: Some(total),
+            items,
+        })
     }
 
     /// Downloaded posts, optionally for one creator (`(service, creator_id)`).
@@ -3233,6 +3435,7 @@ impl Core {
                 post,
                 state,
                 last_download: last,
+                bytes: 0,
             });
         }
         Ok(Page {
@@ -4166,6 +4369,7 @@ impl Core {
                 post,
                 state,
                 last_download: 0,
+                bytes: 0,
             });
         }
         Ok(out)

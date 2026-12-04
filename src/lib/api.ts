@@ -306,6 +306,26 @@ export interface LibraryPost {
   post: Post;
   state: PostDownloadState | null;
   lastDownload: number;
+  /** Size of the post's files on disk. */
+  bytes: number;
+}
+
+/** Filters and order for Downloaded → Posts. */
+export interface LibraryQuery {
+  site: SiteId | null;
+  /** Every word must be in the title, text, tags, creator name or ID. */
+  q: string;
+  /** Creators as "site:service:id": only these (when any)… */
+  include: string[];
+  /** …and never these. */
+  exclude: string[];
+  /** Posts with a file of any of these kinds on disk. */
+  kinds: ("video" | "image" | "archive" | "other")[];
+  state: "" | "complete" | "partial";
+  minFiles: number | null;
+  maxFiles: number | null;
+  sort: "downloaded" | "published" | "size" | "files" | "duration";
+  asc: boolean;
 }
 
 export interface CreatorStats {
@@ -646,8 +666,8 @@ export const api = {
   checkSite: (siteId: SiteId) => invoke<SiteCheck>("check_site", { siteId }),
   libraryCreators: (siteId: SiteId | "all", q: string, sort: string) =>
     invoke<LibraryCreator[]>("library_creators", { siteId: siteId === "all" ? null : siteId, q, sort }),
-  libraryPosts: (siteId: SiteId | "all", q: string, offset: number, limit = 60) =>
-    invoke<Page<LibraryPost>>("library_posts", { siteId: siteId === "all" ? null : siteId, q, offset, limit }),
+  libraryPosts: (query: LibraryQuery, offset: number, limit = 60) =>
+    invoke<Page<LibraryPost>>("library_posts", { query, offset, limit }),
   managedCreators: () => invoke<ManagedCreator[]>("managed_creators"),
   creatorLibraryPosts: (r: Ref, offset: number, limit = 60) =>
     invoke<Page<LibraryPost>>("creator_library_posts", { ...r, offset, limit }),

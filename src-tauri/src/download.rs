@@ -1803,7 +1803,12 @@ mod library_tests {
         assert_eq!(lib.len(), 1);
         assert_eq!((lib[0].posts, lib[0].files, lib[0].followed), (2, 3, false));
         assert!(lib[0].bytes > 0);
-        let posts = core.library_posts(None, "", 0, 50).unwrap();
+        let search = |q: crate::core::LibraryQuery| core.library_search(&q, 0, 50).unwrap();
+        let found = |q: crate::core::LibraryQuery| -> Vec<String> {
+            search(q).items.into_iter().map(|p| p.post.id).collect()
+        };
+        use crate::core::LibraryQuery as Q;
+        let posts = search(Q::default());
         assert_eq!(posts.items.len(), 2);
         let states: Vec<_> = posts
             .items
@@ -1821,12 +1826,65 @@ mod library_tests {
             0
         );
         assert_eq!(
-            core.library_posts(None, "Post A", 0, 50)
-                .unwrap()
-                .items
-                .len(),
-            1
+            found(Q {
+                q: "post a".into(),
+                ..Default::default()
+            }),
+            vec!["A"]
         );
+        // Filters: state, creators, file count, kinds; order by files.
+        assert_eq!(
+            found(Q {
+                state: "complete".into(),
+                ..Default::default()
+            }),
+            vec!["A"]
+        );
+        assert_eq!(
+            found(Q {
+                state: "partial".into(),
+                ..Default::default()
+            }),
+            vec!["B"]
+        );
+        assert!(found(Q {
+            exclude: vec!["cumst:onlyfans:c1".into()],
+            ..Default::default()
+        })
+        .is_empty());
+        assert_eq!(
+            found(Q {
+                include: vec!["cumst:onlyfans:c1".into()],
+                ..Default::default()
+            })
+            .len(),
+            2
+        );
+        assert!(found(Q {
+            include: vec!["cumst:onlyfans:other".into()],
+            ..Default::default()
+        })
+        .is_empty());
+        assert_eq!(
+            found(Q {
+                min_files: Some(2),
+                ..Default::default()
+            }),
+            vec!["A"]
+        );
+        assert_eq!(
+            found(Q {
+                sort: "files".into(),
+                asc: true,
+                ..Default::default()
+            }),
+            vec!["B", "A"]
+        );
+        assert!(found(Q {
+            kinds: vec!["archive".into()],
+            ..Default::default()
+        })
+        .is_empty());
 
         // "My creators" lists downloaded-but-not-followed creators too.
         let managed = core.managed_creators().unwrap();

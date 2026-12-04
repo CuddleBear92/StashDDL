@@ -461,3 +461,18 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .embed-card:hover { border-color: var(--accent); }
 .embed-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .embed-url { color: var(--accent-2); overflow-wrap: anywhere; }
+
+/* Downloaded → Posts: creator picker with three-state boxes, kind chips. */
+.creator-picker { width: 340px; }
+.creator-picker-list { max-height: 50vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.tri-row { display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: center; background: none; border: 0; padding: 5px 6px; border-radius: 6px; cursor: pointer; text-align: left; }
+.tri-row:hover { background: var(--bg-2); }
+.tri-box { width: 16px; height: 16px; border: 1px solid var(--muted); border-radius: 4px; display: grid; place-items: center; font-size: 11px; line-height: 1; }
+.tri-row.in .tri-box { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tri-row.out .tri-box { background: var(--err); border-color: var(--err); color: #fff; }
+.tri-row.out .ellipsis { text-decoration: line-through; color: var(--muted); }
+.chips { display: inline-flex; gap: 4px; }
+.chip { font-size: inherit; background: var(--bg-3); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; cursor: pointer; color: var(--muted); white-space: nowrap; }
+.chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.num-range { display: inline-flex; align-items: center; gap: 4px; }
+.num-range input { width: 64px; }

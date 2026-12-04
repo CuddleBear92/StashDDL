@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useUrlState } from "../lib/urlState";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type SiteId } from "../lib/api";
+import { api, type LibraryQuery, type SiteId } from "../lib/api";
+import { CreatorPicker, type Pick } from "../components/CreatorPicker";
 import { useTauriEvent } from "../lib/events";
 import { formatBytes, formatRelative } from "../lib/media";
 import { useSites } from "../lib/site";
@@ -47,9 +48,49 @@ export function LibraryPage() {
     queryFn: () => api.libraryCreators(site, dq, sort),
     enabled: tab === "creators",
   });
+  // Posts tab filters, all in the URL.
+  const [inc, setInc] = useUrlState("inc");
+  const [exc, setExc] = useUrlState("exc");
+  const [kindsParam, setKinds] = useUrlState("kinds");
+  const [stateParam, setStateParam] = useUrlState("state");
+  const [minF, setMinF] = useUrlState("minf");
+  const [maxF, setMaxF] = useUrlState("maxf");
+  const [psort, setPsort] = useUrlState("psort", "downloaded");
+  const [ascParam, setAsc] = useUrlState("asc");
+  const split = (v: string) => (v ? v.split(",") : []);
+  const picks: Record<string, Pick> = Object.fromEntries([
+    ...split(inc).map((k) => [k, "in" as Pick]),
+    ...split(exc).map((k) => [k, "out" as Pick]),
+  ]);
+  const setPicks = (p: Record<string, Pick>) => {
+    const e = Object.entries(p);
+    setInc(e.filter(([, v]) => v === "in").map(([k]) => k).join(","));
+    setExc(e.filter(([, v]) => v === "out").map(([k]) => k).join(","));
+  };
+  const kinds = split(kindsParam) as LibraryQuery["kinds"];
+  const toggleKind = (k: LibraryQuery["kinds"][number]) =>
+    setKinds((kinds.includes(k) ? kinds.filter((x) => x !== k) : [...kinds, k]).join(","));
+  const num = (v: string) => (v.trim() && !Number.isNaN(Number(v)) ? Math.max(0, Math.floor(Number(v))) : null);
+  const query: LibraryQuery = {
+    site: site === "all" ? null : site,
+    q: dq,
+    include: split(inc),
+    exclude: split(exc),
+    kinds,
+    state: (stateParam as LibraryQuery["state"]) || "",
+    minFiles: num(minF),
+    maxFiles: num(maxF),
+    sort: psort as LibraryQuery["sort"],
+    asc: ascParam === "1",
+  };
+  const pickable = useQuery({
+    queryKey: ["libraryCreators", site, "", "name"],
+    queryFn: () => api.libraryCreators(site, "", "name"),
+    enabled: tab === "posts",
+  });
   const posts = useInfiniteQuery({
-    queryKey: ["libraryPosts", site, dq],
-    queryFn: ({ pageParam }) => api.libraryPosts(site, dq, pageParam),
+    queryKey: ["libraryPosts", query],
+    queryFn: ({ pageParam }) => api.libraryPosts(query, pageParam),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
     enabled: tab === "posts",
@@ -77,7 +118,7 @@ export function LibraryPage() {
         <div className="toolbar">
           <input
             className="search"
-            placeholder={tab === "creators" ? "Search downloaded creators…" : "Search titles or creators…"}
+            placeholder={tab === "creators" ? "Search downloaded creators…" : "Search titles, text, tags, creators…"}
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
@@ -89,6 +130,25 @@ export function LibraryPage() {
               </option>
             ))}
           </select>
+          {tab === "posts" && (
+            <>
+              <CreatorPicker creators={pickable.data ?? []} picks={picks} onChange={setPicks} />
+              <select value={psort} onChange={(e) => setPsort(e.target.value)} title="Order">
+                <option value="downloaded">Download date</option>
+                <option value="published">Post date</option>
+                <option value="size">Size on disk</option>
+                <option value="files">Number of files</option>
+                <option value="duration">Video length</option>
+              </select>
+              <button
+                className="btn"
+                title={query.asc ? "Oldest / smallest first" : "Newest / largest first"}
+                onClick={() => setAsc(query.asc ? "" : "1")}
+              >
+                {query.asc ? "↑" : "↓"}
+              </button>
+            </>
+          )}
           {tab === "creators" && (
             <select value={sort} onChange={(e) => setSort(e.target.value)}>
               <option value="recent">Recently downloaded</option>
@@ -104,8 +164,47 @@ export function LibraryPage() {
             {formatBytes(totals.bytes)} on disk
           </div>
         )}
+        {tab === "posts" && (
+          <div className="toolbar">
+            <div className="chips" role="group" title="Posts with these kinds of files on disk">
+              {(
+                [
+                  ["video", "Videos"],
+                  ["image", "Images"],
+                  ["archive", "Archives"],
+                  ["other", "Other"],
+                ] as const
+              ).map(([k, label]) => (
+                <button key={k} className={`chip${kinds.includes(k) ? " on" : ""}`} onClick={() => toggleKind(k)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="segmented" role="group">
+              {(
+                [
+                  ["", "All"],
+                  ["complete", "Complete"],
+                  ["partial", "Partial"],
+                ] as const
+              ).map(([v, label]) => (
+                <button key={v} className={query.state === v ? "on" : ""} onClick={() => setStateParam(v)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span className="num-range" title="Files on disk">
+              Files
+              <input type="number" min={0} placeholder="min" value={minF} onChange={(e) => setMinF(e.target.value)} />
+              –
+              <input type="number" min={0} placeholder="max" value={maxF} onChange={(e) => setMaxF(e.target.value)} />
+            </span>
+          </div>
+        )}
         {tab === "posts" && posts.data && (
-          <div className="muted small">{(posts.data.pages[0]?.total ?? 0).toLocaleString()} posts with files on disk</div>
+          <div className="muted small">
+            {(posts.data.pages[0]?.total ?? 0).toLocaleString()} {posts.data.pages[0]?.total === 1 ? "post" : "posts"} with files on disk
+          </div>
         )}
       </header>
 
