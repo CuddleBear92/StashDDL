@@ -71,6 +71,8 @@ pub struct Core {
     pub throttle: crate::throttle::Throttle,
     /// Download sources on hold (quota, rate limits) and a full drive.
     pub holds: crate::sources::Holds,
+    /// Load sharing between sites: file server health, posts to look up.
+    pub mirrors: crate::mirrors::Mirrors,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -353,6 +355,7 @@ impl Core {
             update_gate: Default::default(),
             throttle,
             holds: Default::default(),
+            mirrors: Default::default(),
         }
     }
 
@@ -934,6 +937,10 @@ impl Core {
 
     // ---- posts --------------------------------------------------------------
 
+    pub fn store_post_data(&self, p: &Post) -> Result<()> {
+        self.store_posts(std::slice::from_ref(p))
+    }
+
     fn store_posts(&self, posts: &[Post]) -> Result<()> {
         // A post's detail replaces the cached one: carry its earlier
         // versions over (and the cached copy, if the post changed).
@@ -960,6 +967,7 @@ impl Core {
             )?;
             for (p, kept) in posts.iter().zip(&kept) {
                 let p = kept.as_ref().unwrap_or(p);
+                crate::mirrors::record(&tx, p)?;
                 st.execute(params![
                     p.site.as_str(),
                     p.service,
@@ -2627,6 +2635,17 @@ impl Core {
         tx.commit()?;
         drop(conn);
         self.mark_handled(std::slice::from_ref(post))?;
+        // Its files may be on the creator's other sites too: look there, so
+        // the queue can spread them over the sites.
+        if s.share_download_load
+            && post
+                .files
+                .iter()
+                .any(|f| crate::external::detect(&f.url).is_none())
+        {
+            self.mirrors
+                .want(post.site, &post.service, &post.creator_id, &post.id);
+        }
         if s.download_earlier_versions && only.is_none() && !post.revisions.is_empty() {
             added += self.enqueue_revision_files(post, creator_name, priority, |_, _| true)?;
         }

@@ -1220,3 +1220,9 @@ pub async fn download_revision(
         revision.as_ref().is_none_or(|id| *id == r.id)
     })
 }
+
+/// What's known about each site's file servers (site checks and downloads).
+#[tauri::command]
+pub fn site_health(core: S<'_>) -> Vec<crate::mirrors::SiteHealth> {
+    core.mirrors.health()
+}

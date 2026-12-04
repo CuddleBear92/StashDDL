@@ -92,6 +92,10 @@ pub struct Settings {
     /// post folder's "Earlier versions"). Off: they're only downloaded when
     /// the current file can't be had.
     pub download_earlier_versions: bool,
+    /// Get each file from whichever site has the same post (same file,
+    /// same post, same creator) and capacity, spreading downloads over the
+    /// sites' servers.
+    pub share_download_load: bool,
 }
 
 /// How hard StashDDL may hit one site.
@@ -172,6 +176,7 @@ impl Default for Settings {
                 .map(|s| s.to_string())
                 .collect(),
             download_earlier_versions: false,
+            share_download_load: true,
         }
     }
 }

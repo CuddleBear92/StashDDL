@@ -242,6 +242,14 @@ export function SettingsPage() {
           <input type="checkbox" checked={s.checkAllOnStartup} onChange={(e) => set("checkAllOnStartup", e.target.checked)} />
           Also check all followed creators every time the app starts
         </label>
+        <label
+          className="check"
+          title="Only for the same creator and the same post ID, file by file (a post can list fewer files on one site). Files match by hash, or by name when a site gives no hash; a hash is still checked after the download. Linked files (MEGA, ...) are matched by their link instead. Sites whose file servers fail their check aren't used until a check passes again."
+        >
+          <input type="checkbox" checked={s.shareDownloadLoad} onChange={(e) => set("shareDownloadLoad", e.target.checked)} />
+          Share the load: get each file from whichever site has the same post and room (e.g. Pawchive and cum.st at
+          once), each within its own request limits
+        </label>
       </section>
 
       <SourcesCard s={s} set={set} />

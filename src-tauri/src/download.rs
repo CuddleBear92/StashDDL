@@ -39,6 +39,21 @@ struct Job {
     creator_id: String,
     post_id: String,
     name: String,
+    /// The site whose copy of the post this file comes from, when not the
+    /// post's own (load sharing); `url` is that copy's then.
+    via: Option<String>,
+}
+
+impl Job {
+    /// The site whose servers serve this file (and whose slot it takes).
+    fn served_by(&self) -> &str {
+        self.via.as_deref().unwrap_or(&self.site)
+    }
+
+    /// The download source (an external host, or the serving site).
+    fn source(&self) -> String {
+        crate::sources::source_of(&self.url, self.served_by())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +89,9 @@ pub struct DownloadRow {
     pub library_id: Option<i64>,
     /// Set for a lower-quality stand-in, e.g. "720p".
     pub quality: Option<String>,
+    /// The site the file came from when another site's copy of the post was
+    /// used (load sharing).
+    pub via: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -181,13 +199,13 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         core.active.lock().insert(job.id, cancel.clone());
-        mark_slot(core, &job.site, true);
+        mark_slot(core, job.served_by(), true);
         let core = core.clone();
         tauri::async_runtime::spawn(async move {
             let id = job.id;
             let result = run(&core, &job, &cancel).await;
             core.active.lock().remove(&id);
-            mark_slot(&core, &job.site, false);
+            mark_slot(&core, job.served_by(), false);
             if let Err(e) = finish(&core, &job, result, cancel.load(Ordering::Relaxed)) {
                 log::error!("download {id}: could not record result: {e}");
             }
@@ -198,53 +216,158 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
 }
 
 /// Claim the next queued file, leaving out sites at their limit (`blocked`)
-/// and files whose source is in `skip` (on hold or switched off).
+/// and files whose source is in `skip` (on hold or switched off). With load
+/// sharing, a site-hosted file can also come from the same post on the
+/// creator's other sites: the site with the most room is used.
 fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<Job>> {
     let conn = core.db.conn()?;
+    let s = core.settings();
+    let share = s.share_download_load;
+    let usable = |site: SiteId| {
+        !blocked.contains(&site.as_str()) && !skip.iter().any(|k| k == site.as_str())
+    };
+    // How busy a site is: files running for each it allows at once.
+    let load = |site: SiteId| {
+        let running = core
+            .site_slots
+            .lock()
+            .get(site.as_str())
+            .map(|x| x.0)
+            .unwrap_or(0);
+        running as f64 / s.limits(site).max_files.max(1) as f64
+    };
     // Site ids are fixed identifiers (SiteId::as_str), never user input.
-    let not_blocked = if blocked.is_empty() {
+    let list = |v: &mut dyn Iterator<Item = &str>| {
+        v.map(|b| format!("'{b}'")).collect::<Vec<_>>().join(",")
+    };
+    let open: Vec<&str> = SiteId::ALL
+        .iter()
+        .copied()
+        .filter(|x| usable(*x))
+        .map(|x| x.as_str())
+        .collect();
+    let cond = if blocked.is_empty() {
         String::new()
+    } else if share && !open.is_empty() {
+        format!(
+            " AND (d.site NOT IN ({b}) OR EXISTS (
+                 SELECT 1 FROM file_mirrors m
+                 JOIN creator_links l ON l.other_site = m.site AND l.other_id = m.creator_id
+                 WHERE l.site = d.site AND l.service = d.service AND l.creator_id = d.creator_id
+                   AND m.service = d.service AND m.post_id = d.post_id
+                   AND m.file_key IN (lower(d.sha256), 'name:' || lower(trim(d.name)))
+                   AND m.site IN ({o})))",
+            b = list(&mut blocked.iter().copied()),
+            o = list(&mut open.iter().copied())
+        )
     } else {
         format!(
-            " AND site NOT IN ({})",
-            blocked
-                .iter()
-                .map(|b| format!("'{b}'"))
-                .collect::<Vec<_>>()
-                .join(",")
+            " AND d.site NOT IN ({})",
+            list(&mut blocked.iter().copied())
         )
     };
-    // The source is worked out from the link, so candidates are read a page
-    // at a time until one isn't skipped.
-    let page = if skip.is_empty() { 1 } else { 500 };
+    // Candidates a page at a time until one can start somewhere.
+    let page = 200;
     let mut offset = 0;
-    let id = loop {
+    let (id, via) = 'found: loop {
         let mut stmt = conn.prepare_cached(&format!(
-            "SELECT id, url, site FROM downloads WHERE status = 'queued' AND next_attempt_at <= ?1{not_blocked}
-             ORDER BY priority DESC, id LIMIT ?2 OFFSET ?3"
+            "SELECT d.id, d.url, d.site, d.service, d.creator_id, d.post_id, d.sha256, d.name FROM downloads d
+             WHERE d.status = 'queued' AND d.next_attempt_at <= ?1{cond}
+             ORDER BY d.priority DESC, d.id LIMIT ?2 OFFSET ?3"
         ))?;
-        let rows: Vec<(i64, String, String)> = stmt
+        type Cand = (
+            i64,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+        );
+        let rows: Vec<Cand> = stmt
             .query_map(params![now(), page, offset], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
             })?
             .collect::<std::result::Result<_, _>>()?;
-        if let Some((id, ..)) = rows
-            .iter()
-            .find(|(_, url, site)| !skip.contains(&crate::sources::source_of(url, site)))
-        {
-            break *id;
+        for (id, url, site, service, creator_id, post_id, sha, name) in &rows {
+            let Ok(own) = SiteId::parse(site) else {
+                continue;
+            };
+            // A linked file (MEGA, ...) is the same link whichever post has it.
+            if crate::external::detect(url).is_some() {
+                if !blocked.contains(&own.as_str())
+                    && !skip.contains(&crate::sources::source_of(url, site))
+                {
+                    break 'found (*id, None);
+                }
+                continue;
+            }
+            let own_ok = usable(own);
+            // The post's own site when it's idle and working.
+            let own_bad = core.mirrors.is_bad(own);
+            if own_ok && !own_bad && (!share || load(own) == 0.0) {
+                break 'found (*id, None);
+            }
+            let mut options: Vec<(SiteId, Option<String>)> = Vec::new();
+            if own_ok {
+                options.push((own, None));
+            }
+            if share {
+                for (m, murl) in crate::mirrors::mirrors_of(
+                    &conn,
+                    site,
+                    service,
+                    creator_id,
+                    post_id,
+                    sha.as_deref(),
+                    name,
+                )? {
+                    if usable(m) && !core.mirrors.is_bad(m) {
+                        options.push((m, Some(murl)));
+                    }
+                }
+            }
+            // A working mirror rather than the own site's failing servers.
+            if own_bad && options.len() > 1 {
+                options.retain(|(x, _)| *x != own);
+            }
+            // The least busy; the own site wins ties.
+            let best = options.into_iter().fold(
+                None,
+                |best: Option<(SiteId, Option<String>, f64)>, (x, u)| {
+                    let l = load(x);
+                    match best {
+                        Some(b) if b.2 <= l => Some(b),
+                        _ => Some((x, u, l)),
+                    }
+                },
+            );
+            if let Some((x, u, _)) = best {
+                break 'found (*id, u.map(|u| (x, u)));
+            }
         }
         if (rows.len() as i64) < page {
             return Ok(None);
         }
         offset += page;
     };
+    let via_site = via.as_ref().map(|(x, _)| x.as_str());
     let job = conn
         .query_row(
-            "UPDATE downloads SET status = 'active', updated_at = ?1
+            "UPDATE downloads SET status = 'active', updated_at = ?1, via = ?3
              WHERE id = ?2 AND status = 'queued'
              RETURNING id, url, dest, sha256, attempts, site, service, creator_id, post_id, name",
-            params![now(), id],
+            params![now(), id, via_site],
             |r| {
                 Ok(Job {
                     id: r.get(0)?,
@@ -257,10 +380,19 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
                     creator_id: r.get(7)?,
                     post_id: r.get(8)?,
                     name: r.get(9)?,
+                    via: None,
                 })
             },
         )
         .optional()?;
+    let job = job.map(|mut j| {
+        if let Some((x, u)) = via {
+            log::info!("download {}: from {} (load sharing)", j.id, x.label());
+            j.via = Some(x.as_str().to_string());
+            j.url = u;
+        }
+        j
+    });
     if let Some(j) = &job {
         emit_status(core, j.id);
     }
@@ -285,8 +417,16 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             // Hand this connection back first: holding one while taking
             // another can starve the pool when many files finish at once.
             drop(conn);
-            core.holds
-                .succeeded(&crate::sources::source_of(&job.url, &job.site));
+            core.holds.succeeded(&job.source());
+            if crate::external::detect(&job.url).is_none() {
+                if let Ok(site) = SiteId::parse(job.served_by()) {
+                    if core.mirrors.is_bad(site) {
+                        core.mirrors
+                            .set_health(site, true, "a download worked".into(), false);
+                        core.emit_health();
+                    }
+                }
+            }
             core.record_in_library(job.id)?;
         }
         // Another host's copy of a file the post already has.
@@ -306,7 +446,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
         // line again, without counting as a failed attempt.
         Err(Error::SourceLimit { wait, message }) => {
             record_partial(&conn, job);
-            let source = crate::sources::source_of(&job.url, &job.site);
+            let source = job.source();
             let until = core.holds.hold(&source, wait, &message);
             conn.execute(
                 "UPDATE downloads SET status = 'queued', error = ?2, next_attempt_at = ?3, updated_at = ?4 WHERE id = ?1",
@@ -339,6 +479,29 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             )?;
             let _ = core.app.emit("download-holds", ());
         }
+        // Another site's copy failed: forget that copy (or note that site's
+        // servers are down) and try again right away, from the post's own
+        // site or another copy. Not counted as an attempt.
+        Err(e) if job.via.is_some() => {
+            record_partial(&conn, job);
+            let via = job.via.as_deref().unwrap_or_default();
+            let label = SiteId::parse(via).map(|s| s.label()).unwrap_or(via);
+            match (&e, SiteId::parse(via)) {
+                (Error::Unreachable(_), Ok(site)) => {
+                    core.mirrors.set_health(site, false, e.to_string(), false);
+                    core.emit_health();
+                }
+                _ => crate::mirrors::forget(&conn, &job.url, via, &job.post_id),
+            }
+            log::info!(
+                "download {}: {label}'s copy failed ({e}); trying elsewhere",
+                job.id
+            );
+            conn.execute(
+                "UPDATE downloads SET status = 'queued', error = ?2, via = NULL, next_attempt_at = 0, updated_at = ?3 WHERE id = ?1",
+                params![job.id, format!("{label}'s copy failed ({e}); trying elsewhere."), now()],
+            )?;
+        }
         Err(e) => {
             record_partial(&conn, job);
             let attempts = job.attempts + 1;
@@ -352,10 +515,32 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                     | Error::Unauthorized(_)
             );
             let outage = matches!(e, Error::Unreachable(_));
+            if outage && crate::external::detect(&job.url).is_none() {
+                if let Ok(site) = SiteId::parse(&job.site) {
+                    core.mirrors.set_health(site, false, e.to_string(), false);
+                    core.emit_health();
+                }
+            }
             if outage && attempts < MAX_OUTAGE_ATTEMPTS {
                 // Keep it queued and check back every so often; it resumes by
-                // itself once the servers are back.
-                let delay = (60 * 2i64.pow((attempts as u32 - 1).min(5))).min(1800); // 1m … 30m
+                // itself once the servers are back. With a copy on another
+                // site, that one is used right away.
+                let mirrored = core.settings().share_download_load
+                    && crate::mirrors::mirrors_of(
+                        &conn,
+                        &job.site,
+                        &job.service,
+                        &job.creator_id,
+                        &job.post_id,
+                        job.sha256.as_deref(),
+                        &job.name,
+                    )
+                    .is_ok_and(|m| !m.is_empty());
+                let delay = if mirrored {
+                    0
+                } else {
+                    (60 * 2i64.pow((attempts as u32 - 1).min(5))).min(1800) // 1m … 30m
+                };
                 conn.execute(
                     "UPDATE downloads SET status = 'queued', error = ?2, attempts = ?3, next_attempt_at = ?4, updated_at = ?5
                      WHERE id = ?1",
@@ -689,6 +874,9 @@ pub async fn probe_file(core: &Core, url: &str) -> Result<(String, u64, f64)> {
 /// For sites whose file links come from the post detail and can expire,
 /// fetch the post again and return the file's current link.
 async fn refresh_url(core: &Core, job: &Job) -> Option<String> {
+    if job.via.is_some() {
+        return None; // another site's copy: tried elsewhere instead
+    }
     let site = SiteId::parse(&job.site).ok()?;
     if !site.files_need_detail() {
         return None;
@@ -728,6 +916,9 @@ async fn refresh_url(core: &Core, job: &Job) -> Option<String> {
 /// The job's file from the same post on another site, matched by SHA-256
 /// (the hash the site gave, or the one in a Kemono-style file path).
 async fn other_site_url(core: &Arc<Core>, job: &Job) -> Option<String> {
+    if job.via.is_some() {
+        return None;
+    }
     let site = SiteId::parse(&job.site).ok()?;
     let sha = job.sha256.clone().or_else(|| sha_in_path(&job.url))?;
     let (other, url) = core
@@ -820,7 +1011,7 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
         let status = resp.status();
         if let Some(e) = limit_error(
             &resp,
-            &SiteId::parse(&job.site)
+            &SiteId::parse(job.served_by())
                 .map(|s| s.label().to_string())
                 .unwrap_or_default(),
         ) {
@@ -1290,7 +1481,7 @@ async fn finalize(job: &Job, part: &Path, hasher: Option<Sha256>) -> Result<()> 
 
 const ROW_COLS: &str = "d.id, d.site, d.service, d.creator_id, d.creator_name, d.post_id, d.post_title, d.url, d.dest, d.name,
                         d.total_bytes, d.done_bytes, d.status, d.error, d.attempts, d.created_at, d.updated_at,
-                        (SELECT l.id FROM library_files l WHERE l.dest = d.dest LIMIT 1), d.quality";
+                        (SELECT l.id FROM library_files l WHERE l.dest = d.dest LIMIT 1), d.quality, d.via";
 
 pub fn list(
     core: &Core,
@@ -1328,6 +1519,7 @@ pub fn list(
             updated_at: r.get(16)?,
             library_id: r.get(17)?,
             quality: r.get(18)?,
+            via: r.get(19)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -1894,6 +2086,163 @@ mod library_tests {
             stems.iter().any(|s| s == "Tester") && !stems.iter().any(|s| s == "c1"),
             "no creator link file: {stems:?}"
         );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The same post on a second site (linked creator, same post ID, same
+    /// file names): files come from both sites at once, each within its own
+    /// limit, and are filed under the post's own site.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn load_is_shared_with_the_same_post_on_another_site() {
+        let port = server().await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(&tmp, &app);
+        for site in ["cumst", "coomer"] {
+            core.settings.write().site_limits.insert(
+                site.into(),
+                crate::settings::SiteLimits {
+                    max_files: 1,
+                    file_gap_ms: 300,
+                    api_gap_ms: 350,
+                },
+            );
+        }
+        // The creator is "c2" on Coomer; its copy of post S has the same files
+        // (and one the cum.st post doesn't list).
+        let mut other = post(port, "S", &["s1", "s2", "s3", "s4", "extra"]);
+        other.site = SiteId::Coomer;
+        other.creator_id = "c2".into();
+        for f in other.files.iter_mut() {
+            f.url = f.url.replace("/s", "/coomer-s");
+        }
+        {
+            let conn = core.db.conn().unwrap();
+            for (a, a_id, b, b_id) in [
+                ("cumst", "c1", "coomer", "c2"),
+                ("coomer", "c2", "cumst", "c1"),
+            ] {
+                conn.execute(
+                    "INSERT INTO creator_links (site, service, creator_id, other_site, other_id, checked_at) VALUES (?1, 'onlyfans', ?2, ?3, ?4, 0)",
+                    r2d2_sqlite::rusqlite::params![a, a_id, b, b_id],
+                )
+                .unwrap();
+            }
+            crate::mirrors::record(&conn, &other).unwrap();
+        }
+        crate::download::spawn_supervisor(core.clone());
+        let start = Instant::now();
+        assert_eq!(
+            core.enqueue_post(&post(port, "S", &["s1", "s2", "s3", "s4"]), "Tester", 0)
+                .unwrap(),
+            4
+        );
+        core.dl_wake.notify_one();
+        let mut most = 0;
+        loop {
+            most = most.max(core.active.lock().len());
+            if crate::download::summary(&core).unwrap().done == 4 {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "downloads did not finish"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(most, 2, "both sites should download at once");
+        let conn = core.db.conn().unwrap();
+        let via: Vec<Option<String>> = conn
+            .prepare("SELECT via FROM downloads ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert!(
+            via.iter().any(|v| v.as_deref() == Some("coomer")),
+            "{via:?}"
+        );
+        assert!(via.iter().any(|v| v.is_none()), "{via:?}");
+        // All filed under the cum.st post; the extra file isn't queued.
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM library_files WHERE site = 'cumst' AND post_id = 'S'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 4);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Another site's copy that's gone (404) is forgotten and the file comes
+    /// from the post's own site, without counting as a failed attempt.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_missing_copy_falls_back_to_the_own_site() {
+        let port = server().await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-share404-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(&tmp, &app);
+        core.settings.write().site_limits.insert(
+            "cumst".into(),
+            crate::settings::SiteLimits {
+                max_files: 1,
+                file_gap_ms: 200,
+                api_gap_ms: 350,
+            },
+        );
+        let mut other = post(port, "M", &["m1", "m2", "m3"]);
+        other.site = SiteId::Coomer;
+        other.creator_id = "c2".into();
+        for f in other.files.iter_mut() {
+            f.url = f.url.replace("/m", "/missing-m");
+        }
+        {
+            let conn = core.db.conn().unwrap();
+            for (a, a_id, b, b_id) in [
+                ("cumst", "c1", "coomer", "c2"),
+                ("coomer", "c2", "cumst", "c1"),
+            ] {
+                conn.execute(
+                    "INSERT INTO creator_links (site, service, creator_id, other_site, other_id, checked_at) VALUES (?1, 'onlyfans', ?2, ?3, ?4, 0)",
+                    r2d2_sqlite::rusqlite::params![a, a_id, b, b_id],
+                )
+                .unwrap();
+            }
+            crate::mirrors::record(&conn, &other).unwrap();
+        }
+        crate::download::spawn_supervisor(core.clone());
+        let start = Instant::now();
+        core.enqueue_post(&post(port, "M", &["m1", "m2", "m3"]), "Tester", 0)
+            .unwrap();
+        core.dl_wake.notify_one();
+        while crate::download::summary(&core).unwrap().done < 3 {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "downloads did not finish"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let conn = core.db.conn().unwrap();
+        let (attempts, via): (i64, i64) = conn
+            .query_row("SELECT SUM(attempts), COUNT(via) FROM downloads", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((attempts, via), (0, 0));
+        let left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM file_mirrors WHERE site = 'coomer' AND file_key LIKE 'name:%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(left < 3, "dead copies should be forgotten");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

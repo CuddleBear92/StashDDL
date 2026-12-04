@@ -1,5 +1,7 @@
 import { useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import type { Settings, SiteCheck, SiteId, SiteLimits } from "../lib/api";
+import { useTauriEvent } from "../lib/events";
 import { api } from "../lib/api";
 import { useSites } from "../lib/site";
 
@@ -11,6 +13,10 @@ import { useSites } from "../lib/site";
 export function SitesCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
   const sites = useSites();
   const [checks, setChecks] = useState<Partial<Record<SiteId, SiteCheck | "running">>>({});
+  // File servers as last seen by a check (also the automatic re-checks of a
+  // failing site) or a download; load sharing skips sites that fail.
+  const health = useQuery({ queryKey: ["siteHealth"], queryFn: api.siteHealth, refetchInterval: 30_000 });
+  useTauriEvent("site-health", () => health.refetch());
 
   // Order: the draft setting first, then any sites it doesn't mention.
   const all = sites.data ?? [];
@@ -138,6 +144,19 @@ export function SitesCard({ s, set }: { s: Settings; set: <K extends keyof Setti
                 {c && c !== "running" && (
                   <span className={`badge ${c.ok ? "ok" : "err"}`}>{c.ok ? "working" : "problem"}</span>
                 )}
+                {(() => {
+                  const h = health.data?.find((x) => x.site === site.id);
+                  if (!h) return null;
+                  const mins = Math.max(0, Math.round((Date.now() / 1000 - h.checkedAt) / 60));
+                  return (
+                    <span
+                      className={`muted small`}
+                      title={`${h.detail}\n${h.checked ? "From a site check" : "From a download"}, ${mins} min ago${h.filesOk ? "" : ". Checked again every 10 minutes while downloads wait; other sites' copies are used meanwhile."}`}
+                    >
+                      files {h.filesOk ? "✓" : "✗ not working"} · {mins < 1 ? "just now" : `${mins} min ago`}
+                    </span>
+                  );
+                })()}
                 <button className="btn small" onClick={() => run(site.id)} disabled={c === "running"}>
                   {c === "running" ? (
                     <>

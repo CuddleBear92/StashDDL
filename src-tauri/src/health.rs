@@ -67,6 +67,7 @@ pub async fn check_site(core: &Arc<Core>, site: SiteId) -> SiteCheck {
         },
     ));
     if !api_ok {
+        record(core, site, &steps);
         return SiteCheck {
             site,
             steps,
@@ -79,6 +80,7 @@ pub async fn check_site(core: &Arc<Core>, site: SiteId) -> SiteCheck {
         Ok(p) => p.items,
         Err(e) => {
             steps.push(step("Recent posts", Instant::now(), Err(e.to_string())));
+            record(core, site, &steps);
             return SiteCheck {
                 site,
                 steps,
@@ -152,7 +154,27 @@ pub async fn check_site(core: &Arc<Core>, site: SiteId) -> SiteCheck {
     ));
 
     let ok = steps.iter().all(|s| s.ok);
+    record(core, site, &steps);
     SiteCheck { site, steps, ok }
+}
+
+/// What the check says about the site's file servers, for load sharing:
+/// the file download step, or the step that stopped the check.
+fn record(core: &Core, site: SiteId, steps: &[CheckStep]) {
+    let file = steps.iter().find(|s| s.name == "File download");
+    let (ok, detail) = match file {
+        Some(s) => (s.ok, s.detail.clone()),
+        None => (
+            false,
+            steps
+                .iter()
+                .find(|s| !s.ok)
+                .map(|s| format!("{}: {}", s.name, s.detail))
+                .unwrap_or_default(),
+        ),
+    };
+    core.mirrors.set_health(site, ok, detail, true);
+    core.emit_health();
 }
 
 fn host(url: &str) -> &str {

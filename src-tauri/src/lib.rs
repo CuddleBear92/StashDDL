@@ -15,6 +15,7 @@ mod health;
 mod http;
 mod links;
 mod media;
+mod mirrors;
 mod passwords;
 mod paths;
 mod relocate;
@@ -119,6 +120,7 @@ pub fn run() {
             let _ = core.media_base.set(media_base);
 
             download::spawn_supervisor(core.clone());
+            mirrors::spawn(core.clone());
             sync::spawn_scheduler(core.clone());
 
             // Housekeeping off the main thread.
@@ -179,6 +181,7 @@ pub fn run() {
             commands::forget_link_host,
             commands::export_unsupported_hosts,
             commands::download_revision,
+            commands::site_health,
             commands::storage_info,
             commands::set_portable,
             commands::is_blacklisted,

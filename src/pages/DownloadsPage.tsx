@@ -4,7 +4,8 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, type DownloadRow, type DownloadStatus, type Progress } from "../lib/api";
+import { api, type DownloadRow, type DownloadStatus, type Progress, type SiteId } from "../lib/api";
+import { SITE_LABELS } from "../lib/site";
 import { useTauriEvent } from "../lib/events";
 import { formatBytes, kindFromName, localSrc } from "../lib/media";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
@@ -215,6 +216,11 @@ function Row({
           {r.quality && (
             <span className="badge warn" title="The original couldn't be downloaded, so a lower-quality version is used">
               LQ {r.quality}
+            </span>
+          )}
+          {r.via && (
+            <span className="badge" title={`The same file from the same post on ${SITE_LABELS[r.via as SiteId] ?? r.via}, to spread the load over the sites`}>
+              via {SITE_LABELS[r.via as SiteId] ?? r.via}
             </span>
           )}
         </div>

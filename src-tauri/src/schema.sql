@@ -318,3 +318,28 @@ CREATE TABLE IF NOT EXISTS link_host_posts (
     seen_at    INTEGER NOT NULL,
     PRIMARY KEY (host, site, service, creator_id, post_id)
 ) WITHOUT ROWID;
+
+-- Where a site-hosted file is in a post on each site, so the download queue
+-- can get it from whichever site has capacity (load sharing). Files are
+-- keyed by SHA-256 and by name ("name:<lowercase name>"): the sites keep
+-- the creator's original files, so the same name in the same post is the
+-- same file.
+CREATE TABLE IF NOT EXISTS file_mirrors (
+    file_key   TEXT NOT NULL,
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    url        TEXT NOT NULL,
+    seen_at    INTEGER NOT NULL,
+    PRIMARY KEY (file_key, site, service, post_id)
+) WITHOUT ROWID;
+-- Posts looked up on another site for mirrors.
+CREATE TABLE IF NOT EXISTS mirror_checks (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    other_site TEXT NOT NULL,
+    checked_at INTEGER NOT NULL,
+    PRIMARY KEY (site, service, post_id, other_site)
+) WITHOUT ROWID;

@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -100,6 +100,11 @@ impl Db {
             // they don't count towards the post being complete.
             add_column_if_missing(&conn, "downloads", "revision")?;
             add_column_if_missing(&conn, "library_files", "revision")?;
+        }
+        if version < 8 {
+            // v8: downloads.via, the site a file came from when another
+            // site's copy of the post was used (load sharing).
+            add_column_if_missing(&conn, "downloads", "via")?;
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;

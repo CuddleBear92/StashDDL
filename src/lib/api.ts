@@ -296,6 +296,8 @@ export interface Settings {
   ignoredLinkHosts: string[];
   /** Also download files only earlier versions of a post had. */
   downloadEarlierVersions: boolean;
+  /** Get each file from whichever site has the same post and room (load sharing). */
+  shareDownloadLoad: boolean;
 }
 
 export interface SourceInfo {
@@ -564,6 +566,17 @@ export interface DownloadRow {
   libraryId: number | null;
   /** Set for a lower-quality stand-in, e.g. "720p". */
   quality: string | null;
+  /** The site the file came from when another site's copy of the post was used (load sharing). */
+  via: string | null;
+}
+
+export interface SiteHealth {
+  site: SiteId;
+  filesOk: boolean;
+  checkedAt: number;
+  detail: string;
+  /** From a site check (else from a download). */
+  checked: boolean;
 }
 
 export interface QueueSummary {
@@ -769,6 +782,7 @@ export const api = {
   creatorStats: (r: Ref) => invoke<CreatorStats>("creator_stats", r),
   refreshCreatorPosts: (r: Ref) => invoke<void>("refresh_creator_posts", r),
   checkSite: (siteId: SiteId) => invoke<SiteCheck>("check_site", { siteId }),
+  siteHealth: () => invoke<SiteHealth[]>("site_health"),
   libraryCreators: (siteId: SiteId | "all", q: string, sort: string) =>
     invoke<LibraryCreator[]>("library_creators", { siteId: siteId === "all" ? null : siteId, q, sort }),
   libraryPosts: (query: LibraryQuery, offset: number, limit = 60) =>
