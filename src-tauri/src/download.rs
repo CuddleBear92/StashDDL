@@ -1743,8 +1743,9 @@ mod library_tests {
             stems.iter().any(|s| s == "L"),
             "no post link file: {stems:?}"
         );
+        // Named after the creator, not their id.
         assert!(
-            stems.iter().any(|s| s == "c1"),
+            stems.iter().any(|s| s == "Tester") && !stems.iter().any(|s| s == "c1"),
             "no creator link file: {stems:?}"
         );
         let _ = std::fs::remove_dir_all(&tmp);

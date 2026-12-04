@@ -127,6 +127,35 @@ pub fn write_link_file(dir: &Path, stem: &str, url: &str, title: &str) -> std::i
     std::fs::write(path, body)
 }
 
+/// Write the link file as `<stem>` and remove one written earlier under
+/// `old_stem` (e.g. the creator's id) that points at the same `url`.
+pub fn write_link_file_renamed(
+    dir: &Path,
+    old_stem: &str,
+    stem: &str,
+    url: &str,
+    title: &str,
+) -> std::io::Result<()> {
+    write_link_file(dir, stem, url, title)?;
+    let (old, new) = (
+        crate::paths::sanitize(old_stem),
+        crate::paths::sanitize(stem),
+    );
+    if old != new {
+        for ext in ["url", "webloc", "desktop"] {
+            let p = dir.join(format!("{old}.{ext}"));
+            // Only our own link to the same place (the URL is in every format).
+            if std::fs::read_to_string(&p).is_ok_and(|b| {
+                b.lines()
+                    .any(|l| l.trim().ends_with(url) || l.contains(&format!(">{url}<")))
+            }) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +199,37 @@ mod tests {
         assert_eq!(files.len(), 1);
         let body = std::fs::read_to_string(files[0].path()).unwrap();
         assert!(body.contains("URL=stashddl://post/kemono/patreon/123/456"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn creator_link_is_renamed_from_its_id() {
+        let dir = std::env::temp_dir().join(format!("stashddl-link-ren-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = "stashddl://creator/pawchive/patreon/9919437";
+        write_link_file(&dir, "9919437", url, "9919437").unwrap();
+        // Another link with an id-like name that isn't ours stays.
+        write_link_file(
+            &dir,
+            "1234",
+            "stashddl://creator/pawchive/patreon/1234",
+            "x",
+        )
+        .unwrap();
+        write_link_file_renamed(&dir, "9919437", "Afrobull", url, "Afrobull").unwrap();
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().any(|n| n.starts_with("Afrobull.")),
+            "{names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n.starts_with("9919437.")),
+            "{names:?}"
+        );
+        assert!(names.iter().any(|n| n.starts_with("1234.")), "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -491,3 +491,4 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .overlap-posts a { color: var(--accent); }
 .archive-count { display: inline-flex; align-items: center; gap: 3px; }
 .archive-count svg { color: var(--warn); }
+.extracted-folder .thumb { display: grid; place-items: center; }

@@ -154,7 +154,7 @@ export interface PostArchiveLinks {
 export const isArchiveName = (name: string) => /\.(zip|7z|rar)$|\.7z\.\d+$|\.r\d\d$/i.test(name);
 
 export type ExtractOutcome =
-  | { status: "done"; dest: string; files: number; password: string | null }
+  | { status: "done"; dest: string; files: number; password: string | null; archiveDeleted: boolean }
   | { status: "needsPassword"; tried: number };
 
 /** DMs are stored like posts, with this id prefix. */
@@ -265,6 +265,7 @@ export interface Settings {
   siteLimits: Partial<Record<string, SiteLimits>>;
   /** Put a stashddl:// link file in each post and creator folder. */
   writeLinkFiles: boolean;
+  deleteArchivesAfterExtract: boolean;
   /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox and RedGifs. */
   downloadExternalLinks: boolean;
   skipLowerResolutions: boolean;
@@ -580,6 +581,9 @@ export interface LocalFile {
   quality: string | null;
   /** For lower-quality files: the original's URL. */
   originalUrl: string | null;
+  /** For an archive: the folder it was extracted into (= dest once the
+   * archive was deleted after extracting). */
+  extractedTo: string | null;
 }
 
 export interface StorageInfo {
@@ -620,6 +624,7 @@ export const api = {
   localFiles: (r: Ref, postId: string) => invoke<LocalFile[]>("get_local_files", { ...r, postId }),
   openLocalFile: (id: number) => invoke<void>("open_local_file", { id }),
   openLocalFolder: (id: number) => invoke<void>("open_local_folder", { id }),
+  openExtractedFolder: (id: number) => invoke<void>("open_extracted_folder", { id }),
   externalPicture: (url: string) => invoke<string | null>("external_picture", { url }),
   /** A direct URL to play a file from before it's downloaded (RedGifs). */
   externalMedia: (url: string) => invoke<string | null>("external_media", { url }),

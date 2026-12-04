@@ -177,7 +177,15 @@ export function SettingsPage() {
         </label>
         <label className="check">
           <input type="checkbox" checked={s.writeLinkFiles} onChange={(e) => set("writeLinkFiles", e.target.checked)} />
-          Put a link file in each post and creator folder (named by its ID) that opens it in StashDDL
+          Put a link file in each post folder (named by the post ID) and creator folder (named after the creator) that opens it in StashDDL
+        </label>
+        <label className="check" title="The folder the archive went into keeps the post counted as downloaded, so it isn't downloaded again">
+          <input
+            type="checkbox"
+            checked={s.deleteArchivesAfterExtract}
+            onChange={(e) => set("deleteArchivesAfterExtract", e.target.checked)}
+          />
+          Delete archives (zip, 7z, rar) after extracting them, to save space
         </label>
         <label className="check">
           <input type="checkbox" checked={s.downloadExternalLinks} onChange={(e) => set("downloadExternalLinks", e.target.checked)} />

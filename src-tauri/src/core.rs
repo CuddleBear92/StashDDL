@@ -303,6 +303,9 @@ pub struct LocalFile {
     pub quality: Option<String>,
     /// For lower-quality files: the original file's URL.
     pub original_url: Option<String>,
+    /// For an archive: the folder it was extracted into. Equal to `dest`
+    /// when the archive itself was deleted afterwards.
+    pub extracted_to: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1275,6 +1278,52 @@ impl Core {
             .flatten()
     }
 
+    /// An archive was extracted into `folder`: remember where, and with
+    /// `delete`, delete the archive (every volume of a split one). The
+    /// library then points at the folder, so the post still counts as
+    /// downloaded. Returns whether the archive was deleted.
+    pub fn after_extract(&self, library_id: i64, folder: &str, delete: bool) -> Result<bool> {
+        let conn = self.db.conn()?;
+        conn.execute(
+            "UPDATE library_files SET extracted_to = ?2 WHERE id = ?1",
+            params![library_id, folder],
+        )?;
+        if !delete || !std::path::Path::new(folder).is_dir() {
+            return Ok(false);
+        }
+        let row: Option<(String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT site, service, creator_id, post_id, dest FROM library_files WHERE id = ?1",
+                [library_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        let Some((site, service, creator_id, post_id, dest)) = row else {
+            return Ok(false);
+        };
+        if !std::path::Path::new(&dest).is_file() {
+            return Ok(false);
+        }
+        for vol in crate::extract::volumes(std::path::Path::new(&dest)) {
+            let v = vol.to_string_lossy().into_owned();
+            match std::fs::remove_file(&vol) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    log::warn!("could not delete extracted archive {v}: {e}");
+                    continue;
+                }
+            }
+            conn.execute(
+                "UPDATE library_files SET dest = ?6, size = NULL, extracted_to = ?6
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND dest = ?5",
+                params![site, service, creator_id, post_id, v, folder],
+            )?;
+            log::info!("deleted {v} after extracting it to {folder}");
+        }
+        Ok(true)
+    }
+
     /// Archive name -> the password that opened it, for a post's archives.
     pub fn archive_passwords_of_post(
         &self,
@@ -1710,7 +1759,7 @@ impl Core {
         post_id: &str,
     ) -> Result<Vec<LocalFile>> {
         let mut st = conn.prepare_cached(
-            "SELECT id, url, name, dest, size, sha256, quality, original_url FROM library_files
+            "SELECT id, url, name, dest, size, sha256, quality, original_url, extracted_to FROM library_files
              WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 ORDER BY quality IS NOT NULL, id",
         )?;
         let rows = st.query_map(params![site.as_str(), service, creator_id, post_id], |r| {
@@ -1723,6 +1772,7 @@ impl Core {
                 sha256: r.get(5)?,
                 quality: r.get(6)?,
                 original_url: r.get(7)?,
+                extracted_to: r.get(8)?,
             })
         })?;
         let mut out = Vec::new();
@@ -2508,9 +2558,9 @@ impl Core {
     }
 
     /// `stashddl://` link files: `<post id>` in the post folder and
-    /// `<creator id>` in the creator folder, opening them in the app.
+    /// `<creator name>` in the creator folder, opening them in the app.
     fn write_link_files(&self, post: &Post, creator_name: &str, pp: &paths::PostPaths) {
-        use crate::deeplink::{creator_link, post_link, write_link_file};
+        use crate::deeplink::{creator_link, post_link, write_link_file, write_link_file_renamed};
         let title = if post.title.trim().is_empty() {
             post.id.clone()
         } else {
@@ -2523,20 +2573,26 @@ impl Core {
         } else {
             creator_name
         };
-        for (dir, stem, url, title) in [
-            (&pp.post_dir, &post.id, &p, title.as_str()),
-            (&pp.creator_dir, &post.creator_id, &c, name),
-        ] {
-            if let Err(e) = write_link_file(dir, stem, url, title) {
-                log::warn!("could not write link file in {}: {e}", dir.display());
-            }
+        if let Err(e) = write_link_file(&pp.post_dir, &post.id, &p, &title) {
+            log::warn!(
+                "could not write link file in {}: {e}",
+                pp.post_dir.display()
+            );
+        }
+        // The creator's link is named after them (it used to be the id).
+        if let Err(e) = write_link_file_renamed(&pp.creator_dir, &post.creator_id, name, &c, name) {
+            log::warn!(
+                "could not write link file in {}: {e}",
+                pp.creator_dir.display()
+            );
         }
     }
 
     /// One-time pass: link files for posts downloaded before link files
     /// existed, next to the files already on disk. Returns posts handled.
     pub fn backfill_link_files(&self) -> Result<usize> {
-        const KEY: &str = "linkfiles.backfilled";
+        // v2: creator links named after the creator instead of their id.
+        const KEY: &str = "linkfiles.backfilled.v2";
         let s = self.settings();
         if !s.write_link_files || self.db.get_setting(KEY)?.is_some() {
             return Ok(0);
@@ -2579,7 +2635,15 @@ impl Core {
             let _ = crate::deeplink::write_link_file(post_dir, &post_id, &link, &title);
             if let Some(cd) = creator_dir {
                 let link = crate::deeplink::creator_link(site, &service, &creator_id);
-                let _ = crate::deeplink::write_link_file(cd, &creator_id, &link, &creator_id);
+                let name = self
+                    .local_creator(site, &service, &creator_id)
+                    .ok()
+                    .flatten()
+                    .map(|c| c.name)
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| creator_id.clone());
+                let _ =
+                    crate::deeplink::write_link_file_renamed(cd, &creator_id, &name, &link, &name);
             }
             n += 1;
         }
@@ -4589,6 +4653,8 @@ impl Core {
 /// when known).
 pub fn library_file_ok(dest: &str, size: Option<i64>) -> bool {
     match std::fs::metadata(dest) {
+        // An archive deleted after extracting: its folder stands in for it.
+        Ok(m) if m.is_dir() => true,
         Ok(m) if m.is_file() => match size {
             Some(sz) if sz > 0 => m.len() as i64 == sz,
             _ => m.len() > 0,

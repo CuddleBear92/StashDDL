@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -89,6 +89,11 @@ impl Db {
                     "ALTER TABLE creator_prefs ADD COLUMN skip_redgifs_copies INTEGER NOT NULL DEFAULT 0",
                 )?;
             }
+        }
+        if version < 6 {
+            // v6: library_files.extracted_to, the folder an archive was
+            // extracted into (also its `dest` once the archive is deleted).
+            add_column_if_missing(&conn, "library_files", "extracted_to")?;
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;

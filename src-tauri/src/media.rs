@@ -77,8 +77,14 @@ pub fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
     (start <= end && start < len).then_some((start, end))
 }
 
-/// Path of a library file (by library id), if it is still on disk.
+/// Path of a library file (by library id), if it is still on disk as a file.
 pub fn dest_for_id(core: &Core, id: i64) -> Option<String> {
+    library_path(core, id).filter(|d| Path::new(d).is_file())
+}
+
+/// Path of a library entry that is still on disk: a file, or the folder of
+/// an archive deleted after extracting.
+pub fn library_path(core: &Core, id: i64) -> Option<String> {
     let conn = core.db.conn().ok()?;
     let (dest, size): (String, Option<i64>) = conn
         .query_row(

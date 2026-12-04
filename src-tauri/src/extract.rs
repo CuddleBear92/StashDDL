@@ -19,6 +19,8 @@ pub enum Outcome {
         dest: String,
         files: usize,
         password: Option<String>,
+        /// The archive was deleted afterwards (Settings).
+        archive_deleted: bool,
     },
     /// Encrypted, and none of the passwords tried worked.
     NeedsPassword { tried: usize },
@@ -128,6 +130,57 @@ pub fn is_archive(path: &Path) -> bool {
     kind_of(path).is_some()
 }
 
+/// Every file of the archive `path` belongs to: the other volumes of a
+/// split RAR (`x.part01.rar`…, `x.rar` + `x.r00`…) or 7z (`x.7z.001`…), or
+/// just `path`.
+pub fn volumes(path: &Path) -> Vec<PathBuf> {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
+        return vec![path.to_path_buf()];
+    };
+    let dir = path.parent().unwrap_or(Path::new("."));
+    // The set's common start, and what may follow it.
+    let (stem, is_member): (String, fn(&str) -> bool) = if let Some(i) = name.rfind(".part") {
+        if name.ends_with(".rar") {
+            (name[..i].to_string(), |rest: &str| {
+                rest.strip_prefix(".part")
+                    .and_then(|r| r.strip_suffix(".rar"))
+                    .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+            })
+        } else {
+            return vec![path.to_path_buf()];
+        }
+    } else if let Some(i) = name.find(".7z.") {
+        (name[..i].to_string(), |rest: &str| {
+            rest.strip_prefix(".7z.")
+                .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+        })
+    } else if name.ends_with(".rar") || is_old_rar_volume(&name) {
+        (name[..name.len() - 4].to_string(), |rest: &str| {
+            rest == ".rar"
+                || (rest.len() == 4
+                    && rest.starts_with(".r")
+                    && rest[2..].chars().all(|c| c.is_ascii_digit()))
+        })
+    } else {
+        return vec![path.to_path_buf()];
+    };
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            n.strip_prefix(stem.as_str()).is_some_and(is_member)
+        })
+        .map(|e| e.path())
+        .collect();
+    if out.is_empty() {
+        out.push(path.to_path_buf());
+    }
+    out.sort();
+    out
+}
+
 /// The folder an earlier extraction of `archive` went into, if it is there.
 pub fn extracted_folder(archive: &Path) -> Option<PathBuf> {
     let archive = match kind_of(archive)? {
@@ -171,6 +224,7 @@ pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
                     dest: dest.to_string_lossy().into_owned(),
                     files,
                     password: pw.map(str::to_string),
+                    archive_deleted: false,
                 });
             }
             Ok(Attempt::BadPassword) => {}
@@ -346,6 +400,7 @@ mod tests {
                 dest,
                 files,
                 password,
+                ..
             } => {
                 assert_eq!(password.as_deref(), Some("feeltheglamourinpink"));
                 assert_eq!(files, 2);

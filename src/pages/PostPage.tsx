@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ask } from "../lib/ask";
-import { ArchiveGlyph, FileIcon } from "../components/FileIcon";
+import { ArchiveGlyph, FileIcon, FolderGlyph } from "../components/FileIcon";
 import { SITE_LABELS } from "../lib/site";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useBackspace } from "../lib/useBackspace";
@@ -331,6 +331,34 @@ export function PostPage() {
 
   const tile = (g: FileGroup, i: number) => {
     const f = g.file;
+    // An extracted archive: its folder, opened with one click.
+    const folder = g.local && isArchiveName(g.local.name) ? g.local.extractedTo : null;
+    if (folder) {
+      const deleted = g.local!.dest === folder;
+      return (
+        <button
+          key={f.url}
+          className="gallery-item extracted-folder"
+          onClick={() => api.openExtractedFolder(g.local!.id).catch((e) => notify(String(e), "err"))}
+          title={`Open the folder it was extracted into:\n${folder}`}
+        >
+          <div className="thumb">
+            <span className="file-icon file-glyph archive">
+              <FolderGlyph size={60} />
+              <span className="file-ext">{deleted ? "EXTRACTED" : "EXTRACTED · ZIP KEPT"}</span>
+            </span>
+          </div>
+          {sourceBadge(g)}
+          <span className="badge ok local-badge">✓ local</span>
+          <div className="gallery-caption">
+            <span className="ellipsis" title={f.name}>
+              {f.name}
+            </span>
+            <span className="muted small">Open folder</span>
+          </div>
+        </button>
+      );
+    }
     return (
       <button
         key={f.url}
@@ -526,7 +554,7 @@ export function PostPage() {
             overlap={archiveLinks.data?.archives ?? []}
             postLink={postLink}
             onDeleted={refreshFiles}
-            onExtracted={() => archiveLinks.refetch()}
+            onExtracted={refreshFiles}
           />
 
           <PostBody html={html} text={p.text} site={site} creatorId={creatorId} />
@@ -689,7 +717,7 @@ function Archives({
       if (r.status === "done") {
         setDone((d) => ({ ...d, [f.id]: r.dest }));
         onExtracted();
-        notify(`Extracted ${r.files} files${r.password ? " (password from the post)" : ""}`);
+        notify(`Extracted ${r.files} files${r.password ? " (with the password)" : ""}${r.archiveDeleted ? " and deleted the archive" : ""}`);
       } else {
         const pw = window.prompt(
           r.tried
@@ -709,6 +737,9 @@ function Archives({
       <h3>Archives</h3>
       {files.map((f) => {
         const o = overlap.find((x) => x.archiveId === f.id);
+        const folder = f.extractedTo ?? done[f.id] ?? null;
+        // Deleted after extracting: only its folder is left.
+        const gone = !!f.extractedTo && f.dest === f.extractedTo;
         return (
         <div key={f.id} className="archive-entry">
         <div className="row between gap archive-row">
@@ -717,8 +748,10 @@ function Archives({
               <ArchiveGlyph />
             </span>{" "}
             {f.name} {f.size ? <span className="muted small">· {formatBytes(f.size)}</span> : null}
+            {gone && <span className="muted small"> · deleted after extracting</span>}
           </span>
           <span className="row gap">
+            {!gone && (
             <button
               className="btn small ghost danger-text"
               title="Delete from disk and never download it again"
@@ -736,20 +769,28 @@ function Archives({
             >
               Delete
             </button>
-            {done[f.id] && (
-              <button className="btn small ghost" onClick={() => revealItemInDir(done[f.id])}>
-                Show folder
+            )}
+            {folder && (
+              <button
+                className="btn small ghost"
+                onClick={() =>
+                  (f.extractedTo ? api.openExtractedFolder(f.id) : revealItemInDir(folder)).catch((e) => notify(String(e), "err"))
+                }
+              >
+                Open folder
               </button>
             )}
+            {!gone && (
             <button className="btn small" disabled={busy !== null} onClick={() => run(f)}>
               {busy === f.id ? (
                 <>
                   <span className="spinner" /> Extracting…
                 </>
               ) : (
-                "Extract"
+                folder ? "Extract again" : "Extract"
               )}
             </button>
+            )}
           </span>
         </div>
         {o && o.members > 0 && (

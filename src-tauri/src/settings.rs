@@ -73,6 +73,9 @@ pub struct Settings {
     pub site_limits: HashMap<String, SiteLimits>,
     /// Put a `stashddl://` link file in each post and creator folder.
     pub write_link_files: bool,
+    /// Delete an archive once it was extracted (its folder keeps the post
+    /// counted as downloaded). Off by default.
+    pub delete_archives_after_extract: bool,
     /// Download files the post links to on MEGA, Google Drive, catbox,
     /// pixeldrain and Dropbox.
     pub download_external_links: bool,
@@ -150,6 +153,7 @@ impl Default for Settings {
             auto_download_favorite_posts: false,
             site_limits: HashMap::new(),
             write_link_files: true,
+            delete_archives_after_extract: false,
             download_external_links: true,
             skip_lower_resolutions: true,
         }

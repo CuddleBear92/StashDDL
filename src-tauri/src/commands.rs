@@ -194,6 +194,32 @@ pub fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: 
         .map_err(|e| crate::error::Error::other(e.to_string()))
 }
 
+/// Open the folder an archive was extracted into.
+#[tauri::command]
+pub fn open_extracted_folder(
+    app: tauri::AppHandle<crate::core::Rt>,
+    core: S<'_>,
+    id: i64,
+) -> Result<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir: Option<String> = core
+        .db
+        .conn()?
+        .query_row(
+            "SELECT extracted_to FROM library_files WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .ok()
+        .flatten();
+    let dir = dir
+        .filter(|d| std::path::Path::new(d).is_dir())
+        .ok_or(crate::error::Error::NotFound)?;
+    app.opener()
+        .open_path(dir, None::<&str>)
+        .map_err(|e| crate::error::Error::other(e.to_string()))
+}
+
 #[tauri::command]
 pub fn creator_prefs(
     core: S<'_>,
@@ -245,7 +271,7 @@ pub fn open_local_folder(
     id: i64,
 ) -> Result<()> {
     use tauri_plugin_opener::OpenerExt;
-    let dest = crate::media::dest_for_id(&core, id).ok_or(crate::error::Error::NotFound)?;
+    let dest = crate::media::library_path(&core, id).ok_or(crate::error::Error::NotFound)?;
     let dir = std::path::Path::new(&dest)
         .parent()
         .ok_or(crate::error::Error::NotFound)?;
@@ -1068,6 +1094,28 @@ pub async fn extract_archive(
         }
         r => r,
     };
+    // Where it went, and (Settings) delete the archive now that it's out.
+    let result = match result {
+        Ok(crate::extract::Outcome::Done {
+            dest,
+            files,
+            password,
+            ..
+        }) => {
+            let delete = core.settings().delete_archives_after_extract;
+            let archive_deleted = core.after_extract(id, &dest, delete).unwrap_or_else(|e| {
+                log::warn!("after extracting archive {id}: {e}");
+                false
+            });
+            Ok(crate::extract::Outcome::Done {
+                dest,
+                files,
+                password,
+                archive_deleted,
+            })
+        }
+        r => r,
+    };
     // Keep the password that worked, wherever it came from.
     if let Ok(crate::extract::Outcome::Done {
         password: Some(p), ..
@@ -1078,8 +1126,16 @@ pub async fn extract_archive(
         }
     }
     let msg = match &result {
-        Ok(crate::extract::Outcome::Done { files, .. }) => {
-            format!("Extracted {files} files from {name}")
+        Ok(crate::extract::Outcome::Done {
+            files,
+            archive_deleted,
+            ..
+        }) => {
+            if *archive_deleted {
+                format!("Extracted {files} files from {name} and deleted it")
+            } else {
+                format!("Extracted {files} files from {name}")
+            }
         }
         Ok(crate::extract::Outcome::NeedsPassword { .. }) => format!("{name} needs a password"),
         Err(e) => format!("Couldn't extract {name}: {e}"),

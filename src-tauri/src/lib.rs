@@ -168,6 +168,7 @@ pub fn run() {
             commands::set_creator_prefs,
             commands::media_base,
             commands::archive_links,
+            commands::open_extracted_folder,
             commands::storage_info,
             commands::set_portable,
             commands::is_blacklisted,

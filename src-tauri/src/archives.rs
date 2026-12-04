@@ -166,19 +166,21 @@ pub fn post_links(
     post_id: &str,
 ) -> Result<PostArchiveLinks> {
     let conn = core.db.conn()?;
-    let post_files: Vec<(i64, String)> = conn
+    // (id, name, dest): archives are known by name, as `dest` is their
+    // folder once deleted after extracting.
+    let post_files: Vec<(i64, String, String)> = conn
         .prepare(
-            "SELECT id, dest FROM library_files
+            "SELECT id, name, dest FROM library_files
              WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
         )?
         .query_map(params![site, service, creator_id, post_id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?
         .collect::<std::result::Result<_, _>>()?;
     let archives: Vec<(i64, String)> = post_files
         .iter()
-        .filter(|(_, d)| crate::extract::is_archive(Path::new(d)))
-        .cloned()
+        .filter(|(_, n, _)| crate::extract::is_archive(Path::new(n)))
+        .map(|(id, _, d)| (*id, d.clone()))
         .collect();
     drop(conn);
     for (id, dest) in &archives {
@@ -188,14 +190,23 @@ pub fn post_links(
             .prepare_cached("SELECT 1 FROM archive_files WHERE archive_id = ?1 LIMIT 1")?
             .exists([id])?;
         if !indexed {
-            if let Some(folder) = crate::extract::extracted_folder(Path::new(dest)) {
+            let folder = if Path::new(dest).is_dir() {
+                Some(PathBuf::from(dest))
+            } else {
+                crate::extract::extracted_folder(Path::new(dest))
+            };
+            if let Some(folder) = folder {
                 index(core, *id, &folder)?;
             }
         }
     }
     // Files of this post downloaded after an archive was indexed.
-    if let Some((any, _)) = archives.first().or(post_files.first()) {
-        hash_candidates(core, *any, Some(post_id))?;
+    if let Some(any) = archives
+        .first()
+        .map(|a| a.0)
+        .or(post_files.first().map(|f| f.0))
+    {
+        hash_candidates(core, any, Some(post_id))?;
     }
 
     let conn = core.db.conn()?;
@@ -394,6 +405,53 @@ mod tests {
             .post_passwords_for_file(7)
             .unwrap()
             .contains(&"fromsite".to_string()));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn archive_deleted_after_extracting_still_counts_as_downloaded() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-adel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("post/Set")).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(
+            app.handle().clone(),
+            db.clone(),
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        );
+        let conn = db.conn().unwrap();
+        for (id, name) in [(1, "Set.part1.rar"), (2, "Set.part2.rar"), (3, "keep.jpg")] {
+            let dest = tmp.join("post").join(name);
+            std::fs::write(&dest, b"data").unwrap();
+            conn.execute(
+                "INSERT INTO library_files (id, site, service, creator_id, post_id, url, dest, name, size, completed_at)
+                 VALUES (?1, 'pawchive', 'patreon', 'c', 'p', ?2, ?3, ?2, 4, 0)",
+                params![id, name, dest.to_string_lossy()],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let folder = tmp.join("post/Set").to_string_lossy().into_owned();
+        assert!(core.after_extract(1, &folder, true).unwrap());
+        assert!(
+            !tmp.join("post/Set.part1.rar").exists() && !tmp.join("post/Set.part2.rar").exists()
+        );
+        assert!(tmp.join("post/keep.jpg").exists());
+        let local = core
+            .local_files(crate::sites::SiteId::Pawchive, "patreon", "c", "p")
+            .unwrap();
+        assert_eq!(local.len(), 3, "both volumes still count as downloaded");
+        let rar = local.iter().find(|f| f.id == 1).unwrap();
+        assert_eq!(
+            (rar.dest.as_str(), rar.extracted_to.as_deref()),
+            (folder.as_str(), Some(folder.as_str()))
+        );
+        // Not served as a file.
+        assert!(crate::media::dest_for_id(&core, 1).is_none());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
