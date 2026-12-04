@@ -1,6 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, externalHost, type MediaKind } from "../lib/api";
 import { Thumb } from "./Thumb";
 import { notify } from "./Toasts";
@@ -34,9 +35,58 @@ interface Props {
   onDeleted?: (item: ViewerItem) => void;
 }
 
+/**
+ * Full screen for the viewer: the app window goes full screen and the
+ * viewer (which covers the window) fills it. Unlike a video's own full
+ * screen, this lasts while moving to the next file or post, and the arrow
+ * keys keep working. Kept outside the component, which is remounted when
+ * the viewer runs on into another post.
+ */
+let fullscreen = false;
+async function setFullscreen(on: boolean) {
+  if (fullscreen === on) return;
+  fullscreen = on;
+  try {
+    await getCurrentWindow().setFullscreen(on);
+  } catch {
+    fullscreen = false;
+  }
+}
+
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
 export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted }: Props) {
   const f = items[index];
+  const close = () => {
+    void setFullscreen(false);
+    onClose();
+  };
+  const [isFull, setIsFull] = useState(fullscreen);
+  const toggleFull = () => {
+    const on = !fullscreen;
+    void setFullscreen(on).then(() => setIsFull(fullscreen));
+  };
+  // A video's own full-screen button (or double-click) becomes the
+  // viewer's full screen.
+  useEffect(() => {
+    const onChange = () => {
+      const el = document.fullscreenElement;
+      if (el && el.tagName === "VIDEO") {
+        void document.exitFullscreen().catch(() => {});
+        void setFullscreen(true).then(() => setIsFull(fullscreen));
+      }
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    document.addEventListener("webkitfullscreenchange", onChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onChange);
+      document.removeEventListener("webkitfullscreenchange", onChange);
+      // Left without Close (e.g. the post page changed): keep full screen
+      // only if a viewer opens again right away.
+      window.setTimeout(() => {
+        if (fullscreen && !document.querySelector(".viewer")) void setFullscreen(false);
+      }, 1500);
+    };
+  }, []);
   // Links to hosts whose page isn't the file (RedGifs) play from the
   // host's media URL until the file is downloaded.
   const resolve = !!f && f.localId == null && externalHost(f.src) === "RedGifs";
@@ -79,14 +129,27 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
       if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      onClose();
+      close();
     };
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, [onClose]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        // Esc leaves full screen first, then closes.
+        if (fullscreen) {
+          void setFullscreen(false).then(() => setIsFull(false));
+        } else onClose();
+        return;
+      }
+      if ((e.key === "f" || e.key === "F") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const t = e.target as HTMLElement | null;
+        if (t && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
+        e.preventDefault();
+        toggleFull();
+        return;
+      }
       if (e.key === "Delete" && canDelete && !e.repeat) {
         e.preventDefault();
         void remove();
@@ -99,15 +162,28 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
       if (e.key === "ArrowRight") next?.();
       else prev?.();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // Capture phase: before a focused video player takes the arrows for seeking.
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
   });
   if (!f) return null;
   return (
-    <div className="viewer" onClick={onClose}>
+    <div className={`viewer${isFull ? " full" : ""}`} onClick={close}>
       <div className="viewer-stage" onClick={(e) => e.stopPropagation()}>
         {f.kind === "video" ? (
-          src && <video key={src} src={src} controls autoPlay />
+          src && (
+            <video
+              key={src}
+              src={src}
+              controls
+              autoPlay
+              controlsList="nofullscreen"
+              onDoubleClick={(e) => {
+                e.preventDefault();
+                toggleFull();
+              }}
+            />
+          )
         ) : f.kind === "audio" ? (
           <audio key={f.src} src={f.src} controls autoPlay />
         ) : f.kind === "image" ? (
@@ -136,7 +212,10 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
             Delete
           </button>
         )}
-        <button onClick={onClose}>Close</button>
+        <button onClick={toggleFull} title="Full screen (F); ← → keep moving between files and posts">
+          {isFull ? "Exit full screen" : "Full screen"}
+        </button>
+        <button onClick={close}>Close</button>
       </div>
     </div>
   );

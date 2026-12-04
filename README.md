@@ -224,7 +224,9 @@ a location you choose.
   section, and lists stay loaded for a few hours. ← and → move between posts on a post page; with a
   filter on the creator page, they follow the filtered list. In the viewer, ←/→ run
   on into the newer/older post at either end and pass over skipped files (filtered, variants,
-  deleted); a skipped file still opens when you click it. Esc closes it. Posts of one to three pictures or
+  deleted); a skipped file still opens when you click it. Esc closes it. *Full screen* (or F, or a video's
+  own full-screen button or a double-click) puts the viewer full screen, and ←/→ keep moving between
+  files and posts there; Esc leaves full screen first. Posts of one to three pictures or
   videos show them large instead of as small thumbnails, and downloaded posts get an
   **Open folder** button.
 - **Self-updating**: see [Releases and updates](#releases-and-updates).
