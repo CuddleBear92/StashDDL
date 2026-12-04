@@ -16,6 +16,8 @@ export interface ViewerItem {
   dest?: string;
   /** Lower-quality stand-in, e.g. "720p". */
   quality?: string | null;
+  /** Skipped by downloads (filter, lower resolution, …): Prev/Next pass over it. */
+  skipped?: boolean;
 }
 
 interface Props {
@@ -34,10 +36,15 @@ interface Props {
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
 export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted }: Props) {
   const f = items[index];
-  const atStart = index <= 0;
-  const atEnd = index >= items.length - 1;
-  const prev = atStart ? onPrevPost : () => onIndex(index - 1);
-  const next = atEnd ? onNextPost : () => onIndex(index + 1);
+  // The nearest files that aren't skipped, either way.
+  let before = index - 1;
+  while (before >= 0 && items[before]?.skipped) before--;
+  let after = index + 1;
+  while (after < items.length && items[after]?.skipped) after++;
+  const atStart = before < 0;
+  const atEnd = after >= items.length;
+  const prev = atStart ? onPrevPost : () => onIndex(before);
+  const next = atEnd ? onNextPost : () => onIndex(after);
   const canDelete = f?.localId != null && !!onDeleted;
   const remove = async () => {
     if (!f || f.localId == null || !onDeleted) return;
@@ -103,6 +110,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         </button>
         <span className="ellipsis">
           {index + 1} / {items.length} · {f.name}
+          {f.skipped && <span className="badge skip-badge">skipped</span>}
           {f.localId != null ? <span className="badge ok">local</span> : <span className="badge">streaming</span>}
           {f.quality && <span className="badge warn" title="Only a lower-quality version could be downloaded">LQ {f.quality}</span>}
         </span>

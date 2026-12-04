@@ -104,12 +104,16 @@ export function PostPage() {
     }
     return m;
   }, [local.data, post.data?.files]);
+  // Files that won't be downloaded (and aren't on disk): Prev/Next in the
+  // viewer pass over them; clicking one still opens it.
+  const skippedUrls = new Set((p?.skipped ?? []).map((x) => x.url));
   const items: ViewerItem[] = (p?.files ?? []).map((f) => {
     const l = localByUrl.get(f.url);
     return l
       ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality }
-      : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash };
+      : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skippedUrls.has(f.url) };
   });
+  const viewable = items.map((it, i) => (it.skipped ? -1 : i)).filter((i) => i >= 0);
   // What can show a file's picture without a thumbnail: the downloaded
   // copy, or the file itself where the host serves it directly (not MEGA
   // or Google Drive, whose links are pages or encrypted).
@@ -154,15 +158,15 @@ export function PostPage() {
     if (!dir || !p || p.id !== postId) return;
     // Keep going past posts with nothing to view (in the viewer), and past
     // text-only posts when the creator page hides them.
-    const skip = (openViewer && items.length === 0) || (!inList && !!postNav?.skipText && isTextOnly(p));
+    const skip = (openViewer && viewable.length === 0) || (!inList && !!postNav?.skipText && isTextOnly(p));
     const onward = dir === "newer" ? newerId : olderId;
     if (skip && onward) {
       goPost(onward, dir, openViewer);
       return;
     }
-    if (openViewer && items.length) setViewing(dir === "newer" ? items.length - 1 : 0);
+    if (openViewer && viewable.length) setViewing(dir === "newer" ? viewable[viewable.length - 1] : viewable[0]);
     setSp({}, { replace: true, state: location.state });
-  }, [dir, openViewer, p, postId, items.length]);
+  }, [dir, openViewer, p, postId, viewable.length]);
   // ←/→ move between posts here too, as they do in the viewer.
   useEffect(() => {
     if (viewing != null) return;
