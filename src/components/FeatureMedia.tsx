@@ -35,7 +35,9 @@ export function FeatureMedia({ full, thumb, thumbhash, width, height, video, vid
       className="feature-frame"
       style={{
         aspectRatio: `${r}`,
-        width: `min(100%, 1100px, calc(85vh * ${r}))`,
+        // Wide files stop at 720px, tall ones (comics, art) at 75% of the
+        // window height, so two or three fit side by side when there's room.
+        width: `min(720px, calc(75vh * ${r}))`,
         backgroundImage: placeholder ? `url(${placeholder})` : undefined,
       }}
     >
