@@ -438,3 +438,19 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .viewer.full .viewer-stage { padding: 0; }
 .viewer.full .viewer-stage video { max-height: calc(100vh - 56px); max-width: 100vw; }
 .viewer-stage video::-webkit-media-controls-fullscreen-button { display: none; }
+
+/* Creator page: "Skip ▾" dropdown and the three-way download filter. */
+.btn.active-filter { border-color: var(--accent); }
+.skip-menu { width: 320px; }
+.skip-menu hr { border: 0; border-top: 1px solid var(--line); margin: 0; width: 100%; }
+.skip-option { align-items: flex-start; }
+.skip-option input { margin-top: 2px; flex: none; }
+.block { display: block; }
+.segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.segmented button { background: var(--bg-3); border: 0; padding: 6px 12px; cursor: pointer; color: var(--muted); white-space: nowrap; }
+.segmented button + button { border-left: 1px solid var(--line); }
+.segmented button.on { background: var(--accent); color: #fff; }
+.search-wrap { position: relative; display: inline-flex; align-items: center; }
+.toolbar .search { min-width: 0; width: 220px; flex: none; transition: width .15s; padding-right: 28px; }
+.toolbar .search:focus, .toolbar .search.has-value { width: 340px; }
+.search-wrap .search-clear { position: absolute; right: 4px; }

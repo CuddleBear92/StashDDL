@@ -19,6 +19,7 @@ import { refreshCreatorState, useCreatorMenu } from "../components/CreatorMenu";
 import { useQueryClient } from "@tanstack/react-query";
 import { Switch } from "../components/Switch";
 import { FileFilterPanel } from "../components/FileFilterPanel";
+import { SkipMenu } from "../components/SkipMenu";
 import { useTauriEvent } from "../lib/events";
 
 export function CreatorPage() {
@@ -86,11 +87,12 @@ export function CreatorPage() {
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
   });
-  // "Downloaded only": this creator's posts with files on disk, from the
-  // local library (complete list, newest post first).
+  // All posts, "Downloaded" (this creator's posts with files on disk, from
+  // the local library, newest post first) or "Not downloaded" (the site's
+  // list minus posts with files on disk or on their way).
   const [dlParam, setDlParam] = useUrlState("downloaded");
   const downloadedOnly = dlParam === "1";
-  const setDownloadedOnly = (v: boolean) => setDlParam(v ? "1" : "");
+  const notDownloaded = dlParam === "0";
   const libPosts = useInfiniteQuery({
     queryKey: ["creatorLibraryPosts", site, service, creatorId],
     queryFn: ({ pageParam }) => api.creatorLibraryPosts(r, pageParam),
@@ -101,7 +103,7 @@ export function CreatorPage() {
   useTauriEvent("download-status", () => downloadedOnly && qc.invalidateQueries({ queryKey: ["creatorLibraryPosts"] }));
   const libItems = libPosts.data?.pages.flatMap((p) => p.items) ?? [];
   const onlineItems = uniquePages(posts.data?.pages, (p) => p.id);
-  const onlineStates = usePostStates(onlineItems);
+  const { states: onlineStates, checked } = usePostStates(onlineItems);
   const [hideText, setHideText] = usePersistent("hideTextOnly", false);
   const tags = useQuery({
     queryKey: ["creatorTags", site, service, creatorId],
@@ -119,14 +121,23 @@ export function CreatorPage() {
     : onlineItems;
   // Downloaded posts have files on disk by definition, so the filter only
   // applies to the online list.
-  const items = hideText && !downloadedOnly ? shown.filter((p) => !isTextOnly(p)) : shown;
+  // "Not downloaded" also leaves out text-only posts (nothing to download),
+  // and posts whose state is still being looked up.
+  const items = notDownloaded
+    ? shown.slice(0, checked).filter((p) => {
+        const st = onlineStates.get(p.id);
+        return !isTextOnly(p) && (!st || (st.done === 0 && st.queued === 0));
+      })
+    : hideText && !downloadedOnly
+      ? shown.filter((p) => !isTextOnly(p))
+      : shown;
   const states = downloadedOnly
     ? new Map(libItems.filter((lp) => lp.state).map((lp) => [lp.post.id, lp.state!]))
     : onlineStates;
   const active = downloadedOnly ? libPosts : posts;
   // Opened posts move through this same list when it's filtered; with only
   // "Hide text-only" on, through the site's order minus text-only posts.
-  const filtered = !!search || !!mediaType || !!tag || downloadedOnly || dms;
+  const filtered = !!search || !!mediaType || !!tag || downloadedOnly || notDownloaded || dms;
   const postNav: PostNav | undefined = filtered
     ? { ids: items.map((p) => p.id) }
     : hideText
@@ -204,6 +215,25 @@ export function CreatorPage() {
                 📂 Folder
               </button>
             )}
+            <SkipMenu
+              options={[
+                {
+                  label: "Preview GIFs",
+                  hint: "GIFs uploaded to the site when the post also has a video (low-res previews of it)",
+                  checked: prefs.data?.skipPreviewGifs ?? false,
+                  onChange: (v) => setPrefs.mutate({ skipPreviewGifs: v }),
+                },
+                {
+                  label: "RedGifs copies",
+                  hint: "RedGifs videos when the post also has the video elsewhere (MEGA, Drive, the site). Downloaded anyway if that other copy fails.",
+                  checked: prefs.data?.skipRedgifsCopies ?? false,
+                  onChange: (v) => setPrefs.mutate({ skipRedgifsCopies: v }),
+                },
+              ]}
+              filter={savedFilter.data ?? null}
+              filterOpen={showFilter}
+              onFilter={() => setShowFilter(!showFilter)}
+            />
             <button
               className="btn ghost"
               title="More actions"
@@ -234,20 +264,28 @@ export function CreatorPage() {
           }}
           className="row gap"
         >
-          <input className="search" placeholder={dms ? "Search this creator's DMs…" : "Search this creator's posts…"} value={q} onChange={(e) => setQ(e.target.value)} />
-          <button className="btn">Search</button>
-          {search && (
-            <button
-              type="button"
-              className="btn ghost"
-              onClick={() => {
-                setQ("");
-                setSearch("");
-              }}
-            >
-              Clear
-            </button>
-          )}
+          <span className="search-wrap">
+            <input
+              className={`search${q ? " has-value" : ""}${search ? " active-filter" : ""}`}
+              placeholder={dms ? "🔍 Search DMs…" : "🔍 Search posts…"}
+              title="Press Enter to search"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+            {(q || search) && (
+              <button
+                type="button"
+                className="icon-btn search-clear"
+                title="Clear the search"
+                onClick={() => {
+                  setQ("");
+                  setSearch("");
+                }}
+              >
+                ✕
+              </button>
+            )}
+          </span>
         </form>
         {!dms && (tags.data?.length || tag) ? (
           <select
@@ -265,32 +303,6 @@ export function CreatorPage() {
             ))}
           </select>
         ) : null}
-        <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
-        <button
-          className={`btn${savedFilter.data ? " active-filter" : ""}`}
-          onClick={() => setShowFilter(!showFilter)}
-          title={savedFilter.data ? `File filter: ${savedFilter.data}` : "Skip files of this creator by their name (regular expression)"}
-        >
-          {savedFilter.data ? "File filter ✓" : "File filter"}
-        </button>
-        <Switch
-          checked={prefs.data?.skipPreviewGifs ?? false}
-          onChange={(v) => setPrefs.mutate({ skipPreviewGifs: v })}
-          label="Skip preview GIFs"
-          title="For this creator only: don't download GIFs uploaded to the site when the post also has a video (low-res previews of it)"
-        />
-        <Switch
-          checked={prefs.data?.skipRedgifsCopies ?? false}
-          onChange={(v) => setPrefs.mutate({ skipRedgifsCopies: v })}
-          label="Skip RedGifs copies"
-          title="For this creator only: don't download RedGifs videos when the post also has the video elsewhere (MEGA, Drive, the site). If that other copy fails to download, the RedGifs copy is downloaded instead."
-        />
-        <Switch
-          checked={downloadedOnly}
-          onChange={setDownloadedOnly}
-          label="Downloaded only"
-          title="Show only posts with files on disk (complete, partial or lower quality)"
-        />
         {site === "cumst" && !downloadedOnly && (
           <select value={mediaType} onChange={(e) => setMediaType(e.target.value)}>
             <option value="">All media</option>
@@ -298,6 +310,22 @@ export function CreatorPage() {
             <option value="videos">Videos</option>
             <option value="text">Text only</option>
           </select>
+        )}
+        <div className="segmented" role="group" title="Filter by what's on disk">
+          {(
+            [
+              ["", "All"],
+              ["1", "Downloaded"],
+              ["0", "Not downloaded"],
+            ] as const
+          ).map(([v, label]) => (
+            <button key={v} className={dlParam === v ? "on" : ""} onClick={() => setDlParam(v)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {!dlParam && (
+          <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
         )}
       </div>
 
@@ -313,11 +341,22 @@ export function CreatorPage() {
         ))}
       </div>
       {!active.isLoading && items.length === 0 && (
-        <div className="muted pad">{downloadedOnly ? "Nothing from this creator is downloaded yet." : "No posts."}</div>
+        <div className="muted pad">
+          {downloadedOnly
+            ? "Nothing from this creator is downloaded yet."
+            : notDownloaded && !active.hasNextPage
+              ? "Everything here is downloaded."
+              : notDownloaded
+                ? "Looking for posts that aren't downloaded…"
+                : "No posts."}
+        </div>
       )}
       <InfiniteSentinel
         onVisible={() => active.hasNextPage && !active.isFetchingNextPage && active.fetchNextPage()}
         disabled={!active.hasNextPage}
+        // A page that adds nothing visible (filtered out) looks again, so
+        // the list keeps filling while the end of it is on screen.
+        version={active.data?.pages.length}
       />
     </div>
   );
