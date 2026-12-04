@@ -187,6 +187,7 @@ export interface Settings {
   thumbCacheMb: number;
   baseUrls: Record<string, string>;
   autoCheckUpdates: boolean;
+  autoInstallUpdates: boolean;
   disabledSites: string[];
   /** "site:service" pairs */
   hiddenServices: string[];

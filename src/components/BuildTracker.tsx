@@ -1,29 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type BuildRun } from "../lib/api";
-
-/** Asks the update banner to start installing (see UpdateBanner). */
-export const INSTALL_EVENT = "stashddl:install-update";
-
-const ARMED_KEY = "installWhenReady";
-
-function readArmed(): boolean {
-  try {
-    return localStorage.getItem(ARMED_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeArmed(on: boolean) {
-  try {
-    if (on) localStorage.setItem(ARMED_KEY, "1");
-    else localStorage.removeItem(ARMED_KEY);
-  } catch {
-    /* not kept across restarts; fine */
-  }
-}
 
 function minutes(secs: number): string {
   const m = Math.max(1, Math.round(secs / 60));
@@ -46,7 +24,11 @@ export function BuildTracker() {
     refetchInterval: 60_000,
     retry: false,
   });
-  const [armed, setArmed] = useState(readArmed);
+  const armed = settings.data?.autoInstallUpdates ?? false;
+  const setArmed = useMutation({
+    mutationFn: async (on: boolean) => api.saveSettings({ ...(await api.settings()), autoInstallUpdates: on }),
+    onSuccess: (v) => qc.setQueryData(["settings"], v),
+  });
   const [now, setNow] = useState(() => Date.now() / 1000);
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now() / 1000), 5000);
@@ -67,14 +49,8 @@ export function BuildTracker() {
       try {
         const u = await api.checkUpdate();
         qc.setQueryData(["update"], u);
-        if (u.available) {
-          if (readArmed()) {
-            writeArmed(false);
-            setArmed(false);
-            window.dispatchEvent(new Event(INSTALL_EVENT));
-          }
-          return;
-        }
+        // The update banner installs it when the setting is on.
+        if (u.available) return;
       } catch {
         /* try again below */
       }
@@ -95,10 +71,6 @@ export function BuildTracker() {
   const elapsed = running ? Math.max(0, now - run.startedAt) : 0;
   const pct = running && typical ? Math.min(95, (elapsed / typical) * 100) : 0;
   const left = running && typical ? typical - elapsed : null;
-  const toggle = () => {
-    writeArmed(!armed);
-    setArmed(!armed);
-  };
 
   return (
     <div className="build-tracker" title={run.title}>
@@ -124,7 +96,7 @@ export function BuildTracker() {
               : "Almost done…"}
       </div>
       <label className="check small">
-        <input type="checkbox" checked={armed} onChange={toggle} />
+        <input type="checkbox" checked={armed} disabled={setArmed.isPending} onChange={(e) => setArmed.mutate(e.target.checked)} />
         Install as soon as it's ready
       </label>
     </div>

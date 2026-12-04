@@ -46,6 +46,9 @@ pub struct Settings {
     pub base_urls: HashMap<String, String>,
     /// Look for a new release on startup.
     pub auto_check_updates: bool,
+    /// Install a new release by itself as soon as it's published (after
+    /// running downloads finish), e.g. while away from the computer.
+    pub auto_install_updates: bool,
     /// Sites switched off: hidden from the app, followed creators not checked.
     pub disabled_sites: Vec<String>,
     /// "site:service" pairs hidden from search and feeds (e.g. "kemono:discord").
@@ -130,6 +133,7 @@ impl Default for Settings {
             thumb_cache_mb: 2048,
             base_urls: HashMap::new(),
             auto_check_updates: true,
+            auto_install_updates: false,
             disabled_sites: Vec::new(),
             hidden_services: Vec::new(),
             site_order: Vec::new(),

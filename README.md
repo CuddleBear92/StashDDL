@@ -266,6 +266,11 @@ app installs it the moment it's published. The app asks GitHub at most once a mi
 last answer's ETag so unchanged answers don't count against GitHub's 60-an-hour anonymous limit.
 It's switched off along with *Check for new versions automatically*.
 
+*Install new versions as soon as they're ready* (Settings → Updates, also in that sidebar box)
+makes the app update by itself, e.g. while you're away: when a new release is found it's
+downloaded, new downloads are held back, the running ones are allowed to finish, and then it
+installs and restarts. Held and interrupted downloads continue after the restart.
+
 Every push to `main` publishes a numbered release, `v<major>.<minor>.<build>`, where major.minor
 comes from `version` in `src-tauri/tauri.conf.json` and the build number counts up. Bump major.minor
 there when you want a new series. Each release has:

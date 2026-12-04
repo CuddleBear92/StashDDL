@@ -216,6 +216,20 @@ export function SettingsPage() {
           <input type="checkbox" checked={s.autoCheckUpdates} onChange={(e) => set("autoCheckUpdates", e.target.checked)} />
           Check for new versions automatically, and show release builds in progress on GitHub
         </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={s.autoInstallUpdates}
+            disabled={!s.autoCheckUpdates}
+            onChange={(e) => set("autoInstallUpdates", e.target.checked)}
+          />
+          Install new versions as soon as they're ready
+        </label>
+        <p className="muted small">
+          The app then updates by itself, also while you're away: it downloads the new version, lets running downloads
+          finish (no new ones start meanwhile), and restarts. Interrupted downloads resume after the restart. The same
+          switch is in the sidebar while a new version is being built.
+        </p>
         <p className="muted small">
           To check right away, click the version number at the bottom of the sidebar (middle-click it to open the
           GitHub page).
