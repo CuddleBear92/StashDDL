@@ -280,6 +280,28 @@ impl Http {
         }
     }
 
+    /// GET a page as text (HTML), cached like `get_json`.
+    pub async fn get_text(&self, site: SiteId, url: &str, ttl: Duration) -> Result<String> {
+        let key = format!("{}|{}|{}", site.as_str(), self.has_session(site) as u8, url);
+        let cached = self.db.cache_get(&key)?;
+        if let Some((body, fetched)) = &cached {
+            if now() - fetched < ttl.as_secs() as i64 {
+                return Ok(String::from_utf8_lossy(body).into_owned());
+            }
+        }
+        match self.fetch_bytes(site, url).await {
+            Ok(bytes) => {
+                self.db.cache_put(&key, &bytes)?;
+                Ok(String::from_utf8_lossy(&bytes).into_owned())
+            }
+            Err(e @ Error::Http(_)) => match cached {
+                Some((body, _)) => Ok(String::from_utf8_lossy(&body).into_owned()),
+                None => Err(e),
+            },
+            Err(e) => Err(e),
+        }
+    }
+
     async fn fetch_bytes(&self, site: SiteId, url: &str) -> Result<Vec<u8>> {
         let r = self.api(site, Method::GET, url, None).await?;
         Ok(r.bytes().await?.to_vec())

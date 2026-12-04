@@ -998,13 +998,15 @@ pub async fn extract_archive(
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
         .collect();
-    for p in core.post_passwords_for_file(id)? {
+    // The password the site keeps for this very archive (Kemono/Coomer's
+    // file API, or what users entered on Pawchive) is tried before the
+    // ones read from the post's text.
+    if let Some(p) = core.site_archive_password(id).await {
         if !passwords.contains(&p) {
             passwords.push(p);
         }
     }
-    // Kemono/Coomer may know the password too (one request, cached a day).
-    if let Some(p) = core.site_archive_password(id).await {
+    for p in core.post_passwords_for_file(id)? {
         if !passwords.contains(&p) {
             passwords.push(p);
         }

@@ -8,7 +8,7 @@ use regex::Regex;
 /// Words that introduce a password, in the languages creators commonly use.
 static LABEL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:^|[^\p{L}])(?:(?:zip|rar|7z|archive|file|download|unzip|extraction)\s+)?(password|passwort|passcode|passwd|pwd|pw|pass|contraseña|contrasena|senha|mot de passe|пароль|パスワード|解凍パス|パス|密码|密碼|解压码|解壓碼|비밀번호|암호)(?:\s+is)?\s*([:：=]|-|–|—)?\s*(.*)$",
+        r"(?i)(?:^|[^\p{L}])(?:(?:zip|rar|7z|archive|file|download|unzip|extraction)\s+)?(passwords?|passwort|passcode|passwd|pwd|pw|pass|contraseña|contrasena|senha|mot de passe|пароль|パスワード|解凍パス|パス|密码|密碼|解压码|解壓碼|비밀번호|암호)(?:\s+is)?\s*([:：=]|-|–|—)?\s*(.*)$",
     )
     .unwrap()
 });
@@ -108,7 +108,80 @@ fn clean(value: &str) -> Option<String> {
 }
 
 /// Passwords found in a post (HTML preferred, plain text otherwise).
-pub fn find(html: Option<&str>, text: &str) -> Vec<String> {
+/// Labels a line of several passwords can use: the archive names without
+/// their extension ("Main Set" for "Main Set.zip"), and their parts.
+fn labels_from(file_names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in file_names {
+        if !crate::extract::is_archive(std::path::Path::new(n)) {
+            continue;
+        }
+        let stem = n.rsplit_once('.').map_or(n.as_str(), |(a, _)| a);
+        let stem = stem.split(".part").next().unwrap_or(stem);
+        let mut cands = vec![stem.to_string(), stem.replace(['_', '-'], " ")];
+        cands.extend(stem.split(['_', '-', ' ']).map(str::to_string));
+        for c in cands {
+            let c = c.trim().to_lowercase();
+            if c.len() >= 3 && !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    }
+    // Longest first, so "main set" wins over "set".
+    out.sort_by_key(|l| std::cmp::Reverse(l.len()));
+    out
+}
+
+/// "Main Set: abcBonus: def" (labels glued to the previous value when the
+/// post lost its line breaks) -> ["abc", "def"]. A label is an archive's
+/// name, or failing that a capitalised word right before the colon.
+fn split_labeled(line: &str, labels: &[String]) -> Vec<String> {
+    static TAIL_WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[A-Z][A-Za-z0-9]*(?: [A-Z][A-Za-z0-9]*)*$").unwrap());
+    let segs: Vec<&str> = line.split([':', '：']).collect();
+    if segs.len() < 2 {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    for (i, seg) in segs.iter().enumerate().skip(1) {
+        let mut v = seg.trim().to_string();
+        if i < segs.len() - 1 {
+            // Strip the next value's label off the end.
+            let lower = v.to_lowercase();
+            if let Some(l) = labels
+                .iter()
+                .find(|l| lower.ends_with(l.as_str()) && lower.len() > l.len())
+            {
+                v.truncate(v.len() - l.len());
+            } else if let Some(m) = TAIL_WORD.find(&v) {
+                if m.start() > 0 {
+                    v.truncate(m.start());
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+        }
+        if let Some(p) = clean(&v) {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// "Label: value" with a short label, as in a list of passwords.
+fn is_labeled(line: &str) -> bool {
+    static L: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^:：]{1,40}[:：]\s+\S").unwrap());
+    L.is_match(line)
+}
+
+/// Passwords in a post's text. `file_names` (the post's files) help to
+/// split a line like "Main Set: abcBonus: def" that names the archives.
+pub fn find(html: Option<&str>, text: &str, file_names: &[String]) -> Vec<String> {
+    let labels = labels_from(file_names);
     let body = match html {
         Some(h) if !h.trim().is_empty() => html_to_text(h),
         _ => text.to_string(),
@@ -127,6 +200,33 @@ pub fn find(html: Option<&str>, text: &str) -> Vec<String> {
             continue;
         }
         let rest = c[3].trim();
+        // Several passwords, one per archive: "Main: abc" lines after the
+        // label, or "Main: abc Bonus: def" after it on the same line.
+        let listed: Vec<&str> = if rest.is_empty() && has_sep {
+            lines[i + 1..]
+                .iter()
+                .filter(|l| !l.is_empty())
+                .take(8)
+                .take_while(|l| is_labeled(l))
+                .copied()
+                .collect()
+        } else if is_labeled(rest) {
+            vec![rest]
+        } else {
+            vec![]
+        };
+        let mut found_listed = false;
+        for l in listed {
+            for p in split_labeled(l, &labels) {
+                found_listed = true;
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        if found_listed {
+            continue;
+        }
         let value = if rest.is_empty() && has_sep {
             // "Password:" on its own line, the password on the next one.
             lines[i + 1..]
@@ -155,32 +255,72 @@ mod tests {
     #[test]
     fn finds_passwords() {
         let html = "<p>And here it is!</p><p><strong>Password:</strong> feeltheglamourinpink</p><p>I create all my zip files with 7zip. So if you get an error and it won't open, install 7zip and unzip it through that.</p>";
-        assert_eq!(find(Some(html), ""), vec!["feeltheglamourinpink"]);
-        assert_eq!(find(None, "Password is: hunter2"), vec!["hunter2"]);
-        assert_eq!(find(None, "The password is Abc-123"), vec!["Abc-123"]);
-        assert_eq!(find(None, "pw: x9y8\nPW: x9y8"), vec!["x9y8"]);
-        assert_eq!(find(None, "Password:\n\n  \"s3cret!\""), vec!["s3cret!"]);
-        assert_eq!(find(None, "パスワード：ねこ123"), vec!["ねこ123"]);
+        assert_eq!(find(Some(html), "", &[]), vec!["feeltheglamourinpink"]);
+        assert_eq!(find(None, "Password is: hunter2", &[]), vec!["hunter2"]);
+        assert_eq!(find(None, "The password is Abc-123", &[]), vec!["Abc-123"]);
+        assert_eq!(find(None, "pw: x9y8\nPW: x9y8", &[]), vec!["x9y8"]);
+        assert_eq!(
+            find(None, "Password:\n\n  \"s3cret!\"", &[]),
+            vec!["s3cret!"]
+        );
+        assert_eq!(find(None, "パスワード：ねこ123", &[]), vec!["ねこ123"]);
         assert_eq!(
             find(
                 None,
-                "ZIP password - lewd2024 (case sensitive, enjoy everyone!)"
+                "ZIP password - lewd2024 (case sensitive, enjoy everyone!)",
+                &[]
             ),
             vec!["lewd2024"]
         );
         assert_eq!(
-            find(None, "RAR Password = 【secretkey】"),
+            find(None, "RAR Password = 【secretkey】", &[]),
             vec!["secretkey"]
         );
     }
 
     #[test]
+    fn several_passwords_one_per_archive() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Line break lost on the site: the labels are the zips' names.
+        let html = "<p><strong>Passwords:</strong></p><p>Main Set: simplythebreastBonus: breasterthanalltherest</p>";
+        assert_eq!(
+            find(
+                Some(html),
+                "",
+                &names(&["Main Set.zip", "Bonus.zip", "a.jpg"])
+            ),
+            vec!["simplythebreast", "breasterthanalltherest"]
+        );
+        // The same without the file names: a capitalised word before a colon.
+        assert_eq!(
+            find(Some(html), "", &[]),
+            vec!["simplythebreast", "breasterthanalltherest"]
+        );
+        assert_eq!(
+            find(None, "Passwords:\nMain: abc123\nBonus: def456\nEnjoy!", &[]),
+            vec!["abc123", "def456"]
+        );
+        assert_eq!(
+            find(None, "Passwords: bouncebouncebounce", &[]),
+            vec!["bouncebouncebounce"]
+        );
+        assert_eq!(
+            find(
+                None,
+                "Password: TPATB3_Bonus: xyz",
+                &names(&["TPATB3_Bonus.zip"])
+            ),
+            vec!["xyz"]
+        );
+    }
+
+    #[test]
     fn ignores_prose() {
-        assert!(find(None, "Password will be posted on Discord").is_empty());
-        assert!(find(None, "I'll pass the time drawing").is_empty());
-        assert!(find(None, "The password for patrons is in the next post").is_empty());
-        assert!(find(None, "Compass: north").is_empty());
-        assert!(find(None, "No password this time").is_empty());
-        assert!(find(None, "Password: https://example.com/howto").is_empty());
+        assert!(find(None, "Password will be posted on Discord", &[]).is_empty());
+        assert!(find(None, "I'll pass the time drawing", &[]).is_empty());
+        assert!(find(None, "The password for patrons is in the next post", &[]).is_empty());
+        assert!(find(None, "Compass: north", &[]).is_empty());
+        assert!(find(None, "No password this time", &[]).is_empty());
+        assert!(find(None, "Password: https://example.com/howto", &[]).is_empty());
     }
 }

@@ -1556,6 +1556,33 @@ mod creator_sync {
     }
 }
 
+mod pawchive_archive_passwords {
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::sites::SiteId;
+
+    /// Passwords users entered on Pawchive are on the post page, per archive.
+    #[tokio::test]
+    #[ignore]
+    async fn read_from_the_post_page() {
+        let path = std::env::temp_dir().join(format!("sddl-pap-{}.db", std::process::id()));
+        let http = Http::new(Db::open(&path).unwrap()).unwrap();
+        let m = crate::sites::kemono::page_archive_passwords(
+            &http,
+            SiteId::Pawchive,
+            "patreon",
+            "11221479",
+            "154892187",
+        )
+        .await
+        .unwrap();
+        println!("{m:?}");
+        assert_eq!(m.len(), 2);
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
 mod kemono_inline {
     use crate::db::Db;
     use crate::http::Http;

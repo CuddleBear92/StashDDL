@@ -1209,7 +1209,8 @@ impl Core {
     /// Passwords from the post text, and files the post links to on other
     /// hosts (MEGA, Google Drive, ...) added to its file list.
     pub async fn add_post_extras(&self, p: &mut Post) {
-        p.passwords = crate::passwords::find(p.html.as_deref(), &p.text);
+        let names: Vec<String> = p.files.iter().map(|f| f.name.clone()).collect();
+        p.passwords = crate::passwords::find(p.html.as_deref(), &p.text, &names);
         if !self.settings().download_external_links {
             return;
         }
@@ -1239,21 +1240,35 @@ impl Core {
     /// Passwords written in the post a downloaded file belongs to.
     /// The password Kemono/Coomer keep for a downloaded archive, by its hash.
     pub async fn site_archive_password(&self, library_id: i64) -> Option<String> {
-        let (site, url, sha): (String, String, Option<String>) = self
+        type Row = (String, String, String, String, String, Option<String>);
+        let (site, service, creator_id, post_id, url, sha): Row = self
             .db
             .conn()
             .ok()?
             .query_row(
-                "SELECT site, url, sha256 FROM library_files WHERE id = ?1",
+                "SELECT site, service, creator_id, post_id, url, sha256 FROM library_files WHERE id = ?1",
                 [library_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .ok()?;
         let site = SiteId::parse(&site).ok()?;
+        let hash = kemono::sha_from_path(&url).or(sha)?.to_ascii_lowercase();
+        if site == SiteId::Pawchive {
+            // Passwords users entered on the site, per archive.
+            return kemono::page_archive_passwords(
+                &self.http,
+                site,
+                &service,
+                &creator_id,
+                &post_id,
+            )
+            .await
+            .ok()?
+            .remove(&hash);
+        }
         if !matches!(site, SiteId::Kemono | SiteId::Coomer) {
             return None;
         }
-        let hash = sha.or_else(|| kemono::sha_from_path(&url))?;
         kemono::archive_password(&self.http, site, &hash)
             .await
             .ok()
@@ -1282,7 +1297,8 @@ impl Core {
         };
         if let Ok(site) = SiteId::parse(&site) {
             if let Some(p) = Self::cached_post_on(&conn, site, &service, &creator_id, &post_id)? {
-                add(crate::passwords::find(p.html.as_deref(), &p.text));
+                let names: Vec<String> = p.files.iter().map(|f| f.name.clone()).collect();
+                add(crate::passwords::find(p.html.as_deref(), &p.text, &names));
                 add(p.passwords);
             }
         }
@@ -2491,7 +2507,8 @@ impl Core {
         let s = self.settings();
         let iso = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|d| d.to_rfc3339());
         // Archive passwords, kept here too so they survive without the app's database.
-        let mut passwords = crate::passwords::find(post.html.as_deref(), &post.text);
+        let names: Vec<String> = post.files.iter().map(|f| f.name.clone()).collect();
+        let mut passwords = crate::passwords::find(post.html.as_deref(), &post.text, &names);
         for pw in &post.passwords {
             if !passwords.contains(pw) {
                 passwords.push(pw.clone());

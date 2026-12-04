@@ -12,8 +12,10 @@
 //! Files: {base}/data{path} (302 to an nX. file server).
 //! Thumbnails: https://img.{host}/thumbnail/data{path}
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
+
+use regex::Regex;
 use std::time::Duration;
 
 use reqwest::Method;
@@ -41,6 +43,56 @@ pub async fn archive_password(http: &Http, site: SiteId, sha256: &str) -> Result
     Ok(s(&v, "password")
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty()))
+}
+
+/// Archive passwords users entered on Pawchive's website for a post's
+/// files (sha256 -> password). The API doesn't have them; the post page
+/// lists each archive as `<li data-archive="<sha>" data-archive-password="…">`.
+pub async fn page_archive_passwords(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    creator_id: &str,
+    post_id: &str,
+) -> Result<HashMap<String, String>> {
+    let url = format!(
+        "{}/{}/user/{}/post/{}",
+        http.base(site),
+        enc(service),
+        enc(creator_id),
+        enc(post_id)
+    );
+    // Short cache: passwords get added on the site after the fact.
+    let html = http.get_text(site, &url, Duration::from_secs(600)).await?;
+    Ok(parse_archive_passwords(&html))
+}
+
+pub(crate) fn parse_archive_passwords(html: &str) -> HashMap<String, String> {
+    static LI: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"<li\b[^>]*\bdata-archive="[^"]*"[^>]*>"#).unwrap());
+    static HASH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"\bdata-archive="([0-9a-fA-F]{64})""#).unwrap());
+    static PW: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"\bdata-archive-password="([^"]*)""#).unwrap());
+    let mut out = HashMap::new();
+    for tag in LI.find_iter(html) {
+        let tag = tag.as_str();
+        let (Some(h), Some(p)) = (HASH.captures(tag), PW.captures(tag)) else {
+            continue;
+        };
+        let pw = p[1]
+            .replace("&quot;", "\"")
+            .replace("&#34;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&");
+        if !pw.trim().is_empty() {
+            out.insert(h[1].to_ascii_lowercase(), pw);
+        }
+    }
+    out
 }
 
 fn enc(s: &str) -> String {
@@ -718,6 +770,24 @@ pub async fn lookup_post(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn archive_passwords_from_the_post_page() {
+        let html = r#"<ul class="post__attachments" data-archive-locks="/x">
+          <li class="post__attachment" data-archive="4463E92271F36113DD83FA2848F13A4889437E56835F4AFBD010AF46372AAE17" data-archive-testable="1" data-archive-password="breast&amp;er">
+          <li class="post__attachment" data-archive="4f0dc9efd279fe45a977a1e83df89ef52eacbb93ba2ca5b26380c41cf63fa91a" data-archive-testable="1">
+          <li data-archive-password="simply" data-archive="306b12d11ed4118fb5389342350223847dfd2d113fc318069a187608b03ddeb9">"#;
+        let m = super::parse_archive_passwords(html);
+        assert_eq!(m.len(), 2);
+        assert_eq!(
+            m["4463e92271f36113dd83fa2848f13a4889437e56835f4afbd010af46372aae17"],
+            "breast&er"
+        );
+        assert_eq!(
+            m["306b12d11ed4118fb5389342350223847dfd2d113fc318069a187608b03ddeb9"],
+            "simply"
+        );
+    }
+
     #[test]
     fn images_in_the_post_text_are_files() {
         use crate::db::Db;
