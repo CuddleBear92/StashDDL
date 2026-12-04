@@ -16,6 +16,10 @@ interface Props {
   play?: boolean;
   /** Badges drawn over the corner. */
   children?: React.ReactNode;
+  /** Width in px set by a row layout (else sized by itself). */
+  frameWidth?: number;
+  /** The picture's width / height, once known. */
+  onRatio?: (r: number) => void;
 }
 
 /**
@@ -23,8 +27,12 @@ interface Props {
  * image over it once loaded, in a frame shaped like the picture and no taller
  * than the window.
  */
-export function FeatureMedia({ full, thumb, thumbhash, width, height, video, videoSrc, play, children }: Props) {
-  const [ratio, setRatio] = useState<number | null>(width && height ? width / height : null);
+export function FeatureMedia({ full, thumb, thumbhash, width, height, video, videoSrc, play, children, frameWidth, onRatio }: Props) {
+  const [ratio, setRatioState] = useState<number | null>(width && height ? width / height : null);
+  const setRatio = (r: number) => {
+    setRatioState(r);
+    onRatio?.(r);
+  };
   const [fullLoaded, setFullLoaded] = useState(false);
   const [thumbFailed, setThumbFailed] = useState(false);
   const placeholder = thumbhashUrl(thumbhash);
@@ -40,7 +48,7 @@ export function FeatureMedia({ full, thumb, thumbhash, width, height, video, vid
         aspectRatio: `${r}`,
         // Wide files stop at 720px, tall ones (comics, art) at 75% of the
         // window height, so two or three fit side by side when there's room.
-        width: `min(720px, calc(75vh * ${r}))`,
+        width: frameWidth != null ? `${frameWidth}px` : `min(720px, calc(75vh * ${r}))`,
         backgroundImage: placeholder ? `url(${placeholder})` : undefined,
       }}
     >

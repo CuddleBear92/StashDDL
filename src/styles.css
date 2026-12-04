@@ -195,6 +195,9 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .viewer-stage video { max-width: 100%; max-height: calc(100vh - 100px); }
 .viewer-stage audio { width: min(600px, 100%); }
 /* Posts with only a few pictures/videos: shown large, side by side when they fit. */
+.feature.justified { display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; }
+.feature-row { display: flex; justify-content: center; }
+.feature-row .feature-item { flex: none; }
 .feature { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 12px; margin-bottom: 20px; }
 .feature-item { position: relative; flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 0; border: 0; background: none; display: flex; justify-content: center; cursor: zoom-in; }
 .feature-item:hover .feature-frame { border-color: var(--accent); }

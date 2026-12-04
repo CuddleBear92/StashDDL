@@ -11,6 +11,7 @@ import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOn
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
+import { JustifiedRows } from "../components/JustifiedRows";
 import { useTauriEvent } from "../lib/events";
 import { sanitizePostHtml } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
@@ -92,6 +93,9 @@ export function PostPage() {
   const info = useSite(site);
   const nav = useNavigate();
   const [viewing, setViewing] = useState<number | null>(null);
+  // Shapes of large previews learned from the pictures themselves (when the
+  // site gave no size), for the row layout.
+  const [learnedRatio, setLearnedRatio] = useState<Record<string, number>>({});
 
   // Backspace leaves the post: back to wherever the user came from (usually
   // the creator page), or to the creator page when opened directly.
@@ -460,22 +464,32 @@ export function PostPage() {
           </header>
 
           {featured && (
-            <div className="feature">
-              {wanted.map((g, i) => (
-                <button
-                  key={g.file.url}
-                  className={`feature-item kind-${g.file.kind}`}
-                  onClick={() => setViewing(i)}
-                  title={g.file.name}
-                >
-                  <FeaturedFile f={thumbFile(g)} src={previewSrc(g)} play={!!g.local && g.file.kind === "video"}>
-                    {sourceBadge(g)}
-                    {archiveBadge(g)}
-                    {g.local && <span className="badge ok local-badge">✓ local</span>}
-                  </FeaturedFile>
-                </button>
-              ))}
-            </div>
+            <JustifiedRows
+              ratios={wanted.map((g, i) => learnedRatio[`${postId}:${i}`] ?? fileRatio(thumbFile(g)))}
+              render={(i, width) => {
+                const g = wanted[i];
+                return (
+                  <button
+                    key={g.file.url}
+                    className={`feature-item kind-${g.file.kind}`}
+                    onClick={() => setViewing(i)}
+                    title={g.file.name}
+                  >
+                    <FeaturedFile
+                      f={thumbFile(g)}
+                      src={previewSrc(g)}
+                      play={!!g.local && g.file.kind === "video"}
+                      frameWidth={wanted.length > 1 ? width : undefined}
+                      onRatio={(r) => setLearnedRatio((m) => ({ ...m, [`${postId}:${i}`]: r }))}
+                    >
+                      {sourceBadge(g)}
+                      {archiveBadge(g)}
+                      {g.local && <span className="badge ok local-badge">✓ local</span>}
+                    </FeaturedFile>
+                  </button>
+                );
+              }}
+            />
           )}
 
           {wanted.length > 0 && !featured && (
@@ -549,7 +563,24 @@ export function PostPage() {
 }
 
 /** A file of a featured (few-file) post, shown large. */
-function FeaturedFile({ f, src, play, children }: { f: MediaFile; src: string | null; play?: boolean; children?: React.ReactNode }) {
+/** Width / height of a file from the site's numbers; 4:3 until known. */
+const fileRatio = (f: MediaFile) => (f.width && f.height ? f.width / f.height : 4 / 3);
+
+function FeaturedFile({
+  f,
+  src,
+  play,
+  children,
+  frameWidth,
+  onRatio,
+}: {
+  f: MediaFile;
+  src: string | null;
+  play?: boolean;
+  children?: React.ReactNode;
+  frameWidth?: number;
+  onRatio?: (r: number) => void;
+}) {
   const picture = useHostPicture(f, src);
   return (
     <FeatureMedia
@@ -561,6 +592,8 @@ function FeaturedFile({ f, src, play, children }: { f: MediaFile; src: string | 
       width={f.width}
       height={f.height}
       video={f.kind === "video"}
+      frameWidth={frameWidth}
+      onRatio={onRatio}
     >
       {children}
     </FeatureMedia>
