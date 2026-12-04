@@ -275,6 +275,18 @@ export function SettingsPage() {
       </section>
 
       <section className="card">
+        <h2>Display</h2>
+        <label className="check">
+          <input type="checkbox" checked={s.cardVideos} onChange={(e) => set("cardVideos", e.target.checked)} />
+          Play downloaded videos on post cards
+        </label>
+        <p className="muted small">
+          On creator pages and feeds, a post whose video is on disk shows the video playing muted instead of its
+          thumbnail. Only the cards on screen play, but each one is a full-size video, so this needs a capable computer.
+        </p>
+      </section>
+
+      <section className="card">
         <h2>Updates</h2>
         <p className="muted small">StashDDL {version.data ? `v${version.data}` : ""}</p>
         <label className="check">

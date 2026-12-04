@@ -1,8 +1,10 @@
 import { Link } from "react-router-dom";
 import { SITE_LABELS } from "../lib/site";
 import { useLinkState } from "../lib/nav";
-import { isDm, postDisplayTitle, type Post, type PostDownloadState, type PostNav } from "../lib/api";
-import { formatDate, formatDuration } from "../lib/media";
+import { api, isDm, postDisplayTitle, type Post, type PostDownloadState, type PostNav } from "../lib/api";
+import { useQuery } from "@tanstack/react-query";
+import { cached, formatDate, formatDuration, localSrc } from "../lib/media";
+import { LoopVideo } from "./LoopVideo";
 import { Thumb } from "./Thumb";
 
 interface Props {
@@ -21,15 +23,25 @@ export function PostCard({ post, state, showCreator, onDownload, postNav }: Prop
   const videos = post.files.filter((f) => f.kind === "video");
   const longest = videos.reduce((m, v) => Math.max(m, v.durationMs ?? 0), 0);
   const title = postDisplayTitle(post);
+  // Opt-in (Settings → Display): the post's downloaded video plays muted
+  // in place of the thumbnail.
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Infinity });
+  const playVideo = settings.data?.cardVideos && state?.coverVideo != null ? localSrc(state.coverVideo) : null;
   const link = `/p/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}/${encodeURIComponent(post.id)}`;
   return (
     <div className="post-card">
       <Link to={link} state={linkState} className="post-cover">
-        <Thumb
-          url={cover?.thumbUrl ?? post.coverUrl}
-          thumbhash={cover?.thumbhash}
-          fallback={<span className="muted">{post.files.length ? cover?.kind : "text"}</span>}
-        />
+        {playVideo ? (
+          <div className="thumb">
+            <LoopVideo src={playVideo} poster={cached(cover?.thumbUrl ?? post.coverUrl)} />
+          </div>
+        ) : (
+          <Thumb
+            url={cover?.thumbUrl ?? post.coverUrl}
+            thumbhash={cover?.thumbhash}
+            fallback={<span className="muted">{post.files.length ? cover?.kind : "text"}</span>}
+          />
+        )}
         <div className="post-badges">
           {isDm(post.id) && <span className="badge accent">DM</span>}
           {images > 0 && <span className="badge">🖼 {images}</span>}

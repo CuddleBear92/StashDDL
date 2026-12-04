@@ -219,6 +219,8 @@ export interface Settings {
   baseUrls: Record<string, string>;
   autoCheckUpdates: boolean;
   autoInstallUpdates: boolean;
+  /** Downloaded videos play muted on post cards instead of the thumbnail. */
+  cardVideos: boolean;
   disabledSites: string[];
   /** "site:service" pairs */
   hiddenServices: string[];
@@ -511,6 +513,8 @@ export interface PostDownloadState {
   state: "complete" | "lowq" | "partial" | "queued" | "none";
   /** The state is the same post's on this other site (nothing of it here). */
   via?: SiteId | null;
+  /** Library id of the post's first video on disk. */
+  coverVideo?: number | null;
 }
 
 export interface LocalFile {

@@ -49,6 +49,9 @@ pub struct Settings {
     /// Install a new release by itself as soon as it's published (after
     /// running downloads finish), e.g. while away from the computer.
     pub auto_install_updates: bool,
+    /// Downloaded videos play muted in place of the thumbnail on post cards
+    /// (creator pages, feeds). Off by default: many videos at once is heavy.
+    pub card_videos: bool,
     /// Sites switched off: hidden from the app, followed creators not checked.
     pub disabled_sites: Vec<String>,
     /// "site:service" pairs hidden from search and feeds (e.g. "kemono:discord").
@@ -134,6 +137,7 @@ impl Default for Settings {
             base_urls: HashMap::new(),
             auto_check_updates: true,
             auto_install_updates: false,
+            card_videos: false,
             disabled_sites: Vec::new(),
             hidden_services: Vec::new(),
             site_order: Vec::new(),

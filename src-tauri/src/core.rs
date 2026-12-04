@@ -149,6 +149,9 @@ pub struct PostDownloadState {
     /// Set when the state is the same post's on another site (nothing of it
     /// downloaded or queued on this one).
     pub via: Option<SiteId>,
+    /// Library id of the post's first video on disk (played on the post's
+    /// card when "Play videos on cards" is on).
+    pub cover_video: Option<i64>,
 }
 
 /// Stats for a followed creator, from the cached post list and the library.
@@ -1528,6 +1531,13 @@ impl Core {
                 failed,
                 state,
                 via: None,
+                cover_video: local
+                    .iter()
+                    .find(|l| {
+                        crate::sites::MediaKind::from_name(&l.name)
+                            == crate::sites::MediaKind::Video
+                    })
+                    .map(|l| l.id),
             });
         }
         Ok(out)
