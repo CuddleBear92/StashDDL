@@ -169,7 +169,13 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   if (!f) return null;
   return (
     <div className={`viewer${isFull ? " full" : ""}`} onClick={close}>
-      <div className="viewer-stage" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="viewer-stage"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (onEmptySpace(e)) close();
+        }}
+      >
         {f.kind === "video" ? (
           src && (
             <video
@@ -219,4 +225,25 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
       </div>
     </div>
   );
+}
+
+/** Whether a click in the viewer's stage landed on the dimmed space around
+ *  the file rather than on the picture or video itself. A picture fills the
+ *  stage and is letterboxed (object-fit: contain), so its drawn area is
+ *  worked out from its natural size. */
+function onEmptySpace(e: React.MouseEvent<HTMLElement>): boolean {
+  const t = e.target as HTMLElement;
+  if (t === e.currentTarget) return true;
+  if (t instanceof HTMLImageElement) {
+    if (!t.naturalWidth || !t.naturalHeight) return false;
+    const box = t.getBoundingClientRect();
+    const scale = Math.min(box.width / t.naturalWidth, box.height / t.naturalHeight);
+    const w = t.naturalWidth * scale;
+    const h = t.naturalHeight * scale;
+    const x = box.left + (box.width - w) / 2;
+    const y = box.top + (box.height - h) / 2;
+    return e.clientX < x || e.clientX > x + w || e.clientY < y || e.clientY > y + h;
+  }
+  // The picture's frame before it has loaded (only its blurred placeholder).
+  return t.classList.contains("viewer-img");
 }
