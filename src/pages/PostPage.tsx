@@ -7,7 +7,7 @@ import { useBackspace } from "../lib/useBackspace";
 import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type LocalFile, type MediaFile, type PostEmbed, type PostNav } from "../lib/api";
+import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type LocalFile, type MediaFile, type Post, type PostEmbed, type PostNav } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDuration, localSrc } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
@@ -87,6 +87,15 @@ function groupFiles(
     skippedGroups: groups.filter((g) => g.skipReason).sort(byName),
   };
 }
+/** Kinds the media viewer shows. */
+const inViewer = (k: MediaFile["kind"]) => k === "image" || k === "video" || k === "audio";
+/** Posts loaded ahead the way the user is moving. */
+const AHEAD = 3;
+/** How long a post loaded ahead counts as fresh. */
+const PREFETCH_FRESH = 5 * 60_000;
+/** The way the user last moved between posts (older by default). */
+let travel: "newer" | "older" = "older";
+
 export function PostPage() {
   const params = useParams();
   const site = isSiteId(params.site) ? params.site : "kemono";
@@ -200,11 +209,26 @@ export function PostPage() {
   const ordered = [...wanted, ...skippedGroups];
   // Skipped files (even if already on disk): Prev/Next in the viewer pass
   // over them; clicking one still opens it.
-  const items: ViewerItem[] = ordered.map(({ file: f, local: l, skipReason }) =>
-    l
-      ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality, skipped: !!skipReason }
-      : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: !!skipReason },
-  );
+  // Archives and other files the viewer can't show are passed over too
+  // (clicking one opens it with its own app instead).
+  const items: ViewerItem[] = ordered.map(({ file: f, local: l, skipReason }) => {
+    const skip = !!skipReason || !inViewer(f.kind);
+    return l
+      ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality, skipped: skip }
+      : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skip };
+  });
+  // A file tile: pictures, videos and audio open in the viewer; anything
+  // else (archives, documents) opens with its own app once downloaded.
+  const openTile = (g: FileGroup, i: number) => {
+    if (inViewer(g.file.kind)) return setViewing(i);
+    if (g.local) {
+      api.openLocalFile(g.local.id).catch((e) => notify(String(e), "err"));
+    } else if (externalHost(g.file.url)) {
+      void openUrl(g.file.url);
+    } else {
+      notify(`${g.file.name} isn't downloaded yet; it opens with its own app once it is`);
+    }
+  };
   const viewable = items.map((it, i) => (it.skipped ? -1 : i)).filter((i) => i >= 0);
   // What can show a file's picture without a thumbnail: the downloaded
   // copy, or a source the host serves directly (the site, catbox; not MEGA
@@ -288,8 +312,10 @@ export function PostPage() {
   // Moving between posts replaces this history entry, so Backspace still
   // goes straight back to the creator page. `view` opens the viewer on the
   // new post, at the end it was entered from.
-  const goPost = (id: string, dir: "newer" | "older", view = false) =>
+  const goPost = (id: string, dir: "newer" | "older", view = false) => {
+    travel = dir;
     nav(`${postLink(id)}?dir=${dir}${view ? "&view=1" : ""}`, { replace: true, state: location.state });
+  };
   // A new post starts with the viewer closed unless asked to open it
   // (declared first so the opening below wins).
   useEffect(() => setViewing(null), [postId]);
@@ -324,14 +350,62 @@ export function PostPage() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
-  // While viewing, fetch the neighbouring posts so moving on is instant.
+  // Load the next few posts' text and file lists (not their files) ahead,
+  // one at a time: three the way the user is moving, one the other way, so
+  // moving on is instant even for posts not read before.
   const qc = useQueryClient();
   useEffect(() => {
-    if (viewing == null || !p) return;
-    for (const id of [newerId, olderId]) {
-      if (id) qc.prefetchQuery({ queryKey: ["post", site, service, creatorId, id], queryFn: () => api.post(r, id) });
-    }
-  }, [viewing != null, newerId, olderId]);
+    if (!p || p.id !== postId) return;
+    let stop = false;
+    const step = (id: string, d: "newer" | "older", q: Post): string | null => {
+      if (inList) return postNav!.ids![postNav!.ids!.indexOf(id) + (d === "newer" ? -1 : 1)] ?? null;
+      return (d === "newer" ? q.prevId : q.nextId) ?? null;
+    };
+    const walk = async (first: string | null, d: "newer" | "older", n: number) => {
+      let id = first;
+      for (let k = 0; k < n && id && !stop; k++) {
+        const at = id;
+        void qc.prefetchQuery({ queryKey: ["localFiles", site, service, creatorId, at], queryFn: () => api.localFiles(r, at), staleTime: 60_000 });
+        try {
+          const q = await qc.fetchQuery({ queryKey: ["post", site, service, creatorId, at], queryFn: () => api.post(r, at), staleTime: PREFETCH_FRESH });
+          id = step(at, d, q);
+        } catch {
+          return;
+        }
+      }
+    };
+    const back = travel === "older" ? "newer" : "older";
+    void (async () => {
+      await walk(travel === "older" ? olderId : newerId, travel, AHEAD);
+      await walk(back === "older" ? olderId : newerId, back, 1);
+    })();
+    return () => {
+      stop = true;
+    };
+  }, [p?.id, postId, newerId, olderId]);
+  // In the viewer, the next post's first files are loaded ahead too.
+  const aheadId = viewing != null ? olderId : null;
+  const aheadPost = useQuery({
+    queryKey: ["post", site, service, creatorId, aheadId],
+    queryFn: () => api.post(r, aheadId!),
+    enabled: !!aheadId,
+    staleTime: PREFETCH_FRESH,
+  });
+  const aheadLocal = useQuery({
+    queryKey: ["localFiles", site, service, creatorId, aheadId],
+    queryFn: () => api.localFiles(r, aheadId!),
+    enabled: !!aheadId,
+    staleTime: 60_000,
+  });
+  const upcoming = useMemo((): ViewerItem[] => {
+    const q = aheadPost.data;
+    if (!q) return [];
+    const locals = new Map((aheadLocal.data ?? []).filter((l) => !l.quality).map((l) => [l.url, l]));
+    const skips = new Map((q.skipped ?? []).map((x) => [x.url, x.reason]));
+    return groupFiles(q.files, locals, skips)
+      .wanted.filter((g) => inViewer(g.file.kind))
+      .map((g): ViewerItem => (g.local ? { src: localSrc(g.local.id), name: g.file.name, kind: g.file.kind, localId: g.local.id } : { src: g.file.url, name: g.file.name, kind: g.file.kind }));
+  }, [aheadPost.data, aheadLocal.data]);
 
   const tile = (g: FileGroup, i: number) => {
     const f = g.file;
@@ -374,7 +448,7 @@ export function PostPage() {
       <button
         key={f.url}
         className={`gallery-item kind-${f.kind}${g.skipReason ? " skipped" : ""}`}
-        onClick={() => setViewing(i)}
+        onClick={() => openTile(g, i)}
         title={g.skipReason}
       >
         <FileThumb f={thumbFile(g)} src={previewSrc(g)} play={!!g.local && g.file.kind === "video"} />
@@ -608,6 +682,7 @@ export function PostPage() {
           onPrevPost={newerId ? () => goPost(newerId, "newer", true) : undefined}
           onNextPost={olderId ? () => goPost(olderId, "older", true) : undefined}
           onDeleted={refreshFiles}
+          upcoming={upcoming}
         />
       )}
       {browsing && <ExtractedView archiveId={browsing.id} name={browsing.name} onClose={() => setBrowsing(null)} />}

@@ -33,6 +33,21 @@ interface Props {
   onNextPost?: () => void;
   /** After a downloaded file was deleted from disk here. */
   onDeleted?: (item: ViewerItem) => void;
+  /** The next (older) post's first files, loaded ahead near the end. */
+  upcoming?: ViewerItem[];
+}
+
+/** Files loaded ahead of the one shown: pictures and videos. */
+const AHEAD = 3;
+const BEHIND = 1;
+
+/** What can be loaded ahead: files on disk, and files the site serves
+ * directly (not host pages such as MEGA or RedGifs links). */
+function preloadable(it: ViewerItem): boolean {
+  if (it.kind !== "image" && it.kind !== "video") return false;
+  if (it.localId != null) return true;
+  const host = externalHost(it.src);
+  return !host || host === "catbox";
 }
 
 /**
@@ -54,7 +69,7 @@ async function setFullscreen(on: boolean) {
 }
 
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
-export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted }: Props) {
+export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted, upcoming }: Props) {
   const f = items[index];
   const close = () => {
     void setFullscreen(false);
@@ -107,6 +122,18 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   const atEnd = after >= items.length;
   const prev = atStart ? onPrevPost : () => onIndex(before);
   const next = atEnd ? onNextPost : () => onIndex(after);
+  // The next few files (on into the next post near the end) and the one
+  // before, loaded in the background so moving on shows them at once.
+  const ahead: ViewerItem[] = [];
+  for (let i = index + 1; i < items.length && ahead.length < AHEAD; i++) {
+    if (!items[i].skipped) ahead.push(items[i]);
+  }
+  for (const it of upcoming ?? []) if (ahead.length < AHEAD) ahead.push(it);
+  const behind: ViewerItem[] = [];
+  for (let i = index - 1; i >= 0 && behind.length < BEHIND; i--) {
+    if (!items[i].skipped) behind.push(items[i]);
+  }
+  const preload = [...ahead, ...behind].filter((it) => preloadable(it) && it.src !== f?.src);
   const canDelete = f?.localId != null && !!onDeleted;
   const remove = async () => {
     if (!f || f.localId == null || !onDeleted) return;
@@ -196,6 +223,15 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           <Thumb key={src ?? f.src} url={src} thumbhash={f.thumbhash} direct className="viewer-img" />
         ) : (
           <div className="muted">This file type can't be previewed. {f.localId != null && "Use “Open” to view it."}</div>
+        )}
+      </div>
+      <div className="viewer-preload" aria-hidden>
+        {preload.map((it) =>
+          it.kind === "video" ? (
+            <video key={it.src} src={it.src} preload="auto" muted playsInline />
+          ) : (
+            <img key={it.src} src={it.src} alt="" decoding="async" />
+          ),
         )}
       </div>
       <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>

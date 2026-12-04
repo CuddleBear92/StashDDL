@@ -192,6 +192,9 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 
 .viewer { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.92); display: flex; flex-direction: column; }
 .viewer-stage { flex: 1; display: grid; place-items: center; min-height: 0; padding: 20px; overflow: hidden; }
+/* Files loaded ahead: kept rendered (so videos buffer) but out of sight. */
+.viewer-preload { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+.viewer-preload > * { width: 1px; height: 1px; }
 .viewer-stage video { max-width: 100%; max-height: calc(100vh - 100px); }
 .viewer-stage audio { width: min(600px, 100%); }
 /* Posts with only a few pictures/videos: shown large, side by side when they fit. */
