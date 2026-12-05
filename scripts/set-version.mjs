@@ -1,5 +1,5 @@
 // Stamp a version into tauri.conf.json, package.json and Cargo.toml.
-// Used by CI: node scripts/set-version.mjs 0.1.42 [repo-root]
+// Used by CI: node scripts/set-version.mjs 0.2.42 [repo-root]
 import fs from "node:fs";
 import path from "node:path";
 
