@@ -323,6 +323,145 @@ pub fn post_links(
     Ok(out)
 }
 
+/// Extract an archive (library id) next to itself, trying the given
+/// password, the post's and the site's. Indexes what came out, keeps the
+/// password that worked and (Settings, or `delete`) deletes the archive.
+pub async fn extract_file(
+    core: &std::sync::Arc<Core>,
+    id: i64,
+    password: Option<String>,
+    delete: Option<bool>,
+) -> Result<crate::extract::Outcome> {
+    let dest = crate::media::dest_for_id(core, id).ok_or(crate::error::Error::NotFound)?;
+    let mut passwords: Vec<String> = password
+        .into_iter()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let from_text = core.post_passwords_for_file(id)?;
+    // The password the site keeps for this very archive (Kemono/Coomer's
+    // file API, or what users entered on Pawchive) costs a request: asked
+    // first only when the post's text has no password, else only when the
+    // text's passwords don't open it (a wrong one fails within a moment,
+    // and one password often opens all of a post's archives).
+    let ask_site_first = from_text.is_empty();
+    if ask_site_first {
+        if let Some(p) = core.site_archive_password(id).await {
+            if !passwords.contains(&p) {
+                passwords.push(p);
+            }
+        }
+    }
+    for p in from_text {
+        if !passwords.contains(&p) {
+            passwords.push(p);
+        }
+    }
+    let name = std::path::Path::new(&dest)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let key = format!("extract:{id}");
+    core.emit_job("extract", key.clone(), format!("Extracting {name}…"), false);
+    let path = std::path::PathBuf::from(&dest);
+    let core2 = core.clone();
+    let tries = passwords.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let r = crate::extract::extract(&path, &tries);
+        // Hash what came out so the creator's loose copies link to it.
+        if let Ok(crate::extract::Outcome::Done { dest, .. }) = &r {
+            if let Err(e) = crate::archives::index(&core2, id, std::path::Path::new(dest)) {
+                log::warn!("indexing extracted archive {id}: {e}");
+            }
+        }
+        r
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?;
+    let result = match result {
+        Ok(crate::extract::Outcome::NeedsPassword { tried }) if !ask_site_first => {
+            match core.site_archive_password(id).await {
+                Some(p) if !passwords.contains(&p) => {
+                    let path = std::path::PathBuf::from(&dest);
+                    let core2 = core.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let r = crate::extract::extract(&path, &[p]);
+                        if let Ok(crate::extract::Outcome::Done { dest, .. }) = &r {
+                            if let Err(e) =
+                                crate::archives::index(&core2, id, std::path::Path::new(dest))
+                            {
+                                log::warn!("indexing extracted archive {id}: {e}");
+                            }
+                        }
+                        r.map(|o| match o {
+                            crate::extract::Outcome::NeedsPassword { tried: t } => {
+                                crate::extract::Outcome::NeedsPassword { tried: tried + t }
+                            }
+                            done => done,
+                        })
+                    })
+                    .await
+                    .map_err(|e| crate::error::Error::other(e.to_string()))?
+                }
+                _ => Ok(crate::extract::Outcome::NeedsPassword { tried }),
+            }
+        }
+        r => r,
+    };
+    // Where it went, and (Settings) delete the archive now that it's out.
+    let result = match result {
+        Ok(crate::extract::Outcome::Done {
+            dest,
+            files,
+            password,
+            ..
+        }) => {
+            let delete = delete.unwrap_or_else(|| core.settings().delete_archives_after_extract);
+            let archive_deleted = core.after_extract(id, &dest, delete).unwrap_or_else(|e| {
+                log::warn!("after extracting archive {id}: {e}");
+                false
+            });
+            Ok(crate::extract::Outcome::Done {
+                dest,
+                files,
+                password,
+                archive_deleted,
+            })
+        }
+        r => r,
+    };
+    // Keep the password that worked, wherever it came from.
+    if let Ok(crate::extract::Outcome::Done {
+        password: Some(p), ..
+    }) = &result
+    {
+        if let Err(e) = core.remember_archive_password(id, p) {
+            log::warn!("saving the password of archive {id}: {e}");
+        }
+    }
+    let msg = match &result {
+        Ok(crate::extract::Outcome::Done {
+            files,
+            archive_deleted,
+            ..
+        }) => {
+            if *archive_deleted {
+                format!("Extracted {files} files from {name} and deleted it")
+            } else {
+                format!("Extracted {files} files from {name}")
+            }
+        }
+        Ok(crate::extract::Outcome::NeedsPassword { .. }) => format!("{name} needs a password"),
+        Err(e) => format!("Couldn't extract {name}: {e}"),
+    };
+    core.emit_job("extract", key, msg, true);
+    // A new extraction: Hydrus looks at the archive again.
+    if matches!(result, Ok(crate::extract::Outcome::Done { .. })) {
+        crate::hydrus_push::archive_changed(core, id);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

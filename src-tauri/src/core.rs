@@ -345,6 +345,9 @@ pub struct LocalFile {
     /// StashDDL's copy is gone: `dest` is Hydrus's copy (or the file can't
     /// be reached right now).
     pub hydrus_only: bool,
+    /// What sending it to Hydrus ran into or left out (an archive that
+    /// needs a password, one kept for its other files…).
+    pub hydrus_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1972,16 +1975,29 @@ impl Core {
                 revision: r.get(9)?,
                 in_hydrus: false,
                 hydrus_only: false,
+                hydrus_note: None,
             })
         })?;
         let mut out = Vec::new();
         for f in rows {
             let mut f = f?;
+            f.hydrus_note = crate::hydrus_push::note_for(self, f.id);
             if library_file_ok(&f.dest, f.size) {
-                f.in_hydrus = f
-                    .sha256
-                    .as_deref()
-                    .is_some_and(|h| crate::hydrus_store::known_in_hydrus(self, h));
+                f.in_hydrus = f.sha256.as_deref().is_some_and(|h| {
+                    crate::hydrus_store::known_in_hydrus(self, h)
+                        || (f.extracted_to.is_some()
+                            && crate::hydrus_push::archive_in_any_client(self, h))
+                });
+                out.push(f);
+            } else if f
+                .sha256
+                .as_deref()
+                .is_some_and(|h| crate::hydrus_push::archive_in_any_client(self, h))
+            {
+                // An archive not downloaded (or deleted) because Hydrus
+                // has every image and video in it.
+                f.in_hydrus = true;
+                f.hydrus_only = true;
                 out.push(f);
             } else if let Some(copy) = f
                 .sha256

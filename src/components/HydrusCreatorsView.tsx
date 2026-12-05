@@ -220,7 +220,7 @@ export function HydrusCreatorsView({ all, q, settings }: { all: ManagedCreator[]
                   <b>{clientNames(clients, [x.clientId])}</b> {x.sent.toLocaleString()} sent
                   {x.waiting > 0 && <span className="warn-text"> · {x.waiting.toLocaleString()} waiting</span>}
                   {x.notSent > 0 && (
-                    <span className="muted" title="Deleted in Hydrus, archives (waiting for archive handling), or files not on disk">
+                    <span className="muted" title="Deleted in Hydrus, archives that need a password or can't be opened, or files not on disk">
                       {" "}
                       · {x.notSent.toLocaleString()} not sent
                     </span>

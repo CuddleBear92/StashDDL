@@ -99,16 +99,20 @@ let travel: "newer" | "older" = "older";
 
 /** "✓ local", or a Hydrus label when Hydrus has the file too, or only Hydrus does. */
 function localBadge(l: LocalFile) {
+  const note = l.hydrusNote ? `\nHydrus: ${l.hydrusNote}` : "";
   if (l.hydrusOnly)
     return (
-      <span className="badge ok local-badge" title={`Only in Hydrus: read from its storage\n${l.dest}`}>
+      <span className="badge ok local-badge" title={`Only in Hydrus: read from its storage\n${l.dest}${note}`}>
         ✓ Hydrus
       </span>
     );
   return (
-    <span className="badge ok local-badge" title={l.inHydrus ? "On disk and in Hydrus" : undefined}>
-      {l.inHydrus ? "✓ local · Hydrus" : "✓ local"}
-    </span>
+    <>
+      <span className="badge ok local-badge" title={(l.inHydrus ? "On disk and in Hydrus" : "") + note || undefined}>
+        {l.inHydrus ? "✓ local · Hydrus" : "✓ local"}
+      </span>
+      {l.hydrusNote && <span className="muted small hydrus-note">Hydrus: {l.hydrusNote}</span>}
+    </>
   );
 }
 

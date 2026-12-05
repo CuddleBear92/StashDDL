@@ -580,6 +580,7 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .hydrus-client { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
 .hydrus-state { line-height: 1.6; }
 .hydrus-picker { width: 260px; gap: 8px; }
+.hydrus-note { display: block; margin-top: 2px; max-width: 320px; }
 .hydrus-picker.left { right: auto; left: 0; }
 .hydrus-picker hr { margin: 2px 0; }
 .hydrus-sites { display: flex; flex-direction: column; gap: 6px; }

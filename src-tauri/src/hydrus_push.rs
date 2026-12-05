@@ -15,7 +15,7 @@
 //! Work goes one file at a time and slows down when Hydrus answers slowly.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,7 +35,7 @@ const BATCH: usize = 25;
 const BATCH_BUSY: usize = 5;
 /// Hydrus's default local tag service, "my tags".
 const MY_TAGS: &str = "6c6f63616c2074616773";
-/// Archives wait for archive handling (extract, send the media inside).
+/// Archives: extracted, and the media inside sent instead.
 const ARCHIVE_EXTS: &[&str] = &["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "lzh"];
 
 /// Where files go: a post's own pick, else its creator's, else the
@@ -477,6 +477,13 @@ pub async fn precheck(
     if sha256.is_none() && md5.is_none() {
         return precheck_url(core, &targets, url?).await;
     }
+    // An archive whose images and videos Hydrus has (from another post).
+    if let Some(h) = sha256.as_deref() {
+        let ids: Vec<String> = targets.iter().map(|c| c.id.clone()).collect();
+        if archive_in_hydrus(core, h, &ids) {
+            return Some(Error::InHydrus(h.to_string()));
+        }
+    }
     let mut found: Vec<(&'static str, String, String)> = Vec::new(); // (state, sha, client)
     for c in &targets {
         let cached = sha256.as_deref().and_then(|h| known_state(core, &c.id, h));
@@ -742,9 +749,9 @@ pub(crate) fn record_states(core: &Core, client_id: &str, states: &[FileState]) 
     Ok(())
 }
 
-/// Archives wait for archive handling and are neither sent nor cleaned up.
+/// Archives aren't sent as they are (the media inside is) nor cleaned up.
 pub(crate) fn is_archive(path: &str) -> bool {
-    ARCHIVE_EXTS.contains(&ext_of(path).as_str())
+    ARCHIVE_EXTS.contains(&ext_of(path).as_str()) || crate::extract::is_archive(Path::new(path))
 }
 
 fn ext_of(name: &str) -> String {
@@ -967,6 +974,32 @@ async fn upload(api: &Api, path: &str) -> Result<crate::hydrus::Imported> {
         .await
 }
 
+/// What a file inside an archive (or an archive itself) gets on top of the
+/// post's metadata.
+#[derive(Debug, Clone, Default)]
+struct Extra {
+    /// The file to import, when it isn't the library file itself.
+    path: Option<String>,
+    /// Its name, for the `filename:` and `page:` tags.
+    name: Option<String>,
+    tags: Vec<String>,
+    notes: Vec<(String, String)>,
+}
+
+impl Extra {
+    /// The password that opened an archive: a `password` note and the
+    /// `password hex:` tag (the bytes as hex, so any password is a valid
+    /// tag), as the Kemono & Coomer downloader names them.
+    fn with_password(mut self, password: Option<&str>) -> Self {
+        if let Some(p) = password.filter(|p| !p.is_empty()) {
+            self.notes.push(("password".into(), p.to_string()));
+            self.tags
+                .push(format!("password hex:{}", hex::encode(p.as_bytes())));
+        }
+        self
+    }
+}
+
 /// Send one file and its metadata. Returns the state to record.
 #[allow(clippy::too_many_arguments)]
 async fn send_one(
@@ -979,19 +1012,22 @@ async fn send_one(
     sha: &str,
     known: Option<&FileState>,
     times: Option<&HashMap<String, i64>>,
+    extra: &Extra,
 ) -> Result<&'static str> {
+    let path = extra.path.as_deref().unwrap_or(&row.dest);
+    let file_name = extra.name.as_deref().unwrap_or(&row.name);
     match known.map(|k| k.state) {
         Some("deleted") | Some("trashed") => return Ok("deleted"),
         Some("present") => {}
         _ => {
             let r = if is_local(&c.url) {
-                match api.add_file_path(&row.dest).await? {
+                match api.add_file_path(path).await? {
                     // Hydrus couldn't read the path after all: upload it.
-                    r if r.status == 4 => upload(api, &row.dest).await?,
+                    r if r.status == 4 => upload(api, path).await?,
                     r => r,
                 }
             } else {
-                upload(api, &row.dest).await?
+                upload(api, path).await?
             };
             match r.status {
                 1 | 2 => {}
@@ -1014,7 +1050,7 @@ async fn send_one(
             }
             if let Some(h) = r.hash.as_deref() {
                 if h != sha {
-                    log::warn!("hydrus: {} imported as {h}, expected {sha}", row.name);
+                    log::warn!("hydrus: {file_name} imported as {h}, expected {sha}");
                 }
             }
         }
@@ -1028,13 +1064,18 @@ async fn send_one(
         None => None,
     };
     let name = creator_name(core, row, post.as_ref());
-    let tags = tags_for(
+    let mut tags = tags_for(
         &row.service,
         &row.creator_id,
         name.as_deref(),
         post.as_ref(),
-        &row.name,
+        file_name,
     );
+    for t in extra.tags.iter().filter_map(|t| clean_tag(t)) {
+        if !tags.contains(&t) {
+            tags.push(t);
+        }
+    }
     api.add_tags(sha, tag_service, &tags).await?;
 
     let mut urls: Vec<String> = Vec::new();
@@ -1070,8 +1111,11 @@ async fn send_one(
         }
         _ => api.associate_urls(sha, &urls).await?,
     }
-    api.set_notes(sha, &notes_for(&row.service, post.as_ref()))
-        .await?;
+    let mut notes = notes_for(&row.service, post.as_ref());
+    for (k, v) in &extra.notes {
+        notes.insert(k.clone(), Value::String(v.clone()));
+    }
+    api.set_notes(sha, &notes).await?;
     if !session.no_times {
         let empty = HashMap::new();
         let have = times.unwrap_or(&empty);
@@ -1241,17 +1285,14 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
     let api = Api::new(c)?;
     let tag_service = tag_service_of(core, c);
 
-    // Files that can be sent, with their hashes.
+    // Files that can be sent, with their hashes; archives on their own.
     let mut ready: Vec<(Row, String)> = Vec::new();
+    let mut archives: Vec<Row> = Vec::new();
     for row in rows {
         let p = Path::new(&row.dest);
-        if p.is_dir() {
-            // An archive deleted after extracting: its files go with archive handling.
-            mark(core, &c.id, row.id, "skipped", Some("archive"))?;
-            continue;
-        }
-        if ARCHIVE_EXTS.contains(&ext_of(&row.name).as_str()) {
-            mark(core, &c.id, row.id, "skipped", Some("archive"))?;
+        // An archive, or one deleted after extracting (`dest` is its folder).
+        if p.is_dir() || is_archive(&row.name) || is_archive(&row.dest) {
+            archives.push(row);
             continue;
         }
         if !p.is_file() {
@@ -1291,7 +1332,31 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
         };
         ready.push((row, sha));
     }
+    for row in &archives {
+        set_activity(core, &c.id, format!("Sending what's in {}", row.name));
+        match send_archive(core, &api, c, &tag_service, session, row).await {
+            Ok((state, note)) => {
+                mark(core, &c.id, row.id, state, note.as_deref())?;
+                if state == "done" {
+                    drop_media_archive(core, row);
+                }
+            }
+            Err(e @ Error::Unreachable(_)) => {
+                core.hydrus.lost(&c.id, "Stopped answering");
+                return Err(e);
+            }
+            Err(Error::Unauthorized(m)) => {
+                core.hydrus.recheck();
+                return Err(Error::Unauthorized(m));
+            }
+            Err(e) => {
+                log::warn!("hydrus {}: {}: {e}", c.name, row.name);
+                retry_later(core, &c.id, row.id, &e.to_string())?;
+            }
+        }
+    }
     if ready.is_empty() {
+        update_counts(core, &c.id);
         return Ok(true);
     }
 
@@ -1335,6 +1400,7 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
             sha,
             known.get(sha),
             times.get(sha),
+            &Extra::default(),
         )
         .await
         {
@@ -1374,6 +1440,484 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
     learn_folders(core, &api, c, &hashes).await;
     update_counts(core, &c.id);
     Ok(true)
+}
+
+// ---- archives -----------------------------------------------------------------
+
+/// What Hydrus takes from an archive: images, videos, audio.
+const MEDIA_EXTS: &[&str] = &[
+    "jpg", "jpeg", "jpe", "png", "apng", "gif", "webp", "avif", "bmp", "tif", "tiff", "jxl",
+    "heic", "heif", "mp4", "m4v", "webm", "mkv", "mov", "avi", "wmv", "flv", "mpg", "mpeg", "ogv",
+    "mp3", "ogg", "oga", "opus", "flac", "wav", "m4a",
+];
+/// Files in archives that count for nothing: readmes, links, OS leftovers.
+const NOISE_EXTS: &[&str] = &[
+    "txt", "url", "nfo", "html", "htm", "md", "ini", "db", "ds_store",
+];
+
+/// Archives being extracted right now (by library id), so two clients
+/// don't extract the same one at once.
+static EXTRACTING: std::sync::LazyLock<std::sync::Mutex<HashSet<i64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// A file inside an extracted archive.
+#[derive(Debug, Clone, PartialEq)]
+struct Member {
+    /// Relative to the folder, with `/` between parts.
+    rel: String,
+    sha: String,
+}
+
+/// What an archive holds, sorted.
+#[derive(Debug, Default, PartialEq)]
+struct Contents {
+    media: Vec<Member>,
+    /// Anything else worth keeping (PSD, PDF, project files…).
+    other: Vec<String>,
+    nested: Vec<String>,
+}
+
+fn sort_members(members: Vec<Member>) -> Contents {
+    let mut out = Contents::default();
+    for m in members {
+        let lower = m.rel.to_lowercase();
+        let name = lower.rsplit('/').next().unwrap_or(&lower);
+        // macOS resource forks and dot files.
+        if lower.starts_with("__macosx/") || lower.contains("/__macosx/") || name.starts_with('.') {
+            continue;
+        }
+        let ext = ext_of(name);
+        if MEDIA_EXTS.contains(&ext.as_str()) {
+            out.media.push(m);
+        } else if is_archive(name) {
+            out.nested.push(m.rel);
+        } else if !NOISE_EXTS.contains(&ext.as_str()) && name != "thumbs.db" {
+            out.other.push(m.rel);
+        }
+    }
+    out
+}
+
+/// The extracted files of an archive (library id), hashing the folder
+/// first if that wasn't done when it was extracted.
+async fn members_of(core: &Arc<Core>, id: i64, folder: Option<&Path>) -> Result<Vec<Member>> {
+    let read = |core: &Core| -> Result<Vec<Member>> {
+        let conn = core.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT rel_path, sha256 FROM archive_files WHERE archive_id = ?1 ORDER BY rel_path",
+        )?;
+        let rows = st
+            .query_map([id], |r| {
+                Ok(Member {
+                    rel: r.get(0)?,
+                    sha: r.get::<_, String>(1)?.to_ascii_lowercase(),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    };
+    let found = read(core)?;
+    let Some(folder) = folder.filter(|_| found.is_empty()) else {
+        return Ok(found);
+    };
+    let core2 = core.clone();
+    let folder = folder.to_path_buf();
+    tokio::task::spawn_blocking(move || crate::archives::index(&core2, id, &folder))
+        .await
+        .map_err(|e| Error::other(e.to_string()))??;
+    read(core)
+}
+
+fn read_members(conn: &r2d2_sqlite::rusqlite::Connection, archive_id: i64) -> Vec<Member> {
+    conn.prepare_cached("SELECT rel_path, sha256 FROM archive_files WHERE archive_id = ?1")
+        .and_then(|mut st| {
+            st.query_map([archive_id], |r| {
+                Ok(Member {
+                    rel: r.get(0)?,
+                    sha: r.get::<_, String>(1)?.to_ascii_lowercase(),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()
+        })
+        .unwrap_or_default()
+}
+
+/// A library archive with this SHA-256 that was extracted (its files are
+/// known).
+fn extracted_twin(core: &Core, sha256: &str) -> Option<i64> {
+    core.db
+        .conn()
+        .ok()?
+        .query_row(
+            "SELECT l.id FROM library_files l
+             WHERE l.sha256 = ?1 COLLATE NOCASE
+               AND EXISTS (SELECT 1 FROM archive_files a WHERE a.archive_id = l.id)
+             LIMIT 1",
+            [sha256],
+            |r| r.get(0),
+        )
+        .ok()
+}
+
+/// Whether an archive (by its SHA-256) holds only images and videos, every
+/// one of them in each of `clients` (present, or deleted there). Such an
+/// archive counts as had: it isn't downloaded again.
+pub(crate) fn archive_in_hydrus(core: &Core, sha256: &str, clients: &[String]) -> bool {
+    if clients.is_empty() {
+        return false;
+    }
+    extracted_twin(core, sha256).is_some_and(|id| media_archive_in_hydrus(core, id, clients))
+}
+
+/// Whether any client set up now has every image and video of this archive.
+pub(crate) fn archive_in_any_client(core: &Core, sha256: &str) -> bool {
+    let ids: Vec<String> = core
+        .settings()
+        .hydrus
+        .clients
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    !ids.is_empty()
+        && extracted_twin(core, sha256).is_some_and(|id| {
+            ids.iter()
+                .any(|c| media_archive_in_hydrus(core, id, std::slice::from_ref(c)))
+        })
+}
+
+/// What sending a library file ran into, for the post page: a skip
+/// reason, the last error, or an archive's note.
+pub fn note_for(core: &Core, library_id: i64) -> Option<String> {
+    core.db
+        .conn()
+        .ok()?
+        .query_row(
+            "SELECT error FROM hydrus_sync
+             WHERE library_id = ?1 AND state IN ('skipped', 'retry', 'done') AND error IS NOT NULL
+             ORDER BY updated_at DESC LIMIT 1",
+            [library_id],
+            |r| r.get(0),
+        )
+        .ok()
+}
+
+/// The same, for an extracted archive by library id.
+fn media_archive_in_hydrus(core: &Core, id: i64, clients: &[String]) -> bool {
+    if clients.is_empty() {
+        return false;
+    }
+    let Ok(conn) = core.db.conn() else {
+        return false;
+    };
+    let contents = sort_members(read_members(&conn, id));
+    if contents.media.is_empty() || !contents.other.is_empty() || !contents.nested.is_empty() {
+        return false;
+    }
+    let Ok(mut st) = conn.prepare_cached(
+        "SELECT 1 FROM hydrus_files WHERE client_id = ?1 AND sha256 = ?2
+           AND state IN ('present', 'deleted', 'trashed')",
+    ) else {
+        return false;
+    };
+    contents.media.iter().all(|m| {
+        clients
+            .iter()
+            .all(|c| st.exists(params![c, m.sha]).unwrap_or(false))
+    })
+}
+
+fn archive_password(core: &Core, id: i64) -> Option<String> {
+    core.db
+        .conn()
+        .ok()?
+        .query_row(
+            "SELECT password FROM archive_passwords WHERE archive_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .ok()
+}
+
+/// An archive was extracted (again): look at it afresh.
+pub fn archive_changed(core: &Core, library_id: i64) {
+    if let Ok(conn) = core.db.conn() {
+        let _ = conn.execute(
+            "DELETE FROM hydrus_sync WHERE library_id = ?1 AND state != 'other'",
+            [library_id],
+        );
+    }
+}
+
+/// "3 other files kept (a.psd, b.pdf…)".
+fn listing(what: &str, items: &[String]) -> String {
+    let mut names: Vec<&str> = items
+        .iter()
+        .take(3)
+        .map(|r| r.rsplit('/').next().unwrap_or(r))
+        .collect();
+    if items.len() > 3 {
+        names.push("…");
+    }
+    format!("{} {what} ({})", items.len(), names.join(", "))
+}
+
+/// Send what an archive holds: extract it if that wasn't done yet, then
+/// import its images and videos, each with the post's metadata plus
+/// `archive:<name>`, its path inside and the password. Anything else in it
+/// stays in the archive, which is kept (or also imported as it is, by the
+/// settings). Returns the state to record and a note for the post page.
+async fn send_archive(
+    core: &Arc<Core>,
+    api: &Api,
+    c: &HydrusClient,
+    tag_service: &str,
+    session: &mut Session,
+    row: &Row,
+) -> Result<(&'static str, Option<String>)> {
+    let skipped = |why: String| Ok(("skipped", Some(why)));
+    let path = Path::new(&row.dest);
+    // The archive whose extracted files are sent: this one, or the same
+    // archive elsewhere when this copy wasn't downloaded (Hydrus had
+    // everything in it).
+    let mut source = row.id;
+    let folder = if path.is_dir() {
+        Some(path.to_path_buf())
+    } else if !path.is_file() {
+        match row.sha256.as_deref().and_then(|h| extracted_twin(core, h)) {
+            Some(id) => {
+                source = id;
+                crate::media::extracted_folder_of(core, id)
+            }
+            None => return skipped("not on disk".into()),
+        }
+    } else if !crate::extract::is_archive(path) {
+        return skipped("an archive type StashDDL can't open".into());
+    } else if crate::extract::is_later_volume(path) {
+        return skipped("part of a split archive (sent with its first part)".into());
+    } else if let Some(f) = crate::media::extracted_folder_of(core, row.id) {
+        Some(f)
+    } else {
+        if !EXTRACTING.lock().unwrap().insert(row.id) {
+            return Err(Error::other("being extracted"));
+        }
+        let r = crate::archives::extract_file(core, row.id, None, None).await;
+        EXTRACTING.lock().unwrap().remove(&row.id);
+        match r {
+            Ok(crate::extract::Outcome::Done { dest, .. }) => Some(PathBuf::from(dest)),
+            Ok(crate::extract::Outcome::NeedsPassword { .. }) => {
+                return skipped("needs a password: none from the post or the site opened it".into())
+            }
+            Err(e) => return skipped(format!("couldn't extract it: {e}")),
+        }
+    };
+    let contents = sort_members(members_of(core, source, folder.as_deref()).await?);
+    let password = archive_password(core, source);
+    let archive_name = if path.is_dir() {
+        row.name.clone()
+    } else {
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| row.name.clone())
+    };
+
+    let hashes: Vec<String> = {
+        let mut seen = HashSet::new();
+        contents
+            .media
+            .iter()
+            .map(|m| m.sha.clone())
+            .filter(|h| seen.insert(h.clone()))
+            .collect()
+    };
+    let mut known: HashMap<String, FileState> = HashMap::new();
+    let mut times: HashMap<String, HashMap<String, i64>> = HashMap::new();
+    for chunk in hashes.chunks(100) {
+        let states = api.file_states(chunk).await?;
+        record_states(core, &c.id, &states)?;
+        let present: Vec<String> = states
+            .iter()
+            .filter(|k| k.state == "present")
+            .map(|k| k.hash.clone())
+            .collect();
+        if !session.no_times && !present.is_empty() {
+            times.extend(api.modified_times(&present).await.unwrap_or_default());
+        }
+        known.extend(states.into_iter().map(|s| (s.hash.clone(), s)));
+    }
+
+    let mut sent = 0usize;
+    let mut imported = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for m in &contents.media {
+        let file = folder
+            .as_ref()
+            .map(|f| f.join(&m.rel))
+            .filter(|f| f.is_file());
+        // Cleaned up after an earlier import: metadata only.
+        if file.is_none() && known.get(&m.sha).map(|k| k.state) != Some("present") {
+            continue;
+        }
+        let name = m.rel.rsplit('/').next().unwrap_or(&m.rel).to_string();
+        let mut extra = Extra {
+            path: file.map(|f| f.to_string_lossy().into_owned()),
+            name: Some(name),
+            tags: vec![format!("archive:{archive_name}")],
+            notes: Vec::new(),
+        };
+        if m.rel.contains('/') {
+            extra.tags.push(format!("archive path:{}", m.rel));
+        }
+        let extra = extra.with_password(password.as_deref());
+        match send_one(
+            core,
+            api,
+            c,
+            tag_service,
+            session,
+            row,
+            &m.sha,
+            known.get(&m.sha),
+            times.get(&m.sha),
+            &extra,
+        )
+        .await
+        {
+            Ok(state) => {
+                if state == "done" {
+                    sent += 1;
+                    if known.get(&m.sha).map(|k| k.state) != Some("present") {
+                        imported.push(m.sha.clone());
+                    }
+                }
+            }
+            Err(e @ (Error::Unreachable(_) | Error::Unauthorized(_))) => return Err(e),
+            Err(e) => {
+                log::warn!("hydrus {}: {} in {}: {e}", c.name, m.rel, row.name);
+                failed.push(m.rel.clone());
+            }
+        }
+    }
+    if !imported.is_empty() {
+        if let Ok(states) = api.file_states(&imported).await {
+            record_states(core, &c.id, &states)?;
+        }
+    }
+    if !failed.is_empty() {
+        return Err(Error::other(format!(
+            "{} of its files didn't go in: {}",
+            failed.len(),
+            failed.join(", ")
+        )));
+    }
+
+    // The archive itself: imported as it is when it holds more than media
+    // and the settings say so.
+    let settings = core.settings().hydrus;
+    let mut notes: Vec<String> = Vec::new();
+    if !contents.media.is_empty() {
+        notes.push(format!(
+            "{sent} image{} and video{} from it sent",
+            if sent == 1 { "" } else { "s" },
+            if sent == 1 { "" } else { "s" }
+        ));
+    }
+    if !contents.other.is_empty() {
+        if settings.archive_other == "import" && path.is_file() {
+            let sha = match row.sha256.clone().filter(|h| h.len() == 64) {
+                Some(h) => h.to_ascii_lowercase(),
+                None => {
+                    let dest = row.dest.clone();
+                    tokio::task::spawn_blocking(move || sha256_file(&dest))
+                        .await
+                        .map_err(|e| Error::other(e.to_string()))??
+                }
+            };
+            let states = api.file_states(std::slice::from_ref(&sha)).await?;
+            record_states(core, &c.id, &states)?;
+            let extra = Extra::default().with_password(password.as_deref());
+            let state = send_one(
+                core,
+                api,
+                c,
+                tag_service,
+                session,
+                row,
+                &sha,
+                states.first(),
+                None,
+                &extra,
+            )
+            .await?;
+            if state == "done" && states.first().map(|k| k.state) != Some("present") {
+                if let Ok(states) = api.file_states(&[sha]).await {
+                    record_states(core, &c.id, &states)?;
+                }
+            }
+            notes.push(format!(
+                "imported as it is for its {}",
+                listing("other files", &contents.other)
+            ));
+        } else {
+            notes.push(format!(
+                "kept for its {}",
+                listing("other files", &contents.other)
+            ));
+        }
+    }
+    if !contents.nested.is_empty() {
+        notes.push(format!(
+            "kept: has {}, not opened",
+            listing("archives inside", &contents.nested)
+        ));
+    }
+    if contents.media.is_empty() && contents.other.is_empty() && contents.nested.is_empty() {
+        notes.push("nothing in it to send".into());
+    }
+    Ok(("done", Some(notes.join("; "))))
+}
+
+/// Once every client an archive of only images and videos goes to has what
+/// was inside, delete the archive (Settings); its extracted files stay.
+fn drop_media_archive(core: &Core, row: &Row) {
+    let settings = core.settings().hydrus;
+    if !settings.drop_media_archives || !Path::new(&row.dest).is_file() {
+        return;
+    }
+    let Some(folder) = crate::media::extracted_folder_of(core, row.id) else {
+        return;
+    };
+    let resolver = Targets::load(core);
+    let targets = resolver.ids(&row.site, &row.service, &row.creator_id, &row.post_id);
+    if targets.is_empty() {
+        return;
+    }
+    let Ok(conn) = core.db.conn() else {
+        return;
+    };
+    let all_done = targets.iter().all(|id| {
+        conn.query_row(
+            "SELECT 1 FROM hydrus_sync WHERE client_id = ?1 AND library_id = ?2 AND state = 'done'",
+            params![id, row.id],
+            |_| Ok(()),
+        )
+        .is_ok()
+    });
+    if !all_done {
+        return;
+    }
+    drop(conn);
+    // Only images and videos, every one in every target client.
+    if !media_archive_in_hydrus(core, row.id, targets) {
+        return;
+    }
+    match core.after_extract(row.id, &folder.to_string_lossy(), true) {
+        Ok(true) => log::info!(
+            "hydrus: deleted {} (its images and videos are in Hydrus)",
+            row.name
+        ),
+        Ok(false) => {}
+        Err(e) => log::warn!("hydrus: deleting {}: {e}", row.name),
+    }
 }
 
 /// Files whose state hasn't been checked for a day are looked up again (a
@@ -1598,6 +2142,225 @@ mod tests {
         // No name, or the name is only the id: no creator tag.
         let tags = tags_for("fanbox", "123", Some("123"), None, "a.jpg");
         assert_eq!(tags, vec!["fanbox id:123", "filename:a"]);
+    }
+
+    #[test]
+    fn sorts_what_archives_hold() {
+        let m = |rel: &str| Member {
+            rel: rel.into(),
+            sha: rel.into(),
+        };
+        let c = sort_members(vec![
+            m("01.png"),
+            m("sub/02.JPG"),
+            m("clip.mp4"),
+            m("__MACOSX/._01.png"),
+            m(".DS_Store"),
+            m("readme.txt"),
+            m("Thumbs.db"),
+            m("art.psd"),
+            m("more.7z"),
+        ]);
+        assert_eq!(c.media, vec![m("01.png"), m("sub/02.JPG"), m("clip.mp4")]);
+        assert_eq!(c.other, vec!["art.psd"]);
+        assert_eq!(c.nested, vec!["more.7z"]);
+        assert_eq!(
+            Extra::default().with_password(Some("hunter2")).tags,
+            vec!["password hex:68756e74657232"]
+        );
+    }
+
+    fn write_zip(path: &Path, files: &[(&str, &str)]) {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, body) in files {
+            z.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(body.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
+    #[tokio::test]
+    async fn sends_what_archives_hold() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-hydrus-arch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("dl")).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            crate::settings::Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let dl = tmp.join("dl");
+        write_zip(
+            &dl.join("media.zip"),
+            &[
+                ("a.png", "A"),
+                ("sub/b.jpg", "B"),
+                ("__MACOSX/._a.png", "x"),
+                ("readme.txt", "hi"),
+            ],
+        );
+        write_zip(&dl.join("mixed.zip"), &[("c.png", "C"), ("art.psd", "PSD")]);
+        write_zip(
+            &dl.join("nested.zip"),
+            &[("d.png", "D"), ("inner.zip", "Z")],
+        );
+        std::fs::write(dl.join("broken.zip"), "not a zip").unwrap();
+        let mut ids = HashMap::new();
+        let conn = core.db.conn().unwrap();
+        for name in ["media.zip", "mixed.zip", "nested.zip", "broken.zip"] {
+            let dest = dl.join(name);
+            conn.execute(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, size, completed_at)
+                 VALUES ('kemono', 'patreon', '42', '7', ?1, ?2, ?3, ?4, 0)",
+                params![
+                    format!("https://kemono.su/data/{name}"),
+                    dest.to_string_lossy(),
+                    name,
+                    std::fs::metadata(&dest).unwrap().len() as i64
+                ],
+            )
+            .unwrap();
+            ids.insert(name, conn.last_insert_rowid());
+        }
+        // The password that opened it once (kept whatever its source).
+        conn.execute(
+            "INSERT INTO archive_passwords (archive_id, password, found_at) VALUES (?1, 'hunter2', 0)",
+            [ids["media.zip"]],
+        )
+        .unwrap();
+        drop(conn);
+        let fake = fake_hydrus(tmp.join("storage"), vec![], vec![]).await;
+        let c = HydrusClient {
+            id: "h1".into(),
+            name: "Home".into(),
+            url: fake.url.clone(),
+            access_key: "k".into(),
+            ..Default::default()
+        };
+        let mut s = core.settings();
+        s.hydrus.clients = vec![c.clone()];
+        s.hydrus.default_client = c.id.clone();
+        s.hydrus.always_push = true;
+        core.update_settings(s).unwrap();
+        let mut session = Session::default();
+        while round(&core, &c, &mut session).await.unwrap() {}
+
+        let log = fake.log.lock().clone();
+        let calls = |p: &str| {
+            log.iter()
+                .filter(|(x, _)| x == p)
+                .map(|(_, b)| b.clone())
+                .collect::<Vec<_>>()
+        };
+        // The images inside go in; no archive does.
+        let adds = calls("/add_files/add_file");
+        assert_eq!(adds.len(), 4, "{adds:?}");
+        assert!(!adds.iter().any(|a| a.contains(".zip\"")));
+        let tags = calls("/add_tags/add_tags");
+        let b = tags.iter().find(|t| t.contains("filename:b")).unwrap();
+        assert!(b.contains("archive:media.zip") && b.contains("archive path:sub/b.jpg"));
+        assert!(b.contains("patreon id:42") && b.contains("password hex:68756e74657232"));
+        let notes = calls("/add_notes/set_notes");
+        assert!(notes
+            .iter()
+            .any(|n| n.contains("\"password\"") && n.contains("hunter2")));
+
+        let row = |name: &str| -> (String, Option<String>) {
+            core.db
+                .conn()
+                .unwrap()
+                .query_row(
+                    "SELECT state, error FROM hydrus_sync WHERE client_id = 'h1' AND library_id = ?1",
+                    [ids[name]],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        let (st, note) = row("media.zip");
+        assert_eq!(st, "done");
+        assert!(note.unwrap().contains("2 images and videos"));
+        let (st, note) = row("mixed.zip");
+        assert_eq!(st, "done");
+        assert!(note
+            .unwrap()
+            .contains("kept for its 1 other files (art.psd)"));
+        let (st, note) = row("nested.zip");
+        assert_eq!(st, "done");
+        assert!(note.unwrap().contains("archives inside"));
+        let (st, note) = row("broken.zip");
+        assert_eq!(st, "skipped");
+        let note = note.unwrap();
+        assert!(note.contains("couldn't extract"), "{note}");
+        assert_eq!(
+            note_for(&core, ids["broken.zip"])
+                .as_deref()
+                .map(|n| n.starts_with("couldn't")),
+            Some(true)
+        );
+
+        // The archive of only images is gone; its files and the others stay.
+        assert!(!dl.join("media.zip").exists());
+        assert!(dl.join("media/sub/b.jpg").exists());
+        assert!(dl.join("mixed.zip").exists() && dl.join("nested.zip").exists());
+        let dest: String = core
+            .db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT dest FROM library_files WHERE id = ?1",
+                [ids["media.zip"]],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(Path::new(&dest).is_dir());
+
+        // The same archive in another post counts as had.
+        core.db
+            .conn()
+            .unwrap()
+            .execute(
+                "UPDATE library_files SET sha256 = ?2 WHERE id = ?1",
+                params![ids["media.zip"], "ab".repeat(32)],
+            )
+            .unwrap();
+        assert!(archive_in_any_client(&core, &"ab".repeat(32)));
+        assert!(matches!(
+            precheck(
+                &core,
+                "kemono",
+                "patreon",
+                "42",
+                "8",
+                Some(&"ab".repeat(32)),
+                None,
+                None
+            )
+            .await,
+            Some(Error::InHydrus(_))
+        ));
+        // Mixed archives imported as they are, when asked.
+        let mut s = core.settings();
+        s.hydrus.archive_other = "import".into();
+        core.update_settings(s).unwrap();
+        archive_changed(&core, ids["mixed.zip"]);
+        while round(&core, &c, &mut session).await.unwrap() {}
+        let adds: Vec<String> = fake
+            .log
+            .lock()
+            .iter()
+            .filter(|(p, b)| p == "/add_files/add_file" && b.contains("mixed.zip"))
+            .map(|(_, b)| b.clone())
+            .collect();
+        assert_eq!(adds.len(), 1);
+        assert!(row("mixed.zip").1.unwrap().contains("imported as it is"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// A pretend Hydrus that keeps files in a storage folder and logs

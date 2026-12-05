@@ -92,6 +92,13 @@ pub struct HydrusSettings {
     /// Per-site defaults (site id → client ids; empty: none), over the
     /// default client and under a creator's or post's own pick.
     pub site_clients: std::collections::BTreeMap<String, Vec<String>>,
+    /// Archives holding more than images and videos (PSD, PDF, project
+    /// files…): "keep" them in StashDDL only, or also "import" them into
+    /// Hydrus as they are. Their images and videos are sent either way.
+    pub archive_other: String,
+    /// Delete an archive of only images and videos once every client it
+    /// goes to has what was inside (the extracted files stay).
+    pub drop_media_archives: bool,
 }
 
 impl Default for HydrusSettings {
@@ -103,6 +110,8 @@ impl Default for HydrusSettings {
             skip_deleted: true,
             clean_up: false,
             site_clients: Default::default(),
+            archive_other: "keep".into(),
+            drop_media_archives: true,
         }
     }
 }
@@ -133,6 +142,9 @@ impl HydrusSettings {
         for v in self.site_clients.values_mut() {
             let mut seen = std::collections::HashSet::new();
             v.retain(|id| ids.contains(id) && seen.insert(id.clone()));
+        }
+        if self.archive_other != "import" {
+            self.archive_other = "keep".into();
         }
         if !self.clients.iter().any(|c| c.id == self.default_client) {
             self.default_client = self

@@ -723,6 +723,24 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
             Before a file is downloaded, Hydrus is asked whether it has it (by SHA-256, or MD5 for Gofile). Files it has
             aren't downloaded again: they count as downloaded, play from Hydrus, and still get their tags, URLs and notes.
           </p>
+          <p className="muted small">
+            Archives (zip, 7z, rar) are extracted, with the password from the post or the site, and the images and videos
+            inside go to Hydrus with the post's tags, notes and URLs, plus <code>archive:</code> with the archive's name,
+            its path inside, and the password as a <code>password</code> note. Ones that need a password nobody gave, are
+            broken or hold more archives are kept and noted on the post.
+          </p>
+          <label>
+            Archives with other files too (PSD, PDF, project files…)
+            <select value={h.archiveOther} onChange={(e) => set("hydrus", { ...h, archiveOther: e.target.value as "keep" | "import" })}>
+              <option value="keep">Keep the archive in StashDDL</option>
+              <option value="import">Also import the archive into Hydrus as it is</option>
+            </select>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={h.dropMediaArchives} onChange={(e) => set("hydrus", { ...h, dropMediaArchives: e.target.checked })} />
+            Delete archives of only images and videos once Hydrus has everything in them{" "}
+            <span className="muted small">— the extracted files stay</span>
+          </label>
           <label className="check">
             <input type="checkbox" checked={h.skipDeleted} onChange={(e) => set("hydrus", { ...h, skipDeleted: e.target.checked })} />
             Don't download files I deleted in Hydrus{" "}

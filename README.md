@@ -279,6 +279,14 @@ a location you choose.
     file on disk still hashes the same. Choosing it shows a dry run first (files, folders and space),
     and *Clean up now…* runs it on demand. The library keeps the record, so the file still counts as
     downloaded and plays from Hydrus; folders left with only link files and the post's `.json` go too.
+  - **Archives**: zip, 7z and rar files are extracted (with the password from the post or the
+    site), and the images and videos inside go to Hydrus with the post's tags, notes and URLs, plus
+    `archive:<name>`, `archive path:<path inside>` for files in subfolders, and the password as a
+    `password` note and `password hex:` tag. An archive of only images and videos is deleted once
+    Hydrus has everything in it (the extracted files stay; can be turned off), and the same archive
+    in another post isn't downloaded again. One with other files too (PSD, PDF, …) is kept, or also
+    imported as it is (Settings). Archives that need a password nobody gave, are broken, or hold more
+    archives are kept and noted on the post page; extracting one by hand sends it again.
   - **In the library**: post tiles and the viewer say when a file is in Hydrus or only in Hydrus,
     and the Downloaded list filters on *In Hydrus* / *Not in Hydrus*.
   - **Reading from Hydrus's storage**: StashDDL keeps a map of which folder holds each `fXX`

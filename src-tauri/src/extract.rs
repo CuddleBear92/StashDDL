@@ -125,6 +125,18 @@ fn dest_for(archive: &Path, unique: bool) -> PathBuf {
     dest
 }
 
+/// A later volume of a split archive (`x.part02.rar`, `x.r00`, `x.7z.002`):
+/// opening the first one extracts it.
+pub fn is_later_volume(path: &Path) -> bool {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
+        return false;
+    };
+    if let Some(i) = name.rfind(".7z.") {
+        return name[i + 4..].parse::<u32>().is_ok_and(|n| n > 1);
+    }
+    first_volume(path) != path
+}
+
 /// Whether `path` is an archive this module can extract.
 pub fn is_archive(path: &Path) -> bool {
     kind_of(path).is_some()
@@ -209,6 +221,7 @@ pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
         .chain(passwords.iter().map(|p| Some(p.as_str())))
         .collect();
     let mut last_err: Option<Error> = None;
+    let mut locked = false;
     for pw in &candidates {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp)?;
@@ -227,14 +240,15 @@ pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
                     archive_deleted: false,
                 });
             }
-            Ok(Attempt::BadPassword) => {}
+            Ok(Attempt::BadPassword) => locked = true,
             Err(e) => last_err = Some(e),
         }
     }
     let _ = std::fs::remove_dir_all(&tmp);
     match last_err {
-        // Every attempt failed for a reason other than the password.
-        Some(e) if candidates.len() == 1 => Err(e),
+        // Every attempt failed for a reason other than the password (a
+        // broken or truncated archive).
+        Some(e) if !locked => Err(e),
         _ => Ok(Outcome::NeedsPassword {
             tried: passwords.len(),
         }),

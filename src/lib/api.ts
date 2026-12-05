@@ -425,6 +425,10 @@ export interface HydrusSettings {
   cleanUp: boolean;
   /** Per-site defaults: site id → client ids ([] = none). */
   siteClients: Record<string, string[]>;
+  /** Archives with more than images and videos: "keep" in StashDDL, or also "import" as they are. */
+  archiveOther: "keep" | "import";
+  /** Delete an archive of only images and videos once Hydrus has what was inside. */
+  dropMediaArchives: boolean;
 }
 
 export type HydrusState = "disabled" | "checking" | "online" | "busy" | "offline" | "unauthorized" | "error";
@@ -785,6 +789,8 @@ export interface LocalFile {
   /** Only Hydrus has it (StashDDL's own copy is gone); dest is then the
    * file in Hydrus's storage. */
   hydrusOnly: boolean;
+  /** What sending it to Hydrus ran into or left out (an archive needing a password, …). */
+  hydrusNote: string | null;
 }
 
 /** Where a file's Hydrus clients come from. */
