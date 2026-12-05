@@ -432,6 +432,39 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             }
             core.record_in_library(job.id)?;
         }
+        // Hydrus has the file: it counts as downloaded (played from
+        // Hydrus's storage), and its tags, URLs and notes still go out.
+        Err(Error::InHydrus(sha)) => {
+            conn.execute(
+                "UPDATE downloads SET status = 'done', error = NULL, sha256 = ?3, updated_at = ?2 WHERE id = ?1",
+                params![job.id, now(), sha],
+            )?;
+            drop(conn);
+            log::info!(
+                "download {}: {} is in Hydrus already; not downloaded",
+                job.id,
+                job.name
+            );
+            core.record_in_library(job.id)?;
+        }
+        // Deleted in Hydrus: never downloaded again, like a file deleted
+        // here (the post page can allow it again).
+        Err(Error::DeletedInHydrus(sha, client)) => {
+            conn.execute(
+                "INSERT OR REPLACE INTO deleted_files
+                   (site, service, creator_id, post_id, url, name, sha256, deleted_at)
+                 SELECT site, service, creator_id, post_id, url, name, ?2, ?3 FROM downloads WHERE id = ?1",
+                params![job.id, sha, now()],
+            )?;
+            conn.execute("DELETE FROM downloads WHERE id = ?1", [job.id])?;
+            log::info!(
+                "download {}: {} was deleted in {client}; skipped",
+                job.id,
+                job.name
+            );
+            drop(conn);
+            let _ = core.app.emit("downloads-changed", ());
+        }
         // Another host's copy of a file the post already has.
         Err(Error::Duplicate(existing)) => {
             drop(conn);
@@ -984,6 +1017,20 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
         .is_ok_and(|m| m.len() > 0)
     {
         return Ok(()); // already there
+    }
+    // Hydrus has it already (or the user deleted it there): nothing to fetch.
+    if let Some(e) = crate::hydrus_push::precheck(
+        core,
+        &job.site,
+        &job.service,
+        &job.creator_id,
+        &job.post_id,
+        job.sha256.as_deref(),
+        job.md5.as_deref(),
+    )
+    .await
+    {
+        return Err(e);
     }
     if crate::external::detect(&job.url).is_some() {
         return run_external(core, job, cancel).await;

@@ -27,6 +27,13 @@ pub enum Error {
     Unreachable(String),
     #[error("{0}")]
     Other(String),
+    /// A Hydrus client the file goes to has it already (its SHA-256): no
+    /// need to download it.
+    #[error("already in Hydrus")]
+    InHydrus(String),
+    /// The user deleted the file in Hydrus (its SHA-256, the client's name).
+    #[error("deleted in Hydrus ({1})")]
+    DeletedInHydrus(String, String),
     /// The downloaded file is the same as one already in the post (another
     /// host's copy); holds that file's path.
     #[error("same file as {0}")]

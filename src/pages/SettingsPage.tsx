@@ -625,6 +625,15 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
             Send downloaded files to Hydrus (the default client){" "}
             <span className="muted small">— includes everything already downloaded; archives wait for archive handling</span>
           </label>
+          <p className="muted small">
+            Before a file is downloaded, Hydrus is asked whether it has it (by SHA-256, or MD5 for Gofile). Files it has
+            aren't downloaded again: they count as downloaded, play from Hydrus, and still get their tags, URLs and notes.
+          </p>
+          <label className="check">
+            <input type="checkbox" checked={h.skipDeleted} onChange={(e) => set("hydrus", { ...h, skipDeleted: e.target.checked })} />
+            Don't download files I deleted in Hydrus{" "}
+            <span className="muted small">— they're listed as deleted on the post page, where you can allow them again</span>
+          </label>
         </>
       )}
     </section>

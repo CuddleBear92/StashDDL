@@ -38,6 +38,101 @@ const MY_TAGS: &str = "6c6f63616c2074616773";
 /// Archives wait for archive handling (extract, send the media inside).
 const ARCHIVE_EXTS: &[&str] = &["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "lzh"];
 
+/// The Hydrus clients a post's files go to.
+pub fn targets_for(
+    core: &Core,
+    _site: &str,
+    _service: &str,
+    _creator_id: &str,
+    _post_id: &str,
+) -> Vec<HydrusClient> {
+    target(core).into_iter().collect()
+}
+
+/// Before a download: whether the Hydrus clients it goes to have the file
+/// already (`Error::InHydrus`) or the user deleted it there
+/// (`Error::DeletedInHydrus`, when that means "skip"). Uses what is known
+/// from earlier lookups, and asks clients that are online. A client that
+/// can't be asked doesn't hold the download up.
+pub async fn precheck(
+    core: &Core,
+    site: &str,
+    service: &str,
+    creator_id: &str,
+    post_id: &str,
+    sha256: Option<&str>,
+    md5: Option<&str>,
+) -> Option<Error> {
+    let sha256 = sha256
+        .filter(|h| h.len() == 64)
+        .map(str::to_ascii_lowercase);
+    let md5 = md5.filter(|h| h.len() == 32).map(str::to_ascii_lowercase);
+    if sha256.is_none() && md5.is_none() {
+        return None;
+    }
+    let targets = targets_for(core, site, service, creator_id, post_id);
+    if targets.is_empty() {
+        return None;
+    }
+    let mut found: Vec<(&'static str, String, String)> = Vec::new(); // (state, sha, client)
+    for c in &targets {
+        let cached = sha256.as_deref().and_then(|h| known_state(core, &c.id, h));
+        let state = match cached {
+            Some(s) if s.0 != "absent" => Some(s),
+            _ if core.hydrus.is_online(&c.id) => {
+                let Ok(api) = Api::new(c) else { return None };
+                let r = match (&sha256, &md5) {
+                    (Some(h), _) => api.file_states(std::slice::from_ref(h)).await,
+                    (None, Some(m)) => api.file_states_md5(std::slice::from_ref(m)).await,
+                    _ => return None,
+                };
+                let states = r.ok()?;
+                let _ = record_states(core, &c.id, &states);
+                states
+                    .into_iter()
+                    .find(|s| s.hash.len() == 64)
+                    .map(|s| (s.state, s.hash))
+            }
+            _ => None,
+        };
+        match state {
+            Some((st, h)) if st != "absent" => found.push((st, h, c.name.clone())),
+            // One target lacks it: it has to be downloaded.
+            _ => return None,
+        }
+    }
+    let sha = found[0].1.clone();
+    if found.iter().all(|f| f.0 == "present") {
+        return Some(Error::InHydrus(sha));
+    }
+    if core.settings().hydrus.skip_deleted {
+        if let Some(f) = found.iter().find(|f| f.0 != "present") {
+            return Some(Error::DeletedInHydrus(sha, f.2.clone()));
+        }
+    }
+    None
+}
+
+fn known_state(core: &Core, client_id: &str, sha: &str) -> Option<(&'static str, String)> {
+    let st: String = core
+        .db
+        .conn()
+        .ok()?
+        .query_row(
+            "SELECT state FROM hydrus_files WHERE client_id = ?1 AND sha256 = ?2",
+            params![client_id, sha],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let st = match st.as_str() {
+        "present" => "present",
+        "trashed" => "trashed",
+        "deleted" => "deleted",
+        _ => "absent",
+    };
+    Some((st, sha.to_string()))
+}
+
 /// The client files go to, when sending is on.
 pub fn target(core: &Core) -> Option<HydrusClient> {
     let h = core.settings().hydrus;
@@ -158,7 +253,8 @@ fn retry_later(core: &Core, client_id: &str, id: i64, error: &str) -> Result<()>
 fn record_states(core: &Core, client_id: &str, states: &[FileState]) -> Result<()> {
     let conn = core.db.conn()?;
     let t = now();
-    for s in states {
+    // Lookups by MD5 name unknown files by that MD5: only SHA-256 keys.
+    for s in states.iter().filter(|s| s.hash.len() == 64) {
         conn.execute(
             "INSERT INTO hydrus_files (client_id, sha256, state, ext, checked_at) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(client_id, sha256) DO UPDATE SET state = excluded.state,
@@ -550,7 +646,19 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
             continue;
         }
         if !p.is_file() {
-            mark(core, &c.id, row.id, "skipped", Some("not on disk"))?;
+            // Not downloaded because Hydrus had it, or cleaned up after
+            // importing: still send the metadata.
+            let in_hydrus = row
+                .sha256
+                .as_deref()
+                .and_then(|h| known_state(core, &c.id, &h.to_ascii_lowercase()))
+                .is_some_and(|s| s.0 == "present");
+            if in_hydrus {
+                let sha = row.sha256.clone().unwrap_or_default().to_ascii_lowercase();
+                ready.push((row, sha));
+            } else {
+                mark(core, &c.id, row.id, "skipped", Some("not on disk"))?;
+            }
             continue;
         }
         let sha = match row.sha256.clone().filter(|h| h.len() == 64) {
@@ -1026,11 +1134,37 @@ mod tests {
         assert_eq!(state("pack.zip"), "skipped");
         assert_eq!(counts(&core, "h1").unwrap(), (0, 2));
 
-        // Direct reading: with StashDDL's copy gone, the file is read from
-        // Hydrus's storage folder (learnt from Hydrus).
+        // Before downloading: Hydrus's answer decides.
         let mut s = core.settings();
         s.hydrus.clients = vec![c.clone()];
+        s.hydrus.default_client = c.id.clone();
+        s.hydrus.always_push = true;
         core.update_settings(s).unwrap();
+        core.hydrus.set_online_for_test(&c);
+        let check = |sha: &str| {
+            let core = core.clone();
+            let sha = sha.to_string();
+            async move { precheck(&core, "kemono", "patreon", "42", "7", Some(&sha), None).await }
+        };
+        assert!(matches!(check(&had).await, Some(Error::InHydrus(h)) if h == had));
+        assert!(matches!(
+            check(&gone).await,
+            Some(Error::DeletedInHydrus(..))
+        ));
+        assert!(
+            check(&"ab".repeat(32)).await.is_none(),
+            "unknown file: download it"
+        );
+        let mut s = core.settings();
+        s.hydrus.skip_deleted = false;
+        core.update_settings(s).unwrap();
+        assert!(
+            check(&gone).await.is_none(),
+            "deleted files download again when asked"
+        );
+
+        // Direct reading: with StashDDL's copy gone, the file is read from
+        // Hydrus's storage folder (learnt from Hydrus).
         std::fs::remove_file(tmp.join("dl/had.png")).unwrap();
         let p = crate::hydrus_store::library_file_in_hydrus(&core, ids["had.png"])
             .expect("found in Hydrus storage");

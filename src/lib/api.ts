@@ -419,6 +419,8 @@ export interface HydrusSettings {
   defaultClient: string;
   /** Send everything from My creators to the default client. */
   alwaysPush: boolean;
+  /** A file deleted in Hydrus isn't downloaded again. */
+  skipDeleted: boolean;
 }
 
 export type HydrusState = "disabled" | "checking" | "online" | "busy" | "offline" | "unauthorized" | "error";

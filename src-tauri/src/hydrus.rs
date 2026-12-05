@@ -76,7 +76,7 @@ impl Default for HydrusClient {
 }
 
 /// The Hydrus part of the settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HydrusSettings {
     pub clients: Vec<HydrusClient>,
@@ -84,6 +84,19 @@ pub struct HydrusSettings {
     pub default_client: String,
     /// Send everything from My creators to Hydrus (the default client).
     pub always_push: bool,
+    /// A file the user deleted in Hydrus isn't downloaded again.
+    pub skip_deleted: bool,
+}
+
+impl Default for HydrusSettings {
+    fn default() -> Self {
+        HydrusSettings {
+            clients: Vec::new(),
+            default_client: String::new(),
+            always_push: false,
+            skip_deleted: true,
+        }
+    }
 }
 
 impl HydrusSettings {
@@ -278,6 +291,13 @@ impl Hydrus {
         }
     }
 
+    #[cfg(test)]
+    pub fn set_online_for_test(&self, c: &HydrusClient) {
+        self.status
+            .write()
+            .insert(c.id.clone(), HydrusStatus::new(c, "online", "test"));
+    }
+
     /// Whether a client answered its last check (online or busy).
     pub fn is_online(&self, id: &str) -> bool {
         self.status.read().get(id).is_some_and(|s| s.is_online())
@@ -432,6 +452,24 @@ impl Api {
                 "/get_files/file_metadata",
                 &[
                     ("hashes", serde_json::to_string(hashes)?),
+                    ("include_services_object", "false".into()),
+                    ("include_notes", "false".into()),
+                ],
+                true,
+            )
+            .await?;
+        Ok(parse_file_states(&v))
+    }
+
+    /// The same by MD5 (Gofile gives only that); the answer names each
+    /// file's SHA-256 when Hydrus has it.
+    pub async fn file_states_md5(&self, md5s: &[String]) -> Result<Vec<FileState>> {
+        let v = self
+            .get(
+                "/get_files/file_metadata",
+                &[
+                    ("hashes", serde_json::to_string(md5s)?),
+                    ("hash_type", "md5".into()),
                     ("include_services_object", "false".into()),
                     ("include_notes", "false".into()),
                 ],
@@ -963,7 +1001,7 @@ mod tests {
                 },
             ],
             default_client: "gone".into(),
-            always_push: false,
+            ..Default::default()
         };
         s.normalize();
         assert!(!s.clients[0].id.is_empty());
