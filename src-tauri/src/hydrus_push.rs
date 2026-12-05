@@ -27,9 +27,9 @@ use crate::error::{Error, Result};
 use crate::hydrus::{Api, FileState, HydrusClient};
 use crate::sites::{Post, SiteId, DM_PREFIX};
 
-/// Bump when the tags/URLs/notes sent for a file change, so files sent
-/// before get the new mapping.
-pub const META_VERSION: i64 = 1;
+/// Bump when the tags/URLs/notes/dates sent for a file change, so files
+/// sent before get the new mapping. 2: modified times per domain.
+pub const META_VERSION: i64 = 2;
 /// Files per round (fewer while Hydrus is busy).
 const BATCH: usize = 25;
 const BATCH_BUSY: usize = 5;
@@ -417,6 +417,26 @@ pub fn creator_overview(core: &Core) -> Result<Vec<CreatorHydrus>> {
     Ok(out)
 }
 
+/// A post's metadata changed (title, tags, text, dates, an earlier
+/// version found): its files that were sent get their tags, notes and
+/// dates again. Tags and notes the user added in Hydrus are kept, since
+/// nothing is removed there.
+pub fn post_changed(core: &Core, p: &Post) {
+    let Ok(conn) = core.db.conn() else { return };
+    let n = conn
+        .execute(
+            "UPDATE hydrus_sync SET meta_version = 0
+             WHERE state = 'done' AND library_id IN (
+               SELECT id FROM library_files
+               WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4)",
+            params![p.site.as_str(), p.service, p.creator_id, p.id],
+        )
+        .unwrap_or(0);
+    if n > 0 {
+        core.hydrus.push_wake.notify_one();
+    }
+}
+
 /// After a change to where files go: files passed over for a client are
 /// looked at again.
 pub fn targets_changed(core: &Core) {
@@ -431,6 +451,7 @@ pub fn targets_changed(core: &Core) {
 /// (`Error::DeletedInHydrus`, when that means "skip"). Uses what is known
 /// from earlier lookups, and asks clients that are online. A client that
 /// can't be asked doesn't hold the download up.
+#[allow(clippy::too_many_arguments)]
 pub async fn precheck(
     core: &Core,
     site: &str,
@@ -439,17 +460,22 @@ pub async fn precheck(
     post_id: &str,
     sha256: Option<&str>,
     md5: Option<&str>,
+    url: Option<&str>,
 ) -> Option<Error> {
     let sha256 = sha256
         .filter(|h| h.len() == 64)
         .map(str::to_ascii_lowercase);
     let md5 = md5.filter(|h| h.len() == 32).map(str::to_ascii_lowercase);
-    if sha256.is_none() && md5.is_none() {
+    let url = url.filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+    if sha256.is_none() && md5.is_none() && url.is_none() {
         return None;
     }
     let targets = targets_for(core, site, service, creator_id, post_id);
     if targets.is_empty() {
         return None;
+    }
+    if sha256.is_none() && md5.is_none() {
+        return precheck_url(core, &targets, url?).await;
     }
     let mut found: Vec<(&'static str, String, String)> = Vec::new(); // (state, sha, client)
     for c in &targets {
@@ -479,6 +505,54 @@ pub async fn precheck(
         }
     }
     let sha = found[0].1.clone();
+    if found.iter().all(|f| f.0 == "present") {
+        return Some(Error::InHydrus(sha));
+    }
+    if core.settings().hydrus.skip_deleted {
+        if let Some(f) = found.iter().find(|f| f.0 != "present") {
+            return Some(Error::DeletedInHydrus(sha, f.2.clone()));
+        }
+    }
+    None
+}
+
+/// No hash known (a file on another host): whether Hydrus has a file from
+/// this URL, as its own downloaders or StashDDL told it.
+async fn precheck_url(core: &Core, targets: &[HydrusClient], url: &str) -> Option<Error> {
+    let mut found: Vec<(&'static str, String, String)> = Vec::new();
+    for c in targets {
+        if !core.hydrus.is_online(&c.id) {
+            return None;
+        }
+        let api = Api::new(c).ok()?;
+        let files = api.url_files(url).await.ok()?;
+        let hit = files
+            .iter()
+            .find(|(st, _)| *st == 1 || *st == 2)
+            .map(|(_, h)| ("present", h.clone()))
+            .or_else(|| {
+                files
+                    .iter()
+                    .find(|(st, _)| *st == 3)
+                    .map(|(_, h)| ("deleted", h.clone()))
+            });
+        match hit {
+            Some((st, h)) => {
+                let _ = record_states(
+                    core,
+                    &c.id,
+                    &[FileState {
+                        hash: h.clone(),
+                        state: st,
+                        ext: None,
+                    }],
+                );
+                found.push((st, h, c.name.clone()));
+            }
+            None => return None,
+        }
+    }
+    let sha = found.first()?.1.clone();
     if found.iter().all(|f| f.0 == "present") {
         return Some(Error::InHydrus(sha));
     }
@@ -870,6 +944,8 @@ fn creator_name(core: &Core, row: &Row, post: Option<&Post>) -> Option<String> {
 struct Session {
     /// Hydrus refused `stashddl://` URLs: send the others only.
     no_app_links: bool,
+    /// This Hydrus can't set modified times (too old for the API call).
+    no_times: bool,
 }
 
 /// Upload a file as a stream (it can be several GB).
@@ -902,6 +978,7 @@ async fn send_one(
     row: &Row,
     sha: &str,
     known: Option<&FileState>,
+    times: Option<&HashMap<String, i64>>,
 ) -> Result<&'static str> {
     match known.map(|k| k.state) {
         Some("deleted") | Some("trashed") => return Ok("deleted"),
@@ -995,7 +1072,130 @@ async fn send_one(
     }
     api.set_notes(sha, &notes_for(&row.service, post.as_ref()))
         .await?;
+    if !session.no_times {
+        let empty = HashMap::new();
+        let have = times.unwrap_or(&empty);
+        for (domain, t) in dates_for(core, row, sha, post.as_ref()) {
+            // Never move a date forward.
+            if have.get(&domain).is_some_and(|h| *h <= t) {
+                continue;
+            }
+            match api.set_modified_time(sha, &domain, t).await {
+                Ok(()) => {}
+                Err(Error::Api {
+                    status, message, ..
+                }) if status == 404 || status == 400 => {
+                    log::info!("hydrus {}: can't set modified times ({message})", c.name);
+                    session.no_times = true;
+                    break;
+                }
+                Err(e @ (Error::Unreachable(_) | Error::Unauthorized(_))) => return Err(e),
+                Err(e) => {
+                    log::warn!(
+                        "hydrus {}: {}: setting the {domain} time: {e}",
+                        c.name,
+                        row.name
+                    );
+                    break;
+                }
+            }
+        }
+    }
     Ok("done")
+}
+
+/// The web domain a service's own posts are on, as Hydrus's downloaders
+/// name it.
+fn service_domain(service: &str) -> Option<&'static str> {
+    Some(match service {
+        "patreon" => "patreon.com",
+        "fanbox" => "fanbox.cc",
+        "fantia" => "fantia.jp",
+        "subscribestar" => "subscribestar.adult",
+        "gumroad" => "gumroad.com",
+        "boosty" => "boosty.to",
+        "afdian" => "afdian.com",
+        "dlsite" => "dlsite.com",
+        "fansly" => "fansly.com",
+        "onlyfans" => "onlyfans.com",
+        "candfans" => "candfans.jp",
+        "discord" => "discord.com",
+        _ => return None,
+    })
+}
+
+/// A URL's host without "www.".
+fn domain_of(url: &str) -> Option<String> {
+    let host = url::Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();
+    Some(host.strip_prefix("www.").unwrap_or(&host).to_string())
+}
+
+/// The earliest date StashDDL knows for a file on each web domain: the
+/// source service's publish date (and its earlier versions'), and when
+/// each mirror added it, over every post the file is in.
+fn dates_for(
+    core: &Core,
+    row: &Row,
+    sha: &str,
+    post: Option<&Post>,
+) -> std::collections::BTreeMap<String, i64> {
+    const Y2000: i64 = 946_684_800;
+    let latest = now() + 86_400;
+    let mut out = std::collections::BTreeMap::new();
+    let mut add = |domain: Option<String>, t: i64| {
+        if let Some(d) = domain {
+            if t > Y2000 && t <= latest {
+                let e = out.entry(d).or_insert(t);
+                *e = (*e).min(t);
+            }
+        }
+    };
+    // The same file in other posts (another site, an older post).
+    let mut posts: Vec<Post> = post.cloned().into_iter().collect();
+    let others: Vec<(String, String, String, String)> = core
+        .db
+        .conn()
+        .ok()
+        .and_then(|conn| {
+            let mut st = conn
+                .prepare_cached(
+                    "SELECT DISTINCT site, service, creator_id, post_id FROM library_files
+                     WHERE sha256 = ?1 LIMIT 20",
+                )
+                .ok()?;
+            let rows = st
+                .query_map([sha], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .ok()?
+                .flatten()
+                .collect();
+            Some(rows)
+        })
+        .unwrap_or_default();
+    for (site, service, creator_id, post_id) in others {
+        if (&site, &service, &creator_id, &post_id)
+            == (&row.site, &row.service, &row.creator_id, &row.post_id)
+        {
+            continue;
+        }
+        if let Ok(s) = SiteId::parse(&site) {
+            if let Ok(Some(p)) = core.cached_post(s, &service, &creator_id, &post_id) {
+                posts.push(p);
+            }
+        }
+    }
+    for p in &posts {
+        let source = (!p.id.starts_with(DM_PREFIX))
+            .then(|| service_domain(&p.service).map(String::from))
+            .flatten();
+        let mirror = domain_of(&core.post_url(p.site, &p.service, &p.creator_id, &p.id));
+        add(source.clone(), p.published);
+        add(mirror.clone(), p.added);
+        for r in &p.revisions {
+            add(source.clone(), r.edited);
+            add(mirror.clone(), r.added);
+        }
+    }
+    out
 }
 
 /// The tag service to use: the client's choice, else "my tags", else its
@@ -1108,6 +1308,18 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
     let known: HashMap<String, FileState> =
         states.into_iter().map(|s| (s.hash.clone(), s)).collect();
 
+    // What Hydrus has as each file's dates, to only ever set older ones.
+    let present: Vec<String> = known
+        .values()
+        .filter(|k| k.state == "present")
+        .map(|k| k.hash.clone())
+        .collect();
+    let times = if session.no_times || present.is_empty() {
+        HashMap::new()
+    } else {
+        api.modified_times(&present).await.unwrap_or_default()
+    };
+
     let mut imported: Vec<String> = Vec::new();
     let mut left = counts(core, &c.id).map(|x| x.0).unwrap_or(0);
     for (row, sha) in &ready {
@@ -1122,6 +1334,7 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
             row,
             sha,
             known.get(sha),
+            times.get(sha),
         )
         .await
         {
@@ -1161,6 +1374,48 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
     learn_folders(core, &api, c, &hashes).await;
     update_counts(core, &c.id);
     Ok(true)
+}
+
+/// Files whose state hasn't been checked for a day are looked up again (a
+/// batch at a time), since files get deleted or imported in Hydrus outside
+/// StashDDL. A sent file deleted there is left alone from then on; one
+/// imported again gets its metadata again.
+async fn recheck_states(core: &Arc<Core>, c: &HydrusClient) -> Result<usize> {
+    const BATCH: i64 = 200;
+    let stale: Vec<String> = {
+        let conn = core.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT sha256 FROM hydrus_files WHERE client_id = ?1 AND checked_at < ?2
+             ORDER BY checked_at LIMIT ?3",
+        )?;
+        let rows = st
+            .query_map(params![c.id, now() - 86_400, BATCH], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        rows
+    };
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let api = Api::new(c)?;
+    let states = api.file_states(&stale).await?;
+    record_states(core, &c.id, &states)?;
+    let conn = core.db.conn()?;
+    for s in &states {
+        let gone = s.state != "present";
+        conn.execute(
+            if gone {
+                "UPDATE hydrus_sync SET state = 'deleted', updated_at = ?3
+                 WHERE client_id = ?1 AND state = 'done'
+                   AND library_id IN (SELECT id FROM library_files WHERE sha256 = ?2)"
+            } else {
+                "DELETE FROM hydrus_sync WHERE client_id = ?1 AND state = 'deleted'
+                   AND library_id IN (SELECT id FROM library_files WHERE sha256 = ?2)
+                   AND ?3 > 0"
+            },
+            params![c.id, s.hash, now()],
+        )?;
+    }
+    Ok(states.len())
 }
 
 /// Ask where files are for storage folders not in the map yet (one file
@@ -1235,6 +1490,13 @@ pub fn spawn(core: Arc<Core>) {
                     match round(&core, c, session).await {
                         Ok(m) => client_more = m,
                         Err(e) => log::warn!("hydrus {}: sending paused: {e}", c.name),
+                    }
+                }
+                if !client_more && core.hydrus.is_online(&c.id) {
+                    match recheck_states(&core, c).await {
+                        Ok(n) if n > 0 => update_counts(&core, &c.id),
+                        Ok(_) => {}
+                        Err(e) => log::info!("hydrus {}: re-checking files: {e}", c.name),
                     }
                 }
                 more |= client_more;
@@ -1343,6 +1605,8 @@ mod tests {
     struct Fake {
         log: Arc<parking_lot::Mutex<Vec<(String, String)>>>,
         url: String,
+        /// Files it has (remove one to "delete" it in Hydrus).
+        have: Arc<parking_lot::Mutex<HashSet<String>>>,
     }
 
     async fn fake_hydrus(
@@ -1356,8 +1620,9 @@ mod tests {
             Arc::new(parking_lot::Mutex::new(had.into_iter().collect()));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-        let (log2, deleted) = (log.clone(), Arc::new(deleted));
+        let (log2, deleted, have2) = (log.clone(), Arc::new(deleted), have.clone());
         tokio::spawn(async move {
+            let have = have2;
             loop {
                 let Ok((sock, _)) = l.accept().await else {
                     return;
@@ -1409,7 +1674,8 @@ mod tests {
                                     .iter()
                                     .map(|h| {
                                         if have.lock().contains(h) {
-                                            serde_json::json!({"hash": h, "file_id": 1, "ext": ".png", "is_local": true, "is_trashed": false, "is_deleted": false})
+                                            serde_json::json!({"hash": h, "file_id": 1, "ext": ".png", "is_local": true, "is_trashed": false, "is_deleted": false,
+                                                "time_modified_details": {"patreon.com": 1_500_000_000, "local": 1_800_000_000}})
                                         } else if deleted.contains(h) {
                                             serde_json::json!({"hash": h, "file_id": 2, "ext": ".png", "is_local": false, "is_trashed": false, "is_deleted": true})
                                         } else {
@@ -1432,9 +1698,24 @@ mod tests {
                             "/add_urls/associate_url" if body.contains("stashddl://") => {
                                 (400, r#"{"error": "unrecognised url"}"#.to_string())
                             }
+                            "/add_urls/get_url_files" => {
+                                let st = if query.contains("example.org/had") {
+                                    let h = have.lock().iter().next().cloned().unwrap();
+                                    serde_json::json!([{"status": 2, "hash": h, "note": ""}])
+                                } else if query.contains("example.org/gone") {
+                                    serde_json::json!([{"status": 3, "hash": deleted[0], "note": ""}])
+                                } else {
+                                    serde_json::json!([])
+                                };
+                                (
+                                    200,
+                                    serde_json::json!({"url_file_statuses": st}).to_string(),
+                                )
+                            }
                             "/add_tags/add_tags"
                             | "/add_urls/associate_url"
-                            | "/add_notes/set_notes" => (200, "{}".to_string()),
+                            | "/add_notes/set_notes"
+                            | "/edit_times/set_time" => (200, "{}".to_string()),
                             "/get_files/file_path" => {
                                 let h = query.split("hash=").nth(1).unwrap().to_string();
                                 let dir = storage.join(format!("f{}", &h[..2]));
@@ -1459,7 +1740,7 @@ mod tests {
                 });
             }
         });
-        Fake { log, url }
+        Fake { log, url, have }
     }
 
     #[tokio::test]
@@ -1499,7 +1780,7 @@ mod tests {
         }
         let post: Post = serde_json::from_value(serde_json::json!({
             "site": "kemono", "service": "patreon", "creatorId": "42", "creatorName": "Artist",
-            "id": "7", "title": "Hello", "text": "", "html": "<p>Post <b>text</b></p>", "published": 0, "added": 0,
+            "id": "7", "title": "Hello", "text": "", "html": "<p>Post <b>text</b></p>", "published": 1_600_000_000, "added": 1_700_000_000,
             "files": [], "tags": ["Comic"], "isDetail": true, "prevId": null, "nextId": null
         }))
         .unwrap();
@@ -1559,6 +1840,23 @@ mod tests {
             .any(|u| u.contains("https://www.patreon.com/posts/7") && !u.contains("stashddl://")));
         let notes = calls("/add_notes/set_notes");
         assert!(notes[0].contains("patreon post") && notes[0].contains("Post text"));
+        // Dates: only ones older than Hydrus has. had.png's patreon.com time
+        // is older already; the new file gets it; both get the mirror's.
+        let times = calls("/edit_times/set_time");
+        let patreon: Vec<_> = times.iter().filter(|b| b.contains("patreon.com")).collect();
+        assert_eq!(patreon.len(), 1, "{times:?}");
+        assert!(patreon[0].contains("1600000000"));
+        let mirror =
+            domain_of(&core.post_url(SiteId::parse("kemono").unwrap(), "patreon", "42", "7"))
+                .unwrap();
+        assert_eq!(
+            times
+                .iter()
+                .filter(|b| b.contains(&mirror) && b.contains("1700000000"))
+                .count(),
+            2,
+            "{times:?}"
+        );
 
         let state = |name: &str| -> String {
             core.db
@@ -1576,6 +1874,33 @@ mod tests {
         assert_eq!(state("gone.png"), "deleted");
         assert_eq!(state("pack.zip"), "skipped");
         assert_eq!(counts(&core, "h1").unwrap(), (0, 2));
+        // Re-checking: had.png was deleted in Hydrus since; it's left alone
+        // from then on.
+        fake.have.lock().remove(&had);
+        core.db
+            .conn()
+            .unwrap()
+            .execute("UPDATE hydrus_files SET checked_at = 0", [])
+            .unwrap();
+        assert!(recheck_states(&core, &c).await.unwrap() >= 2);
+        assert_eq!(state("had.png"), "deleted");
+        assert_eq!(counts(&core, "h1").unwrap(), (0, 1));
+        // …and imported again: its metadata goes again.
+        fake.have.lock().insert(had.clone());
+        core.db
+            .conn()
+            .unwrap()
+            .execute("UPDATE hydrus_files SET checked_at = 0", [])
+            .unwrap();
+        recheck_states(&core, &c).await.unwrap();
+        while round(&core, &c, &mut session).await.unwrap() {}
+        assert_eq!(state("had.png"), "done");
+        assert_eq!(counts(&core, "h1").unwrap(), (0, 2));
+        // The post changes: its sent files go again (tags, notes, dates).
+        post_changed(&core, &post);
+        assert_eq!(counts(&core, "h1").unwrap().0, 2);
+        while round(&core, &c, &mut session).await.unwrap() {}
+        assert_eq!(counts(&core, "h1").unwrap(), (0, 2));
 
         // Before downloading: Hydrus's answer decides.
         let mut s = core.settings();
@@ -1587,7 +1912,19 @@ mod tests {
         let check = |sha: &str| {
             let core = core.clone();
             let sha = sha.to_string();
-            async move { precheck(&core, "kemono", "patreon", "42", "7", Some(&sha), None).await }
+            async move {
+                precheck(
+                    &core,
+                    "kemono",
+                    "patreon",
+                    "42",
+                    "7",
+                    Some(&sha),
+                    None,
+                    None,
+                )
+                .await
+            }
         };
         assert!(matches!(check(&had).await, Some(Error::InHydrus(h)) if h == had));
         assert!(matches!(
@@ -1598,6 +1935,21 @@ mod tests {
             check(&"ab".repeat(32)).await.is_none(),
             "unknown file: download it"
         );
+        // No hash known (another host): asked by URL.
+        let by_url = |u: &str| {
+            let core = core.clone();
+            let u = u.to_string();
+            async move { precheck(&core, "kemono", "patreon", "42", "7", None, None, Some(&u)).await }
+        };
+        assert!(matches!(
+            by_url("https://example.org/had.png").await,
+            Some(Error::InHydrus(_))
+        ));
+        assert!(matches!(
+            by_url("https://example.org/gone.png").await,
+            Some(Error::DeletedInHydrus(..))
+        ));
+        assert!(by_url("https://example.org/new.png").await.is_none());
         let mut s = core.settings();
         s.hydrus.skip_deleted = false;
         core.update_settings(s).unwrap();

@@ -300,6 +300,39 @@ pub fn library_file_in_hydrus(core: &Core, library_id: i64) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+/// A client that can send a library file's bytes through its API right
+/// now (online and has it), for when no copy on disk can be reached.
+pub fn api_source_for_library(
+    core: &Core,
+    library_id: i64,
+) -> Option<(crate::hydrus::Api, String)> {
+    let conn = core.db.conn().ok()?;
+    let sha: String = conn
+        .query_row(
+            "SELECT sha256 FROM library_files WHERE id = ?1",
+            [library_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .flatten()?
+        .to_ascii_lowercase();
+    let mut st = conn
+        .prepare_cached(
+            "SELECT client_id FROM hydrus_files WHERE sha256 = ?1 AND state = 'present'",
+        )
+        .ok()?;
+    let ids: Vec<String> = st.query_map([&sha], |r| r.get(0)).ok()?.flatten().collect();
+    let c = core
+        .settings()
+        .hydrus
+        .clients
+        .into_iter()
+        .find(|c| c.enabled && ids.contains(&c.id) && core.hydrus.is_online(&c.id))?;
+    Some((crate::hydrus::Api::new(&c).ok()?, sha))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

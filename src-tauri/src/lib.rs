@@ -164,6 +164,7 @@ pub fn run() {
             commands::hydrus_cleanup_preview,
             commands::hydrus_cleanup_run,
             commands::hydrus_picks,
+            commands::hydrus_recheck_files,
             commands::hydrus_set_creator_clients,
             commands::hydrus_set_post_clients,
             commands::hydrus_creator_overview,

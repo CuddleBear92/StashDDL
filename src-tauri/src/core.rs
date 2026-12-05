@@ -1361,6 +1361,9 @@ impl Core {
             }
         }
         crate::revisions::merge(p, older);
+        if hydrus_relevant(&old) != hydrus_relevant(p) {
+            crate::hydrus_push::post_changed(self, p);
+        }
     }
 
     /// Passwords from the post text, and files the post links to on other
@@ -5667,4 +5670,22 @@ pub(crate) fn merge_external_files(p: &mut Post, found: Vec<crate::external::Ext
             duration_ms: None,
         });
     }
+}
+
+/// What of a post goes to Hydrus (tags, notes, dates): when it changes,
+/// the post's files are sent again.
+fn hydrus_relevant(p: &Post) -> (String, Vec<String>, String, i64, i64, usize, Option<String>) {
+    (
+        p.title.clone(),
+        p.tags.clone(),
+        if p.is_detail {
+            p.html.clone().unwrap_or_else(|| p.text.clone())
+        } else {
+            String::new()
+        },
+        p.published,
+        p.added,
+        p.revisions.len(),
+        p.creator_name.clone(),
+    )
 }

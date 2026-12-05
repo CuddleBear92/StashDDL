@@ -472,6 +472,18 @@ pub async fn hydrus_cleanup_run(core: S<'_>) -> Result<crate::hydrus_cleanup::Cl
     Ok(r)
 }
 
+/// Look up every file's state in a client again (deleted or imported in
+/// Hydrus since), a batch at a time.
+#[tauri::command]
+pub fn hydrus_recheck_files(core: S<'_>, id: String) -> Result<()> {
+    core.db.conn()?.execute(
+        "UPDATE hydrus_files SET checked_at = 0 WHERE client_id = ?1",
+        [&id],
+    )?;
+    core.hydrus.push_wake.notify_one();
+    Ok(())
+}
+
 /// Check every Hydrus client again now.
 #[tauri::command]
 pub fn hydrus_recheck(core: S<'_>) {

@@ -896,6 +896,18 @@ function HydrusClientRow({
           <button className="btn" onClick={() => void resend()} title="Send all files and their tags, URLs and notes again">
             Send everything again
           </button>
+          <button
+            className="btn"
+            title="Look up every file in this client again (deleted or imported in Hydrus since). Also happens daily on its own."
+            onClick={() =>
+              void api
+                .hydrusRecheckFiles(c.id)
+                .then(() => notify(`Re-checking files in ${c.name}…`))
+                .catch((e) => notify(String(e), "err"))
+            }
+          >
+            Re-check files
+          </button>
         </div>
       )}
       {requestErr && (

@@ -1027,6 +1027,7 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
         &job.post_id,
         job.sha256.as_deref(),
         job.md5.as_deref(),
+        Some(&job.url),
     )
     .await
     {

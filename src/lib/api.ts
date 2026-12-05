@@ -996,6 +996,7 @@ export const api = {
   hydrusRecheck: () => invoke<void>("hydrus_recheck"),
   hydrusRebuildFolders: (id: string) => invoke<[number, number]>("hydrus_rebuild_folders", { id }),
   hydrusResend: (id: string) => invoke<void>("hydrus_resend", { id }),
+  hydrusRecheckFiles: (id: string) => invoke<void>("hydrus_recheck_files", { id }),
   hydrusPicks: () => invoke<TargetPick[]>("hydrus_picks"),
   /** null: back to the site's or the default client. */
   hydrusSetCreatorClients: (r: Ref, clients: string[] | null) =>

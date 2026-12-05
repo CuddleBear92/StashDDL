@@ -269,11 +269,27 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                     _ => None,
                 }
             }
-            // A library file: StashDDL's copy, else the one in Hydrus's storage.
-            (true, Some(id)) => id.parse::<i64>().ok().and_then(|id| {
-                dest_for_id(&core, id)
-                    .or_else(|| crate::hydrus_store::library_file_in_hydrus(&core, id))
-            }),
+            // A library file: StashDDL's copy, else the one in Hydrus's
+            // storage, else streamed from Hydrus through its API.
+            (true, Some(id)) => {
+                let id = id.parse::<i64>().ok();
+                let found = id.and_then(|id| {
+                    dest_for_id(&core, id)
+                        .or_else(|| crate::hydrus_store::library_file_in_hydrus(&core, id))
+                });
+                if found.is_none() {
+                    if let Some((api, sha)) =
+                        id.and_then(|id| crate::hydrus_store::api_source_for_library(&core, id))
+                    {
+                        relay_request(api.file_request(&sha), &sha, &req, head, &mut w).await?;
+                        if req.close {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                found
+            }
             _ => None,
         };
         let Some(dest) = dest else {
@@ -337,8 +353,18 @@ async fn relay(
     head: bool,
     w: &mut tokio::net::tcp::OwnedWriteHalf,
 ) -> std::io::Result<()> {
+    relay_request(core.http.dl_client().get(url), url, req, head, w).await
+}
+
+/// Send a request (with the player's Range) and pass the answer on.
+async fn relay_request(
+    mut r: reqwest::RequestBuilder,
+    url: &str,
+    req: &Req,
+    head: bool,
+    w: &mut tokio::net::tcp::OwnedWriteHalf,
+) -> std::io::Result<()> {
     use futures_util::StreamExt;
-    let mut r = core.http.dl_client().get(url);
     if let Some(range) = &req.range {
         r = r.header(reqwest::header::RANGE, range);
     }

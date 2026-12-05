@@ -411,6 +411,14 @@ impl Api {
         self.send(req).await
     }
 
+    /// A request for a file's bytes (`/get_files/file`), for streaming it on.
+    pub fn file_request(&self, hash: &str) -> reqwest::RequestBuilder {
+        self.http
+            .get(format!("{}/get_files/file", self.base))
+            .query(&[("hash", hash)])
+            .header(KEY_HEADER, &self.key)
+    }
+
     async fn post_json(&self, path: &str, body: &Value) -> Result<Value> {
         let req = self
             .http
@@ -490,6 +498,59 @@ impl Api {
             )
             .await?;
         Ok(parse_file_states(&v))
+    }
+
+    /// What Hydrus knows about a URL's files: `(status, sha256)`, status 2
+    /// "already in db" (or 1), 3 "previously deleted".
+    pub async fn url_files(&self, url: &str) -> Result<Vec<(i64, String)>> {
+        let v = self
+            .get("/add_urls/get_url_files", &[("url", url.to_string())], true)
+            .await?;
+        Ok(v.get("url_file_statuses")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|x| {
+                let status = x.get("status").and_then(Value::as_i64)?;
+                let hash = x.get("hash").and_then(Value::as_str)?.to_lowercase();
+                (hash.len() == 64).then_some((status, hash))
+            })
+            .collect())
+    }
+
+    /// Each file's modified times per web domain (seconds), as Hydrus has them.
+    pub async fn modified_times(
+        &self,
+        hashes: &[String],
+    ) -> Result<HashMap<String, HashMap<String, i64>>> {
+        let v = self
+            .get(
+                "/get_files/file_metadata",
+                &[
+                    ("hashes", serde_json::to_string(hashes)?),
+                    ("include_services_object", "false".into()),
+                    ("include_notes", "false".into()),
+                ],
+                true,
+            )
+            .await?;
+        Ok(parse_modified_times(&v))
+    }
+
+    /// Set a file's modified time for a web domain.
+    pub async fn set_modified_time(&self, hash: &str, domain: &str, secs: i64) -> Result<()> {
+        self.post_json(
+            "/edit_times/set_time",
+            &serde_json::json!({
+                "hashes": [hash],
+                "timestamp": secs,
+                "timestamp_type": 0,
+                "domain": domain,
+            }),
+        )
+        .await?;
+        Ok(())
     }
 
     /// Import a file Hydrus can read from disk (same computer).
@@ -774,6 +835,33 @@ pub struct FileState {
     pub state: &'static str,
     /// File extension with the dot (".jpg"), as Hydrus stores it.
     pub ext: Option<String>,
+}
+
+/// `time_modified_details` of each file: web domains (and "local", the
+/// file's own time on disk) to seconds.
+pub fn parse_modified_times(v: &Value) -> HashMap<String, HashMap<String, i64>> {
+    let mut out = HashMap::new();
+    for m in v
+        .get("metadata")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        let Some(hash) = m.get("hash").and_then(Value::as_str) else {
+            continue;
+        };
+        let times: HashMap<String, i64> = m
+            .get("time_modified_details")
+            .and_then(Value::as_object)
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, t)| t.as_f64().map(|t| (k.clone(), t as i64)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.insert(hash.to_lowercase(), times);
+    }
+    out
 }
 
 fn parse_file_states(v: &Value) -> Vec<FileState> {

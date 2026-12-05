@@ -265,6 +265,15 @@ a location you choose.
   - **Checking first**: before a download, Hydrus is asked whether it has the file (by SHA-256, or
     MD5 for Gofile). Files it has aren't downloaded; they count as downloaded and still get their
     metadata. Files deleted in Hydrus aren't downloaded again unless you allow it.
+  - **Dates**: each file gets the earliest date StashDDL knows per web domain as Hydrus's modified
+    time for that domain: the source site's publish date (`patreon.com`, `fanbox.cc`, …, also from
+    earlier versions of the post), the mirror's added date (`kemono.su`, …), over every post the
+    file is in. A date is only set when it's older than what Hydrus has, so nothing moves forward.
+  - **Staying in step**: when a post changes (title, tags, text, an earlier version found), its
+    files get their tags, notes and dates again. File states are looked up again daily (or with
+    *Re-check files*): a file deleted in Hydrus is left alone, one imported again gets its metadata.
+    Files with no known hash (other hosts) are looked up by URL before downloading. A file only in
+    Hydrus plays through its API when its storage folder can't be reached.
   - **Cleaning up**: *Send to Hydrus, then delete StashDDL's copy* deletes a file from the download
     folder once every client it goes to confirms it has it (asked right before deleting) and the
     file on disk still hashes the same. Choosing it shows a dry run first (files, folders and space),
