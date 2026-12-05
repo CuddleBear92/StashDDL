@@ -74,7 +74,7 @@ export function SettingsPage() {
         return;
     }
     try {
-      if (move) setMoving({ doneBytes: 0, totalBytes: cur.libraryBytes, postsDone: 0, postsTotal: 0, files: 0, conflicts: [], finished: false, error: null });
+      if (move) setMoving({ doneBytes: 0, totalBytes: cur.libraryBytes, postsDone: 0, postsTotal: 0, postsSkipped: 0, postsSwept: 0, files: 0, conflicts: [], finished: false, error: null });
       const res = await api.changeDownloadRoot(dir, move);
       const fresh = await api.settings();
       qc.setQueryData(["settings"], fresh);
@@ -107,25 +107,33 @@ export function SettingsPage() {
       const rearrange = await ask(
         `Rearrange your downloads into the new folder pattern?\n\n${files.toLocaleString()} files (${formatBytes(disk.data?.libraryBytes ?? 0)}) are moved and renamed to where the new pattern puts them, with their post.json, link files and extracted archives, and the library follows. Running downloads pause meanwhile and carry on after.\n\nOK rearranges them. Cancel keeps them where they are (new downloads use the new pattern).`,
       );
-      if (rearrange) {
-        setMoving({ doneBytes: 0, totalBytes: 0, postsDone: 0, postsTotal: 0, files: 0, conflicts: [], finished: false, error: null, posts: true });
-        try {
-          const res = await api.relayoutLibrary(s.creatorTemplate, s.postTemplate, s.fileTemplate);
-          notify(
-            `Rearranged ${res.totalBytes.toLocaleString()} post${res.totalBytes === 1 ? "" : "s"}${
-              res.conflicts.length ? `; ${res.conflicts.length} file${res.conflicts.length === 1 ? "" : "s"} stayed where they were (a different file of the same name was already there)` : ""
-            }`,
-          );
-        } catch (e) {
-          notify(String(e), "err");
-          return;
-        } finally {
-          setMoving(null);
-          qc.invalidateQueries({ queryKey: ["diskUsage"] });
-        }
-      }
+      if (rearrange && !(await runRearrange(false))) return;
     }
     save.mutate(s);
+  };
+
+  // Move everything to where the (saved) pattern puts it: changed, or
+  // again to tidy up what an earlier rearranging left behind.
+  const runRearrange = async (again: boolean) => {
+    if (!s) return false;
+    setMoving({ doneBytes: 0, totalBytes: 0, postsDone: 0, postsTotal: 0, postsSkipped: 0, postsSwept: 0, files: 0, conflicts: [], finished: false, error: null, posts: true });
+    try {
+      const res = await api.relayoutLibrary(s.creatorTemplate, s.postTemplate, s.fileTemplate, again);
+      const parts = [
+        `Rearranged ${res.postsTotal.toLocaleString()} post${res.postsTotal === 1 ? "" : "s"}`,
+        res.postsSwept ? `moved ${res.postsSwept.toLocaleString()} post folder${res.postsSwept === 1 ? "" : "s"} with only post.json or link files` : "",
+        res.postsSkipped ? `${res.postsSkipped.toLocaleString()} post${res.postsSkipped === 1 ? "" : "s"} left in place (no stored title or date to place them by)` : "",
+        res.conflicts.length ? `${res.conflicts.length} file${res.conflicts.length === 1 ? "" : "s"} stayed where they were (a different file of the same name was already there)` : "",
+      ].filter(Boolean);
+      notify(parts.join("; "));
+      return true;
+    } catch (e) {
+      notify(String(e), "err");
+      return false;
+    } finally {
+      setMoving(null);
+      qc.invalidateQueries({ queryKey: ["diskUsage"] });
+    }
   };
 
   if (!s) return <div className="page muted">Loading…</div>;
@@ -212,6 +220,28 @@ export function SettingsPage() {
         )}
         <div className="preview">
           <span className="muted small">Example:</span> <code>{preview}</code>
+        </div>
+        <div className="row gap">
+          <button
+            className="btn small"
+            disabled={!!moving || (saved.data != null && (saved.data.creatorTemplate !== s.creatorTemplate || saved.data.postTemplate !== s.postTemplate || saved.data.fileTemplate !== s.fileTemplate))}
+            title={
+              saved.data && (saved.data.creatorTemplate !== s.creatorTemplate || saved.data.postTemplate !== s.postTemplate || saved.data.fileTemplate !== s.fileTemplate)
+                ? "Save the new pattern first: saving offers to rearrange"
+                : "Move whatever isn't where the folder pattern puts it"
+            }
+            onClick={async () => {
+              if (
+                await ask(
+                  "Rearrange everything already downloaded into the current folder pattern?\n\nAnything not where the pattern puts it is moved there: files, post.json, link files, extracted archives, and post folders left behind by an earlier rearranging. Nothing is overwritten. Running downloads pause meanwhile.",
+                )
+              )
+                await runRearrange(true);
+            }}
+          >
+            Rearrange now
+          </button>
+          <span className="muted small">Tidies up downloads that aren't where the folder pattern puts them.</span>
         </div>
         <label className="check">
           <input type="checkbox" checked={s.writeMetadata} onChange={(e) => set("writeMetadata", e.target.checked)} />

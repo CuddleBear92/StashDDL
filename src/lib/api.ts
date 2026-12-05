@@ -130,6 +130,10 @@ export interface MoveProgress {
   /** Rearranging into a new folder pattern: posts done, and of how many. */
   postsDone: number;
   postsTotal: number;
+  /** Posts left where they are: no stored details to place them by. */
+  postsSkipped: number;
+  /** Post folders without library files (post.json and link file only) moved. */
+  postsSwept: number;
   files: number;
   conflicts: string[];
   finished: boolean;
@@ -1098,8 +1102,8 @@ export const api = {
   hydrusCreatorOverview: () => invoke<CreatorHydrus[]>("hydrus_creator_overview"),
   hydrusCleanupPreview: () => invoke<CleanupPlan>("hydrus_cleanup_preview"),
   hydrusCleanupRun: () => invoke<CleanupResult>("hydrus_cleanup_run"),
-  relayoutLibrary: (creatorTemplate: string, postTemplate: string, fileTemplate: string) =>
-    invoke<MoveProgress>("relayout_library", { creatorTemplate, postTemplate, fileTemplate }),
+  relayoutLibrary: (creatorTemplate: string, postTemplate: string, fileTemplate: string, again = false) =>
+    invoke<MoveProgress>("relayout_library", { creatorTemplate, postTemplate, fileTemplate, again }),
   clearCache: () => invoke<void>("clear_cache"),
 };
 

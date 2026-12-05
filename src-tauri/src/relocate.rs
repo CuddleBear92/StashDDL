@@ -74,6 +74,12 @@ pub struct MoveProgress {
     /// Rearranging into a new folder pattern: posts done, and of how many.
     pub posts_done: u64,
     pub posts_total: u64,
+    /// Posts left where they are: StashDDL has no details stored for them
+    /// (title, date), so the pattern can't place them.
+    pub posts_skipped: u64,
+    /// Post folders without library files (only post.json and the link
+    /// file, say) moved to where the pattern puts them.
+    pub posts_swept: u64,
     pub files: u64,
     /// Files left in the old folder because the new one already had a file
     /// by that name.
@@ -154,7 +160,7 @@ pub(crate) fn move_tree(core: &Core, from: &Path, to: &Path, p: &mut MoveProgres
 
 /// Point library and queue entries under `old` at `new`, for files that
 /// are now there.
-fn repoint(core: &Core, old: &Path, new: &Path) -> Result<()> {
+pub(crate) fn repoint(core: &Core, old: &Path, new: &Path) -> Result<()> {
     let prefix = with_sep(old);
     let n = prefix.chars().count() as i64;
     let mut conn = core.db.conn()?;

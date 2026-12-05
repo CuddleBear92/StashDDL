@@ -351,14 +351,16 @@ pub async fn relayout_library(
     creator_template: String,
     post_template: String,
     file_template: String,
+    again: Option<bool>,
 ) -> Result<crate::relocate::MoveProgress> {
-    crate::relayout::relayout(
+    crate::relayout::relayout_with(
         core.inner().clone(),
         crate::relayout::Pattern {
             creator: creator_template,
             post: post_template,
             file: file_template,
         },
+        again.unwrap_or(false),
     )
     .await
 }

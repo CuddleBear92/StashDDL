@@ -91,8 +91,15 @@ pub async fn resume_pending(core: Arc<Core>) {
 /// downloads. Progress goes out as "move-progress" (`files` and
 /// `total_bytes` count posts here).
 pub async fn relayout(core: Arc<Core>, new: Pattern) -> Result<MoveProgress> {
+    relayout_with(core, new, false).await
+}
+
+/// `relayout`; with `again`, also when the pattern hasn't changed: whatever
+/// isn't where the pattern puts it (left behind by a rearranging that
+/// stopped, or by an older version) is moved there.
+pub async fn relayout_with(core: Arc<Core>, new: Pattern, again: bool) -> Result<MoveProgress> {
     let current = core.settings();
-    if Pattern::of(&current) == new {
+    if Pattern::of(&current) == new && !again {
         let _ = core.db.set_setting(PENDING, "");
         return Ok(MoveProgress {
             finished: true,
@@ -168,16 +175,22 @@ fn rearrange(core: &Core, old_s: &Settings, new_s: &Settings) -> Result<MoveProg
         };
         let Some(post) = stored_post(core, site, &service, &creator_id, &post_id)? else {
             // Not in the cache: no title or date to build its folder from.
+            p.posts_skipped += 1;
             continue;
         };
         let name = creator_name(core, site, &service, &creator_id)?;
         let old_pp = paths::post_paths(old_s, &post, &name);
         let new_pp = paths::post_paths(new_s, &post, &name);
-        move_post(core, old_s, new_s, &post, &old_pp, &new_pp, &mut p)?;
-        old_dirs.insert(old_pp.post_dir.clone());
-        if old_pp.creator_dir != new_pp.creator_dir {
+        let was = move_post(core, old_s, new_s, &post, &old_pp, &new_pp, &mut p)?;
+        old_dirs.insert(was.post_dir.clone());
+        // Also where the old pattern puts it: left empty by a rearranging
+        // that stopped before tidying up.
+        if has_post_folders(&old_pp) {
+            old_dirs.insert(old_pp.post_dir.clone());
+        }
+        if was.creator_dir != new_pp.creator_dir {
             creator_dirs.insert(
-                old_pp.creator_dir.clone(),
+                was.creator_dir.clone(),
                 (
                     new_pp.creator_dir.clone(),
                     crate::deeplink::creator_link(site, &service, &creator_id),
@@ -188,6 +201,10 @@ fn rearrange(core: &Core, old_s: &Settings, new_s: &Settings) -> Result<MoveProg
             emit(core, &p);
         }
     }
+    // Post folders the library has no files in (the media went to Hydrus,
+    // was filtered out, or the folder holds only post.json and the link
+    // file), found by what's in them.
+    sweep(core, new_s, &mut p, &mut old_dirs, &mut creator_dirs)?;
     // The creators' link files go along to their new folders.
     for (old, (new, link)) in &creator_dirs {
         for e in std::fs::read_dir(old).into_iter().flatten().flatten() {
@@ -215,6 +232,222 @@ fn rearrange(core: &Core, old_s: &Settings, new_s: &Settings) -> Result<MoveProg
         remove_empty_up_to(&d, root);
     }
     Ok(p)
+}
+
+/// Every post folder under the download folder that isn't where the new
+/// pattern puts its post, recognised by its post.json or its link file,
+/// moved there whole. Folders holding another post's library files are
+/// left alone.
+fn sweep(
+    core: &Core,
+    new_s: &Settings,
+    p: &mut MoveProgress,
+    old_dirs: &mut HashSet<PathBuf>,
+    creator_dirs: &mut HashMap<PathBuf, (PathBuf, String)>,
+) -> Result<()> {
+    let root = PathBuf::from(&new_s.download_root);
+    // Without post folders there's nothing to recognise a post's folder by.
+    if new_s.post_template.trim().is_empty() || !root.is_dir() {
+        return Ok(());
+    }
+    let mut stack = vec![root.clone()];
+    let mut found: Vec<(PathBuf, PostRef)> = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let mut refs: Vec<PostRef> = Vec::new();
+        let mut creator_folder = false;
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if dir != root {
+                if let Some(r) = post_ref_of(&path) {
+                    refs.push(r);
+                } else if is_creator_link(&path) {
+                    creator_folder = true;
+                }
+            }
+        }
+        // A post's own folder: one post's post.json or link file, and not a
+        // creator's folder (posts without folders of their own keep their
+        // link files there, and so does the creator).
+        let one_post = refs
+            .first()
+            .is_some_and(|a| refs.iter().all(|b| (b.site, &b.post_id) == (a.site, &a.post_id)));
+        if one_post && !creator_folder {
+            // The post.json one first: it can place a post that isn't stored.
+            refs.sort_by_key(|r| r.meta.is_none());
+            found.push((dir, refs.swap_remove(0)));
+        }
+    }
+    let mut seen = HashSet::new();
+    for (dir, r) in found {
+        if !dir.is_dir() || !seen.insert(dir.clone()) {
+            continue;
+        }
+        let post = match stored_post(core, r.site, &r.service, &r.creator_id, &r.post_id)? {
+            Some(post) => post,
+            None => match r
+                .meta
+                .as_ref()
+                .and_then(|m| post_from_meta(&r, m))
+                .or(same_post_elsewhere(core, &r)?)
+            {
+                Some(post) => post,
+                None => {
+                    p.posts_skipped += 1;
+                    continue;
+                }
+            },
+        };
+        let name = creator_name(core, r.site, &r.service, &r.creator_id)?;
+        let new_pp = paths::post_paths(new_s, &post, &name);
+        if dir == new_pp.post_dir || new_pp.post_dir.starts_with(&dir) || dir.starts_with(&new_pp.post_dir) {
+            continue;
+        }
+        // Another post's library files in it: not this post's own folder.
+        let prefix = format!("{}{}", dir.to_string_lossy(), std::path::MAIN_SEPARATOR);
+        let others: i64 = core.db.conn()?.query_row(
+            "SELECT COUNT(*) FROM library_files WHERE substr(dest, 1, length(?5)) = ?5
+               AND NOT (site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4)",
+            params![r.site.as_str(), r.service, r.creator_id, r.post_id, prefix],
+            |row| row.get(0),
+        )?;
+        if others > 0 {
+            continue;
+        }
+        std::fs::create_dir_all(&new_pp.post_dir)?;
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            move_file(core, &e.path(), &new_pp.post_dir.join(e.file_name()), p)?;
+        }
+        crate::relocate::repoint(core, &dir, &new_pp.post_dir)?;
+        p.posts_swept += 1;
+        if let Some(parent) = dir.parent() {
+            if *parent != new_pp.creator_dir {
+                creator_dirs.insert(
+                    parent.to_path_buf(),
+                    (
+                        new_pp.creator_dir.clone(),
+                        crate::deeplink::creator_link(r.site, &r.service, &r.creator_id),
+                    ),
+                );
+            }
+        }
+        old_dirs.insert(dir);
+        if p.posts_swept % 25 == 0 {
+            emit(core, p);
+        }
+    }
+    Ok(())
+}
+
+/// Which post a post folder's file belongs to.
+struct PostRef {
+    site: SiteId,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    /// The post.json, when that's what said so.
+    meta: Option<serde_json::Value>,
+}
+
+/// The post a post.json or a post link file (named by the post ID) is for.
+fn post_ref_of(path: &Path) -> Option<PostRef> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    if name == "post.json" {
+        let text = std::fs::read_to_string(path).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        return Some(PostRef {
+            site: SiteId::parse(v.get("site")?.as_str()?).ok()?,
+            service: v.get("service")?.as_str()?.to_string(),
+            creator_id: v.pointer("/creator/id")?.as_str()?.to_string(),
+            post_id: v.get("id")?.as_str()?.to_string(),
+            meta: Some(v),
+        });
+    }
+    let (stem, ext) = name.rsplit_once('.')?;
+    if !matches!(ext, "url" | "webloc" | "desktop") {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > 16 * 1024 {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let r = post_ref_in(&text)?;
+    (paths::sanitize(&r.post_id) == stem).then_some(r)
+}
+
+/// Whether `path` is a creator's link file (`stashddl://creator/...`).
+fn is_creator_link(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x == "url" || x == "webloc" || x == "desktop")
+        && std::fs::metadata(path).is_ok_and(|m| m.len() <= 16 * 1024)
+        && std::fs::read_to_string(path)
+            .is_ok_and(|t| t.contains("://creator/") || t.contains("/open/creator/"))
+}
+
+/// The post a StashDDL post link points at (`stashddl://post/...` or the
+/// http stand-in `.../open/post/...`).
+fn post_ref_in(text: &str) -> Option<PostRef> {
+    let at = text
+        .find("://post/")
+        .map(|i| i + "://post/".len())
+        .or_else(|| text.find("/open/post/").map(|i| i + "/open/post/".len()))?;
+    let rest: String = text[at..]
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '<' && *c != '"')
+        .collect();
+    let mut parts = rest.split('/').map(|x| {
+        urlencoding::decode(x)
+            .map(|d| d.into_owned())
+            .unwrap_or_else(|_| x.to_string())
+    });
+    Some(PostRef {
+        site: SiteId::parse(&parts.next()?).ok()?,
+        service: parts.next()?,
+        creator_id: parts.next()?,
+        post_id: parts.next()?.split(['?', '#']).next()?.to_string(),
+        meta: None,
+    })
+}
+
+/// The same post stored from another site (Kemono, Coomer and Pawchive
+/// share the platform's post IDs), as this site's post.
+fn same_post_elsewhere(core: &Core, r: &PostRef) -> Result<Option<Post>> {
+    let data: Option<String> = core
+        .db
+        .conn()?
+        .query_row(
+            "SELECT data FROM posts WHERE service = ?1 AND creator_id = ?2 AND id = ?3 LIMIT 1",
+            params![r.service, r.creator_id, r.post_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(data
+        .and_then(|d| serde_json::from_str::<Post>(&d).ok())
+        .map(|mut p| {
+            p.site = r.site;
+            p
+        }))
+}
+
+/// A post rebuilt from its post.json (title and date are what the folder
+/// pattern needs), for a post StashDDL no longer has stored.
+fn post_from_meta(r: &PostRef, m: &serde_json::Value) -> Option<Post> {
+    let published = m
+        .get("published")
+        .and_then(|v| v.as_str())
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|d| d.timestamp())
+        .unwrap_or(0);
+    serde_json::from_value(serde_json::json!({
+        "site": r.site.as_str(), "service": r.service, "creatorId": r.creator_id,
+        "creatorName": null, "id": r.post_id,
+        "title": m.get("title").and_then(|t| t.as_str()).unwrap_or(""),
+        "text": "", "published": published, "added": 0, "files": [], "tags": [],
+        "html": null, "isDetail": false, "prevId": null, "nextId": null,
+    }))
+    .ok()
 }
 
 fn stored_post(
@@ -272,7 +505,7 @@ fn move_post(
     old_pp: &paths::PostPaths,
     new_pp: &paths::PostPaths,
     p: &mut MoveProgress,
-) -> Result<()> {
+) -> Result<Found> {
     let key = params![post.site.as_str(), post.service, post.creator_id, post.id];
     let conn = core.db.conn()?;
     let lib: Vec<(i64, String, String, Option<String>)> = conn
@@ -289,23 +522,49 @@ fn move_post(
         )?
         .query_map(key, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<std::result::Result<_, _>>()?;
+    // Where the post's files are now, as the library knows it: not where
+    // the old pattern would put them today (a post's title or the
+    // creator's name may have changed since, or an earlier rearranging may
+    // have stopped partway).
+    let mut parents: HashMap<PathBuf, usize> = HashMap::new();
+    for dest in lib.iter().map(|(_, d, _, _)| d).chain(queued.iter().map(|(_, d, _)| d)) {
+        let d = Path::new(dest);
+        if d.exists() {
+            if let Some(parent) = d.parent() {
+                *parents.entry(parent.to_path_buf()).or_default() += 1;
+            }
+        }
+    }
+    let here = parents
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        .map(|(d, _)| d)
+        .unwrap_or_else(|| old_pp.post_dir.clone());
+    // Whether that's a folder of the post's own: no other post has files in it.
+    let own_folder = {
+        let prefix = format!("{}{}", here.to_string_lossy(), std::path::MAIN_SEPARATOR);
+        let others: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM library_files WHERE substr(dest, 1, length(?5)) = ?5
+               AND NOT (site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4)",
+            params![post.site.as_str(), post.service, post.creator_id, post.id, prefix],
+            |r| r.get(0),
+        )?;
+        others == 0 && here != Path::new(&old_s.download_root)
+    };
     drop(conn);
     let count = post.files.len();
     let target = |dest: &str, url: &str| -> PathBuf {
         let d = Path::new(dest);
-        let rel = match d.strip_prefix(&old_pp.post_dir) {
-            Ok(r) if has_post_folders(old_pp) => r.to_path_buf(),
+        let rel = match d.strip_prefix(&here) {
+            Ok(r) if own_folder => r.to_path_buf(),
             _ => PathBuf::from(d.file_name().unwrap_or_default()),
         };
-        // A file named by the old file pattern gets the new one's name.
+        // A post's own file gets the name the new file pattern gives it.
         if rel.components().count() == 1 {
             if let Some((i, f)) = post.files.iter().enumerate().find(|(_, f)| f.url == url) {
-                let old_name = paths::file_name(old_s, post, f, i, count);
-                if rel.as_os_str() == old_name.as_str() {
-                    return new_pp
-                        .post_dir
-                        .join(paths::file_name(new_s, post, f, i, count));
-                }
+                return new_pp
+                    .post_dir
+                    .join(paths::file_name(new_s, post, f, i, count));
             }
         }
         new_pp.post_dir.join(rel)
@@ -348,24 +607,31 @@ fn move_post(
         }
         extracted.insert(from.clone(), new_to);
     }
-    // post.json and the post's link file.
-    if old_pp.metadata != new_pp.metadata && old_pp.metadata.exists() {
-        move_file(core, &old_pp.metadata, &new_pp.metadata, p)?;
+    // post.json (or "<post id>.json" without post folders) and the post's
+    // link file, from where the post is.
+    let id = paths::sanitize(&post.id);
+    let meta_from = [
+        here.join("post.json"),
+        here.join(format!("{id}.json")),
+        old_pp.metadata.clone(),
+    ]
+    .into_iter()
+    .find(|m| m.is_file() && (own_folder || m.file_name() != Some("post.json".as_ref())));
+    if let Some(from) = meta_from {
+        if from != new_pp.metadata {
+            move_file(core, &from, &new_pp.metadata, p)?;
+        }
     }
     for ext in ["url", "webloc", "desktop"] {
-        let name = format!("{}.{ext}", paths::sanitize(&post.id));
-        let from = old_pp.post_dir.join(&name);
-        if from.exists() && old_pp.post_dir != new_pp.post_dir {
+        let name = format!("{id}.{ext}");
+        let from = here.join(&name);
+        if from.exists() && here != new_pp.post_dir {
             move_file(core, &from, &new_pp.post_dir.join(&name), p)?;
         }
     }
     // Anything else in the post's own folder goes along.
-    if has_post_folders(old_pp) && has_post_folders(new_pp) && old_pp.post_dir != new_pp.post_dir {
-        for e in std::fs::read_dir(&old_pp.post_dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
+    if own_folder && has_post_folders(new_pp) && here != new_pp.post_dir {
+        for e in std::fs::read_dir(&here).into_iter().flatten().flatten() {
             move_tree(core, &e.path(), &new_pp.post_dir.join(e.file_name()), p)?;
         }
     }
@@ -399,7 +665,21 @@ fn move_post(
         )?;
     }
     tx.commit()?;
-    Ok(())
+    let creator_dir = if own_folder {
+        here.parent().map(Path::to_path_buf).unwrap_or_else(|| here.clone())
+    } else {
+        here.clone()
+    };
+    Ok(Found {
+        post_dir: here,
+        creator_dir,
+    })
+}
+
+/// Where a post's files were before they were moved.
+struct Found {
+    post_dir: PathBuf,
+    creator_dir: PathBuf,
 }
 
 /// Move one file, never overwriting: an identical file already there wins
@@ -414,7 +694,14 @@ fn move_file(core: &Core, from: &Path, to: &Path, p: &mut MoveProgress) -> Resul
     if let Ok(there) = std::fs::metadata(to) {
         let same = there.len() == m.len()
             && crate::download::sha256_of(from).ok() == crate::download::sha256_of(to).ok();
-        if same {
+        // StashDDL's own post.json and link files: the same post's copy
+        // from another site (merging into one folder) says the same.
+        let own = from.file_name() == to.file_name()
+            && from.file_name().is_some_and(|n| {
+                let n = n.to_string_lossy();
+                n == "post.json" || n.ends_with(".url") || n.ends_with(".webloc") || n.ends_with(".desktop")
+            });
+        if same || own {
             std::fs::remove_file(from)?;
             p.files += 1;
         } else {
@@ -671,6 +958,131 @@ mod tests {
         let back = relayout(core.clone(), Pattern::of(&old_s)).await.unwrap();
         assert_eq!((back.posts_done, back.posts_total), (2, 2));
         assert_eq!(back.done_bytes, 4000);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Post folders the library has no files in (only post.json and the
+    /// link file, or a file it doesn't track) are found by what's in them
+    /// and moved, also when the pattern didn't change ("Rearrange now");
+    /// the same post from two sites merges into one folder.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn post_folders_without_library_files_move_too() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-relayout3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let s = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into_owned(),
+            creator_template: "{service}/{creator}".into(),
+            ..Default::default()
+        };
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            s.clone(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let dl = tmp.join("dl");
+        let mut old = s.clone();
+        old.creator_template = "{site}/{service}/{creator}".into();
+
+        // cum.st post: only post.json (no stored post: rebuilt from it).
+        let mut a = post("7", 1_767_744_000, &[]);
+        a.site = SiteId::Cumst;
+        a.service = "onlyfans".into();
+        a.creator_id = "yuwki".into();
+        a.title = "Selfies".into();
+        let a_dir = paths::post_paths(&old, &a, "yuwki").post_dir;
+        std::fs::create_dir_all(&a_dir).unwrap();
+        std::fs::write(
+            a_dir.join("post.json"),
+            serde_json::json!({"site": "cumst", "service": "onlyfans", "creator": {"id": "yuwki", "name": "yuwki"},
+                "id": "7", "title": "Selfies", "published": "2026-01-07T00:00:00+00:00"}).to_string(),
+        )
+        .unwrap();
+        // The same Patreon post from Kemono and Pawchive: link files (and
+        // an untracked video in one), the post stored.
+        let b = post("9", 1_767_830_400, &[]);
+        let conn = core.db.conn().unwrap();
+        conn.execute(
+            "INSERT INTO posts (site, service, creator_id, id, title, published, has_detail, data, fetched_at)
+             VALUES ('kemono', 'patreon', '42', '9', 'Hello', ?1, 1, ?2, 0)",
+            params![b.published, serde_json::to_string(&b).unwrap()],
+        )
+        .unwrap();
+        drop(conn);
+        for site in [SiteId::Kemono, SiteId::Pawchive] {
+            let mut bb = b.clone();
+            bb.site = site;
+            let dir = paths::post_paths(&old, &bb, "42").post_dir;
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("9.url"),
+                format!("[InternetShortcut]\r\nURL={}\r\n", crate::deeplink::post_link(site, "patreon", "42", "9")),
+            )
+            .unwrap();
+            if site == SiteId::Pawchive {
+                std::fs::write(dir.join("clip.mp4"), vec![1u8; 500]).unwrap();
+            }
+        }
+
+        let p = relayout_with(core.clone(), Pattern::of(&s), true).await.unwrap();
+        assert_eq!(p.posts_swept, 3, "{p:?}");
+        assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+        let a_new = paths::post_paths(&s, &a, "yuwki").post_dir;
+        assert!(a_new.join("post.json").is_file(), "{a_new:?}");
+        let b_new = paths::post_paths(&s, &b, "42").post_dir;
+        assert!(b_new.join("9.url").is_file());
+        assert!(b_new.join("clip.mp4").is_file());
+        for site in ["cumst", "kemono", "pawchive"] {
+            assert!(!dl.join(site).exists(), "{site} folder left");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Without post folders, a creator's folder holds every post's link
+    /// file (and the creator's): it's never taken for a post's folder.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_creator_folder_is_not_taken_for_a_post_folder() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-relayout4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let s = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            s.clone(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let b = post("9", 1_767_830_400, &[]);
+        core.db
+            .conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO posts (site, service, creator_id, id, title, published, has_detail, data, fetched_at)
+                 VALUES ('kemono', 'patreon', '42', '9', 'Hello', ?1, 1, ?2, 0)",
+                params![b.published, serde_json::to_string(&b).unwrap()],
+            )
+            .unwrap();
+        let creator = tmp.join("dl").join("flat").join("42");
+        std::fs::create_dir_all(&creator).unwrap();
+        let link = |kind: &str, path: &str| format!("[InternetShortcut]\r\nURL=stashddl://{kind}/{path}\r\n");
+        std::fs::write(creator.join("9.url"), link("post", "kemono/patreon/42/9")).unwrap();
+        std::fs::write(creator.join("Artist.url"), link("creator", "kemono/patreon/42")).unwrap();
+        std::fs::write(creator.join("other.png"), b"x").unwrap();
+        let p = relayout_with(core.clone(), Pattern::of(&s), true).await.unwrap();
+        assert_eq!(p.posts_swept, 0);
+        assert!(creator.join("other.png").is_file() && creator.join("9.url").is_file());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
