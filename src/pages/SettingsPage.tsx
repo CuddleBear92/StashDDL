@@ -74,7 +74,7 @@ export function SettingsPage() {
         return;
     }
     try {
-      if (move) setMoving({ doneBytes: 0, totalBytes: cur.libraryBytes, files: 0, conflicts: [], finished: false, error: null });
+      if (move) setMoving({ doneBytes: 0, totalBytes: cur.libraryBytes, postsDone: 0, postsTotal: 0, files: 0, conflicts: [], finished: false, error: null });
       const res = await api.changeDownloadRoot(dir, move);
       const fresh = await api.settings();
       qc.setQueryData(["settings"], fresh);
@@ -108,7 +108,7 @@ export function SettingsPage() {
         `Rearrange your downloads into the new folder pattern?\n\n${files.toLocaleString()} files (${formatBytes(disk.data?.libraryBytes ?? 0)}) are moved and renamed to where the new pattern puts them, with their post.json, link files and extracted archives, and the library follows. Running downloads pause meanwhile and carry on after.\n\nOK rearranges them. Cancel keeps them where they are (new downloads use the new pattern).`,
       );
       if (rearrange) {
-        setMoving({ doneBytes: 0, totalBytes: 0, files: 0, conflicts: [], finished: false, error: null, posts: true });
+        setMoving({ doneBytes: 0, totalBytes: 0, postsDone: 0, postsTotal: 0, files: 0, conflicts: [], finished: false, error: null, posts: true });
         try {
           const res = await api.relayoutLibrary(s.creatorTemplate, s.postTemplate, s.fileTemplate);
           notify(
@@ -180,14 +180,14 @@ export function SettingsPage() {
         {moving ? (
           <div className="move-progress">
             <UsageBar
-              total={moving.totalBytes}
-              parts={[{ label: "moved", bytes: moving.doneBytes, tone: "accent" }]}
+              total={moving.postsTotal || moving.totalBytes}
+              parts={[{ label: "moved", bytes: moving.postsTotal ? moving.postsDone : moving.doneBytes, tone: "accent" }]}
             />
             <span className="muted small">
-              {moving.posts
-                ? `Rearranging downloads… ${moving.doneBytes.toLocaleString()} of ${moving.totalBytes.toLocaleString()} posts.`
+              {moving.posts || moving.postsTotal
+                ? `Rearranging downloads… ${(moving.postsDone ?? 0).toLocaleString()} of ${(moving.postsTotal ?? 0).toLocaleString()} posts (${formatBytes(moving.doneBytes)} moved).`
                 : `Moving downloads… ${formatBytes(moving.doneBytes)} of ${formatBytes(moving.totalBytes)}.`}{" "}
-              Downloads carry on when it's done.
+              Downloads carry on when it's done, and updates wait for it. If StashDDL closes, it carries on at the next start.
             </span>
           </div>
         ) : (

@@ -35,6 +35,9 @@ pub struct UpdateGate {
     pub force: AtomicBool,
     /// "Cancel": give up the update and release the queue.
     pub cancel: AtomicBool,
+    /// Downloads are being moved or rearranged: an update waits for that,
+    /// even with "Install now" (a restart would leave it half done).
+    pub moving: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -207,6 +210,14 @@ async fn wait_for_idle(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
     let gate = &core.update_gate;
     gate.draining.store(true, Ordering::SeqCst);
     loop {
+        if gate.moving.load(Ordering::SeqCst) {
+            if gate.cancel.load(Ordering::SeqCst) {
+                return Err(Error::other("update cancelled"));
+            }
+            emit_state(app, "moving", 0);
+            tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+            continue;
+        }
         let active = core.active.lock().len();
         if active == 0 || gate.force.load(Ordering::SeqCst) {
             if active > 0 {
@@ -491,6 +502,36 @@ mod gate_tests {
             assert!(t.elapsed() < Duration::from_secs(20), "b never finished");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// While downloads are being moved or rearranged, an update doesn't
+    /// install, not even with "Install now"; it goes ahead once that's done.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn update_waits_for_a_move_even_when_forced() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-gate-move-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let paused = crate::relocate::hold_queue(&core).await.unwrap();
+        core.update_gate.force.store(true, Ordering::SeqCst);
+        let handle = app.handle().clone();
+        let core2 = core.clone();
+        let wait = tokio::spawn(async move { super::wait_for_idle(&handle, &core2).await });
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        assert!(!wait.is_finished(), "the update didn't wait for the move");
+        let start = Instant::now();
+        crate::relocate::release_queue(&core, &paused);
+        wait.await.unwrap().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(3));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

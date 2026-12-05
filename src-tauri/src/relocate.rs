@@ -71,6 +71,9 @@ fn with_sep(p: &Path) -> String {
 pub struct MoveProgress {
     pub done_bytes: u64,
     pub total_bytes: u64,
+    /// Rearranging into a new folder pattern: posts done, and of how many.
+    pub posts_done: u64,
+    pub posts_total: u64,
     pub files: u64,
     /// Files left in the old folder because the new one already had a file
     /// by that name.
@@ -290,6 +293,8 @@ fn same_device(a: &Path, b: &Path) -> bool {
 /// Stop new downloads and pause the running ones (their partial files move
 /// with the rest). Returns the paused download IDs.
 pub(crate) async fn hold_queue(core: &Core) -> Result<Vec<i64>> {
+    // An update waits until the files are moved (see `updates::wait_for_idle`).
+    core.update_gate.moving.store(true, Ordering::SeqCst);
     core.update_gate.draining.store(true, Ordering::SeqCst);
     let ids: Vec<i64> = core.active.lock().keys().copied().collect();
     for id in &ids {
@@ -312,7 +317,11 @@ pub(crate) fn release_queue(core: &Core, paused: &[i64]) {
     for id in paused {
         let _ = crate::download::resume(core, *id);
     }
-    core.update_gate.draining.store(false, Ordering::SeqCst);
+    core.update_gate.moving.store(false, Ordering::SeqCst);
+    // An update waiting to install keeps new downloads on hold.
+    if !core.update_gate.busy.load(Ordering::SeqCst) {
+        core.update_gate.draining.store(false, Ordering::SeqCst);
+    }
     core.dl_wake.notify_one();
 }
 

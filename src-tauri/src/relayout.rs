@@ -10,7 +10,11 @@
 //! file, an identical one is dropped (the same post from two sites merging
 //! into one folder) and a different one stays where it was, reported. Old
 //! folders left empty are removed. The queue is held meanwhile, as for a
-//! move to another download folder.
+//! move to another download folder, and an update waits for it.
+//!
+//! The pattern being moved to is noted first: if the app closes or crashes
+//! partway, the next start carries on (posts already moved are left as they
+//! are), and only then is the new pattern saved.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -47,6 +51,40 @@ impl Pattern {
         s.post_template = self.post.clone();
         s.file_template = self.file.clone();
     }
+
+    fn to_json(&self) -> String {
+        serde_json::json!({"creator": self.creator, "post": self.post, "file": self.file}).to_string()
+    }
+
+    fn from_json(s: &str) -> Option<Self> {
+        let v: serde_json::Value = serde_json::from_str(s).ok()?;
+        Some(Pattern {
+            creator: v.get("creator")?.as_str()?.to_string(),
+            post: v.get("post")?.as_str()?.to_string(),
+            file: v.get("file")?.as_str()?.to_string(),
+        })
+    }
+}
+
+/// Where an unfinished rearranging was going, noted before it starts.
+const PENDING: &str = "relayout.pending";
+
+/// Carry on with a rearranging the app was closed (or updated, or crashed)
+/// in the middle of.
+pub async fn resume_pending(core: Arc<Core>) {
+    let Some(new) = core
+        .db
+        .get_setting(PENDING)
+        .ok()
+        .flatten()
+        .and_then(|s| Pattern::from_json(&s))
+    else {
+        return;
+    };
+    log::info!("carrying on rearranging downloads into {}/{}/{}", new.creator, new.post, new.file);
+    if let Err(e) = relayout(core, new).await {
+        log::warn!("rearranging downloads: {e}");
+    }
 }
 
 /// Move everything downloaded into `new`'s layout, then use `new` for new
@@ -55,6 +93,7 @@ impl Pattern {
 pub async fn relayout(core: Arc<Core>, new: Pattern) -> Result<MoveProgress> {
     let current = core.settings();
     if Pattern::of(&current) == new {
+        let _ = core.db.set_setting(PENDING, "");
         return Ok(MoveProgress {
             finished: true,
             ..Default::default()
@@ -67,6 +106,7 @@ pub async fn relayout(core: Arc<Core>, new: Pattern) -> Result<MoveProgress> {
     let mut new_s = old_s.clone();
     new.apply(&mut new_s);
 
+    core.db.set_setting(PENDING, &new.to_json())?;
     let paused = hold_queue(&core).await?;
     let result = {
         let core2 = core.clone();
@@ -79,6 +119,9 @@ pub async fn relayout(core: Arc<Core>, new: Pattern) -> Result<MoveProgress> {
     let mut s = core.settings();
     new.apply(&mut s);
     let saved = core.update_settings(s);
+    if saved.is_ok() {
+        let _ = core.db.set_setting(PENDING, "");
+    }
     release_queue(&core, &paused);
     let mut p = result.unwrap_or_else(|e| MoveProgress {
         error: Some(e.to_string()),
@@ -111,7 +154,7 @@ fn posts_with_files(core: &Core) -> Result<Vec<(String, String, String, String)>
 fn rearrange(core: &Core, old_s: &Settings, new_s: &Settings) -> Result<MoveProgress> {
     let posts = posts_with_files(core)?;
     let mut p = MoveProgress {
-        total_bytes: posts.len() as u64,
+        posts_total: posts.len() as u64,
         ..Default::default()
     };
     emit(core, &p);
@@ -119,7 +162,7 @@ fn rearrange(core: &Core, old_s: &Settings, new_s: &Settings) -> Result<MoveProg
     let mut creator_dirs: HashMap<PathBuf, (PathBuf, String)> = HashMap::new();
     let mut old_dirs: HashSet<PathBuf> = HashSet::new();
     for (site, service, creator_id, post_id) in posts {
-        p.done_bytes += 1;
+        p.posts_done += 1;
         let Ok(site) = SiteId::parse(&site) else {
             continue;
         };
@@ -141,7 +184,7 @@ fn rearrange(core: &Core, old_s: &Settings, new_s: &Settings) -> Result<MoveProg
                 ),
             );
         }
-        if p.done_bytes % 10 == 0 {
+        if p.posts_done % 10 == 0 {
             emit(core, &p);
         }
     }
@@ -522,6 +565,112 @@ mod tests {
             )
             .unwrap();
         assert_eq!(queued, 2);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A rearranging stopped partway (one post moved, one caught between a
+    /// file being moved and the library being told) carries on from the
+    /// noted pattern, counts posts (not bytes), and then saves the pattern.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_interrupted_rearranging_carries_on() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-relayout2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let old_s = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into_owned(),
+            creator_template: "{site}/{service}/{creator}".into(),
+            ..Default::default()
+        };
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            old_s.clone(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let mut new_s = old_s.clone();
+        new_s.creator_template = "{service}/{creator}".into();
+
+        let posts = [
+            post("1", 1_767_744_000, &["a.png", "b.png"]),
+            post("2", 1_767_830_400, &["c.png", "d.png"]),
+        ];
+        let conn = core.db.conn().unwrap();
+        for p in &posts {
+            let pp = paths::post_paths(&old_s, p, "42");
+            std::fs::create_dir_all(&pp.post_dir).unwrap();
+            conn.execute(
+                "INSERT INTO posts (site, service, creator_id, id, title, published, has_detail, data, fetched_at)
+                 VALUES ('kemono', 'patreon', '42', ?1, 'Hello', ?2, 1, ?3, 0)",
+                params![p.id, p.published, serde_json::to_string(p).unwrap()],
+            )
+            .unwrap();
+            for (i, f) in p.files.iter().enumerate() {
+                let dest = pp.post_dir.join(paths::file_name(&old_s, p, f, i, 2));
+                std::fs::write(&dest, vec![7u8; 1000]).unwrap();
+                conn.execute(
+                    "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, size, completed_at)
+                     VALUES ('kemono', 'patreon', '42', ?1, ?2, ?3, ?4, 1000, 0)",
+                    params![p.id, f.url, dest.to_string_lossy(), f.name],
+                )
+                .unwrap();
+            }
+        }
+        drop(conn);
+        // Post 1 moved completely; post 2's first file moved, the library
+        // not told yet (closed right then).
+        let (o1, n1) = (
+            paths::post_paths(&old_s, &posts[0], "42"),
+            paths::post_paths(&new_s, &posts[0], "42"),
+        );
+        let mut p = MoveProgress::default();
+        move_post(&core, &old_s, &new_s, &posts[0], &o1, &n1, &mut p).unwrap();
+        let (o2, n2) = (
+            paths::post_paths(&old_s, &posts[1], "42"),
+            paths::post_paths(&new_s, &posts[1], "42"),
+        );
+        let f = &posts[1].files[0];
+        let name = paths::file_name(&old_s, &posts[1], f, 0, 2);
+        std::fs::create_dir_all(&n2.post_dir).unwrap();
+        std::fs::rename(o2.post_dir.join(&name), n2.post_dir.join(&name)).unwrap();
+        let new = Pattern::of(&new_s);
+        core.db.set_setting(PENDING, &new.to_json()).unwrap();
+        assert_eq!(core.settings().creator_template, "{site}/{service}/{creator}");
+
+        // The next start.
+        resume_pending(core.clone()).await;
+
+        assert_eq!(core.settings().creator_template, "{service}/{creator}");
+        assert_eq!(core.db.get_setting(PENDING).unwrap().as_deref(), Some(""));
+        let dests: Vec<String> = core
+            .db
+            .conn()
+            .unwrap()
+            .prepare("SELECT dest FROM library_files ORDER BY dest")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(dests.len(), 4);
+        for d in &dests {
+            assert!(Path::new(d).is_file(), "missing {d}");
+            assert!(
+                Path::new(d).starts_with(tmp.join("dl").join("patreon")),
+                "not moved: {d}"
+            );
+        }
+        assert!(!tmp.join("dl").join("kemono").exists());
+
+        // Progress counts posts; bytes are counted apart.
+        let mut s = core.settings();
+        Pattern::of(&old_s).apply(&mut s);
+        let back = relayout(core.clone(), Pattern::of(&old_s)).await.unwrap();
+        assert_eq!((back.posts_done, back.posts_total), (2, 2));
+        assert_eq!(back.done_bytes, 4000);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

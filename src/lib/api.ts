@@ -127,6 +127,9 @@ export interface DiskUsage {
 export interface MoveProgress {
   doneBytes: number;
   totalBytes: number;
+  /** Rearranging into a new folder pattern: posts done, and of how many. */
+  postsDone: number;
+  postsTotal: number;
   files: number;
   conflicts: string[];
   finished: boolean;

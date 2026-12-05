@@ -6,7 +6,7 @@ import { useTauriEvent } from "../lib/events";
 import { formatBytes } from "../lib/media";
 import { notify } from "./Toasts";
 
-type Phase = "idle" | "downloading" | "waiting" | "installing";
+type Phase = "idle" | "downloading" | "waiting" | "moving" | "installing";
 
 /**
  * Offers a new release and runs the update: download it, hold the queue so
@@ -51,12 +51,24 @@ export function UpdateBanner() {
   return (
     <div className="update-banner">
       <div>
-        <b>{phase.phase === "waiting" ? "Update ready" : "Update available"}</b>
+        <b>{phase.phase === "waiting" || phase.phase === "moving" ? "Update ready" : "Update available"}</b>
         <div className="small muted">
           v{u.currentVersion} → v{u.version}
         </div>
       </div>
-      {running && phase.phase === "waiting" ? (
+      {running && phase.phase === "moving" ? (
+        <>
+          <div className="small">
+            <span className="spinner" /> Ready to install once your downloads are rearranged into the new folders (see
+            Settings). An update never interrupts that.
+          </div>
+          <div className="row gap wrap">
+            <button className="btn small" onClick={() => api.updateCancel()}>
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : running && phase.phase === "waiting" ? (
         <>
           <div className="small">
             Waiting for {phase.active} download{phase.active === 1 ? "" : "s"} to finish. New downloads are on hold.

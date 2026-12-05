@@ -135,6 +135,9 @@ pub fn run() {
             sync::spawn_scheduler(core.clone());
             hydrus::spawn(core.clone());
             hydrus_push::spawn(core.clone());
+            // A rearranging into a new folder pattern that didn't finish
+            // (app closed, updated or crashed): carry on.
+            tauri::async_runtime::spawn(relayout::resume_pending(core.clone()));
             // Creator lists loaded page by page (cum.st): checked now and
             // then, each run decides whether it's due.
             {
