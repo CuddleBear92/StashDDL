@@ -225,6 +225,28 @@ pub fn file_in_client(core: &Core, client_id: &str, sha256: &str) -> Option<Path
     path.is_file().then_some(path)
 }
 
+/// Whether any configured Hydrus client has this file (from lookups).
+pub fn known_in_hydrus(core: &Core, sha256: &str) -> bool {
+    let clients = core.settings().hydrus.clients;
+    if clients.is_empty() {
+        return false;
+    }
+    let Ok(conn) = core.db.conn() else {
+        return false;
+    };
+    let Ok(mut st) = conn.prepare_cached(
+        "SELECT client_id FROM hydrus_files WHERE sha256 = ?1 AND state = 'present'",
+    ) else {
+        return false;
+    };
+    let Ok(rows) = st.query_map([sha256.to_ascii_lowercase()], |r| r.get::<_, String>(0)) else {
+        return false;
+    };
+    #[allow(clippy::let_and_return)]
+    let has = rows.flatten().any(|id| clients.iter().any(|c| c.id == id));
+    has
+}
+
 /// Whether any Hydrus client has this file: `Some(path)` with the path
 /// when its storage folder can be reached right now, `Some(None)` when it
 /// has it but the folder can't be reached (drive unplugged, never mapped).

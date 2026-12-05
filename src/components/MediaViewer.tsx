@@ -21,6 +21,9 @@ export interface ViewerItem {
   quality?: string | null;
   /** Skipped by downloads (filter, lower resolution, …): Prev/Next pass over it. */
   skipped?: boolean;
+  /** Hydrus has the file; hydrusOnly: only Hydrus has it. */
+  inHydrus?: boolean;
+  hydrusOnly?: boolean;
 }
 
 interface Props {
@@ -245,7 +248,17 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         <span className="ellipsis">
           {index + 1} / {items.length} · {f.name}
           {f.skipped && <span className="badge skip-badge">skipped</span>}
-          {f.localId != null || f.dest ? <span className="badge ok">local</span> : <span className="badge">streaming</span>}
+          {f.hydrusOnly ? (
+            <span className="badge ok" title="Read from Hydrus's storage">
+              Hydrus
+            </span>
+          ) : f.localId != null || f.dest ? (
+            <span className="badge ok" title={f.inHydrus ? "Also in Hydrus" : undefined}>
+              {f.inHydrus ? "local · Hydrus" : "local"}
+            </span>
+          ) : (
+            <span className="badge">streaming</span>
+          )}
           {f.quality && <span className="badge warn" title="Only a lower-quality version could be downloaded">LQ {f.quality}</span>}
         </span>
         <button disabled={!next} onClick={() => next?.()}>

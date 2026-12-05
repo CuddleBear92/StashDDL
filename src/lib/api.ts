@@ -522,6 +522,8 @@ export interface LibraryQuery {
   /** Posts with a file of any of these kinds on disk. */
   kinds: ("video" | "image" | "archive" | "other")[];
   state: "" | "complete" | "partial";
+  /** "in": posts with a file in Hydrus; "out": posts with a file Hydrus lacks. */
+  hydrus: "" | "in" | "out";
   minFiles: number | null;
   maxFiles: number | null;
   sort: "downloaded" | "published" | "size" | "files" | "duration";
@@ -774,6 +776,11 @@ export interface LocalFile {
   extractedTo: string | null;
   /** Set for a file of an earlier version of the post. */
   revision: string | null;
+  /** Hydrus has this file. */
+  inHydrus: boolean;
+  /** Only Hydrus has it (StashDDL's own copy is gone); dest is then the
+   * file in Hydrus's storage. */
+  hydrusOnly: boolean;
 }
 
 export interface StorageInfo {

@@ -96,6 +96,21 @@ const PREFETCH_FRESH = 5 * 60_000;
 /** The way the user last moved between posts (older by default). */
 let travel: "newer" | "older" = "older";
 
+/** "✓ local", or a Hydrus label when Hydrus has the file too, or only Hydrus does. */
+function localBadge(l: LocalFile) {
+  if (l.hydrusOnly)
+    return (
+      <span className="badge ok local-badge" title={`Only in Hydrus: read from its storage\n${l.dest}`}>
+        ✓ Hydrus
+      </span>
+    );
+  return (
+    <span className="badge ok local-badge" title={l.inHydrus ? "On disk and in Hydrus" : undefined}>
+      {l.inHydrus ? "✓ local · Hydrus" : "✓ local"}
+    </span>
+  );
+}
+
 export function PostPage() {
   const params = useParams();
   const site = isSiteId(params.site) ? params.site : "kemono";
@@ -214,7 +229,7 @@ export function PostPage() {
   const items: ViewerItem[] = ordered.map(({ file: f, local: l, skipReason }) => {
     const skip = !!skipReason || !inViewer(f.kind);
     return l
-      ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality, skipped: skip }
+      ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality, skipped: skip, inHydrus: l.inHydrus, hydrusOnly: l.hydrusOnly }
       : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skip };
   });
   // A file tile: pictures, videos and audio open in the viewer; anything
@@ -434,7 +449,7 @@ export function PostPage() {
             </span>
           </div>
           {sourceBadge(g)}
-          <span className="badge ok local-badge">✓ local</span>
+          {localBadge(g.local!)}
           <div className="gallery-caption">
             <span className="ellipsis" title={f.name}>
               {f.name}
@@ -460,7 +475,7 @@ export function PostPage() {
               LQ {g.local.quality}
             </span>
           ) : (
-            <span className="badge ok local-badge">✓ local</span>
+            localBadge(g.local)
           ))}
         {skipBadge(g)}
         <div className="gallery-caption">
@@ -597,7 +612,7 @@ export function PostPage() {
                     >
                       {sourceBadge(g)}
                       {archiveBadge(g)}
-                      {g.local && <span className="badge ok local-badge">✓ local</span>}
+                      {g.local && localBadge(g.local)}
                     </FeaturedFile>
                   </button>
                 );

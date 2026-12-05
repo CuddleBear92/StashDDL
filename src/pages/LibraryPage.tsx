@@ -53,6 +53,9 @@ export function LibraryPage() {
   const [exc, setExc] = useUrlState("exc");
   const [kindsParam, setKinds] = useUrlState("kinds");
   const [stateParam, setStateParam] = useUrlState("state");
+  const [hydrusParam, setHydrusParam] = useUrlState("hydrus");
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const hasHydrus = (settings.data?.hydrus.clients.length ?? 0) > 0;
   const [minF, setMinF] = useUrlState("minf");
   const [maxF, setMaxF] = useUrlState("maxf");
   const [psort, setPsort] = useUrlState("psort", "downloaded");
@@ -78,6 +81,7 @@ export function LibraryPage() {
     exclude: split(exc),
     kinds,
     state: (stateParam as LibraryQuery["state"]) || "",
+    hydrus: hasHydrus ? (hydrusParam as LibraryQuery["hydrus"]) || "" : "",
     minFiles: num(minF),
     maxFiles: num(maxF),
     sort: psort as LibraryQuery["sort"],
@@ -193,6 +197,21 @@ export function LibraryPage() {
                 </button>
               ))}
             </div>
+            {hasHydrus && (
+              <div className="segmented" role="group" title="Whether Hydrus has the post's files">
+                {(
+                  [
+                    ["", "Any"],
+                    ["in", "In Hydrus"],
+                    ["out", "Not in Hydrus"],
+                  ] as const
+                ).map(([v, label]) => (
+                  <button key={v} className={query.hydrus === v ? "on" : ""} onClick={() => setHydrusParam(v)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
             <span className="num-range" title="Files on disk">
               Files
               <input type="number" min={0} placeholder="min" value={minF} onChange={(e) => setMinF(e.target.value)} />

@@ -290,6 +290,8 @@ pub struct LibraryQuery {
     pub kinds: Vec<String>,
     /// "" | "complete" (all files there, also lower-quality stand-ins) | "partial"
     pub state: String,
+    /// "" | "in" (a file of the post is in Hydrus) | "out" (none is)
+    pub hydrus: String,
     /// Files on disk.
     pub min_files: Option<i64>,
     pub max_files: Option<i64>,
@@ -338,6 +340,11 @@ pub struct LocalFile {
     pub extracted_to: Option<String>,
     /// Set for a file from an earlier version of the post (revision id).
     pub revision: Option<String>,
+    /// A Hydrus client has the file.
+    pub in_hydrus: bool,
+    /// StashDDL's copy is gone: `dest` is Hydrus's copy (or the file can't
+    /// be reached right now).
+    pub hydrus_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1954,12 +1961,18 @@ impl Core {
                 original_url: r.get(7)?,
                 extracted_to: r.get(8)?,
                 revision: r.get(9)?,
+                in_hydrus: false,
+                hydrus_only: false,
             })
         })?;
         let mut out = Vec::new();
         for f in rows {
             let mut f = f?;
             if library_file_ok(&f.dest, f.size) {
+                f.in_hydrus = f
+                    .sha256
+                    .as_deref()
+                    .is_some_and(|h| crate::hydrus_store::known_in_hydrus(self, h));
                 out.push(f);
             } else if let Some(copy) = f
                 .sha256
@@ -1972,6 +1985,8 @@ impl Core {
                 if let Some(path) = copy {
                     f.dest = path;
                 }
+                f.in_hydrus = true;
+                f.hydrus_only = true;
                 out.push(f);
             }
         }
@@ -3582,7 +3597,7 @@ impl Core {
     ) -> Result<Vec<LibraryCreator>> {
         let conn = self.db.conn()?;
         let mut st = conn.prepare(
-            "SELECT site, service, creator_id, post_id, dest, size, quality IS NOT NULL, completed_at
+            "SELECT site, service, creator_id, post_id, dest, size, quality IS NOT NULL, completed_at, sha256
              FROM library_files WHERE (?1 IS NULL OR site = ?1)",
         )?;
         #[derive(Default)]
@@ -3604,20 +3619,30 @@ impl Core {
                 r.get::<_, Option<i64>>(5)?,
                 r.get::<_, bool>(6)?,
                 r.get::<_, i64>(7)?,
+                r.get::<_, Option<String>>(8)?,
             ))
         })?;
         for row in rows {
-            let (site, service, cid, post, dest, size, lowq, at) = row?;
-            let Ok(m) = std::fs::metadata(&dest) else {
-                continue;
+            let (site, service, cid, post, dest, size, lowq, at, sha) = row?;
+            let on_disk = std::fs::metadata(&dest)
+                .ok()
+                .filter(|m| m.is_file() && !size.is_some_and(|sz| sz > 0 && m.len() as i64 != sz))
+                .map(|m| m.len() as i64);
+            // Only in Hydrus now: still the creator's file.
+            let len = match on_disk {
+                Some(n) => n,
+                None if sha
+                    .as_deref()
+                    .is_some_and(|h| crate::hydrus_store::known_in_hydrus(self, h)) =>
+                {
+                    size.unwrap_or(0)
+                }
+                None => continue,
             };
-            if !m.is_file() || size.is_some_and(|sz| sz > 0 && m.len() as i64 != sz) {
-                continue;
-            }
             let a = acc.entry((site, service, cid)).or_default();
             a.posts.insert(post);
             a.files += 1;
-            a.bytes += m.len() as i64;
+            a.bytes += len;
             a.lowq += lowq as i64;
             a.last = a.last.max(at);
         }
@@ -3768,6 +3793,11 @@ impl Core {
                 continue;
             }
             let local = self.library_for_post(&conn, site, &service, &cid, &pid)?;
+            match q.hydrus.as_str() {
+                "in" if !local.iter().any(|l| l.in_hydrus) => continue,
+                "out" if local.iter().all(|l| l.in_hydrus) => continue,
+                _ => {}
+            }
             if !q.kinds.is_empty() {
                 let has = local.iter().any(|l| {
                     let k = match MediaKind::from_name(&l.name) {
