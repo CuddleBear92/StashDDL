@@ -5,7 +5,7 @@ import { api, type SiteId, type SiteInfo } from "./api";
 export const SITE_IDS: SiteId[] = ["kemono", "coomer", "cumst", "pawchive"];
 
 /** Site names, for places that can't wait for the site list. */
-export const SITE_LABELS: Record<SiteId, string> = { kemono: "Kemono", coomer: "Coomer", cumst: "cum.st", pawchive: "Pawchive" };
+export const SITE_LABELS: Record<SiteId, string> = { kemono: "Kemono", coomer: "Coomer", cumst: "Cum.st", pawchive: "Pawchive" };
 
 export function isSiteId(s: string | undefined): s is SiteId {
   return !!s && (SITE_IDS as string[]).includes(s);

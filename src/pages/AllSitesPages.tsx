@@ -93,7 +93,7 @@ export function AllCreatorsPage() {
           {loading.map(({ s, idx }) => (
             <span key={s.id}>
               · {s.label} has no published creator list, so it's loaded slowly in the background the first time:{" "}
-              {pagedProgress(idx!)} so far{idx!.refreshing ? "…" : ""}. Searching also asks {s.label} directly.
+              {pagedProgress(idx!)} so far{idx!.refreshing ? " (loading)" : ""}. Searching also asks {s.label} directly.
             </span>
           ))}
         </div>

@@ -61,7 +61,7 @@ export function CreatorSites({ current, others }: { current: Creator | undefined
 }
 
 /** A site's favicon, small, for cards. */
-function SiteDot({ site }: { site: SiteId }) {
+export function SiteDot({ site }: { site: SiteId }) {
   const [failed, setFailed] = useState(false);
   const icon = useQuery({ queryKey: ["siteIcon", site], queryFn: () => api.siteIcon(site), staleTime: Infinity });
   return icon.data && !failed ? (

@@ -104,6 +104,10 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   text-align: left; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 7px 10px; cursor: pointer;
 }
 .site-switch button.active { background: var(--bg-3); border-color: var(--accent); }
+.site-switch button { display: flex; align-items: center; gap: 8px; }
+.site-switch .site-dot { width: 18px; height: 18px; font-size: 10px; flex-shrink: 0; }
+.site-switch svg.site-dot { padding: 2px; color: var(--muted); }
+.site-switch button.active svg.site-dot { color: var(--accent); }
 .nav-group { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; padding: 14px 10px 4px; }
 .sidebar a { padding: 7px 10px; border-radius: 8px; display: flex; align-items: center; gap: 6px; }
 .sidebar a.active { background: var(--bg-3); color: var(--text); }

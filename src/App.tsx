@@ -22,6 +22,7 @@ import { VersionBadge } from "./components/VersionBadge";
 import { HydrusLights } from "./components/HydrusLights";
 import { ScrollRestorer } from "./components/ScrollRestorer";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
+import { SiteDot } from "./components/CreatorSites";
 import { place, reopen } from "./lib/nav";
 
 /** Follows stashddl:// links (link files in download folders) into the app. */
@@ -124,6 +125,16 @@ function MemLink({ section, to, fresh, children }: { section: string; to: string
   );
 }
 
+/** Overlapping circles: every site at once. */
+function AllSitesIcon() {
+  return (
+    <svg className="site-dot" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+      <circle cx="10" cy="10" r="4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
 function Sidebar() {
   const { site, setSite } = useCurrentSite();
   const sites = useSites();
@@ -152,6 +163,11 @@ function Sidebar() {
             key={id}
             className={site === id ? "active" : ""}
             onClick={() => {
+              // Clicking the open site on its creator or post list: back to the top.
+              if (site === id && new RegExp(`^/(browse|feed)/${id}/?$`).test(location.pathname)) {
+                document.querySelector(".content")?.scrollTo({ top: 0, behavior: "smooth" });
+                return;
+              }
               setSite(id);
               // Back to where this site was left (creator, filters, scroll);
               // clicking the open site's tab again goes to its creator list.
@@ -160,6 +176,7 @@ function Sidebar() {
               reopen(nav, p.path, p.state);
             }}
           >
+            {id === "all" ? <AllSitesIcon /> : <SiteDot site={id} />}
             {id === "all" ? "All sites" : (sites.data?.find((x) => x.id === id)?.label ?? id)}
           </button>
         ))}

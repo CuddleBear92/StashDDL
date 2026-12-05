@@ -56,7 +56,7 @@ impl SiteId {
         match self {
             SiteId::Kemono => "Kemono",
             SiteId::Coomer => "Coomer",
-            SiteId::Cumst => "cum.st",
+            SiteId::Cumst => "Cum.st",
             SiteId::Pawchive => "Pawchive",
         }
     }

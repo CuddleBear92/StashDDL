@@ -47,6 +47,17 @@ a location you choose.
 
 > Status: early but working (v0.1). See [Known gaps](#known-gaps).
 
+<p align="center">
+  <img src="docs/screenshots/all-sites-creators.png" alt="All sites: the creators of every active site merged into one list" width="900">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/creator-page.png" alt="A creator page: the sites they're on, follow, download and Hydrus options, and their posts" width="445">
+  <img src="docs/screenshots/settings.png" alt="Settings: download location, folder and file name patterns" width="445">
+</p>
+
+<p align="center"><sub>Thumbnails, avatars and banners are blurred in these screenshots.</sub></p>
+
 ## Features
 
 - **Native gallery**: creators, post feeds, post detail with an image/video viewer. It is built on the

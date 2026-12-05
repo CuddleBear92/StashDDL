@@ -1,5 +1,4 @@
 import { createContext, useContext, useEffect, useState } from "react";
-import { ask } from "../lib/ask";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, ref, type SiteId } from "../lib/api";
@@ -119,10 +118,8 @@ function CreatorMenu({ state, onClose }: { state: MenuState; onClose: () => void
       <button
         className="danger"
         onClick={run(async () => {
-          if (await ask(`Blacklist ${c.name}? They'll be hidden everywhere and unfollowed. Downloaded files are kept.`)) {
-            await api.blacklistAdd(r);
-            notify(`${c.name} blacklisted`);
-          }
+          await api.blacklistAdd(r);
+          notify(`${c.name} blacklisted: hidden everywhere and unfollowed (files kept). Undo on the Blacklist page.`);
         })}
       >
         Blacklist creator
