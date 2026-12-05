@@ -10,9 +10,10 @@
 //! Thumbs: https://img.{host}/thumbnail/{sha256}/preview.webp
 //! Login:  POST /api/auth/sign-in/username (Better Auth) -> session cookie
 //!
-//! The site asks API users not to crawl the whole catalogue, so there is no
-//! creator index here: search goes to the API and only what the user views or
-//! follows is fetched.
+//! Search goes to the API. The local creator list (for the merged All sites
+//! list) is built from the "recently updated" pages: once through the
+//! creators with content, slowly (a couple of hours, at an uneven pace) and
+//! resumably, then only the pages that are new since the last run.
 
 use std::time::Duration;
 
@@ -318,6 +319,32 @@ pub async fn search_creators(
         total,
         items,
     })
+}
+
+/// One page of the creators with content, most recently updated first (by
+/// `contentUpdated`), for the local creator list. Never cached: the list
+/// moves all the time.
+pub async fn updated_creators(
+    http: &Http,
+    site: SiteId,
+    offset: i64,
+) -> Result<(Vec<Creator>, Option<i64>)> {
+    let url = api(
+        http,
+        site,
+        &format!("/creators?o={offset}&n={PAGE_SIZE}&sort=updated&content=imported"),
+    );
+    let v = http.get_json(site, &url, None).await?;
+    let items = v
+        .get("creators")
+        .and_then(|a| a.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| parse_creator(http, site, c))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((items, i(&v, "total")))
 }
 
 pub async fn profile(http: &Http, site: SiteId, service: &str, id: &str) -> Result<Creator> {

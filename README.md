@@ -331,8 +331,13 @@ cum.st does **not** run the Kemono framework. It has its own public, read-only A
 ([OpenAPI spec](https://cum.st/swagger/openapi.yaml)) with a different data model. Both are mapped to
 one internal model. See [docs/API-NOTES.md](docs/API-NOTES.md).
 
-cum.st asks API users not to crawl the whole catalogue. StashDDL only requests what you browse,
-download or follow, and every site goes through a rate gate (350 ms between API calls by default).
+cum.st asks API users not to mass-scrape the catalogue or bulk-mirror media. StashDDL downloads only
+what you choose. cum.st publishes no creator list, so for the merged All sites list StashDDL loads one
+in the background from its "recently updated" pages: the first run reads the creators with content
+(about 51k, 50 per page) at an uneven 3 to 9 seconds a page, taking a couple of hours, and picks up
+where it stopped if the app closes. After that, about once an hour, it reads only the pages that are
+new since the last run, usually one. Every site also goes through a rate gate (350 ms between API
+calls by default, set per site), and the client backs off when a site says to slow down.
 
 ## Building
 

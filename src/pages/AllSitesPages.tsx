@@ -5,6 +5,7 @@ import { useUrlState } from "../lib/urlState";
 import { usePersistent } from "../lib/usePersistent";
 import { useDebounced } from "../lib/useDebounced";
 import { useSites } from "../lib/site";
+import { pagedProgress, useIndexStatus } from "../lib/indexStatus";
 import { CreatorCard } from "../components/CreatorCard";
 import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
@@ -41,6 +42,10 @@ export function AllCreatorsPage() {
     return [...all].sort();
   }, [active]);
   const liveOnly = active.filter((s) => !s.hasCreatorIndex);
+  const index = useIndexStatus();
+  const loading = liveOnly
+    .map((s) => ({ s, idx: index.data?.find((i) => i.site === s.id) }))
+    .filter((x) => x.idx && !x.idx.complete);
 
   const creators = useInfiniteQuery({
     queryKey: ["allCreators", dq, service, sort],
@@ -85,12 +90,12 @@ export function AllCreatorsPage() {
             · {active.map((s) => s.label).join(", ")} merged: a creator on several sites is one entry, opening the most
             recently updated copy (or the one with more posts)
           </span>
-          {liveOnly.length > 0 && (
-            <span>
-              · {liveOnly.map((s) => s.label).join(", ")} has no full creator list: it shows the creators StashDDL has
-              seen there, and its own search results when you search
+          {loading.map(({ s, idx }) => (
+            <span key={s.id}>
+              · {s.label} has no published creator list, so it's loaded slowly in the background the first time:{" "}
+              {pagedProgress(idx!)} so far{idx!.refreshing ? "…" : ""}. Searching also asks {s.label} directly.
             </span>
-          )}
+          ))}
         </div>
       </header>
       {creators.isError && <div className="error">{String(creators.error)}</div>}

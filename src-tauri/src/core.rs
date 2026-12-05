@@ -32,6 +32,55 @@ pub type Rt = tauri::test::MockRuntime;
 
 /// The Kemono creator list is refreshed when older than this.
 const INDEX_MAX_AGE: i64 = 24 * 3600;
+/// A finished page-by-page creator list (cum.st) catches up this often.
+const PAGED_CATCH_UP_EVERY: i64 = 3600;
+/// A first pass that stopped (app closed, network down) resumes after this.
+const PAGED_RETRY_AFTER: i64 = 15 * 60;
+/// Catch-up pages read at the quicker pace before slowing down.
+const PAGED_FAST_PAGES: u32 = 20;
+
+/// Uneven waits between the pages of a creator list: no fixed rhythm.
+struct Pace(u64);
+
+impl Pace {
+    fn new() -> Self {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15);
+        Pace(seed | 1)
+    }
+
+    /// A number in `lo..hi` (xorshift; nothing here needs to be secure).
+    fn between(&mut self, lo: u64, hi: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        lo + self.0 % (hi - lo).max(1)
+    }
+
+    /// First pass: 3 to 9 seconds a page, now and then a longer break (about
+    /// 7.5 seconds on average: some two hours for 50,000 creators).
+    async fn slow(&mut self) {
+        let mut ms = self.between(3_000, 9_000);
+        if self.between(0, 25) == 0 {
+            ms += self.between(20_000, 60_000);
+        }
+        Self::wait(ms).await;
+    }
+
+    /// Catching up: half a second to 2.5 seconds a page.
+    async fn fast(&mut self) {
+        let ms = self.between(500, 2_500);
+        Self::wait(ms).await;
+    }
+
+    async fn wait(ms: u64) {
+        // Tests run the same pages a thousand times faster.
+        let ms = if cfg!(test) { ms / 1000 } else { ms };
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+}
 
 /// Sites whose creator "updated" time moves whenever posts are added
 /// (Kemono, Coomer, Pawchive: it is the last import), so an unchanged one
@@ -134,6 +183,10 @@ pub struct IndexStatus {
     pub creators: i64,
     pub refreshed_at: i64,
     pub refreshing: bool,
+    /// Whether the list has everyone (cum.st's is loaded page by page).
+    pub complete: bool,
+    /// How many creators with content the site lists, when it says (cum.st).
+    pub total: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -764,17 +817,27 @@ impl Core {
     pub fn index_status(&self) -> Result<Vec<IndexStatus>> {
         let conn = self.db.conn()?;
         let mut out = Vec::new();
-        for site in SiteId::ALL.iter().filter(|s| s.has_creator_index()) {
+        for site in SiteId::ALL.iter().filter(|s| s.keeps_creator_list()) {
             let creators: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM creators WHERE site = ?1",
                 [site.as_str()],
                 |r| r.get(0),
             )?;
+            let paged = !site.has_creator_index();
+            let key = |k: &str| format!("index.{}.{k}", site.as_str());
             out.push(IndexStatus {
                 site: *site,
                 creators,
                 refreshed_at: self.index_refreshed_at(*site)?,
                 refreshing: self.index_busy.lock().contains(site),
+                complete: !paged || self.db.get_setting(&key("done"))?.is_some(),
+                total: if paged {
+                    self.db
+                        .get_setting(&key("total"))?
+                        .and_then(|v| v.parse().ok())
+                } else {
+                    None
+                },
             });
         }
         Ok(out)
@@ -791,7 +854,7 @@ impl Core {
     /// Download the site's full creator list into the local index.
     pub async fn refresh_index(&self, site: SiteId) -> Result<usize> {
         if !site.has_creator_index() {
-            return Ok(0);
+            return self.load_creator_pages(site).await;
         }
         if !self.index_busy.lock().insert(site) {
             return Ok(0); // already running
@@ -832,6 +895,10 @@ impl Core {
 
     /// Make sure the local index exists; refresh in the background when stale.
     pub(crate) async fn ensure_index(self: &Arc<Self>, site: SiteId) -> Result<()> {
+        if !site.has_creator_index() {
+            self.ensure_creator_pages(site);
+            return Ok(());
+        }
         let at = self.index_refreshed_at(site)?;
         if at == 0 {
             self.refresh_index(site).await?;
@@ -842,6 +909,152 @@ impl Core {
             });
         }
         Ok(())
+    }
+
+    /// Start loading (or catching up) a page-by-page creator list in the
+    /// background when it's due: a first pass that stopped picks up again
+    /// after a while, a finished list catches up about once an hour.
+    pub(crate) fn ensure_creator_pages(self: &Arc<Self>, site: SiteId) {
+        if site.has_creator_index()
+            || !self.settings().site_enabled(site)
+            || self.index_busy.lock().contains(&site)
+        {
+            return;
+        }
+        let Ok(at) = self.index_refreshed_at(site) else {
+            return;
+        };
+        let done = self
+            .db
+            .get_setting(&format!("index.{}.done", site.as_str()))
+            .ok()
+            .flatten()
+            .is_some();
+        let wait = if done { PAGED_CATCH_UP_EVERY } else { PAGED_RETRY_AFTER };
+        if at != 0 && now() - at < wait {
+            return;
+        }
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = me.load_pages(site, false).await {
+                log::info!("{} creator list: {e}", site.as_str());
+            }
+        });
+    }
+
+    /// Load the creator list of a site without a published index (cum.st)
+    /// from its "recently updated" pages. The first pass goes through every
+    /// creator with content at a slow, uneven pace (a couple of hours), saving
+    /// its place after each page; after that a run only reads from the top
+    /// until it reaches what the last run had. Requests also keep to the
+    /// site's request gap (the HTTP client enforces it). Returns how many
+    /// creators were read.
+    pub async fn load_creator_pages(&self, site: SiteId) -> Result<usize> {
+        self.load_pages(site, true).await
+    }
+
+    async fn load_pages(&self, site: SiteId, shown: bool) -> Result<usize> {
+        if site.has_creator_index() || !self.index_busy.lock().insert(site) {
+            return Ok(0);
+        }
+        let job = format!("index:{}", site.as_str());
+        if shown {
+            self.emit_job(
+                "index",
+                job.clone(),
+                format!("Updating the {} creator list…", site.label()),
+                false,
+            );
+        }
+        let result = self.load_pages_inner(site).await;
+        self.index_busy.lock().remove(&site);
+        let _ = self
+            .db
+            .set_setting(&format!("index.{}.at", site.as_str()), &now().to_string());
+        let message = match &result {
+            Ok(n) => format!("{} creator list updated ({n} creators read)", site.label()),
+            Err(e) => format!("{} creator list stopped: {e}", site.label()),
+        };
+        if shown {
+            self.emit_job("index", job, message, true);
+        } else {
+            log::info!("{message}");
+            let _ = self.app.emit("index-progress", site);
+        }
+        result
+    }
+
+    async fn load_pages_inner(&self, site: SiteId) -> Result<usize> {
+        let key = |k: &str| format!("index.{}.{k}", site.as_str());
+        let get = |k: &str| -> Result<Option<i64>> {
+            Ok(self.db.get_setting(&key(k))?.and_then(|v| v.parse().ok()))
+        };
+        let newest = get("newest")?.unwrap_or(0);
+        let done = get("done")?.is_some();
+        let page = crate::sites::onlyhaven::PAGE_SIZE;
+        let mut read = 0usize;
+        let mut top = newest;
+        let mut pace = Pace::new();
+
+        // Catch up: from the top down to an hour before the newest update
+        // the last run saw (the list moves while it's read).
+        if newest > 0 {
+            let mut offset = 0;
+            let mut pages = 0;
+            loop {
+                if !self.settings().site_enabled(site) {
+                    break;
+                }
+                let (items, total) = onlyhaven::updated_creators(&self.http, site, offset).await?;
+                if let Some(t) = total {
+                    self.db.set_setting(&key("total"), &t.to_string())?;
+                }
+                self.upsert_creators(&items)?;
+                read += items.len();
+                top = top.max(items.iter().map(|c| c.updated).max().unwrap_or(0));
+                let oldest = items.iter().map(|c| c.updated).min().unwrap_or(0);
+                if (items.len() as i64) < page || oldest < newest - 3600 {
+                    break;
+                }
+                offset += items.len() as i64;
+                pages += 1;
+                // A long way behind (weeks away): back to the slow pace.
+                if pages > PAGED_FAST_PAGES {
+                    pace.slow().await;
+                } else {
+                    pace.fast().await;
+                }
+            }
+            self.db.set_setting(&key("newest"), &top.to_string())?;
+        }
+
+        // The first pass, from where it stopped (a page back: the list only
+        // moves down while it's read, so nothing is skipped).
+        if !done {
+            let mut offset = (get("offset")?.unwrap_or(0) - page).max(0);
+            loop {
+                if !self.settings().site_enabled(site) {
+                    break;
+                }
+                let (items, total) = onlyhaven::updated_creators(&self.http, site, offset).await?;
+                if let Some(t) = total {
+                    self.db.set_setting(&key("total"), &t.to_string())?;
+                }
+                self.upsert_creators(&items)?;
+                read += items.len();
+                top = top.max(items.iter().map(|c| c.updated).max().unwrap_or(0));
+                offset += items.len() as i64;
+                self.db.set_setting(&key("offset"), &offset.to_string())?;
+                self.db.set_setting(&key("newest"), &top.to_string())?;
+                let _ = self.app.emit("index-progress", site);
+                if (items.len() as i64) < page || total.is_some_and(|t| offset >= t) {
+                    self.db.set_setting(&key("done"), &now().to_string())?;
+                    break;
+                }
+                pace.slow().await;
+            }
+        }
+        Ok(read)
     }
 
     pub async fn search_creators(
@@ -5853,4 +6066,181 @@ fn hydrus_relevant(p: &Post) -> (String, Vec<String>, String, i64, i64, usize, O
         p.revisions.len(),
         p.creator_name.clone(),
     )
+}
+
+#[cfg(test)]
+mod paged_list_tests {
+    use std::sync::Arc;
+
+    use parking_lot::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::Core;
+    use crate::db::Db;
+    use crate::http::Http;
+    use crate::settings::Settings;
+    use crate::sites::SiteId;
+
+    /// The fake site's creators as (id, contentUpdated), the requested
+    /// offsets, and an offset that fails once.
+    #[derive(Default)]
+    struct Site {
+        creators: Vec<(String, i64)>,
+        asked: Vec<i64>,
+        /// Fails this offset until the run gives up (the client retries).
+        fail_at: Option<i64>,
+    }
+
+    async fn server(site: Arc<Mutex<Site>>) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let site = site.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let line = req.lines().next().unwrap_or("").to_string();
+                    assert!(line.contains("sort=updated") && line.contains("content=imported"), "{line}");
+                    let o: i64 = line
+                        .split("o=")
+                        .nth(1)
+                        .and_then(|r| r.split(['&', ' ']).next())
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0);
+                    let (status, body) = {
+                        let mut s = site.lock();
+                        s.asked.push(o);
+                        if s.fail_at == Some(o) {
+                            ("500 Internal Server Error", "{}".to_string())
+                        } else {
+                            let mut all = s.creators.clone();
+                            all.sort_by(|a, b| b.1.cmp(&a.1));
+                            let page: Vec<_> = all
+                                .iter()
+                                .skip(o as usize)
+                                .take(50)
+                                .map(|(id, t)| {
+                                    serde_json::json!({"id": id, "name": id, "service": "onlyfans", "contentUpdated": t, "updated": t})
+                                })
+                                .collect();
+                            ("200 OK", serde_json::json!({"total": all.len(), "creators": page}).to_string())
+                        }
+                    };
+                    let _ = sock
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                });
+            }
+        });
+        port
+    }
+
+    fn count(core: &Core) -> i64 {
+        core.db
+            .conn()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM creators WHERE site = 'cumst'", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// The first pass reads every page, picks up where it stopped after a
+    /// failure, and later runs only read the new pages at the top.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn creator_list_loads_resumes_and_catches_up() {
+        let site = Arc::new(Mutex::new(Site {
+            creators: (0..120).map(|i| (format!("c{i}"), 1_000_000 + i * 600)).collect(),
+            fail_at: Some(100),
+            ..Default::default()
+        }));
+        let port = server(site.clone()).await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-paged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let mut settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        settings
+            .base_urls
+            .insert("cumst".into(), format!("http://127.0.0.1:{port}"));
+        settings.site_limits.insert(
+            "cumst".into(),
+            crate::settings::SiteLimits {
+                max_files: 1,
+                file_gap_ms: 50,
+                api_gap_ms: 50,
+            },
+        );
+        http.apply_settings(&settings);
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let status = |core: &Core| {
+            core.index_status()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.site == SiteId::Cumst)
+                .unwrap()
+        };
+
+        // Stops at the third page (a server error), with its place saved.
+        assert!(core.load_creator_pages(SiteId::Cumst).await.is_err());
+        assert_eq!(count(&core), 100);
+        assert!(!status(&core).complete);
+        assert_eq!(status(&core).total, Some(120));
+
+        // Resumes a page back and finishes.
+        {
+            let mut s = site.lock();
+            s.asked.clear();
+            s.fail_at = None;
+        }
+        core.load_creator_pages(SiteId::Cumst).await.unwrap();
+        assert_eq!(count(&core), 120);
+        assert!(status(&core).complete);
+        // The catch-up reads the top page (nothing new below it), then the
+        // first pass goes on from a page before where it stopped.
+        assert_eq!(site.lock().asked, vec![0, 50, 100]);
+
+        // Three new creators and one old one updated: only the top page.
+        {
+            let mut s = site.lock();
+            s.asked.clear();
+            for i in 0..3 {
+                s.creators.push((format!("new{i}"), 2_000_000 + i));
+            }
+            s.creators[5].1 = 2_000_100;
+        }
+        core.load_creator_pages(SiteId::Cumst).await.unwrap();
+        assert_eq!(count(&core), 123);
+        assert_eq!(site.lock().asked, vec![0]);
+        let updated: i64 = core
+            .db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT updated FROM creators WHERE site = 'cumst' AND id = 'c5'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(updated, 2_000_100);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

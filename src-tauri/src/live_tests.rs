@@ -11,6 +11,18 @@ mod api {
         Http::new(Db::open(&path).unwrap()).unwrap()
     }
 
+    /// One page of cum.st's "recently updated" creators with content.
+    #[tokio::test]
+    #[ignore]
+    async fn cumst_updated_creators_page() {
+        let http = http();
+        let (items, total) = onlyhaven::updated_creators(&http, SiteId::Cumst, 0).await.unwrap();
+        println!("total {total:?}, first {:?}", items.first().map(|c| (&c.name, c.updated)));
+        assert_eq!(items.len(), 50);
+        assert!(total.unwrap_or(0) > 1000);
+        assert!(items.windows(2).all(|w| w[0].updated >= w[1].updated - 3600));
+    }
+
     #[tokio::test]
     #[ignore]
     async fn kemono_family() {

@@ -82,6 +82,13 @@ impl SiteId {
         self.family() == Family::Kemono
     }
 
+    /// Whether a local list of the site's creators is kept: the full index
+    /// on Kemono-type sites, a list loaded page by page on cum.st (search
+    /// there still asks the site).
+    pub fn keeps_creator_list(self) -> bool {
+        true
+    }
+
     pub fn services(self) -> &'static [&'static str] {
         match self {
             SiteId::Kemono => &[

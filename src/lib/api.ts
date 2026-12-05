@@ -809,6 +809,10 @@ export interface IndexStatus {
   creators: number;
   refreshedAt: number;
   refreshing: boolean;
+  /** Whether the list has everyone (cum.st's is loaded page by page). */
+  complete: boolean;
+  /** How many creators with content the site lists (cum.st). */
+  total?: number | null;
 }
 
 export interface PostDownloadState {

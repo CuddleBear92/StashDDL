@@ -135,6 +135,22 @@ pub fn run() {
             sync::spawn_scheduler(core.clone());
             hydrus::spawn(core.clone());
             hydrus_push::spawn(core.clone());
+            // Creator lists loaded page by page (cum.st): checked now and
+            // then, each run decides whether it's due.
+            {
+                let core = core.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    loop {
+                        for site in sites::SiteId::ALL {
+                            if !site.has_creator_index() {
+                                core.ensure_creator_pages(site);
+                            }
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
+                    }
+                });
+            }
 
             // Housekeeping off the main thread.
             let hk = core.clone();

@@ -7,6 +7,7 @@ import { useDebounced } from "../lib/useDebounced";
 import { AllCreatorsPage } from "./AllSitesPages";
 import { isSiteId, useSite } from "../lib/site";
 import { formatRelative } from "../lib/media";
+import { pagedProgress, useIndexStatus } from "../lib/indexStatus";
 import { CreatorCard } from "../components/CreatorCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 
@@ -36,11 +37,7 @@ function SiteBrowsePage({ site }: { site: SiteId }) {
     () => new Set((subs.data ?? []).map((s) => `${s.site}:${s.service}:${s.creatorId}`)),
     [subs.data],
   );
-  const index = useQuery({
-    queryKey: ["indexStatus"],
-    queryFn: api.indexStatus,
-    enabled: !!info?.hasCreatorIndex,
-  });
+  const index = useIndexStatus();
   const idx = index.data?.find((i) => i.site === site);
   const refresh = useMutation({
     mutationFn: () => api.refreshIndex(site),
@@ -86,6 +83,25 @@ function SiteBrowsePage({ site }: { site: SiteId }) {
         </div>
         <div className="muted small row gap">
           {total != null && <span>{total.toLocaleString()} matches</span>}
+          {info && !info.hasCreatorIndex && idx && (
+            <>
+              <span
+                title={`Browsing and search here ask ${info.label} directly. The local list is for All sites: it's loaded slowly in the background the first time (a couple of hours), then only what's new.`}
+              >
+                · local list for All sites: {pagedProgress(idx)}
+                {idx.complete
+                  ? `, updated ${formatRelative(idx.refreshedAt)}`
+                  : idx.refreshing
+                    ? ", loading in the background…"
+                    : ", first load continues shortly"}
+              </span>
+              {idx.complete && (
+                <button className="link" onClick={() => refresh.mutate()} disabled={idx.refreshing || refresh.isPending}>
+                  {idx.refreshing || refresh.isPending ? "updating…" : "update now"}
+                </button>
+              )}
+            </>
+          )}
           {info?.hasCreatorIndex && idx && (
             <>
               <span>
