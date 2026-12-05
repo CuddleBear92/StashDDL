@@ -257,7 +257,7 @@ a location you choose.
     `http://127.0.0.1:47264/open/post/…` link goes instead: StashDDL answers on that port (from
     then on, while it runs) and opens the post. The post text becomes a note such as
     `patreon post`. The queue is the library itself, so while Hydrus is closed files wait and go out
-    once it is back. Archives and lower-quality stand-ins wait for later updates.
+    once it is back. A lower-quality stand-in waits for its original; archives are below.
   - **Which client**: a post's own pick (on its page) comes first, then its creator's (on the
     creator page or My creators → Hydrus, saved on every site the creator is linked on), then the
     site's default (Settings), then the default client. Each can be one client, several, or none. A
