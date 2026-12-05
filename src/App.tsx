@@ -24,6 +24,7 @@ import { ScrollRestorer } from "./components/ScrollRestorer";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { SiteDot } from "./components/CreatorSites";
 import { place, reopen } from "./lib/nav";
+import { useVersionSuggestions } from "./components/VersionSuggestionsView";
 
 /** Follows stashddl:// links (link files in download folders) into the app. */
 function LinkOpener() {
@@ -150,6 +151,7 @@ function Sidebar() {
   useTauriEvent("downloads-changed", () => qc.invalidateQueries({ queryKey: ["dlSummary"] }));
   const s = summary.data;
   const pending = s ? s.active + s.queued : 0;
+  const suggested = useVersionSuggestions();
 
   return (
     <nav className="sidebar">
@@ -190,6 +192,11 @@ function Sidebar() {
       </MemLink>
       <MemLink section="page:/following" to="/following" fresh>
         My creators
+        {(suggested.data?.length ?? 0) > 0 && (
+          <span className="count" title={`${suggested.data!.length} suggested action${suggested.data!.length === 1 ? "" : "s"} (My creators → Suggested)`}>
+            {suggested.data!.length}
+          </span>
+        )}
       </MemLink>
       <NavLink to="/downloads">
         Downloads

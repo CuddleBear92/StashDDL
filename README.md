@@ -85,6 +85,23 @@ a location you choose.
   sites, with thumbnails and the matched part highlighted, and how many are already on disk;
   *Delete N matching files on disk* removes those (removing the filter later allows them again).
   Catbox gives files made-up names, so for catbox links the text of the post's link is matched too.
+- **Versions of a post** (per creator, *Skip ▾ → Lower versions*): for creators who post the same
+  thing once per tier or quality ("Scene (HD)" and "Scene (SD)", "Pinup 2K", "Pinup 720p" and
+  "Pinup IMAGE", "Comic MAX" and plain "Comic"). List the markers one per line and drag them into
+  order, best first. Posts whose titles match apart from a marker, and were posted within the chosen
+  window of each other, count as versions of one post, and only the best version is downloaded. A
+  lower version is still downloaded when the better one turns out to have nothing to download or
+  one of its files fails for good. Titles are compared word by word, ignoring case and brackets.
+  A preview groups the creator's stored posts into versions before you save, and
+  *Delete N lower-version files on disk* removes lower versions whose better version is on disk
+  too. The rule applies on every linked site.
+  - **Suggestions**: rules are suggested, never applied on their own. StashDDL finds markers in a
+    creator's titles and tries the rules you saved for other creators (so *HD › SD* set up once is
+    offered for the next creator who does the same). This runs on the creator page when it opens,
+    shown next to the stats with *Approve*, *Review…* and dismiss. It also runs for all of My
+    creators in the background every few hours: *My creators → 💡 Suggested* lists them to approve
+    one by one or all at once, with *Check my creators now*. Only posts already stored are used, so
+    nothing is fetched.
 - **Deleting files**: delete a downloaded file from the viewer (Delete button or the Delete
   key), the Downloads list (🗑) or a post's Archives list. It's removed from disk and remembered, so
   no post or bulk download fetches it again, also from the same post on another site (matched by

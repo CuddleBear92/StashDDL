@@ -21,6 +21,7 @@ import { refreshCreatorState, useCreatorMenu } from "../components/CreatorMenu";
 import { useQueryClient } from "@tanstack/react-query";
 import { Switch } from "../components/Switch";
 import { FileFilterPanel } from "../components/FileFilterPanel";
+import { VersionsPanel, refreshVersions, ruleText } from "../components/VersionsPanel";
 import { SkipMenu } from "../components/SkipMenu";
 import { useTauriEvent } from "../lib/events";
 
@@ -63,6 +64,22 @@ export function CreatorPage() {
     staleTime: 3600_000,
   });
   const [showFilter, setShowFilter] = useState(false);
+  // The versions panel ("?versions=1" opens it, e.g. from a suggestion).
+  const [versionsParam, setVersionsParam] = useUrlState("versions");
+  const showVersions = versionsParam === "1";
+  const versionRule = useQuery({ queryKey: ["versionRule", site, service, creatorId], queryFn: () => api.versionRule(r) });
+  const approve = useMutation({
+    mutationFn: () => api.setVersionRule(r, suggestion.data!.rule),
+    onSuccess: (res) => {
+      notify(`Only the best version is downloaded now${res.files ? `; ${res.files} queued lower-version download${res.files === 1 ? "" : "s"} removed` : ""}`);
+      refreshVersions(qc);
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const dismiss = useMutation({
+    mutationFn: () => api.dismissVersionSuggestion(r),
+    onSuccess: () => refreshVersions(qc),
+  });
   const savedFilter = useQuery({ queryKey: ["creatorFilter", site, service, creatorId], queryFn: () => api.creatorFilter(r) });
   const prefs = useQuery({ queryKey: ["creatorPrefs", site, service, creatorId], queryFn: () => api.creatorPrefs(r) });
   const setPrefs = useMutation({
@@ -91,6 +108,17 @@ export function CreatorPage() {
       api.creatorPosts(r, { offset: pageParam, q: search || undefined, mediaType: mediaType || undefined, dms, tag: tag || undefined }),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
+  });
+  // Worked out in the background from the stored posts once the first
+  // page is in (cached until they change): a rule that would skip lower
+  // versions of posts, reusing rules saved for other creators.
+  const suggestion = useQuery({
+    queryKey: ["versionSuggestion", site, service, creatorId, posts.data?.pages.length ?? 0],
+    queryFn: () => api.versionSuggestion(r),
+    enabled: versionRule.isSuccess && !versionRule.data && !!posts.data,
+    staleTime: 300_000,
+    // Kept while more pages load (not from another creator).
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[3] === creatorId && prevQuery?.queryKey[1] === site ? prev : undefined),
   });
   // All posts, "Downloaded" (this creator's posts with files on disk, from
   // the local library, newest post first) or "Not downloaded" (the site's
@@ -212,6 +240,23 @@ export function CreatorPage() {
                 </span>
               )}
             </div>
+            {suggestion.data && !versionRule.data && !showVersions && (
+              <div className="suggestion-pill" title={suggestion.data.examples[0]?.titles.map(([t, r]) => `${r === 0 ? "✓" : "✕"} ${t}`).join("\n")}>
+                <span>
+                  💡 Suggested: download only the best version ({ruleText(suggestion.data.rule.markers)}), skipping{" "}
+                  {suggestion.data.skips} lower version{suggestion.data.skips === 1 ? "" : "s"}
+                </span>
+                <button className="btn small primary" disabled={approve.isPending} onClick={() => approve.mutate()}>
+                  Approve
+                </button>
+                <button className="btn small" onClick={() => setVersionsParam("1")}>
+                  Review…
+                </button>
+                <button className="icon-btn small" title="Don't suggest this again" onClick={() => dismiss.mutate()}>
+                  ✕
+                </button>
+              </div>
+            )}
           </div>
           <div className="hero-actions">
             <button className="btn" onClick={() => dlAll.mutate()} disabled={dlAll.isPending}>
@@ -245,6 +290,9 @@ export function CreatorPage() {
               filter={savedFilter.data ?? null}
               filterOpen={showFilter}
               onFilter={() => setShowFilter(!showFilter)}
+              versions={versionRule.data ? ruleText(versionRule.data.markers) : null}
+              versionsOpen={showVersions}
+              onVersions={() => setVersionsParam(showVersions ? "" : "1")}
             />
             <button
               className="btn ghost"
@@ -342,6 +390,15 @@ export function CreatorPage() {
       </div>
 
       {showFilter && <FileFilterPanel site={site} service={service} creatorId={creatorId} />}
+      {showVersions && (
+        <VersionsPanel
+          site={site}
+          service={service}
+          creatorId={creatorId}
+          initial={suggestion.data?.rule}
+          onClose={() => setVersionsParam("")}
+        />
+      )}
       {active.isError && <div className="error">{String(active.error)}</div>}
       {active.isLoading && <div className="muted pad"><span className="spinner" /> Loading posts…</div>}
       {downloadedOnly && libPosts.data && (

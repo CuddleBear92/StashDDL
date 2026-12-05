@@ -2398,6 +2398,11 @@ impl Core {
                 }
             }
         }
+        for x in self.lower_version_skips(post) {
+            if !out.iter().any(|y| y.url == x.url) {
+                out.push(x);
+            }
+        }
         for url in self.filtered_files(post) {
             if !out.iter().any(|x| x.url == url) {
                 out.push(crate::variants::SkippedFile {
@@ -2878,6 +2883,20 @@ impl Core {
         s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
             .to_string_lossy()
             .into_owned();
+        let skip = self.skip_list(post);
+        // A lower version of a post whose better version is downloaded:
+        // nothing of it is wanted, not even its folder.
+        if only.is_none()
+            && !post.files.is_empty()
+            && post.files.iter().all(|f| {
+                skip.iter()
+                    .any(|x| x.url == f.url && x.reason.starts_with(crate::versions::LOWER_VERSION))
+            })
+        {
+            self.store_posts(std::slice::from_ref(post))?;
+            self.mark_handled(std::slice::from_ref(post))?;
+            return Ok(0);
+        }
         let pp = paths::post_paths(&s, post, creator_name);
         if s.write_metadata {
             if let Err(e) = self.write_metadata(post, creator_name, &pp.metadata) {
@@ -2890,7 +2909,6 @@ impl Core {
         // Keep the post's data (title, files, dates) for the Library page,
         // independent of the download queue.
         self.store_posts(std::slice::from_ref(post))?;
-        let skip = self.skip_list(post);
         let mut conn = self.db.conn()?;
         // Files of this post already downloaded or queued from another site
         // (same platform post ID): same SHA-256, or the same linked file.
@@ -2995,6 +3013,16 @@ impl Core {
         {
             self.mirrors
                 .want(post.site, &post.service, &post.creator_id, &post.id);
+        }
+        // A better version with nothing to download after all: its lower
+        // versions were left out for it.
+        if post.files.is_empty() && post.is_detail && only.is_none() {
+            added += self.queue_version_backup(
+                post.site.as_str(),
+                &post.service,
+                &post.creator_id,
+                &post.id,
+            )?;
         }
         if s.download_earlier_versions && only.is_none() && !post.revisions.is_empty() {
             added += self.enqueue_revision_files(post, creator_name, priority, |_, _| true)?;

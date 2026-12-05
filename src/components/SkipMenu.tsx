@@ -16,12 +16,19 @@ export function SkipMenu({
   filter,
   filterOpen,
   onFilter,
+  versions,
+  versionsOpen,
+  onVersions,
 }: {
   options: SkipOption[];
   /** The creator's file filter pattern, if one is saved. */
   filter: string | null;
   filterOpen: boolean;
   onFilter: () => void;
+  /** The creator's versions rule as text ("HD › SD"), if one is saved. */
+  versions: string | null;
+  versionsOpen: boolean;
+  onVersions: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -36,7 +43,7 @@ export function SkipMenu({
       document.removeEventListener("keydown", esc);
     };
   }, [open]);
-  const count = options.filter((o) => o.checked).length + (filter ? 1 : 0);
+  const count = options.filter((o) => o.checked).length + (filter ? 1 : 0) + (versions ? 1 : 0);
   return (
     <div className="popover-anchor" ref={box}>
       <button
@@ -68,6 +75,16 @@ export function SkipMenu({
             title={filter ? `File filter: ${filter}` : undefined}
           >
             {filterOpen ? "Hide file filter" : filter ? "Edit file filter ✓" : "File filter (by name)…"}
+          </button>
+          <button
+            className="btn small"
+            onClick={() => {
+              onVersions();
+              setOpen(false);
+            }}
+            title={versions ? `Versions: ${versions}` : "Posts the creator makes several times (per tier or quality): download only the best"}
+          >
+            {versionsOpen ? "Hide versions" : versions ? `Lower versions ✓ (${versions})` : "Lower versions of a post (tiers, HD/SD)…"}
           </button>
         </div>
       )}

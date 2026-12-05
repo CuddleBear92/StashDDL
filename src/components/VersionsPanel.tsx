@@ -1,0 +1,387 @@
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, type SiteId, type VersionPost, type VersionRule, type VersionSuggestion } from "../lib/api";
+import { ask } from "../lib/ask";
+import { formatBytes, formatDate } from "../lib/media";
+import { SITE_LABELS } from "../lib/site";
+import { Thumb } from "./Thumb";
+import { notify } from "./Toasts";
+
+const WINDOWS: [number, string][] = [
+  [6, "6 hours"],
+  [24, "1 day"],
+  [72, "3 days"],
+  [168, "1 week"],
+  [720, "30 days"],
+];
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = window.setTimeout(() => setV(value), ms);
+    return () => window.clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
+
+/** "HD › SD › plain title" */
+export function ruleText(markers: string[]): string {
+  return markers.map((m) => m || "no marker").join(" › ");
+}
+
+const sourceLabel: Record<VersionSuggestion["source"], string> = {
+  reused: "used for another of your creators",
+  detected: "found in this creator's titles",
+  preset: "a common pattern",
+};
+
+const sameRule = (a: VersionRule | null | undefined, b: VersionRule | null | undefined) =>
+  !!a && !!b && a.windowHours === b.windowHours && a.markers.length === b.markers.length && a.markers.every((m, i) => m === b.markers[i]);
+
+/** Refresh what a saved or removed rule changes. */
+export function refreshVersions(qc: ReturnType<typeof useQueryClient>) {
+  for (const key of ["versionRule", "versionPreview", "versionSuggestion", "versionSuggestions", "versionCandidates", "postStates", "post", "creatorLibraryPosts", "managedCreators"]) {
+    qc.invalidateQueries({ queryKey: [key] });
+  }
+}
+
+/**
+ * The creator's versions rule: the markers that tell versions of one post
+ * apart (tiers, qualities), best first, one per line and dragged into
+ * order. Only the best version found is downloaded; a lower one when the
+ * better one fails. Shows the versions it finds among the creator's posts
+ * before it's saved.
+ */
+export function VersionsPanel({
+  site,
+  service,
+  creatorId,
+  initial,
+  onClose,
+}: {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  /** A suggested rule to start from (when none is saved). */
+  initial?: VersionRule | null;
+  onClose?: () => void;
+}) {
+  const r = { siteId: site, service, creatorId };
+  const qc = useQueryClient();
+  const saved = useQuery({ queryKey: ["versionRule", site, service, creatorId], queryFn: () => api.versionRule(r) });
+  const candidates = useQuery({
+    queryKey: ["versionCandidates", site, service, creatorId],
+    queryFn: () => api.versionCandidates(r),
+    staleTime: 60_000,
+  });
+  const [draft, setDraft] = useState<VersionRule | null>(null);
+  // Start from the saved rule, else the suggestion, else the best candidate.
+  const start: VersionRule | null = saved.data ?? initial ?? candidates.data?.[0]?.rule ?? null;
+  const rule: VersionRule = draft ?? start ?? { markers: [], windowHours: 72 };
+  const set = (p: Partial<VersionRule>) => setDraft({ ...rule, ...p });
+  const valid = rule.markers.filter((m) => m.trim() || m === "").length >= 2;
+  const debounced = useDebounced(rule, 350);
+  const preview = useQuery({
+    queryKey: ["versionPreview", site, service, creatorId, debounced],
+    queryFn: () => api.versionPreview(r, debounced),
+    enabled: debounced.markers.length >= 2,
+    retry: false,
+    placeholderData: (prev) => prev,
+  });
+  const save = useMutation({
+    mutationFn: (rule: VersionRule | null) => api.setVersionRule(r, rule),
+    onSuccess: (res, rule) => {
+      setDraft(null);
+      notify(
+        rule
+          ? `Versions rule saved${res.files ? `; ${res.files} queued download${res.files === 1 ? "" : "s"} of lower versions removed` : ""}`
+          : "Versions rule removed: every version is downloaded again",
+      );
+      refreshVersions(qc);
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const del = useMutation({
+    mutationFn: () => api.deleteLowerVersions(r),
+    onSuccess: (res) => {
+      notify(`Deleted ${res.files} file${res.files === 1 ? "" : "s"} (${formatBytes(res.bytes)}) of ${res.posts} lower version${res.posts === 1 ? "" : "s"}`);
+      refreshVersions(qc);
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+
+  // Dragging (and ↑ ↓) to reorder.
+  const [dragging, setDragging] = useState<number | null>(null);
+  const [over, setOver] = useState<number | null>(null);
+  const move = (from: number, to: number) => {
+    if (from === to || to < 0 || to >= rule.markers.length) return;
+    const m = [...rule.markers];
+    const [x] = m.splice(from, 1);
+    m.splice(to, 0, x);
+    set({ markers: m });
+  };
+  const [adding, setAdding] = useState("");
+  const addInput = useRef<HTMLInputElement>(null);
+  const add = () => {
+    const t = adding.trim();
+    if (!t) return;
+    if (rule.markers.some((m) => m.toLowerCase() === t.toLowerCase())) {
+      notify("That marker is already in the list", "err");
+      return;
+    }
+    set({ markers: [...rule.markers, t] });
+    setAdding("");
+    addInput.current?.focus();
+  };
+  const hasPlain = rule.markers.includes("");
+
+  const p = preview.data;
+  const changed = !sameRule(rule, saved.data) && rule.markers.length > 0;
+  const stale = JSON.stringify(debounced) !== JSON.stringify(rule);
+  const savedNow = !!saved.data && !changed;
+  const incomplete = p && p.postsOnSite != null && p.postsScanned < p.postsOnSite;
+  const others = (candidates.data ?? []).filter((c) => !sameRule(c.rule, rule));
+
+  return (
+    <section className="card filter-panel versions-panel">
+      <div className="row between gap wrap">
+        <h3>Versions</h3>
+        <span className="muted small">
+          When the creator posts one thing several times (per tier or quality), only the best version is downloaded
+          {p && p.sites.length > 1 ? ` (on ${p.sites.map((s) => SITE_LABELS[s]).join(", ")})` : ""}.
+        </span>
+        {onClose && (
+          <button className="icon-btn" title="Close" onClick={onClose}>
+            ✕
+          </button>
+        )}
+      </div>
+
+      <div className="versions-editor">
+        <div className="versions-list">
+          <div className="muted small">Best first. Drag to reorder.</div>
+          {rule.markers.map((m, i) => (
+            <div
+              key={`${i}:${m}`}
+              data-version-line={i}
+              className={`version-line${dragging === i ? " dragging" : ""}${over === i && dragging !== null && dragging !== i ? " drop-target" : ""}`}
+              // Pointer dragging (HTML5 drag and drop is off in the Windows
+              // app window). Typing in the box or the buttons don't drag.
+              onPointerDown={(e) => {
+                const t = e.target as HTMLElement;
+                if (e.button !== 0 || t.closest("input, button")) return;
+                e.preventDefault();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setDragging(i);
+                setOver(i);
+              }}
+              onPointerMove={(e) => {
+                if (dragging === null) return;
+                const el = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-version-line]");
+                if (el) setOver(Number(el.getAttribute("data-version-line")));
+              }}
+              onPointerUp={() => {
+                if (dragging !== null && over !== null) move(dragging, over);
+                setDragging(null);
+                setOver(null);
+              }}
+              onPointerCancel={() => {
+                setDragging(null);
+                setOver(null);
+              }}
+            >
+              <span className="drag-handle" title="Drag to reorder">
+                ⋮⋮
+              </span>
+              <span className="version-rank">{i + 1}</span>
+              {m === "" ? (
+                <span className="version-plain" title="Titles with none of the other markers">
+                  Title with no marker
+                </span>
+              ) : (
+                <input
+                  className="version-input"
+                  value={m}
+                  spellCheck={false}
+                  onChange={(e) => {
+                    const list = [...rule.markers];
+                    list[i] = e.target.value;
+                    set({ markers: list });
+                  }}
+                />
+              )}
+              <button className="icon-btn small" title="Move up" disabled={i === 0} onClick={() => move(i, i - 1)}>
+                ↑
+              </button>
+              <button className="icon-btn small" title="Move down" disabled={i === rule.markers.length - 1} onClick={() => move(i, i + 1)}>
+                ↓
+              </button>
+              <button className="icon-btn small" title="Remove" onClick={() => set({ markers: rule.markers.filter((_, j) => j !== i) })}>
+                ✕
+              </button>
+            </div>
+          ))}
+          <form
+            className="version-line add"
+            onSubmit={(e) => {
+              e.preventDefault();
+              add();
+            }}
+          >
+            <input
+              ref={addInput}
+              className="version-input"
+              placeholder="Add a marker, e.g. HD, 4K, MAX, without watermark"
+              value={adding}
+              onChange={(e) => setAdding(e.target.value)}
+            />
+            <button className="btn small" type="submit" disabled={!adding.trim()}>
+              Add
+            </button>
+          </form>
+          {!hasPlain && (
+            <button
+              className="link small"
+              title="For creators who post e.g. 'Comic MAX' and plain 'Comic'"
+              onClick={() => set({ markers: [...rule.markers, ""] })}
+            >
+              + Title with no marker as a version
+            </button>
+          )}
+        </div>
+
+        <div className="versions-side">
+          <label className="small">
+            Versions are posted within{" "}
+            <select value={rule.windowHours} onChange={(e) => set({ windowHours: Number(e.target.value) })}>
+              {WINDOWS.map(([h, label]) => (
+                <option key={h} value={h}>
+                  {label}
+                </option>
+              ))}
+              {!WINDOWS.some(([h]) => h === rule.windowHours) && <option value={rule.windowHours}>{rule.windowHours} hours</option>}
+            </select>{" "}
+            of each other
+          </label>
+          <div className="muted small">
+            Titles are compared word by word, ignoring case, brackets and punctuation: “Scene (HD)” and “Scene [SD]” are
+            versions of “Scene”. A lower version is still downloaded when the better one has nothing to download or one
+            of its files fails.
+          </div>
+          {others.length > 0 && (
+            <div className="versions-candidates">
+              <div className="muted small">{saved.data || draft ? "Other rules that fit:" : "Suggestions:"}</div>
+              {others.slice(0, 5).map((c) => (
+                <button
+                  key={ruleText(c.rule.markers)}
+                  className="chip"
+                  title={`${sourceLabel[c.source]}: skips ${c.skips} lower version${c.skips === 1 ? "" : "s"} in ${c.groups} group${c.groups === 1 ? "" : "s"}`}
+                  onClick={() => setDraft(c.rule)}
+                >
+                  {ruleText(c.rule.markers)} · {c.skips}
+                  {c.source === "reused" && " ↺"}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="row gap wrap">
+            <button className="btn primary" disabled={!changed || !valid || save.isPending || preview.isError} onClick={() => save.mutate(rule)}>
+              {saved.data ? "Save changes" : "Save rule"}
+            </button>
+            {changed && saved.data && (
+              <button className="btn ghost" onClick={() => setDraft(null)}>
+                Undo changes
+              </button>
+            )}
+            {saved.data && (
+              <button className="btn ghost" disabled={save.isPending} onClick={() => save.mutate(null)}>
+                Remove rule
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {preview.isError && valid && <div className="err small">{String(preview.error)}</div>}
+      {rule.markers.length < 2 && (
+        <div className="muted small">
+          Add at least two markers, best first. {candidates.isLoading ? "Looking for versions among this creator's posts…" : candidates.data?.length === 0 ? "No versions were found among this creator's stored posts." : ""}
+        </div>
+      )}
+      {p && rule.markers.length >= 2 && !preview.isError && (
+        <>
+          <div className={`row between gap wrap small${stale || preview.isFetching ? " dim" : ""}`}>
+            <span>
+              <b>{p.groupCount.toLocaleString()}</b> post{p.groupCount === 1 ? "" : "s"} with several versions ·{" "}
+              <b>{p.skipPosts.toLocaleString()}</b> lower version{p.skipPosts === 1 ? "" : "s"} skipped ({p.skipFiles.toLocaleString()} files) ·{" "}
+              {p.postsScanned.toLocaleString()} posts looked at
+            </span>
+            {savedNow && p.onDisk > 0 && (
+              <button
+                className="btn small danger"
+                disabled={del.isPending || stale}
+                onClick={async () => {
+                  if (
+                    await ask(
+                      `Delete the ${p.onDisk} downloaded file${p.onDisk === 1 ? "" : "s"} (${formatBytes(p.onDiskBytes)}) of lower versions whose better version is on disk too?\n\nTheir folders go too when nothing else is in them.`,
+                    )
+                  )
+                    del.mutate();
+                }}
+              >
+                Delete {p.onDisk} lower-version file{p.onDisk === 1 ? "" : "s"} on disk ({formatBytes(p.onDiskBytes)})
+              </button>
+            )}
+            {!savedNow && p.onDisk > 0 && (
+              <span className="muted">
+                {p.onDisk} lower-version file{p.onDisk === 1 ? "" : "s"} on disk ({formatBytes(p.onDiskBytes)}): save to delete them
+              </span>
+            )}
+          </div>
+          {incomplete && (
+            <div className="notice small">
+              Only {p.postsScanned.toLocaleString()} of {p.postsOnSite!.toLocaleString()} posts are stored locally, so some
+              versions aren't in this preview (the rule still applies to them).{" "}
+              <button className="link" onClick={() => api.refreshCreatorPosts(r).then(() => notify("Reading the full post list…"))}>
+                Read all posts
+              </button>
+            </div>
+          )}
+          <div className={`version-groups${stale ? " dim" : ""}`}>
+            {p.groups.map((g) => (
+              <div key={g.map((x) => x.postId).join(",")} className="version-group">
+                {g.map((v) => (
+                  <VersionRow key={v.postId} v={v} markers={rule.markers} multiSite={p.sites.length > 1} />
+                ))}
+              </div>
+            ))}
+          </div>
+          {p.groupCount > p.groups.length && <div className="muted small">Showing the newest {p.groups.length} of {p.groupCount.toLocaleString()}.</div>}
+          {p.groupCount === 0 && <div className="muted small">No versions found with these markers.</div>}
+        </>
+      )}
+    </section>
+  );
+}
+
+function VersionRow({ v, markers, multiSite }: { v: VersionPost; markers: string[]; multiSite: boolean }) {
+  return (
+    <Link
+      className={`version-post${v.kept ? " kept" : " skipped"}`}
+      to={`/p/${v.site}/${v.service}/${encodeURIComponent(v.creatorId)}/${encodeURIComponent(v.postId)}`}
+      title={v.note ?? (v.kept ? "Downloaded" : "Skipped: a better version is downloaded")}
+    >
+      <Thumb url={v.thumbUrl} thumbhash={v.thumbhash} className="version-thumb" fallback={<span className="muted">{v.files || "∅"}</span>} />
+      <span className="chip on version-chip">{markers[v.rank] || "no marker"}</span>
+      <span className="ellipsis grow">{v.title}</span>
+      {multiSite && <span className="muted small">{SITE_LABELS[v.site]}</span>}
+      <span className="muted small">{formatDate(v.published)}</span>
+      <span className="muted small">
+        {v.files} file{v.files === 1 ? "" : "s"}
+        {v.onDisk > 0 && ` · ${v.onDisk} on disk`}
+      </span>
+      {v.kept ? <span className="badge ok">{v.note ? "fallback" : "download"}</span> : <span className="badge">skip</span>}
+    </Link>
+  );
+}

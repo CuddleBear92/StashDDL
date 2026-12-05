@@ -670,6 +670,61 @@ export interface FilterMatch {
   label: string | null;
 }
 
+/** Versions of a post (tiers, qualities): markers best first; "" = no marker. */
+export interface VersionRule {
+  markers: string[];
+  windowHours: number;
+}
+
+export interface VersionPost {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  title: string;
+  published: number;
+  rank: number;
+  kept: boolean;
+  note: string | null;
+  files: number;
+  thumbUrl: string | null;
+  thumbhash: string | null;
+  onDisk: number;
+  onDiskBytes: number;
+}
+
+export interface VersionPreview {
+  groups: VersionPost[][];
+  groupCount: number;
+  skipPosts: number;
+  skipFiles: number;
+  onDisk: number;
+  onDiskBytes: number;
+  postsScanned: number;
+  postsOnSite: number | null;
+  sites: SiteId[];
+}
+
+export interface VersionSuggestion {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  name: string;
+  avatarUrl: string | null;
+  rule: VersionRule;
+  source: "reused" | "detected" | "preset";
+  groups: number;
+  skips: number;
+  examples: { titles: [string, number][] }[];
+  checkedAt: number;
+}
+
+export interface VersionResult {
+  posts: number;
+  files: number;
+  bytes: number;
+}
+
 export interface FilterPreview {
   matches: FilterMatch[];
   matchCount: number;
@@ -1029,6 +1084,15 @@ export const api = {
   filterPreview: (r: Ref, pattern: string) => invoke<FilterPreview>("filter_preview", { ...r, pattern }),
   setCreatorFilter: (r: Ref, pattern: string) => invoke<FilterResult>("set_creator_filter", { ...r, pattern }),
   deleteFilteredFiles: (r: Ref, pattern: string) => invoke<FilterResult>("delete_filtered_files", { ...r, pattern }),
+  versionRule: (r: Ref) => invoke<VersionRule | null>("version_rule", r),
+  setVersionRule: (r: Ref, rule: VersionRule | null) => invoke<VersionResult>("set_version_rule", { ...r, rule }),
+  versionPreview: (r: Ref, rule: VersionRule) => invoke<VersionPreview>("version_preview", { ...r, rule }),
+  deleteLowerVersions: (r: Ref) => invoke<VersionResult>("delete_lower_versions", r),
+  versionSuggestion: (r: Ref) => invoke<VersionSuggestion | null>("version_suggestion", r),
+  versionCandidates: (r: Ref) => invoke<VersionSuggestion[]>("version_candidates", r),
+  versionSuggestions: () => invoke<VersionSuggestion[]>("version_suggestions"),
+  checkVersionSuggestions: () => invoke<{ checked: number; found: number }>("check_version_suggestions"),
+  dismissVersionSuggestion: (r: Ref) => invoke<void>("dismiss_version_suggestion", r),
   setCreatorPrefs: (r: Ref, prefs: CreatorPrefs) => invoke<void>("set_creator_prefs", { ...r, prefs }),
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
   buildStatus: () => invoke<BuildStatus>("build_status"),

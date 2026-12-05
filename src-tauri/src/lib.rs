@@ -38,6 +38,7 @@ mod throttle;
 mod thumbs;
 mod updates;
 mod variants;
+mod versions;
 
 use std::sync::Arc;
 
@@ -138,6 +139,7 @@ pub fn run() {
             // A rearranging into a new folder pattern that didn't finish
             // (app closed, updated or crashed): carry on.
             tauri::async_runtime::spawn(relayout::resume_pending(core.clone()));
+            core.check_version_suggestions_later();
             // Creator lists loaded page by page (cum.st): checked now and
             // then, each run decides whether it's due.
             {
@@ -211,6 +213,15 @@ pub fn run() {
             commands::filter_preview,
             commands::set_creator_filter,
             commands::delete_filtered_files,
+            commands::version_rule,
+            commands::set_version_rule,
+            commands::version_preview,
+            commands::delete_lower_versions,
+            commands::version_suggestion,
+            commands::version_candidates,
+            commands::version_suggestions,
+            commands::check_version_suggestions,
+            commands::dismiss_version_suggestion,
             commands::undelete_file,
             commands::open_local_folder,
             commands::external_picture,

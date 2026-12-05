@@ -429,3 +429,31 @@ CREATE TABLE IF NOT EXISTS hydrus_targets (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (site, service, creator_id, post_id)
 ) WITHOUT ROWID;
+
+-- Versions of the same post (tiers, qualities): per creator, the markers
+-- that tell them apart, best first ("" = no marker), as a JSON list. Only
+-- the best version found is downloaded. Saved on each linked site.
+CREATE TABLE IF NOT EXISTS version_rules (
+    site         TEXT NOT NULL,
+    service      TEXT NOT NULL,
+    creator_id   TEXT NOT NULL,
+    markers      TEXT NOT NULL,
+    window_hours INTEGER NOT NULL DEFAULT 72,
+    updated_at   INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;
+
+-- Rules suggested for creators without one. state: new | none (nothing
+-- found) | dismissed | applied. Worked out again when the creator's stored
+-- post count (posts_seen) changes; data is the suggestion as JSON.
+CREATE TABLE IF NOT EXISTS version_suggestions (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    state      TEXT NOT NULL,
+    markers    TEXT NOT NULL DEFAULT '',
+    posts_seen INTEGER NOT NULL DEFAULT 0,
+    data       TEXT,
+    checked_at INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;

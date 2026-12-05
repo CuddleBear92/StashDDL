@@ -623,6 +623,15 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                         log::warn!("could not queue RedGifs copies: {e}");
                     }
                 }
+                // Lower versions of the post, left out while this was wanted.
+                if let Err(e) = core.queue_version_backup(
+                    &job.site,
+                    &job.service,
+                    &job.creator_id,
+                    &job.post_id,
+                ) {
+                    log::warn!("could not queue lower versions: {e}");
+                }
             } else {
                 let delay = 30 * 2i64.pow(attempts as u32 - 1); // 30s, 1m, 2m, 4m, 8m
                 conn.execute(

@@ -187,6 +187,111 @@ pub fn delete_filtered_files(
     core.delete_filtered_files(site(&site_id)?, &service, &creator_id, &pattern)
 }
 
+// ---- versions of a post (tiers, qualities) -----------------------------------------
+
+use crate::versions::{CheckResult, Suggestion, VersionPreview, VersionResult, VersionRule};
+
+/// Runs `f` off the async threads (it reads many stored posts).
+async fn blocking<T: Send + 'static>(
+    core: S<'_>,
+    f: impl FnOnce(&Core) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || f(&core))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn version_rule(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<Option<VersionRule>> {
+    core.version_rule(site(&site_id)?, &service, &creator_id)
+}
+
+#[tauri::command]
+pub async fn set_version_rule(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    rule: Option<VersionRule>,
+) -> Result<VersionResult> {
+    let s = site(&site_id)?;
+    let wake = core.inner().clone();
+    let r = blocking(core, move |c| c.set_version_rule(s, &service, &creator_id, rule.as_ref())).await?;
+    wake.dl_wake.notify_one();
+    Ok(r)
+}
+
+#[tauri::command]
+pub async fn version_preview(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    rule: VersionRule,
+) -> Result<VersionPreview> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.version_preview(s, &service, &creator_id, &rule)).await
+}
+
+#[tauri::command]
+pub async fn delete_lower_versions(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<VersionResult> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.delete_lower_versions(s, &service, &creator_id)).await
+}
+
+#[tauri::command]
+pub async fn version_suggestion(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<Option<Suggestion>> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.version_suggestion(s, &service, &creator_id)).await
+}
+
+#[tauri::command]
+pub async fn version_candidates(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<Vec<Suggestion>> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.version_candidates(s, &service, &creator_id)).await
+}
+
+#[tauri::command]
+pub async fn version_suggestions(core: S<'_>) -> Result<Vec<Suggestion>> {
+    blocking(core, |c| c.version_suggestions()).await
+}
+
+#[tauri::command]
+pub async fn check_version_suggestions(core: S<'_>) -> Result<CheckResult> {
+    blocking(core, |c| c.check_version_suggestions()).await
+}
+
+#[tauri::command]
+pub fn dismiss_version_suggestion(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<()> {
+    core.dismiss_version_suggestion(site(&site_id)?, &service, &creator_id)
+}
+
 #[tauri::command]
 pub fn delete_library_file(core: S<'_>, id: i64) -> Result<String> {
     core.delete_library_file(id)

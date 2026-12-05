@@ -208,7 +208,7 @@ impl Core {
     }
 
     /// Every stored post of the creator on every linked site.
-    fn group_posts(&self, group: &[(SiteId, String)], service: &str) -> Result<Vec<Post>> {
+    pub(crate) fn group_posts(&self, group: &[(SiteId, String)], service: &str) -> Result<Vec<Post>> {
         let conn = self.db.conn()?;
         let mut out = Vec::new();
         let mut st = conn.prepare_cached(
