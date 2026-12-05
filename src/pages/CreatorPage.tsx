@@ -2,18 +2,19 @@ import { useState } from "react";
 import { useUrlState } from "../lib/urlState";
 import { useBackspace } from "../lib/useBackspace";
 import { useGoUp } from "../lib/nav";
-import { Link, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import { CreatorHydrusPicker, CreatorHydrusTags } from "../components/HydrusPicker";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type CreatorPrefs, type Post, type PostNav } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
-import { creatorPath, isSiteId, siteUrl, useSite, useSites } from "../lib/site";
-import { formatDate, formatRelative } from "../lib/media";
+import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
+import { formatBytes, formatDate, formatRelative } from "../lib/media";
 import { Thumb } from "../components/Thumb";
 import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { FollowButton } from "../components/FollowButton";
+import { CreatorSites } from "../components/CreatorSites";
 import { notify } from "../components/Toasts";
 import { usePostStates } from "./usePostStates";
 import { refreshCreatorState, useCreatorMenu } from "../components/CreatorMenu";
@@ -51,8 +52,11 @@ export function CreatorPage() {
     },
   });
   const creator = useQuery({ queryKey: ["creator", site, service, creatorId], queryFn: () => api.creator(r) });
-  const sites = useSites();
-  const siteLabel = (id: string) => sites.data?.find((x) => x.id === id)?.label ?? id;
+  const stats = useQuery({
+    queryKey: ["creatorStats", site, service, creatorId],
+    queryFn: () => api.creatorStats(r),
+    staleTime: 60_000,
+  });
   const elsewhere = useQuery({
     queryKey: ["counterparts", site, service, creatorId],
     queryFn: () => api.creatorCounterparts(r),
@@ -173,14 +177,20 @@ export function CreatorPage() {
       >
         <Thumb url={c?.bannerUrl} className="hero-banner" />
         <div className="hero-body">
-          <Thumb
-            url={c?.avatarUrl}
-            thumbhash={c?.avatarThumbhash}
-            className="avatar large"
-            fallback={<span>{c?.name?.slice(0, 1).toUpperCase()}</span>}
-          />
+          <div className="hero-avatar">
+            <Thumb
+              url={c?.avatarUrl}
+              thumbhash={c?.avatarThumbhash}
+              className="avatar large"
+              fallback={<span>{c?.name?.slice(0, 1).toUpperCase()}</span>}
+            />
+            {!blacklisted.data && <FollowButton site={site} service={service} creatorId={creatorId} />}
+          </div>
           <div className="hero-text">
-            <h1>{c?.displayName || c?.name || creatorId}</h1>
+            <div className="hero-title">
+              <h1>{c?.displayName || c?.name || creatorId}</h1>
+              <CreatorSites current={c} others={elsewhere.data ?? []} />
+            </div>
             <div className="muted">
               <span className={`service svc-${service}`}>{service}</span>
               {c?.displayName && <> · @{c.name}</>}
@@ -188,23 +198,22 @@ export function CreatorPage() {
               {c && c.favorited > 0 && <> · ♥ {c.favorited}</>}
               {c && <> · updated {formatRelative(c.updated)}</>}
               {c?.indexed ? <> · indexed {formatDate(c.indexed)}</> : null}
+              {stats.data && stats.data.sizedFiles > 0 && (
+                <span
+                  title={
+                    stats.data.sizedFiles < stats.data.totalFiles
+                      ? `Sizes known for ${stats.data.sizedFiles.toLocaleString()} of ${stats.data.totalFiles.toLocaleString()} files in ${stats.data.postsKnown.toLocaleString()} known posts`
+                      : `All ${stats.data.totalFiles.toLocaleString()} files in ${stats.data.postsKnown.toLocaleString()} known posts`
+                  }
+                >
+                  {" "}
+                  · {stats.data.sizedFiles < stats.data.totalFiles ? "at least " : ""}
+                  {formatBytes(stats.data.totalBytes)} of files
+                </span>
+              )}
             </div>
-            {!!elsewhere.data?.length && (
-              <div className="muted small also-on">
-                Also on:{" "}
-                {elsewhere.data.map((o, i) => (
-                  <span key={o.site}>
-                    {i > 0 && " · "}
-                    <Link className="link" to={`/c/${o.site}/${o.service}/${encodeURIComponent(o.id)}`} title={`${o.displayName || o.name} on ${siteLabel(o.site)}`}>
-                      {siteLabel(o.site)}
-                    </Link>
-                  </span>
-                ))}
-              </div>
-            )}
           </div>
           <div className="hero-actions">
-            {!blacklisted.data && <FollowButton site={site} service={service} creatorId={creatorId} />}
             <button className="btn" onClick={() => dlAll.mutate()} disabled={dlAll.isPending}>
               ⤓ Download all
             </button>

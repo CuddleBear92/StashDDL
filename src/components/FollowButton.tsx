@@ -1,15 +1,32 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type SiteId } from "../lib/api";
 import { notify } from "./Toasts";
 
+/**
+ * Follow a creator. Not followed: "Follow". Followed: a pink check (it
+ * spins in right after following), then how many of the creator's posts
+ * with files are downloaded. Hovering offers to unfollow.
+ */
 export function FollowButton({ site, service, creatorId }: { site: SiteId; service: string; creatorId: string }) {
   const r = ref(site, service, creatorId);
   const qc = useQueryClient();
   const [asking, setAsking] = useState(false);
   const [backfill, setBackfill] = useState(true);
+  const [justFollowed, setJustFollowed] = useState(false);
   const followed = useQuery({ queryKey: ["followed", site, service, creatorId], queryFn: () => api.isSubscribed(r) });
+  const stats = useQuery({
+    queryKey: ["creatorStats", site, service, creatorId],
+    queryFn: () => api.creatorStats(r),
+    enabled: !!followed.data,
+    refetchInterval: 15_000,
+  });
+  useEffect(() => {
+    if (!justFollowed) return;
+    const t = setTimeout(() => setJustFollowed(false), 1400);
+    return () => clearTimeout(t);
+  }, [justFollowed]);
   const done = (now: boolean) => {
     // Flip the button right away, then refresh anything listing follows.
     qc.setQueryData(["followed", site, service, creatorId], now);
@@ -20,6 +37,7 @@ export function FollowButton({ site, service, creatorId }: { site: SiteId; servi
     mutationFn: () => api.subscribe(r, backfill),
     onSuccess: () => {
       setAsking(false);
+      setJustFollowed(true);
       notify(backfill ? "Following. Existing posts are being queued." : "Following. New posts will download.");
       done(true);
     },
@@ -35,22 +53,43 @@ export function FollowButton({ site, service, creatorId }: { site: SiteId; servi
   });
 
   if (followed.data) {
+    const s = stats.data;
+    const total = s ? s.postsWithFiles : 0;
+    const showStats = !justFollowed && s && total > 0;
+    const complete = !!s && total > 0 && s.completePosts >= total;
     return (
       <button
-        className="btn following"
-        title="Click to unfollow"
-        onClick={async () => await ask("Unfollow this creator? Files already downloaded are kept.") && unfollow.mutate()}
+        className={`follow-badge following${justFollowed ? " just" : ""}${complete ? " complete" : ""}`}
+        title={
+          s && total > 0
+            ? `Following. Downloaded posts: ${s.completePosts.toLocaleString()} of ${total.toLocaleString()} posts with files${
+                s.partialPosts ? ` (${s.partialPosts.toLocaleString()} partly)` : ""
+              }. Click to unfollow.`
+            : "Following. Click to unfollow."
+        }
+        onClick={async () => (await ask("Unfollow this creator? Files already downloaded are kept.")) && unfollow.mutate()}
         disabled={unfollow.isPending}
       >
-        <span className="when-idle">✓ Following</span>
+        <span className="when-idle">
+          <span className="follow-check" aria-hidden>
+            ✓
+          </span>
+          {showStats ? (
+            <span className="follow-count">
+              {s.completePosts.toLocaleString()}/{total.toLocaleString()}
+            </span>
+          ) : (
+            <span className="follow-count">{justFollowed ? "" : "Following"}</span>
+          )}
+        </span>
         <span className="when-hover">Unfollow</span>
       </button>
     );
   }
   return (
     <div className="popover-anchor">
-      <button className="btn primary" onClick={() => setAsking((a) => !a)}>
-        + Follow
+      <button className="follow-badge" onClick={() => setAsking((a) => !a)} disabled={followed.isLoading}>
+        Follow
       </button>
       {asking && (
         <div className="popover">

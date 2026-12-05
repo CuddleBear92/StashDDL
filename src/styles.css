@@ -164,6 +164,48 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .hero-text { flex: 1; min-width: 200px; }
 .hero-text h1 { margin: 0; overflow-wrap: anywhere; }
 .hero-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* Avatar with the follow button under it. */
+.hero-avatar { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.hero-avatar .popover { left: 0; right: auto; }
+.hero-title { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+
+/* The sites a creator is on: round favicons, the open one lit pink. */
+.creator-sites { display: flex; gap: 8px; align-items: center; }
+.site-circle {
+  width: 30px; height: 30px; border-radius: 50%; padding: 0; display: grid; place-items: center;
+  background: var(--bg-3); border: 2px solid var(--line); cursor: pointer; opacity: .55;
+  transition: opacity .15s, border-color .15s, box-shadow .2s, transform .15s;
+}
+.site-circle img { width: 16px; height: 16px; border-radius: 3px; object-fit: contain; }
+.site-circle span { font-size: 12px; font-weight: 700; color: var(--muted); }
+.site-circle:hover { opacity: 1; border-color: var(--accent-2); transform: translateY(-1px); }
+.site-circle.active {
+  opacity: 1; cursor: default; border-color: var(--accent); transform: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent), 0 0 16px 2px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+/* Follow: under the avatar. */
+.follow-badge {
+  min-width: 96px; height: 30px; padding: 0 14px; border-radius: 15px; font-weight: 600; font-size: 13px;
+  border: 2px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; transition: background .15s, border-color .15s;
+}
+.follow-badge:hover { background: var(--accent-2); border-color: var(--accent-2); }
+.follow-badge.following { background: var(--bg-3); color: var(--text); border-color: var(--line); font-variant-numeric: tabular-nums; }
+.follow-badge.following .when-idle { display: inline-flex; align-items: center; gap: 6px; }
+.follow-badge.following .when-hover { display: none; }
+.follow-badge.following:hover { background: var(--bg-3); border-color: var(--err); }
+.follow-badge.following:hover .when-idle { display: none; }
+.follow-badge.following:hover .when-hover { display: inline; color: var(--err); }
+.follow-check { color: var(--accent); font-weight: 800; display: inline-block; }
+.follow-badge.complete .follow-check { color: var(--ok); }
+.follow-badge.just { border-color: var(--accent); box-shadow: 0 0 14px 1px color-mix(in srgb, var(--accent) 50%, transparent); }
+.follow-badge.just .follow-check { font-size: 17px; animation: follow-spin .9s cubic-bezier(.3, 1.4, .5, 1) both; }
+@keyframes follow-spin {
+  from { transform: rotate(-360deg) scale(.2); opacity: 0; }
+  to { transform: rotate(0) scale(1); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .follow-badge.just .follow-check { animation: none; } }
 .popover-anchor { position: relative; }
 .popover {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; width: 300px; background: var(--bg-3);
