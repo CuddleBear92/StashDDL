@@ -2270,15 +2270,24 @@ mod library_tests {
             "{via:?}"
         );
         assert!(via.iter().any(|v| v.is_none()), "{via:?}");
-        // All filed under the cum.st post; the extra file isn't queued.
-        let n: i64 = conn
-            .query_row(
+        // All filed under the cum.st post; the extra file isn't queued. A
+        // download is marked done just before it's added to the library, so
+        // the last file can still be on its way in.
+        let count = || -> i64 {
+            conn.query_row(
                 "SELECT COUNT(*) FROM library_files WHERE site = 'cumst' AND post_id = 'S'",
                 [],
                 |r| r.get(0),
             )
-            .unwrap();
-        assert_eq!(n, 4);
+            .unwrap()
+        };
+        let waited = Instant::now();
+        while count() < 4 && waited.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Give a stray fifth file the chance to show up before counting.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(count(), 4);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
