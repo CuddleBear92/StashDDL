@@ -2244,15 +2244,31 @@ mod library_tests {
             4
         );
         core.dl_wake.notify_one();
+        // A download is marked done before it's added to the library (both in
+        // `finish`), so wait for both: all four done, and every done one
+        // recorded. Counting "done" alone can catch the last file in between.
+        let unrecorded = || -> i64 {
+            core.db
+                .conn()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM downloads d WHERE d.status = 'done' AND NOT EXISTS (
+                       SELECT 1 FROM library_files l WHERE l.site = d.site AND l.service = d.service
+                         AND l.creator_id = d.creator_id AND l.post_id = d.post_id AND l.url = d.url)",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
         let mut most = 0;
         loop {
             most = most.max(core.active.lock().len());
-            if crate::download::summary(&core).unwrap().done == 4 {
+            if crate::download::summary(&core).unwrap().done == 4 && unrecorded() == 0 {
                 break;
             }
             assert!(
                 start.elapsed() < Duration::from_secs(20),
-                "downloads did not finish"
+                "downloads did not finish and get recorded"
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
