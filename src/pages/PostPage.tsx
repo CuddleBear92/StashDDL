@@ -17,6 +17,7 @@ import { useTauriEvent } from "../lib/events";
 import { sanitizePostHtml } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
 import { FeatureMedia } from "../components/FeatureMedia";
+import { PostHydrusPicker } from "../components/HydrusPicker";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { PostBody } from "../components/PostBody";
 import { EarlierVersions } from "../components/EarlierVersions";
@@ -588,6 +589,7 @@ export function PostPage() {
                   Open folder
                 </button>
               )}
+              <PostHydrusPicker site={site} service={service} creatorId={creatorId} postId={postId} />
             </div>
           </header>
 

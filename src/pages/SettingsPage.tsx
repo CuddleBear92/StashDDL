@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { api, type CleanupPlan, type DiskUsage, type HydrusClient, type HydrusStatus, type MoveProgress, type Settings } from "../lib/api";
 import { HydrusDot, STATE_LABEL } from "../components/HydrusLights";
+import { HydrusPicker } from "../components/HydrusPicker";
 import { useSites } from "../lib/site";
 import { formatBytes, setRemoteThroughApp } from "../lib/media";
 import { notify } from "../components/Toasts";
@@ -570,9 +571,9 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
     set("hydrus", { ...h, clients, defaultClient: h.defaultClient === c.id ? (clients[0]?.id ?? "") : h.defaultClient });
   };
   const savedIds = new Set((status.data ?? []).map((x) => x.id));
-  const mode = !h.alwaysPush ? "off" : h.cleanUp ? "cleanup" : "keep";
+  const sites = useSites();
   const saved = useQuery({ queryKey: ["settings"], queryFn: api.settings });
-  const savedCleanUp = !!saved.data?.hydrus.alwaysPush && !!saved.data?.hydrus.cleanUp;
+  const savedCleanUp = !!saved.data?.hydrus.cleanUp;
   const planText = (p: CleanupPlan) => {
     const lines = [
       p.files
@@ -582,8 +583,8 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
     if (p.offline.length) lines.push(`Offline now (checked again before anything is deleted): ${p.offline.join(", ")}.`);
     return lines.join("\n\n");
   };
-  const pickMode = async (m: "off" | "keep" | "cleanup") => {
-    if (m === "cleanup" && !h.cleanUp) {
+  const pickCleanUp = async (on: boolean) => {
+    if (on && !h.cleanUp) {
       // The dry run first.
       let plan: CleanupPlan;
       try {
@@ -597,7 +598,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
       );
       if (!ok) return;
     }
-    set("hydrus", { ...h, alwaysPush: m !== "off", cleanUp: m === "cleanup" });
+    set("hydrus", { ...h, cleanUp: on });
   };
   const cleanNow = async () => {
     try {
@@ -665,16 +666,48 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
               )}
             </select>
           </label>
+          <label className="check">
+            <input type="checkbox" checked={h.alwaysPush} onChange={(e) => set("hydrus", { ...h, alwaysPush: e.target.checked })} />
+            <span>
+              Send downloaded files to the default client
+              <span className="muted small block">
+                Includes everything already downloaded; archives wait for archive handling. Off: only what a site, creator or
+                post says goes to Hydrus.
+              </span>
+            </span>
+          </label>
+          <div className="hydrus-sites">
+            <span className="muted small">
+              Per site (a creator's own pick on My creators → Hydrus, and a post's on its page, come first):
+            </span>
+            {(sites.data ?? []).map((site) => (
+              <div key={site.id} className="row gap">
+                <span className="hydrus-site-name">{site.label}</span>
+                <HydrusPicker
+                  clients={h.clients.filter((c) => c.id)}
+                  value={h.siteClients[site.id] ?? null}
+                  inherited={h.alwaysPush && h.defaultClient ? [h.defaultClient] : []}
+                  inheritLabel="the default client"
+                  align="left"
+                  className="btn small"
+                  onChange={(v) => {
+                    const next = { ...h.siteClients };
+                    if (v === null) delete next[site.id];
+                    else next[site.id] = v;
+                    set("hydrus", { ...h, siteClients: next });
+                  }}
+                />
+              </div>
+            ))}
+          </div>
           <label>
-            Downloaded files{" "}
-            <span className="muted small">(includes everything already downloaded; archives wait for archive handling)</span>
-            <select value={mode} onChange={(e) => void pickMode(e.target.value as typeof mode)}>
-              <option value="off">Keep them in StashDDL only</option>
-              <option value="keep">Send to Hydrus (the default client) and keep them</option>
-              <option value="cleanup">Send to Hydrus, then delete StashDDL's copy</option>
+            Once Hydrus has a file
+            <select value={h.cleanUp ? "delete" : "keep"} onChange={(e) => void pickCleanUp(e.target.value === "delete")}>
+              <option value="keep">Keep StashDDL's copy too</option>
+              <option value="delete">Delete StashDDL's copy</option>
             </select>
           </label>
-          {mode === "cleanup" && (
+          {h.cleanUp && (
             <p className="muted small">
               A file is deleted from the download folder only once every client it goes to says it has it (by SHA-256)
               and the file on disk still matches. The library keeps the post and file, so it still counts as downloaded

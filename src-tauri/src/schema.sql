@@ -399,3 +399,18 @@ CREATE TABLE IF NOT EXISTS hydrus_folders (
     dir       TEXT NOT NULL,
     PRIMARY KEY (client_id, prefix)
 );
+
+-- Hydrus Network: the clients a creator's files (post_id '') or one post's
+-- files go to, over the site and global defaults. clients: a JSON array of
+-- client ids, [] for none. A creator's pick is saved on each of its linked
+-- sites; a post's pick matches the post on any site (post ids are the
+-- platform's own).
+CREATE TABLE IF NOT EXISTS hydrus_targets (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    post_id    TEXT NOT NULL DEFAULT '',
+    clients    TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id, post_id)
+) WITHOUT ROWID;

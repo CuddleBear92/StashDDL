@@ -247,8 +247,8 @@ a location you choose.
   first). Each client gets a status light in the lower left of the window (online, busy, offline,
   needs access), checked every 30 seconds. Hydrus connections never go through the proxy, and a
   self-signed https certificate is accepted.
-  - **Sending**: with *Downloaded files* set to send to Hydrus, every library file goes to the default
-    client. Hydrus is asked first which files it has: new ones are imported (straight from disk when
+  - **Sending**: with *Send downloaded files to the default client* on, every library file goes to
+    the default client. Hydrus is asked first which files it has: new ones are imported (straight from disk when
     Hydrus runs on this computer, uploaded otherwise), files deleted in Hydrus are left alone, and
     files it had already still get the metadata. Tags (to *my tags* or a chosen local tag service):
     `<service> id:<creator id>`, `creator:`, `title:`, the post's tags, `filename:` and `page:`
@@ -256,6 +256,12 @@ a location you choose.
     URL and a `stashddl://` link when Hydrus accepts it. The post text becomes a note such as
     `patreon post`. The queue is the library itself, so while Hydrus is closed files wait and go out
     once it is back. Archives and lower-quality stand-ins wait for later updates.
+  - **Which client**: a post's own pick (on its page) comes first, then its creator's (on the
+    creator page or My creators → Hydrus, saved on every site the creator is linked on), then the
+    site's default (Settings), then the default client. Each can be one client, several, or none. A
+    file that goes to several clients goes to each of them, and clean-up waits for all of them.
+    My creators → Hydrus lists every creator with where its files go and, per client, how many are
+    sent, waiting or not sent, with filters and a picker for several selected creators at once.
   - **Checking first**: before a download, Hydrus is asked whether it has the file (by SHA-256, or
     MD5 for Gofile). Files it has aren't downloaded; they count as downloaded and still get their
     metadata. Files deleted in Hydrus aren't downloaded again unless you allow it.

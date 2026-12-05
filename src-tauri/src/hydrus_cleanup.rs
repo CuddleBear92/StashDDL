@@ -96,6 +96,7 @@ fn candidates(core: &Core) -> Result<Vec<Candidate>> {
         }
         hydrus_dirs.extend(c.storage_roots.iter().map(PathBuf::from));
     }
+    let resolver = crate::hydrus_push::Targets::load(core);
     let conn = core.db.conn()?;
     let rows: Vec<LibRow> = {
         let mut st = conn.prepare(
@@ -133,7 +134,7 @@ fn candidates(core: &Core) -> Result<Vec<Candidate>> {
         if !path.starts_with(&root) || hydrus_dirs.iter().any(|d| path.starts_with(d)) {
             continue;
         }
-        let targets = crate::hydrus_push::targets_for(core, &site, &service, &creator_id, &post_id);
+        let targets = resolver.clients(&site, &service, &creator_id, &post_id);
         if targets.is_empty() {
             continue;
         }

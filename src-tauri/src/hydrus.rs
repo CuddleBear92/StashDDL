@@ -89,6 +89,9 @@ pub struct HydrusSettings {
     /// "Import then clean up": delete StashDDL's copy once every client it
     /// goes to has the file (only while sending is on).
     pub clean_up: bool,
+    /// Per-site defaults (site id → client ids; empty: none), over the
+    /// default client and under a creator's or post's own pick.
+    pub site_clients: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl Default for HydrusSettings {
@@ -99,6 +102,7 @@ impl Default for HydrusSettings {
             always_push: false,
             skip_deleted: true,
             clean_up: false,
+            site_clients: Default::default(),
         }
     }
 }
@@ -124,6 +128,11 @@ impl HydrusSettings {
                 .map(|r| r.trim().to_string())
                 .filter(|r| !r.is_empty())
                 .collect();
+        }
+        let ids: Vec<String> = self.clients.iter().map(|c| c.id.clone()).collect();
+        for v in self.site_clients.values_mut() {
+            let mut seen = std::collections::HashSet::new();
+            v.retain(|id| ids.contains(id) && seen.insert(id.clone()));
         }
         if !self.clients.iter().any(|c| c.id == self.default_client) {
             self.default_client = self

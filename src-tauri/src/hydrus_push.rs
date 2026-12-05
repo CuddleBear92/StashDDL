@@ -38,15 +38,392 @@ const MY_TAGS: &str = "6c6f63616c2074616773";
 /// Archives wait for archive handling (extract, send the media inside).
 const ARCHIVE_EXTS: &[&str] = &["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "lzh"];
 
+/// Where files go: a post's own pick, else its creator's, else the
+/// site's default, else the default client (when sending is on).
+#[derive(Debug, Clone, Default)]
+pub struct Targets {
+    clients: Vec<HydrusClient>,
+    global: Vec<String>,
+    sites: std::collections::BTreeMap<String, Vec<String>>,
+    /// (site, service, creator id) → clients
+    creators: HashMap<(String, String, String), Vec<String>>,
+    /// (service, post id) → clients
+    posts: HashMap<(String, String), Vec<String>>,
+}
+
+/// Where a file's clients come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TargetSource {
+    Post,
+    Creator,
+    Site,
+    Default,
+    None,
+}
+
+impl Targets {
+    pub fn load(core: &Core) -> Targets {
+        let h = core.settings().hydrus;
+        let mut t = Targets {
+            global: if h.always_push && h.clients.iter().any(|c| c.id == h.default_client) {
+                vec![h.default_client.clone()]
+            } else {
+                Vec::new()
+            },
+            sites: h.site_clients.clone(),
+            clients: h.clients,
+            ..Default::default()
+        };
+        if t.clients.is_empty() {
+            return t;
+        }
+        let rows: Vec<(String, String, String, String, String)> = core
+            .db
+            .conn()
+            .ok()
+            .and_then(|conn| {
+                let mut st = conn
+                    .prepare(
+                        "SELECT site, service, creator_id, post_id, clients FROM hydrus_targets",
+                    )
+                    .ok()?;
+                let rows = st
+                    .query_map([], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    })
+                    .ok()?
+                    .flatten()
+                    .collect();
+                Some(rows)
+            })
+            .unwrap_or_default();
+        for (site, service, creator_id, post_id, clients) in rows {
+            let ids: Vec<String> = serde_json::from_str(&clients).unwrap_or_default();
+            let ids: Vec<String> = ids
+                .into_iter()
+                .filter(|id| t.clients.iter().any(|c| &c.id == id))
+                .collect();
+            if post_id.is_empty() {
+                t.creators.insert((site, service, creator_id), ids);
+            } else {
+                t.posts.insert((service, post_id), ids);
+            }
+        }
+        t
+    }
+
+    /// The client ids a post's files go to, and why.
+    pub fn resolve(
+        &self,
+        site: &str,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> (&[String], TargetSource) {
+        if let Some(v) = self.posts.get(&(service.to_string(), post_id.to_string())) {
+            return (v, TargetSource::Post);
+        }
+        self.for_creator(site, service, creator_id)
+    }
+
+    /// A creator's clients (no post pick), and why.
+    pub fn for_creator(
+        &self,
+        site: &str,
+        service: &str,
+        creator_id: &str,
+    ) -> (&[String], TargetSource) {
+        let key = (
+            site.to_string(),
+            service.to_string(),
+            creator_id.to_string(),
+        );
+        if let Some(v) = self.creators.get(&key) {
+            return (v, TargetSource::Creator);
+        }
+        if let Some(v) = self.sites.get(site) {
+            return (v, TargetSource::Site);
+        }
+        if !self.global.is_empty() {
+            return (&self.global, TargetSource::Default);
+        }
+        (&[], TargetSource::None)
+    }
+
+    pub fn ids(&self, site: &str, service: &str, creator_id: &str, post_id: &str) -> &[String] {
+        self.resolve(site, service, creator_id, post_id).0
+    }
+
+    pub fn clients(
+        &self,
+        site: &str,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Vec<HydrusClient> {
+        let ids = self.ids(site, service, creator_id, post_id);
+        self.clients
+            .iter()
+            .filter(|c| ids.contains(&c.id))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether anything goes to this client.
+    pub fn uses(&self, id: &str) -> bool {
+        let id = id.to_string();
+        self.global.contains(&id)
+            || self.sites.values().any(|v| v.contains(&id))
+            || self.creators.values().any(|v| v.contains(&id))
+            || self.posts.values().any(|v| v.contains(&id))
+    }
+
+    /// Clients that something goes to, in settings order.
+    pub fn used_clients(&self) -> Vec<HydrusClient> {
+        self.clients
+            .iter()
+            .filter(|c| self.uses(&c.id))
+            .cloned()
+            .collect()
+    }
+}
+
 /// The Hydrus clients a post's files go to.
 pub fn targets_for(
     core: &Core,
-    _site: &str,
-    _service: &str,
-    _creator_id: &str,
-    _post_id: &str,
+    site: &str,
+    service: &str,
+    creator_id: &str,
+    post_id: &str,
 ) -> Vec<HydrusClient> {
-    target(core).into_iter().collect()
+    Targets::load(core).clients(site, service, creator_id, post_id)
+}
+
+/// A creator's (post id "") or a post's own pick.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetPick {
+    pub site: String,
+    pub service: String,
+    pub creator_id: String,
+    pub post_id: String,
+    pub clients: Vec<String>,
+}
+
+pub fn picks(core: &Core) -> Result<Vec<TargetPick>> {
+    let conn = core.db.conn()?;
+    let mut st = conn.prepare(
+        "SELECT site, service, creator_id, post_id, clients FROM hydrus_targets ORDER BY site, service, creator_id, post_id",
+    )?;
+    let rows = st
+        .query_map([], |r| {
+            Ok(TargetPick {
+                site: r.get(0)?,
+                service: r.get(1)?,
+                creator_id: r.get(2)?,
+                post_id: r.get(3)?,
+                clients: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn save_pick(
+    conn: &r2d2_sqlite::rusqlite::Connection,
+    site: &str,
+    service: &str,
+    creator_id: &str,
+    post_id: &str,
+    clients: Option<&[String]>,
+) -> Result<()> {
+    match clients {
+        None => conn.execute(
+            "DELETE FROM hydrus_targets WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+            params![site, service, creator_id, post_id],
+        )?,
+        Some(ids) => conn.execute(
+            "INSERT INTO hydrus_targets (site, service, creator_id, post_id, clients, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(site, service, creator_id, post_id) DO UPDATE SET clients = excluded.clients,
+               updated_at = excluded.updated_at",
+            params![site, service, creator_id, post_id, serde_json::to_string(ids)?, now()],
+        )?,
+    };
+    Ok(())
+}
+
+/// Set (or with `None`, clear) a creator's own clients, on each of its
+/// linked sites.
+pub fn set_creator_pick(
+    core: &Core,
+    site: SiteId,
+    service: &str,
+    creator_id: &str,
+    clients: Option<Vec<String>>,
+) -> Result<()> {
+    let group = core.creator_group(site, service, creator_id)?;
+    {
+        let mut conn = core.db.conn()?;
+        let tx = conn.transaction()?;
+        for (s, id) in &group {
+            save_pick(&tx, s.as_str(), service, id, "", clients.as_deref())?;
+        }
+        tx.commit()?;
+    }
+    targets_changed(core);
+    Ok(())
+}
+
+/// Set (or clear) one post's own clients.
+pub fn set_post_pick(
+    core: &Core,
+    site: SiteId,
+    service: &str,
+    creator_id: &str,
+    post_id: &str,
+    clients: Option<Vec<String>>,
+) -> Result<()> {
+    if post_id.is_empty() {
+        return Err(Error::Other("no post".into()));
+    }
+    {
+        let conn = core.db.conn()?;
+        // One pick per post, whichever site it was set on.
+        conn.execute(
+            "DELETE FROM hydrus_targets WHERE service = ?1 AND post_id = ?2",
+            params![service, post_id],
+        )?;
+        if clients.is_some() {
+            save_pick(
+                &conn,
+                site.as_str(),
+                service,
+                creator_id,
+                post_id,
+                clients.as_deref(),
+            )?;
+        }
+    }
+    targets_changed(core);
+    Ok(())
+}
+
+/// A client's files of one creator.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientCounts {
+    pub client_id: String,
+    pub sent: i64,
+    pub waiting: i64,
+    /// Deleted in Hydrus, archives, files not on disk.
+    pub not_sent: i64,
+}
+
+/// Where a creator's files go, and how far along each client is.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatorHydrus {
+    pub site: String,
+    pub service: String,
+    pub creator_id: String,
+    pub clients: Vec<String>,
+    pub source: TargetSource,
+    /// Posts of this creator with their own pick.
+    pub post_picks: i64,
+    pub counts: Vec<ClientCounts>,
+}
+
+/// Every creator in the library or with a pick: its clients and counts.
+pub fn creator_overview(core: &Core) -> Result<Vec<CreatorHydrus>> {
+    let targets = Targets::load(core);
+    let clients = core.settings().hydrus.clients;
+    type Key = (String, String, String);
+    // creator → client → (sent, not sent, total)
+    let mut per: HashMap<Key, HashMap<String, (i64, i64, i64)>> = HashMap::new();
+    let conn = core.db.conn()?;
+    for c in &clients {
+        let mut st = conn.prepare_cached(
+            "SELECT l.site, l.service, l.creator_id,
+                    SUM(s.state = 'done'), SUM(s.state IN ('skipped', 'deleted')), COUNT(*)
+             FROM library_files l
+             LEFT JOIN hydrus_sync s ON s.client_id = ?1 AND s.library_id = l.id
+             WHERE l.quality IS NULL
+             GROUP BY l.site, l.service, l.creator_id",
+        )?;
+        let rows = st.query_map([&c.id], |r| {
+            Ok((
+                (
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ),
+                r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                r.get::<_, i64>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (k, sent, not_sent, total) = row?;
+            per.entry(k)
+                .or_default()
+                .insert(c.id.clone(), (sent, not_sent, total));
+        }
+    }
+    let mut post_picks: HashMap<Key, i64> = HashMap::new();
+    let mut keys: HashSet<Key> = per.keys().cloned().collect();
+    for p in picks(core)? {
+        let k = (p.site, p.service, p.creator_id);
+        if !p.post_id.is_empty() {
+            *post_picks.entry(k.clone()).or_default() += 1;
+        }
+        keys.insert(k);
+    }
+    let mut out: Vec<CreatorHydrus> = keys
+        .into_iter()
+        .map(|k| {
+            let (ids, source) = targets.for_creator(&k.0, &k.1, &k.2);
+            let counts = ids
+                .iter()
+                .map(|id| {
+                    let (sent, not_sent, total) = per
+                        .get(&k)
+                        .and_then(|m| m.get(id))
+                        .copied()
+                        .unwrap_or_default();
+                    ClientCounts {
+                        client_id: id.clone(),
+                        sent,
+                        not_sent,
+                        waiting: (total - sent - not_sent).max(0),
+                    }
+                })
+                .collect();
+            CreatorHydrus {
+                clients: ids.to_vec(),
+                source,
+                post_picks: post_picks.get(&k).copied().unwrap_or(0),
+                counts,
+                site: k.0,
+                service: k.1,
+                creator_id: k.2,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        (&a.site, &a.service, &a.creator_id).cmp(&(&b.site, &b.service, &b.creator_id))
+    });
+    Ok(out)
+}
+
+/// After a change to where files go: files passed over for a client are
+/// looked at again.
+pub fn targets_changed(core: &Core) {
+    if let Ok(conn) = core.db.conn() {
+        let _ = conn.execute("DELETE FROM hydrus_sync WHERE state = 'other'", []);
+    }
+    core.hydrus.push_wake.notify_one();
 }
 
 /// Before a download: whether the Hydrus clients it goes to have the file
@@ -133,17 +510,6 @@ fn known_state(core: &Core, client_id: &str, sha: &str) -> Option<(&'static str,
     Some((st, sha.to_string()))
 }
 
-/// The client files go to, when sending is on.
-pub fn target(core: &Core) -> Option<HydrusClient> {
-    let h = core.settings().hydrus;
-    if !h.always_push {
-        return None;
-    }
-    h.clients
-        .into_iter()
-        .find(|c| c.id == h.default_client && c.enabled)
-}
-
 #[derive(Debug, Clone)]
 struct Row {
     id: i64,
@@ -163,36 +529,73 @@ fn now() -> i64 {
 
 /// Library files waiting for a client: never sent, due for another try,
 /// or sent with an older mapping. Lower-quality stand-ins wait for the
-/// original.
-fn pending(core: &Core, client_id: &str, limit: usize) -> Result<Vec<Row>> {
-    let conn = core.db.conn()?;
-    let mut st = conn.prepare(
-        "SELECT l.id, l.site, l.service, l.creator_id, l.post_id, l.url, l.dest, l.name, l.sha256
-         FROM library_files l
-         LEFT JOIN hydrus_sync s ON s.client_id = ?1 AND s.library_id = l.id
-         WHERE l.quality IS NULL
-           AND (s.library_id IS NULL
-                OR (s.state = 'retry' AND s.next_attempt_at <= ?2)
-                OR (s.state = 'done' AND s.meta_version < ?3))
-         ORDER BY l.id
-         LIMIT ?4",
-    )?;
-    let rows = st
-        .query_map(params![client_id, now(), META_VERSION, limit as i64], |r| {
-            Ok(Row {
-                id: r.get(0)?,
-                site: r.get(1)?,
-                service: r.get(2)?,
-                creator_id: r.get(3)?,
-                post_id: r.get(4)?,
-                url: r.get(5)?,
-                dest: r.get(6)?,
-                name: r.get(7)?,
-                sha256: r.get(8)?,
-            })
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok(rows)
+/// original. Files that go to other clients are marked so they're passed
+/// over until the picks change.
+fn pending(core: &Core, targets: &Targets, client_id: &str, limit: usize) -> Result<Vec<Row>> {
+    const PAGE: i64 = 500;
+    let mut out = Vec::new();
+    loop {
+        let rows = {
+            let conn = core.db.conn()?;
+            let mut st = conn.prepare_cached(
+                "SELECT l.id, l.site, l.service, l.creator_id, l.post_id, l.url, l.dest, l.name, l.sha256
+                 FROM library_files l
+                 LEFT JOIN hydrus_sync s ON s.client_id = ?1 AND s.library_id = l.id
+                 WHERE l.quality IS NULL
+                   AND (s.library_id IS NULL
+                        OR (s.state = 'retry' AND s.next_attempt_at <= ?2)
+                        OR (s.state = 'done' AND s.meta_version < ?3))
+                 ORDER BY l.id
+                 LIMIT ?4",
+            )?;
+            let rows = st
+                .query_map(params![client_id, now(), META_VERSION, PAGE], |r| {
+                    Ok(Row {
+                        id: r.get(0)?,
+                        site: r.get(1)?,
+                        service: r.get(2)?,
+                        creator_id: r.get(3)?,
+                        post_id: r.get(4)?,
+                        url: r.get(5)?,
+                        dest: r.get(6)?,
+                        name: r.get(7)?,
+                        sha256: r.get(8)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows
+        };
+        let full_page = rows.len() as i64 == PAGE;
+        let mut others = Vec::new();
+        for r in rows {
+            let goes_here = targets
+                .ids(&r.site, &r.service, &r.creator_id, &r.post_id)
+                .iter()
+                .any(|id| id == client_id);
+            if !goes_here {
+                others.push(r.id);
+            } else if out.len() < limit {
+                out.push(r);
+            }
+        }
+        if !others.is_empty() {
+            let mut conn = core.db.conn()?;
+            let tx = conn.transaction()?;
+            for id in &others {
+                tx.execute(
+                    "INSERT INTO hydrus_sync (client_id, library_id, state, meta_version, attempts, next_attempt_at, error, updated_at)
+                     VALUES (?1, ?2, 'other', 0, 0, 0, NULL, ?3)
+                     ON CONFLICT(client_id, library_id) DO UPDATE SET state = 'other', updated_at = excluded.updated_at",
+                    params![client_id, id, now()],
+                )?;
+            }
+            tx.commit()?;
+        }
+        // Keep looking while this page was all for other clients.
+        if out.len() >= limit || others.is_empty() || !full_page {
+            return Ok(out);
+        }
+    }
 }
 
 /// `(waiting, synced)` for a client.
@@ -630,7 +1033,8 @@ fn update_counts(core: &Arc<Core>, id: &str) {
 /// One round for a client. `Ok(true)` when there may be more to do now.
 async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Result<bool> {
     let busy = core.hydrus.is_busy(&c.id);
-    let rows = pending(core, &c.id, if busy { BATCH_BUSY } else { BATCH })?;
+    let targets = Targets::load(core);
+    let rows = pending(core, &targets, &c.id, if busy { BATCH_BUSY } else { BATCH })?;
     if rows.is_empty() {
         return Ok(false);
     }
@@ -812,7 +1216,7 @@ async fn learn_folders(core: &Arc<Core>, api: &Api, c: &HydrusClient, hashes: &[
     }
 }
 
-/// Keep sending to the target client while it is online.
+/// Keep sending to each client files go to while it is online.
 pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         let mut sessions: HashMap<String, Session> = HashMap::new();
@@ -822,30 +1226,44 @@ pub fn spawn(core: Arc<Core>) {
         tokio::time::sleep(Duration::from_secs(5)).await;
         loop {
             let mut more = false;
-            if let Some(c) = target(&core) {
+            let used = Targets::load(&core).used_clients();
+            for c in used.iter().filter(|c| c.enabled) {
                 update_counts(&core, &c.id);
+                let mut client_more = false;
                 if core.hydrus.is_online(&c.id) {
                     let session = sessions.entry(c.id.clone()).or_default();
-                    match round(&core, &c, session).await {
-                        Ok(m) => more = m,
+                    match round(&core, c, session).await {
+                        Ok(m) => client_more = m,
                         Err(e) => log::warn!("hydrus {}: sending paused: {e}", c.name),
                     }
                 }
-                let waiting = counts(&core, &c.id).map(|x| x.0).unwrap_or(0);
-                let activity = if waiting == 0 {
-                    String::new()
-                } else if core.hydrus.is_online(&c.id) {
-                    format!("{waiting} files to send")
-                } else {
-                    format!("{waiting} files waiting for Hydrus")
-                };
-                if !more {
+                more |= client_more;
+                if !client_more {
+                    let waiting = counts(&core, &c.id).map(|x| x.0).unwrap_or(0);
+                    let activity = if waiting == 0 {
+                        String::new()
+                    } else if core.hydrus.is_online(&c.id) {
+                        format!("{waiting} files to send")
+                    } else {
+                        format!("{waiting} files waiting for Hydrus")
+                    };
                     set_activity(&core, &c.id, activity);
+                }
+            }
+            // Clients nothing goes to (any more) show no queue.
+            for c in core.settings().hydrus.clients {
+                if !used.iter().any(|u| u.id == c.id)
+                    && core.hydrus.set_progress(&c.id, |p| {
+                        p.pending = 0;
+                        p.activity.clear();
+                    })
+                {
+                    crate::hydrus::emit_status(&core);
                 }
             }
             if more {
                 sent_since_cleanup = true;
-            } else if core.settings().hydrus.clean_up && target(&core).is_some() {
+            } else if core.settings().hydrus.clean_up && !used.is_empty() {
                 // Clean up after sending, and hourly for files that were
                 // waiting for an offline client.
                 if sent_since_cleanup || last_cleanup.elapsed() > Duration::from_secs(3600) {
@@ -1103,6 +1521,11 @@ mod tests {
             access_key: "k".into(),
             ..Default::default()
         };
+        let mut s = core.settings();
+        s.hydrus.clients = vec![c.clone()];
+        s.hydrus.default_client = c.id.clone();
+        s.hydrus.always_push = true;
+        core.update_settings(s).unwrap();
         let mut session = Session::default();
         while round(&core, &c, &mut session).await.unwrap() {}
 
@@ -1249,5 +1672,149 @@ mod tests {
         assert!(is_local("http://127.0.0.1:45869"));
         assert!(is_local("https://localhost:45869"));
         assert!(!is_local("http://192.168.1.5:45869"));
+    }
+
+    #[tokio::test]
+    async fn picks_decide_where_files_go() {
+        let tmp =
+            std::env::temp_dir().join(format!("stashddl-hydrus-picks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            crate::settings::Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let client = |id: &str| HydrusClient {
+            id: id.into(),
+            name: id.into(),
+            url: "http://127.0.0.1:1".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let mut s = core.settings();
+        s.hydrus.clients = vec![client("a"), client("b")];
+        s.hydrus.default_client = "a".into();
+        core.update_settings(s).unwrap();
+        let ids = |site: &str, creator: &str, post: &str| {
+            let t = Targets::load(&core);
+            let (v, src) = t.resolve(site, "patreon", creator, post);
+            (v.to_vec(), src)
+        };
+        // Sending off and nothing picked: nowhere.
+        assert_eq!(ids("kemono", "1", "p1"), (vec![], TargetSource::None));
+        let mut s = core.settings();
+        s.hydrus.always_push = true;
+        s.hydrus
+            .site_clients
+            .insert("pawchive".into(), vec!["b".into(), "gone".into()]);
+        core.update_settings(s).unwrap();
+        assert_eq!(
+            ids("kemono", "1", "p1"),
+            (vec!["a".to_string()], TargetSource::Default)
+        );
+        assert_eq!(
+            ids("pawchive", "1", "p1"),
+            (vec!["b".to_string()], TargetSource::Site),
+            "unknown ids dropped"
+        );
+        // A creator's pick wins over the site's; a post's over the creator's.
+        set_creator_pick(
+            &core,
+            SiteId::parse("pawchive").unwrap(),
+            "patreon",
+            "1",
+            Some(vec![]),
+        )
+        .unwrap();
+        assert_eq!(ids("pawchive", "1", "p1"), (vec![], TargetSource::Creator));
+        set_post_pick(
+            &core,
+            SiteId::parse("kemono").unwrap(),
+            "patreon",
+            "1",
+            "p1",
+            Some(vec!["a".into(), "b".into()]),
+        )
+        .unwrap();
+        // The post's pick holds on any site.
+        assert_eq!(
+            ids("pawchive", "1", "p1").0,
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert_eq!(ids("pawchive", "1", "p2"), (vec![], TargetSource::Creator));
+        set_creator_pick(
+            &core,
+            SiteId::parse("pawchive").unwrap(),
+            "patreon",
+            "1",
+            None,
+        )
+        .unwrap();
+        assert_eq!(ids("pawchive", "1", "p2").1, TargetSource::Site);
+
+        // The queue: client b only gets pawchive files and the picked post.
+        let conn = core.db.conn().unwrap();
+        for (site, post) in [
+            ("kemono", "p1"),
+            ("kemono", "p2"),
+            ("pawchive", "p3"),
+            ("kemono", "p4"),
+        ] {
+            conn.execute(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, size, completed_at)
+                 VALUES (?1, 'patreon', '1', ?2, ?3, '/x', 'f.png', 1, 0)",
+                params![site, post, format!("https://x/{site}/{post}")],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let t = Targets::load(&core);
+        let got: Vec<String> = pending(&core, &t, "b", 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.post_id)
+            .collect();
+        assert_eq!(got, vec!["p1", "p3"]);
+        assert_eq!(
+            counts(&core, "b").unwrap().0,
+            2,
+            "the others are passed over"
+        );
+        let got: Vec<String> = pending(&core, &t, "a", 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.post_id)
+            .collect();
+        assert_eq!(got, vec!["p1", "p2", "p4"]);
+        // A new pick: passed-over files are looked at again.
+        set_creator_pick(
+            &core,
+            SiteId::parse("kemono").unwrap(),
+            "patreon",
+            "1",
+            Some(vec!["b".into()]),
+        )
+        .unwrap();
+        let t = Targets::load(&core);
+        let got: Vec<String> = pending(&core, &t, "b", 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.post_id)
+            .collect();
+        assert_eq!(got, vec!["p1", "p2", "p3", "p4"]);
+        let over = creator_overview(&core).unwrap();
+        let kemono = over.iter().find(|c| c.site == "kemono").unwrap();
+        assert_eq!(
+            (kemono.source, kemono.post_picks),
+            (TargetSource::Creator, 1)
+        );
+        assert_eq!(kemono.counts[0].waiting, 3);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

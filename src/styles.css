@@ -579,3 +579,16 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .hydrus-dot.disabled { background: var(--line); }
 .hydrus-client { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
 .hydrus-state { line-height: 1.6; }
+.hydrus-picker { width: 260px; gap: 8px; }
+.hydrus-picker.left { right: auto; left: 0; }
+.hydrus-picker hr { margin: 2px 0; }
+.hydrus-sites { display: flex; flex-direction: column; gap: 6px; }
+.hydrus-site-name { min-width: 90px; }
+.hydrus-creators { display: flex; flex-direction: column; gap: 10px; }
+.hydrus-creator-list { display: flex; flex-direction: column; }
+.hydrus-creator-row {
+  display: grid; align-items: center; gap: 12px; padding: 8px; border-bottom: 1px solid var(--line);
+  grid-template-columns: 28px minmax(200px, 2fr) minmax(200px, 1.4fr) minmax(220px, 2fr);
+}
+.hydrus-creator-row:not(.follow-head):hover { background: var(--bg-2); }
+.bulk-bar { padding: 8px 10px; background: var(--bg-2); border-radius: var(--radius); }

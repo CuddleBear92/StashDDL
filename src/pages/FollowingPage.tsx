@@ -13,8 +13,9 @@ import { Ring } from "../components/Ring";
 import { notify } from "../components/Toasts";
 import { useCreatorMenu } from "../components/CreatorMenu";
 import { FavoritesView } from "../components/FavoritesView";
+import { HydrusCreatorsView } from "../components/HydrusCreatorsView";
 
-type Filter = "all" | "following" | "notFollowing" | "favorites";
+type Filter = "all" | "following" | "notFollowing" | "favorites" | "hydrus";
 type SortKey = "follow" | "name" | "posts" | "latest" | "downloaded" | "disk" | "total" | "checked" | "auto" | "on";
 
 const keyOf = (c: ManagedCreator) => `${c.site}:${c.service}:${c.creatorId}`;
@@ -145,6 +146,7 @@ export function FollowingPage() {
                 ["following", `Following (${followedCount})`],
                 ["notFollowing", `Not followed (${all.length - followedCount})`],
                 ["favorites", "★ Site favorites"],
+                ...((settings.data?.hydrus.clients.length ?? 0) > 0 ? [["hydrus", "Hydrus"] as [Filter, string]] : []),
               ] as [Filter, string][]
             ).map(([f, label]) => (
               <button key={f} className={filter === f ? "active" : ""} onClick={() => setFilter(f)}>
@@ -159,14 +161,15 @@ export function FollowingPage() {
       </header>
 
       {filter === "favorites" && <FavoritesView />}
-      {filter !== "favorites" && data.isLoading && <div className="muted pad"><span className="spinner" /> Reading your library…</div>}
-      {filter !== "favorites" && data.data && all.length === 0 && (
+      {filter === "hydrus" && settings.data && <HydrusCreatorsView all={all} q={q} settings={settings.data} />}
+      {filter !== "favorites" && filter !== "hydrus" && data.isLoading && <div className="muted pad"><span className="spinner" /> Reading your library…</div>}
+      {filter !== "favorites" && filter !== "hydrus" && data.data && all.length === 0 && (
         <div className="empty">
           Nothing here yet. Follow a creator or download something, or import your favorites from the{" "}
           <Link to="/accounts">Accounts</Link> page.
         </div>
       )}
-      {filter !== "favorites" && rows.length > 0 && (
+      {filter !== "favorites" && filter !== "hydrus" && rows.length > 0 && (
         <div className="follow-list">
           <div className="follow-row follow-head muted small">
             {header("follow", "Follow", "Sort by follow state")}
@@ -201,7 +204,7 @@ export function FollowingPage() {
           ))}
         </div>
       )}
-      {filter !== "favorites" && data.data && all.length > 0 && rows.length === 0 && <div className="empty">No creators match.</div>}
+      {filter !== "favorites" && filter !== "hydrus" && data.data && all.length > 0 && rows.length === 0 && <div className="empty">No creators match.</div>}
     </div>
   );
 }

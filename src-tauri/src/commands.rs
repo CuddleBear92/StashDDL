@@ -401,6 +401,56 @@ pub fn hydrus_resend(core: S<'_>, id: String) -> Result<()> {
     Ok(())
 }
 
+/// Creators' and posts' own Hydrus clients.
+#[tauri::command]
+pub fn hydrus_picks(core: S<'_>) -> Result<Vec<crate::hydrus_push::TargetPick>> {
+    crate::hydrus_push::picks(&core)
+}
+
+/// Set a creator's own Hydrus clients (on every linked site); `None`
+/// goes back to the site's or the default.
+#[tauri::command]
+pub fn hydrus_set_creator_clients(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    clients: Option<Vec<String>>,
+) -> Result<()> {
+    crate::hydrus_push::set_creator_pick(&core, site(&site_id)?, &service, &creator_id, clients)
+}
+
+/// Set one post's own Hydrus clients; `None` goes back to the creator's.
+#[tauri::command]
+pub fn hydrus_set_post_clients(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    clients: Option<Vec<String>>,
+) -> Result<()> {
+    crate::hydrus_push::set_post_pick(
+        &core,
+        site(&site_id)?,
+        &service,
+        &creator_id,
+        &post_id,
+        clients,
+    )
+}
+
+/// Where each creator's files go, and how far each client is.
+#[tauri::command]
+pub async fn hydrus_creator_overview(
+    core: S<'_>,
+) -> Result<Vec<crate::hydrus_push::CreatorHydrus>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::hydrus_push::creator_overview(&core))
+        .await
+        .map_err(|e| crate::error::Error::Other(e.to_string()))?
+}
+
 /// The dry run for "import then clean up": what would be deleted now.
 #[tauri::command]
 pub async fn hydrus_cleanup_preview(core: S<'_>) -> Result<crate::hydrus_cleanup::CleanupPlan> {

@@ -423,6 +423,8 @@ export interface HydrusSettings {
   skipDeleted: boolean;
   /** "Import then clean up": delete StashDDL's copy once Hydrus has the file. */
   cleanUp: boolean;
+  /** Per-site defaults: site id → client ids ([] = none). */
+  siteClients: Record<string, string[]>;
 }
 
 export type HydrusState = "disabled" | "checking" | "online" | "busy" | "offline" | "unauthorized" | "error";
@@ -785,6 +787,36 @@ export interface LocalFile {
   hydrusOnly: boolean;
 }
 
+/** Where a file's Hydrus clients come from. */
+export type TargetSource = "post" | "creator" | "site" | "default" | "none";
+
+/** A creator's (postId "") or a post's own Hydrus clients. */
+export interface TargetPick {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  clients: string[];
+}
+
+export interface ClientCounts {
+  clientId: string;
+  sent: number;
+  waiting: number;
+  /** Deleted in Hydrus, archives, files not on disk. */
+  notSent: number;
+}
+
+export interface CreatorHydrus {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  clients: string[];
+  source: TargetSource;
+  postPicks: number;
+  counts: ClientCounts[];
+}
+
 /** What "import then clean up" would delete now (the dry run). */
 export interface CleanupPlan {
   files: number;
@@ -964,6 +996,14 @@ export const api = {
   hydrusRecheck: () => invoke<void>("hydrus_recheck"),
   hydrusRebuildFolders: (id: string) => invoke<[number, number]>("hydrus_rebuild_folders", { id }),
   hydrusResend: (id: string) => invoke<void>("hydrus_resend", { id }),
+  hydrusPicks: () => invoke<TargetPick[]>("hydrus_picks"),
+  /** null: back to the site's or the default client. */
+  hydrusSetCreatorClients: (r: Ref, clients: string[] | null) =>
+    invoke<void>("hydrus_set_creator_clients", { ...r, clients }),
+  /** null: back to the creator's. */
+  hydrusSetPostClients: (r: Ref, postId: string, clients: string[] | null) =>
+    invoke<void>("hydrus_set_post_clients", { ...r, postId, clients }),
+  hydrusCreatorOverview: () => invoke<CreatorHydrus[]>("hydrus_creator_overview"),
   hydrusCleanupPreview: () => invoke<CleanupPlan>("hydrus_cleanup_preview"),
   hydrusCleanupRun: () => invoke<CleanupResult>("hydrus_cleanup_run"),
   relayoutLibrary: (creatorTemplate: string, postTemplate: string, fileTemplate: string) =>

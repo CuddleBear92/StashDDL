@@ -559,6 +559,7 @@ impl Core {
         }
         if hydrus_changed {
             self.hydrus.recheck();
+            crate::hydrus_push::targets_changed(self);
         }
         self.dl_wake.notify_one();
         self.sync_wake.notify_one();
