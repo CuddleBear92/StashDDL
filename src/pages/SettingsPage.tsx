@@ -560,7 +560,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
       ...h,
       clients: [
         ...h.clients,
-        { id: "", name: n ? `Hydrus ${n + 1}` : "Hydrus", url: `http://127.0.0.1:${port}`, accessKey: "", enabled: true, tagService: "", storageRoots: [] },
+        { id: "", name: n ? `Hydrus ${n + 1}` : "Hydrus", url: `http://127.0.0.1:${port}`, accessKey: "", enabled: true, tagService: "", storageRoots: [], fileDomains: [] },
       ],
     });
   };
@@ -804,6 +804,11 @@ function HydrusClientRow({
   };
   const tags = shown?.services.filter((x) => x.tagService) ?? [];
   const localTags = tags.filter((t) => !t.tagRepository);
+  const domains = shown?.services.filter((x) => x.fileDomain) ?? [];
+  const toggleDomain = (key: string, on: boolean) => {
+    const next = on ? [...c.fileDomains.filter((k) => k !== key), key] : c.fileDomains.filter((k) => k !== key);
+    edit({ fileDomains: domains.map((d) => d.key).filter((k) => next.includes(k)).concat(next.filter((k) => !domains.some((d) => d.key === k))) });
+  };
   const [roots, setRoots] = useState(c.storageRoots.join("\n"));
   const rebuild = async () => {
     try {
@@ -894,6 +899,28 @@ function HydrusClientRow({
           </select>
         </label>
       </div>
+      {(domains.length > 1 || c.fileDomains.length > 0) && (
+        <div>
+          Files go into{" "}
+          <span className="muted small">(none ticked: Hydrus's default, usually "my files"; files it has already are added too)</span>
+          <div className="row gap wrap">
+            {domains.map((d) => (
+              <label key={d.key} className="check">
+                <input type="checkbox" checked={c.fileDomains.includes(d.key)} onChange={(e) => toggleDomain(d.key, e.target.checked)} />
+                {d.name}
+              </label>
+            ))}
+            {c.fileDomains
+              .filter((k) => !domains.some((d) => d.key === k))
+              .map((k) => (
+                <label key={k} className="check">
+                  <input type="checkbox" checked onChange={() => toggleDomain(k, false)} />
+                  <span className="muted">(saved domain, not seen in Hydrus now)</span>
+                </label>
+              ))}
+          </div>
+        </div>
+      )}
       <label>
         Hydrus storage folders <span className="muted small">(optional, one per line: client_files, or where its f00…ff folders are; for playing files from Hydrus while it is closed)</span>
         <textarea

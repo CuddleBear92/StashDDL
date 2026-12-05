@@ -411,6 +411,8 @@ export interface HydrusClient {
   tagService: string;
   /** Folders with Hydrus's file storage, for reading files from disk. */
   storageRoots: string[];
+  /** Local file domains new files go into (service keys); empty: Hydrus's default. */
+  fileDomains: string[];
 }
 
 export interface HydrusSettings {
@@ -440,6 +442,8 @@ export interface HydrusService {
   kindName: string;
   tagService: boolean;
   tagRepository: boolean;
+  /** A local file domain ("my files" and ones added in Hydrus). */
+  fileDomain: boolean;
 }
 
 export interface HydrusStatus {

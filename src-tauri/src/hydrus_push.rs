@@ -979,10 +979,30 @@ struct Session {
     no_app_links: bool,
     /// This Hydrus can't set modified times (too old for the API call).
     no_times: bool,
+    /// This Hydrus can't choose file domains (too old).
+    no_domains: bool,
+}
+
+/// Put files Hydrus already has into the client's chosen file domains too
+/// (it ignores ones they're in already).
+async fn into_domains(api: &Api, c: &HydrusClient, session: &mut Session, present: &[String]) {
+    if session.no_domains || c.file_domains.is_empty() || present.is_empty() {
+        return;
+    }
+    match api.migrate_files(present, &c.file_domains).await {
+        Ok(()) => {}
+        Err(Error::Api {
+            status, message, ..
+        }) if status == 404 || status == 400 => {
+            log::info!("hydrus {}: can't choose file domains ({message})", c.name);
+            session.no_domains = true;
+        }
+        Err(e) => log::warn!("hydrus {}: adding files to its file domains: {e}", c.name),
+    }
 }
 
 /// Upload a file as a stream (it can be several GB).
-async fn upload(api: &Api, path: &str) -> Result<crate::hydrus::Imported> {
+async fn upload(api: &Api, path: &str, domains: &[String]) -> Result<crate::hydrus::Imported> {
     use tokio::io::AsyncReadExt;
     let file = tokio::fs::File::open(path).await?;
     let stream = futures_util::stream::unfold(file, |mut f| async move {
@@ -996,7 +1016,7 @@ async fn upload(api: &Api, path: &str) -> Result<crate::hydrus::Imported> {
             Err(e) => Some((Err(e), f)),
         }
     });
-    api.add_file_stream(reqwest::Body::wrap_stream(stream))
+    api.add_file_stream(reqwest::Body::wrap_stream(stream), domains)
         .await
 }
 
@@ -1026,6 +1046,25 @@ impl Extra {
     }
 }
 
+/// Import a file: by its path when Hydrus runs on this computer, else by
+/// uploading it.
+async fn import(
+    api: &Api,
+    c: &HydrusClient,
+    path: &str,
+    domains: &[String],
+) -> Result<crate::hydrus::Imported> {
+    if is_local(&c.url) {
+        match api.add_file_path(path, domains).await? {
+            // Hydrus couldn't read the path after all: upload it.
+            r if r.status == 4 => upload(api, path, domains).await,
+            r => Ok(r),
+        }
+    } else {
+        upload(api, path, domains).await
+    }
+}
+
 /// Send one file and its metadata. Returns the state to record.
 #[allow(clippy::too_many_arguments)]
 async fn send_one(
@@ -1041,19 +1080,28 @@ async fn send_one(
     extra: &Extra,
 ) -> Result<&'static str> {
     let path = extra.path.as_deref().unwrap_or(&row.dest);
+    let domains: &[String] = if session.no_domains {
+        &[]
+    } else {
+        &c.file_domains
+    };
     let file_name = extra.name.as_deref().unwrap_or(&row.name);
     match known.map(|k| k.state) {
         Some("deleted") | Some("trashed") => return Ok("deleted"),
         Some("present") => {}
         _ => {
-            let r = if is_local(&c.url) {
-                match api.add_file_path(path).await? {
-                    // Hydrus couldn't read the path after all: upload it.
-                    r if r.status == 4 => upload(api, path).await?,
-                    r => r,
+            let r = match import(api, c, path, domains).await {
+                // Too old for file domains: import into its default.
+                Err(Error::Api {
+                    status: 400,
+                    message,
+                    ..
+                }) if !domains.is_empty() => {
+                    log::info!("hydrus {}: can't choose file domains ({message})", c.name);
+                    session.no_domains = true;
+                    import(api, c, path, &[]).await?
                 }
-            } else {
-                upload(api, path).await?
+                r => r?,
             };
             match r.status {
                 1 | 2 => {}
@@ -1410,6 +1458,7 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
     } else {
         api.modified_times(&present).await.unwrap_or_default()
     };
+    into_domains(&api, c, session, &present).await;
 
     let mut imported: Vec<String> = Vec::new();
     let mut left = counts(core, &c.id).map(|x| x.0).unwrap_or(0);
@@ -1768,6 +1817,7 @@ async fn send_archive(
         if !session.no_times && !present.is_empty() {
             times.extend(api.modified_times(&present).await.unwrap_or_default());
         }
+        into_domains(api, c, session, &present).await;
         known.extend(states.into_iter().map(|s| (s.hash.clone(), s)));
     }
 
@@ -2519,6 +2569,7 @@ mod tests {
                                 )
                             }
                             "/add_tags/add_tags"
+                            | "/add_files/migrate_files"
                             | "/add_urls/associate_url"
                             | "/add_notes/set_notes"
                             | "/edit_times/set_time" => (200, "{}".to_string()),
@@ -2606,6 +2657,7 @@ mod tests {
             name: "Home".into(),
             url: fake.url.clone(),
             access_key: "k".into(),
+            file_domains: vec!["d1".into()],
             ..Default::default()
         };
         let mut s = core.settings();
@@ -2627,6 +2679,16 @@ mod tests {
         let adds = calls("/add_files/add_file");
         assert_eq!(adds.len(), 1, "{adds:?}");
         assert!(adds[0].contains("new.png"));
+        // Into the chosen file domain; the file Hydrus had is added to it.
+        assert!(
+            adds[0].contains(r#""file_service_keys":["d1"]"#),
+            "{adds:?}"
+        );
+        let moved = calls("/add_files/migrate_files");
+        assert!(
+            moved.iter().any(|m| m.contains(&had) && m.contains("d1")),
+            "{moved:?}"
+        );
         // Tags, URLs and notes for the new file and the one Hydrus had.
         let tags = calls("/add_tags/add_tags");
         assert_eq!(tags.len(), 2);

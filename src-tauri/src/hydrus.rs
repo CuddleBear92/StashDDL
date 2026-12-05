@@ -59,6 +59,9 @@ pub struct HydrusClient {
     /// its `fXX` folders were moved to), for reading files straight from
     /// disk. Optional: Hydrus says where they are when it can.
     pub storage_roots: Vec<String>,
+    /// Local file domains new files go into (service keys); empty:
+    /// Hydrus's default import domain ("my files").
+    pub file_domains: Vec<String>,
 }
 
 impl Default for HydrusClient {
@@ -71,6 +74,7 @@ impl Default for HydrusClient {
             enabled: true,
             tag_service: String::new(),
             storage_roots: Vec::new(),
+            file_domains: Vec::new(),
         }
     }
 }
@@ -137,6 +141,13 @@ impl HydrusSettings {
                 .map(|r| r.trim().to_string())
                 .filter(|r| !r.is_empty())
                 .collect();
+            let mut seen = std::collections::HashSet::new();
+            c.file_domains = c
+                .file_domains
+                .iter()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty() && seen.insert(k.clone()))
+                .collect();
         }
         let ids: Vec<String> = self.clients.iter().map(|c| c.id.clone()).collect();
         for v in self.site_clients.values_mut() {
@@ -191,6 +202,8 @@ pub struct HydrusService {
     pub tag_service: bool,
     /// A shared tag repository (e.g. the PTR), as opposed to local tags.
     pub tag_repository: bool,
+    /// A local file domain ("my files" and ones the user added).
+    pub file_domain: bool,
 }
 
 /// What is known about a client right now.
@@ -565,26 +578,55 @@ impl Api {
         Ok(())
     }
 
-    /// Import a file Hydrus can read from disk (same computer).
-    pub async fn add_file_path(&self, path: &str) -> Result<Imported> {
-        let v = self
-            .post_json("/add_files/add_file", &serde_json::json!({ "path": path }))
-            .await?;
+    /// Import a file Hydrus can read from disk (same computer), into the
+    /// given local file domains (none: Hydrus's default).
+    pub async fn add_file_path(&self, path: &str, domains: &[String]) -> Result<Imported> {
+        let mut body = serde_json::json!({ "path": path });
+        if !domains.is_empty() {
+            body["file_service_keys"] = serde_json::json!(domains);
+        }
+        let v = self.post_json("/add_files/add_file", &body).await?;
         Ok(Imported::from(&v))
     }
 
     /// Import a file by sending its bytes (Hydrus on another computer).
-    pub async fn add_file_stream(&self, body: reqwest::Body) -> Result<Imported> {
+    /// The domains go in the query, as the body is the file.
+    pub async fn add_file_stream(
+        &self,
+        body: reqwest::Body,
+        domains: &[String],
+    ) -> Result<Imported> {
+        let mut url = format!("{}/add_files/add_file", self.base);
+        if !domains.is_empty() {
+            let keys = serde_json::to_string(domains).unwrap_or_default();
+            url.push_str(&format!(
+                "?file_service_keys={}",
+                urlencoding::encode(&keys)
+            ));
+        }
         // Uploads can be large: no overall time limit, only for connecting.
         let req = self
             .http
-            .post(format!("{}/add_files/add_file", self.base))
+            .post(url)
             .header(KEY_HEADER, &self.key)
             .header("Content-Type", "application/octet-stream")
             .timeout(Duration::from_secs(3600))
             .body(body);
         let v = self.send(req).await?;
         Ok(Imported::from(&v))
+    }
+
+    /// Add files Hydrus has to more local file domains.
+    pub async fn migrate_files(&self, hashes: &[String], domains: &[String]) -> Result<()> {
+        if hashes.is_empty() || domains.is_empty() {
+            return Ok(());
+        }
+        self.post_json(
+            "/add_files/migrate_files",
+            &serde_json::json!({ "hashes": hashes, "file_service_keys": domains }),
+        )
+        .await?;
+        Ok(())
     }
 
     pub async fn add_tags(&self, hash: &str, service_key: &str, tags: &[String]) -> Result<()> {
@@ -956,6 +998,7 @@ fn parse_services(v: &Value) -> Vec<HydrusService> {
             key: key.to_string(),
             tag_service: matches!(kind, 0 | 5),
             tag_repository: kind == 0,
+            file_domain: kind == 2,
             name: s
                 .get("name")
                 .and_then(Value::as_str)
