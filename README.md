@@ -255,8 +255,10 @@ a location you choose.
   Results are cached, and misses are retried after a few days. Links in plain-text posts are
   clickable too.
 - **Filters**: creator pages have a **Downloaded only** switch (every post with files on disk,
-  complete, partial or LQ, from the local library) and a **Hide text-only** switch, which the Posts
-  feed has too (a post that only links to files on MEGA, Google Drive and the like isn't text-only). Hide text-only is remembered between sessions.
+  complete, partial or LQ, from the local library) and a **Hide posts ▾** menu with a toggle for
+  text-only posts and, with a versions rule, lower versions. The Posts feed has the text-only switch
+  too (a post that only links to files on MEGA, Google Drive and the like isn't text-only). Both are
+  remembered between sessions.
 - **Navigation**: Backspace goes up from a post to the page it was opened from, and from a creator
   page to the creator list, each where you left it (scroll position, search and filters kept). The
   creator name on a post does the same when you came from that creator's page, and opens the
