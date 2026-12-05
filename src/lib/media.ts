@@ -46,6 +46,11 @@ export function localSrc(downloadId: number): string {
   return `${mediaBases[downloadId % mediaBases.length]}/${downloadId}`;
 }
 
+/** A library file's thumbnail: the file itself, or Hydrus's thumbnail when only Hydrus has it. */
+export function thumbSrc(downloadId: number): string {
+  return `${mediaBases[downloadId % mediaBases.length]}/t/${downloadId}`;
+}
+
 /** URL that streams a file extracted from an archive (by the archive's
  * library id and the file's path inside its folder). */
 export function extractedSrc(archiveId: number, relPath: string): string {

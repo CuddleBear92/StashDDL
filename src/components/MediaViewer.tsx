@@ -24,6 +24,8 @@ export interface ViewerItem {
   /** Hydrus has the file; hydrusOnly: only Hydrus has it. */
   inHydrus?: boolean;
   hydrusOnly?: boolean;
+  /** Only Hydrus has it and it can't be read now: shown from the site instead. */
+  unreachable?: boolean;
 }
 
 interface Props {
@@ -248,7 +250,11 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         <span className="ellipsis">
           {index + 1} / {items.length} · {f.name}
           {f.skipped && <span className="badge skip-badge">skipped</span>}
-          {f.hydrusOnly ? (
+          {f.unreachable ? (
+            <span className="badge warn" title="Only Hydrus has it, and its storage and API can't be reached right now: shown from the site">
+              Hydrus · not reachable right now
+            </span>
+          ) : f.hydrusOnly ? (
             <span className="badge ok" title="Read from Hydrus's storage">
               Hydrus
             </span>

@@ -269,6 +269,29 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                     _ => None,
                 }
             }
+            // A library file's thumbnail: the file itself on disk (the
+            // webview scales it), else Hydrus's thumbnail from its storage
+            // or its API.
+            (true, Some("t")) => {
+                let id = segs.next().and_then(|s| s.parse::<i64>().ok());
+                let found = id.and_then(|id| {
+                    dest_for_id(&core, id)
+                        .or_else(|| crate::hydrus_store::library_thumb_in_hydrus(&core, id))
+                });
+                if found.is_none() {
+                    if let Some((api, sha)) =
+                        id.and_then(|id| crate::hydrus_store::api_source_for_library(&core, id))
+                    {
+                        relay_request(api.thumbnail_request(&sha), &sha, &req, head, &mut w)
+                            .await?;
+                        if req.close {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                found
+            }
             // A library file: StashDDL's copy, else the one in Hydrus's
             // storage, else streamed from Hydrus through its API.
             (true, Some(id)) => {
@@ -321,7 +344,11 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
         let mut headers = format!(
             "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {size}\r\nAccept-Ranges: bytes\r\n\
              Cache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\n",
-            mime_for(path)
+            if path.extension().is_some_and(|e| e == "thumbnail") {
+                sniff_image(&mut file).await
+            } else {
+                mime_for(path)
+            }
         );
         if status.starts_with("206") {
             headers.push_str(&format!("Content-Range: bytes {start}-{end}/{len}\r\n"));
@@ -343,6 +370,19 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
         }
     }
     Ok(())
+}
+
+/// The image type of a Hydrus thumbnail (stored without an extension).
+async fn sniff_image(file: &mut tokio::fs::File) -> &'static str {
+    let mut head = [0u8; 12];
+    let n = file.read(&mut head).await.unwrap_or(0);
+    let _ = file.seek(SeekFrom::Start(0)).await;
+    match &head[..n] {
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P'] => "image/webp",
+        [b'G', b'I', b'F', ..] => "image/gif",
+        _ => "image/jpeg",
+    }
 }
 
 /// Pass a remote file on to the webview, Range and all.

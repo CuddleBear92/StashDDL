@@ -795,6 +795,8 @@ export interface LocalFile {
   hydrusOnly: boolean;
   /** What sending it to Hydrus ran into or left out (an archive needing a password, …). */
   hydrusNote: string | null;
+  /** Only Hydrus has it and it can't be read right now (storage unplugged, Hydrus closed). */
+  unreachable: boolean;
 }
 
 /** Where a file's Hydrus clients come from. */

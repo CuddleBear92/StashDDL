@@ -9,7 +9,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type LocalFile, type MediaFile, type Post, type PostEmbed, type PostNav } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
-import { cached, formatBytes, formatDate, formatDuration, localSrc, remote } from "../lib/media";
+import { cached, formatBytes, formatDate, formatDuration, localSrc, remote, thumbSrc } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
 import { JustifiedRows } from "../components/JustifiedRows";
 import { ExtractedView } from "../components/ExtractedView";
@@ -100,6 +100,12 @@ let travel: "newer" | "older" = "older";
 /** "✓ local", or a Hydrus label when Hydrus has the file too, or only Hydrus does. */
 function localBadge(l: LocalFile) {
   const note = l.hydrusNote ? `\nHydrus: ${l.hydrusNote}` : "";
+  if (l.unreachable)
+    return (
+      <span className="badge warn local-badge" title={`Only in Hydrus, and its storage and API can't be reached right now (drive unplugged, Hydrus closed). Not missing: it shows again once Hydrus is back.\n${l.dest}${note}`}>
+        Hydrus · not reachable
+      </span>
+    );
   if (l.hydrusOnly)
     return (
       <span className="badge ok local-badge" title={`Only in Hydrus: read from its storage\n${l.dest}${note}`}>
@@ -233,7 +239,9 @@ export function PostPage() {
   // (clicking one opens it with its own app instead).
   const items: ViewerItem[] = ordered.map(({ file: f, local: l, skipReason }) => {
     const skip = !!skipReason || !inViewer(f.kind);
-    return l
+    return l && l.unreachable
+      ? { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skip, inHydrus: true, hydrusOnly: true, unreachable: true }
+      : l
       ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality, skipped: skip, inHydrus: l.inHydrus, hydrusOnly: l.hydrusOnly }
       : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skip };
   });
@@ -254,7 +262,7 @@ export function PostPage() {
   // copy, or a source the host serves directly (the site, catbox; not MEGA
   // or Google Drive, whose links are pages or encrypted).
   const previewSrc = (g: FileGroup): string | null => {
-    if (g.local) return localSrc(g.local.id);
+    if (g.local && !g.local.unreachable) return localSrc(g.local.id);
     const direct = g.sources.find((f) => !externalHost(f.url) || externalHost(f.url) === "catbox");
     return direct?.url ?? null;
   };
@@ -471,7 +479,12 @@ export function PostPage() {
         onClick={() => openTile(g, i)}
         title={g.skipReason}
       >
-        <FileThumb f={thumbFile(g)} src={previewSrc(g)} play={!!g.local && g.file.kind === "video"} />
+        <FileThumb
+          f={thumbFile(g)}
+          src={previewSrc(g)}
+          play={!!g.local && !g.local.unreachable && g.file.kind === "video"}
+          still={g.local?.hydrusOnly && !g.local.unreachable ? thumbSrc(g.local.id) : null}
+        />
         {sourceBadge(g)}
         {archiveBadge(g)}
         {g.local &&
@@ -765,17 +778,19 @@ function useHostPicture(f: MediaFile, src: string | null): string | null {
 
 /** A gallery tile's picture: the site's thumbnail, else the file itself
  * (a video shows a frame from near its start). */
-function FileThumb({ f, src, play }: { f: MediaFile; src: string | null; play?: boolean }) {
+function FileThumb({ f, src, play, still }: { f: MediaFile; src: string | null; play?: boolean; still?: string | null }) {
   const icon = <FileIcon name={f.name} kind={f.kind} />;
   const picture = useHostPicture(f, src);
   // Downloaded videos play muted in the tile.
   if (play && src)
     return (
       <div className="thumb playing">
-        <LoopVideo src={remote(src)} poster={cached(f.thumbUrl)} />
+        <LoopVideo src={remote(src)} poster={cached(f.thumbUrl) ?? still ?? undefined} />
       </div>
     );
   if (f.thumbUrl) return <Thumb url={f.thumbUrl} thumbhash={f.thumbhash} fallback={icon} />;
+  // Only Hydrus has it: its thumbnail (from its storage or API).
+  if (still) return <Thumb url={still} direct thumbhash={f.thumbhash} fallback={icon} />;
   if (picture) return <Thumb url={picture} direct thumbhash={f.thumbhash} fallback={icon} />;
   if (src && f.kind === "image") return <Thumb url={src} direct thumbhash={f.thumbhash} fallback={icon} />;
   if (src && f.kind === "video")

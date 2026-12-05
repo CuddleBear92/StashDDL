@@ -300,6 +300,31 @@ pub fn library_file_in_hydrus(core: &Core, library_id: i64) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Hydrus's thumbnail of a library file, from its storage: `tXX/<hash>.thumbnail`
+/// next to the file's `fXX` folder (where Hydrus keeps them unless they
+/// were moved apart).
+pub fn library_thumb_in_hydrus(core: &Core, library_id: i64) -> Option<String> {
+    let file = PathBuf::from(library_file_in_hydrus(core, library_id)?);
+    let dir = file.parent()?;
+    let name = dir.file_name()?.to_str()?;
+    let prefix = prefix_of_folder(name)?;
+    let sha = file.file_stem()?.to_str()?;
+    let thumb = dir
+        .parent()?
+        .join(format!("t{prefix}"))
+        .join(format!("{sha}.thumbnail"));
+    thumb
+        .is_file()
+        .then(|| thumb.to_string_lossy().into_owned())
+}
+
+/// A file only Hydrus has, that can't be read now: its storage folder
+/// can't be reached and no client that has it is online.
+pub fn unreachable(core: &Core, library_id: i64) -> bool {
+    library_file_in_hydrus(core, library_id).is_none()
+        && api_source_for_library(core, library_id).is_none()
+}
+
 /// A client that can send a library file's bytes through its API right
 /// now (online and has it), for when no copy on disk can be reached.
 pub fn api_source_for_library(
@@ -352,5 +377,61 @@ mod tests {
         assert_eq!(dir_for(&map, "3A00ff").map(String::as_str), Some("A"));
         assert_eq!(dir_for(&map, "3bcd").map(String::as_str), Some("B"));
         assert_eq!(dir_for(&map, "3b00"), None);
+    }
+
+    #[tokio::test]
+    async fn thumbnails_and_unreachable_files() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-hstore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            crate::settings::Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let mut s = core.settings();
+        s.hydrus.clients = vec![HydrusClient {
+            id: "h1".into(),
+            // Nothing listens here: never online.
+            url: "http://127.0.0.1:9".into(),
+            ..Default::default()
+        }];
+        core.update_settings(s).unwrap();
+        let sha = format!("3a{}", "0".repeat(62));
+        let store = tmp.join("client_files");
+        std::fs::create_dir_all(store.join("f3a")).unwrap();
+        std::fs::create_dir_all(store.join("t3a")).unwrap();
+        std::fs::write(store.join("f3a").join(format!("{sha}.mp4")), "video").unwrap();
+        std::fs::write(store.join("t3a").join(format!("{sha}.thumbnail")), "jpg").unwrap();
+        let conn = core.db.conn().unwrap();
+        conn.execute(
+            "INSERT INTO hydrus_files (client_id, sha256, state, ext, checked_at) VALUES ('h1', ?1, 'present', '.mp4', 0)",
+            [&sha],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, completed_at)
+             VALUES ('kemono', 'patreon', '1', '1', 'u', '/gone/a.mp4', 'a.mp4', ?1, 0)",
+            [&sha],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        drop(conn);
+        put(&core, "h1", "3a", &store.join("f3a").to_string_lossy()).unwrap();
+        assert!(library_thumb_in_hydrus(&core, id)
+            .unwrap()
+            .ends_with(".thumbnail"));
+        assert!(!unreachable(&core, id));
+        // The drive is unplugged and Hydrus is closed: not reachable (but
+        // not missing).
+        std::fs::remove_dir_all(&store).unwrap();
+        assert!(library_thumb_in_hydrus(&core, id).is_none());
+        assert!(unreachable(&core, id));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -437,6 +437,13 @@ impl Api {
     }
 
     /// A request for a file's bytes (`/get_files/file`), for streaming it on.
+    pub fn thumbnail_request(&self, hash: &str) -> reqwest::RequestBuilder {
+        self.http
+            .get(format!("{}/get_files/thumbnail", self.base))
+            .query(&[("hash", hash)])
+            .header(KEY_HEADER, &self.key)
+    }
+
     pub fn file_request(&self, hash: &str) -> reqwest::RequestBuilder {
         self.http
             .get(format!("{}/get_files/file", self.base))

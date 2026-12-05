@@ -348,6 +348,9 @@ pub struct LocalFile {
     /// What sending it to Hydrus ran into or left out (an archive that
     /// needs a password, one kept for its other files…).
     pub hydrus_note: Option<String>,
+    /// Only Hydrus has it and it can't be read right now (its storage
+    /// can't be reached, no client that has it is online).
+    pub unreachable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1976,6 +1979,7 @@ impl Core {
                 in_hydrus: false,
                 hydrus_only: false,
                 hydrus_note: None,
+                unreachable: false,
             })
         })?;
         let mut out = Vec::new();
@@ -2012,6 +2016,7 @@ impl Core {
                 }
                 f.in_hydrus = true;
                 f.hydrus_only = true;
+                f.unreachable = crate::hydrus_store::unreachable(self, f.id);
                 out.push(f);
             }
         }
