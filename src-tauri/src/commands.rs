@@ -407,6 +407,35 @@ pub fn hydrus_picks(core: S<'_>) -> Result<Vec<crate::hydrus_push::TargetPick>> 
     crate::hydrus_push::picks(&core)
 }
 
+/// The kinds of tag StashDDL sends to Hydrus.
+#[tauri::command]
+pub fn hydrus_tag_kinds() -> &'static [crate::hydrus::TagKind] {
+    crate::hydrus::TAG_KINDS
+}
+
+/// A creator's own tag options for Hydrus.
+#[tauri::command]
+pub fn hydrus_creator_tags(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> crate::hydrus_push::CreatorTags {
+    crate::hydrus_push::creator_tags(&core, &site_id, &service, &creator_id)
+}
+
+/// Save a creator's own tag options (on every linked site).
+#[tauri::command]
+pub fn hydrus_set_creator_tags(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    tags: crate::hydrus_push::CreatorTags,
+) -> Result<()> {
+    crate::hydrus_push::set_creator_tags(&core, site(&site_id)?, &service, &creator_id, tags)
+}
+
 /// Set a creator's own Hydrus clients (on every linked site); `None`
 /// goes back to the site's or the default.
 #[tauri::command]

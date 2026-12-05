@@ -12,6 +12,7 @@ import { notify } from "../components/Toasts";
 import { SitesCard } from "../components/SitesCard";
 import { SourcesCard, UnsupportedHostsCard } from "../components/SourcesCard";
 import { UsageBar } from "../components/UsageBar";
+import { HydrusTagRules } from "../components/HydrusTagRules";
 import { useTauriEvent } from "../lib/events";
 
 export function SettingsPage() {
@@ -560,7 +561,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
       ...h,
       clients: [
         ...h.clients,
-        { id: "", name: n ? `Hydrus ${n + 1}` : "Hydrus", url: `http://127.0.0.1:${port}`, accessKey: "", enabled: true, tagService: "", storageRoots: [], fileDomains: [] },
+        { id: "", name: n ? `Hydrus ${n + 1}` : "Hydrus", url: `http://127.0.0.1:${port}`, accessKey: "", enabled: true, tagService: "", storageRoots: [], fileDomains: [], tagRules: {} },
       ],
     });
   };
@@ -887,7 +888,7 @@ function HydrusClientRow({
       <div className="row gap wrap">
         <label className="grow">
           Tags go to{" "}
-          <span className="muted small">(local tag services only for now; public repositories come with per-tag control)</span>
+          <span className="muted small">(for every kind of tag unless set otherwise under Tag kinds; public repositories only per kind)</span>
           <select value={c.tagService} onChange={(e) => edit({ tagService: e.target.value })}>
             <option value="">my tags (default)</option>
             {localTags.map((t) => (
@@ -899,6 +900,16 @@ function HydrusClientRow({
           </select>
         </label>
       </div>
+      <details className="hydrus-tag-details">
+        <summary>
+          Tag kinds: namespaces and tag services{" "}
+          {Object.keys(c.tagRules).length > 0 && <span className="muted small">({Object.keys(c.tagRules).length} changed)</span>}
+        </summary>
+        <p className="muted small">
+          Changing these sends the tags of files already in Hydrus again; tags sent before stay (nothing is removed).
+        </p>
+        <HydrusTagRules client={c} services={shown?.services ?? []} onChange={(tagRules) => edit({ tagRules })} />
+      </details>
       {(domains.length > 1 || c.fileDomains.length > 0) && (
         <div>
           Files go into{" "}

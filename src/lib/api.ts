@@ -413,6 +413,34 @@ export interface HydrusClient {
   storageRoots: string[];
   /** Local file domains new files go into (service keys); empty: Hydrus's default. */
   fileDomains: string[];
+  /** Per tag kind: namespace and tag services, when not the defaults. */
+  tagRules: Record<string, TagRule>;
+}
+
+/** How one kind of tag goes to a client. */
+export interface TagRule {
+  /** Tag service keys; null: the client's tag service; []: not sent. */
+  services: string[] | null;
+  /** Namespace, when not the usual one. */
+  namespace: string | null;
+}
+
+/** A kind of tag StashDDL sends to Hydrus. */
+export interface TagKind {
+  id: string;
+  label: string;
+  /** Usual namespace; empty: none to change. */
+  namespace: string;
+  /** Can go to a public tag repository. */
+  public: boolean;
+  example: string;
+}
+
+/** A creator's own tag options for Hydrus. */
+export interface CreatorTags {
+  /** Client id → tag service key. */
+  tagServices: Record<string, string>;
+  extraTags: string[];
 }
 
 export interface HydrusSettings {
@@ -1017,6 +1045,10 @@ export const api = {
   hydrusResend: (id: string) => invoke<void>("hydrus_resend", { id }),
   hydrusRecheckFiles: (id: string) => invoke<void>("hydrus_recheck_files", { id }),
   hydrusFindFiles: (id: string) => invoke<FoundInHydrus>("hydrus_find_files", { id }),
+  hydrusTagKinds: () => invoke<TagKind[]>("hydrus_tag_kinds"),
+  hydrusCreatorTags: (r: Ref) => invoke<CreatorTags>("hydrus_creator_tags", { ...r }),
+  hydrusSetCreatorTags: (r: Ref, tags: CreatorTags) =>
+    invoke<void>("hydrus_set_creator_tags", { ...r, tags }),
   hydrusPicks: () => invoke<TargetPick[]>("hydrus_picks"),
   /** null: back to the site's or the default client. */
   hydrusSetCreatorClients: (r: Ref, clients: string[] | null) =>

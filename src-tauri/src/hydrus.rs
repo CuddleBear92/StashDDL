@@ -62,6 +62,104 @@ pub struct HydrusClient {
     /// Local file domains new files go into (service keys); empty:
     /// Hydrus's default import domain ("my files").
     pub file_domains: Vec<String>,
+    /// Per tag kind (see `TAG_KINDS`): its namespace and tag services, when
+    /// not the defaults.
+    pub tag_rules: std::collections::BTreeMap<String, TagRule>,
+}
+
+/// How one kind of tag is sent to a client.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TagRule {
+    /// Tag services (keys) it goes to; `None`: the client's tag service;
+    /// empty: not sent.
+    pub services: Option<Vec<String>>,
+    /// Its namespace, when not the usual one.
+    pub namespace: Option<String>,
+}
+
+/// A kind of tag StashDDL sends.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagKind {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Its usual namespace; empty: none, or one that can't be renamed.
+    pub namespace: &'static str,
+    /// Objective enough for a public tag repository (the PTR).
+    pub public: bool,
+    pub example: &'static str,
+}
+
+/// Every kind of tag, in the order Settings lists them.
+pub const TAG_KINDS: &[TagKind] = &[
+    TagKind {
+        id: "creator id",
+        label: "Creator id",
+        namespace: "",
+        public: true,
+        example: "patreon id:43543630",
+    },
+    TagKind {
+        id: "creator",
+        label: "Creator name",
+        namespace: "creator",
+        public: false,
+        example: "creator:some artist",
+    },
+    TagKind {
+        id: "title",
+        label: "Post title",
+        namespace: "title",
+        public: true,
+        example: "title:my comic part 2",
+    },
+    TagKind {
+        id: "post tags",
+        label: "The post's own tags",
+        namespace: "",
+        public: false,
+        example: "comic",
+    },
+    TagKind {
+        id: "filename",
+        label: "Original filename",
+        namespace: "filename",
+        public: false,
+        example: "filename:page 05",
+    },
+    TagKind {
+        id: "page",
+        label: "Page (from the filename)",
+        namespace: "page",
+        public: true,
+        example: "page:5",
+    },
+    TagKind {
+        id: "archive",
+        label: "Archive and path inside it",
+        namespace: "archive",
+        public: false,
+        example: "archive:pack.zip",
+    },
+    TagKind {
+        id: "password",
+        label: "Archive password",
+        namespace: "password hex",
+        public: false,
+        example: "password hex:68756e74657232",
+    },
+    TagKind {
+        id: "extra",
+        label: "A creator's extra tags",
+        namespace: "",
+        public: false,
+        example: "my tag",
+    },
+];
+
+pub fn tag_kind(id: &str) -> Option<&'static TagKind> {
+    TAG_KINDS.iter().find(|k| k.id == id)
 }
 
 impl Default for HydrusClient {
@@ -75,6 +173,7 @@ impl Default for HydrusClient {
             tag_service: String::new(),
             storage_roots: Vec::new(),
             file_domains: Vec::new(),
+            tag_rules: Default::default(),
         }
     }
 }
@@ -141,6 +240,22 @@ impl HydrusSettings {
                 .map(|r| r.trim().to_string())
                 .filter(|r| !r.is_empty())
                 .collect();
+            // Known kinds only; namespaces as Hydrus wants them.
+            c.tag_rules.retain(|k, _| tag_kind(k).is_some());
+            for (k, r) in c.tag_rules.iter_mut() {
+                let kind = tag_kind(k).expect("kept above");
+                r.namespace = r
+                    .namespace
+                    .as_deref()
+                    .map(|n| n.trim().trim_end_matches(':').trim().to_lowercase())
+                    .filter(|n| !kind.namespace.is_empty() && !n.is_empty() && n != kind.namespace);
+                if let Some(v) = &mut r.services {
+                    let mut seen = std::collections::HashSet::new();
+                    v.retain(|s| !s.trim().is_empty() && seen.insert(s.clone()));
+                }
+            }
+            c.tag_rules
+                .retain(|_, r| r.services.is_some() || r.namespace.is_some());
             let mut seen = std::collections::HashSet::new();
             c.file_domains = c
                 .file_domains
@@ -636,15 +751,20 @@ impl Api {
         Ok(())
     }
 
-    pub async fn add_tags(&self, hash: &str, service_key: &str, tags: &[String]) -> Result<()> {
-        if tags.is_empty() {
+    /// Add tags to a file, on several tag services at once.
+    pub async fn add_tags(
+        &self,
+        hash: &str,
+        by_service: &std::collections::BTreeMap<String, Vec<String>>,
+    ) -> Result<()> {
+        if by_service.values().all(Vec::is_empty) {
             return Ok(());
         }
         self.post_json(
             "/add_tags/add_tags",
             &serde_json::json!({
                 "hashes": [hash],
-                "service_keys_to_tags": { service_key: tags },
+                "service_keys_to_tags": by_service,
             }),
         )
         .await

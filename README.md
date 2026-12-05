@@ -279,6 +279,15 @@ a location you choose.
     file on disk still hashes the same. Choosing it shows a dry run first (files, folders and space),
     and *Clean up now…* runs it on demand. The library keeps the record, so the file still counts as
     downloaded and plays from Hydrus; folders left with only link files and the post's `.json` go too.
+  - **Tags**: each kind of tag (creator id, creator name, title, the post's tags, filename,
+    page, archive, password, a creator's extra tags) can get its own namespace and its own tag
+    services per client (Settings → Hydrus → Tag kinds). Only objective kinds (creator id, title,
+    page) can go to a public tag repository, after a confirmation. On a creator's page, *Hydrus
+    tags* adds extra tags to all their files and picks their tag service per client.
+  - **File domains**: when Hydrus has more than one local file domain, each client can choose
+    which ones files go into.
+  - **Finding what Hydrus has**: *Find files it has* looks up files of known posts that aren't
+    downloaded (by hash, else by URL), and counts the ones Hydrus has as downloaded.
   - **Archives**: zip, 7z and rar files are extracted (with the password from the post or the
     site), and the images and videos inside go to Hydrus with the post's tags, notes and URLs, plus
     `archive:<name>`, `archive path:<path inside>` for files in subfolders, and the password as a

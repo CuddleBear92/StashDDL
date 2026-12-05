@@ -255,6 +255,105 @@ fn save_pick(
     Ok(())
 }
 
+/// A client's tag service or tag rules changed: its files get their tags
+/// again (Hydrus keeps the ones sent before; nothing is removed).
+pub fn tag_rules_changed(
+    core: &Core,
+    old: &crate::hydrus::HydrusSettings,
+    new: &crate::hydrus::HydrusSettings,
+) {
+    let Ok(conn) = core.db.conn() else { return };
+    for c in &new.clients {
+        let before = old.clients.iter().find(|o| o.id == c.id);
+        if before.is_some_and(|o| o.tag_service != c.tag_service || o.tag_rules != c.tag_rules) {
+            let _ = conn.execute(
+                "UPDATE hydrus_sync SET meta_version = 0 WHERE client_id = ?1 AND state = 'done'",
+                [&c.id],
+            );
+            core.hydrus.push_wake.notify_one();
+        }
+    }
+}
+
+/// A creator's own tag options for Hydrus.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CreatorTags {
+    /// Client id -> tag service key, over the client's own.
+    pub tag_services: std::collections::BTreeMap<String, String>,
+    /// Added to every file of theirs.
+    pub extra_tags: Vec<String>,
+}
+
+pub fn creator_tags(core: &Core, site: &str, service: &str, creator_id: &str) -> CreatorTags {
+    let Ok(conn) = core.db.conn() else {
+        return CreatorTags::default();
+    };
+    conn.query_row(
+        "SELECT tag_services, extra_tags FROM hydrus_creator_tags WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+        params![site, service, creator_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )
+    .map(|(s, t)| CreatorTags {
+        tag_services: serde_json::from_str(&s).unwrap_or_default(),
+        extra_tags: serde_json::from_str(&t).unwrap_or_default(),
+    })
+    .unwrap_or_default()
+}
+
+/// Save a creator's tag options on each of its linked sites; files already
+/// sent get their tags again.
+pub fn set_creator_tags(
+    core: &Core,
+    site: SiteId,
+    service: &str,
+    creator_id: &str,
+    mut opts: CreatorTags,
+) -> Result<()> {
+    opts.tag_services.retain(|_, v| !v.trim().is_empty());
+    let mut seen = HashSet::new();
+    opts.extra_tags = opts
+        .extra_tags
+        .iter()
+        .filter_map(|t| clean_tag(t))
+        .filter(|t| seen.insert(t.clone()))
+        .collect();
+    let group = core.creator_group(site, service, creator_id)?;
+    let mut conn = core.db.conn()?;
+    let tx = conn.transaction()?;
+    for (s, id) in &group {
+        if opts == CreatorTags::default() {
+            tx.execute(
+                "DELETE FROM hydrus_creator_tags WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                params![s.as_str(), service, id],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO hydrus_creator_tags (site, service, creator_id, tag_services, extra_tags, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(site, service, creator_id) DO UPDATE SET tag_services = excluded.tag_services,
+                   extra_tags = excluded.extra_tags, updated_at = excluded.updated_at",
+                params![
+                    s.as_str(),
+                    service,
+                    id,
+                    serde_json::to_string(&opts.tag_services)?,
+                    serde_json::to_string(&opts.extra_tags)?,
+                    now()
+                ],
+            )?;
+        }
+        tx.execute(
+            "UPDATE hydrus_sync SET meta_version = 0 WHERE state = 'done' AND library_id IN
+               (SELECT id FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3)",
+            params![s.as_str(), service, id],
+        )?;
+    }
+    tx.commit()?;
+    core.hydrus.push_wake.notify_one();
+    Ok(())
+}
+
 /// Set (or with `None`, clear) a creator's own clients, on each of its
 /// linked sites.
 pub fn set_creator_pick(
@@ -865,6 +964,7 @@ pub fn original_post_url(service: &str, creator_id: &str, post_id: &str) -> Opti
 /// - the post's own tags, unnamespaced
 /// - `filename:<name without extension>`
 /// - `page:<n>` when the file name gives one
+#[cfg(test)]
 pub fn tags_for(
     service: &str,
     creator_id: &str,
@@ -872,35 +972,108 @@ pub fn tags_for(
     post: Option<&Post>,
     file_name: &str,
 ) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut add = |t: String| {
+    kinded_tags(service, creator_id, creator_name, post, file_name)
+        .into_iter()
+        .map(|(_, t)| t)
+        .collect()
+}
+
+/// `tags_for`, each with its kind (`crate::hydrus::TAG_KINDS`).
+pub fn kinded_tags(
+    service: &str,
+    creator_id: &str,
+    creator_name: Option<&str>,
+    post: Option<&Post>,
+    file_name: &str,
+) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    let mut add = |kind: &'static str, t: String| {
         if let Some(t) = clean_tag(&t) {
-            if !out.contains(&t) {
-                out.push(t);
+            if !out.iter().any(|x| x.1 == t) {
+                out.push((kind, t));
             }
         }
     };
-    add(format!("{service} id:{creator_id}"));
+    add("creator id", format!("{service} id:{creator_id}"));
     if let Some(name) = creator_name.filter(|n| !n.trim().is_empty() && *n != creator_id) {
-        add(format!("creator:{name}"));
+        add("creator", format!("creator:{name}"));
     }
     if let Some(p) = post {
         if !p.title.trim().is_empty() {
-            add(format!("title:{}", p.title));
+            add("title", format!("title:{}", p.title));
         }
         for t in &p.tags {
             // A site tag that looks namespaced ("art:x") stays as the site
             // wrote it, without becoming a Hydrus namespace.
-            add(t.replace(':', " "));
+            add("post tags", t.replace(':', " "));
         }
     }
     let stem = Path::new(file_name)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(file_name);
-    add(format!("filename:{stem}"));
+    add("filename", format!("filename:{stem}"));
     if let Some(n) = page_from_name(file_name) {
-        add(format!("page:{n}"));
+        add("page", format!("page:{n}"));
+    }
+    out
+}
+
+/// A tag in the namespace the user chose for its kind: `title:x` ->
+/// `name:x`, `archive path:x` -> `zip path:x`.
+fn renamed(kind: &crate::hydrus::TagKind, tag: &str, ns: &str) -> String {
+    let usual = kind.namespace;
+    if usual.is_empty() || ns == usual {
+        return tag.to_string();
+    }
+    if let Some(rest) = tag.strip_prefix(usual) {
+        if rest.starts_with(':') || rest.starts_with(' ') {
+            return format!("{ns}{rest}");
+        }
+    }
+    tag.to_string()
+}
+
+/// Which tag services each tag goes to for a client, by its kind's rule:
+/// the client's (or the creator's) tag service unless the rule says
+/// otherwise. Kinds that aren't objective never go to a tag repository,
+/// whatever the rules say, nor to a service not known to be local.
+fn route_tags(
+    c: &HydrusClient,
+    known: &[crate::hydrus::HydrusService],
+    default_service: &str,
+    tags: &[(&'static str, String)],
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let local = |key: &str| {
+        key == MY_TAGS
+            || known
+                .iter()
+                .any(|s| s.key == key && s.tag_service && !s.tag_repository)
+    };
+    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (kind_id, tag) in tags {
+        let Some(kind) = crate::hydrus::tag_kind(kind_id) else {
+            continue;
+        };
+        let rule = c.tag_rules.get(*kind_id);
+        let tag = match rule.and_then(|r| r.namespace.as_deref()) {
+            Some(ns) => renamed(kind, tag, ns),
+            None => tag.clone(),
+        };
+        let Some(tag) = clean_tag(&tag) else { continue };
+        let services: Vec<String> = match rule.and_then(|r| r.services.clone()) {
+            Some(v) => v,
+            None => vec![default_service.to_string()],
+        };
+        for s in services {
+            if !kind.public && !local(&s) {
+                continue;
+            }
+            let list = out.entry(s).or_default();
+            if !list.contains(&tag) {
+                list.push(tag.clone());
+            }
+        }
     }
     out
 }
@@ -1028,7 +1201,8 @@ struct Extra {
     path: Option<String>,
     /// Its name, for the `filename:` and `page:` tags.
     name: Option<String>,
-    tags: Vec<String>,
+    /// (kind, tag)
+    tags: Vec<(&'static str, String)>,
     notes: Vec<(String, String)>,
 }
 
@@ -1039,8 +1213,10 @@ impl Extra {
     fn with_password(mut self, password: Option<&str>) -> Self {
         if let Some(p) = password.filter(|p| !p.is_empty()) {
             self.notes.push(("password".into(), p.to_string()));
-            self.tags
-                .push(format!("password hex:{}", hex::encode(p.as_bytes())));
+            self.tags.push((
+                "password",
+                format!("password hex:{}", hex::encode(p.as_bytes())),
+            ));
         }
         self
     }
@@ -1138,19 +1314,26 @@ async fn send_one(
         None => None,
     };
     let name = creator_name(core, row, post.as_ref());
-    let mut tags = tags_for(
+    let mut tags = kinded_tags(
         &row.service,
         &row.creator_id,
         name.as_deref(),
         post.as_ref(),
         file_name,
     );
-    for t in extra.tags.iter().filter_map(|t| clean_tag(t)) {
-        if !tags.contains(&t) {
-            tags.push(t);
-        }
-    }
-    api.add_tags(sha, tag_service, &tags).await?;
+    tags.extend(extra.tags.iter().cloned());
+    // The creator's own options: their tag service in this client, and
+    // extra tags.
+    let own = creator_tags(core, &row.site, &row.service, &row.creator_id);
+    tags.extend(own.extra_tags.iter().map(|t| ("extra", t.clone())));
+    let default_service = own
+        .tag_services
+        .get(&c.id)
+        .filter(|s| !s.is_empty())
+        .map(String::as_str)
+        .unwrap_or(tag_service);
+    let by_service = route_tags(c, &core.hydrus.services(&c.id), default_service, &tags);
+    api.add_tags(sha, &by_service).await?;
 
     let mut urls: Vec<String> = Vec::new();
     if let Some(s) = site {
@@ -1837,11 +2020,13 @@ async fn send_archive(
         let mut extra = Extra {
             path: file.map(|f| f.to_string_lossy().into_owned()),
             name: Some(name),
-            tags: vec![format!("archive:{archive_name}")],
+            tags: vec![("archive", format!("archive:{archive_name}"))],
             notes: Vec::new(),
         };
         if m.rel.contains('/') {
-            extra.tags.push(format!("archive path:{}", m.rel));
+            extra
+                .tags
+                .push(("archive", format!("archive path:{}", m.rel)));
         }
         let extra = extra.with_password(password.as_deref());
         match send_one(
@@ -2419,6 +2604,76 @@ mod tests {
     }
 
     #[test]
+    fn tags_follow_the_rules() {
+        use crate::hydrus::{HydrusService, TagRule};
+        let svc = |key: &str, repo: bool| HydrusService {
+            key: key.into(),
+            name: key.into(),
+            kind: if repo { 0 } else { 5 },
+            kind_name: String::new(),
+            tag_service: true,
+            tag_repository: repo,
+            file_domain: false,
+        };
+        let known = vec![svc(MY_TAGS, false), svc("ptr", true), svc("mine2", false)];
+        let mut c = HydrusClient::default();
+        c.tag_rules.insert(
+            "title".into(),
+            TagRule {
+                services: Some(vec![MY_TAGS.into(), "ptr".into()]),
+                namespace: Some("name".into()),
+            },
+        );
+        c.tag_rules.insert(
+            "filename".into(),
+            TagRule {
+                // Not objective: never to the PTR, whatever the rule says.
+                services: Some(vec!["ptr".into(), "mine2".into()]),
+                namespace: None,
+            },
+        );
+        c.tag_rules.insert(
+            "page".into(),
+            TagRule {
+                services: Some(vec![]),
+                namespace: None,
+            },
+        );
+        c.tag_rules.insert(
+            "archive".into(),
+            TagRule {
+                services: None,
+                namespace: Some("zip".into()),
+            },
+        );
+        let tags = vec![
+            ("creator id", "patreon id:1".to_string()),
+            ("title", "title:hello".to_string()),
+            ("filename", "filename:page 05".to_string()),
+            ("page", "page:5".to_string()),
+            ("archive", "archive:a.zip".to_string()),
+            ("archive", "archive path:sub/b.png".to_string()),
+            ("extra", "my tag".to_string()),
+        ];
+        let r = route_tags(&c, &known, MY_TAGS, &tags);
+        assert_eq!(
+            r[MY_TAGS],
+            vec![
+                "patreon id:1",
+                "name:hello",
+                "zip:a.zip",
+                "zip path:sub/b.png",
+                "my tag"
+            ]
+        );
+        assert_eq!(r["ptr"], vec!["name:hello"]);
+        assert_eq!(r["mine2"], vec!["filename:page 05"]);
+        // A service not known to be local gets objective kinds only.
+        let r = route_tags(&HydrusClient::default(), &[], "unknown", &tags);
+        assert_eq!(r["unknown"], vec!["patreon id:1", "title:hello", "page:5"]);
+    }
+
+    #[test]
     fn embeds_get_a_note() {
         let post: Post = serde_json::from_value(serde_json::json!({
             "site": "kemono", "service": "patreon", "creatorId": "1", "creatorName": null,
@@ -2491,7 +2746,7 @@ mod tests {
         assert_eq!(c.nested, vec!["more.7z"]);
         assert_eq!(
             Extra::default().with_password(Some("hunter2")).tags,
-            vec!["password hex:68756e74657232"]
+            vec![("password", "password hex:68756e74657232".to_string())]
         );
     }
 

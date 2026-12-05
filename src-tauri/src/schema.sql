@@ -405,6 +405,19 @@ CREATE TABLE IF NOT EXISTS hydrus_folders (
 -- client ids, [] for none. A creator's pick is saved on each of its linked
 -- sites; a post's pick matches the post on any site (post ids are the
 -- platform's own).
+-- A creator's own tag options for Hydrus (saved on each linked site):
+-- the tag service per client ({client id: service key}) and extra tags
+-- for all their files.
+CREATE TABLE IF NOT EXISTS hydrus_creator_tags (
+    site         TEXT NOT NULL,
+    service      TEXT NOT NULL,
+    creator_id   TEXT NOT NULL,
+    tag_services TEXT NOT NULL DEFAULT '{}',
+    extra_tags   TEXT NOT NULL DEFAULT '[]',
+    updated_at   INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS hydrus_targets (
     site       TEXT NOT NULL,
     service    TEXT NOT NULL,

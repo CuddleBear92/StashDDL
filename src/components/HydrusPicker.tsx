@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, ref, type HydrusClient, type SiteId } from "../lib/api";
+import { api, ref, type CreatorTags, type HydrusClient, type SiteId } from "../lib/api";
 import { notify } from "./Toasts";
 
 /** Client names for ids, or "nowhere". */
@@ -150,5 +150,89 @@ export function CreatorHydrusPicker({ site, service, creatorId }: { site: SiteId
           .catch((e) => notify(String(e), "err"))
       }
     />
+  );
+}
+
+/** The creator page's "Tags ▾": extra tags for all of a creator's files, and
+ * their tag service per client (over the client's own). */
+export function CreatorHydrusTags({ site, service, creatorId }: { site: SiteId; service: string; creatorId: string }) {
+  const qc = useQueryClient();
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const status = useQuery({ queryKey: ["hydrusStatus"], queryFn: api.hydrusStatus, refetchInterval: 60_000 });
+  const key = ["hydrusCreatorTags", site, service, creatorId];
+  const opts = useQuery({ queryKey: key, queryFn: () => api.hydrusCreatorTags(ref(site, service, creatorId)) });
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  const h = settings.data?.hydrus;
+  if (!h || !h.clients.length || !opts.data) return null;
+  const o = opts.data;
+  const save = (next: CreatorTags) =>
+    api
+      .hydrusSetCreatorTags(ref(site, service, creatorId), next)
+      .then(() => qc.invalidateQueries({ queryKey: key }))
+      .catch((e) => notify(String(e), "err"));
+  const set = o.extraTags.length > 0 || Object.keys(o.tagServices).length > 0;
+  const text = draft ?? o.extraTags.join(", ");
+  return (
+    <div className="popover-anchor" ref={box}>
+      <button
+        className={`btn ghost${set ? " active-filter" : ""}`}
+        title={open ? undefined : "Extra Hydrus tags for this creator's files, and their tag service"}
+        onClick={() => setOpen((x) => !x)}
+      >
+        Hydrus tags{o.extraTags.length ? ` (${o.extraTags.length})` : ""} ▾
+      </button>
+      {open && (
+        <div className="popover hydrus-picker hydrus-tags-pop">
+          <label>
+            Extra tags for all their files <span className="muted small">(comma separated)</span>
+            <input
+              value={text}
+              placeholder="e.g. series:my series, western"
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={() => {
+                if (draft === null) return;
+                setDraft(null);
+                void save({ ...o, extraTags: draft.split(/[,\n]/).map((t) => t.trim()).filter(Boolean) });
+              }}
+            />
+          </label>
+          {h.clients.map((c) => {
+            const local = (status.data?.find((s) => s.id === c.id)?.services ?? []).filter((s) => s.tagService && !s.tagRepository);
+            const cur = o.tagServices[c.id] ?? "";
+            return (
+              <label key={c.id}>
+                Tags in {c.name} go to
+                <select
+                  value={cur}
+                  onChange={(e) => {
+                    const next = { ...o.tagServices };
+                    if (e.target.value) next[c.id] = e.target.value;
+                    else delete next[c.id];
+                    void save({ ...o, tagServices: next });
+                  }}
+                >
+                  <option value="">the client's tag service</option>
+                  {local.map((s) => (
+                    <option key={s.key} value={s.key}>
+                      {s.name}
+                    </option>
+                  ))}
+                  {cur && !local.some((s) => s.key === cur) && <option value={cur}>(saved service)</option>}
+                </select>
+              </label>
+            );
+          })}
+          <p className="muted small">Saved on every site this creator is linked on. Files already in Hydrus get their tags again.</p>
+        </div>
+      )}
+    </div>
   );
 }

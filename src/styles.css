@@ -593,3 +593,11 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 }
 .hydrus-creator-row:not(.follow-head):hover { background: var(--bg-2); }
 .bulk-bar { padding: 8px 10px; background: var(--bg-2); border-radius: var(--radius); }
+.hydrus-tag-rules { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.hydrus-tag-rule { display: grid; grid-template-columns: minmax(160px, 220px) 130px 1fr; gap: 10px; align-items: start; }
+.hydrus-tag-rule input.small { width: 120px; }
+@media (max-width: 720px) { .hydrus-tag-rule { grid-template-columns: 1fr; } }
+.hydrus-tag-details summary { cursor: pointer; }
+.hydrus-tag-rule .row { gap: 4px 16px; }
+.hydrus-tags-pop { width: 320px; }
+.hydrus-tags-pop input, .hydrus-tags-pop select { width: 100%; }

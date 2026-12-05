@@ -548,7 +548,8 @@ impl Core {
             crate::proxy::apply(reqwest::Client::builder(), &s.proxy)?.build()?;
         }
         s.hydrus.normalize();
-        let hydrus_changed = s.hydrus != self.settings().hydrus;
+        let old_hydrus = self.settings().hydrus;
+        let hydrus_changed = s.hydrus != old_hydrus;
         s.download_root = storage::portable_relative(&self.dirs, s.download_root.trim());
         if s.download_root.is_empty() {
             s.download_root = storage::default_download_root(&self.dirs);
@@ -566,6 +567,7 @@ impl Core {
         if hydrus_changed {
             self.hydrus.recheck();
             crate::hydrus_push::targets_changed(self);
+            crate::hydrus_push::tag_rules_changed(self, &old_hydrus, &s.hydrus);
         }
         self.dl_wake.notify_one();
         self.sync_wake.notify_one();

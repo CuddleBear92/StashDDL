@@ -3,7 +3,7 @@ import { useUrlState } from "../lib/urlState";
 import { useBackspace } from "../lib/useBackspace";
 import { useGoUp } from "../lib/nav";
 import { Link, useParams } from "react-router-dom";
-import { CreatorHydrusPicker } from "../components/HydrusPicker";
+import { CreatorHydrusPicker, CreatorHydrusTags } from "../components/HydrusPicker";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type CreatorPrefs, type Post, type PostNav } from "../lib/api";
@@ -217,6 +217,7 @@ export function CreatorPage() {
               </button>
             )}
             <CreatorHydrusPicker site={site} service={service} creatorId={creatorId} />
+            <CreatorHydrusTags site={site} service={service} creatorId={creatorId} />
             <SkipMenu
               options={[
                 {
