@@ -15,6 +15,7 @@ mod filters;
 mod health;
 mod http;
 mod hydrus;
+mod hydrus_cleanup;
 mod hydrus_push;
 mod hydrus_store;
 mod links;
@@ -160,6 +161,8 @@ pub fn run() {
             commands::hydrus_recheck,
             commands::hydrus_rebuild_folders,
             commands::hydrus_resend,
+            commands::hydrus_cleanup_preview,
+            commands::hydrus_cleanup_run,
             commands::take_pending_route,
             commands::extract_archive,
             commands::get_settings,

@@ -421,6 +421,8 @@ export interface HydrusSettings {
   alwaysPush: boolean;
   /** A file deleted in Hydrus isn't downloaded again. */
   skipDeleted: boolean;
+  /** "Import then clean up": delete StashDDL's copy once Hydrus has the file. */
+  cleanUp: boolean;
 }
 
 export type HydrusState = "disabled" | "checking" | "online" | "busy" | "offline" | "unauthorized" | "error";
@@ -783,6 +785,25 @@ export interface LocalFile {
   hydrusOnly: boolean;
 }
 
+/** What "import then clean up" would delete now (the dry run). */
+export interface CleanupPlan {
+  files: number;
+  bytes: number;
+  posts: number;
+  sample: string[];
+  /** Target clients that are offline: their files wait. */
+  offline: string[];
+}
+
+export interface CleanupResult {
+  files: number;
+  bytes: number;
+  folders: number;
+  /** Not deleted: Hydrus didn't confirm it, or the file changed. */
+  kept: number;
+  failed: number;
+}
+
 export interface StorageInfo {
   portable: boolean;
   appDir: string;
@@ -943,6 +964,8 @@ export const api = {
   hydrusRecheck: () => invoke<void>("hydrus_recheck"),
   hydrusRebuildFolders: (id: string) => invoke<[number, number]>("hydrus_rebuild_folders", { id }),
   hydrusResend: (id: string) => invoke<void>("hydrus_resend", { id }),
+  hydrusCleanupPreview: () => invoke<CleanupPlan>("hydrus_cleanup_preview"),
+  hydrusCleanupRun: () => invoke<CleanupResult>("hydrus_cleanup_run"),
   relayoutLibrary: (creatorTemplate: string, postTemplate: string, fileTemplate: string) =>
     invoke<MoveProgress>("relayout_library", { creatorTemplate, postTemplate, fileTemplate }),
   clearCache: () => invoke<void>("clear_cache"),

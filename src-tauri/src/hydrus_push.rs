@@ -250,7 +250,7 @@ fn retry_later(core: &Core, client_id: &str, id: i64, error: &str) -> Result<()>
     Ok(())
 }
 
-fn record_states(core: &Core, client_id: &str, states: &[FileState]) -> Result<()> {
+pub(crate) fn record_states(core: &Core, client_id: &str, states: &[FileState]) -> Result<()> {
     let conn = core.db.conn()?;
     let t = now();
     // Lookups by MD5 name unknown files by that MD5: only SHA-256 keys.
@@ -265,6 +265,11 @@ fn record_states(core: &Core, client_id: &str, states: &[FileState]) -> Result<(
     Ok(())
 }
 
+/// Archives wait for archive handling and are neither sent nor cleaned up.
+pub(crate) fn is_archive(path: &str) -> bool {
+    ARCHIVE_EXTS.contains(&ext_of(path).as_str())
+}
+
 fn ext_of(name: &str) -> String {
     Path::new(name)
         .extension()
@@ -273,7 +278,7 @@ fn ext_of(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn sha256_file(path: &str) -> std::io::Result<String> {
+pub(crate) fn sha256_file(path: &str) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut f = std::fs::File::open(path)?;
@@ -811,6 +816,8 @@ async fn learn_folders(core: &Arc<Core>, api: &Api, c: &HydrusClient, hashes: &[
 pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         let mut sessions: HashMap<String, Session> = HashMap::new();
+        let mut sent_since_cleanup = true;
+        let mut last_cleanup = std::time::Instant::now();
         // Let the first status check run before anything is sent.
         tokio::time::sleep(Duration::from_secs(5)).await;
         loop {
@@ -834,6 +841,19 @@ pub fn spawn(core: Arc<Core>) {
                 };
                 if !more {
                     set_activity(&core, &c.id, activity);
+                }
+            }
+            if more {
+                sent_since_cleanup = true;
+            } else if core.settings().hydrus.clean_up && target(&core).is_some() {
+                // Clean up after sending, and hourly for files that were
+                // waiting for an offline client.
+                if sent_since_cleanup || last_cleanup.elapsed() > Duration::from_secs(3600) {
+                    sent_since_cleanup = false;
+                    last_cleanup = std::time::Instant::now();
+                    if let Err(e) = crate::hydrus_cleanup::run(&core).await {
+                        log::warn!("hydrus clean-up: {e}");
+                    }
                 }
             }
             if more {
@@ -1189,6 +1209,32 @@ mod tests {
             crate::hydrus_store::refresh(&core, &c2).unwrap(),
             (folders, 1)
         );
+
+        // Clean-up: only new.png is left on disk that Hydrus has (gone.png
+        // was deleted there, pack.zip isn't sent).
+        let mut s = core.settings();
+        s.download_root = tmp.join("dl").to_string_lossy().into();
+        core.update_settings(s).unwrap();
+        let plan = crate::hydrus_cleanup::preview(&core).unwrap();
+        assert_eq!((plan.files, plan.bytes), (1, 3), "{plan:?}");
+        assert!(plan.sample[0].ends_with("new.png"));
+        // A file that changed since it was sent stays.
+        std::fs::write(tmp.join("dl/new.png"), "changed").unwrap();
+        let r = crate::hydrus_cleanup::run(&core).await.unwrap();
+        assert_eq!((r.files, r.kept), (0, 1));
+        std::fs::write(tmp.join("dl/new.png"), "new").unwrap();
+        let r = crate::hydrus_cleanup::run(&core).await.unwrap();
+        assert_eq!((r.files, r.bytes, r.kept), (1, 3, 0));
+        assert!(!tmp.join("dl/new.png").exists());
+        assert!(tmp.join("dl/gone.png").exists() && tmp.join("dl/pack.zip").exists());
+        // The library still has it.
+        let n: i64 = core
+            .db
+            .conn()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM library_files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 4);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

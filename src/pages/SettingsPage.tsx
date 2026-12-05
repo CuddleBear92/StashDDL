@@ -3,7 +3,7 @@ import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
-import { api, type DiskUsage, type HydrusClient, type HydrusStatus, type MoveProgress, type Settings } from "../lib/api";
+import { api, type CleanupPlan, type DiskUsage, type HydrusClient, type HydrusStatus, type MoveProgress, type Settings } from "../lib/api";
 import { HydrusDot, STATE_LABEL } from "../components/HydrusLights";
 import { useSites } from "../lib/site";
 import { formatBytes, setRemoteThroughApp } from "../lib/media";
@@ -570,6 +570,51 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
     set("hydrus", { ...h, clients, defaultClient: h.defaultClient === c.id ? (clients[0]?.id ?? "") : h.defaultClient });
   };
   const savedIds = new Set((status.data ?? []).map((x) => x.id));
+  const mode = !h.alwaysPush ? "off" : h.cleanUp ? "cleanup" : "keep";
+  const saved = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const savedCleanUp = !!saved.data?.hydrus.alwaysPush && !!saved.data?.hydrus.cleanUp;
+  const planText = (p: CleanupPlan) => {
+    const lines = [
+      p.files
+        ? `${p.files} files in ${p.posts} folders (${formatBytes(p.bytes)}) can be deleted now:\n${p.sample.join("\n")}${p.files > p.sample.length ? "\n…" : ""}`
+        : "Nothing can be deleted yet: files go once they are sent and Hydrus confirms it has them.",
+    ];
+    if (p.offline.length) lines.push(`Offline now (checked again before anything is deleted): ${p.offline.join(", ")}.`);
+    return lines.join("\n\n");
+  };
+  const pickMode = async (m: "off" | "keep" | "cleanup") => {
+    if (m === "cleanup" && !h.cleanUp) {
+      // The dry run first.
+      let plan: CleanupPlan;
+      try {
+        plan = await api.hydrusCleanupPreview();
+      } catch (e) {
+        notify(String(e), "err");
+        return;
+      }
+      const ok = await ask(
+        `Delete StashDDL's copy of files Hydrus has?\n\n${planText(plan)}\n\nFrom now on this runs after files are sent. Save the settings to turn it on.`,
+      );
+      if (!ok) return;
+    }
+    set("hydrus", { ...h, alwaysPush: m !== "off", cleanUp: m === "cleanup" });
+  };
+  const cleanNow = async () => {
+    try {
+      const plan = await api.hydrusCleanupPreview();
+      if (!plan.files) return notify(planText(plan));
+      if (!(await ask(`${planText(plan)}\n\nDelete them now?`))) return;
+      const r = await api.hydrusCleanupRun();
+      notify(
+        `Deleted ${r.files} files (${formatBytes(r.bytes)})` +
+          (r.folders ? `, ${r.folders} empty folders` : "") +
+          (r.kept ? `; kept ${r.kept} Hydrus didn't confirm or that changed` : "") +
+          (r.failed ? `; ${r.failed} couldn't be deleted` : ""),
+      );
+    } catch (e) {
+      notify(String(e), "err");
+    }
+  };
   return (
     <section className="card" id="hydrus">
       <h2>Hydrus Network</h2>
@@ -620,11 +665,27 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
               )}
             </select>
           </label>
-          <label className="check">
-            <input type="checkbox" checked={h.alwaysPush} onChange={(e) => set("hydrus", { ...h, alwaysPush: e.target.checked })} />
-            Send downloaded files to Hydrus (the default client){" "}
-            <span className="muted small">— includes everything already downloaded; archives wait for archive handling</span>
+          <label>
+            Downloaded files{" "}
+            <span className="muted small">(includes everything already downloaded; archives wait for archive handling)</span>
+            <select value={mode} onChange={(e) => void pickMode(e.target.value as typeof mode)}>
+              <option value="off">Keep them in StashDDL only</option>
+              <option value="keep">Send to Hydrus (the default client) and keep them</option>
+              <option value="cleanup">Send to Hydrus, then delete StashDDL's copy</option>
+            </select>
           </label>
+          {mode === "cleanup" && (
+            <p className="muted small">
+              A file is deleted from the download folder only once every client it goes to says it has it (by SHA-256)
+              and the file on disk still matches. The library keeps the post and file, so it still counts as downloaded
+              and plays from Hydrus. Folders left with only link files and the post's .json are removed too.{" "}
+              {savedCleanUp && (
+                <button className="btn small" onClick={() => void cleanNow()}>
+                  Clean up now…
+                </button>
+              )}
+            </p>
+          )}
           <p className="muted small">
             Before a file is downloaded, Hydrus is asked whether it has it (by SHA-256, or MD5 for Gofile). Files it has
             aren't downloaded again: they count as downloaded, play from Hydrus, and still get their tags, URLs and notes.

@@ -360,6 +360,11 @@ const CREATOR_COLS: &str =
     "c.site, c.service, c.id, c.name, c.display_name, c.indexed, c.updated, c.favorited, c.post_count, c.avatar_thumbhash";
 
 impl Core {
+    /// The download folder as an absolute path.
+    pub fn download_root(&self) -> std::path::PathBuf {
+        storage::absolute_root(&self.dirs, &self.settings().download_root)
+    }
+
     pub fn new(
         app: AppHandle<Rt>,
         db: Db,

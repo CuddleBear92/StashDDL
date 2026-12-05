@@ -401,6 +401,27 @@ pub fn hydrus_resend(core: S<'_>, id: String) -> Result<()> {
     Ok(())
 }
 
+/// The dry run for "import then clean up": what would be deleted now.
+#[tauri::command]
+pub async fn hydrus_cleanup_preview(core: S<'_>) -> Result<crate::hydrus_cleanup::CleanupPlan> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::hydrus_cleanup::preview(&core))
+        .await
+        .map_err(|e| crate::error::Error::Other(e.to_string()))?
+}
+
+/// Delete StashDDL's copies of files Hydrus has, now.
+#[tauri::command]
+pub async fn hydrus_cleanup_run(core: S<'_>) -> Result<crate::hydrus_cleanup::CleanupResult> {
+    let core = core.inner().clone();
+    let r = crate::hydrus_cleanup::run(&core).await?;
+    if r.files > 0 {
+        use tauri::Emitter;
+        let _ = core.app.emit("downloads-changed", ());
+    }
+    Ok(r)
+}
+
 /// Check every Hydrus client again now.
 #[tauri::command]
 pub fn hydrus_recheck(core: S<'_>) {

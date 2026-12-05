@@ -247,7 +247,7 @@ a location you choose.
   first). Each client gets a status light in the lower left of the window (online, busy, offline,
   needs access), checked every 30 seconds. Hydrus connections never go through the proxy, and a
   self-signed https certificate is accepted.
-  - **Sending**: with *Send downloaded files to Hydrus* on, every library file goes to the default
+  - **Sending**: with *Downloaded files* set to send to Hydrus, every library file goes to the default
     client. Hydrus is asked first which files it has: new ones are imported (straight from disk when
     Hydrus runs on this computer, uploaded otherwise), files deleted in Hydrus are left alone, and
     files it had already still get the metadata. Tags (to *my tags* or a chosen local tag service):
@@ -256,6 +256,16 @@ a location you choose.
     URL and a `stashddl://` link when Hydrus accepts it. The post text becomes a note such as
     `patreon post`. The queue is the library itself, so while Hydrus is closed files wait and go out
     once it is back. Archives and lower-quality stand-ins wait for later updates.
+  - **Checking first**: before a download, Hydrus is asked whether it has the file (by SHA-256, or
+    MD5 for Gofile). Files it has aren't downloaded; they count as downloaded and still get their
+    metadata. Files deleted in Hydrus aren't downloaded again unless you allow it.
+  - **Cleaning up**: *Send to Hydrus, then delete StashDDL's copy* deletes a file from the download
+    folder once every client it goes to confirms it has it (asked right before deleting) and the
+    file on disk still hashes the same. Choosing it shows a dry run first (files, folders and space),
+    and *Clean up now…* runs it on demand. The library keeps the record, so the file still counts as
+    downloaded and plays from Hydrus; folders left with only link files and the post's `.json` go too.
+  - **In the library**: post tiles and the viewer say when a file is in Hydrus or only in Hydrus,
+    and the Downloaded list filters on *In Hydrus* / *Not in Hydrus*.
   - **Reading from Hydrus's storage**: StashDDL keeps a map of which folder holds each `fXX`
     storage folder (learnt from Hydrus, or from storage folders you enter) and only ever checks the
     paths of files it knows. A file no longer in the download folder plays from Hydrus's copy, also
