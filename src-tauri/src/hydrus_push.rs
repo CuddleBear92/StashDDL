@@ -1481,9 +1481,9 @@ const NOISE_EXTS: &[&str] = &[
     "txt", "url", "nfo", "html", "htm", "md", "ini", "db", "ds_store",
 ];
 
-/// Archives being extracted right now (by library id), so two clients
-/// don't extract the same one at once.
-static EXTRACTING: std::sync::LazyLock<std::sync::Mutex<HashSet<i64>>> =
+/// Archives being extracted right now (by path), so two clients don't
+/// extract the same one at once.
+static EXTRACTING: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
     std::sync::LazyLock::new(Default::default);
 
 /// A file inside an extracted archive.
@@ -1723,11 +1723,11 @@ async fn send_archive(
     } else if let Some(f) = crate::media::extracted_folder_of(core, row.id) {
         Some(f)
     } else {
-        if !EXTRACTING.lock().unwrap().insert(row.id) {
+        if !EXTRACTING.lock().unwrap().insert(row.dest.clone()) {
             return Err(Error::other("being extracted"));
         }
         let r = crate::archives::extract_file(core, row.id, None, None).await;
-        EXTRACTING.lock().unwrap().remove(&row.id);
+        EXTRACTING.lock().unwrap().remove(&row.dest);
         match r {
             Ok(crate::extract::Outcome::Done { dest, .. }) => Some(PathBuf::from(dest)),
             Ok(crate::extract::Outcome::NeedsPassword { .. }) => {
