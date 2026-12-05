@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -130,6 +130,11 @@ impl Db {
             // v12: when a file host says a file was uploaded to it.
             add_typed_column_if_missing(&conn, "downloads", "uploaded", "INTEGER")?;
             add_typed_column_if_missing(&conn, "library_files", "uploaded", "INTEGER")?;
+        }
+        if version < 13 {
+            // v13: when a favorite was first seen (the sites don't say when
+            // it was favorited).
+            add_typed_column_if_missing(&conn, "site_favorites", "first_seen", "INTEGER")?;
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;

@@ -245,6 +245,11 @@ pub struct CreatorSite {
 pub struct FavoriteCreator {
     pub creator: Creator,
     pub followed: bool,
+    /// When StashDDL first saw it in the favorites (the earliest of the
+    /// merged sites'). The sites don't say when something was favorited.
+    pub favorited_at: i64,
+    /// Its place in the site's own favorites list (0 first).
+    pub position: i64,
     /// In the merged list: the same creator on every site that has them
     /// (favorited there or matched by the platform's own ID), this one first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -4192,9 +4197,19 @@ impl Core {
                     .optional()?
                     .unwrap_or_else(|| id.clone()),
             };
+            // The face from the site that updated the creator last (each
+            // site serves the creator's current picture at a fixed address).
+            let fresh = self.freshest_copy(&self.db.conn()?, &service, &members)?;
+            let (avatar_url, avatar_thumbhash) = match fresh {
+                Some(c) => (c.avatar_url, c.avatar_thumbhash),
+                None => (
+                    self.creator_images(site, &service, &id).0,
+                    local.and_then(|c| c.avatar_thumbhash),
+                ),
+            };
             out.push(ManagedCreator {
-                avatar_url: self.creator_images(site, &service, &id).0,
-                avatar_thumbhash: local.and_then(|c| c.avatar_thumbhash),
+                avatar_url,
+                avatar_thumbhash,
                 site,
                 service,
                 creator_id: id,
@@ -4889,17 +4904,33 @@ impl Core {
             {
                 let mut conn = self.db.conn()?;
                 let tx = conn.transaction()?;
+                // When each was first seen, kept across refreshes.
+                let seen: HashMap<(String, String, String, String), i64> = {
+                    let mut st = tx.prepare(
+                        "SELECT kind, service, creator_id, post_id, COALESCE(first_seen, fetched_at)
+                         FROM site_favorites WHERE site = ?1",
+                    )?;
+                    let rows = st.query_map([site.as_str()], |r| {
+                        Ok(((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?), r.get(4)?))
+                    })?;
+                    rows.collect::<std::result::Result<_, _>>()?
+                };
+                let first_seen = |kind: &str, service: &str, creator_id: &str, post_id: &str| {
+                    seen.get(&(kind.into(), service.into(), creator_id.into(), post_id.into()))
+                        .copied()
+                        .unwrap_or_else(now)
+                };
                 tx.execute("DELETE FROM site_favorites WHERE site = ?1", [site.as_str()])?;
                 {
                     let mut st = tx.prepare(
-                        "INSERT OR REPLACE INTO site_favorites (site, kind, service, creator_id, post_id, position, data, fetched_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        "INSERT OR REPLACE INTO site_favorites (site, kind, service, creator_id, post_id, position, data, fetched_at, first_seen)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     )?;
                     for (i, c) in creators.iter().enumerate() {
-                        st.execute(params![site.as_str(), "creator", c.service, c.id, "", i as i64, serde_json::to_string(c)?, now()])?;
+                        st.execute(params![site.as_str(), "creator", c.service, c.id, "", i as i64, serde_json::to_string(c)?, now(), first_seen("creator", &c.service, &c.id, "")])?;
                     }
                     for (i, p) in posts.iter().enumerate() {
-                        st.execute(params![site.as_str(), "post", p.service, p.creator_id, p.id, i as i64, serde_json::to_string(p)?, now()])?;
+                        st.execute(params![site.as_str(), "post", p.service, p.creator_id, p.id, i as i64, serde_json::to_string(p)?, now(), first_seen("post", &p.service, &p.creator_id, &p.id)])?;
                     }
                 }
                 tx.commit()?;
@@ -5010,6 +5041,25 @@ impl Core {
 
     /// Favorited creators from all sites. Followed and blacklisted ones are
     /// left out unless `include_followed`.
+    /// Of the same creator on several sites, the copy the sites updated
+    /// most recently (for the newest picture and name).
+    pub fn freshest_copy(
+        &self,
+        conn: &crate::db::Conn,
+        service: &str,
+        members: &[(SiteId, String)],
+    ) -> Result<Option<Creator>> {
+        let mut best: Option<Creator> = None;
+        for (s, cid) in members {
+            if let Some(c) = self.local_creator_on(conn, *s, service, cid)? {
+                if best.as_ref().is_none_or(|b| c.updated > b.updated) {
+                    best = Some(c);
+                }
+            }
+        }
+        Ok(best)
+    }
+
     pub fn favorite_creator_list(
         &self,
         site: Option<SiteId>,
@@ -5017,14 +5067,20 @@ impl Core {
     ) -> Result<Vec<FavoriteCreator>> {
         let conn = self.db.conn()?;
         let mut st = conn.prepare(
-            "SELECT site, data FROM site_favorites WHERE kind = 'creator' AND (?1 IS NULL OR site = ?1) ORDER BY site, position",
+            "SELECT site, data, COALESCE(first_seen, fetched_at), position FROM site_favorites
+             WHERE kind = 'creator' AND (?1 IS NULL OR site = ?1) ORDER BY site, position",
         )?;
         let rows = st.query_map([site.map(|s| s.as_str())], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (site_s, data) = row?;
+            let (site_s, data, favorited_at, position) = row?;
             let Ok(site) = SiteId::parse(&site_s) else {
                 continue;
             };
@@ -5048,6 +5104,8 @@ impl Core {
             out.push(FavoriteCreator {
                 creator: c,
                 followed,
+                favorited_at,
+                position,
                 sites: Vec::new(),
             });
         }
@@ -5060,6 +5118,15 @@ impl Core {
     /// any of their sites counts as followed.
     pub fn merged_favorite_creators(&self, include_followed: bool) -> Result<Vec<FavoriteCreator>> {
         let favs = self.favorite_creator_list(None, true)?;
+        let favs_by_key: Vec<((SiteId, String, String), i64)> = favs
+            .iter()
+            .map(|f| {
+                (
+                    (f.creator.site, f.creator.service.clone(), f.creator.id.clone()),
+                    f.favorited_at,
+                )
+            })
+            .collect();
         let favorited: HashSet<(SiteId, String, String)> = favs
             .iter()
             .map(|f| {
@@ -5112,6 +5179,18 @@ impl Core {
             f.followed = sites.iter().any(|m| m.followed);
             if f.followed && !include_followed {
                 continue;
+            }
+            let members: Vec<(SiteId, String)> =
+                sites.iter().map(|m| (m.site, m.creator_id.clone())).collect();
+            if let Some(fresh) = self.freshest_copy(&conn, &service, &members)? {
+                f.creator.avatar_url = fresh.avatar_url;
+                f.creator.avatar_thumbhash = fresh.avatar_thumbhash;
+                f.creator.updated = f.creator.updated.max(fresh.updated);
+            }
+            for other in &favs_by_key {
+                if sites.iter().any(|m| m.site == other.0 .0 && m.creator_id == other.0 .2) && other.0 .1 == service {
+                    f.favorited_at = f.favorited_at.min(other.1);
+                }
             }
             f.sites = sites;
             out.push(f);

@@ -7,6 +7,7 @@ import { api, ref, type CrossImport, type FavoriteCreator, type Post, type SiteI
 import { useTauriEvent } from "../lib/events";
 import { formatRelative } from "../lib/media";
 import { useSites } from "../lib/site";
+import { usePersistent } from "../lib/usePersistent";
 import { Thumb } from "./Thumb";
 import { PostCard } from "./PostCard";
 import { notify } from "./Toasts";
@@ -81,7 +82,31 @@ export function FavoritesView() {
   const label = (id: string) => sites.data?.find((s) => s.id === id)?.label ?? id;
   const st = status.data ?? [];
   const loggedIn = st.filter((s) => s.loggedIn);
-  const favCreators = creators.data ?? [];
+  // Filter and order of the favorite creators (kept between visits).
+  const [favQ, setFavQ] = useState("");
+  const [favSort, setFavSort] = usePersistent("favoritesSort", "updated");
+  const favCreators = useMemo(() => {
+    const words = favQ.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = (creators.data ?? []).filter((f) => {
+      if (!words.length) return true;
+      const c = f.creator;
+      const hay = `${c.displayName ?? ""} ${c.name} ${c.id} ${c.service}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    });
+    const name = (f: FavoriteCreator) => (f.creator.displayName || f.creator.name).toLowerCase();
+    const by: Record<string, (a: FavoriteCreator, b: FavoriteCreator) => number> = {
+      updated: (a, b) => b.creator.updated - a.creator.updated,
+      favorited: (a, b) => b.favoritedAt - a.favoritedAt || a.position - b.position,
+      name: (a, b) => name(a).localeCompare(name(b)),
+      popular: (a, b) => b.creator.favorited - a.creator.favorited,
+      posts: (a, b) => (b.creator.postCount ?? -1) - (a.creator.postCount ?? -1),
+    };
+    // "site": the sites' own order, as read.
+    if (favSort === "site") return list;
+    const cmp = by[favSort] ?? by.updated;
+    return [...list].sort((a, b) => cmp(a, b) || name(a).localeCompare(name(b)));
+  }, [creators.data, favQ, favSort]);
+  const unfollowedCount = creators.data?.length ?? 0;
   // The same post favorited on several sites shows once (its most
   // downloaded copy).
   const favPosts = useMemo(() => {
@@ -141,7 +166,7 @@ export function FavoritesView() {
 
       <div className="tabs">
         <button className={tab === "creators" ? "active" : ""} onClick={() => setTab("creators")}>
-          Favorite creators ({favCreators.length} not followed)
+          Favorite creators ({unfollowedCount} not followed)
         </button>
         <button className={tab === "posts" ? "active" : ""} onClick={() => setTab("posts")}>
           Favorite posts{posts.data ? ` (${favPosts.length})` : ""}
@@ -153,10 +178,10 @@ export function FavoritesView() {
           <div className="row gap wrap">
             <button
               className="btn primary"
-              disabled={favCreators.length === 0 || act.isPending}
+              disabled={unfollowedCount === 0 || act.isPending}
               onClick={async () =>
                 await ask(
-                  `Follow all ${favCreators.length} favorite creators${backfill ? " and download everything they've posted" : ""}?`,
+                  `Follow all ${unfollowedCount} favorite creators${backfill ? " and download everything they've posted" : ""}?`,
                 ) &&
                 act.mutate(async () => {
                   const n = await api.followAllFavorites(backfill);
@@ -220,9 +245,43 @@ export function FavoritesView() {
               )}
             </div>
           )}
+          {unfollowedCount > 0 && (
+            <div className="toolbar">
+              <span className="search-wrap">
+                <input
+                  className={`search${favQ ? " has-value active-filter" : ""}`}
+                  placeholder="🔍 Filter by name or id…"
+                  value={favQ}
+                  onChange={(e) => setFavQ(e.target.value)}
+                />
+                {favQ && (
+                  <button type="button" className="icon-btn search-clear" title="Clear the filter" onClick={() => setFavQ("")}>
+                    ✕
+                  </button>
+                )}
+              </span>
+              <select value={favSort} onChange={(e) => setFavSort(e.target.value)} title="Order">
+                <option value="updated">Recently updated</option>
+                <option value="favorited">Recently favorited</option>
+                <option value="site">The sites' order</option>
+                <option value="name">Name</option>
+                <option value="popular">Most favorited</option>
+                <option value="posts">Most posts</option>
+              </select>
+              {favQ && (
+                <span className="muted small">
+                  {favCreators.length} of {unfollowedCount}
+                </span>
+              )}
+            </div>
+          )}
           {creators.data && favCreators.length === 0 && (
             <div className="empty">
-              {loggedIn.length ? "Every favorite creator is already followed." : "No favorites read yet."}
+              {favQ
+                ? "No favorite creators match."
+                : loggedIn.length
+                  ? "Every favorite creator is already followed."
+                  : "No favorites read yet."}
             </div>
           )}
           <div className="fav-list">
@@ -256,6 +315,7 @@ export function FavoritesView() {
                           </span>
                         ))}
                         {c.postCount != null && <> · {c.postCount} posts</>}
+                        {c.updated > 0 && <> · updated {formatRelative(c.updated)}</>}
                       </div>
                     </span>
                   </Link>

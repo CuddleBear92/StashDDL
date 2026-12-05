@@ -511,6 +511,10 @@ export interface FavoriteCreator {
   creator: Creator;
   /** Followed on any of `sites`. */
   followed: boolean;
+  /** When StashDDL first saw it in the favorites (the sites don't say when it was favorited). */
+  favoritedAt: number;
+  /** Its place in the site's own favorites list. */
+  position: number;
   /** The same creator on every site that has them, this one first. */
   sites?: CreatorSite[];
 }

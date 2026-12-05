@@ -100,15 +100,21 @@ export function App() {
 }
 
 /** A sidebar link back to the last place visited in its section, with its
- * search, filters and scroll position. */
-function MemLink({ section, to, children }: { section: string; to: string; children: React.ReactNode }) {
+ * search, filters and scroll position. With `fresh`, clicking it while that
+ * page is open starts it over (first tab, no filters, at the top). */
+function MemLink({ section, to, fresh, children }: { section: string; to: string; fresh?: boolean; children: React.ReactNode }) {
   const nav = useNavigate();
+  const location = useLocation();
   return (
     <NavLink
       to={to}
       onClick={(e) => {
         if (e.ctrlKey || e.metaKey || e.shiftKey) return;
         e.preventDefault();
+        if (fresh && location.pathname === to) {
+          nav(to);
+          return;
+        }
         const p = place(section, to);
         reopen(nav, p.path, p.state);
       }}
@@ -161,8 +167,12 @@ function Sidebar() {
       <MemLink section={`browse:${site}`} to={`/browse/${site}`}>Creators</MemLink>
       <MemLink section={`feed:${site}`} to={`/feed/${site}`}>Posts</MemLink>
       <div className="nav-group">Library</div>
-      <MemLink section="page:/library" to="/library">Downloaded</MemLink>
-      <MemLink section="page:/following" to="/following">My creators</MemLink>
+      <MemLink section="page:/library" to="/library" fresh>
+        Downloaded
+      </MemLink>
+      <MemLink section="page:/following" to="/following" fresh>
+        My creators
+      </MemLink>
       <NavLink to="/downloads">
         Downloads
         {pending > 0 && <span className="count">{pending}</span>}
