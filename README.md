@@ -253,7 +253,9 @@ a location you choose.
     files it had already still get the metadata. Tags (to *my tags* or a chosen local tag service):
     `<service> id:<creator id>`, `creator:`, `title:`, the post's tags, `filename:` and `page:`
     (only from the file name). URLs: the mirror post, the original post (patreon.com etc.), the file
-    URL and a `stashddl://` link when Hydrus accepts it. The post text becomes a note such as
+    URL and a `stashddl://` link. If Hydrus refuses that scheme, an
+    `http://127.0.0.1:47264/open/post/…` link goes instead: StashDDL answers on that port (from
+    then on, while it runs) and opens the post. The post text becomes a note such as
     `patreon post`. The queue is the library itself, so while Hydrus is closed files wait and go out
     once it is back. Archives and lower-quality stand-ins wait for later updates.
   - **Which client**: a post's own pick (on its page) comes first, then its creator's (on the

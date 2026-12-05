@@ -1419,8 +1419,8 @@ async fn send_one(
     urls.dedup();
     let app_link =
         site.map(|s| crate::deeplink::post_link(s, &row.service, &row.creator_id, &row.post_id));
-    match (&app_link, session.no_app_links) {
-        (Some(link), false) => {
+    match app_link {
+        Some(link) if !session.no_app_links => {
             let mut all = urls.clone();
             all.push(link.clone());
             match api.associate_urls(sha, &all).await {
@@ -1430,14 +1430,21 @@ async fn send_one(
                     message,
                     ..
                 }) => {
+                    // Its http stand-in instead, served by StashDDL itself.
                     log::info!("hydrus {}: no stashddl:// links ({message})", c.name);
                     session.no_app_links = true;
+                    crate::deeplink::want_http_links(&core.app, &core.db);
+                    urls.extend(crate::deeplink::http_link(&link));
                     api.associate_urls(sha, &urls).await?;
                 }
                 Err(e) => return Err(e),
             }
         }
-        _ => api.associate_urls(sha, &urls).await?,
+        Some(link) => {
+            urls.extend(crate::deeplink::http_link(&link));
+            api.associate_urls(sha, &urls).await?
+        }
+        None => api.associate_urls(sha, &urls).await?,
     }
     let mut notes = notes_for(&row.service, post.as_ref());
     for (k, v) in &extra.notes {
@@ -3405,6 +3412,12 @@ mod tests {
         assert!(urls
             .iter()
             .any(|u| u.contains("https://www.patreon.com/posts/7") && !u.contains("stashddl://")));
+        // Its http stand-in instead, from then on.
+        let stand_in = format!("127.0.0.1:{}/open/post/", crate::deeplink::HTTP_PORT);
+        assert!(urls
+            .iter()
+            .filter(|u| !u.contains("stashddl://"))
+            .all(|u| u.contains(&stand_in)));
         let notes = calls("/add_notes/set_notes");
         assert!(notes[0].contains("patreon post") && notes[0].contains("Post text"));
         // Dates: only ones older than Hydrus has. had.png's patreon.com time

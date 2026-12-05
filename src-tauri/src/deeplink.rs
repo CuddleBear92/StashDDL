@@ -79,6 +79,107 @@ pub fn route(url: &str) -> Option<String> {
     }
 }
 
+// ---- the http stand-in ---------------------------------------------------------
+
+/// The fixed loopback port of the http stand-in for `stashddl://` links,
+/// for programs that won't take a custom scheme (Hydrus, if it refuses
+/// one). Fixed, so links stored elsewhere keep working after a restart.
+pub const HTTP_PORT: u16 = 47264;
+/// Settings key: the stand-in was needed once, so it's served from then on.
+const HTTP_LINKS_KEY: &str = "http_app_links";
+
+/// `http://127.0.0.1:<port>/open/post/…` for a `stashddl://post/…` link.
+pub fn http_link(link: &str) -> Option<String> {
+    let rest = link.strip_prefix(&format!("{SCHEME}://"))?;
+    Some(format!("http://127.0.0.1:{HTTP_PORT}/open/{rest}"))
+}
+
+/// The app route for a stand-in link's path (`/open/post/…`).
+fn http_route(path: &str) -> Option<String> {
+    route(&format!("{SCHEME}://{}", path.strip_prefix("/open/")?))
+}
+
+/// Serve the stand-in links from now on (and at later starts).
+pub fn want_http_links(app: &tauri::AppHandle<Rt>, db: &crate::db::Db) {
+    if db.get_setting(HTTP_LINKS_KEY).ok().flatten().is_none() {
+        let _ = db.set_setting(HTTP_LINKS_KEY, "1");
+    }
+    serve_http_links(app.clone());
+}
+
+/// At start: serve the stand-in links if they were ever handed out.
+pub fn start(app: &tauri::AppHandle<Rt>, db: &crate::db::Db) {
+    if db.get_setting(HTTP_LINKS_KEY).ok().flatten().is_some() {
+        serve_http_links(app.clone());
+    }
+}
+
+fn serve_http_links(app: tauri::AppHandle<Rt>) {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let listener = match tokio::net::TcpListener::bind(("127.0.0.1", HTTP_PORT)).await {
+            Ok(l) => l,
+            Err(e) => {
+                log::warn!("app links: port {HTTP_PORT} is taken ({e}); http app links won't open");
+                return;
+            }
+        };
+        log::info!("app links on http://127.0.0.1:{HTTP_PORT}/open/");
+        loop {
+            let Ok((sock, _)) = listener.accept().await else {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                continue;
+            };
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(r) = answer(sock).await {
+                    handle(&app, &[format!("{SCHEME}://{}", r)]);
+                }
+            });
+        }
+    });
+}
+
+/// Answer one request; the link to open, if it was a valid one.
+async fn answer(sock: tokio::net::TcpStream) -> Option<String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let (rd, mut w) = sock.into_split();
+    let mut rd = BufReader::new(rd).take(16 * 1024);
+    let mut line = String::new();
+    rd.read_line(&mut line).await.ok()?;
+    // Skip the headers.
+    loop {
+        let mut h = String::new();
+        if rd.read_line(&mut h).await.ok()? == 0 || h.trim().is_empty() {
+            break;
+        }
+    }
+    let mut parts = line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
+    let ok = method == "GET" && http_route(path).is_some();
+    let (status, body) = if ok {
+        ("200 OK", "<!doctype html><meta charset=utf-8><title>StashDDL</title>\
+             <p style=\"font:16px system-ui;margin:2em\">Opened in StashDDL. You can close this tab.</p>")
+    } else {
+        ("404 Not Found", "Not a StashDDL link.")
+    };
+    let _ = w
+        .write_all(
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
+                 Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await;
+    ok.then(|| path.strip_prefix("/open/").map(str::to_string)).flatten()
+}
+
 /// Open the links in the app window (from a link click or a second launch).
 pub fn handle(app: &tauri::AppHandle<Rt>, urls: &[String]) {
     let Some(r) = urls.iter().find_map(|u| route(u)) else {
@@ -159,6 +260,41 @@ pub fn write_link_file_renamed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_links_stand_in_for_app_links() {
+        let l = post_link(SiteId::Kemono, "patreon", "123", "a b");
+        let h = http_link(&l).unwrap();
+        assert_eq!(h, format!("http://127.0.0.1:{HTTP_PORT}/open/post/kemono/patreon/123/a%20b"));
+        let path = h.split_once(&HTTP_PORT.to_string()).unwrap().1;
+        assert_eq!(http_route(path), route(&l));
+        assert_eq!(http_route("/open/post/kemono/patreon"), None);
+        assert_eq!(http_route("/favicon.ico"), None);
+    }
+
+    #[tokio::test]
+    async fn http_links_answer_and_open() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let get = |path: &'static str| async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            c.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).await.unwrap();
+            out
+        };
+        let client = tokio::spawn(get("/open/creator/kemono/patreon/9"));
+        let (sock, _) = l.accept().await.unwrap();
+        assert_eq!(answer(sock).await.as_deref(), Some("creator/kemono/patreon/9"));
+        assert!(client.await.unwrap().starts_with("HTTP/1.1 200 OK"));
+        let client = tokio::spawn(get("/elsewhere"));
+        let (sock, _) = l.accept().await.unwrap();
+        assert_eq!(answer(sock).await, None);
+        assert!(client.await.unwrap().starts_with("HTTP/1.1 404"));
+    }
 
     #[test]
     fn links_round_trip_to_routes() {

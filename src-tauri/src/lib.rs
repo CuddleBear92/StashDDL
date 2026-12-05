@@ -126,6 +126,7 @@ pub fn run() {
 
             let media_base = tauri::async_runtime::block_on(media::start(core.clone()))?;
             let _ = core.media_base.set(media_base);
+            deeplink::start(app.handle(), &core.db);
 
             download::spawn_supervisor(core.clone());
             mirrors::spawn(core.clone());
