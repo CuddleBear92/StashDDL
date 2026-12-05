@@ -1510,8 +1510,9 @@ fn domain_of(url: &str) -> Option<String> {
 }
 
 /// The earliest date StashDDL knows for a file on each web domain: the
-/// source service's publish date (and its earlier versions'), and when
-/// each mirror added it, over every post the file is in.
+/// source service's publish date (and its earlier versions'), when each
+/// mirror added it, over every post the file is in, and when file hosts
+/// say it was uploaded to them.
 fn dates_for(
     core: &Core,
     row: &Row,
@@ -1573,6 +1574,29 @@ fn dates_for(
             add(source.clone(), r.edited);
             add(mirror.clone(), r.added);
         }
+    }
+    // When file hosts say they got the file.
+    let uploads: Vec<(String, i64)> = core
+        .db
+        .conn()
+        .ok()
+        .and_then(|conn| {
+            let mut st = conn
+                .prepare_cached(
+                    "SELECT url, uploaded FROM library_files
+                     WHERE sha256 = ?1 AND uploaded IS NOT NULL LIMIT 20",
+                )
+                .ok()?;
+            let rows = st
+                .query_map([sha], |r| Ok((r.get(0)?, r.get(1)?)))
+                .ok()?
+                .flatten()
+                .collect();
+            Some(rows)
+        })
+        .unwrap_or_default();
+    for (url, t) in uploads {
+        add(domain_of(&url), t);
     }
     out
 }
@@ -3304,6 +3328,54 @@ mod tests {
             }
         });
         Fake { log, url, have }
+    }
+
+    #[test]
+    fn host_upload_dates_count() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-hydrus-up-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let core = Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            crate::settings::Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        );
+        let conn = core.db.conn().unwrap();
+        for (post, url, up) in [
+            ("7", "https://gofile.io/d/AbC#f1", Some(1_650_000_000i64)),
+            ("8", "https://www.mediafire.com/file/k", Some(1_640_000_000)),
+            ("9", "https://kemono.su/data/x.png", None),
+        ] {
+            conn.execute(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, uploaded)
+                 VALUES ('kemono', 'patreon', '42', ?1, ?2, ?1, 'x.png', 'abc', 1, 0, ?3)",
+                params![post, url, up],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let row = Row {
+            id: 1,
+            site: "kemono".into(),
+            service: "patreon".into(),
+            creator_id: "42".into(),
+            post_id: "7".into(),
+            url: "https://gofile.io/d/AbC#f1".into(),
+            dest: String::new(),
+            name: "x.png".into(),
+            sha256: Some("abc".into()),
+        };
+        let dates = dates_for(&core, &row, "abc", None);
+        assert_eq!(dates.get("gofile.io"), Some(&1_650_000_000));
+        assert_eq!(dates.get("mediafire.com"), Some(&1_640_000_000));
+        assert_eq!(dates.get("kemono.su"), None);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test]

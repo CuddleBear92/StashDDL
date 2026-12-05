@@ -156,6 +156,7 @@ fn parse_file(http: &Http, site: SiteId, a: &Value) -> Option<MediaFile> {
         thumbhash: s(a, "previewThumbhash"),
         sha256: Some(sha),
         md5: None,
+        uploaded: None,
         size,
         width: i(a, "width"),
         height: i(a, "height"),

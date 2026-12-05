@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -126,6 +126,11 @@ impl Db {
                 [],
             )?;
         }
+        if version < 12 {
+            // v12: when a file host says a file was uploaded to it.
+            add_typed_column_if_missing(&conn, "downloads", "uploaded", "INTEGER")?;
+            add_typed_column_if_missing(&conn, "library_files", "uploaded", "INTEGER")?;
+        }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         }
@@ -189,13 +194,17 @@ impl Db {
 /// `ALTER TABLE … ADD COLUMN` (TEXT) unless the column already exists, so
 /// migrations are safe to re-run.
 fn add_column_if_missing(conn: &Conn, table: &str, column: &str) -> Result<()> {
+    add_typed_column_if_missing(conn, table, column, "TEXT")
+}
+
+fn add_typed_column_if_missing(conn: &Conn, table: &str, column: &str, ty: &str) -> Result<()> {
     let exists = conn
         .prepare(&format!(
             "SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"
         ))?
         .exists([column])?;
     if !exists {
-        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"))?;
     }
     Ok(())
 }

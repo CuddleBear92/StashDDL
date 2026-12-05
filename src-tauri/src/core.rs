@@ -2076,11 +2076,11 @@ impl Core {
             params![download_id, format!("Same file as “{shown}”, already in this post; not kept twice."), size, now()],
         )?;
         conn.execute(
-            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, md5)
-             SELECT site, service, creator_id, post_id, url, ?2, name, sha256, ?3, ?4, md5 FROM downloads WHERE id = ?1
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, md5, uploaded)
+             SELECT site, service, creator_id, post_id, url, ?2, name, sha256, ?3, ?4, md5, uploaded FROM downloads WHERE id = ?1
              ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
                dest = excluded.dest, sha256 = excluded.sha256, size = excluded.size, completed_at = excluded.completed_at,
-               md5 = COALESCE(excluded.md5, md5)",
+               md5 = COALESCE(excluded.md5, md5), uploaded = COALESCE(excluded.uploaded, uploaded)",
             params![download_id, existing, size, now()],
         )?;
         drop(conn);
@@ -2701,8 +2701,8 @@ impl Core {
             let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO downloads
                    (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, sha256, total_bytes,
-                    status, priority, created_at, updated_at, fallbacks, md5)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15, ?16)",
+                    status, priority, created_at, updated_at, fallbacks, md5, uploaded)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15, ?16, ?17)",
             )?;
             // An existing entry for this file: retry it unless it's running,
             // waiting, or genuinely done (file still on disk).
@@ -2748,13 +2748,14 @@ impl Core {
                     (!f.alternates.is_empty())
                         .then(|| serde_json::to_string(&f.alternates).unwrap_or_default()),
                     f.md5,
+                    f.uploaded,
                 ])?;
                 if on_disk {
                     tx.execute(
                         "INSERT OR IGNORE INTO library_files
-                           (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                        params![post.site.as_str(), post.service, post.creator_id, post.id, f.url, dest_s, f.name, f.sha256, f.size, now()],
+                           (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, uploaded)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        params![post.site.as_str(), post.service, post.creator_id, post.id, f.url, dest_s, f.name, f.sha256, f.size, now(), f.uploaded],
                     )?;
                 } else if inserted > 0 {
                     added += 1;
@@ -2808,8 +2809,8 @@ impl Core {
         let mut insert = conn.prepare_cached(
             "INSERT OR IGNORE INTO downloads
                (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, sha256, total_bytes,
-                status, priority, created_at, updated_at, revision, md5)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?13, ?13, ?14, ?15)",
+                status, priority, created_at, updated_at, revision, md5, uploaded)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?13, ?13, ?14, ?15, ?16)",
         )?;
         let mut requeue = conn.prepare_cached(
             "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0, error = NULL,
@@ -2848,6 +2849,7 @@ impl Core {
                     now(),
                     r.id,
                     f.md5,
+                    f.uploaded,
                 ])?;
                 added += if n > 0 {
                     n
@@ -3442,13 +3444,13 @@ impl Core {
         self.hydrus.push_wake.notify_one();
         let conn = self.db.conn()?;
         conn.execute(
-            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, quality, original_url, revision, md5)
-             SELECT site, service, creator_id, post_id, url, dest, name, sha256, total_bytes, ?2, quality, original_url, revision, md5
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, quality, original_url, revision, md5, uploaded)
+             SELECT site, service, creator_id, post_id, url, dest, name, sha256, total_bytes, ?2, quality, original_url, revision, md5, uploaded
              FROM downloads WHERE id = ?1
              ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
                dest = excluded.dest, name = excluded.name, sha256 = excluded.sha256, size = excluded.size,
                completed_at = excluded.completed_at, quality = excluded.quality, original_url = excluded.original_url,
-               revision = excluded.revision, md5 = excluded.md5",
+               revision = excluded.revision, md5 = excluded.md5, uploaded = excluded.uploaded",
             params![download_id, now()],
         )?;
         let row: Option<(String, String, String, String, String, Option<String>)> = conn
@@ -5457,6 +5459,7 @@ mod favorites_tests {
             thumbhash: None,
             sha256: None,
             md5: None,
+            uploaded: None,
             size: Some(1000),
             width: None,
             height: None,
@@ -5735,6 +5738,7 @@ pub(crate) fn merge_external_files(p: &mut Post, found: Vec<crate::external::Ext
             thumbhash: None,
             sha256: f.sha256,
             md5: f.md5,
+            uploaded: f.uploaded,
             size: f.size,
             width: None,
             height: None,

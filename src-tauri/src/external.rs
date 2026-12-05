@@ -134,6 +134,33 @@ pub struct ExtFile {
     /// The file's MD5, when the host gives one (Gofile).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub md5: Option<String>,
+    /// When the file was uploaded to the host, if it says (unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded: Option<i64>,
+}
+
+/// A host's date: unix seconds or milliseconds, as a number or a string, or
+/// an ISO 8601 / `YYYY-MM-DD HH:MM:SS` (UTC) time.
+pub fn date_value(v: &Value) -> Option<i64> {
+    let t = match v {
+        Value::Number(n) => n.as_i64()?,
+        Value::String(s) => {
+            let s = s.trim();
+            if let Ok(n) = s.parse::<i64>() {
+                n
+            } else if let Ok(d) = chrono::DateTime::parse_from_rfc3339(s) {
+                d.timestamp()
+            } else {
+                chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S")
+                    .ok()?
+                    .and_utc()
+                    .timestamp()
+            }
+        }
+        _ => return None,
+    };
+    let t = if t > 100_000_000_000 { t / 1000 } else { t };
+    (t > 0).then_some(t)
 }
 
 static HREF: LazyLock<Regex> =
@@ -459,6 +486,7 @@ async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec
                 host,
                 sha256: None,
                 md5: None,
+                uploaded: None,
             }]
         }
         _ => {
@@ -470,6 +498,7 @@ async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec
                 host,
                 sha256: None,
                 md5: None,
+                uploaded: None,
             }]
         }
     };
@@ -896,6 +925,7 @@ fn gofile_file(code: &str, f: &Value) -> Option<ExtFile> {
         host: Host::Gofile,
         sha256: None,
         md5: md5_hex(&f["md5"]),
+        uploaded: date_value(&f["createTime"]),
     })
 }
 
@@ -1244,6 +1274,7 @@ fn gdrive_folder<'a>(
                     host: Host::GoogleDrive,
                     sha256: None,
                     md5: None,
+                    uploaded: None,
                 });
             }
         }
@@ -1291,6 +1322,7 @@ async fn pixeldrain_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
                         host: Host::Pixeldrain,
                         sha256: sha256_hex(&f["hash_sha256"]),
                         md5: None,
+                        uploaded: date_value(&f["date_upload"]),
                     })
                 })
                 .collect()
@@ -1330,6 +1362,7 @@ async fn pixeldrain_file(http: &Http, link: &str) -> Result<ExtFile> {
         host: Host::Pixeldrain,
         sha256: sha256_hex(&f["hash_sha256"]),
         md5: None,
+        uploaded: date_value(&f["date_upload"]),
     })
 }
 
@@ -1490,6 +1523,7 @@ async fn mega_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
             host: Host::Mega,
             sha256: None,
             md5: None,
+            uploaded: n.created_at().map(|d| d.timestamp()),
         });
         if out.len() >= 1000 {
             break;
@@ -1829,6 +1863,7 @@ mod tests {
             host,
             sha256: None,
             md5: None,
+            uploaded: None,
         };
         let out = dedupe(vec![
             f("https://mega.nz/file/a#b", Some(100), Host::Mega),
@@ -1996,7 +2031,7 @@ mod tests {
             r#"{"type":"folder","id":"uuid-1","code":"AbC123","children":{
                 "f2":{"id":"f2","type":"file","name":"b.zip","size":20,"link":"https://store1.gofile.io/download/web/f2/b.zip"},
                 "d1":{"id":"d1","type":"folder","name":"Extras"},
-                "f1":{"id":"f1","type":"file","name":"a.mp4","size":10}}}"#,
+                "f1":{"id":"f1","type":"file","name":"a.mp4","size":10,"createTime":1700000000}}}"#,
         )
         .unwrap();
         let kids = gofile_kids(&data);
@@ -2005,10 +2040,25 @@ mod tests {
         let f = gofile_file("AbC123", &kids[1]).unwrap();
         assert_eq!(f.url, "https://gofile.io/d/AbC123#f1");
         assert_eq!((f.name.as_str(), f.size), ("a.mp4", Some(10)));
+        assert_eq!(f.uploaded, Some(1_700_000_000));
         assert_eq!(
             gofile_parts(&f.url),
             Some(("AbC123".to_string(), Some("f1".to_string())))
         );
+    }
+
+    #[test]
+    fn host_dates() {
+        use super::date_value;
+        let t = Some(1_700_000_000);
+        assert_eq!(date_value(&serde_json::json!(1_700_000_000)), t);
+        assert_eq!(date_value(&serde_json::json!(1_700_000_000_123i64)), t);
+        assert_eq!(date_value(&serde_json::json!("1700000000")), t);
+        assert_eq!(date_value(&serde_json::json!("2023-11-14T22:13:20.000Z")), t);
+        assert_eq!(date_value(&serde_json::json!("2023-11-14 22:13:20")), t);
+        assert_eq!(date_value(&serde_json::json!("soon")), None);
+        assert_eq!(date_value(&serde_json::json!(0)), None);
+        assert_eq!(date_value(&Value::Null), None);
     }
 
     #[test]

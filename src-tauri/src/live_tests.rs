@@ -1166,6 +1166,7 @@ mod crosssite {
             thumbhash: None,
             sha256: Some(sha.into()),
             md5: None,
+            uploaded: None,
             size: None,
             width: None,
             height: None,

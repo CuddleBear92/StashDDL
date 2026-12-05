@@ -237,6 +237,9 @@ pub struct MediaFile {
     /// The file's MD5, when the host gives one (Gofile) or once downloaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub md5: Option<String>,
+    /// When a file host says the file was uploaded (unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded: Option<i64>,
     pub size: Option<i64>,
     pub width: Option<i64>,
     pub height: Option<i64>,

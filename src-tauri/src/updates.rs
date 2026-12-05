@@ -400,6 +400,7 @@ mod gate_tests {
             thumbhash: None,
             sha256: None,
             md5: None,
+            uploaded: None,
             size: Some(1 << 20),
             width: None,
             height: None,

@@ -328,6 +328,8 @@ fn mediafire_file(f: &Value) -> Option<ExtFile> {
         // MediaFire's `hash` is the file's SHA-256.
         sha256: crate::external::sha256_hex(&f["hash"]),
         md5: None,
+        uploaded: crate::external::date_value(&f["created_utc"])
+            .or_else(|| crate::external::date_value(&f["created"])),
     })
 }
 
@@ -494,6 +496,7 @@ fn bunkr_album_files(page: &str) -> Vec<ExtFile> {
                 host: Host::Bunkr,
                 sha256: None,
                 md5: None,
+                uploaded: None,
             })
         })
         .collect()
@@ -518,6 +521,7 @@ async fn bunkr_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
         host: Host::Bunkr,
         sha256: None,
         md5: None,
+        uploaded: None,
     }])
 }
 
@@ -644,6 +648,7 @@ async fn krakenfiles_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
         host: Host::Krakenfiles,
         sha256: None,
         md5: None,
+        uploaded: None,
     }])
 }
 
@@ -910,6 +915,7 @@ fn workupload_archive_files(page: &str) -> Vec<ExtFile> {
             host: Host::Workupload,
             sha256: None,
             md5: None,
+            uploaded: None,
         });
     }
     out
@@ -951,6 +957,7 @@ async fn workupload_list(http: &Http, link: &str, passwords: &[String]) -> Resul
         host: Host::Workupload,
         sha256: None,
         md5: None,
+        uploaded: None,
     }])
 }
 
@@ -1036,6 +1043,7 @@ fn filesfm_items(page: &str) -> (Vec<ExtFile>, Vec<String>) {
             host: Host::FilesFm,
             sha256: None,
             md5: None,
+            uploaded: None,
         });
     }
     let mut folders: Vec<String> = Vec::new();
@@ -1155,6 +1163,7 @@ async fn filesfm_list(http: &Http, link: &str, passwords: &[String]) -> Result<V
             host: Host::FilesFm,
             sha256: None,
             md5: None,
+            uploaded: None,
         }]);
     };
     let mut out: Vec<ExtFile> = Vec::new();
@@ -1330,6 +1339,7 @@ fn onedrive_file(link: &str, item: &Value, root_is_file: bool) -> Option<ExtFile
         host: Host::OneDrive,
         sha256: crate::external::sha256_hex(&item["file"]["hashes"]["sha256Hash"]),
         md5: None,
+        uploaded: crate::external::date_value(&item["createdDateTime"]),
     })
 }
 

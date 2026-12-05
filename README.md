@@ -270,7 +270,8 @@ a location you choose.
   - **Dates**: each file gets the earliest date StashDDL knows per web domain as Hydrus's modified
     time for that domain: the source site's publish date (`patreon.com`, `fanbox.cc`, …, also from
     earlier versions of the post), the mirror's added date (`kemono.su`, …), over every post the
-    file is in. A date is only set when it's older than what Hydrus has, so nothing moves forward.
+    file is in, and when a file host says it was uploaded (Gofile, Pixeldrain, MEGA, MediaFire,
+    OneDrive; files downloaded from now on). A date is only set when it's older than what Hydrus has, so nothing moves forward.
   - **Staying in step**: when a post changes (title, tags, text, an earlier version found), its
     files get their tags, notes and dates again. File states are looked up again daily (or with
     *Re-check files*): a file deleted in Hydrus is left alone, one imported again gets its metadata.
