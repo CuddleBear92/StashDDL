@@ -1,7 +1,8 @@
 import { Link } from "react-router-dom";
 import { SITE_LABELS } from "../lib/site";
 import { useLinkState } from "../lib/nav";
-import { api, isDm, postDisplayTitle, type Post, type PostDownloadState, type PostNav } from "../lib/api";
+import { api, isDm, postDisplayTitle, type Post, type PostDownloadState, type PostNav, type SiteId } from "../lib/api";
+import { SiteDots } from "./CreatorSites";
 import { useQuery } from "@tanstack/react-query";
 import { cached, formatDate, formatDuration, localSrc } from "../lib/media";
 import { LoopVideo } from "./LoopVideo";
@@ -15,9 +16,11 @@ interface Props {
   onDownload?: (p: Post) => void;
   /** Passed to the post page: how its Newer/Older buttons move. */
   postNav?: PostNav;
+  /** The sites the post is on (merged feeds), the shown copy's first. */
+  sites?: SiteId[];
 }
 
-export function PostCard({ post, state, showCreator, onDownload, postNav }: Props) {
+export function PostCard({ post, state, showCreator, onDownload, postNav, sites }: Props) {
   const linkState = useLinkState(postNav ? { postNav } : undefined);
   const cover = post.files.find((f) => f.thumbUrl || f.thumbhash) ?? post.files[0];
   const images = post.files.filter((f) => f.kind === "image").length;
@@ -82,6 +85,7 @@ export function PostCard({ post, state, showCreator, onDownload, postNav }: Prop
             </>
           )}
           {formatDate(post.published)}
+          {sites && <SiteDots sites={sites} />}
         </div>
       </div>
     </div>

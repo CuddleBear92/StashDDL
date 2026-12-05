@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type SiteId } from "./lib/api";
-import { CurrentSiteContext, isSiteId, useCurrentSite, useEnabledSites, useSites } from "./lib/site";
+import { api } from "./lib/api";
+import { CurrentSiteContext, isSiteId, isSource, useCurrentSite, useEnabledSites, useSites, type Source } from "./lib/site";
 import { useTauriEvent } from "./lib/events";
 import { Notifier, Toasts } from "./components/Toasts";
 import { BrowsePage } from "./pages/BrowsePage";
@@ -45,18 +45,18 @@ function LinkOpener() {
   return null;
 }
 
-function loadSite(): SiteId {
+function loadSite(): Source {
   try {
     const s = localStorage.getItem("site") ?? undefined;
-    return isSiteId(s) ? s : "kemono";
+    return isSource(s) ? s : "kemono";
   } catch {
     return "kemono";
   }
 }
 
 export function App() {
-  const [site, setSiteState] = useState<SiteId>(loadSite);
-  const setSite = (s: SiteId) => {
+  const [site, setSiteState] = useState<Source>(loadSite);
+  const setSite = (s: Source) => {
     setSiteState(s);
     try {
       localStorage.setItem("site", s);
@@ -130,7 +130,7 @@ function Sidebar() {
   const enabled = useEnabledSites();
   // The current site was switched off in Settings: move to one that's on.
   useEffect(() => {
-    if (enabled.length && !enabled.includes(site)) setSite(enabled[0]);
+    if (site === "all" ? enabled.length < 2 : enabled.length && !enabled.includes(site)) setSite(enabled[0] ?? "kemono");
   }, [enabled, site, setSite]);
   const nav = useNavigate();
   const location = useLocation();
@@ -146,7 +146,8 @@ function Sidebar() {
         Stash<span>DDL</span>
       </div>
       <div className="site-switch">
-        {enabled.map((id) => (
+        {/* With two or more sites on: all of them merged, as one more source. */}
+        {(enabled.length > 1 ? (["all", ...enabled] as Source[]) : enabled).map((id) => (
           <button
             key={id}
             className={site === id ? "active" : ""}
@@ -159,7 +160,7 @@ function Sidebar() {
               reopen(nav, p.path, p.state);
             }}
           >
-            {sites.data?.find((x) => x.id === id)?.label ?? id}
+            {id === "all" ? "All sites" : (sites.data?.find((x) => x.id === id)?.label ?? id)}
           </button>
         ))}
       </div>

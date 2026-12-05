@@ -462,7 +462,11 @@ impl Core {
                 Ok(Some(_)) => out.found += 1,
                 Ok(None) => {}
                 Err(e) => {
-                    log::info!("linking {} {service} {id} on {}: {e}", site.as_str(), to.as_str());
+                    log::info!(
+                        "linking {} {service} {id} on {}: {e}",
+                        site.as_str(),
+                        to.as_str()
+                    );
                     out.failed += 1;
                 }
             }
@@ -526,7 +530,11 @@ impl Core {
                             service,
                             id,
                             to.as_str(),
-                            if with_misses { i64::MAX } else { now() - RETRY_MISSES_AFTER }
+                            if with_misses {
+                                i64::MAX
+                            } else {
+                                now() - RETRY_MISSES_AFTER
+                            }
                         ],
                         |_| Ok(()),
                     )

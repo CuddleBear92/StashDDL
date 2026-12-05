@@ -367,7 +367,7 @@ struct JobEvent<'a> {
     done: bool,
 }
 
-const CREATOR_COLS: &str =
+pub(crate) const CREATOR_COLS: &str =
     "c.site, c.service, c.id, c.name, c.display_name, c.indexed, c.updated, c.favorited, c.post_count, c.avatar_thumbhash";
 
 impl Core {
@@ -684,7 +684,7 @@ impl Core {
         }
     }
 
-    fn row_to_creator(&self, r: &Row) -> r2d2_sqlite::rusqlite::Result<Creator> {
+    pub(crate) fn row_to_creator(&self, r: &Row) -> r2d2_sqlite::rusqlite::Result<Creator> {
         let site = SiteId::parse(&r.get::<_, String>(0)?).unwrap_or(SiteId::Kemono);
         let service: String = r.get(1)?;
         let id: String = r.get(2)?;
@@ -5122,7 +5122,11 @@ impl Core {
             .iter()
             .map(|f| {
                 (
-                    (f.creator.site, f.creator.service.clone(), f.creator.id.clone()),
+                    (
+                        f.creator.site,
+                        f.creator.service.clone(),
+                        f.creator.id.clone(),
+                    ),
                     f.favorited_at,
                 )
             })
@@ -5180,15 +5184,21 @@ impl Core {
             if f.followed && !include_followed {
                 continue;
             }
-            let members: Vec<(SiteId, String)> =
-                sites.iter().map(|m| (m.site, m.creator_id.clone())).collect();
+            let members: Vec<(SiteId, String)> = sites
+                .iter()
+                .map(|m| (m.site, m.creator_id.clone()))
+                .collect();
             if let Some(fresh) = self.freshest_copy(&conn, &service, &members)? {
                 f.creator.avatar_url = fresh.avatar_url;
                 f.creator.avatar_thumbhash = fresh.avatar_thumbhash;
                 f.creator.updated = f.creator.updated.max(fresh.updated);
             }
             for other in &favs_by_key {
-                if sites.iter().any(|m| m.site == other.0 .0 && m.creator_id == other.0 .2) && other.0 .1 == service {
+                if sites
+                    .iter()
+                    .any(|m| m.site == other.0 .0 && m.creator_id == other.0 .2)
+                    && other.0 .1 == service
+                {
                     f.favorited_at = f.favorited_at.min(other.1);
                 }
             }
@@ -5483,7 +5493,8 @@ mod favorites_tests {
         mirror_only.added = 1_710_000_000;
         assert_eq!(mirror_only.best_date(), 1_710_000_000);
         let none = post("3", "No date", 0);
-        core.store_posts(&[newer.clone(), mirror_only.clone(), none]).unwrap();
+        core.store_posts(&[newer.clone(), mirror_only.clone(), none])
+            .unwrap();
         let order = |core: &Core| -> Vec<(String, i64)> {
             let conn = core.db.conn().unwrap();
             let mut st = conn

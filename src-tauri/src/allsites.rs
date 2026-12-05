@@ -1,0 +1,716 @@
+//! "All sites": the creator list and the post feed of every site switched on
+//! in Sites & services, merged into one.
+//!
+//! Creators: one entry per creator, however many sites have them. Kemono,
+//! Coomer and Pawchive share the platform's own creator IDs; cum.st copies
+//! join a creator through the cross-site matches StashDDL has found
+//! (`creator_links`). Grouping a few hundred thousand index rows takes a
+//! moment, so each search's grouped order is kept in memory and paged
+//! through until the index or the matches change.
+//!
+//! Posts: each site's feed, merged newest first. The same post on several
+//! sites (same platform post ID) is listed once.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use r2d2_sqlite::rusqlite::params_from_iter;
+use serde::Serialize;
+
+use crate::core::{Core, CREATOR_COLS};
+use crate::error::Result;
+use crate::sites::{Creator, CreatorQuery, Page, Post, PostQuery, SiteId};
+
+/// A creator across sites: the copy to open, with the merged figures.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedCreator {
+    /// The copy the entry opens, with the newest picture of all copies, the
+    /// latest update, the favorites of all sites added up and the highest
+    /// post count.
+    #[serde(flatten)]
+    pub creator: Creator,
+    /// Every copy (the opened one included), most recently updated first.
+    pub copies: Vec<Creator>,
+}
+
+/// A post across sites: the copy to open, and the other sites that have it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedPost {
+    #[serde(flatten)]
+    pub post: Post,
+    /// The other sites with the same post.
+    pub also_on: Vec<SiteId>,
+}
+
+/// Where each site's feed is up to; sites missing from it have no more.
+pub type FeedCursor = HashMap<SiteId, i64>;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedPostPage {
+    pub items: Vec<MergedPost>,
+    /// For the next page; None at the end.
+    pub cursor: Option<FeedCursor>,
+    /// Sites that failed this time (they're tried again on the next page).
+    pub errors: Vec<String>,
+}
+
+/// One grouped search, kept for paging.
+struct Grouped {
+    key: String,
+    made: Instant,
+    /// Rowids of each group's matching copies, in the search's order.
+    groups: Arc<Vec<Vec<i64>>>,
+}
+
+/// A grouped search is used for at most this long.
+const KEEP_GROUPED: Duration = Duration::from_secs(600);
+
+fn grouped_cache() -> &'static Mutex<Option<Grouped>> {
+    static CACHE: OnceLock<Mutex<Option<Grouped>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// The creator's identity across sites, as SQL over `creators c`: the
+/// Kemono/Coomer ID, which Pawchive shares; cum.st's own ID only for a
+/// cum.st creator with no match found.
+const GROUP_KEY: &str = "CASE c.site
+     WHEN 'cumst' THEN COALESCE(
+       (SELECT l.other_id FROM creator_links l
+         WHERE l.site = 'cumst' AND l.service = c.service AND l.creator_id = c.id
+           AND l.other_id IS NOT NULL AND l.other_site != 'cumst'
+         ORDER BY l.other_site = 'pawchive' LIMIT 1),
+       'cumst#' || c.id)
+     WHEN 'pawchive' THEN COALESCE(
+       (SELECT l.other_id FROM creator_links l
+         WHERE l.site = 'pawchive' AND l.service = c.service AND l.creator_id = c.id
+           AND l.other_site = 'kemono' AND l.other_id IS NOT NULL LIMIT 1),
+       c.id)
+     ELSE c.id END";
+
+/// Which copy an entry opens: the most recently updated one, unless another
+/// copy has more posts (the newer one hasn't got everything: not fully
+/// imported yet, or a lower tier).
+pub fn pick_copy(copies: &[Creator]) -> Option<&Creator> {
+    let newest = copies.iter().max_by_key(|c| c.updated)?;
+    let most = copies.iter().filter_map(|c| c.post_count).max();
+    match (newest.post_count, most) {
+        (Some(n), Some(m)) if n < m => copies
+            .iter()
+            .filter(|c| c.post_count == Some(m))
+            .max_by_key(|c| c.updated),
+        _ => None,
+    }
+    .or(Some(newest))
+}
+
+/// The merged entry for a creator's copies.
+pub fn merge_copies(mut copies: Vec<Creator>) -> Option<MergedCreator> {
+    copies.sort_by(|a, b| {
+        b.updated
+            .cmp(&a.updated)
+            .then_with(|| site_order(a.site).cmp(&site_order(b.site)))
+    });
+    let mut creator = pick_copy(&copies)?.clone();
+    // Each site shows the creator's current picture as of its last update,
+    // so the most recently updated copy has the newest.
+    let fresh = &copies[0];
+    creator.avatar_url = fresh.avatar_url.clone();
+    creator.avatar_thumbhash = fresh.avatar_thumbhash.clone();
+    creator.banner_url = fresh.banner_url.clone();
+    creator.updated = fresh.updated;
+    creator.favorited = copies.iter().map(|c| c.favorited).sum();
+    creator.post_count = copies.iter().filter_map(|c| c.post_count).max();
+    creator.indexed = copies
+        .iter()
+        .map(|c| c.indexed)
+        .filter(|&t| t > 0)
+        .min()
+        .unwrap_or(0);
+    Some(MergedCreator { creator, copies })
+}
+
+fn site_order(s: SiteId) -> usize {
+    SiteId::ALL.iter().position(|x| *x == s).unwrap_or(9)
+}
+
+/// The date the merged feed orders by: when the post showed up (a mirror's
+/// import date can be years after the publish date).
+fn feed_date(p: &Post) -> i64 {
+    p.added.max(p.published)
+}
+
+/// Files the post has, for picking which site's copy to show.
+fn file_count(p: &Post) -> i64 {
+    p.files.len() as i64 + p.unlisted_files
+}
+
+/// Merge the sites' feed pages newest first, noting in `next` where each
+/// site is up to.
+fn merge_feeds(pages: Vec<(SiteId, i64, Page<Post>)>, next: &mut FeedCursor) -> Vec<MergedPost> {
+    // Posts older than the oldest one a site with more pages returned
+    // can't be listed yet: that site's next page may have newer ones.
+    let floor = pages
+        .iter()
+        .filter(|(_, _, p)| p.has_more && !p.items.is_empty())
+        .map(|(_, _, p)| p.items.iter().map(feed_date).min().unwrap_or(0))
+        .max()
+        .unwrap_or(i64::MIN);
+    let mut taken: Vec<(Post, SiteId)> = Vec::new();
+    for (site, offset, page) in pages {
+        let mut used = 0;
+        for p in &page.items {
+            if feed_date(p) < floor {
+                break;
+            }
+            used += 1;
+            taken.push((p.clone(), site));
+        }
+        if used == page.items.len() {
+            if page.has_more {
+                next.insert(site, page.next_offset.max(offset + 1));
+            }
+        } else {
+            // Partly listed: the rest comes again next time. (Counted in
+            // shown posts; hidden ones before them may show up twice in
+            // the fetch, never in the list, which drops repeats.)
+            next.insert(site, offset + used as i64);
+        }
+    }
+    taken.sort_by_key(|(p, _)| std::cmp::Reverse(feed_date(p)));
+    // The same post on several sites: listed once, the copy with the
+    // most files (then the first site in the usual order).
+    let mut items: Vec<MergedPost> = Vec::new();
+    let mut at: HashMap<(String, String), usize> = HashMap::new();
+    for (p, site) in taken {
+        let k = (p.service.clone(), p.id.clone());
+        match at.get(&k) {
+            Some(&i) => {
+                let m = &mut items[i];
+                if file_count(&p) > file_count(&m.post) {
+                    let old = std::mem::replace(&mut m.post, p);
+                    m.also_on.push(old.site);
+                } else {
+                    m.also_on.push(site);
+                }
+            }
+            None => {
+                at.insert(k, items.len());
+                items.push(MergedPost {
+                    post: p,
+                    also_on: vec![],
+                });
+            }
+        }
+    }
+    items
+}
+
+impl Core {
+    fn enabled_sites(&self) -> Vec<SiteId> {
+        let s = self.settings();
+        SiteId::ALL
+            .into_iter()
+            .filter(|x| s.site_enabled(*x))
+            .collect()
+    }
+
+    /// Creators of every active site, one entry per creator.
+    pub async fn search_all_creators(
+        self: &Arc<Self>,
+        q: CreatorQuery,
+    ) -> Result<Page<MergedCreator>> {
+        let sites = self.enabled_sites();
+        let term = q.q.as_deref().map(str::trim).unwrap_or("").to_string();
+        let service = q.service.clone().filter(|s| !s.is_empty() && s != "all");
+        for &site in &sites {
+            if site.has_creator_index() {
+                self.ensure_index(site).await?;
+            } else if !term.is_empty() && q.offset == 0 {
+                // No list of everyone here: ask the site's own search, and
+                // what it finds joins the merged list.
+                let live = CreatorQuery {
+                    offset: 0,
+                    limit: 50,
+                    q: Some(term.clone()),
+                    service: service.clone(),
+                    sort: None,
+                };
+                if let Err(e) = self.search_creators(site, live).await {
+                    log::info!("searching {} for {term}: {e}", site.as_str());
+                }
+            }
+        }
+        if sites.is_empty() {
+            return Ok(Page {
+                items: vec![],
+                offset: q.offset,
+                next_offset: q.offset,
+                total: Some(0),
+                has_more: false,
+            });
+        }
+        let groups = self.grouped(&sites, &term, service.as_deref(), q.sort.as_deref())?;
+        let limit = if q.limit > 0 { q.limit.min(200) } else { 60 } as usize;
+        let start = (q.offset.max(0) as usize).min(groups.len());
+        let end = (start + limit).min(groups.len());
+        let conn = self.db.conn()?;
+        let mut items = Vec::with_capacity(end - start);
+        for rowids in &groups[start..end] {
+            let copies = self.group_copies(&conn, &sites, rowids)?;
+            if let Some(m) = merge_copies(copies) {
+                items.push(m);
+            }
+        }
+        Ok(Page {
+            items,
+            offset: q.offset,
+            next_offset: end as i64,
+            total: Some(groups.len() as i64),
+            has_more: end < groups.len(),
+        })
+    }
+
+    /// The search's groups in order, from the cache when nothing changed.
+    fn grouped(
+        self: &Arc<Self>,
+        sites: &[SiteId],
+        term: &str,
+        service: Option<&str>,
+        sort: Option<&str>,
+    ) -> Result<Arc<Vec<Vec<i64>>>> {
+        let conn = self.db.conn()?;
+        let settings = self.settings();
+        // Excluded: hidden services and blacklisted creators.
+        let mut hidden = Vec::new();
+        for &site in sites {
+            for sv in site.services() {
+                if settings.service_hidden(site, sv) {
+                    hidden.push(format!(
+                        "(c.site = '{}' AND c.service = '{}')",
+                        site.as_str(),
+                        sv.replace(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_', "")
+                    ));
+                }
+            }
+        }
+        // Anything that changes the result changes the key.
+        let (rows, top, links, black): (i64, i64, i64, i64) = conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM creators), (SELECT COALESCE(MAX(rowid), 0) FROM creators),
+                    (SELECT COUNT(*) FROM creator_links WHERE other_id IS NOT NULL),
+                    (SELECT COUNT(*) FROM blacklist)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let key = format!(
+            "{:p}|{sites:?}|{term}|{service:?}|{sort:?}|{}|{rows}|{top}|{links}|{black}",
+            Arc::as_ptr(self),
+            hidden.join(",")
+        );
+        {
+            let cache = grouped_cache().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(g) = cache.as_ref() {
+                if g.key == key && g.made.elapsed() < KEEP_GROUPED {
+                    return Ok(g.groups.clone());
+                }
+            }
+        }
+
+        let site_list = sites
+            .iter()
+            .map(|s| format!("'{}'", s.as_str()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut args: Vec<String> = Vec::new();
+        let mut filter = String::new();
+        if let Some(sv) = service {
+            args.push(sv.to_string());
+            filter.push_str(&format!(" AND c.service = ?{}", args.len()));
+        }
+        let mut rank = String::new();
+        if term.chars().count() >= 3 {
+            args.push(format!("\"{}\"", term.replace('"', "\"\"")));
+            let m = args.len();
+            args.push(term.to_string());
+            let t = args.len();
+            filter.push_str(&format!(
+                " AND c.rowid IN (SELECT rowid FROM creators_fts WHERE creators_fts MATCH ?{m}
+                                  UNION ALL SELECT rowid FROM creators WHERE id = ?{t})"
+            ));
+            rank = format!("MAX(lower(c.name) = lower(?{t})) DESC, ");
+        } else if !term.is_empty() {
+            args.push(term.to_string());
+            let t = args.len();
+            args.push(format!("{term}\u{10FFFF}"));
+            let u = args.len();
+            filter.push_str(&format!(
+                " AND ((c.name COLLATE NOCASE >= ?{t} AND c.name COLLATE NOCASE < ?{u}) OR c.id = ?{t})"
+            ));
+            rank = format!("MAX(lower(c.name) = lower(?{t})) DESC, ");
+        }
+        if !hidden.is_empty() {
+            filter.push_str(&format!(" AND NOT ({})", hidden.join(" OR ")));
+        }
+        let order = match sort {
+            Some("updated") => "MAX(c.updated) DESC",
+            Some("name") => "MIN(c.name COLLATE NOCASE) ASC",
+            Some("indexed") => "MAX(c.indexed) DESC",
+            _ => "SUM(c.favorited) DESC",
+        };
+        let sql = format!(
+            "SELECT group_concat(c.rowid) FROM creators c
+             WHERE c.site IN ({site_list}){filter}
+               AND NOT EXISTS (SELECT 1 FROM blacklist b
+                               WHERE b.site = c.site AND b.service = c.service AND b.creator_id = c.id)
+             GROUP BY c.service, {GROUP_KEY}
+             ORDER BY {rank}{order}, MIN(c.rowid)"
+        );
+        let mut st = conn.prepare(&sql)?;
+        let groups: Vec<Vec<i64>> = st
+            .query_map(params_from_iter(args.iter()), |r| r.get::<_, String>(0))?
+            .filter_map(|r| r.ok())
+            .map(|s| s.split(',').filter_map(|n| n.parse().ok()).collect())
+            .collect();
+        let groups = Arc::new(groups);
+        *grouped_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(Grouped {
+            key,
+            made: Instant::now(),
+            groups: groups.clone(),
+        });
+        Ok(groups)
+    }
+
+    /// All copies of the creator that `rowids` (the copies a search matched)
+    /// belong to, on the active sites: a search may match the name one
+    /// site uses and not another's.
+    fn group_copies(
+        &self,
+        conn: &crate::db::Conn,
+        sites: &[SiteId],
+        rowids: &[i64],
+    ) -> Result<Vec<Creator>> {
+        let Some(&first) = rowids.first() else {
+            return Ok(vec![]);
+        };
+        let (service, key): (String, String) = conn.query_row(
+            &format!("SELECT c.service, {GROUP_KEY} FROM creators c WHERE c.rowid = ?1"),
+            [first],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let sql = format!(
+            "SELECT {CREATOR_COLS} FROM creators c
+             WHERE c.rowid IN (
+                 SELECT rowid FROM creators WHERE service = ?1 AND id = ?2 AND site != 'cumst'
+                 UNION SELECT c2.rowid FROM creators c2 JOIN creator_links l
+                   ON l.site = c2.site AND l.service = c2.service AND l.creator_id = c2.id
+                   WHERE c2.service = ?1 AND l.other_id = ?2 AND c2.site IN ('cumst', 'pawchive')
+                 UNION SELECT rowid FROM creators WHERE site = 'cumst' AND service = ?1
+                   AND 'cumst#' || id = ?2)
+               AND {GROUP_KEY} = ?2"
+        );
+        let mut st = conn.prepare_cached(&sql)?;
+        let copies = st
+            .query_map([&service, &key], |r| self.row_to_creator(r))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let settings = self.settings();
+        Ok(copies
+            .into_iter()
+            .filter(|c| {
+                sites.contains(&c.site)
+                    && !settings.service_hidden(c.site, &c.service)
+                    && !self.is_blacklisted(c.site, &c.service, &c.id)
+            })
+            .collect())
+    }
+
+    /// The post feeds of every active site, merged newest first.
+    pub async fn all_posts(
+        self: &Arc<Self>,
+        q: &PostQuery,
+        cursor: Option<FeedCursor>,
+    ) -> Result<MergedPostPage> {
+        let tag = q.tag.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        let cursor = cursor.unwrap_or_else(|| {
+            self.enabled_sites()
+                .into_iter()
+                // A tag only narrows sites that have tag feeds.
+                .filter(|s| tag.is_none() || s.has_tag_feed())
+                .map(|s| (s, 0))
+                .collect()
+        });
+        let mut sites: Vec<(SiteId, i64)> = cursor.into_iter().collect();
+        sites.sort_by_key(|(s, _)| site_order(*s));
+        let fetches = sites.iter().map(|&(site, offset)| {
+            let mut sq = q.clone();
+            sq.offset = offset;
+            sq.dms = false;
+            // Site-only sort orders don't mean anything across sites.
+            sq.sort = None;
+            async move { (site, offset, self.posts(site, &sq).await) }
+        });
+        let results = futures_util::future::join_all(fetches).await;
+
+        let mut errors = Vec::new();
+        let mut next: FeedCursor = HashMap::new();
+        // (site, offset, page) of the sites that answered.
+        let mut pages: Vec<(SiteId, i64, Page<Post>)> = Vec::new();
+        for (site, offset, r) in results {
+            match r {
+                Ok(p) => pages.push((site, offset, p)),
+                Err(e) => {
+                    errors.push(format!("{}: {e}", site.label()));
+                    next.insert(site, offset);
+                }
+            }
+        }
+        let items = merge_feeds(pages, &mut next);
+        Ok(MergedPostPage {
+            items,
+            cursor: (!next.is_empty()).then_some(next),
+            errors,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(site: SiteId, updated: i64, posts: Option<i64>) -> Creator {
+        Creator {
+            site,
+            service: "patreon".into(),
+            id: "1".into(),
+            name: site.as_str().to_string(),
+            display_name: None,
+            avatar_url: Some(format!("{}-avatar", site.as_str())),
+            banner_url: None,
+            avatar_thumbhash: None,
+            indexed: 5,
+            updated,
+            favorited: 10,
+            post_count: posts,
+        }
+    }
+
+    #[test]
+    fn creators_group_across_sites_and_matches() {
+        use crate::db::Db;
+        use crate::http::Http;
+        use crate::settings::Settings;
+        let tmp = std::env::temp_dir().join(format!("stashddl-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db.clone(),
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let mk = |site, id: &str, name: &str, updated| Creator {
+            id: id.into(),
+            name: name.into(),
+            ..c(site, updated, None)
+        };
+        core.upsert_creators(&[
+            mk(SiteId::Kemono, "1", "Alice", 100),
+            mk(SiteId::Pawchive, "1", "alice_old", 300),
+            mk(SiteId::Cumst, "900", "AliceCS", 200),
+            mk(SiteId::Cumst, "901", "Carol", 50),
+            mk(SiteId::Kemono, "2", "Bob", 10),
+        ])
+        .unwrap();
+        db.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO creator_links (site, service, creator_id, other_site, other_id, checked_at)
+                 VALUES ('cumst', 'patreon', '900', 'kemono', '1', 1)",
+                [],
+            )
+            .unwrap();
+        let sites = SiteId::ALL.to_vec();
+        let conn = db.conn().unwrap();
+        let names = |term: &str| -> Vec<Vec<String>> {
+            core.grouped(&sites, term, None, Some("updated"))
+                .unwrap()
+                .iter()
+                .map(|g| {
+                    let mut v: Vec<String> = core
+                        .group_copies(&conn, &sites, g)
+                        .unwrap()
+                        .into_iter()
+                        .map(|c| format!("{}:{}", c.site.as_str(), c.id))
+                        .collect();
+                    v.sort();
+                    v
+                })
+                .collect()
+        };
+        assert_eq!(
+            names(""),
+            vec![
+                vec!["cumst:900", "kemono:1", "pawchive:1"],
+                vec!["cumst:901"],
+                vec!["kemono:2"],
+            ]
+        );
+        // Matching one copy's name brings the creator's other copies.
+        assert_eq!(
+            names("AliceCS"),
+            vec![vec!["cumst:900", "kemono:1", "pawchive:1"]]
+        );
+        assert_eq!(names("Bo"), vec![vec!["kemono:2"]]);
+        let m = merge_copies(
+            core.group_copies(
+                &conn,
+                &sites,
+                &core.grouped(&sites, "Alice", None, None).unwrap()[0],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(m.creator.site, SiteId::Pawchive);
+        assert_eq!(m.copies.len(), 3);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn post(site: SiteId, id: &str, added: i64, files: usize) -> Post {
+        let file = crate::sites::MediaFile {
+            url: format!("https://x/{id}"),
+            alternates: vec![],
+            name: "a.jpg".into(),
+            kind: crate::sites::MediaKind::Image,
+            thumb_url: None,
+            thumbhash: None,
+            sha256: None,
+            md5: None,
+            uploaded: None,
+            size: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+        };
+        Post {
+            site,
+            service: "patreon".into(),
+            creator_id: "1".into(),
+            creator_name: None,
+            id: id.into(),
+            title: id.into(),
+            text: String::new(),
+            html: None,
+            published: 0,
+            added,
+            files: vec![file; files],
+            tags: vec![],
+            is_detail: false,
+            prev_id: None,
+            next_id: None,
+            cover_url: None,
+            unlisted_files: 0,
+            links: vec![],
+            passwords: vec![],
+            skipped: vec![],
+            embed: None,
+            revisions: vec![],
+        }
+    }
+
+    fn page(items: Vec<Post>, offset: i64, has_more: bool) -> Page<Post> {
+        Page {
+            next_offset: offset + items.len() as i64,
+            items,
+            offset,
+            total: None,
+            has_more,
+        }
+    }
+
+    #[test]
+    fn feeds_merge_newest_first_without_skipping() {
+        let mut next = FeedCursor::new();
+        let items = merge_feeds(
+            vec![
+                (
+                    SiteId::Kemono,
+                    0,
+                    page(
+                        vec![
+                            post(SiteId::Kemono, "a", 90, 1),
+                            post(SiteId::Kemono, "b", 50, 1),
+                        ],
+                        0,
+                        true,
+                    ),
+                ),
+                (
+                    SiteId::Pawchive,
+                    0,
+                    page(
+                        vec![
+                            post(SiteId::Pawchive, "c", 80, 1),
+                            post(SiteId::Pawchive, "a", 70, 3),
+                            post(SiteId::Pawchive, "d", 40, 1),
+                        ],
+                        0,
+                        true,
+                    ),
+                ),
+                (
+                    SiteId::Cumst,
+                    0,
+                    page(vec![post(SiteId::Cumst, "e", 60, 1)], 0, false),
+                ),
+            ],
+            &mut next,
+        );
+        // Kemono's page ends at 50, Pawchive's at 40: older than 50 waits.
+        let ids: Vec<&str> = items.iter().map(|m| m.post.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c", "e", "b"]);
+        // "a" on both sites: Pawchive's copy has more files.
+        assert_eq!(items[0].post.site, SiteId::Pawchive);
+        assert_eq!(items[0].also_on, vec![SiteId::Kemono]);
+        assert_eq!(next.get(&SiteId::Kemono), Some(&2));
+        assert_eq!(next.get(&SiteId::Pawchive), Some(&2));
+        assert_eq!(next.get(&SiteId::Cumst), None);
+    }
+
+    #[test]
+    fn newest_copy_wins_unless_it_has_fewer_posts() {
+        let m = merge_copies(vec![
+            c(SiteId::Kemono, 100, Some(50)),
+            c(SiteId::Pawchive, 200, Some(50)),
+        ])
+        .unwrap();
+        assert_eq!(m.creator.site, SiteId::Pawchive);
+        assert_eq!(m.creator.favorited, 20);
+
+        // The newer copy is missing posts: open the fuller one, still with
+        // the newest picture.
+        let m = merge_copies(vec![
+            c(SiteId::Kemono, 100, Some(80)),
+            c(SiteId::Pawchive, 200, Some(50)),
+        ])
+        .unwrap();
+        assert_eq!(m.creator.site, SiteId::Kemono);
+        assert_eq!(m.creator.avatar_url.as_deref(), Some("pawchive-avatar"));
+        assert_eq!(m.creator.updated, 200);
+        assert_eq!(m.creator.post_count, Some(80));
+        assert_eq!(m.copies[0].site, SiteId::Pawchive);
+
+        // Unknown counts don't override the newest.
+        let m = merge_copies(vec![
+            c(SiteId::Kemono, 100, None),
+            c(SiteId::Pawchive, 200, None),
+        ])
+        .unwrap();
+        assert_eq!(m.creator.site, SiteId::Pawchive);
+    }
+}

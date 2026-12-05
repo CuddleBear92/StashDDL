@@ -225,6 +225,23 @@ export interface Page<T> {
   hasMore: boolean;
 }
 
+/** A creator across sites: the copy the entry opens, with merged figures. */
+export type MergedCreator = Creator & {
+  /** Every copy (the opened one included), most recently updated first. */
+  copies: Creator[];
+};
+/** A post across sites: the copy shown, and the other sites that have it. */
+export type MergedPost = Post & { alsoOn: SiteId[] };
+/** Where each site's feed is up to. */
+export type FeedCursor = Partial<Record<SiteId, number>>;
+export interface MergedPostPage {
+  items: MergedPost[];
+  /** For the next page; null at the end. */
+  cursor: FeedCursor | null;
+  /** Sites that failed this time. */
+  errors: string[];
+}
+
 export interface CreatorQuery {
   offset?: number;
   limit?: number;
@@ -920,6 +937,11 @@ export const api = {
   creatorTags: (r: Ref) => invoke<TagCount[]>("creator_tags", r),
   siteTags: (siteId: SiteId) => invoke<TagCount[]>("site_tags", { siteId }),
   posts: (siteId: SiteId, query: PostQuery) => invoke<Page<Post>>("get_posts", { siteId, query }),
+  /** Creators of every active site, one entry per creator. */
+  searchAllCreators: (query: CreatorQuery) => invoke<Page<MergedCreator>>("search_all_creators", { query }),
+  /** The post feeds of every active site, merged newest first. */
+  allPosts: (query: PostQuery, cursor: FeedCursor | null) =>
+    invoke<MergedPostPage>("get_all_posts", { query, cursor }),
   post: (r: Ref, postId: string) => invoke<Post>("get_post", { ...r, postId }),
   postStates: (r: Ref, postIds: string[]) =>
     invoke<PostDownloadState[]>("get_post_download_states", { ...r, postIds }),

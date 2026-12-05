@@ -81,6 +81,25 @@ pub async fn get_posts(core: S<'_>, site_id: String, query: PostQuery) -> Result
     core.posts(site(&site_id)?, &query).await
 }
 
+/// Creators of every active site, one entry per creator.
+#[tauri::command]
+pub async fn search_all_creators(
+    core: S<'_>,
+    query: CreatorQuery,
+) -> Result<Page<crate::allsites::MergedCreator>> {
+    core.inner().search_all_creators(query).await
+}
+
+/// The post feeds of every active site, merged newest first.
+#[tauri::command]
+pub async fn get_all_posts(
+    core: S<'_>,
+    query: PostQuery,
+    cursor: Option<crate::allsites::FeedCursor>,
+) -> Result<crate::allsites::MergedPostPage> {
+    core.inner().all_posts(&query, cursor).await
+}
+
 #[tauri::command]
 pub async fn get_post(
     core: S<'_>,

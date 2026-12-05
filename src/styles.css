@@ -184,6 +184,14 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent), 0 0 16px 2px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
+/* Sites an entry of a merged list is on (All sites). */
+.site-dots { display: inline-flex; gap: 3px; vertical-align: -3px; margin-left: 6px; }
+.site-dot {
+  width: 15px; height: 15px; border-radius: 50%; object-fit: contain; background: var(--bg-3);
+  border: 1px solid var(--line); padding: 1px; display: inline-grid; place-items: center;
+  font-size: 9px; font-weight: 700; color: var(--muted); box-sizing: border-box;
+}
+
 /* Follow: under the avatar. */
 .follow-badge {
   min-width: 96px; height: 30px; padding: 0 14px; border-radius: 15px; font-weight: 600; font-size: 13px;

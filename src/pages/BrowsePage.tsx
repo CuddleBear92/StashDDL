@@ -2,24 +2,21 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useUrlState } from "../lib/urlState";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, uniquePages } from "../lib/api";
+import { api, uniquePages, type SiteId } from "../lib/api";
+import { useDebounced } from "../lib/useDebounced";
+import { AllCreatorsPage } from "./AllSitesPages";
 import { isSiteId, useSite } from "../lib/site";
 import { formatRelative } from "../lib/media";
 import { CreatorCard } from "../components/CreatorCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 
-function useDebounced<T>(v: T, ms = 250): T {
-  const [d, setD] = useState(v);
-  useEffect(() => {
-    const t = setTimeout(() => setD(v), ms);
-    return () => clearTimeout(t);
-  }, [v, ms]);
-  return d;
-}
-
 export function BrowsePage() {
   const { site: raw } = useParams();
-  const site = isSiteId(raw) ? raw : "kemono";
+  if (raw === "all") return <AllCreatorsPage />;
+  return <SiteBrowsePage key={raw} site={isSiteId(raw) ? raw : "kemono"} />;
+}
+
+function SiteBrowsePage({ site }: { site: SiteId }) {
   const info = useSite(site);
   // Search and filters live in the URL, so going back here restores them.
   const [urlQ, setUrlQ] = useUrlState("q");

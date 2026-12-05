@@ -11,6 +11,13 @@ export function isSiteId(s: string | undefined): s is SiteId {
   return !!s && (SITE_IDS as string[]).includes(s);
 }
 
+/** What Browse shows: one site, or all active sites merged. */
+export type Source = SiteId | "all";
+
+export function isSource(s: string | undefined): s is Source {
+  return s === "all" || isSiteId(s);
+}
+
 export function useSites() {
   return useQuery({ queryKey: ["sites"], queryFn: api.sites, staleTime: Infinity });
 }
@@ -26,7 +33,7 @@ export function useSite(id: SiteId): SiteInfo | undefined {
 }
 
 /** Site last picked in the sidebar; pages fall back to it. */
-export const CurrentSiteContext = createContext<{ site: SiteId; setSite: (s: SiteId) => void }>({
+export const CurrentSiteContext = createContext<{ site: Source; setSite: (s: Source) => void }>({
   site: "kemono",
   setSite: () => {},
 });

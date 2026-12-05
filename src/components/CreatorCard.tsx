@@ -1,11 +1,23 @@
 import { Link } from "react-router-dom";
 import { useLinkState } from "../lib/nav";
-import type { Creator } from "../lib/api";
+import type { Creator, SiteId } from "../lib/api";
+import { SiteDots } from "./CreatorSites";
 import { formatRelative } from "../lib/media";
 import { Thumb } from "./Thumb";
 import { useCreatorMenu } from "./CreatorMenu";
 
-export function CreatorCard({ c, followed, extra }: { c: Creator; followed?: boolean; extra?: React.ReactNode }) {
+export function CreatorCard({
+  c,
+  followed,
+  extra,
+  sites,
+}: {
+  c: Creator;
+  followed?: boolean;
+  extra?: React.ReactNode;
+  /** The sites the creator is on (merged lists). */
+  sites?: SiteId[];
+}) {
   const menu = useCreatorMenu();
   const state = useLinkState();
   return (
@@ -32,6 +44,7 @@ export function CreatorCard({ c, followed, extra }: { c: Creator; followed?: boo
             <span className={`service svc-${c.service}`}>{c.service}</span>
             {c.postCount != null && <> · {c.postCount} posts</>}
             {c.favorited > 0 && <> · ♥ {c.favorited}</>}
+            {sites && <SiteDots sites={sites} />}
           </div>
           {extra ?? <div className="muted small">updated {formatRelative(c.updated)}</div>}
         </div>

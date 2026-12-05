@@ -1,3 +1,4 @@
+mod allsites;
 mod archives;
 mod ci;
 mod commands;
@@ -240,6 +241,8 @@ pub fn run() {
             commands::download_favorite_posts,
             commands::creator_stats,
             commands::link_all_my_creators,
+            commands::search_all_creators,
+            commands::get_all_posts,
             commands::refresh_creator_posts,
             commands::install_update,
             commands::update_install_now,

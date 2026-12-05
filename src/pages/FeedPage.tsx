@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useUrlState } from "../lib/urlState";
 import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { api, isTextOnly, ref, uniquePages, type Post } from "../lib/api";
+import { api, isTextOnly, ref, uniquePages, type Post, type SiteId } from "../lib/api";
+import { AllPostsPage } from "./AllSitesPages";
 import { usePersistent } from "../lib/usePersistent";
 import { Switch } from "../components/Switch";
 import { isSiteId, useSite } from "../lib/site";
@@ -13,7 +14,11 @@ import { notify } from "../components/Toasts";
 /** Site-wide recent posts / post search. */
 export function FeedPage() {
   const { site: raw } = useParams();
-  const site = isSiteId(raw) ? raw : "kemono";
+  if (raw === "all") return <AllPostsPage />;
+  return <SiteFeedPage key={raw} site={isSiteId(raw) ? raw : "kemono"} />;
+}
+
+function SiteFeedPage({ site }: { site: SiteId }) {
   const info = useSite(site);
   // Search and filters live in the URL, so coming back here restores them.
   const [search, setSearch] = useUrlState("q");

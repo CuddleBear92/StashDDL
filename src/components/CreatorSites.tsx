@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { api, type Creator, type SiteId } from "../lib/api";
 import { cached, formatRelative } from "../lib/media";
-import { SITE_IDS, useSites } from "../lib/site";
+import { SITE_IDS, SITE_LABELS, useSites } from "../lib/site";
 
 /** A site's favicon in a round button. */
 function SiteCircle({ site, active, title, onClick }: { site: SiteId; active: boolean; title: string; onClick?: () => void }) {
@@ -57,5 +57,28 @@ export function CreatorSites({ current, others }: { current: Creator | undefined
         );
       })}
     </div>
+  );
+}
+
+/** A site's favicon, small, for cards. */
+function SiteDot({ site }: { site: SiteId }) {
+  const [failed, setFailed] = useState(false);
+  const icon = useQuery({ queryKey: ["siteIcon", site], queryFn: () => api.siteIcon(site), staleTime: Infinity });
+  return icon.data && !failed ? (
+    <img className="site-dot" src={cached(icon.data)} alt="" draggable={false} onError={() => setFailed(true)} />
+  ) : (
+    <span className="site-dot">{SITE_LABELS[site].slice(0, 1)}</span>
+  );
+}
+
+/** Which sites an entry of a merged list is on: the shown one first. */
+export function SiteDots({ sites }: { sites: SiteId[] }) {
+  const list = sites.filter((s, i) => sites.indexOf(s) === i);
+  return (
+    <span className="site-dots" title={`On ${list.map((s) => SITE_LABELS[s]).join(", ")}`}>
+      {list.map((s) => (
+        <SiteDot key={s} site={s} />
+      ))}
+    </span>
   );
 }
