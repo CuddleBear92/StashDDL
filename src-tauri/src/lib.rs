@@ -167,6 +167,7 @@ pub fn run() {
             commands::hydrus_recheck_files,
             commands::hydrus_find_files,
             commands::hydrus_tag_kinds,
+            commands::hydrus_export_siblings,
             commands::hydrus_creator_tags,
             commands::hydrus_set_creator_tags,
             commands::hydrus_set_creator_clients,

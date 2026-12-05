@@ -414,6 +414,8 @@ CREATE TABLE IF NOT EXISTS hydrus_creator_tags (
     creator_id   TEXT NOT NULL,
     tag_services TEXT NOT NULL DEFAULT '{}',
     extra_tags   TEXT NOT NULL DEFAULT '[]',
+    -- Their `creator:` name in Hydrus, when not the site's.
+    hydrus_name  TEXT,
     updated_at   INTEGER NOT NULL,
     PRIMARY KEY (site, service, creator_id)
 ) WITHOUT ROWID;

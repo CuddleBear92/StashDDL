@@ -407,6 +407,16 @@ pub fn hydrus_picks(core: S<'_>) -> Result<Vec<crate::hydrus_push::TargetPick>> 
     crate::hydrus_push::picks(&core)
 }
 
+/// Save the creator siblings (every My creators row's ids and names ->
+/// one `creator:` name) as a .txt for Hydrus's sibling import. Returns
+/// how many pairs.
+#[tauri::command]
+pub fn hydrus_export_siblings(core: S<'_>, path: String) -> Result<usize> {
+    let pairs = crate::hydrus_push::creator_siblings(&core)?;
+    std::fs::write(&path, crate::hydrus_push::siblings_txt(&pairs))?;
+    Ok(pairs.len())
+}
+
 /// The kinds of tag StashDDL sends to Hydrus.
 #[tauri::command]
 pub fn hydrus_tag_kinds() -> &'static [crate::hydrus::TagKind] {

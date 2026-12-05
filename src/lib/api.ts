@@ -441,6 +441,8 @@ export interface CreatorTags {
   /** Client id → tag service key. */
   tagServices: Record<string, string>;
   extraTags: string[];
+  /** Their `creator:` name in Hydrus, when not the site's (also where their siblings lead). */
+  hydrusName: string | null;
 }
 
 export interface HydrusSettings {
@@ -1046,6 +1048,8 @@ export const api = {
   hydrusRecheckFiles: (id: string) => invoke<void>("hydrus_recheck_files", { id }),
   hydrusFindFiles: (id: string) => invoke<FoundInHydrus>("hydrus_find_files", { id }),
   hydrusTagKinds: () => invoke<TagKind[]>("hydrus_tag_kinds"),
+  /** Save the creator siblings .txt; returns the number of pairs. */
+  hydrusExportSiblings: (path: string) => invoke<number>("hydrus_export_siblings", { path }),
   hydrusCreatorTags: (r: Ref) => invoke<CreatorTags>("hydrus_creator_tags", { ...r }),
   hydrusSetCreatorTags: (r: Ref, tags: CreatorTags) =>
     invoke<void>("hydrus_set_creator_tags", { ...r, tags }),

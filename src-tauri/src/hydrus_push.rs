@@ -255,6 +255,63 @@ fn save_pick(
     Ok(())
 }
 
+/// Sibling pairs (`bad` -> `good`) for every creator in My creators: each
+/// linked site's `<service> id:<id>` and every name the creator goes by
+/// lead to one `creator:<name>` (their name in Hydrus, else the row's).
+pub fn creator_siblings(core: &Core) -> Result<Vec<(String, String)>> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen = HashSet::new();
+    let conn = core.db.conn()?;
+    let mut names = conn.prepare_cached(
+        "SELECT name, display_name FROM creators WHERE site = ?1 AND service = ?2 AND id = ?3",
+    )?;
+    for c in core.managed_creators()? {
+        let own = creator_tags(core, c.site.as_str(), &c.service, &c.creator_id);
+        let target_name = own.hydrus_name.clone().unwrap_or_else(|| c.name.clone());
+        let Some(good) = clean_tag(&format!("creator:{target_name}")) else {
+            continue;
+        };
+        let mut bad: Vec<String> = Vec::new();
+        for m in &c.sites {
+            bad.push(format!("{} id:{}", c.service, m.creator_id));
+            if let Ok((n, d)) = names
+                .query_row(params![m.site.as_str(), c.service, m.creator_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                })
+            {
+                for n in [Some(n), d].into_iter().flatten() {
+                    if n != m.creator_id {
+                        bad.push(format!("creator:{n}"));
+                    }
+                }
+            }
+        }
+        if own.hydrus_name.is_some() {
+            bad.push(format!("creator:{}", c.name));
+        }
+        for b in bad.iter().filter_map(|b| clean_tag(b)) {
+            if b != good && seen.insert(b.clone()) {
+                out.push((b, good.clone()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The siblings as Hydrus imports them from a .txt (tags → manage tag
+/// siblings → import): the worse tag, then the better, line by line, as in
+/// `kemono.party_siblings.txt`.
+pub fn siblings_txt(pairs: &[(String, String)]) -> String {
+    let mut s = String::new();
+    for (bad, good) in pairs {
+        s.push_str(bad);
+        s.push('\n');
+        s.push_str(good);
+        s.push('\n');
+    }
+    s
+}
+
 /// A client's tag service or tag rules changed: its files get their tags
 /// again (Hydrus keeps the ones sent before; nothing is removed).
 pub fn tag_rules_changed(
@@ -283,6 +340,9 @@ pub struct CreatorTags {
     pub tag_services: std::collections::BTreeMap<String, String>,
     /// Added to every file of theirs.
     pub extra_tags: Vec<String>,
+    /// Their name in Hydrus (`creator:<name>`), when not the site's: also
+    /// the name their siblings lead to.
+    pub hydrus_name: Option<String>,
 }
 
 pub fn creator_tags(core: &Core, site: &str, service: &str, creator_id: &str) -> CreatorTags {
@@ -290,13 +350,14 @@ pub fn creator_tags(core: &Core, site: &str, service: &str, creator_id: &str) ->
         return CreatorTags::default();
     };
     conn.query_row(
-        "SELECT tag_services, extra_tags FROM hydrus_creator_tags WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+        "SELECT tag_services, extra_tags, hydrus_name FROM hydrus_creator_tags WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
         params![site, service, creator_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
     )
-    .map(|(s, t)| CreatorTags {
+    .map(|(s, t, n)| CreatorTags {
         tag_services: serde_json::from_str(&s).unwrap_or_default(),
         extra_tags: serde_json::from_str(&t).unwrap_or_default(),
+        hydrus_name: n,
     })
     .unwrap_or_default()
 }
@@ -311,6 +372,11 @@ pub fn set_creator_tags(
     mut opts: CreatorTags,
 ) -> Result<()> {
     opts.tag_services.retain(|_, v| !v.trim().is_empty());
+    opts.hydrus_name = opts
+        .hydrus_name
+        .as_deref()
+        .map(|n| n.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|n| !n.is_empty());
     let mut seen = HashSet::new();
     opts.extra_tags = opts
         .extra_tags
@@ -329,16 +395,18 @@ pub fn set_creator_tags(
             )?;
         } else {
             tx.execute(
-                "INSERT INTO hydrus_creator_tags (site, service, creator_id, tag_services, extra_tags, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO hydrus_creator_tags (site, service, creator_id, tag_services, extra_tags, hydrus_name, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(site, service, creator_id) DO UPDATE SET tag_services = excluded.tag_services,
-                   extra_tags = excluded.extra_tags, updated_at = excluded.updated_at",
+                   extra_tags = excluded.extra_tags, hydrus_name = excluded.hydrus_name,
+                   updated_at = excluded.updated_at",
                 params![
                     s.as_str(),
                     service,
                     id,
                     serde_json::to_string(&opts.tag_services)?,
                     serde_json::to_string(&opts.extra_tags)?,
+                    opts.hydrus_name,
                     now()
                 ],
             )?;
@@ -1313,7 +1381,13 @@ async fn send_one(
             .flatten(),
         None => None,
     };
-    let name = creator_name(core, row, post.as_ref());
+    // The creator's own options: their name in Hydrus, their tag service
+    // in this client, and extra tags.
+    let own = creator_tags(core, &row.site, &row.service, &row.creator_id);
+    let name = own
+        .hydrus_name
+        .clone()
+        .or_else(|| creator_name(core, row, post.as_ref()));
     let mut tags = kinded_tags(
         &row.service,
         &row.creator_id,
@@ -1322,9 +1396,6 @@ async fn send_one(
         file_name,
     );
     tags.extend(extra.tags.iter().cloned());
-    // The creator's own options: their tag service in this client, and
-    // extra tags.
-    let own = creator_tags(core, &row.site, &row.service, &row.creator_id);
     tags.extend(own.extra_tags.iter().map(|t| ("extra", t.clone())));
     let default_service = own
         .tag_services
@@ -2671,6 +2742,64 @@ mod tests {
         // A service not known to be local gets objective kinds only.
         let r = route_tags(&HydrusClient::default(), &[], "unknown", &tags);
         assert_eq!(r["unknown"], vec!["patreon id:1", "title:hello", "page:5"]);
+    }
+
+    #[test]
+    fn creators_get_siblings() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-sibs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let core = Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            crate::settings::Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        );
+        let conn = core.db.conn().unwrap();
+        conn.execute_batch(
+            "INSERT INTO subscriptions (site, service, creator_id, name, created_at) VALUES ('kemono', 'patreon', '42', 'Artist', 0);
+             INSERT INTO creators (site, service, id, name, display_name) VALUES ('kemono', 'patreon', '42', 'artist_handle', 'Artist');
+             INSERT INTO creators (site, service, id, name) VALUES ('pawchive', 'patreon', '42', 'ArtistArt');
+             INSERT INTO creator_links (site, service, creator_id, other_site, other_id, checked_at) VALUES ('kemono', 'patreon', '42', 'pawchive', '42', 0);",
+        )
+        .unwrap();
+        drop(conn);
+        let pairs = creator_siblings(&core).unwrap();
+        let good = "creator:artist".to_string();
+        assert!(
+            pairs.contains(&("patreon id:42".into(), good.clone())),
+            "{pairs:?}"
+        );
+        assert!(pairs.contains(&("creator:artist_handle".into(), good.clone())));
+        assert!(pairs.contains(&("creator:artistart".into(), good.clone())));
+        assert!(!pairs.iter().any(|(b, g)| b == g));
+        // Renamed for Hydrus: everything, the site's name too, leads there.
+        set_creator_tags(
+            &core,
+            SiteId::parse("kemono").unwrap(),
+            "patreon",
+            "42",
+            CreatorTags {
+                hydrus_name: Some(" The  Artist ".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let pairs = creator_siblings(&core).unwrap();
+        assert!(
+            pairs.contains(&("creator:artist".into(), "creator:the artist".into())),
+            "{pairs:?}"
+        );
+        assert!(pairs.contains(&("patreon id:42".into(), "creator:the artist".into())));
+        assert_eq!(
+            siblings_txt(&pairs[..1]),
+            format!("{}\n{}\n", pairs[0].0, pairs[0].1)
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

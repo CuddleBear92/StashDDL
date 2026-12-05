@@ -284,6 +284,10 @@ a location you choose.
     services per client (Settings → Hydrus → Tag kinds). Only objective kinds (creator id, title,
     page) can go to a public tag repository, after a confirmation. On a creator's page, *Hydrus
     tags* adds extra tags to all their files and picks their tag service per client.
+  - **Creator siblings**: *Save siblings file…* writes every My creators row's `service id:` tags
+    and the names it goes by as siblings of one `creator:` name (the site's, or the *Name in
+    Hydrus* set on the creator's page), in the `kemono.party_siblings.txt` style, to import under
+    tags → manage tag siblings.
   - **File domains**: when Hydrus has more than one local file domain, each client can choose
     which ones files go into.
   - **Finding what Hydrus has**: *Find files it has* looks up files of known posts that aren't

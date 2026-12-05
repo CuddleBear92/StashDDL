@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { api, type CleanupPlan, type DiskUsage, type HydrusClient, type HydrusStatus, type MoveProgress, type Settings } from "../lib/api";
 import { HydrusDot, STATE_LABEL } from "../components/HydrusLights";
@@ -575,6 +575,16 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
   const sites = useSites();
   const saved = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const savedCleanUp = !!saved.data?.hydrus.cleanUp;
+  const exportSiblings = async () => {
+    const path = await saveDialog({ defaultPath: "stashddl_creator_siblings.txt", filters: [{ name: "Text", extensions: ["txt"] }] });
+    if (!path) return;
+    try {
+      const n = await api.hydrusExportSiblings(path);
+      notify(`Saved ${n.toLocaleString()} sibling pairs`);
+    } catch (e) {
+      notify(String(e), "err");
+    }
+  };
   const planText = (p: CleanupPlan) => {
     const lines = [
       p.files
@@ -742,6 +752,14 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
             Delete archives of only images and videos once Hydrus has everything in them{" "}
             <span className="muted small">— the extracted files stay</span>
           </label>
+          <p className="muted small">
+            Creator siblings: every creator in My creators, by their <code>service id:</code> tags and every name they go by,
+            leading to one <code>creator:</code> name (set per creator under <i>Hydrus tags</i> on their page). Import the
+            file in Hydrus under tags → manage tag siblings → import.{" "}
+            <button className="btn small" onClick={() => void exportSiblings()}>
+              Save siblings file…
+            </button>
+          </p>
           <label className="check">
             <input type="checkbox" checked={h.skipDeleted} onChange={(e) => set("hydrus", { ...h, skipDeleted: e.target.checked })} />
             Don't download files I deleted in Hydrus{" "}

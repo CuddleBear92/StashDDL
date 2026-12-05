@@ -163,6 +163,7 @@ export function CreatorHydrusTags({ site, service, creatorId }: { site: SiteId; 
   const opts = useQuery({ queryKey: key, queryFn: () => api.hydrusCreatorTags(ref(site, service, creatorId)) });
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -178,7 +179,7 @@ export function CreatorHydrusTags({ site, service, creatorId }: { site: SiteId; 
       .hydrusSetCreatorTags(ref(site, service, creatorId), next)
       .then(() => qc.invalidateQueries({ queryKey: key }))
       .catch((e) => notify(String(e), "err"));
-  const set = o.extraTags.length > 0 || Object.keys(o.tagServices).length > 0;
+  const set = o.extraTags.length > 0 || Object.keys(o.tagServices).length > 0 || !!o.hydrusName;
   const text = draft ?? o.extraTags.join(", ");
   return (
     <div className="popover-anchor" ref={box}>
@@ -191,6 +192,19 @@ export function CreatorHydrusTags({ site, service, creatorId }: { site: SiteId; 
       </button>
       {open && (
         <div className="popover hydrus-picker hydrus-tags-pop">
+          <label>
+            Name in Hydrus <span className="muted small">(creator:…; empty: the site's)</span>
+            <input
+              value={nameDraft ?? o.hydrusName ?? ""}
+              placeholder="the name on the site"
+              onChange={(e) => setNameDraft(e.target.value)}
+              onBlur={() => {
+                if (nameDraft === null) return;
+                setNameDraft(null);
+                void save({ ...o, hydrusName: nameDraft.trim() || null });
+              }}
+            />
+          </label>
           <label>
             Extra tags for all their files <span className="muted small">(comma separated)</span>
             <input
