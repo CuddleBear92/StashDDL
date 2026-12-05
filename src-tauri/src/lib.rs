@@ -239,6 +239,7 @@ pub fn run() {
             commands::follow_all_favorites,
             commands::download_favorite_posts,
             commands::creator_stats,
+            commands::link_all_my_creators,
             commands::refresh_creator_posts,
             commands::install_update,
             commands::update_install_now,

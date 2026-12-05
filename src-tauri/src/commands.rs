@@ -1170,6 +1170,13 @@ pub async fn creator_counterparts(
         .await)
 }
 
+/// Look up all of My creators on the other active sites that have no match
+/// stored yet.
+#[tauri::command]
+pub async fn link_all_my_creators(core: S<'_>) -> Result<crate::crosssite::LinkAll> {
+    core.inner().link_all_my_creators().await
+}
+
 /// Follow one site's favorites (or cum.st bookmarks) on another site.
 #[tauri::command]
 pub async fn cross_follow_favorites(

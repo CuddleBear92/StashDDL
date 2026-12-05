@@ -69,6 +69,17 @@ export function FollowingPage() {
   useTauriEvent("downloads-changed", () => qc.invalidateQueries({ queryKey: ["managedCreators"] }));
 
   const syncAll = useMutation({ mutationFn: api.syncAll, onSuccess: () => notify("Checking all followed creators…") });
+  const linkAll = useMutation({
+    mutationFn: api.linkAllMyCreators,
+    onSuccess: (r) =>
+      notify(
+        r.checked === 0
+          ? "Every creator is already looked up on the other sites."
+          : `Found ${r.found} more site ${r.found === 1 ? "copy" : "copies"} in ${r.checked} lookups${r.failed ? ` (${r.failed} failed; try again later)` : ""}.`,
+      ),
+    onError: (e) => notify(String(e), "err"),
+    onSettled: refresh,
+  });
   const act = useMutation({
     mutationFn: (f: () => Promise<unknown>) => f(),
     onSettled: refresh,
@@ -131,6 +142,14 @@ export function FollowingPage() {
         <div className="row gap wrap">
           <button className="btn primary" onClick={() => syncAll.mutate()}>
             ⟳ Check all followed now
+          </button>
+          <button
+            className="btn"
+            disabled={linkAll.isPending}
+            title="Look up each of My creators on the other active sites where no match is known yet, so their sites merge into one row"
+            onClick={() => linkAll.mutate()}
+          >
+            {linkAll.isPending ? "Looking up on other sites…" : "Find on other sites"}
           </button>
           <span className="muted small">
             {followedCount} followed · {all.length - followedCount} downloaded only · {totals.complete.toLocaleString()} of{" "}

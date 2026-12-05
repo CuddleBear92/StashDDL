@@ -1013,6 +1013,8 @@ export const api = {
   libraryPosts: (query: LibraryQuery, offset: number, limit = 60) =>
     invoke<Page<LibraryPost>>("library_posts", { query, offset, limit }),
   managedCreators: () => invoke<ManagedCreator[]>("managed_creators"),
+  /** Look up all of My creators on the other active sites; progress comes as a job. */
+  linkAllMyCreators: () => invoke<{ checked: number; found: number; failed: number }>("link_all_my_creators"),
   creatorLibraryPosts: (r: Ref, offset: number, limit = 60) =>
     invoke<Page<LibraryPost>>("creator_library_posts", { ...r, offset, limit }),
   resolveLinks: (siteId: SiteId, creatorId: string, urls: string[]) =>

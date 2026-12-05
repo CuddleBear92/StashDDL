@@ -33,6 +33,18 @@ pub struct CrossImport {
     pub failed: Vec<String>,
 }
 
+/// Result of looking up all of My creators on the other sites.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkAll {
+    /// Lookups made (creator × other site).
+    pub checked: usize,
+    /// Of those, found there.
+    pub found: usize,
+    /// Lookups that hit a site error.
+    pub failed: usize,
+}
+
 /// Other sites that have `service`.
 pub fn sister_sites(site: SiteId, service: &str) -> Vec<SiteId> {
     SiteId::ALL
@@ -379,7 +391,7 @@ impl Core {
     /// fallback can use the links early. Called by the scheduler every
     /// minute; returns how many lookups it made.
     pub async fn link_my_creators(self: &Arc<Self>, batch: usize) -> usize {
-        let todo = match self.unlinked_creators(batch) {
+        let todo = match self.unlinked_creators(batch, false) {
             Ok(t) => t,
             Err(e) => {
                 log::warn!("linking creators: {e}");
@@ -407,9 +419,81 @@ impl Core {
         todo.len()
     }
 
+    /// Look up every one of My creators on the other active sites where no
+    /// match is stored, misses included (sites archive new creators). The
+    /// progress is reported as a job; returns (looked up, found).
+    pub async fn link_all_my_creators(self: &Arc<Self>) -> Result<LinkAll> {
+        static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(Error::other("already looking them up"));
+        }
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _done = Done;
+        let todo = self.unlinked_creators(usize::MAX, true)?;
+        let key = "link-my-creators".to_string();
+        let mut out = LinkAll {
+            checked: todo.len(),
+            ..Default::default()
+        };
+        for (i, (site, service, id, to)) in todo.iter().enumerate() {
+            self.emit_job(
+                "link",
+                key.clone(),
+                format!(
+                    "Looking up My creators on other sites: {} of {} ({} found)",
+                    i + 1,
+                    todo.len(),
+                    out.found
+                ),
+                false,
+            );
+            // A stored miss is looked up again.
+            self.db.conn()?.execute(
+                "DELETE FROM creator_links WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+                 AND other_site = ?4 AND other_id IS NULL",
+                params![site.as_str(), service, id, to.as_str()],
+            )?;
+            match self.counterpart(*site, service, id, *to).await {
+                Ok(Some(_)) => out.found += 1,
+                Ok(None) => {}
+                Err(e) => {
+                    log::info!("linking {} {service} {id} on {}: {e}", site.as_str(), to.as_str());
+                    out.failed += 1;
+                }
+            }
+        }
+        self.emit_job(
+            "link",
+            key,
+            format!(
+                "My creators on other sites: {} found in {} lookups{}",
+                out.found,
+                out.checked,
+                if out.failed > 0 {
+                    format!(", {} failed (site errors; try again later)", out.failed)
+                } else {
+                    String::new()
+                }
+            ),
+            true,
+        );
+        let _ = self.app.emit("subscriptions-changed", ());
+        Ok(out)
+    }
+
     /// (creator, other site) pairs of My creators with no stored match yet
-    /// (or a miss old enough to look again), at most `limit`.
-    fn unlinked_creators(&self, limit: usize) -> Result<Vec<(SiteId, String, String, SiteId)>> {
+    /// (or a miss old enough to look again, or any miss with
+    /// `with_misses`), at most `limit`.
+    fn unlinked_creators(
+        &self,
+        limit: usize,
+        with_misses: bool,
+    ) -> Result<Vec<(SiteId, String, String, SiteId)>> {
         let conn = self.db.conn()?;
         let mut st = conn.prepare(
             "SELECT site, service, creator_id FROM subscriptions
@@ -442,7 +526,7 @@ impl Core {
                             service,
                             id,
                             to.as_str(),
-                            now() - RETRY_MISSES_AFTER
+                            if with_misses { i64::MAX } else { now() - RETRY_MISSES_AFTER }
                         ],
                         |_| Ok(()),
                     )
