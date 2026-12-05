@@ -1018,7 +1018,8 @@ impl Core {
                 "INSERT INTO posts (site, service, creator_id, id, title, published, has_detail, data, fetched_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(site, service, creator_id, id) DO UPDATE SET
-                   title = excluded.title, published = excluded.published, fetched_at = excluded.fetched_at,
+                   title = excluded.title, fetched_at = excluded.fetched_at,
+                   published = CASE WHEN excluded.published > 0 THEN excluded.published ELSE published END,
                    data = CASE WHEN excluded.has_detail >= has_detail THEN excluded.data ELSE data END,
                    has_detail = MAX(has_detail, excluded.has_detail)",
             )?;
@@ -1031,7 +1032,7 @@ impl Core {
                     p.creator_id,
                     p.id,
                     p.title,
-                    p.published,
+                    p.best_date(),
                     p.is_detail as i64,
                     serde_json::to_string(p)?,
                     now()
@@ -3912,7 +3913,7 @@ impl Core {
         // either way.
         found.sort_by(|a, b| {
             let o = match q.sort.as_str() {
-                "published" => a.0.post.published.cmp(&b.0.post.published),
+                "published" => a.0.post.best_date().cmp(&b.0.post.best_date()),
                 "size" => a.0.bytes.cmp(&b.0.bytes),
                 "files" => a.1.cmp(&b.1),
                 "duration" => match (a.2, b.2) {
@@ -5376,6 +5377,53 @@ mod favorites_tests {
             core.creator_sync(site, svc, cid).unwrap(),
             Some((501, full_at))
         );
+        drop(core);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn posts_without_a_publish_date_sort_by_their_best_date() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-best-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db.clone(),
+            http,
+            Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let newer = post("1", "Published", 1_700_000_000);
+        // Only the mirror's date: it stands in for the missing one.
+        let mut mirror_only = post("2", "Mirror only", 0);
+        mirror_only.added = 1_710_000_000;
+        assert_eq!(mirror_only.best_date(), 1_710_000_000);
+        let none = post("3", "No date", 0);
+        core.store_posts(&[newer.clone(), mirror_only.clone(), none]).unwrap();
+        let order = |core: &Core| -> Vec<(String, i64)> {
+            let conn = core.db.conn().unwrap();
+            let mut st = conn
+                .prepare("SELECT id, published FROM posts ORDER BY published DESC")
+                .unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        let want = vec![
+            ("2".to_string(), 1_710_000_000),
+            ("1".to_string(), 1_700_000_000),
+            ("3".to_string(), 0),
+        ];
+        assert_eq!(order(&core), want);
+        // A later listing without any date keeps the one stored.
+        let mut bare = mirror_only;
+        bare.added = 0;
+        core.store_posts(&[bare]).unwrap();
+        assert_eq!(order(&core), want);
         drop(core);
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -202,7 +202,8 @@ fn parse_post(
             .or_else(|| s(v, "contentText"))
             .unwrap_or_default(),
         html: if is_detail { s(v, "captionHtml") } else { None },
-        published: i(v, "published").unwrap_or(0),
+        // No publish date on some posts: the date it was added stands in.
+        published: i(v, "published").or_else(|| i(v, "added")).unwrap_or(0),
         added: i(v, "added").unwrap_or(0),
         files,
         tags,

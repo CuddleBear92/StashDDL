@@ -304,6 +304,23 @@ pub struct Post {
     pub revisions: Vec<crate::revisions::Revision>,
 }
 
+impl Post {
+    /// The best date StashDDL has for the post, used for sorting: the
+    /// source service's publish date; failing that (some mirrors have only
+    /// their own date, some old posts none), the earliest date a mirror or
+    /// one of its versions was seen.
+    pub fn best_date(&self) -> i64 {
+        if self.published > 0 {
+            return self.published;
+        }
+        std::iter::once(self.added)
+            .chain(self.revisions.iter().flat_map(|r| [r.edited, r.added]))
+            .filter(|&t| t > 0)
+            .min()
+            .unwrap_or(0)
+    }
+}
+
 /// A post's attached link and the site's preview of it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
