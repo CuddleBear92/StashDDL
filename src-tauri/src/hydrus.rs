@@ -632,19 +632,28 @@ impl Api {
     /// The same by MD5 (Gofile gives only that); the answer names each
     /// file's SHA-256 when Hydrus has it.
     pub async fn file_states_md5(&self, md5s: &[String]) -> Result<Vec<FileState>> {
+        // file_metadata takes only SHA-256: map the MD5s first. Ones Hydrus
+        // has never seen are left out.
         let v = self
             .get(
-                "/get_files/file_metadata",
+                "/get_files/file_hashes",
                 &[
                     ("hashes", serde_json::to_string(md5s)?),
-                    ("hash_type", "md5".into()),
-                    ("include_services_object", "false".into()),
-                    ("include_notes", "false".into()),
+                    ("source_hash_type", "md5".into()),
+                    ("desired_hash_type", "sha256".into()),
                 ],
                 true,
             )
             .await?;
-        Ok(parse_file_states(&v))
+        let sha256s: Vec<String> = v
+            .get("hashes")
+            .and_then(Value::as_object)
+            .map(|o| o.values().filter_map(Value::as_str).map(str::to_lowercase).collect())
+            .unwrap_or_default();
+        if sha256s.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.file_states(&sha256s).await
     }
 
     /// What Hydrus knows about a URL's files: `(status, sha256)`, status 2

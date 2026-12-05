@@ -3330,6 +3330,238 @@ mod tests {
         Fake { log, url, have }
     }
 
+    /// A tiny BMP of one colour: Hydrus imports it as a real image.
+    fn bmp(rgb: [u8; 3]) -> Vec<u8> {
+        let (w, h) = (4u32, 4u32);
+        let row = (w * 3).div_ceil(4) * 4;
+        let size = 54 + row * h;
+        let mut b = Vec::new();
+        b.extend(b"BM");
+        b.extend(size.to_le_bytes());
+        b.extend([0u8; 4]);
+        b.extend(54u32.to_le_bytes());
+        b.extend(40u32.to_le_bytes());
+        b.extend(w.to_le_bytes());
+        b.extend(h.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(24u16.to_le_bytes());
+        b.extend([0u8; 4]);
+        b.extend((row * h).to_le_bytes());
+        b.extend([0u8; 16]);
+        for _ in 0..h {
+            for _ in 0..w {
+                b.extend([rgb[2], rgb[1], rgb[0]]);
+            }
+            b.extend(vec![0u8; (row - w * 3) as usize]);
+        }
+        b
+    }
+
+    /// Against a real Hydrus: `HYDRUS_URL=http://127.0.0.1:45869 cargo test
+    /// real_hydrus -- --ignored --nocapture`. Hydrus must accept the access
+    /// request (its "add from api request" window open). Leaves the test
+    /// files in that Hydrus.
+    #[tokio::test]
+    #[ignore]
+    async fn real_hydrus() {
+        let Ok(url) = std::env::var("HYDRUS_URL") else {
+            return;
+        };
+        let tmp = std::env::temp_dir().join(format!("stashddl-real-hydrus-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("dl")).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            crate::settings::Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+
+        // Access, as Settings → Request access does it.
+        let mut c = HydrusClient {
+            id: "real".into(),
+            name: "Real".into(),
+            url,
+            enabled: true,
+            ..Default::default()
+        };
+        c.access_key = Api::new(&c).unwrap().request_access("StashDDL test").await.unwrap();
+        let mut s = core.settings();
+        s.hydrus.clients = vec![c.clone()];
+        s.hydrus.default_client = c.id.clone();
+        s.hydrus.always_push = true;
+        core.update_settings(s).unwrap();
+        let status = crate::hydrus::test(&core, c.clone()).await.unwrap();
+        println!(
+            "status: {} {} api {:?} hydrus {:?} missing {:?}",
+            status.state, status.message, status.api_version, status.hydrus_version, status.missing_permissions
+        );
+        for sv in &status.services {
+            println!("  service {} {} type {}", sv.key, sv.name, sv.kind);
+        }
+        assert_eq!(status.state, "online", "{}", status.message);
+        assert!(status.missing_permissions.is_empty());
+        let api = Api::new(&c).unwrap();
+
+        // Files: one new, one Hydrus has already. Colours differ per run so
+        // they're new to that Hydrus.
+        let seed = (now() % 200) as u8;
+        let mut ids = HashMap::new();
+        let conn = core.db.conn().unwrap();
+        for (i, name) in ["new.bmp", "had.bmp"].iter().enumerate() {
+            let dest = tmp.join("dl").join(name);
+            std::fs::write(&dest, bmp([seed, i as u8 * 50, 7])).unwrap();
+            conn.execute(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, size, completed_at, uploaded)
+                 VALUES ('kemono', 'patreon', '42', '7', ?1, ?2, ?3, 1, 0, ?4)",
+                params![
+                    format!("https://kemono.su/data/{name}"),
+                    dest.to_string_lossy(),
+                    name,
+                    (i == 0).then_some(1_550_000_000i64)
+                ],
+            )
+            .unwrap();
+            ids.insert(*name, conn.last_insert_rowid());
+        }
+        let post: Post = serde_json::from_value(serde_json::json!({
+            "site": "kemono", "service": "patreon", "creatorId": "42", "creatorName": "Artist",
+            "id": "7", "title": "Hello", "text": "", "html": "<p>Post <b>text</b></p>",
+            "published": 1_600_000_000, "added": 1_700_000_000,
+            "files": [], "tags": ["Comic"], "isDetail": true, "prevId": null, "nextId": null
+        }))
+        .unwrap();
+        conn.execute(
+            "INSERT INTO posts (site, service, creator_id, id, title, published, has_detail, data, fetched_at)
+             VALUES ('kemono', 'patreon', '42', '7', 'Hello', 1600000000, 1, ?1, 0)",
+            [serde_json::to_string(&post).unwrap()],
+        )
+        .unwrap();
+        drop(conn);
+        let had_path = tmp.join("dl/had.bmp").to_string_lossy().into_owned();
+        let had = sha256_file(&had_path).unwrap();
+        let new = sha256_file(&tmp.join("dl/new.bmp").to_string_lossy()).unwrap();
+        let imported = api.add_file_path(&had_path, &[]).await.unwrap();
+        println!("pre-import of had.bmp: {imported:?}");
+
+        // Before a download: Hydrus knows one, not the other.
+        let states = api.file_states(&[had.clone(), new.clone()]).await.unwrap();
+        println!("states: {states:?}");
+
+        let mut session = Session::default();
+        while round(&core, &c, &mut session).await.unwrap() {}
+        println!(
+            "session: no_app_links {} no_times {} no_domains {}",
+            session.no_app_links, session.no_times, session.no_domains
+        );
+        let sync: Vec<(i64, String, Option<String>)> = {
+            let conn = core.db.conn().unwrap();
+            let mut st = conn
+                .prepare("SELECT library_id, state, error FROM hydrus_sync WHERE client_id = 'real'")
+                .unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        println!("sync: {sync:?}");
+        assert!(sync.iter().all(|(_, st, _)| st == "done"), "{sync:?}");
+
+        // Read it back from Hydrus.
+        let meta: Value = reqwest::Client::new()
+            .get(format!("{}/get_files/file_metadata", c.url.trim_end_matches('/')))
+            .header("Hydrus-Client-API-Access-Key", &c.access_key)
+            .query(&[
+                ("hashes", serde_json::to_string(&[&new, &had]).unwrap()),
+                ("include_notes", "true".into()),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        for m in meta["metadata"].as_array().unwrap() {
+            let which = if m["hash"] == new.as_str() { "new" } else { "had" };
+            let tags: Vec<&str> = m["tags"][MY_TAGS]["storage_tags"]["0"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            println!("{which}: tags {tags:?}");
+            println!("{which}: urls {}", m["known_urls"]);
+            println!("{which}: notes {}", m["notes"]);
+            let times: Vec<String> = m["time_modified_details"]
+                .as_object()
+                .map(|o| o.iter().map(|(d, t)| format!("{d}={t}")).collect())
+                .unwrap_or_default();
+            println!("{which}: domain times {times:?}");
+            for want in ["patreon id:42", "creator:artist", "title:hello", "comic"] {
+                assert!(tags.contains(&want), "{which}: {want} missing from {tags:?}");
+            }
+            let urls = m["known_urls"].to_string();
+            assert!(urls.contains("patreon.com/posts/7"), "{which}: {urls}");
+            assert!(
+                urls.contains("stashddl://") || urls.contains("/open/post/"),
+                "{which}: no app link in {urls}"
+            );
+            assert!(m["notes"].to_string().contains("Post"), "{which}");
+            assert!(times.iter().any(|t| t.contains("patreon.com") && t.contains("1600000000")), "{which}: {times:?}");
+            if which == "new" {
+                assert!(times.iter().any(|t| t.contains("kemono.su") && t.contains("1550000000")), "{which}: {times:?}");
+            }
+        }
+
+        // The other calls StashDDL makes.
+        let path = api.file_path(&new).await.unwrap();
+        println!("file_path: {path:?}");
+        assert!(path.is_some_and(|p| std::path::Path::new(&p).exists()));
+        let roots = api.storage_locations().await.unwrap();
+        println!("storage_locations: {roots:?}");
+        assert!(roots.is_some_and(|r| !r.is_empty()));
+        let by_url = api.url_files("https://www.patreon.com/posts/7").await.unwrap();
+        println!("url_files: {by_url:?}");
+        assert!(by_url.iter().any(|(_, h)| h == &new) && by_url.iter().any(|(_, h)| h == &had));
+        let md5 = {
+            use md5::Digest;
+            hex::encode(md5::Md5::digest(std::fs::read(tmp.join("dl/new.bmp")).unwrap()))
+        };
+        let by_md5 = api.file_states_md5(&[md5]).await.unwrap();
+        println!("file_states_md5: {by_md5:?}");
+        assert!(by_md5.iter().any(|f| f.hash == new && f.state == "present"));
+        let thumb = api.thumbnail_request(&new).send().await.unwrap();
+        println!("thumbnail: {} {:?}", thumb.status(), thumb.headers().get("content-type"));
+        assert!(thumb.status().is_success());
+        let my_files = "6c6f63616c2066696c6573".to_string();
+        api.migrate_files(std::slice::from_ref(&new), std::slice::from_ref(&my_files)).await.unwrap();
+        // An upload (Hydrus elsewhere), into a chosen file domain.
+        let up = bmp([seed, 200, 9]);
+        let streamed = api
+            .add_file_stream(reqwest::Body::from(up), std::slice::from_ref(&my_files))
+            .await
+            .unwrap();
+        println!("add_file_stream: {streamed:?}");
+        assert!(matches!(streamed.status, 1 | 2));
+        let up_hash = streamed.hash.clone().unwrap();
+        // Deleted in Hydrus: StashDDL must not see it as present.
+        let r = reqwest::Client::new()
+            .post(format!("{}/add_files/delete_files", c.url.trim_end_matches('/')))
+            .header("Hydrus-Client-API-Access-Key", &c.access_key)
+            .json(&serde_json::json!({ "hashes": [&up_hash] }))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success());
+        let after = api.file_states(std::slice::from_ref(&up_hash)).await.unwrap();
+        println!("after delete: {after:?}");
+        assert!(matches!(after[0].state, "trashed" | "deleted"), "{after:?}");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn host_upload_dates_count() {
         let tmp = std::env::temp_dir().join(format!("stashddl-hydrus-up-{}", std::process::id()));
