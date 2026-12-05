@@ -32,7 +32,7 @@ use crate::sites::{Post, SiteId};
 
 /// Versions are looked for within this many hours of each other, unless the
 /// rule says otherwise (higher tiers often get a post a day or two early).
-pub const DEFAULT_WINDOW_HOURS: i64 = 72;
+pub const DEFAULT_WINDOW_HOURS: i64 = 168;
 
 /// Start of the skip reason of a lower version's files.
 pub const LOWER_VERSION: &str = "a better version of this post is downloaded instead:";
@@ -44,6 +44,10 @@ pub struct VersionRule {
     pub markers: Vec<String>,
     #[serde(default = "default_window")]
     pub window_hours: i64,
+    /// joined[i]: marker i is the same tier as the one above it (both are
+    /// downloaded). Missing entries are false.
+    #[serde(default)]
+    pub joined: Vec<bool>,
 }
 
 fn default_window() -> i64 {
@@ -56,7 +60,8 @@ impl VersionRule {
     pub fn cleaned(&self) -> Result<VersionRule> {
         let mut seen = HashSet::new();
         let mut markers = Vec::new();
-        for m in &self.markers {
+        let mut joined = Vec::new();
+        for (i, m) in self.markers.iter().enumerate() {
             let m = m.trim();
             let key = tokens(m).join(" ");
             if !m.is_empty() && key.is_empty() {
@@ -65,26 +70,42 @@ impl VersionRule {
                 )));
             }
             if seen.insert(key) {
+                joined.push(!markers.is_empty() && self.joined.get(i).copied().unwrap_or(false));
                 markers.push(m.to_string());
             }
+        }
+        if !joined.contains(&true) {
+            joined.clear();
         }
         if markers.len() < 2 {
             return Err(Error::other("A rule needs at least two versions to choose between"));
         }
+        let tiers = joined.iter().filter(|j| !**j).count().max(1);
+        if tiers < 2 && markers.len() >= 2 && joined.len() == markers.len() {
+            return Err(Error::other("Every marker is in the same tier, so nothing would be skipped"));
+        }
         Ok(VersionRule {
             markers,
             window_hours: self.window_hours.clamp(1, 24 * 60),
+            joined,
         })
     }
 
-    /// The same markers, ignoring case and punctuation.
+    /// The same markers and tiers, ignoring case and punctuation.
     fn key(&self) -> String {
-        self.markers
-            .iter()
-            .map(|m| tokens(m).join(" "))
-            .collect::<Vec<_>>()
-            .join(" > ")
+        let mut out = String::new();
+        for (i, m) in self.markers.iter().enumerate() {
+            if i > 0 {
+                out.push_str(if self.joined.get(i).copied().unwrap_or(false) { " = " } else { " > " });
+            }
+            out.push_str(&tokens(m).join(" "));
+        }
+        out
     }
+}
+
+fn parse_joined(j: Option<String>) -> Vec<bool> {
+    j.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
 }
 
 /// Lowercase words of a title.
@@ -103,6 +124,8 @@ fn words(s: &str) -> Vec<String> {
 /// A rule ready to classify titles.
 pub struct Matcher {
     markers: Vec<Vec<String>>,
+    /// Tier of each marker (markers joined to the one above share it).
+    tier: Vec<usize>,
     unmarked: Option<usize>,
     pub window: i64,
 }
@@ -111,17 +134,38 @@ impl Matcher {
     pub fn new(rule: &VersionRule) -> Self {
         let markers: Vec<Vec<String>> = rule.markers.iter().map(|m| tokens(m)).collect();
         let unmarked = markers.iter().position(|m| m.is_empty());
+        let mut tier = Vec::with_capacity(markers.len());
+        for i in 0..markers.len() {
+            let joined = i > 0 && rule.joined.get(i).copied().unwrap_or(false);
+            tier.push(match (i, joined) {
+                (0, _) => 0,
+                (_, true) => tier[i - 1],
+                _ => tier[i - 1] + 1,
+            });
+        }
         Matcher {
             markers,
+            tier,
             unmarked,
             window: rule.window_hours.max(1) * 3600,
         }
     }
 
-    /// (rank, the title without its marker) for a title the rule covers.
-    /// The longest marker found wins ("without watermark" over
-    /// "watermark"); its last occurrence is the one taken out.
+    /// (rank, the title without its marker) for a title the rule covers;
+    /// the rank is the marker's tier.
     pub fn classify(&self, title: &str) -> Option<(usize, String)> {
+        self.find(title).map(|(i, base)| (self.tier[i], base))
+    }
+
+    /// Which marker a title has (its index in the rule).
+    pub fn marker_of(&self, title: &str) -> Option<usize> {
+        self.find(title).map(|x| x.0)
+    }
+
+    /// (marker index, the title without the marker). The longest marker
+    /// found wins ("without watermark" over "watermark"); its last
+    /// occurrence is the one taken out.
+    fn find(&self, title: &str) -> Option<(usize, String)> {
         let t = tokens(title);
         let mut best: Option<(usize, usize, usize)> = None;
         for (rank, m) in self.markers.iter().enumerate() {
@@ -160,64 +204,105 @@ struct Item {
     published: i64,
 }
 
-/// Posts of `items` with a better version among them (pairwise: a better
-/// ranked post with the same base title within the window), as
-/// index → the better ones' indexes.
-fn lower_versions(m: &Matcher, items: &[Item]) -> HashMap<usize, Vec<usize>> {
-    let mut by_base: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
-    for (i, it) in items.iter().enumerate() {
-        if let Some((rank, base)) = m.classify(&it.title) {
-            by_base.entry(base).or_default().push((i, rank));
-        }
+/// Whether two titles without their markers are the same post. Equal, or
+/// one is the other with words added ("Obsessed HMV" and "Obsessed HMV
+/// 60FPS Version Out Now"), as long as the shorter one has two words or
+/// more (so a lone "Sketch" isn't matched to everything).
+pub fn same_base(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
     }
-    let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
-    for list in by_base.values() {
-        for &(i, ri) in list {
-            for &(j, rj) in list {
-                if rj < ri && (items[i].published - items[j].published).abs() <= m.window {
-                    out.entry(i).or_default().push(j);
-                }
+    let (x, y): (Vec<&str>, Vec<&str>) = (a.split(' ').collect(), b.split(' ').collect());
+    let (short, long) = if x.len() <= y.len() { (x, y) } else { (y, x) };
+    if short.len() < 2 {
+        return false;
+    }
+    let mut it = long.iter();
+    short.iter().all(|w| it.any(|v| v == w))
+}
+
+/// Classified items sorted by date: (index, rank, base).
+fn classified(m: &Matcher, items: &[Item]) -> Vec<(usize, usize, String)> {
+    let mut out: Vec<(usize, usize, String)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, it)| m.classify(&it.title).map(|(r, b)| (i, r, b)))
+        .collect();
+    out.sort_by_key(|x| items[x.0].published);
+    out
+}
+
+/// Pairs of the same post's versions within the window: (a, b) as
+/// positions in `c`.
+fn version_pairs(m: &Matcher, items: &[Item], c: &[(usize, usize, String)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for x in 0..c.len() {
+        for y in x + 1..c.len() {
+            if items[c[y].0].published - items[c[x].0].published > m.window {
+                break;
+            }
+            if same_base(&c[x].2, &c[y].2) {
+                out.push((x, y));
             }
         }
-    }
-    for v in out.values_mut() {
-        v.sort_by_key(|&j| m.classify(&items[j].title).map(|c| c.0));
     }
     out
 }
 
-/// Groups of versions: posts with the same base title chained within the
-/// window, with at least two different ranks. Each group best first.
+/// Posts of `items` with a better version among them (pairwise: a better
+/// ranked post with the same title within the window), as index → the
+/// better ones' indexes, best first.
+fn lower_versions(m: &Matcher, items: &[Item]) -> HashMap<usize, Vec<usize>> {
+    let c = classified(m, items);
+    let mut out: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    for (x, y) in version_pairs(m, items, &c) {
+        let (a, b) = (&c[x], &c[y]);
+        if a.1 < b.1 {
+            out.entry(b.0).or_default().push((a.1, a.0));
+        } else if b.1 < a.1 {
+            out.entry(a.0).or_default().push((b.1, b.0));
+        }
+    }
+    out.into_iter()
+        .map(|(k, mut v)| {
+            v.sort();
+            (k, v.into_iter().map(|x| x.1).collect())
+        })
+        .collect()
+}
+
+/// Groups of versions: posts of the same title linked within the window,
+/// with at least two different ranks. Each group best first, as (index,
+/// rank).
 fn version_groups(m: &Matcher, items: &[Item]) -> Vec<Vec<(usize, usize)>> {
-    let mut by_base: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
-    for (i, it) in items.iter().enumerate() {
-        if let Some((rank, base)) = m.classify(&it.title) {
-            by_base.entry(base).or_default().push((i, rank));
+    let c = classified(m, items);
+    let mut parent: Vec<usize> = (0..c.len()).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    for (x, y) in version_pairs(m, items, &c) {
+        let (rx, ry) = (root(&mut parent, x), root(&mut parent, y));
+        if rx != ry {
+            parent[ry] = rx;
         }
     }
-    let mut groups = Vec::new();
-    for mut list in by_base.into_values() {
-        list.sort_by_key(|&(i, _)| items[i].published);
-        let mut cur: Vec<(usize, usize)> = Vec::new();
-        let mut flush = |cur: &mut Vec<(usize, usize)>| {
-            let ranks: HashSet<usize> = cur.iter().map(|x| x.1).collect();
-            if ranks.len() > 1 {
-                let mut g = std::mem::take(cur);
-                g.sort_by_key(|&(i, r)| (r, std::cmp::Reverse(items[i].published)));
-                groups.push(g);
-            }
-            cur.clear();
-        };
-        for (i, r) in list {
-            if let Some(&(last, _)) = cur.last() {
-                if items[i].published - items[last].published > m.window {
-                    flush(&mut cur);
-                }
-            }
-            cur.push((i, r));
-        }
-        flush(&mut cur);
+    let mut comps: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    for x in 0..c.len() {
+        let r = root(&mut parent, x);
+        comps.entry(r).or_default().push((c[x].0, c[x].1));
     }
+    let mut groups: Vec<Vec<(usize, usize)>> = comps
+        .into_values()
+        .filter(|g| g.iter().map(|x| x.1).collect::<HashSet<_>>().len() > 1)
+        .map(|mut g| {
+            g.sort_by_key(|&(i, r)| (r, std::cmp::Reverse(items[i].published)));
+            g
+        })
+        .collect();
     // Newest first.
     groups.sort_by_key(|g| {
         std::cmp::Reverse(g.iter().map(|&(i, _)| items[i].published).max().unwrap_or(0))
@@ -466,6 +551,7 @@ fn detect(items: &[Item], known: &[VersionRule]) -> Option<VersionRule> {
     (markers.len() >= 2).then_some(VersionRule {
         markers,
         window_hours: DEFAULT_WINDOW_HOURS,
+        joined: Vec::new(),
     })
 }
 
@@ -480,6 +566,7 @@ fn presets() -> Vec<VersionRule> {
     .map(|m| VersionRule {
         markers: m.into_iter().map(String::from).collect(),
         window_hours: DEFAULT_WINDOW_HOURS,
+        joined: Vec::new(),
     })
     .collect()
 }
@@ -497,7 +584,7 @@ fn better_among(
         .filter(|q| q.id != id)
         .filter_map(|q| {
             let (r, b) = m.classify(&q.title)?;
-            (r < rank && b == base && Core::usable(q, failed)).then_some((r, q))
+            (r < rank && same_base(&b, base) && Core::usable(q, failed)).then_some((r, q))
         })
         .min_by_key(|(r, _)| *r)
         .map(|(_, q)| (q.id.clone(), crate::paths::post_title(q)))
@@ -524,6 +611,8 @@ pub struct VersionPost {
     pub title: String,
     pub published: i64,
     pub rank: usize,
+    /// The marker the title has, as written in the rule.
+    pub marker: String,
     /// Downloaded (the best one available), else skipped.
     pub kept: bool,
     /// Why a better version isn't used (when this one is kept over it).
@@ -613,19 +702,20 @@ impl Core {
     ) -> Result<Option<VersionRule>> {
         let conn = self.db.conn()?;
         for (s, id) in self.creator_group(site, service, creator_id)? {
-            let row: Option<(String, i64)> = conn
+            let row: Option<(String, i64, Option<String>)> = conn
                 .query_row(
-                    "SELECT markers, window_hours FROM version_rules
+                    "SELECT markers, window_hours, joined FROM version_rules
                      WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
                     params![s.as_str(), service, id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            if let Some((markers, window_hours)) = row {
+            if let Some((markers, window_hours, joined)) = row {
                 if let Ok(markers) = serde_json::from_str(&markers) {
                     return Ok(Some(VersionRule {
                         markers,
                         window_hours,
+                        joined: parse_joined(joined),
                     }));
                 }
             }
@@ -637,18 +727,25 @@ impl Core {
     fn known_rules(&self) -> Result<Vec<VersionRule>> {
         let conn = self.db.conn()?;
         let mut st = conn.prepare_cached(
-            "SELECT markers, window_hours FROM version_rules ORDER BY updated_at DESC",
+            "SELECT markers, window_hours, joined FROM version_rules ORDER BY updated_at DESC",
         )?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?;
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for (m, w) in rows.flatten() {
+        for (m, w, j) in rows.flatten() {
             let Ok(markers) = serde_json::from_str::<Vec<String>>(&m) else {
                 continue;
             };
             let r = VersionRule {
                 markers,
                 window_hours: w,
+                joined: parse_joined(j),
             };
             if seen.insert(r.key()) {
                 out.push(r);
@@ -917,6 +1014,10 @@ impl Core {
                         title: crate::paths::post_title(p),
                         published: p.published,
                         rank,
+                        marker: m
+                            .marker_of(&p.title)
+                            .map(|i| rule.markers[i].clone())
+                            .unwrap_or_default(),
                         kept,
                         note,
                         files: p.files.len(),
@@ -1006,12 +1107,20 @@ impl Core {
                     }
                     Some(r) => {
                         conn.execute(
-                            "INSERT INTO version_rules (site, service, creator_id, markers, window_hours, updated_at)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                            "INSERT INTO version_rules (site, service, creator_id, markers, window_hours, joined, updated_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                              ON CONFLICT(site, service, creator_id) DO UPDATE SET
                                markers = excluded.markers, window_hours = excluded.window_hours,
-                               updated_at = excluded.updated_at",
-                            params![s.as_str(), service, id, serde_json::to_string(&r.markers)?, r.window_hours, now()],
+                               joined = excluded.joined, updated_at = excluded.updated_at",
+                            params![
+                                s.as_str(),
+                                service,
+                                id,
+                                serde_json::to_string(&r.markers)?,
+                                r.window_hours,
+                                (!r.joined.is_empty()).then(|| serde_json::to_string(&r.joined)).transpose()?,
+                                now()
+                            ],
                         )?;
                     }
                 }
@@ -1119,7 +1228,7 @@ impl Core {
             let Some((r, b)) = m.classify(&q.title) else {
                 continue;
             };
-            if r <= rank || b != base || self.better_version(&q).is_some() {
+            if r <= rank || !same_base(&b, &base) || self.better_version(&q).is_some() {
                 continue;
             }
             if self.post_complete(&q)? {
@@ -1582,6 +1691,7 @@ mod tests {
         VersionRule {
             markers: m.iter().map(|s| s.to_string()).collect(),
             window_hours: DEFAULT_WINDOW_HOURS,
+            joined: Vec::new(),
         }
     }
 
@@ -1633,6 +1743,41 @@ mod tests {
         let groups = version_groups(&m, &items);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0], vec![(0, 0), (1, 1)]);
+    }
+
+    #[test]
+    fn tiers_and_titles_with_extra_words() {
+        assert!(same_base("tifa", "tifa"));
+        assert!(same_base("agapi scene", "agapi scene version out now"));
+        assert!(!same_base("tifa", "tifa lockhart"));
+        assert!(!same_base("beach day", "gym day"));
+
+        let mut r = rule(&["4K 120FPS", "4K 60FPS", "1080p", "WIP Preview"]);
+        r.window_hours = 168;
+        let m = Matcher::new(&r);
+        let items = vec![
+            item("1", "Tifa Shower - WIP Preview", 0),
+            item("2", "Tifa Shower 4K 120FPS version out now", 80),
+            item("3", "Tifa Shower 4K 60FPS", 80),
+            item("4", "Tifa Shower 1080P 60FPS", 81),
+        ];
+        let lower = lower_versions(&m, &items);
+        let mut skipped: Vec<usize> = lower.keys().copied().collect();
+        skipped.sort();
+        assert_eq!(skipped, vec![0, 2, 3]);
+        let groups = version_groups(&m, &items);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].len(), 4);
+
+        // 4K 120 and 4K 60 as one tier: both kept.
+        r.joined = vec![false, true, false, false];
+        let r = r.cleaned().unwrap();
+        assert_eq!(r.key(), "4k 120fps = 4k 60fps > 1080p > wip preview");
+        let m = Matcher::new(&r);
+        let lower = lower_versions(&m, &items);
+        let mut skipped: Vec<usize> = lower.keys().copied().collect();
+        skipped.sort();
+        assert_eq!(skipped, vec![0, 3]);
     }
 
     #[test]

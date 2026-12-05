@@ -91,8 +91,11 @@ a location you choose.
   order, best first. Posts whose titles match apart from a marker, and were posted within the chosen
   window of each other, count as versions of one post, and only the best version is downloaded. A
   lower version is still downloaded when the better one turns out to have nothing to download or
-  one of its files fails for good. Titles are compared word by word, ignoring case and brackets.
-  A preview groups the creator's stored posts into versions before you save, and
+  one of its files fails for good. Titles are compared word by word, ignoring case and brackets,
+  and a title may have extra words ("Scene 4K 120FPS version out now" and "Scene WIP Preview" are
+  versions of one post). Tick *same tier* on a line to keep both it and the line above (e.g.
+  *4K 120FPS = 4K 60FPS › 1080p › WIP Preview* downloads both 4K versions). The window defaults to a
+  week, for creators who post a preview days before the release. A preview groups the creator's stored posts into versions before you save, and
   *Delete N lower-version files on disk* removes lower versions whose better version is on disk
   too. The rule applies on every linked site.
   - **Suggestions**: rules are suggested, never applied on their own. StashDDL finds markers in a

@@ -674,6 +674,8 @@ export interface FilterMatch {
 export interface VersionRule {
   markers: string[];
   windowHours: number;
+  /** joined[i]: marker i is the same tier as the one above (both downloaded). */
+  joined?: boolean[];
 }
 
 export interface VersionPost {
@@ -684,6 +686,8 @@ export interface VersionPost {
   title: string;
   published: number;
   rank: number;
+  /** The marker the title has, as written in the rule. */
+  marker: string;
   kept: boolean;
   note: string | null;
   files: number;

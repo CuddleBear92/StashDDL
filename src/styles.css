@@ -671,6 +671,7 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .version-line.dragging { cursor: grabbing; }
 .drag-handle { color: var(--muted); letter-spacing: -2px; user-select: none; padding: 0 2px; }
 .version-rank { width: 18px; text-align: center; color: var(--muted); font-size: 12px; }
+.version-join { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); white-space: nowrap; cursor: pointer; }
 .version-input { flex: 1; min-width: 0; }
 .version-plain { flex: 1; font-style: italic; color: var(--muted); padding: 4px 0; }
 .versions-candidates { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

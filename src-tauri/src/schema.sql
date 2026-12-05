@@ -439,6 +439,8 @@ CREATE TABLE IF NOT EXISTS version_rules (
     creator_id   TEXT NOT NULL,
     markers      TEXT NOT NULL,
     window_hours INTEGER NOT NULL DEFAULT 72,
+    -- JSON list: marker i is the same tier as the one above (both kept).
+    joined       TEXT,
     updated_at   INTEGER NOT NULL,
     PRIMARY KEY (site, service, creator_id)
 ) WITHOUT ROWID;

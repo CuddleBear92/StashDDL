@@ -263,7 +263,7 @@ export function CreatorPage() {
             {suggestion.data && !versionRule.data && !showVersions && (
               <div className="suggestion-pill" title={suggestion.data.examples[0]?.titles.map(([t, r]) => `${r === 0 ? "✓" : "✕"} ${t}`).join("\n")}>
                 <span>
-                  💡 Suggested: download only the best version ({ruleText(suggestion.data.rule.markers)}), skipping{" "}
+                  💡 Suggested: download only the best version ({ruleText(suggestion.data.rule)}), skipping{" "}
                   {suggestion.data.skips} lower version{suggestion.data.skips === 1 ? "" : "s"}
                 </span>
                 <button className="btn small primary" disabled={approve.isPending} onClick={() => approve.mutate()}>
@@ -310,7 +310,7 @@ export function CreatorPage() {
               filter={savedFilter.data ?? null}
               filterOpen={showFilter}
               onFilter={() => setShowFilter(!showFilter)}
-              versions={versionRule.data ? ruleText(versionRule.data.markers) : null}
+              versions={versionRule.data ? ruleText(versionRule.data) : null}
               versionsOpen={showVersions}
               onVersions={() => setVersionsParam(showVersions ? "" : "1")}
             />
@@ -412,7 +412,7 @@ export function CreatorPage() {
             checked={hideLower}
             onChange={setHideLower}
             label={`Hide lower versions${lowerMap.size ? ` (${[...lowerMap.keys()].filter((id) => isSkippedLower({ id } as Post)).length})` : ""}`}
-            title={`Hide posts that aren't downloaded because a better version of them is (versions rule: ${ruleText(versionRule.data.markers)})`}
+            title={`Hide posts that aren't downloaded because a better version of them is (versions rule: ${ruleText(versionRule.data)})`}
           />
         )}
       </div>

@@ -25,10 +25,12 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
-/** "HD › SD › plain title" */
-export function ruleText(markers: string[]): string {
-  return markers.map((m) => m || "no marker").join(" › ");
+/** "HD › SD › plain title"; markers of one tier joined with " = ". */
+export function ruleText(rule: VersionRule): string {
+  return rule.markers.map((m, i) => (i === 0 ? "" : rule.joined?.[i] ? " = " : " › ") + (m || "no marker")).join("");
 }
+
+const joinedAt = (r: VersionRule, i: number) => i > 0 && !!r.joined?.[i];
 
 const sourceLabel: Record<VersionSuggestion["source"], string> = {
   reused: "used for another of your creators",
@@ -37,7 +39,11 @@ const sourceLabel: Record<VersionSuggestion["source"], string> = {
 };
 
 const sameRule = (a: VersionRule | null | undefined, b: VersionRule | null | undefined) =>
-  !!a && !!b && a.windowHours === b.windowHours && a.markers.length === b.markers.length && a.markers.every((m, i) => m === b.markers[i]);
+  !!a &&
+  !!b &&
+  a.windowHours === b.windowHours &&
+  a.markers.length === b.markers.length &&
+  a.markers.every((m, i) => m === b.markers[i] && joinedAt(a, i) === joinedAt(b, i));
 
 /** Refresh what a saved or removed rule changes. */
 export function refreshVersions(qc: ReturnType<typeof useQueryClient>) {
@@ -78,7 +84,7 @@ export function VersionsPanel({
   const [draft, setDraft] = useState<VersionRule | null>(null);
   // Start from the saved rule, else the suggestion, else the best candidate.
   const start: VersionRule | null = saved.data ?? initial ?? candidates.data?.[0]?.rule ?? null;
-  const rule: VersionRule = draft ?? start ?? { markers: [], windowHours: 72 };
+  const rule: VersionRule = draft ?? start ?? { markers: [], windowHours: 168 };
   const set = (p: Partial<VersionRule>) => setDraft({ ...rule, ...p });
   const valid = rule.markers.filter((m) => m.trim() || m === "").length >= 2;
   const debounced = useDebounced(rule, 350);
@@ -117,10 +123,15 @@ export function VersionsPanel({
   const move = (from: number, to: number) => {
     if (from === to || to < 0 || to >= rule.markers.length) return;
     const m = [...rule.markers];
+    const j = m.map((_, i) => joinedAt(rule, i));
     const [x] = m.splice(from, 1);
+    const [y] = j.splice(from, 1);
     m.splice(to, 0, x);
-    set({ markers: m });
+    j.splice(to, 0, y);
+    j[0] = false;
+    set({ markers: m, joined: j });
   };
+  const joinFlags = () => rule.markers.map((_, i) => joinedAt(rule, i));
   const [adding, setAdding] = useState("");
   const addInput = useRef<HTMLInputElement>(null);
   const add = () => {
@@ -194,7 +205,9 @@ export function VersionsPanel({
               <span className="drag-handle" title="Drag to reorder">
                 ⋮⋮
               </span>
-              <span className="version-rank">{i + 1}</span>
+              <span className="version-rank" title={joinedAt(rule, i) ? "Same tier as the line above" : undefined}>
+                {joinedAt(rule, i) ? "=" : rule.markers.slice(0, i + 1).filter((_, k) => !joinedAt(rule, k)).length}
+              </span>
               {m === "" ? (
                 <span className="version-plain" title="Titles with none of the other markers">
                   Title with no marker
@@ -211,13 +224,31 @@ export function VersionsPanel({
                   }}
                 />
               )}
+              {i > 0 && (
+                <label className="version-join small" title="Same tier as the line above: both versions are downloaded">
+                  <input
+                    type="checkbox"
+                    checked={joinedAt(rule, i)}
+                    onChange={(e) => {
+                      const j = joinFlags();
+                      j[i] = e.target.checked;
+                      set({ joined: j });
+                    }}
+                  />
+                  same tier
+                </label>
+              )}
               <button className="icon-btn small" title="Move up" disabled={i === 0} onClick={() => move(i, i - 1)}>
                 ↑
               </button>
               <button className="icon-btn small" title="Move down" disabled={i === rule.markers.length - 1} onClick={() => move(i, i + 1)}>
                 ↓
               </button>
-              <button className="icon-btn small" title="Remove" onClick={() => set({ markers: rule.markers.filter((_, j) => j !== i) })}>
+              <button className="icon-btn small" title="Remove" onClick={() => {
+                  const j = joinFlags().filter((_, k) => k !== i);
+                  if (j.length) j[0] = false;
+                  set({ markers: rule.markers.filter((_, k) => k !== i), joined: j });
+                }}>
                 ✕
               </button>
             </div>
@@ -274,12 +305,12 @@ export function VersionsPanel({
               <div className="muted small">{saved.data || draft ? "Other rules that fit:" : "Suggestions:"}</div>
               {others.slice(0, 5).map((c) => (
                 <button
-                  key={ruleText(c.rule.markers)}
+                  key={ruleText(c.rule)}
                   className="chip"
                   title={`${sourceLabel[c.source]}: skips ${c.skips} lower version${c.skips === 1 ? "" : "s"} in ${c.groups} group${c.groups === 1 ? "" : "s"}`}
                   onClick={() => setDraft(c.rule)}
                 >
-                  {ruleText(c.rule.markers)} · {c.skips}
+                  {ruleText(c.rule)} · {c.skips}
                   {c.source === "reused" && " ↺"}
                 </button>
               ))}
@@ -352,7 +383,7 @@ export function VersionsPanel({
             {p.groups.map((g) => (
               <div key={g.map((x) => x.postId).join(",")} className="version-group">
                 {g.map((v) => (
-                  <VersionRow key={v.postId} v={v} markers={rule.markers} multiSite={p.sites.length > 1} />
+                  <VersionRow key={v.postId} v={v} multiSite={p.sites.length > 1} />
                 ))}
               </div>
             ))}
@@ -365,7 +396,7 @@ export function VersionsPanel({
   );
 }
 
-function VersionRow({ v, markers, multiSite }: { v: VersionPost; markers: string[]; multiSite: boolean }) {
+function VersionRow({ v, multiSite }: { v: VersionPost; multiSite: boolean }) {
   return (
     <Link
       className={`version-post${v.kept ? " kept" : " skipped"}`}
@@ -373,7 +404,7 @@ function VersionRow({ v, markers, multiSite }: { v: VersionPost; markers: string
       title={v.note ?? (v.kept ? "Downloaded" : "Skipped: a better version is downloaded")}
     >
       <Thumb url={v.thumbUrl} thumbhash={v.thumbhash} className="version-thumb" fallback={<span className="muted">{v.files || "∅"}</span>} />
-      <span className="chip on version-chip">{markers[v.rank] || "no marker"}</span>
+      <span className="chip on version-chip">{v.marker || "no marker"}</span>
       <span className="ellipsis grow">{v.title}</span>
       {multiSite && <span className="muted small">{SITE_LABELS[v.site]}</span>}
       <span className="muted small">{formatDate(v.published)}</span>

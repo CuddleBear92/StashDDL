@@ -101,7 +101,7 @@ export function VersionSuggestionsView({ q }: { q: string }) {
                 <b>Only download the best version:</b>{" "}
                 {s.rule.markers.map((m, i) => (
                   <span key={i}>
-                    {i > 0 && <span className="muted"> › </span>}
+                    {i > 0 && <span className="muted"> {s.rule.joined?.[i] ? "=" : "›"} </span>}
                     <span className="chip on version-chip">{m || "no marker"}</span>
                   </span>
                 ))}

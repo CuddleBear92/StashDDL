@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -135,6 +135,10 @@ impl Db {
             // v13: when a favorite was first seen (the sites don't say when
             // it was favorited).
             add_typed_column_if_missing(&conn, "site_favorites", "first_seen", "INTEGER")?;
+        }
+        if version < 14 {
+            // v14: version rules' tiers (markers downloaded together).
+            add_column_if_missing(&conn, "version_rules", "joined")?;
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
