@@ -719,6 +719,13 @@ export interface VersionSuggestion {
   checkedAt: number;
 }
 
+/** A post skipped because a better version of it is downloaded. */
+export interface LowerVersion {
+  postId: string;
+  betterId: string;
+  betterTitle: string;
+}
+
 export interface VersionResult {
   posts: number;
   files: number;
@@ -1088,6 +1095,7 @@ export const api = {
   setVersionRule: (r: Ref, rule: VersionRule | null) => invoke<VersionResult>("set_version_rule", { ...r, rule }),
   versionPreview: (r: Ref, rule: VersionRule) => invoke<VersionPreview>("version_preview", { ...r, rule }),
   deleteLowerVersions: (r: Ref) => invoke<VersionResult>("delete_lower_versions", r),
+  lowerVersions: (r: Ref, postIds: string[]) => invoke<LowerVersion[]>("lower_versions", { ...r, postIds }),
   versionSuggestion: (r: Ref) => invoke<VersionSuggestion | null>("version_suggestion", r),
   versionCandidates: (r: Ref) => invoke<VersionSuggestion[]>("version_candidates", r),
   versionSuggestions: () => invoke<VersionSuggestion[]>("version_suggestions"),

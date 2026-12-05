@@ -218,6 +218,7 @@ pub fn run() {
             commands::version_preview,
             commands::delete_lower_versions,
             commands::version_suggestion,
+            commands::lower_versions,
             commands::version_candidates,
             commands::version_suggestions,
             commands::check_version_suggestions,

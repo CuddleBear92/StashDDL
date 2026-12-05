@@ -702,3 +702,6 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 }
 .suggestion-body > div:first-child { line-height: 1.9; }
 .suggestions > .row > .muted { flex: 1; min-width: 300px; }
+.post-card.lower-version { opacity: .45; transition: opacity .15s; }
+.post-card.lower-version:hover { opacity: .85; }
+.badge.skipped-badge { background: #374151; }

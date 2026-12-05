@@ -41,7 +41,7 @@ const sameRule = (a: VersionRule | null | undefined, b: VersionRule | null | und
 
 /** Refresh what a saved or removed rule changes. */
 export function refreshVersions(qc: ReturnType<typeof useQueryClient>) {
-  for (const key of ["versionRule", "versionPreview", "versionSuggestion", "versionSuggestions", "versionCandidates", "postStates", "post", "creatorLibraryPosts", "managedCreators"]) {
+  for (const key of ["versionRule", "versionPreview", "versionSuggestion", "versionSuggestions", "versionCandidates", "lowerVersions", "postStates", "post", "creatorLibraryPosts", "managedCreators"]) {
     qc.invalidateQueries({ queryKey: [key] });
   }
 }

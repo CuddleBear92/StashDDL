@@ -484,7 +484,35 @@ fn presets() -> Vec<VersionRule> {
     .collect()
 }
 
+/// The best usable version better than `rank` among `near`: (id, title).
+fn better_among(
+    m: &Matcher,
+    id: &str,
+    rank: usize,
+    base: &str,
+    near: &[Post],
+    failed: &HashSet<String>,
+) -> Option<(String, String)> {
+    near.iter()
+        .filter(|q| q.id != id)
+        .filter_map(|q| {
+            let (r, b) = m.classify(&q.title)?;
+            (r < rank && b == base && Core::usable(q, failed)).then_some((r, q))
+        })
+        .min_by_key(|(r, _)| *r)
+        .map(|(_, q)| (q.id.clone(), crate::paths::post_title(q)))
+}
+
 // ---- what the UI gets -------------------------------------------------------------
+
+/// A post that isn't downloaded because a better version is.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LowerVersion {
+    pub post_id: String,
+    pub better_id: String,
+    pub better_title: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -711,14 +739,79 @@ impl Core {
             )
             .ok()?;
         let failed = self.failed_posts(&group, &post.service).ok()?;
-        near.iter()
-            .filter(|q| q.id != post.id)
-            .filter_map(|q| {
-                let (r, b) = m.classify(&q.title)?;
-                (r < rank && b == base && Self::usable(q, &failed)).then_some((r, q))
+        better_among(&m, &post.id, rank, &base, &near, &failed)
+    }
+
+    /// Which of these posts (ids of the creator on `site`) are lower
+    /// versions, with the better version downloaded instead: for the
+    /// creator page's cards. Empty when the creator has no rule.
+    pub fn lower_versions_among(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_ids: &[String],
+    ) -> Result<Vec<LowerVersion>> {
+        let Some(rule) = self.version_rule(site, service, creator_id)? else {
+            return Ok(Vec::new());
+        };
+        let m = Matcher::new(&rule);
+        let group = self.creator_group(site, service, creator_id)?;
+        // The asked-for posts, as stored (any of the creator's sites).
+        let mut wanted: Vec<(String, String, i64)> = Vec::new();
+        {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare_cached(
+                "SELECT COALESCE(title, ''), published FROM posts
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
+            )?;
+            for id in post_ids {
+                let mut row = None;
+                for (s, cid) in &group {
+                    row = st
+                        .query_row(params![s.as_str(), service, cid, id], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                        })
+                        .optional()?;
+                    if row.is_some() {
+                        break;
+                    }
+                }
+                if let Some((title, published)) = row {
+                    wanted.push((id.clone(), title, published));
+                }
+            }
+        }
+        let ranked: Vec<(&String, usize, String, i64)> = wanted
+            .iter()
+            .filter_map(|(id, title, published)| {
+                let (rank, base) = m.classify(title)?;
+                (rank > 0).then(|| (id, rank, base, *published))
             })
-            .min_by_key(|(r, _)| *r)
-            .map(|(_, q)| (q.id.clone(), crate::paths::post_title(q)))
+            .collect();
+        if ranked.is_empty() {
+            return Ok(Vec::new());
+        }
+        let from = ranked.iter().map(|x| x.3).min().unwrap_or(0) - m.window;
+        let to = ranked.iter().map(|x| x.3).max().unwrap_or(0) + m.window;
+        let near = self.group_posts_between(&group, service, from, to)?;
+        let failed = self.failed_posts(&group, service)?;
+        Ok(ranked
+            .into_iter()
+            .filter_map(|(id, rank, base, published)| {
+                let close: Vec<Post> = near
+                    .iter()
+                    .filter(|q| (q.published - published).abs() <= m.window)
+                    .cloned()
+                    .collect();
+                let (better_id, better_title) = better_among(&m, id, rank, &base, &close, &failed)?;
+                Some(LowerVersion {
+                    post_id: id.clone(),
+                    better_id,
+                    better_title,
+                })
+            })
+            .collect())
     }
 
     /// Skip entries for a lower version's files.
@@ -1719,6 +1812,19 @@ mod tests {
         }
         assert_eq!(urls(), vec!["https://example.com/1.mp4"]);
 
+        let lower = core
+            .lower_versions_among(
+                SiteId::Cumst,
+                "patreon",
+                "197366",
+                &["1".into(), "2".into(), "4".into(), "5".into()],
+            )
+            .unwrap();
+        let ids: Vec<(&str, &str)> = lower
+            .iter()
+            .map(|l| (l.post_id.as_str(), l.better_id.as_str()))
+            .collect();
+        assert_eq!(ids, vec![("2", "1"), ("4", "3")]);
         let preview = core
             .version_preview(SiteId::Cumst, "patreon", "197366", &s.rule)
             .unwrap();

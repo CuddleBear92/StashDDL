@@ -251,6 +251,18 @@ pub async fn delete_lower_versions(
 }
 
 #[tauri::command]
+pub async fn lower_versions(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_ids: Vec<String>,
+) -> Result<Vec<crate::versions::LowerVersion>> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.lower_versions_among(s, &service, &creator_id, &post_ids)).await
+}
+
+#[tauri::command]
 pub async fn version_suggestion(
     core: S<'_>,
     site_id: String,

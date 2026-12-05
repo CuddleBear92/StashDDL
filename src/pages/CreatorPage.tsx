@@ -137,6 +137,17 @@ export function CreatorPage() {
   const libItems = libPosts.data?.pages.flatMap((p) => p.items) ?? [];
   const onlineItems = uniquePages(posts.data?.pages, (p) => p.id);
   const { states: onlineStates, checked } = usePostStates(onlineItems);
+  // Lower versions of posts (the creator's versions rule): dimmed with a
+  // badge, or hidden.
+  const [hideLower, setHideLower] = usePersistent("hideLowerVersions", false);
+  const lowerIds = onlineItems.map((p) => p.id);
+  const lower = useQuery({
+    queryKey: ["lowerVersions", site, service, creatorId, lowerIds.length, versionRule.data],
+    queryFn: () => api.lowerVersions(r, lowerIds),
+    enabled: !!versionRule.data && lowerIds.length > 0,
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[3] === creatorId && prevQuery?.queryKey[1] === site ? prev : undefined),
+  });
+  const lowerMap = new Map(versionRule.data ? (lower.data ?? []).map((l) => [l.postId, l]) : []);
   const [hideText, setHideText] = usePersistent("hideTextOnly", false);
   const tags = useQuery({
     queryKey: ["creatorTags", site, service, creatorId],
@@ -156,7 +167,15 @@ export function CreatorPage() {
   // applies to the online list.
   // "Not downloaded" also leaves out text-only posts (nothing to download),
   // and posts whose state is still being looked up.
-  const items = notDownloaded
+  // A lower version that is on disk or queued anyway (downloaded before the
+  // rule, or as a fallback) isn't skipped.
+  const isSkippedLower = (p: Post) => {
+    if (!lowerMap.has(p.id)) return false;
+    const st = onlineStates.get(p.id);
+    return !st || (st.done === 0 && st.queued === 0);
+  };
+  const hidingLower = hideLower && lowerMap.size > 0 && !downloadedOnly;
+  const listed = notDownloaded
     ? shown.slice(0, checked).filter((p) => {
         const st = onlineStates.get(p.id);
         return !isTextOnly(p) && (!st || (st.done === 0 && st.queued === 0));
@@ -164,13 +183,14 @@ export function CreatorPage() {
     : hideText && !downloadedOnly
       ? shown.filter((p) => !isTextOnly(p))
       : shown;
+  const items = hidingLower ? listed.filter((p) => !isSkippedLower(p)) : listed;
   const states = downloadedOnly
     ? new Map(libItems.filter((lp) => lp.state).map((lp) => [lp.post.id, lp.state!]))
     : onlineStates;
   const active = downloadedOnly ? libPosts : posts;
   // Opened posts move through this same list when it's filtered; with only
   // "Hide text-only" on, through the site's order minus text-only posts.
-  const filtered = !!search || !!mediaType || !!tag || downloadedOnly || notDownloaded || dms;
+  const filtered = !!search || !!mediaType || !!tag || downloadedOnly || notDownloaded || dms || hidingLower;
   const postNav: PostNav | undefined = filtered
     ? { ids: items.map((p) => p.id) }
     : hideText
@@ -387,6 +407,14 @@ export function CreatorPage() {
         {!dlParam && (
           <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
         )}
+        {versionRule.data && !downloadedOnly && (
+          <Switch
+            checked={hideLower}
+            onChange={setHideLower}
+            label={`Hide lower versions${lowerMap.size ? ` (${[...lowerMap.keys()].filter((id) => isSkippedLower({ id } as Post)).length})` : ""}`}
+            title={`Hide posts that aren't downloaded because a better version of them is (versions rule: ${ruleText(versionRule.data.markers)})`}
+          />
+        )}
       </div>
 
       {showFilter && <FileFilterPanel site={site} service={service} creatorId={creatorId} />}
@@ -406,7 +434,14 @@ export function CreatorPage() {
       )}
       <div className="grid posts">
         {items.map((p) => (
-          <PostCard key={p.id} post={p} state={states.get(p.id)} onDownload={(p) => dlPost.mutate(p)} postNav={postNav} />
+          <PostCard
+            key={p.id}
+            post={p}
+            state={states.get(p.id)}
+            onDownload={(p) => dlPost.mutate(p)}
+            postNav={postNav}
+            lower={!downloadedOnly && isSkippedLower(p) ? lowerMap.get(p.id) : undefined}
+          />
         ))}
       </div>
       {!active.isLoading && items.length === 0 && (

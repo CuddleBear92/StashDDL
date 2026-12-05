@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { SITE_LABELS } from "../lib/site";
 import { useLinkState } from "../lib/nav";
-import { api, isDm, postDisplayTitle, type Post, type PostDownloadState, type PostNav, type SiteId } from "../lib/api";
+import { api, isDm, postDisplayTitle, type LowerVersion, type Post, type PostDownloadState, type PostNav, type SiteId } from "../lib/api";
 import { SiteDots } from "./CreatorSites";
 import { useQuery } from "@tanstack/react-query";
 import { cached, formatDate, formatDuration, localSrc } from "../lib/media";
@@ -18,9 +18,11 @@ interface Props {
   postNav?: PostNav;
   /** The sites the post is on (merged feeds), the shown copy's first. */
   sites?: SiteId[];
+  /** Set when a better version of this post is downloaded instead. */
+  lower?: LowerVersion;
 }
 
-export function PostCard({ post, state, showCreator, onDownload, postNav, sites }: Props) {
+export function PostCard({ post, state, showCreator, onDownload, postNav, sites, lower }: Props) {
   const linkState = useLinkState(postNav ? { postNav } : undefined);
   const cover = post.files.find((f) => f.thumbUrl || f.thumbhash) ?? post.files[0];
   const images = post.files.filter((f) => f.kind === "image").length;
@@ -34,7 +36,10 @@ export function PostCard({ post, state, showCreator, onDownload, postNav, sites 
   const playVideo = settings.data?.cardVideos && state?.coverVideo != null ? localSrc(state.coverVideo) : null;
   const link = `/p/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}/${encodeURIComponent(post.id)}`;
   return (
-    <div className="post-card">
+    <div
+      className={`post-card${lower && !state?.done && !state?.queued ? " lower-version" : ""}`}
+      title={lower ? `Skipped: a better version of this post is downloaded instead (“${lower.betterTitle}”)` : undefined}
+    >
       <Link to={link} state={linkState} className="post-cover">
         {playVideo ? (
           <div className="thumb">
@@ -59,6 +64,7 @@ export function PostCard({ post, state, showCreator, onDownload, postNav, sites 
             <span className="badge">▶ {videos.length}{longest ? ` · ${formatDuration(longest)}` : ""}</span>
           )}
           {state && <SavedBadge state={state} />}
+          {lower && <span className="badge skipped-badge">skipped · lower version</span>}
         </div>
         {onDownload && post.files.length > 0 && (
           <button
