@@ -29,7 +29,8 @@ use crate::sites::{Post, SiteId, DM_PREFIX};
 
 /// Bump when the tags/URLs/notes/dates sent for a file change, so files
 /// sent before get the new mapping. 2: modified times per domain.
-pub const META_VERSION: i64 = 2;
+/// 3: the `embed description` note.
+pub const META_VERSION: i64 = 3;
 /// Files per round (fewer while Hydrus is busy).
 const BATCH: usize = 25;
 const BATCH_BUSY: usize = 5;
@@ -904,7 +905,8 @@ pub fn tags_for(
     out
 }
 
-/// The post's text as a note, named after its service ("patreon post").
+/// The post's text as a note, named after its service ("patreon post"),
+/// and its embed as `embed description`.
 fn notes_for(service: &str, post: Option<&Post>) -> serde_json::Map<String, Value> {
     let mut notes = serde_json::Map::new();
     if let Some(p) = post {
@@ -915,6 +917,30 @@ fn notes_for(service: &str, post: Option<&Post>) -> serde_json::Map<String, Valu
         let text = text.trim();
         if !text.is_empty() {
             notes.insert(format!("{service} post"), Value::String(text.to_string()));
+        }
+        // An embedded link (a video, a game page…): its title, text and
+        // address, as the Kemono & Coomer downloader's `embed description`.
+        if let Some(e) = &p.embed {
+            let parts: Vec<&str> = [
+                e.subject.as_deref(),
+                e.description.as_deref(),
+                Some(e.url.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .collect();
+            // A bare address says nothing the URLs don't.
+            let has_text = [&e.subject, &e.description]
+                .iter()
+                .any(|x| x.as_deref().is_some_and(|x| !x.trim().is_empty()));
+            if has_text {
+                notes.insert(
+                    "embed description".into(),
+                    Value::String(parts.join("\n\n")),
+                );
+            }
         }
     }
     notes
@@ -2108,6 +2134,23 @@ mod tests {
         assert_eq!(page_from_name("0.jpg"), None);
         assert_eq!(page_from_name("12345.jpg"), None);
         assert_eq!(page_from_name("artwork.png"), None);
+    }
+
+    #[test]
+    fn embeds_get_a_note() {
+        let post: Post = serde_json::from_value(serde_json::json!({
+            "site": "kemono", "service": "patreon", "creatorId": "1", "creatorName": null,
+            "id": "1", "title": "t", "text": "Hi", "html": null, "published": 0, "added": 0,
+            "files": [], "tags": [], "isDetail": true, "prevId": null, "nextId": null,
+            "embed": {"url": "https://youtu.be/x", "subject": "My video", "description": "Watch it", "provider": null}
+        }))
+        .unwrap();
+        let notes = notes_for("patreon", Some(&post));
+        assert_eq!(notes["patreon post"], "Hi");
+        assert_eq!(
+            notes["embed description"],
+            "My video\n\nWatch it\n\nhttps://youtu.be/x"
+        );
     }
 
     #[test]
