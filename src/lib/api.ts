@@ -435,6 +435,13 @@ export interface HydrusSettings {
 
 export type HydrusState = "disabled" | "checking" | "online" | "busy" | "offline" | "unauthorized" | "error";
 
+/** What "Find files Hydrus has" found. */
+export interface FoundInHydrus {
+  checked: number;
+  found: number;
+  byUrl: number;
+}
+
 export interface HydrusService {
   key: string;
   name: string;
@@ -1009,6 +1016,7 @@ export const api = {
   hydrusRebuildFolders: (id: string) => invoke<[number, number]>("hydrus_rebuild_folders", { id }),
   hydrusResend: (id: string) => invoke<void>("hydrus_resend", { id }),
   hydrusRecheckFiles: (id: string) => invoke<void>("hydrus_recheck_files", { id }),
+  hydrusFindFiles: (id: string) => invoke<FoundInHydrus>("hydrus_find_files", { id }),
   hydrusPicks: () => invoke<TargetPick[]>("hydrus_picks"),
   /** null: back to the site's or the default client. */
   hydrusSetCreatorClients: (r: Ref, clients: string[] | null) =>

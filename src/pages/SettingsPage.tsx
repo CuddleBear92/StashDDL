@@ -769,7 +769,7 @@ function HydrusClientRow({
   remove: () => void;
   makeDefault: () => void;
 }) {
-  const [busy, setBusy] = useState<"test" | "request" | null>(null);
+  const [busy, setBusy] = useState<"test" | "request" | "find" | null>(null);
   const [tested, setTested] = useState<HydrusStatus | null>(null);
   const [requestErr, setRequestErr] = useState<string | null>(null);
   // A test of the fields as typed wins until they're saved and checked again.
@@ -952,6 +952,28 @@ function HydrusClientRow({
             }
           >
             Re-check files
+          </button>
+          <button
+            className="btn"
+            disabled={busy === "find"}
+            title="Look up the files of posts StashDDL knows but hasn't downloaded (by hash, else by URL). Ones Hydrus has already, e.g. from its own downloaders, count as downloaded and won't be fetched."
+            onClick={async () => {
+              setBusy("find");
+              try {
+                const r = await api.hydrusFindFiles(c.id);
+                notify(
+                  r.checked
+                    ? `${c.name}: ${r.found.toLocaleString()} of ${r.checked.toLocaleString()} files not downloaded yet are in Hydrus already`
+                    : `${c.name}: no files left to look up`,
+                );
+              } catch (e) {
+                notify(String(e), "err");
+              } finally {
+                setBusy(null);
+              }
+            }}
+          >
+            {busy === "find" ? "Looking…" : "Find files it has"}
           </button>
         </div>
       )}

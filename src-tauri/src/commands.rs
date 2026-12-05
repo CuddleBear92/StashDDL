@@ -484,6 +484,22 @@ pub fn hydrus_recheck_files(core: S<'_>, id: String) -> Result<()> {
     Ok(())
 }
 
+/// Look up the files of cached posts that aren't downloaded (by hash, else
+/// URL) and record the ones Hydrus has.
+#[tauri::command]
+pub async fn hydrus_find_files(
+    core: S<'_>,
+    id: String,
+) -> Result<crate::hydrus_push::FoundInHydrus> {
+    let core = core.inner().clone();
+    let r = crate::hydrus_push::find_in_hydrus(&core, &id).await?;
+    if r.found > 0 {
+        use tauri::Emitter;
+        let _ = core.app.emit("downloads-changed", ());
+    }
+    Ok(r)
+}
+
 /// Check every Hydrus client again now.
 #[tauri::command]
 pub fn hydrus_recheck(core: S<'_>) {

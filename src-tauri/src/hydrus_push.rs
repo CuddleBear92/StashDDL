@@ -1996,6 +1996,238 @@ fn drop_media_archive(core: &Core, row: &Row) {
     }
 }
 
+/// What "Find files Hydrus has" found.
+#[derive(Debug, Default, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundInHydrus {
+    /// Files not downloaded yet that were looked up.
+    pub checked: usize,
+    /// Of those, the ones every client they go to has: now in the library.
+    pub found: usize,
+    /// Looked up by URL (no hash known).
+    pub by_url: usize,
+}
+
+/// Look up the files of cached posts that aren't in the library yet, by
+/// hash where the site gives one (in batches) and else by URL, and record
+/// the ones Hydrus already has (from its own downloaders, or an earlier
+/// install) as downloaded, without downloading or hashing anything.
+pub async fn find_in_hydrus(core: &Arc<Core>, client_id: &str) -> Result<FoundInHydrus> {
+    /// URL lookups are one request each: at most this many per run.
+    const MAX_URLS: usize = 2000;
+    let c = core
+        .settings()
+        .hydrus
+        .clients
+        .into_iter()
+        .find(|c| c.id == client_id)
+        .ok_or(Error::NotFound)?;
+    let api = Api::new(&c)?;
+    let targets = Targets::load(core);
+    let mut settings = core.settings();
+    settings.download_root = core.download_root().to_string_lossy().into_owned();
+    let mut out = FoundInHydrus::default();
+    // (post, file index)
+    let mut by_hash: Vec<(Arc<Post>, usize, String)> = Vec::new();
+    let mut by_url: Vec<(Arc<Post>, usize)> = Vec::new();
+    let mut after = (String::new(), String::new(), String::new(), String::new());
+    loop {
+        let page: Vec<(String, String, String, String, String)> = {
+            let conn = core.db.conn()?;
+            let mut st = conn.prepare_cached(
+                "SELECT site, service, creator_id, id, data FROM posts
+                 WHERE (site, service, creator_id, id) > (?1, ?2, ?3, ?4)
+                 ORDER BY site, service, creator_id, id LIMIT 500",
+            )?;
+            let rows = st
+                .query_map(params![after.0, after.1, after.2, after.3], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows
+        };
+        let Some(last) = page.last() else { break };
+        after = (
+            last.0.clone(),
+            last.1.clone(),
+            last.2.clone(),
+            last.3.clone(),
+        );
+        let conn = core.db.conn()?;
+        let mut have = conn.prepare_cached(
+            "SELECT 1 FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND url = ?5",
+        )?;
+        for (site, service, creator_id, id, data) in page {
+            if !targets
+                .ids(&site, &service, &creator_id, &id)
+                .iter()
+                .any(|x| x == client_id)
+            {
+                continue;
+            }
+            let Ok(post) = serde_json::from_str::<Post>(&data) else {
+                continue;
+            };
+            let post = Arc::new(post);
+            for (i, f) in post.files.iter().enumerate() {
+                if have
+                    .exists(params![site, service, creator_id, id, f.url])
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+                match f.sha256.as_deref().filter(|h| h.len() == 64) {
+                    Some(h) => by_hash.push((post.clone(), i, h.to_ascii_lowercase())),
+                    None if f.url.starts_with("http") && by_url.len() < MAX_URLS => {
+                        by_url.push((post.clone(), i))
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    out.checked = by_hash.len() + by_url.len();
+    let total = out.checked;
+    let mut done = 0usize;
+
+    // A hit counts when every client the file goes to has it.
+    let in_all = |core: &Core, post: &Post, sha: &str| -> bool {
+        let ids = targets.ids(
+            post.site.as_str(),
+            &post.service,
+            &post.creator_id,
+            &post.id,
+        );
+        !ids.is_empty()
+            && ids
+                .iter()
+                .all(|id| known_state(core, id, sha).is_some_and(|s| s.0 == "present"))
+    };
+    for chunk in by_hash.chunks(100) {
+        set_activity(
+            core,
+            client_id,
+            format!("Looking for files ({done} of {total})"),
+        );
+        let hashes: Vec<String> = chunk.iter().map(|x| x.2.clone()).collect();
+        let states = api.file_states(&hashes).await?;
+        record_states(core, client_id, &states)?;
+        for (post, i, sha) in chunk {
+            if in_all(core, post, sha) {
+                record_found(core, &settings, post, *i, sha)?;
+                out.found += 1;
+            }
+        }
+        done += chunk.len();
+    }
+    for (post, i) in &by_url {
+        if done % 25 == 0 {
+            set_activity(
+                core,
+                client_id,
+                format!("Looking for files ({done} of {total})"),
+            );
+        }
+        done += 1;
+        out.by_url += 1;
+        let url = &post.files[*i].url;
+        let files = api.url_files(url).await?;
+        let hit = files
+            .iter()
+            .find(|(st, _)| *st == 1 || *st == 2)
+            .map(|(_, h)| h.to_ascii_lowercase());
+        if let Some(sha) = hit {
+            record_states(
+                core,
+                client_id,
+                &[FileState {
+                    hash: sha.clone(),
+                    state: "present",
+                    ext: None,
+                }],
+            )?;
+            if in_all(core, post, &sha) {
+                record_found(core, &settings, post, *i, &sha)?;
+                out.found += 1;
+            }
+        }
+    }
+    set_activity(core, client_id, String::new());
+    update_counts(core, client_id);
+    if out.found > 0 {
+        core.hydrus.push_wake.notify_one();
+    }
+    log::info!(
+        "hydrus {}: looked up {} files ({} by URL), {} already there",
+        c.name,
+        out.checked,
+        out.by_url,
+        out.found
+    );
+    Ok(out)
+}
+
+/// A file Hydrus has: into the library where it would have been
+/// downloaded to (it plays from Hydrus), and out of the queue.
+fn record_found(
+    core: &Core,
+    settings: &crate::settings::Settings,
+    post: &Post,
+    idx: usize,
+    sha: &str,
+) -> Result<()> {
+    let f = &post.files[idx];
+    let name = post
+        .creator_name
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| post.creator_id.clone());
+    let pp = crate::paths::post_paths(settings, post, &name);
+    let dest = pp.post_dir.join(crate::paths::file_name(
+        settings,
+        post,
+        f,
+        idx,
+        post.files.len(),
+    ));
+    let conn = core.db.conn()?;
+    let (site, service, creator_id, post_id) = (
+        post.site.as_str(),
+        &post.service,
+        &post.creator_id,
+        &post.id,
+    );
+    conn.execute(
+        "INSERT OR IGNORE INTO library_files
+           (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            site,
+            service,
+            creator_id,
+            post_id,
+            f.url,
+            dest.to_string_lossy(),
+            f.name,
+            sha,
+            f.size,
+            now()
+        ],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO library_posts (site, service, creator_id, post_id, file_count, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![site, service, creator_id, post_id, post.files.len() as i64, now()],
+    )?;
+    conn.execute(
+        "UPDATE downloads SET status = 'done', error = NULL, sha256 = ?6, updated_at = ?7
+         WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND url = ?5
+           AND status IN ('queued', 'failed', 'paused')",
+        params![site, service, creator_id, post_id, f.url, sha, now()],
+    )?;
+    Ok(())
+}
+
 /// Files whose state hasn't been checked for a day are looked up again (a
 /// batch at a time), since files get deleted or imported in Hydrus outside
 /// StashDDL. A sent file deleted there is left alone from then on; one
@@ -2453,6 +2685,89 @@ mod tests {
             .collect();
         assert_eq!(adds.len(), 1);
         assert!(row("mixed.zip").1.unwrap().contains("imported as it is"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn finds_files_hydrus_has() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-hydrus-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            crate::settings::Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let had = "aa".repeat(32);
+        let missing = "bb".repeat(32);
+        let file = |url: &str, name: &str, sha: Option<&str>| {
+            serde_json::json!({"url": url, "name": name, "kind": "image", "thumbUrl": null, "thumbhash": null,
+                "sha256": sha, "size": 3, "width": null, "height": null, "durationMs": null})
+        };
+        let post: Post = serde_json::from_value(serde_json::json!({
+            "site": "kemono", "service": "patreon", "creatorId": "42", "creatorName": "Artist",
+            "id": "7", "title": "Hello", "text": "", "html": null, "published": 1_600_000_000, "added": 0,
+            "files": [
+                file("https://kemono.su/data/a.png", "a.png", Some(&had)),
+                file("https://kemono.su/data/b.png", "b.png", Some(&missing)),
+                file("https://example.org/had", "c.png", None),
+            ],
+            "tags": [], "isDetail": true, "prevId": null, "nextId": null
+        }))
+        .unwrap();
+        let conn = core.db.conn().unwrap();
+        conn.execute(
+            "INSERT INTO posts (site, service, creator_id, id, title, published, has_detail, data, fetched_at)
+             VALUES ('kemono', 'patreon', '42', '7', 'Hello', 0, 1, ?1, 0)",
+            [serde_json::to_string(&post).unwrap()],
+        )
+        .unwrap();
+        // a.png waits in the queue.
+        conn.execute(
+            "INSERT INTO downloads (site, service, creator_id, creator_name, post_id, url, dest, name, status, created_at, updated_at)
+             VALUES ('kemono', 'patreon', '42', 'Artist', '7', 'https://kemono.su/data/a.png', '/x/a.png', 'a.png', 'queued', 0, 0)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let fake = fake_hydrus(tmp.join("storage"), vec![had.clone()], vec![]).await;
+        let c = HydrusClient {
+            id: "h1".into(),
+            name: "Home".into(),
+            url: fake.url.clone(),
+            access_key: "k".into(),
+            ..Default::default()
+        };
+        let mut s = core.settings();
+        s.hydrus.clients = vec![c.clone()];
+        s.hydrus.default_client = c.id.clone();
+        s.hydrus.always_push = true;
+        core.update_settings(s).unwrap();
+
+        let r = find_in_hydrus(&core, "h1").await.unwrap();
+        assert_eq!((r.checked, r.found, r.by_url), (3, 2, 1), "{r:?}");
+        let conn = core.db.conn().unwrap();
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM library_files ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(names, vec!["a.png", "c.png"]);
+        let st: String = conn
+            .query_row("SELECT status FROM downloads", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(st, "done");
+        drop(conn);
+        // Nothing left to look up but the file Hydrus doesn't have.
+        let r = find_in_hydrus(&core, "h1").await.unwrap();
+        assert_eq!((r.checked, r.found), (1, 0));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
