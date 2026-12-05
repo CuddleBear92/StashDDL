@@ -513,6 +513,9 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .skip-menu hr { border: 0; border-top: 1px solid var(--line); margin: 0; width: 100%; }
 .skip-option { align-items: flex-start; }
 .skip-option input { margin-top: 2px; flex: none; }
+.hide-menu { width: 300px; }
+.hide-option { display: flex; flex-direction: column; gap: 2px; }
+.hide-option > .muted { padding-left: 46px; }
 .block { display: block; }
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .segmented button { background: var(--bg-3); border: 0; padding: 6px 12px; cursor: pointer; color: var(--muted); white-space: nowrap; }

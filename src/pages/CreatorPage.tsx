@@ -19,7 +19,7 @@ import { notify } from "../components/Toasts";
 import { usePostStates } from "./usePostStates";
 import { refreshCreatorState, useCreatorMenu } from "../components/CreatorMenu";
 import { useQueryClient } from "@tanstack/react-query";
-import { Switch } from "../components/Switch";
+import { HideMenu } from "../components/HideMenu";
 import { FileFilterPanel } from "../components/FileFilterPanel";
 import { VersionsPanel, refreshVersions, ruleText } from "../components/VersionsPanel";
 import { SkipMenu } from "../components/SkipMenu";
@@ -404,17 +404,23 @@ export function CreatorPage() {
             </button>
           ))}
         </div>
-        {!dlParam && (
-          <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
-        )}
-        {versionRule.data && !downloadedOnly && (
-          <Switch
-            checked={hideLower}
-            onChange={setHideLower}
-            label={`Hide lower versions${lowerMap.size ? ` (${[...lowerMap.keys()].filter((id) => isSkippedLower({ id } as Post)).length})` : ""}`}
-            title={`Hide posts that aren't downloaded because a better version of them is (versions rule: ${ruleText(versionRule.data)})`}
-          />
-        )}
+        <HideMenu
+          options={[
+            ...(!dlParam
+              ? [{ label: "Text-only", hint: "Posts without any images, videos or files", checked: hideText, onChange: setHideText }]
+              : []),
+            ...(versionRule.data && !downloadedOnly
+              ? [
+                  {
+                    label: `Lower versions${lowerMap.size ? ` (${[...lowerMap.keys()].filter((id) => isSkippedLower({ id } as Post)).length})` : ""}`,
+                    hint: `Not downloaded because a better version is (${ruleText(versionRule.data)})`,
+                    checked: hideLower,
+                    onChange: setHideLower,
+                  },
+                ]
+              : []),
+          ]}
+        />
       </div>
 
       {showFilter && <FileFilterPanel site={site} service={service} creatorId={creatorId} />}
