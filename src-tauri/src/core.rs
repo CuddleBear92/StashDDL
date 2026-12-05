@@ -1047,7 +1047,7 @@ impl Core {
         Ok(())
     }
 
-    fn cached_post(
+    pub(crate) fn cached_post(
         &self,
         site: SiteId,
         service: &str,
@@ -1958,8 +1958,20 @@ impl Core {
         })?;
         let mut out = Vec::new();
         for f in rows {
-            let f = f?;
+            let mut f = f?;
             if library_file_ok(&f.dest, f.size) {
+                out.push(f);
+            } else if let Some(copy) = f
+                .sha256
+                .as_deref()
+                .and_then(|h| crate::hydrus_store::hydrus_copy(self, h))
+            {
+                // Not in the download folder any more, but Hydrus has it:
+                // still downloaded, played from Hydrus's storage when its
+                // folder can be reached.
+                if let Some(path) = copy {
+                    f.dest = path;
+                }
                 out.push(f);
             }
         }
@@ -3378,6 +3390,8 @@ impl Core {
     /// Record a finished download in the library. When an original-quality
     /// file completes, any lower-quality stand-in for it is deleted.
     pub fn record_in_library(&self, download_id: i64) -> Result<()> {
+        // A new file for Hydrus.
+        self.hydrus.push_wake.notify_one();
         let conn = self.db.conn()?;
         conn.execute(
             "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, quality, original_url, revision, md5)

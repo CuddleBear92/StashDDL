@@ -15,6 +15,8 @@ mod filters;
 mod health;
 mod http;
 mod hydrus;
+mod hydrus_push;
+mod hydrus_store;
 mod links;
 mod linkscan;
 mod media;
@@ -129,6 +131,7 @@ pub fn run() {
             linkscan::spawn(core.clone());
             sync::spawn_scheduler(core.clone());
             hydrus::spawn(core.clone());
+            hydrus_push::spawn(core.clone());
 
             // Housekeeping off the main thread.
             let hk = core.clone();
@@ -155,6 +158,8 @@ pub fn run() {
             commands::hydrus_test,
             commands::hydrus_request_access,
             commands::hydrus_recheck,
+            commands::hydrus_rebuild_folders,
+            commands::hydrus_resend,
             commands::take_pending_route,
             commands::extract_archive,
             commands::get_settings,

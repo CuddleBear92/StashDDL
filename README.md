@@ -247,6 +247,20 @@ a location you choose.
   first). Each client gets a status light in the lower left of the window (online, busy, offline,
   needs access), checked every 30 seconds. Hydrus connections never go through the proxy, and a
   self-signed https certificate is accepted.
+  - **Sending**: with *Send downloaded files to Hydrus* on, every library file goes to the default
+    client. Hydrus is asked first which files it has: new ones are imported (straight from disk when
+    Hydrus runs on this computer, uploaded otherwise), files deleted in Hydrus are left alone, and
+    files it had already still get the metadata. Tags (to *my tags* or a chosen local tag service):
+    `<service> id:<creator id>`, `creator:`, `title:`, the post's tags, `filename:` and `page:`
+    (only from the file name). URLs: the mirror post, the original post (patreon.com etc.), the file
+    URL and a `stashddl://` link when Hydrus accepts it. The post text becomes a note such as
+    `patreon post`. The queue is the library itself, so while Hydrus is closed files wait and go out
+    once it is back. Archives and lower-quality stand-ins wait for later updates.
+  - **Reading from Hydrus's storage**: StashDDL keeps a map of which folder holds each `fXX`
+    storage folder (learnt from Hydrus, or from storage folders you enter) and only ever checks the
+    paths of files it knows. A file no longer in the download folder plays from Hydrus's copy, also
+    while Hydrus is closed. Folders that moved are found again under the known roots; an unplugged
+    drive is reported, not forgotten.
 - **Network proxy** (Settings → Network proxy): *System* (the default) follows the computer's proxy
   settings or the `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` variables; *None* always connects
   directly; *Manual* takes an HTTP, HTTPS, SOCKS5 or SOCKS5h proxy with optional username and

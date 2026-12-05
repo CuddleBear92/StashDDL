@@ -557,7 +557,10 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
     const port = 45869;
     set("hydrus", {
       ...h,
-      clients: [...h.clients, { id: "", name: n ? `Hydrus ${n + 1}` : "Hydrus", url: `http://127.0.0.1:${port}`, accessKey: "", enabled: true }],
+      clients: [
+        ...h.clients,
+        { id: "", name: n ? `Hydrus ${n + 1}` : "Hydrus", url: `http://127.0.0.1:${port}`, accessKey: "", enabled: true, tagService: "", storageRoots: [] },
+      ],
     });
   };
   const remove = async (i: number) => {
@@ -573,7 +576,9 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
       <p className="muted small">
         Connect StashDDL to one or more Hydrus clients through their Client API. In Hydrus, switch the API on under
         services → manage services → client api. Each client has a name and its own access key, and its status shows in
-        the lower left of the window. Sending files and tags comes in later updates.
+        the lower left of the window. With sending on, every downloaded file goes to the default client with its tags,
+        URLs and post text; files Hydrus already has only get the metadata, and files deleted in Hydrus are left alone.
+        While Hydrus is closed, files wait and go out once it is back.
       </p>
       {h.clients.map((c, i) => (
         <HydrusClientRow
@@ -617,8 +622,8 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
           </label>
           <label className="check">
             <input type="checkbox" checked={h.alwaysPush} onChange={(e) => set("hydrus", { ...h, alwaysPush: e.target.checked })} />
-            Always send My creators to Hydrus (the default client){" "}
-            <span className="muted small">— saved now, used once sending is added</span>
+            Send downloaded files to Hydrus (the default client){" "}
+            <span className="muted small">— includes everything already downloaded; archives wait for archive handling</span>
           </label>
         </>
       )}
@@ -677,6 +682,21 @@ function HydrusClientRow({
     put(patch);
   };
   const tags = shown?.services.filter((x) => x.tagService) ?? [];
+  const localTags = tags.filter((t) => !t.tagRepository);
+  const [roots, setRoots] = useState(c.storageRoots.join("\n"));
+  const rebuild = async () => {
+    try {
+      const [n, off] = await api.hydrusRebuildFolders(c.id);
+      notify(n ? `${c.name}: ${n} storage folders known${off ? `, ${off} can't be reached right now` : ""}` : `${c.name}: no storage folders found yet`);
+    } catch (e) {
+      notify(String(e), "err");
+    }
+  };
+  const resend = async () => {
+    if (!(await ask(`Send everything to “${c.name}” again? Files it has only get their tags, URLs and notes again.`))) return;
+    await api.hydrusResend(c.id);
+    notify(`${c.name}: sending again`);
+  };
   return (
     <div className="hydrus-client">
       <div className="row gap wrap">
@@ -738,6 +758,43 @@ function HydrusClientRow({
           Remove
         </button>
       </div>
+      <div className="row gap wrap">
+        <label className="grow">
+          Tags go to{" "}
+          <span className="muted small">(local tag services only for now; public repositories come with per-tag control)</span>
+          <select value={c.tagService} onChange={(e) => edit({ tagService: e.target.value })}>
+            <option value="">my tags (default)</option>
+            {localTags.map((t) => (
+              <option key={t.key} value={t.key}>
+                {t.name}
+              </option>
+            ))}
+            {c.tagService && !localTags.some((t) => t.key === c.tagService) && <option value={c.tagService}>(saved service)</option>}
+          </select>
+        </label>
+      </div>
+      <label>
+        Hydrus storage folders <span className="muted small">(optional, one per line: client_files, or where its f00…ff folders are; for playing files from Hydrus while it is closed)</span>
+        <textarea
+          rows={2}
+          value={roots}
+          placeholder={"C:\\Hydrus Network\\db\\client_files\nE:\\hydrus files"}
+          onChange={(e) => {
+            setRoots(e.target.value);
+            edit({ storageRoots: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean) });
+          }}
+        />
+      </label>
+      {saved && (
+        <div className="row gap wrap">
+          <button className="btn" onClick={() => void rebuild()} title="Find Hydrus's storage folders again (after moving them)">
+            Rebuild folder map
+          </button>
+          <button className="btn" onClick={() => void resend()} title="Send all files and their tags, URLs and notes again">
+            Send everything again
+          </button>
+        </div>
+      )}
       {requestErr && (
         <p className="err small">
           {requestErr}
@@ -753,6 +810,18 @@ function HydrusClientRow({
           {tags.length > 0 && (
             <div className="muted">
               Tag services: {tags.map((t) => `${t.name}${t.tagRepository ? " (repository)" : ""}`).join(", ")}
+            </div>
+          )}
+          {live && (live.synced > 0 || live.pending > 0) && (
+            <div className="muted">
+              {live.synced.toLocaleString()} files in Hydrus · {live.pending.toLocaleString()} waiting
+              {live.activity && ` · ${live.activity}`}
+            </div>
+          )}
+          {live && live.folders > 0 && (
+            <div className={live.foldersUnreachable ? "err" : "muted"}>
+              {live.folders} storage folders known
+              {live.foldersUnreachable > 0 && ` · ${live.foldersUnreachable} can't be reached (drive unplugged or moved?)`}
             </div>
           )}
         </div>

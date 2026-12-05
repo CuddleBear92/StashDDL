@@ -376,6 +376,31 @@ pub async fn hydrus_request_access(url: String, name: String) -> Result<String> 
     crate::hydrus::Api::new(&c)?.request_access(&label).await
 }
 
+/// Rebuild a Hydrus client's map of storage folders. Returns `(folders,
+/// unreachable)`.
+#[tauri::command]
+pub async fn hydrus_rebuild_folders(core: S<'_>, id: String) -> Result<(i64, i64)> {
+    let c = core
+        .settings()
+        .hydrus
+        .clients
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| crate::error::Error::Other("No such Hydrus client (save first)".into()))?;
+    crate::hydrus_store::rebuild(core.inner(), &c).await
+}
+
+/// Send everything to a Hydrus client again (files it lacks, and all tags,
+/// URLs and notes), e.g. after fixing something in Hydrus.
+#[tauri::command]
+pub fn hydrus_resend(core: S<'_>, id: String) -> Result<()> {
+    core.db
+        .conn()?
+        .execute("DELETE FROM hydrus_sync WHERE client_id = ?1", [&id])?;
+    core.hydrus.push_wake.notify_one();
+    Ok(())
+}
+
 /// Check every Hydrus client again now.
 #[tauri::command]
 pub fn hydrus_recheck(core: S<'_>) {

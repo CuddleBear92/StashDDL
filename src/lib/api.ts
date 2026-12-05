@@ -407,6 +407,10 @@ export interface HydrusClient {
   url: string;
   accessKey: string;
   enabled: boolean;
+  /** Tag service the tags go to (service key); empty: "my tags". */
+  tagService: string;
+  /** Folders with Hydrus's file storage, for reading files from disk. */
+  storageRoots: string[];
 }
 
 export interface HydrusSettings {
@@ -441,6 +445,15 @@ export interface HydrusStatus {
   latencyMs: number | null;
   checkedAt: number;
   onlineSince: number | null;
+  /** Library files waiting to be sent. */
+  pending: number;
+  /** Library files this client has. */
+  synced: number;
+  /** What the sender is doing now ("" when idle). */
+  activity: string;
+  /** Storage folders known, and how many can't be reached now. */
+  folders: number;
+  foldersUnreachable: number;
 }
 
 export interface FavoriteCreator {
@@ -919,6 +932,8 @@ export const api = {
   hydrusTest: (client: HydrusClient) => invoke<HydrusStatus>("hydrus_test", { client }),
   hydrusRequestAccess: (url: string, name: string) => invoke<string>("hydrus_request_access", { url, name }),
   hydrusRecheck: () => invoke<void>("hydrus_recheck"),
+  hydrusRebuildFolders: (id: string) => invoke<[number, number]>("hydrus_rebuild_folders", { id }),
+  hydrusResend: (id: string) => invoke<void>("hydrus_resend", { id }),
   relayoutLibrary: (creatorTemplate: string, postTemplate: string, fileTemplate: string) =>
     invoke<MoveProgress>("relayout_library", { creatorTemplate, postTemplate, fileTemplate }),
   clearCache: () => invoke<void>("clear_cache"),

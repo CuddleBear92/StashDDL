@@ -53,6 +53,12 @@ pub struct HydrusClient {
     pub url: String,
     pub access_key: String,
     pub enabled: bool,
+    /// Tag service the tags go to (its service key); empty: "my tags".
+    pub tag_service: String,
+    /// Folders that hold Hydrus's file storage (`client_files`, or where
+    /// its `fXX` folders were moved to), for reading files straight from
+    /// disk. Optional: Hydrus says where they are when it can.
+    pub storage_roots: Vec<String>,
 }
 
 impl Default for HydrusClient {
@@ -63,6 +69,8 @@ impl Default for HydrusClient {
             url: DEFAULT_URL.into(),
             access_key: String::new(),
             enabled: true,
+            tag_service: String::new(),
+            storage_roots: Vec::new(),
         }
     }
 }
@@ -92,6 +100,13 @@ impl HydrusSettings {
             }
             c.url = normalize_url(&c.url);
             c.access_key = c.access_key.trim().to_string();
+            c.tag_service = c.tag_service.trim().to_string();
+            c.storage_roots = c
+                .storage_roots
+                .iter()
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty())
+                .collect();
         }
         if !self.clients.iter().any(|c| c.id == self.default_client) {
             self.default_client = self
@@ -162,6 +177,16 @@ pub struct HydrusStatus {
     pub checked_at: i64,
     /// Unix time the client was last seen online.
     pub online_since: Option<i64>,
+    /// Library files waiting to be sent to this client.
+    pub pending: i64,
+    /// Library files this client has (sent, or it had them already).
+    pub synced: i64,
+    /// What the sender is doing right now, if anything.
+    pub activity: String,
+    /// Storage folders known (`fXX`) and how many of them can't be reached
+    /// right now (unplugged drive, offline NAS).
+    pub folders: i64,
+    pub folders_unreachable: i64,
 }
 
 impl HydrusStatus {
@@ -179,6 +204,11 @@ impl HydrusStatus {
             latency_ms: None,
             checked_at: now(),
             online_since: None,
+            pending: 0,
+            synced: 0,
+            activity: String::new(),
+            folders: 0,
+            folders_unreachable: 0,
         }
     }
     pub fn is_online(&self) -> bool {
@@ -190,34 +220,117 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
+/// The sender's progress for a client, shown with its status.
+#[derive(Debug, Clone, Default)]
+pub struct Progress {
+    pub pending: i64,
+    pub synced: i64,
+    pub activity: String,
+    pub folders: i64,
+    pub folders_unreachable: i64,
+}
+
 /// The clients' statuses, and the loop that keeps them current.
 #[derive(Default)]
 pub struct Hydrus {
     status: RwLock<HashMap<String, HydrusStatus>>,
+    progress: RwLock<HashMap<String, Progress>>,
     wake: Notify,
+    /// Wakes the sender (a download finished, settings changed).
+    pub push_wake: Notify,
 }
 
 impl Hydrus {
     /// Statuses in the order of the settings' client list.
     pub fn statuses(&self, settings: &HydrusSettings) -> Vec<HydrusStatus> {
         let map = self.status.read();
+        let progress = self.progress.read();
         settings
             .clients
             .iter()
-            .map(|c| match map.get(&c.id) {
-                Some(s) => {
-                    let mut s = s.clone();
-                    s.name = c.name.clone();
-                    if !c.enabled {
-                        s.state = "disabled".into();
-                        s.message = "Switched off".into();
-                    }
-                    s
+            .map(|c| {
+                let mut s = self.status_of(&map, c);
+                if let Some(p) = progress.get(&c.id) {
+                    s.pending = p.pending;
+                    s.synced = p.synced;
+                    s.activity = p.activity.clone();
+                    s.folders = p.folders;
+                    s.folders_unreachable = p.folders_unreachable;
                 }
-                None if !c.enabled => HydrusStatus::new(c, "disabled", "Switched off"),
-                None => HydrusStatus::new(c, "checking", "Connecting…"),
+                s
             })
             .collect()
+    }
+
+    fn status_of(&self, map: &HashMap<String, HydrusStatus>, c: &HydrusClient) -> HydrusStatus {
+        match map.get(&c.id) {
+            Some(s) => {
+                let mut s = s.clone();
+                s.name = c.name.clone();
+                if !c.enabled {
+                    s.state = "disabled".into();
+                    s.message = "Switched off".into();
+                }
+                s
+            }
+            None if !c.enabled => HydrusStatus::new(c, "disabled", "Switched off"),
+            None => HydrusStatus::new(c, "checking", "Connecting…"),
+        }
+    }
+
+    /// Whether a client answered its last check (online or busy).
+    pub fn is_online(&self, id: &str) -> bool {
+        self.status.read().get(id).is_some_and(|s| s.is_online())
+    }
+
+    /// Whether a client's last check found it slow.
+    pub fn is_busy(&self, id: &str) -> bool {
+        self.status
+            .read()
+            .get(id)
+            .is_some_and(|s| s.state == "busy")
+    }
+
+    /// Tag services the client reported at its last check.
+    pub fn services(&self, id: &str) -> Vec<HydrusService> {
+        self.status
+            .read()
+            .get(id)
+            .map(|s| s.services.clone())
+            .unwrap_or_default()
+    }
+
+    /// Mark a client offline right away (a request failed to connect) and
+    /// check it again.
+    pub fn lost(&self, id: &str, message: &str) {
+        if let Some(s) = self.status.write().get_mut(id) {
+            s.state = "offline".into();
+            s.message = message.into();
+            s.online_since = None;
+        }
+        self.recheck();
+    }
+
+    /// Update the sender's progress for a client; true when it changed.
+    pub fn set_progress(&self, id: &str, f: impl FnOnce(&mut Progress)) -> bool {
+        let mut map = self.progress.write();
+        let p = map.entry(id.to_string()).or_default();
+        let before = (
+            p.pending,
+            p.synced,
+            p.activity.clone(),
+            p.folders,
+            p.folders_unreachable,
+        );
+        f(p);
+        before
+            != (
+                p.pending,
+                p.synced,
+                p.activity.clone(),
+                p.folders,
+                p.folders_unreachable,
+            )
     }
 
     /// Check every client now (settings changed, or the user asked).
@@ -262,6 +375,19 @@ impl Api {
         if key {
             req = req.header(KEY_HEADER, &self.key);
         }
+        self.send(req).await
+    }
+
+    async fn post_json(&self, path: &str, body: &Value) -> Result<Value> {
+        let req = self
+            .http
+            .post(format!("{}{path}", self.base))
+            .header(KEY_HEADER, &self.key)
+            .json(body);
+        self.send(req).await
+    }
+
+    async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value> {
         let resp = req.send().await.map_err(|e| {
             if e.is_connect() || e.is_timeout() {
                 Error::Unreachable(format!("{} can't be reached at {}", self.name, self.base))
@@ -296,6 +422,141 @@ impl Api {
                 self.name, self.base
             ))
         })
+    }
+
+    /// What the client knows about these files (at most a few dozen at a
+    /// time), by SHA-256.
+    pub async fn file_states(&self, hashes: &[String]) -> Result<Vec<FileState>> {
+        let v = self
+            .get(
+                "/get_files/file_metadata",
+                &[
+                    ("hashes", serde_json::to_string(hashes)?),
+                    ("include_services_object", "false".into()),
+                    ("include_notes", "false".into()),
+                ],
+                true,
+            )
+            .await?;
+        Ok(parse_file_states(&v))
+    }
+
+    /// Import a file Hydrus can read from disk (same computer).
+    pub async fn add_file_path(&self, path: &str) -> Result<Imported> {
+        let v = self
+            .post_json("/add_files/add_file", &serde_json::json!({ "path": path }))
+            .await?;
+        Ok(Imported::from(&v))
+    }
+
+    /// Import a file by sending its bytes (Hydrus on another computer).
+    pub async fn add_file_stream(&self, body: reqwest::Body) -> Result<Imported> {
+        // Uploads can be large: no overall time limit, only for connecting.
+        let req = self
+            .http
+            .post(format!("{}/add_files/add_file", self.base))
+            .header(KEY_HEADER, &self.key)
+            .header("Content-Type", "application/octet-stream")
+            .timeout(Duration::from_secs(3600))
+            .body(body);
+        let v = self.send(req).await?;
+        Ok(Imported::from(&v))
+    }
+
+    pub async fn add_tags(&self, hash: &str, service_key: &str, tags: &[String]) -> Result<()> {
+        if tags.is_empty() {
+            return Ok(());
+        }
+        self.post_json(
+            "/add_tags/add_tags",
+            &serde_json::json!({
+                "hashes": [hash],
+                "service_keys_to_tags": { service_key: tags },
+            }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn associate_urls(&self, hash: &str, urls: &[String]) -> Result<()> {
+        if urls.is_empty() {
+            return Ok(());
+        }
+        self.post_json(
+            "/add_urls/associate_url",
+            &serde_json::json!({ "urls_to_add": urls, "hashes": [hash] }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Add notes, keeping notes the user changed in Hydrus: an existing note
+    /// of the same name is only extended when the new text continues it.
+    pub async fn set_notes(
+        &self,
+        hash: &str,
+        notes: &serde_json::Map<String, Value>,
+    ) -> Result<()> {
+        if notes.is_empty() {
+            return Ok(());
+        }
+        self.post_json(
+            "/add_notes/set_notes",
+            &serde_json::json!({
+                "hash": hash,
+                "notes": notes,
+                "merge_cleverly": true,
+                "extend_existing_note_if_possible": true,
+                // 1: leave an existing, different note alone.
+                "conflict_resolution": 1,
+            }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Where Hydrus keeps one file on disk.
+    pub async fn file_path(&self, hash: &str) -> Result<Option<String>> {
+        let v = self
+            .get("/get_files/file_path", &[("hash", hash.to_string())], true)
+            .await?;
+        Ok(v.get("path").and_then(Value::as_str).map(String::from))
+    }
+
+    /// Hydrus's storage locations and the `fXX` folders each holds (newer
+    /// Hydrus versions only; `None` when the call isn't there).
+    pub async fn storage_locations(&self) -> Result<Option<Vec<(String, Vec<String>)>>> {
+        let v = match self
+            .get("/get_files/local_file_storage_locations", &[], true)
+            .await
+        {
+            Ok(v) => v,
+            Err(Error::Api { status: 404, .. }) | Err(Error::Api { status: 400, .. }) => {
+                return Ok(None)
+            }
+            Err(e) => return Err(e),
+        };
+        let Some(list) = v.get("locations").and_then(Value::as_array) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            list.iter()
+                .filter_map(|l| {
+                    let path = l.get("path").and_then(Value::as_str)?.to_string();
+                    let prefixes = l
+                        .get("prefixes")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some((path, prefixes))
+                })
+                .collect(),
+        ))
     }
 
     /// `(api version, hydrus version)`; needs no key.
@@ -453,6 +714,83 @@ impl Api {
     }
 }
 
+/// What a Hydrus client knows about one file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileState {
+    pub hash: String,
+    /// "present" (in its local files), "trashed", "deleted" (was there, the
+    /// user removed it) or "absent" (never imported).
+    pub state: &'static str,
+    /// File extension with the dot (".jpg"), as Hydrus stores it.
+    pub ext: Option<String>,
+}
+
+fn parse_file_states(v: &Value) -> Vec<FileState> {
+    let list = v
+        .get("metadata")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    list.iter()
+        .filter_map(|m| {
+            let hash = m.get("hash").and_then(Value::as_str)?.to_lowercase();
+            let known = m.get("file_id").is_some_and(|x| !x.is_null());
+            let flag = |k: &str| m.get(k).and_then(Value::as_bool).unwrap_or(false);
+            let state = if !known {
+                "absent"
+            } else if flag("is_trashed") {
+                "trashed"
+            } else if flag("is_local") {
+                "present"
+            } else if flag("is_deleted") {
+                "deleted"
+            } else {
+                "absent"
+            };
+            let ext = m
+                .get("ext")
+                .and_then(Value::as_str)
+                .filter(|e| !e.is_empty())
+                .map(|e| {
+                    if e.starts_with('.') {
+                        e.to_string()
+                    } else {
+                        format!(".{e}")
+                    }
+                });
+            Some(FileState { hash, state, ext })
+        })
+        .collect()
+}
+
+/// Hydrus's answer to an import.
+#[derive(Debug, Clone)]
+pub struct Imported {
+    /// 1 imported, 2 already there, 3 deleted before (not imported again),
+    /// 4 failed, 7 vetoed (the import options turned it down).
+    pub status: i64,
+    pub hash: Option<String>,
+    pub note: String,
+}
+
+impl From<&Value> for Imported {
+    fn from(v: &Value) -> Self {
+        Imported {
+            status: v.get("status").and_then(Value::as_i64).unwrap_or(4),
+            hash: v
+                .get("hash")
+                .and_then(Value::as_str)
+                .map(|h| h.to_lowercase()),
+            note: v
+                .get("note")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+        }
+    }
+}
+
 /// Services from `/get_services`, in both of its answer formats: the newer
 /// `{"services": {key: {name, type, type_pretty}}}` and the older lists
 /// grouped by kind (`{"local_tags": [{name, service_key, type, ...}]}`).
@@ -520,11 +858,11 @@ async fn check_one(core: &Arc<Core>, c: HydrusClient) {
         changed
     };
     if changed {
-        emit(core);
+        emit_status(core);
     }
 }
 
-fn emit(core: &Arc<Core>) {
+pub fn emit_status(core: &Arc<Core>) {
     let list = core.hydrus.statuses(&core.settings().hydrus);
     let _ = core.app.emit("hydrus-status", list);
 }
@@ -543,7 +881,7 @@ pub async fn test(core: &Arc<Core>, c: HydrusClient) -> Result<HydrusStatus> {
         .any(|x| x.id == c.id && x == &c)
     {
         core.hydrus.status.write().insert(c.id.clone(), s.clone());
-        emit(core);
+        emit_status(core);
     }
     Ok(s)
 }
@@ -562,7 +900,7 @@ pub fn spawn(core: Arc<Core>) {
                 before != map.len()
             };
             if removed {
-                emit(&core);
+                emit_status(&core);
             }
             let checks = settings
                 .clients
@@ -574,6 +912,23 @@ pub fn spawn(core: Arc<Core>) {
                     async move { check_one(&core, c).await }
                 });
             futures_util::future::join_all(checks).await;
+            // Storage folders: found again after a move, counted when a
+            // drive is unplugged. Only folder checks, so it runs offline too.
+            for c in settings.clients.iter().filter(|c| c.enabled) {
+                let (core2, c2) = (core.clone(), c.clone());
+                let r =
+                    tokio::task::spawn_blocking(move || crate::hydrus_store::refresh(&core2, &c2))
+                        .await;
+                if let Ok(Ok(r)) = r {
+                    if core
+                        .hydrus
+                        .set_progress(&c.id, |p| (p.folders, p.folders_unreachable) = r)
+                    {
+                        emit_status(&core);
+                    }
+                }
+            }
+            core.hydrus.push_wake.notify_one();
             tokio::select! {
                 _ = tokio::time::sleep(INTERVAL) => {}
                 _ = core.hydrus.wake.notified() => {}
@@ -690,7 +1045,7 @@ mod tests {
             name: "Test".into(),
             url,
             access_key: key.into(),
-            enabled: true,
+            ..Default::default()
         }
     }
 

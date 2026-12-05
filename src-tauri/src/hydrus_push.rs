@@ -1,0 +1,1073 @@
+//! Sending library files to Hydrus, with their tags, URLs and notes.
+//!
+//! The library is the queue: every finished file that hasn't been sent to
+//! the target client yet is pending, so nothing is lost while Hydrus is
+//! closed or the laptop is away from home; it all goes out once the client
+//! is back online. For each batch of files:
+//!
+//! 1. Hydrus is asked what it knows about them (by SHA-256).
+//! 2. Files it doesn't have are imported: straight from disk when Hydrus
+//!    runs on this computer, otherwise uploaded. Files the user deleted in
+//!    Hydrus are left alone.
+//! 3. Tags, URLs and notes are sent for every file it has, also the ones
+//!    it had already, so earlier imports get the metadata they lack.
+//!
+//! Work goes one file at a time and slows down when Hydrus answers slowly.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use r2d2_sqlite::rusqlite::params;
+use serde_json::Value;
+
+use crate::core::Core;
+use crate::error::{Error, Result};
+use crate::hydrus::{Api, FileState, HydrusClient};
+use crate::sites::{Post, SiteId, DM_PREFIX};
+
+/// Bump when the tags/URLs/notes sent for a file change, so files sent
+/// before get the new mapping.
+pub const META_VERSION: i64 = 1;
+/// Files per round (fewer while Hydrus is busy).
+const BATCH: usize = 25;
+const BATCH_BUSY: usize = 5;
+/// Hydrus's default local tag service, "my tags".
+const MY_TAGS: &str = "6c6f63616c2074616773";
+/// Archives wait for archive handling (extract, send the media inside).
+const ARCHIVE_EXTS: &[&str] = &["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "lzh"];
+
+/// The client files go to, when sending is on.
+pub fn target(core: &Core) -> Option<HydrusClient> {
+    let h = core.settings().hydrus;
+    if !h.always_push {
+        return None;
+    }
+    h.clients
+        .into_iter()
+        .find(|c| c.id == h.default_client && c.enabled)
+}
+
+#[derive(Debug, Clone)]
+struct Row {
+    id: i64,
+    site: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    url: String,
+    dest: String,
+    name: String,
+    sha256: Option<String>,
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// Library files waiting for a client: never sent, due for another try,
+/// or sent with an older mapping. Lower-quality stand-ins wait for the
+/// original.
+fn pending(core: &Core, client_id: &str, limit: usize) -> Result<Vec<Row>> {
+    let conn = core.db.conn()?;
+    let mut st = conn.prepare(
+        "SELECT l.id, l.site, l.service, l.creator_id, l.post_id, l.url, l.dest, l.name, l.sha256
+         FROM library_files l
+         LEFT JOIN hydrus_sync s ON s.client_id = ?1 AND s.library_id = l.id
+         WHERE l.quality IS NULL
+           AND (s.library_id IS NULL
+                OR (s.state = 'retry' AND s.next_attempt_at <= ?2)
+                OR (s.state = 'done' AND s.meta_version < ?3))
+         ORDER BY l.id
+         LIMIT ?4",
+    )?;
+    let rows = st
+        .query_map(params![client_id, now(), META_VERSION, limit as i64], |r| {
+            Ok(Row {
+                id: r.get(0)?,
+                site: r.get(1)?,
+                service: r.get(2)?,
+                creator_id: r.get(3)?,
+                post_id: r.get(4)?,
+                url: r.get(5)?,
+                dest: r.get(6)?,
+                name: r.get(7)?,
+                sha256: r.get(8)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// `(waiting, synced)` for a client.
+fn counts(core: &Core, client_id: &str) -> Result<(i64, i64)> {
+    let conn = core.db.conn()?;
+    let waiting: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM library_files l
+         LEFT JOIN hydrus_sync s ON s.client_id = ?1 AND s.library_id = l.id
+         WHERE l.quality IS NULL
+           AND (s.library_id IS NULL OR s.state = 'retry'
+                OR (s.state = 'done' AND s.meta_version < ?2))",
+        params![client_id, META_VERSION],
+        |r| r.get(0),
+    )?;
+    let synced: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM hydrus_sync WHERE client_id = ?1 AND state = 'done'",
+        [client_id],
+        |r| r.get(0),
+    )?;
+    Ok((waiting, synced))
+}
+
+fn mark(core: &Core, client_id: &str, id: i64, state: &str, error: Option<&str>) -> Result<()> {
+    let meta = if state == "done" { META_VERSION } else { 0 };
+    core.db.conn()?.execute(
+        "INSERT INTO hydrus_sync (client_id, library_id, state, meta_version, attempts, next_attempt_at, error, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?6)
+         ON CONFLICT(client_id, library_id) DO UPDATE SET state = excluded.state,
+           meta_version = excluded.meta_version, attempts = 0, next_attempt_at = 0,
+           error = excluded.error, updated_at = excluded.updated_at",
+        params![client_id, id, state, meta, error, now()],
+    )?;
+    Ok(())
+}
+
+/// Try again later, waiting longer after each failure (up to six hours).
+fn retry_later(core: &Core, client_id: &str, id: i64, error: &str) -> Result<()> {
+    let conn = core.db.conn()?;
+    let attempts: i64 = conn
+        .query_row(
+            "SELECT attempts FROM hydrus_sync WHERE client_id = ?1 AND library_id = ?2",
+            params![client_id, id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+        + 1;
+    let wait = (60 * attempts * attempts).min(6 * 3600);
+    conn.execute(
+        "INSERT INTO hydrus_sync (client_id, library_id, state, attempts, next_attempt_at, error, updated_at)
+         VALUES (?1, ?2, 'retry', ?3, ?4, ?5, ?6)
+         ON CONFLICT(client_id, library_id) DO UPDATE SET state = 'retry', attempts = excluded.attempts,
+           next_attempt_at = excluded.next_attempt_at, error = excluded.error, updated_at = excluded.updated_at",
+        params![client_id, id, attempts, now() + wait, error, now()],
+    )?;
+    Ok(())
+}
+
+fn record_states(core: &Core, client_id: &str, states: &[FileState]) -> Result<()> {
+    let conn = core.db.conn()?;
+    let t = now();
+    for s in states {
+        conn.execute(
+            "INSERT INTO hydrus_files (client_id, sha256, state, ext, checked_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(client_id, sha256) DO UPDATE SET state = excluded.state,
+               ext = COALESCE(excluded.ext, ext), checked_at = excluded.checked_at",
+            params![client_id, s.hash, s.state, s.ext, t],
+        )?;
+    }
+    Ok(())
+}
+
+fn ext_of(name: &str) -> String {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn sha256_file(path: &str) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+/// Hydrus can read StashDDL's files itself when it runs on this computer.
+fn is_local(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.trim_matches(['[', ']']).to_ascii_lowercase())
+        })
+        .is_some_and(|h| h == "localhost" || h == "::1" || h.starts_with("127."))
+}
+
+// ---- the mapping ----------------------------------------------------------------
+
+/// Tags as Hydrus stores them: lower case, single spaces, no leading `-`
+/// (which Hydrus reads as "not").
+fn clean_tag(t: &str) -> Option<String> {
+    let t = t
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let t = t.trim_start_matches('-').trim().to_string();
+    // "title: x" -> "title:x"
+    let t = match t.split_once(':') {
+        Some((ns, rest)) => format!("{}:{}", ns.trim(), rest.trim()),
+        None => t,
+    };
+    // A tag can't start with ':' or be only a namespace.
+    if t.is_empty() || t.starts_with(':') || t.ends_with(':') {
+        return None;
+    }
+    Some(t.chars().take(1024).collect())
+}
+
+/// A page number written in a file name: "033.jpg", "page 33", "pg_33",
+/// "comic - page33". Never from the file's place in the post, since comics
+/// come out in parts (the first file of a post can be page 33).
+pub fn page_from_name(name: &str) -> Option<u32> {
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim();
+    if !stem.is_empty() && stem.len() <= 4 && stem.chars().all(|c| c.is_ascii_digit()) {
+        return stem.parse().ok().filter(|n| *n > 0);
+    }
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)(?:^|[^a-z])(?:page|pg)[\s_.\-#]*0*(\d{1,4})(?:$|[^0-9])").unwrap()
+    });
+    re.captures(stem)
+        .and_then(|c| c[1].parse().ok())
+        .filter(|n| *n > 0)
+}
+
+/// The post on the service it was first published on, where the address
+/// can be built from the ids.
+pub fn original_post_url(service: &str, creator_id: &str, post_id: &str) -> Option<String> {
+    if post_id.starts_with(DM_PREFIX) {
+        return None;
+    }
+    let u = match service {
+        "patreon" => format!("https://www.patreon.com/posts/{post_id}"),
+        "fanbox" => format!("https://www.pixiv.net/fanbox/creator/{creator_id}/post/{post_id}"),
+        "fantia" => format!("https://fantia.jp/posts/{post_id}"),
+        "subscribestar" => format!("https://subscribestar.adult/posts/{post_id}"),
+        "gumroad" => format!("https://gumroad.com/l/{post_id}"),
+        "boosty" => format!("https://boosty.to/{creator_id}/posts/{post_id}"),
+        "afdian" => format!("https://afdian.com/p/{post_id}"),
+        "dlsite" => format!("https://www.dlsite.com/home/work/=/product_id/{post_id}.html"),
+        "fansly" => format!("https://fansly.com/post/{post_id}"),
+        "onlyfans" => format!("https://onlyfans.com/{post_id}/{creator_id}"),
+        _ => return None,
+    };
+    Some(u)
+}
+
+/// Tags for a file, following the PTR tag guidelines and the Kemono &
+/// Coomer Hydrus downloader:
+/// - `<service> id:<creator id>` (e.g. `patreon id:43543630`), the stable
+///   creator tag; names come from siblings to `creator:`
+/// - `creator:<name>`
+/// - `title:<post title>`
+/// - the post's own tags, unnamespaced
+/// - `filename:<name without extension>`
+/// - `page:<n>` when the file name gives one
+pub fn tags_for(
+    service: &str,
+    creator_id: &str,
+    creator_name: Option<&str>,
+    post: Option<&Post>,
+    file_name: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |t: String| {
+        if let Some(t) = clean_tag(&t) {
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+    };
+    add(format!("{service} id:{creator_id}"));
+    if let Some(name) = creator_name.filter(|n| !n.trim().is_empty() && *n != creator_id) {
+        add(format!("creator:{name}"));
+    }
+    if let Some(p) = post {
+        if !p.title.trim().is_empty() {
+            add(format!("title:{}", p.title));
+        }
+        for t in &p.tags {
+            // A site tag that looks namespaced ("art:x") stays as the site
+            // wrote it, without becoming a Hydrus namespace.
+            add(t.replace(':', " "));
+        }
+    }
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(file_name);
+    add(format!("filename:{stem}"));
+    if let Some(n) = page_from_name(file_name) {
+        add(format!("page:{n}"));
+    }
+    out
+}
+
+/// The post's text as a note, named after its service ("patreon post").
+fn notes_for(service: &str, post: Option<&Post>) -> serde_json::Map<String, Value> {
+    let mut notes = serde_json::Map::new();
+    if let Some(p) = post {
+        let text = match p.html.as_deref().filter(|h| !h.trim().is_empty()) {
+            Some(h) => crate::passwords::html_to_text(h),
+            None => p.text.clone(),
+        };
+        let text = text.trim();
+        if !text.is_empty() {
+            notes.insert(format!("{service} post"), Value::String(text.to_string()));
+        }
+    }
+    notes
+}
+
+fn creator_name(core: &Core, row: &Row, post: Option<&Post>) -> Option<String> {
+    if let Some(n) = post
+        .and_then(|p| p.creator_name.clone())
+        .filter(|n| !n.trim().is_empty())
+    {
+        return Some(n);
+    }
+    let conn = core.db.conn().ok()?;
+    conn.query_row(
+        "SELECT COALESCE(NULLIF(display_name, ''), name) FROM creators WHERE site = ?1 AND service = ?2 AND id = ?3",
+        params![row.site, row.service, row.creator_id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .or_else(|| {
+        conn.query_row(
+            "SELECT name FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            params![row.site, row.service, row.creator_id],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+    })
+}
+
+// ---- sending ------------------------------------------------------------------
+
+/// Per-client state kept while the app runs.
+#[derive(Default)]
+struct Session {
+    /// Hydrus refused `stashddl://` URLs: send the others only.
+    no_app_links: bool,
+}
+
+/// Upload a file as a stream (it can be several GB).
+async fn upload(api: &Api, path: &str) -> Result<crate::hydrus::Imported> {
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(path).await?;
+    let stream = futures_util::stream::unfold(file, |mut f| async move {
+        let mut buf = vec![0u8; 256 * 1024];
+        match f.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(buf), f))
+            }
+            Err(e) => Some((Err(e), f)),
+        }
+    });
+    api.add_file_stream(reqwest::Body::wrap_stream(stream))
+        .await
+}
+
+/// Send one file and its metadata. Returns the state to record.
+#[allow(clippy::too_many_arguments)]
+async fn send_one(
+    core: &Arc<Core>,
+    api: &Api,
+    c: &HydrusClient,
+    tag_service: &str,
+    session: &mut Session,
+    row: &Row,
+    sha: &str,
+    known: Option<&FileState>,
+) -> Result<&'static str> {
+    match known.map(|k| k.state) {
+        Some("deleted") | Some("trashed") => return Ok("deleted"),
+        Some("present") => {}
+        _ => {
+            let r = if is_local(&c.url) {
+                match api.add_file_path(&row.dest).await? {
+                    // Hydrus couldn't read the path after all: upload it.
+                    r if r.status == 4 => upload(api, &row.dest).await?,
+                    r => r,
+                }
+            } else {
+                upload(api, &row.dest).await?
+            };
+            match r.status {
+                1 | 2 => {}
+                3 => return Ok("deleted"),
+                7 => {
+                    let why = if r.note.is_empty() {
+                        "turned down by Hydrus's import options".into()
+                    } else {
+                        r.note
+                    };
+                    return Err(Error::Other(format!("vetoed: {why}")));
+                }
+                _ => {
+                    return Err(Error::Other(if r.note.is_empty() {
+                        "Hydrus couldn't import the file".into()
+                    } else {
+                        r.note
+                    }))
+                }
+            }
+            if let Some(h) = r.hash.as_deref() {
+                if h != sha {
+                    log::warn!("hydrus: {} imported as {h}, expected {sha}", row.name);
+                }
+            }
+        }
+    }
+    let site = SiteId::parse(&row.site).ok();
+    let post = match site {
+        Some(s) => core
+            .cached_post(s, &row.service, &row.creator_id, &row.post_id)
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    let name = creator_name(core, row, post.as_ref());
+    let tags = tags_for(
+        &row.service,
+        &row.creator_id,
+        name.as_deref(),
+        post.as_ref(),
+        &row.name,
+    );
+    api.add_tags(sha, tag_service, &tags).await?;
+
+    let mut urls: Vec<String> = Vec::new();
+    if let Some(s) = site {
+        urls.push(core.post_url(s, &row.service, &row.creator_id, &row.post_id));
+    }
+    if let Some(u) = original_post_url(&row.service, &row.creator_id, &row.post_id) {
+        urls.push(u);
+    }
+    if row.url.starts_with("http://") || row.url.starts_with("https://") {
+        urls.push(row.url.clone());
+    }
+    urls.dedup();
+    let app_link =
+        site.map(|s| crate::deeplink::post_link(s, &row.service, &row.creator_id, &row.post_id));
+    match (&app_link, session.no_app_links) {
+        (Some(link), false) => {
+            let mut all = urls.clone();
+            all.push(link.clone());
+            match api.associate_urls(sha, &all).await {
+                Ok(()) => {}
+                Err(Error::Api {
+                    status: 400,
+                    message,
+                    ..
+                }) => {
+                    log::info!("hydrus {}: no stashddl:// links ({message})", c.name);
+                    session.no_app_links = true;
+                    api.associate_urls(sha, &urls).await?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        _ => api.associate_urls(sha, &urls).await?,
+    }
+    api.set_notes(sha, &notes_for(&row.service, post.as_ref()))
+        .await?;
+    Ok("done")
+}
+
+/// The tag service to use: the client's choice, else "my tags", else its
+/// first local tag service.
+fn tag_service_of(core: &Core, c: &HydrusClient) -> String {
+    if !c.tag_service.is_empty() {
+        return c.tag_service.clone();
+    }
+    let services = core.hydrus.services(&c.id);
+    services
+        .iter()
+        .find(|s| s.key == MY_TAGS)
+        .or_else(|| services.iter().find(|s| s.kind == 5))
+        .map(|s| s.key.clone())
+        .unwrap_or_else(|| MY_TAGS.to_string())
+}
+
+fn set_activity(core: &Arc<Core>, id: &str, activity: String) {
+    if core.hydrus.set_progress(id, |p| p.activity = activity) {
+        crate::hydrus::emit_status(core);
+    }
+}
+
+fn update_counts(core: &Arc<Core>, id: &str) {
+    if let Ok((waiting, synced)) = counts(core, id) {
+        if core.hydrus.set_progress(id, |p| {
+            p.pending = waiting;
+            p.synced = synced;
+        }) {
+            crate::hydrus::emit_status(core);
+        }
+    }
+}
+
+/// One round for a client. `Ok(true)` when there may be more to do now.
+async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Result<bool> {
+    let busy = core.hydrus.is_busy(&c.id);
+    let rows = pending(core, &c.id, if busy { BATCH_BUSY } else { BATCH })?;
+    if rows.is_empty() {
+        return Ok(false);
+    }
+    let api = Api::new(c)?;
+    let tag_service = tag_service_of(core, c);
+
+    // Files that can be sent, with their hashes.
+    let mut ready: Vec<(Row, String)> = Vec::new();
+    for row in rows {
+        let p = Path::new(&row.dest);
+        if p.is_dir() {
+            // An archive deleted after extracting: its files go with archive handling.
+            mark(core, &c.id, row.id, "skipped", Some("archive"))?;
+            continue;
+        }
+        if ARCHIVE_EXTS.contains(&ext_of(&row.name).as_str()) {
+            mark(core, &c.id, row.id, "skipped", Some("archive"))?;
+            continue;
+        }
+        if !p.is_file() {
+            mark(core, &c.id, row.id, "skipped", Some("not on disk"))?;
+            continue;
+        }
+        let sha = match row.sha256.clone().filter(|h| h.len() == 64) {
+            Some(h) => h.to_ascii_lowercase(),
+            None => {
+                let dest = row.dest.clone();
+                match tokio::task::spawn_blocking(move || sha256_file(&dest)).await {
+                    Ok(Ok(h)) => {
+                        core.db.conn()?.execute(
+                            "UPDATE library_files SET sha256 = ?2 WHERE id = ?1",
+                            params![row.id, h],
+                        )?;
+                        h
+                    }
+                    _ => {
+                        retry_later(core, &c.id, row.id, "couldn't read the file")?;
+                        continue;
+                    }
+                }
+            }
+        };
+        ready.push((row, sha));
+    }
+    if ready.is_empty() {
+        return Ok(true);
+    }
+
+    let hashes: Vec<String> = {
+        let mut seen = HashSet::new();
+        ready
+            .iter()
+            .map(|(_, h)| h.clone())
+            .filter(|h| seen.insert(h.clone()))
+            .collect()
+    };
+    let states = api.file_states(&hashes).await?;
+    record_states(core, &c.id, &states)?;
+    let known: HashMap<String, FileState> =
+        states.into_iter().map(|s| (s.hash.clone(), s)).collect();
+
+    let mut imported: Vec<String> = Vec::new();
+    let mut left = counts(core, &c.id).map(|x| x.0).unwrap_or(0);
+    for (row, sha) in &ready {
+        set_activity(core, &c.id, format!("Sending {} ({left} left)", row.name));
+        left = (left - 1).max(0);
+        match send_one(
+            core,
+            &api,
+            c,
+            &tag_service,
+            session,
+            row,
+            sha,
+            known.get(sha),
+        )
+        .await
+        {
+            Ok(state) => {
+                mark(core, &c.id, row.id, state, None)?;
+                if state == "done" && known.get(sha).map(|k| k.state) != Some("present") {
+                    imported.push(sha.clone());
+                }
+            }
+            Err(e @ Error::Unreachable(_)) => {
+                core.hydrus.lost(&c.id, "Stopped answering");
+                return Err(e);
+            }
+            Err(Error::Unauthorized(m)) => {
+                core.hydrus.recheck();
+                return Err(Error::Unauthorized(m));
+            }
+            Err(Error::Other(m)) if m.starts_with("vetoed: ") => {
+                mark(core, &c.id, row.id, "skipped", Some(&m))?;
+            }
+            Err(e) => {
+                log::warn!("hydrus {}: {}: {e}", c.name, row.name);
+                retry_later(core, &c.id, row.id, &e.to_string())?;
+            }
+        }
+        if busy {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    // What the new imports are stored as, and where.
+    if !imported.is_empty() {
+        if let Ok(states) = api.file_states(&imported).await {
+            record_states(core, &c.id, &states)?;
+        }
+    }
+    learn_folders(core, &api, c, &hashes).await;
+    update_counts(core, &c.id);
+    Ok(true)
+}
+
+/// Ask where files are for storage folders not in the map yet (one file
+/// per folder).
+async fn learn_folders(core: &Arc<Core>, api: &Api, c: &HydrusClient, hashes: &[String]) {
+    let Ok(map) = crate::hydrus_store::folder_map(core, &c.id) else {
+        return;
+    };
+    let mut asked = HashSet::new();
+    let mut changed = false;
+    for h in hashes {
+        let p2 = h.get(..2).unwrap_or("").to_string();
+        let p3 = h.get(..3).unwrap_or("").to_string();
+        if map.contains_key(&p2) || map.contains_key(&p3) || !asked.insert(p2) {
+            continue;
+        }
+        if crate::hydrus_store::file_in_client(core, &c.id, h).is_some() {
+            continue;
+        }
+        let present = core
+            .db
+            .conn()
+            .ok()
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT state FROM hydrus_files WHERE client_id = ?1 AND sha256 = ?2",
+                    params![c.id, h],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+            })
+            .is_some_and(|s| s == "present");
+        if !present {
+            continue;
+        }
+        match api.file_path(h).await {
+            Ok(Some(path)) => {
+                changed |=
+                    crate::hydrus_store::learn_from_path(core, &c.id, &path).unwrap_or(false);
+            }
+            _ => break,
+        }
+    }
+    if changed {
+        if let Ok(r) = crate::hydrus_store::refresh(core, c) {
+            if core
+                .hydrus
+                .set_progress(&c.id, |p| (p.folders, p.folders_unreachable) = r)
+            {
+                crate::hydrus::emit_status(core);
+            }
+        }
+    }
+}
+
+/// Keep sending to the target client while it is online.
+pub fn spawn(core: Arc<Core>) {
+    tauri::async_runtime::spawn(async move {
+        let mut sessions: HashMap<String, Session> = HashMap::new();
+        // Let the first status check run before anything is sent.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        loop {
+            let mut more = false;
+            if let Some(c) = target(&core) {
+                update_counts(&core, &c.id);
+                if core.hydrus.is_online(&c.id) {
+                    let session = sessions.entry(c.id.clone()).or_default();
+                    match round(&core, &c, session).await {
+                        Ok(m) => more = m,
+                        Err(e) => log::warn!("hydrus {}: sending paused: {e}", c.name),
+                    }
+                }
+                let waiting = counts(&core, &c.id).map(|x| x.0).unwrap_or(0);
+                let activity = if waiting == 0 {
+                    String::new()
+                } else if core.hydrus.is_online(&c.id) {
+                    format!("{waiting} files to send")
+                } else {
+                    format!("{waiting} files waiting for Hydrus")
+                };
+                if !more {
+                    set_activity(&core, &c.id, activity);
+                }
+            }
+            if more {
+                // Give the rest of the app (and Hydrus) room between rounds.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                _ = core.hydrus.push_wake.notified() => {}
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_only_from_names() {
+        assert_eq!(page_from_name("033.jpg"), Some(33));
+        assert_eq!(page_from_name("page 33.png"), Some(33));
+        assert_eq!(page_from_name("Comic_Pg_05.jpg"), Some(5));
+        assert_eq!(page_from_name("ch2 - page12 final.png"), Some(12));
+        assert_eq!(page_from_name("IMG_20240501.jpg"), None);
+        assert_eq!(page_from_name("homepage.png"), None);
+        assert_eq!(page_from_name("0.jpg"), None);
+        assert_eq!(page_from_name("12345.jpg"), None);
+        assert_eq!(page_from_name("artwork.png"), None);
+    }
+
+    #[test]
+    fn tags_follow_the_hydrus_norms() {
+        let post: Post = serde_json::from_value(serde_json::json!({
+            "site": "kemono", "service": "patreon", "creatorId": "43543630", "creatorName": null,
+            "id": "1", "title": "  My Comic  Part 2 ", "text": "", "html": null, "published": 0, "added": 0,
+            "files": [], "tags": ["Comic", "-weird", "art:sketch"], "isDetail": true,
+            "prevId": null, "nextId": null
+        }))
+        .unwrap();
+        let tags = tags_for(
+            "patreon",
+            "43543630",
+            Some("Some Artist"),
+            Some(&post),
+            "Page 05.PNG",
+        );
+        assert_eq!(
+            tags,
+            vec![
+                "patreon id:43543630",
+                "creator:some artist",
+                "title:my comic part 2",
+                "comic",
+                "weird",
+                "art sketch",
+                "filename:page 05",
+                "page:5",
+            ]
+        );
+        // No name, or the name is only the id: no creator tag.
+        let tags = tags_for("fanbox", "123", Some("123"), None, "a.jpg");
+        assert_eq!(tags, vec!["fanbox id:123", "filename:a"]);
+    }
+
+    /// A pretend Hydrus that keeps files in a storage folder and logs
+    /// every call.
+    struct Fake {
+        log: Arc<parking_lot::Mutex<Vec<(String, String)>>>,
+        url: String,
+    }
+
+    async fn fake_hydrus(
+        storage: std::path::PathBuf,
+        had: Vec<String>,
+        deleted: Vec<String>,
+    ) -> Fake {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let log: Arc<parking_lot::Mutex<Vec<(String, String)>>> = Default::default();
+        let have: Arc<parking_lot::Mutex<HashSet<String>>> =
+            Arc::new(parking_lot::Mutex::new(had.into_iter().collect()));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let (log2, deleted) = (log.clone(), Arc::new(deleted));
+        tokio::spawn(async move {
+            loop {
+                let Ok((sock, _)) = l.accept().await else {
+                    return;
+                };
+                let (log, have, deleted, storage) =
+                    (log2.clone(), have.clone(), deleted.clone(), storage.clone());
+                tokio::spawn(async move {
+                    let (rd, mut w) = sock.into_split();
+                    let mut rd = BufReader::new(rd);
+                    loop {
+                        let mut line = String::new();
+                        if rd.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let target = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                        let mut len = 0usize;
+                        loop {
+                            let mut h = String::new();
+                            rd.read_line(&mut h).await.unwrap();
+                            if h.trim().is_empty() {
+                                break;
+                            }
+                            if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:")
+                            {
+                                len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        let mut body = vec![0u8; len];
+                        rd.read_exact(&mut body).await.unwrap();
+                        let body = String::from_utf8_lossy(&body).to_string();
+                        let path = target.split('?').next().unwrap().to_string();
+                        let query =
+                            urlencoding::decode(target.split_once('?').map(|x| x.1).unwrap_or(""))
+                                .unwrap()
+                                .to_string();
+                        log.lock().push((path.clone(), body.clone()));
+                        let (code, out) = match path.as_str() {
+                            "/get_files/file_metadata" => {
+                                let json = query
+                                    .split("hashes=")
+                                    .nth(1)
+                                    .unwrap()
+                                    .split('&')
+                                    .next()
+                                    .unwrap()
+                                    .to_string();
+                                let hashes: Vec<String> = serde_json::from_str(&json).unwrap();
+                                let meta: Vec<Value> = hashes
+                                    .iter()
+                                    .map(|h| {
+                                        if have.lock().contains(h) {
+                                            serde_json::json!({"hash": h, "file_id": 1, "ext": ".png", "is_local": true, "is_trashed": false, "is_deleted": false})
+                                        } else if deleted.contains(h) {
+                                            serde_json::json!({"hash": h, "file_id": 2, "ext": ".png", "is_local": false, "is_trashed": false, "is_deleted": true})
+                                        } else {
+                                            serde_json::json!({"hash": h, "file_id": null})
+                                        }
+                                    })
+                                    .collect();
+                                (200, serde_json::json!({ "metadata": meta }).to_string())
+                            }
+                            "/add_files/add_file" => {
+                                let v: Value = serde_json::from_str(&body).unwrap();
+                                let h = sha256_file(v["path"].as_str().unwrap()).unwrap();
+                                have.lock().insert(h.clone());
+                                (
+                                    200,
+                                    serde_json::json!({"status": 1, "hash": h, "note": ""})
+                                        .to_string(),
+                                )
+                            }
+                            "/add_urls/associate_url" if body.contains("stashddl://") => {
+                                (400, r#"{"error": "unrecognised url"}"#.to_string())
+                            }
+                            "/add_tags/add_tags"
+                            | "/add_urls/associate_url"
+                            | "/add_notes/set_notes" => (200, "{}".to_string()),
+                            "/get_files/file_path" => {
+                                let h = query.split("hash=").nth(1).unwrap().to_string();
+                                let dir = storage.join(format!("f{}", &h[..2]));
+                                std::fs::create_dir_all(&dir).unwrap();
+                                let p = dir.join(format!("{h}.png"));
+                                std::fs::write(&p, b"in hydrus").unwrap();
+                                (
+                                    200,
+                                    serde_json::json!({"path": p.to_string_lossy()}).to_string(),
+                                )
+                            }
+                            _ => (404, "{}".to_string()),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{out}",
+                            out.len()
+                        );
+                        if w.write_all(resp.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Fake { log, url }
+    }
+
+    #[tokio::test]
+    async fn sends_files_and_metadata() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-hydrus-push-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("dl")).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            crate::settings::Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        // new.png: not in Hydrus; had.png: Hydrus has it; gone.png: deleted
+        // in Hydrus; pack.zip: an archive.
+        let mut ids = HashMap::new();
+        let conn = core.db.conn().unwrap();
+        for (name, body) in [
+            ("new.png", "new"),
+            ("had.png", "had"),
+            ("gone.png", "gone"),
+            ("pack.zip", "zip"),
+        ] {
+            let dest = tmp.join("dl").join(name);
+            std::fs::write(&dest, body).unwrap();
+            conn.execute(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, size, completed_at)
+                 VALUES ('kemono', 'patreon', '42', '7', ?1, ?2, ?3, ?4, 0)",
+                params![format!("https://kemono.su/data/{name}"), dest.to_string_lossy(), name, body.len() as i64],
+            )
+            .unwrap();
+            ids.insert(name, conn.last_insert_rowid());
+        }
+        let post: Post = serde_json::from_value(serde_json::json!({
+            "site": "kemono", "service": "patreon", "creatorId": "42", "creatorName": "Artist",
+            "id": "7", "title": "Hello", "text": "", "html": "<p>Post <b>text</b></p>", "published": 0, "added": 0,
+            "files": [], "tags": ["Comic"], "isDetail": true, "prevId": null, "nextId": null
+        }))
+        .unwrap();
+        conn.execute(
+            "INSERT INTO posts (site, service, creator_id, id, title, published, has_detail, data, fetched_at)
+             VALUES ('kemono', 'patreon', '42', '7', 'Hello', 0, 1, ?1, 0)",
+            [serde_json::to_string(&post).unwrap()],
+        )
+        .unwrap();
+        drop(conn);
+        let had = sha256_file(&tmp.join("dl/had.png").to_string_lossy()).unwrap();
+        let gone = sha256_file(&tmp.join("dl/gone.png").to_string_lossy()).unwrap();
+        let fake = fake_hydrus(tmp.join("storage"), vec![had.clone()], vec![gone.clone()]).await;
+
+        let c = HydrusClient {
+            id: "h1".into(),
+            name: "Home".into(),
+            url: fake.url.clone(),
+            access_key: "k".into(),
+            ..Default::default()
+        };
+        let mut session = Session::default();
+        while round(&core, &c, &mut session).await.unwrap() {}
+
+        let log = fake.log.lock().clone();
+        let calls = |p: &str| {
+            log.iter()
+                .filter(|(x, _)| x == p)
+                .map(|(_, b)| b.clone())
+                .collect::<Vec<_>>()
+        };
+        // Only the new file is imported, straight from disk.
+        let adds = calls("/add_files/add_file");
+        assert_eq!(adds.len(), 1, "{adds:?}");
+        assert!(adds[0].contains("new.png"));
+        // Tags, URLs and notes for the new file and the one Hydrus had.
+        let tags = calls("/add_tags/add_tags");
+        assert_eq!(tags.len(), 2);
+        assert!(
+            tags[0].contains("patreon id:42")
+                && tags[0].contains("creator:artist")
+                && tags[0].contains("title:hello")
+        );
+        assert!(tags[0].contains(MY_TAGS));
+        let urls = calls("/add_urls/associate_url");
+        assert!(
+            urls.iter().any(|u| u.contains("stashddl://")),
+            "app link tried once"
+        );
+        assert!(urls
+            .iter()
+            .any(|u| u.contains("https://www.patreon.com/posts/7") && !u.contains("stashddl://")));
+        let notes = calls("/add_notes/set_notes");
+        assert!(notes[0].contains("patreon post") && notes[0].contains("Post text"));
+
+        let state = |name: &str| -> String {
+            core.db
+                .conn()
+                .unwrap()
+                .query_row(
+                    "SELECT state FROM hydrus_sync WHERE client_id = 'h1' AND library_id = ?1",
+                    [ids[name]],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(state("new.png"), "done");
+        assert_eq!(state("had.png"), "done");
+        assert_eq!(state("gone.png"), "deleted");
+        assert_eq!(state("pack.zip"), "skipped");
+        assert_eq!(counts(&core, "h1").unwrap(), (0, 2));
+
+        // Direct reading: with StashDDL's copy gone, the file is read from
+        // Hydrus's storage folder (learnt from Hydrus).
+        let mut s = core.settings();
+        s.hydrus.clients = vec![c.clone()];
+        core.update_settings(s).unwrap();
+        std::fs::remove_file(tmp.join("dl/had.png")).unwrap();
+        let p = crate::hydrus_store::library_file_in_hydrus(&core, ids["had.png"])
+            .expect("found in Hydrus storage");
+        assert!(p.ends_with(&format!("{had}.png")));
+        // The storage folder moves to another drive: found again under a
+        // root the user gives.
+        let moved = tmp.join("moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        let fdir = format!("f{}", &had[..2]);
+        std::fs::rename(tmp.join("storage").join(&fdir), moved.join(&fdir)).unwrap();
+        assert!(crate::hydrus_store::library_file_in_hydrus(&core, ids["had.png"]).is_none());
+        let c2 = HydrusClient {
+            storage_roots: vec![moved.to_string_lossy().into()],
+            ..c.clone()
+        };
+        let (folders, unreachable) = crate::hydrus_store::refresh(&core, &c2).unwrap();
+        assert_eq!(unreachable, 0, "{folders} folders");
+        assert!(crate::hydrus_store::library_file_in_hydrus(&core, ids["had.png"]).is_some());
+        // Unplugged: still in the map, counted as unreachable.
+        std::fs::remove_dir_all(&moved).unwrap();
+        assert_eq!(
+            crate::hydrus_store::refresh(&core, &c2).unwrap(),
+            (folders, 1)
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn original_urls() {
+        assert_eq!(
+            original_post_url("patreon", "1", "99").as_deref(),
+            Some("https://www.patreon.com/posts/99")
+        );
+        assert_eq!(original_post_url("discord", "1", "2"), None);
+        assert_eq!(original_post_url("patreon", "1", "dm-abc"), None);
+        assert!(is_local("http://127.0.0.1:45869"));
+        assert!(is_local("https://localhost:45869"));
+        assert!(!is_local("http://192.168.1.5:45869"));
+    }
+}

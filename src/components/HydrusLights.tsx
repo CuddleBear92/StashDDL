@@ -33,12 +33,26 @@ export function HydrusLights() {
         <button
           key={c.id}
           className="hydrus-light"
-          title={`${c.name}: ${STATE_LABEL[c.state]}${c.message ? ` · ${c.message}` : ""}${c.latencyMs != null ? ` (${c.latencyMs} ms)` : ""}\nClick for Hydrus settings`}
+          title={[
+            `${c.name}: ${STATE_LABEL[c.state]}${c.message ? ` · ${c.message}` : ""}${c.latencyMs != null ? ` (${c.latencyMs} ms)` : ""}`,
+            c.activity,
+            c.synced || c.pending ? `${c.synced.toLocaleString()} files in Hydrus, ${c.pending.toLocaleString()} waiting` : "",
+            c.foldersUnreachable ? `${c.foldersUnreachable} of ${c.folders} storage folders can't be reached` : "",
+            "Click for Hydrus settings",
+          ]
+            .filter(Boolean)
+            .join("\n")}
           onClick={() => nav("/settings#hydrus")}
         >
           <HydrusDot state={c.state} />
           <span className="name ellipsis">{c.name}</span>
-          {c.state !== "online" && <span className="msg ellipsis">{c.state === "disabled" ? "off" : c.message}</span>}
+          {c.state !== "online" ? (
+            <span className="msg ellipsis">{c.state === "disabled" ? "off" : c.message}</span>
+          ) : c.activity ? (
+            <span className="msg ellipsis">{c.activity}</span>
+          ) : (
+            c.foldersUnreachable > 0 && <span className="msg ellipsis">storage not reachable</span>
+          )}
         </button>
       ))}
     </div>

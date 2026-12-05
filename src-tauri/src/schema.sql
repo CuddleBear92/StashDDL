@@ -362,3 +362,40 @@ CREATE TABLE IF NOT EXISTS mirror_checks (
     checked_at INTEGER NOT NULL,
     PRIMARY KEY (site, service, post_id, other_site)
 ) WITHOUT ROWID;
+
+-- Hydrus Network: what each Hydrus client knows about a file (by SHA-256).
+-- state: present | trashed | deleted | absent. ext: Hydrus's extension
+-- (".jpg"), which with the storage folder gives the file's path on disk.
+CREATE TABLE IF NOT EXISTS hydrus_files (
+    client_id  TEXT NOT NULL,
+    sha256     TEXT NOT NULL,
+    state      TEXT NOT NULL,
+    ext        TEXT,
+    checked_at INTEGER NOT NULL,
+    PRIMARY KEY (client_id, sha256)
+);
+
+-- Hydrus Network: library files sent to a client (file and its tags, URLs
+-- and notes). state: done | deleted (removed in Hydrus: left alone) |
+-- skipped | retry. meta_version: the mapping it was sent with; older ones
+-- are sent again when the mapping improves.
+CREATE TABLE IF NOT EXISTS hydrus_sync (
+    client_id       TEXT NOT NULL,
+    library_id      INTEGER NOT NULL,
+    state           TEXT NOT NULL,
+    meta_version    INTEGER NOT NULL DEFAULT 0,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL DEFAULT 0,
+    error           TEXT,
+    updated_at      INTEGER NOT NULL,
+    PRIMARY KEY (client_id, library_id)
+);
+
+-- Hydrus Network: which folder holds each storage prefix (`f3a` -> prefix
+-- "3a"), so files can be read straight from disk without the API.
+CREATE TABLE IF NOT EXISTS hydrus_folders (
+    client_id TEXT NOT NULL,
+    prefix    TEXT NOT NULL,
+    dir       TEXT NOT NULL,
+    PRIMARY KEY (client_id, prefix)
+);

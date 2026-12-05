@@ -269,7 +269,11 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                     _ => None,
                 }
             }
-            (true, Some(id)) => id.parse::<i64>().ok().and_then(|id| dest_for_id(&core, id)),
+            // A library file: StashDDL's copy, else the one in Hydrus's storage.
+            (true, Some(id)) => id.parse::<i64>().ok().and_then(|id| {
+                dest_for_id(&core, id)
+                    .or_else(|| crate::hydrus_store::library_file_in_hydrus(&core, id))
+            }),
             _ => None,
         };
         let Some(dest) = dest else {
