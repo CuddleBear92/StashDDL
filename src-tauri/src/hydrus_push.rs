@@ -1313,6 +1313,8 @@ struct Session {
     no_times: bool,
     /// This Hydrus can't choose file domains (too old).
     no_domains: bool,
+    /// This Hydrus (or its API key) can't set file relationships.
+    no_relationships: bool,
 }
 
 /// Put files Hydrus already has into the client's chosen file domains too
@@ -1492,6 +1494,14 @@ async fn send_one(
     );
     tags.extend(extra.tags.iter().cloned());
     tags.extend(own.extra_tags.iter().map(|t| ("extra", t.clone())));
+    // Versions a file rule paired (twin and pair lines): each file is
+    // tagged with its word, and the two are alternates in Hydrus.
+    let twins = post.as_ref().map(|p| file_twins(core, p, row)).unwrap_or_default();
+    for (word, _) in &twins {
+        if let Some(w) = word {
+            tags.push(("version", format!("version:{}", w.to_lowercase())));
+        }
+    }
     // Through each config: its tag service (the creator's own one first)
     // and rules; the default config's tag service is `tag_service`.
     let known_services = core.hydrus.services(&c.id);
@@ -1518,6 +1528,23 @@ async fn send_one(
         }
     }
     api.add_tags(sha, &by_service).await?;
+    if !session.no_relationships {
+        for (_, other) in &twins {
+            let Some(other_sha) = other else { continue };
+            if other_sha.eq_ignore_ascii_case(sha) {
+                continue;
+            }
+            // Fails while the other one isn't in Hydrus yet; set when it is.
+            match api.set_alternates(sha, other_sha).await {
+                Ok(()) => {}
+                Err(Error::Api { status: 403 | 401, message, .. }) => {
+                    log::info!("hydrus {}: can't set file relationships ({message})", c.name);
+                    session.no_relationships = true;
+                }
+                Err(e) => log::debug!("hydrus {}: alternates for {file_name}: {e}", c.name),
+            }
+        }
+    }
 
     let mut urls: Vec<String> = Vec::new();
     if let Some(s) = site {
@@ -1594,6 +1621,38 @@ async fn send_one(
         }
     }
     Ok("done")
+}
+
+/// The other versions of a downloaded file a file rule paired it with:
+/// this file's word, and the other version's SHA-256 when it's downloaded.
+fn file_twins(core: &Arc<Core>, post: &Post, row: &Row) -> Vec<(Option<String>, Option<String>)> {
+    let Ok(conn) = core.db.conn() else {
+        return vec![];
+    };
+    let p = core.with_cached_extras(&conn, post.clone());
+    let url = row.url.as_str();
+    let sha_of = |u: &str| -> Option<String> {
+        conn.query_row(
+            "SELECT sha256 FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+               AND post_id = ?4 AND COALESCE(original_url, url) = ?5 AND sha256 IS NOT NULL LIMIT 1",
+            params![row.site, row.service, row.creator_id, row.post_id, u],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    core.file_rules_of(&p)
+        .pairs
+        .into_iter()
+        .filter_map(|x| {
+            if x.url == url {
+                Some((Some(x.word), sha_of(&x.twin)))
+            } else if x.twin == url {
+                Some((x.twin_word, sha_of(&x.url)))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// The web domain a service's own posts are on, as Hydrus's downloaders

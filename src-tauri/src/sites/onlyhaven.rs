@@ -241,6 +241,7 @@ fn parse_post(
             .unwrap_or_default(),
         passwords: Vec::new(),
         skipped: Vec::new(),
+        versions: Vec::new(),
         embed: None,
         revisions: Vec::new(),
     })

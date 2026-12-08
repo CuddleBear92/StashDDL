@@ -65,6 +65,10 @@ pub struct FileRule {
     /// on two hosts) are one file too.
     #[serde(default = "yes")]
     pub merge: bool,
+    /// Neither skip nor keep: only pair the versions (always with a twin),
+    /// so both download and are known as versions of each other.
+    #[serde(default)]
+    pub pair: bool,
 }
 
 fn yes() -> bool {
@@ -108,7 +112,7 @@ fn parse_stored(p: &str) -> Vec<FileRule> {
     match p.strip_prefix(STORED) {
         Some(json) => serde_json::from_str(json).unwrap_or_default(),
         // Before rules: one expression, skipping every file it matched.
-        None => vec![FileRule { keep: false, text: p.to_string(), regex: true, twin: false, merge: true }],
+        None => vec![FileRule { keep: false, text: p.to_string(), regex: true, twin: false, merge: true, pair: false }],
     }
 }
 
@@ -119,6 +123,12 @@ pub struct Verdict {
     /// Index of the rule (the first that applied).
     pub rule: usize,
     pub keep: bool,
+    /// A pair line: neither skipped nor kept, only paired.
+    pub pair: bool,
+    /// The matched word, as written in the name ("Black").
+    pub word: String,
+    /// The word that sets the twin apart ("White"), when it has one.
+    pub twin_word: Option<String>,
     /// The matched part of the name (or of `label`), as character offsets.
     pub hit: (usize, usize),
     /// The post's link text, when that's what matched (catbox).
@@ -189,13 +199,15 @@ pub fn judge(
         .map(|(name, label)| rules.iter().map(|(_, c)| find_in(c, name, *label)).collect())
         .collect();
     // Each file's comparable names: as is, and without each rule's word.
-    let keys: Vec<Vec<(Option<usize>, String)>> = files
+    // Each comparable name with the word taken out to get it, if any.
+    type Key = (Option<usize>, String, Option<String>);
+    let keys: Vec<Vec<Key>> = files
         .iter()
         .enumerate()
         .map(|(i, (name, label))| {
-            let mut k = vec![(None, twin_key(name))];
+            let mut k: Vec<Key> = vec![(None, twin_key(name), None)];
             if let Some(l) = label {
-                k.push((None, twin_key(l)));
+                k.push((None, twin_key(l), None));
             }
             // Without any one of its words: `x_white_post` for `x_black_post`.
             let words: Vec<&str> =
@@ -209,13 +221,14 @@ pub fn judge(
                         .filter(|(i, _)| *i != skip && *i < stem_words)
                         .map(|(_, w)| w.to_lowercase())
                         .collect();
-                    k.push((None, rest));
+                    k.push((None, rest, Some(words[skip].to_string())));
                 }
             }
             for (r, h) in hits[i].iter().enumerate() {
                 if let Some((hit, lab)) = h {
                     let text = lab.as_deref().unwrap_or(name);
-                    k.push((Some(r), twin_key(&without(text, *hit))));
+                    let word: String = text.chars().skip(hit.0).take(hit.1 - hit.0).collect();
+                    k.push((Some(r), twin_key(&without(text, *hit)), Some(word)));
                 }
             }
             k
@@ -229,26 +242,41 @@ pub fn judge(
                 let Some((hit, label)) = &hits[i][r] else { continue };
                 let mut twin = None;
                 let mut twin_at = None;
-                if rule.twin {
+                let mut twin_word = None;
+                if rule.twin || rule.pair {
                     let text = label.as_deref().unwrap_or(name);
                     let key = twin_key(&without(text, *hit));
                     let found = (!key.is_empty())
                         .then(|| {
-                            (0..files.len()).find(|&j| {
+                            (0..files.len()).find_map(|j| {
                                 // The other version: without this line's word.
-                                j != i
-                                    && hits[j][r].is_none()
-                                    && keys[j].iter().any(|(kr, k)| *kr != Some(r) && *k == key)
+                                if j == i || hits[j][r].is_some() {
+                                    return None;
+                                }
+                                keys[j]
+                                    .iter()
+                                    .find(|(kr, k, _)| *kr != Some(r) && *k == key)
+                                    .map(|x| (j, x.2.clone()))
                             })
                         })
                         .flatten();
-                    let Some(j) = found else { continue };
+                    let Some((j, w)) = found else { continue };
                     twin = Some(files[j].0.to_string());
                     twin_at = Some(j);
+                    twin_word = w;
                 }
                 return Some(Verdict {
                     rule: r,
-                    keep: rule.keep,
+                    keep: rule.keep && !rule.pair,
+                    pair: rule.pair,
+                    word: label
+                        .as_deref()
+                        .unwrap_or(name)
+                        .chars()
+                        .skip(hit.0)
+                        .take(hit.1 - hit.0)
+                        .collect(),
+                    twin_word,
                     hit: *hit,
                     label: label.clone(),
                     twin,
@@ -258,6 +286,27 @@ pub fn judge(
             None
         })
         .collect()
+}
+
+/// Two versions of a file in a post, as a twin or pair line found them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TwinPair {
+    /// The file the line matched, and its word ("Black").
+    pub url: String,
+    pub word: String,
+    /// The other version, and the word that sets it apart ("White"), if any.
+    pub twin: String,
+    pub twin_word: Option<String>,
+    /// The line skips `url`.
+    pub skipped: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RuleSplit {
+    pub skip: Vec<crate::variants::SkippedFile>,
+    pub keep: Vec<String>,
+    pub pairs: Vec<TwinPair>,
 }
 
 /// The reason shown for a file a rule skips.
@@ -280,7 +329,7 @@ pub struct RuleFile {
     pub size: Option<i64>,
     /// Set when the file is on disk.
     pub library_id: Option<i64>,
-    /// "skip", "keep" or "" (no rule).
+    /// "skip", "keep", "pair" or "" (no rule).
     pub verdict: &'static str,
     /// The user rule that decided, if one did.
     pub rule: Option<usize>,
@@ -311,6 +360,7 @@ pub struct FilterPreview {
     pub posts: Vec<RulePost>,
     pub skip_count: usize,
     pub keep_count: usize,
+    pub pair_count: usize,
     pub match_posts: usize,
     /// Files each rule decided.
     pub rule_counts: Vec<usize>,
@@ -411,17 +461,35 @@ impl Core {
         judge(rules, &files)
     }
 
-    /// Files of `post` the creator's rules skip (with why), and those they
-    /// keep whatever the built-in skips say.
+    /// Files of `post` the creator's rules skip (with why), those they
+    /// keep whatever the built-in skips say, and the versions they paired.
     pub fn file_rule_split(&self, post: &Post) -> (Vec<crate::variants::SkippedFile>, Vec<String>) {
+        let s = self.file_rules_of(post);
+        (s.skip, s.keep)
+    }
+
+    pub fn file_rules_of(&self, post: &Post) -> RuleSplit {
         let rules = self
             .creator_filter(post.site, &post.service, &post.creator_id)
             .ok()
             .and_then(|r| compile_all(&r).ok())
             .unwrap_or_default();
-        let (mut skip, mut keep) = (Vec::new(), Vec::new());
+        let mut out = RuleSplit::default();
+        let (skip, keep) = (&mut out.skip, &mut out.keep);
         for (f, v) in post.files.iter().zip(self.rule_verdicts(&rules, post)) {
             let Some(v) = v else { continue };
+            if let Some(j) = v.twin_at {
+                out.pairs.push(TwinPair {
+                    url: f.url.clone(),
+                    word: v.word.clone(),
+                    twin: post.files[j].url.clone(),
+                    twin_word: v.twin_word.clone(),
+                    skipped: !v.keep && !v.pair,
+                });
+            }
+            if v.pair {
+                continue;
+            }
             if v.keep {
                 keep.push(f.url.clone());
             } else {
@@ -436,7 +504,7 @@ impl Core {
                 });
             }
         }
-        (skip, keep)
+        out
     }
     /// A stored post with the files it links to on other hosts, from what
     /// was found before (nothing is fetched).
@@ -567,6 +635,7 @@ impl Core {
                     None
                 };
                 let verdict = match (&v, &builtin) {
+                    (Some(v), _) if v.pair => "pair",
                     (Some(v), _) if v.keep => "keep",
                     (Some(_), _) | (None, Some(_)) => "skip",
                     _ => "",
@@ -576,6 +645,7 @@ impl Core {
                 }
                 match verdict {
                     "keep" => out.keep_count += 1,
+                    "pair" => out.pair_count += 1,
                     "skip" => out.skip_count += 1,
                     _ => {}
                 }
@@ -840,7 +910,7 @@ mod tests {
     use super::*;
 
     fn rule(keep: bool, text: &str, twin: bool) -> FileRule {
-        FileRule { keep, text: text.into(), regex: false, twin, merge: true }
+        FileRule { keep, text: text.into(), regex: false, twin, merge: true, pair: false }
     }
 
     fn run(rules: &[FileRule], names: &[&str]) -> Vec<Option<(usize, bool)>> {
@@ -913,7 +983,7 @@ mod tests {
     fn old_expressions_become_one_skip_line() {
         assert_eq!(
             parse_stored(r"(?i)\balt\b"),
-            vec![FileRule { keep: false, text: r"(?i)\balt\b".into(), regex: true, twin: false, merge: true }]
+            vec![FileRule { keep: false, text: r"(?i)\balt\b".into(), regex: true, twin: false, merge: true, pair: false }]
         );
         let stored = format!("{STORED}{}", serde_json::to_string(&[rule(true, "x", true)]).unwrap());
         assert_eq!(parse_stored(&stored), vec![rule(true, "x", true)]);

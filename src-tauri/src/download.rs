@@ -631,6 +631,16 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                         log::warn!("could not queue RedGifs copies: {e}");
                     }
                 }
+                // Other versions of it a file rule left out (twin lines).
+                if let Err(e) = core.queue_twin_backup(
+                    &job.site,
+                    &job.service,
+                    &job.creator_id,
+                    &job.post_id,
+                    &job.url,
+                ) {
+                    log::warn!("could not queue other versions: {e}");
+                }
                 // The post's preview GIFs, left out while this video was wanted.
                 if let Err(e) = core.queue_gif_backup(
                     &job.site,
@@ -1934,6 +1944,7 @@ mod flaky_server_tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            versions: Vec::new(),
             embed: None,
             revisions: Vec::new(),
         };
@@ -2018,6 +2029,7 @@ mod flaky_server_tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            versions: Vec::new(),
             embed: None,
             revisions: Vec::new(),
         };
@@ -2112,6 +2124,7 @@ mod flaky_server_tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            versions: Vec::new(),
             embed: None,
             revisions: Vec::new(),
         };
@@ -2238,6 +2251,7 @@ mod library_tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            versions: Vec::new(),
             embed: None,
             revisions: Vec::new(),
         }
@@ -2921,6 +2935,7 @@ mod fallback_tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            versions: Vec::new(),
             embed: None,
             revisions: Vec::new(),
         };

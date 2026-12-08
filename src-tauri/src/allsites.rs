@@ -618,6 +618,7 @@ mod tests {
             links: vec![],
             passwords: vec![],
             skipped: vec![],
+            versions: Vec::new(),
             embed: None,
             revisions: vec![],
         }

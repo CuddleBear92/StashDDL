@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { usePersistent } from "../lib/usePersistent";
 import { ask } from "../lib/ask";
 import { ArchiveGlyph, FileIcon, FolderGlyph } from "../components/FileIcon";
 import { SITE_LABELS } from "../lib/site";
@@ -8,7 +9,7 @@ import { useOverlayClose } from "../lib/overlay";
 import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type LocalFile, type MediaFile, type Post, type PostEmbed, type PostNav } from "../lib/api";
+import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type LocalFile, type MediaFile, type Post, type PostEmbed, type PostNav, type TwinPair } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDuration, localSrc, remote, thumbSrc } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
@@ -37,11 +38,70 @@ const DELETED = "deleted by you";
 interface FileGroup {
   /** The source whose name and picture are shown. */
   file: MediaFile;
+  /** Shown as one tile with another version of it (file rules' twins). */
+  version?: VersionTile;
   /** Every source of this file, `file` first. */
   sources: MediaFile[];
   local?: LocalFile;
   /** Set when every source is skipped. */
   skipReason?: string;
+}
+
+/** A tile holding two versions of a file: the main one (kept, shown first)
+ * and the other (e.g. the one a twin line skips), switched on the tile. */
+interface VersionTile {
+  main: FileGroup;
+  other: FileGroup;
+  mainLabel: string;
+  otherLabel: string;
+  showingOther: boolean;
+}
+
+/** Put each pair of versions the file rules found into one tile: the
+ * version that's kept shows, the other one is a switch away. */
+function pairVersions(
+  wanted: FileGroup[],
+  skippedGroups: FileGroup[],
+  pairs: TwinPair[],
+  showing: Set<string>,
+): { wanted: FileGroup[]; skippedGroups: FileGroup[]; paired: number } {
+  const all = [...wanted, ...skippedGroups];
+  const groupOf = new Map<string, FileGroup>();
+  for (const g of all) for (const f of g.sources) groupOf.set(f.url, g);
+  const used = new Set<FileGroup>();
+  const tiles = new Map<FileGroup, VersionTile>();
+  const hidden = new Set<FileGroup>();
+  for (const v of pairs) {
+    const a = groupOf.get(v.url);
+    const b = groupOf.get(v.twin);
+    if (!a || !b || a === b || used.has(a) || used.has(b)) continue;
+    // The kept one is the main version; with both kept (or both skipped),
+    // the one without the line's word.
+    const aMain = !!b.skipReason && !a.skipReason;
+    const [main, other] = aMain ? [a, b] : [b, a];
+    const labelA = v.word;
+    const labelB = v.twinWord ?? "Plain";
+    used.add(a);
+    used.add(b);
+    hidden.add(other);
+    tiles.set(main, {
+      main,
+      other,
+      mainLabel: aMain ? labelA : labelB,
+      otherLabel: aMain ? labelB : labelA,
+      showingOther: showing.has(main.file.url),
+    });
+  }
+  const shown = (g: FileGroup): FileGroup => {
+    const t = tiles.get(g);
+    if (!t) return g;
+    return { ...(t.showingOther ? t.other : t.main), version: t };
+  };
+  return {
+    wanted: wanted.filter((g) => !hidden.has(g)).map(shown),
+    skippedGroups: skippedGroups.filter((g) => !hidden.has(g)).map(shown),
+    paired: tiles.size,
+  };
 }
 
 /** Hosts that make up file names; a source with the real name is shown instead. */
@@ -262,23 +322,74 @@ export function PostPage() {
   const deletedFiles = (p?.skipped ?? []).filter((x) => x.reason === DELETED).length;
   // One entry per file (copies from several sources merged), wanted files
   // first by name, then the skipped ones (their own row).
-  const { wanted, skippedGroups } = useMemo(
+  const grouped = useMemo(
     () => groupFiles(p?.files ?? [], localByUrl, skipped, twins),
     [p?.files, localByUrl, skipped, twins],
   );
+  // Versions of a file (file rules' twin and pair lines): one tile each,
+  // the kept version showing, unless shown apart.
+  const [versionsTogether, setVersionsTogether] = usePersistent("postVersionsTogether", true);
+  const [showingOther, setShowingOther] = useState<Set<string>>(new Set());
+  const hasVersions = (p?.versions?.length ?? 0) > 0;
+  const { wanted, skippedGroups, paired } = useMemo(
+    () =>
+      versionsTogether && hasVersions
+        ? pairVersions(grouped.wanted, grouped.skippedGroups, p?.versions ?? [], showingOther)
+        : { ...grouped, paired: 0 },
+    [grouped, versionsTogether, hasVersions, p?.versions, showingOther],
+  );
+  const flipVersion = (t: VersionTile) =>
+    setShowingOther((s) => {
+      const n = new Set(s);
+      if (n.has(t.main.file.url)) n.delete(t.main.file.url);
+      else n.add(t.main.file.url);
+      return n;
+    });
+  const versionSwitch = (g: FileGroup) => {
+    const t = g.version;
+    if (!t) return null;
+    const pick = (other: boolean) => (e: React.MouseEvent) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (other !== t.showingOther) flipVersion(t);
+    };
+    return (
+      <span className="version-switch" onClick={(e) => e.stopPropagation()} title="Two versions of this file (your file rules paired them): switch which one shows">
+        <span role="button" className={t.showingOther ? "" : "on"} onClick={pick(false)}>
+          {t.mainLabel}
+          {t.main.skipReason ? " · skipped" : ""}
+        </span>
+        <span role="button" className={t.showingOther ? "on" : ""} onClick={pick(true)}>
+          {t.otherLabel}
+          {t.other.skipReason ? " · skipped" : ""}
+        </span>
+      </span>
+    );
+  };
   const ordered = [...wanted, ...skippedGroups];
   // Skipped files (even if already on disk): Prev/Next in the viewer pass
   // over them; clicking one still opens it.
   // Archives and other files the viewer can't show are passed over too
   // (clicking one opens it with its own app instead).
-  const items: ViewerItem[] = ordered.map(({ file: f, local: l, skipReason }) => {
+  const items: ViewerItem[] = ordered.map((g) => {
+    const it = viewerItem(g);
+    return g.version
+      ? {
+          ...it,
+          // The other version is a key press away: not passed over.
+          skipped: !inViewer(g.file.kind),
+          version: { labels: [g.version.mainLabel, g.version.otherLabel], showingOther: g.version.showingOther },
+        }
+      : it;
+  });
+  function viewerItem({ file: f, local: l, skipReason }: FileGroup): ViewerItem {
     const skip = !!skipReason || !inViewer(f.kind);
     return l && l.unreachable
       ? { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skip, inHydrus: true, hydrusOnly: true, unreachable: true }
       : l
       ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality, skipped: skip, inHydrus: l.inHydrus, hydrusOnly: l.hydrusOnly }
       : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skip, alternates: f.alternates, origin: { site, service, creatorId, postId, sha256: f.sha256 } };
-  });
+  }
   // A file tile: pictures, videos and audio open in the viewer; anything
   // else (archives, documents) opens with its own app once downloaded.
   const openTile = (g: FileGroup, i: number) => {
@@ -531,6 +642,7 @@ export function PostPage() {
             localBadge(g.local)
           ))}
         {skipBadge(g)}
+        {versionSwitch(g)}
         <div className="gallery-caption">
           <span className="ellipsis" title={f.name}>
             {f.name}
@@ -591,7 +703,8 @@ export function PostPage() {
               {postDisplayTitle(p)}
             </h1>
             <div className="muted">
-              {formatDate(p.published)} · {ordered.length} files
+              {formatDate(p.published)} · {ordered.length} file{ordered.length === 1 ? "" : "s"}
+              {paired > 0 && ` (+${paired} other version${paired === 1 ? "" : "s"})`}
               {skippedGroups.length > 0 && (
                 <span title={skippedGroups.map((g) => `${g.file.name}: ${g.skipReason}`).join("\n")}>
                   {" "}
@@ -688,6 +801,24 @@ export function PostPage() {
             </div>
           </header>
 
+          {hasVersions && (
+            <div className="versions-bar small">
+              <span className="muted">
+                {versionsTogether
+                  ? `${paired} file${paired === 1 ? " has" : "s have"} another version (your file rules paired them): one tile each, the kept version showing. Switch versions on the tile.`
+                  : "Versions your file rules paired are shown as separate files."}
+              </span>
+              <div className="segmented" role="group" title="How versions of a file show on post pages">
+                <button className={versionsTogether ? "on" : ""} onClick={() => setVersionsTogether(true)}>
+                  Versions together
+                </button>
+                <button className={versionsTogether ? "" : "on"} onClick={() => setVersionsTogether(false)}>
+                  Apart
+                </button>
+              </div>
+            </div>
+          )}
+
           {featured && (
             <JustifiedRows
               ratios={wanted.map((g, i) => learnedRatio[`${postId}:${i}`] ?? fileRatio(thumbFile(g)))}
@@ -696,7 +827,7 @@ export function PostPage() {
                 return (
                   <button
                     key={g.file.url}
-                    className={`feature-item kind-${g.file.kind}`}
+                    className={`feature-item kind-${g.file.kind}${g.skipReason ? " skipped" : ""}`}
                     onClick={() => setViewing(i)}
                     title={g.file.name}
                   >
@@ -710,6 +841,7 @@ export function PostPage() {
                       {sourceBadge(g)}
                       {archiveBadge(g)}
                       {g.local && localBadge(g.local)}
+                      {versionSwitch(g)}
                     </FeaturedFile>
                   </button>
                 );
@@ -795,6 +927,10 @@ export function PostPage() {
           onNextPost={olderId ? () => goPost(olderId, "older", true) : undefined}
           onDeleted={refreshFiles}
           upcoming={upcoming}
+          onOtherVersion={(i) => {
+            const t = ordered[i]?.version;
+            if (t) flipVersion(t);
+          }}
         />
       )}
       {browsing && <ExtractedView archiveId={browsing.id} name={browsing.name} onClose={() => setBrowsing(null)} />}

@@ -345,6 +345,7 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
         id,
         passwords: Vec::new(),
         skipped: Vec::new(),
+        versions: Vec::new(),
         embed: parse_embed(v),
         revisions: Vec::new(),
     })

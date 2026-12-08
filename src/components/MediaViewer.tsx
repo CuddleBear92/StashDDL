@@ -30,6 +30,9 @@ export interface ViewerItem {
   unreachable?: boolean;
   /** Lower-quality streams of a remote file, best first (cum.st variants). */
   alternates?: { url: string; label: string }[];
+  /** One of two versions of a file (file rules' twins): the labels, and
+   * which one this is. V switches to the other. */
+  version?: { labels: [string, string]; showingOther: boolean };
   /** The post it's in (a remote file): another site's copy is used if it won't load. */
   origin?: { site: SiteId; service: string; creatorId: string; postId: string; sha256?: string | null };
 }
@@ -47,6 +50,8 @@ interface Props {
   onDeleted?: (item: ViewerItem) => void;
   /** The next (older) post's first files, loaded ahead near the end. */
   upcoming?: ViewerItem[];
+  /** Show the other version of the file at this index (V). */
+  onOtherVersion?: (index: number) => void;
 }
 
 /** Files loaded ahead of the one shown: pictures and videos. */
@@ -82,7 +87,7 @@ async function setFullscreen(on: boolean) {
 }
 
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
-export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted, upcoming }: Props) {
+export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted, upcoming, onOtherVersion }: Props) {
   const f = items[index];
   const open = !!f;
   // Card videos behind the viewer pause so the open file plays smoothly.
@@ -214,6 +219,13 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         } else onClose();
         return;
       }
+      if ((e.key === "v" || e.key === "V") && f?.version && onOtherVersion && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const t = e.target as HTMLElement | null;
+        if (t && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
+        e.preventDefault();
+        onOtherVersion(index);
+        return;
+      }
       if ((e.key === "f" || e.key === "F") && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const t = e.target as HTMLElement | null;
         if (t && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
@@ -296,6 +308,11 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         <span className="ellipsis">
           {index + 1} / {items.length} · {f.name}
           {f.skipped && <span className="badge skip-badge">skipped</span>}
+          {f.version && onOtherVersion && (
+            <button className="version-flip" title="Show the other version of this file (V)" onClick={() => onOtherVersion(index)}>
+              <b>{f.version.labels[f.version.showingOther ? 1 : 0]}</b> ⇄ {f.version.labels[f.version.showingOther ? 0 : 1]} (V)
+            </button>
+          )}
           {alt && (
             <span className="badge" title={`The site's copy won't load: shown from ${SITE_LABELS[alt.site]} (the same file)`}>
               from {SITE_LABELS[alt.site]}

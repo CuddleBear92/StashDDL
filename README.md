@@ -94,6 +94,15 @@ a location you choose.
   *Delete N skipped files on disk* removes those (changing the rules later allows them again).
   Catbox gives files made-up names, so for catbox links the text of the post's link is matched too.
   A filter saved by an older version becomes one regular-expression skip line.
+  - **Twins as versions**: a skipped twin is a backup. If its kept twin fails for good (and no other
+    host still has that file), the skipped one downloads in its place as a stand-in, replaced if the
+    original arrives later. A *Pair* line (instead of Skip or Keep) skips nothing and only marks the
+    two files as versions of each other.
+  - **Post page**: twins show as one tile with the kept file in front and a switch (`white | black ·
+    skipped`) to the other version; *Versions together / Apart* above the files shows them as separate
+    tiles instead. In the viewer, V (or the button in the bar) flips between the two.
+  - **Hydrus**: a twin gets a `version:<word>` tag, and twins already in Hydrus are set as alternates
+    of each other (needs the key's *manage file relationships* permission).
 - **Versions of a post** (per creator, *Skip ▾ → Lower versions*): for creators who post the same
   thing once per tier or quality ("Scene (HD)" and "Scene (SD)", "Pinup 2K", "Pinup 720p" and
   "Pinup IMAGE", "Comic MAX" and plain "Comic"). List the markers one per line and drag them into

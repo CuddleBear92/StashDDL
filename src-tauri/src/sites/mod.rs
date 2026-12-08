@@ -304,6 +304,10 @@ pub struct Post {
     /// preview GIFs), with why. Set on the post page's copy.
     #[serde(default)]
     pub skipped: Vec<crate::variants::SkippedFile>,
+    /// Versions of the same file the creator's file rules paired (twin
+    /// and pair lines). Set on the post page's copy.
+    #[serde(default)]
+    pub versions: Vec<crate::filters::TwinPair>,
     /// A link the creator attached to the post (Patreon's link posts:
     /// an article, a video page, a file host), shown as a preview card.
     #[serde(default)]

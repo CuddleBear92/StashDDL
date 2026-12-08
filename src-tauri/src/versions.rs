@@ -1909,6 +1909,7 @@ mod tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            versions: Vec::new(),
             embed: None,
             revisions: Vec::new(),
         };

@@ -79,6 +79,8 @@ export interface Post {
   passwords?: string[];
   /** Files that won't be downloaded, each with the reason (a lower resolution of the same video, a preview GIF). */
   skipped?: SkippedFile[];
+  /** Versions of the same file the creator's file rules paired. */
+  versions?: TwinPair[];
   /** A link the creator attached to the post, with the site's preview of it. */
   embed?: PostEmbed | null;
   /** Earlier versions, each with only what the current version lacks. */
@@ -103,6 +105,18 @@ export interface PostEmbed {
   subject: string | null;
   description: string | null;
   provider: string | null;
+}
+
+/** Two versions of a file in a post, as a file rule's twin or pair line found them. */
+export interface TwinPair {
+  /** The file the line matched, and its word ("Black"). */
+  url: string;
+  word: string;
+  /** The other version, and the word that sets it apart ("White"), if any. */
+  twin: string;
+  twinWord: string | null;
+  /** The line skips `url`. */
+  skipped: boolean;
 }
 
 export interface SkippedFile {
@@ -684,6 +698,8 @@ export interface FileRule {
   twin: boolean;
   /** With twin: skipped files whose twins are one file are one file too. */
   merge: boolean;
+  /** Neither skip nor keep: only pair the versions (both download). */
+  pair?: boolean;
 }
 
 export interface RuleFile {
@@ -694,7 +710,7 @@ export interface RuleFile {
   thumbhash: string | null;
   size: number | null;
   libraryId: number | null;
-  verdict: "skip" | "keep" | "";
+  verdict: "skip" | "keep" | "pair" | "";
   rule: number | null;
   builtin: string | null;
   /** Matched part, as character offsets [start, end) of `label ?? name`. */
@@ -795,6 +811,7 @@ export interface FilterPreview {
   posts: RulePost[];
   skipCount: number;
   keepCount: number;
+  pairCount: number;
   matchPosts: number;
   ruleCounts: number[];
   gifCount: number;

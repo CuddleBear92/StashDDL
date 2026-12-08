@@ -209,6 +209,13 @@ pub const TAG_KINDS: &[TagKind] = &[
         example: "password hex:68756e74657232",
     },
     TagKind {
+        id: "version",
+        label: "Version (the word a file rule's twin line pairs it by)",
+        namespace: "version",
+        public: false,
+        example: "version:black",
+    },
+    TagKind {
         id: "extra",
         label: "A creator's extra tags",
         namespace: "",
@@ -827,6 +834,24 @@ impl Api {
             &serde_json::json!({
                 "hashes": [hash],
                 "service_keys_to_tags": by_service,
+            }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Mark two files as alternates of each other (versions of the same
+    /// thing, both kept), as Hydrus's duplicates system knows them.
+    pub async fn set_alternates(&self, a: &str, b: &str) -> Result<()> {
+        self.post_json(
+            "/manage_file_relationships/set_file_relationships",
+            &serde_json::json!({
+                "relationships": [{
+                    "hash_a": a,
+                    "hash_b": b,
+                    "relationship": 3,
+                    "do_default_content_merge": false,
+                }]
             }),
         )
         .await

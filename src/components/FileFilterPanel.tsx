@@ -128,11 +128,16 @@ export function FileFilterPanel({ site, service, creatorId }: { site: SiteId; se
       </div>
       <div className="versions-list">
         {rules.map((x, i) => (
-          <div key={i} className={`version-line rule-line${x.keep ? " keep" : " skip"}`}>
+          <div key={i} className={`version-line rule-line${x.pair ? " pair" : x.keep ? " keep" : " skip"}`}>
             <span className="version-rank">{i + 1}</span>
-            <select value={x.keep ? "keep" : "skip"} onChange={(e) => set(i, { keep: e.target.value === "keep" })}>
+            <select
+              value={x.pair ? "pair" : x.keep ? "keep" : "skip"}
+              title="Skip: leave the files out. Keep: download them whatever the built-in skips say. Pair: download both versions, known as versions of each other."
+              onChange={(e) => set(i, { keep: e.target.value === "keep", pair: e.target.value === "pair" })}
+            >
               <option value="skip">Skip</option>
               <option value="keep">Keep</option>
+              <option value="pair">Pair</option>
             </select>
             <input
               className={`version-input${x.regex ? " regex-input" : ""}`}
@@ -168,9 +173,13 @@ export function FileFilterPanel({ site, service, creatorId }: { site: SiteId; se
             add();
           }}
         >
-          <select value={adding.keep ? "keep" : "skip"} onChange={(e) => setAdding({ ...adding, keep: e.target.value === "keep" })}>
+          <select
+            value={adding.pair ? "pair" : adding.keep ? "keep" : "skip"}
+            onChange={(e) => setAdding({ ...adding, keep: e.target.value === "keep", pair: e.target.value === "pair" })}
+          >
             <option value="skip">Skip</option>
             <option value="keep">Keep</option>
+            <option value="pair">Pair</option>
           </select>
           <input
             className={`version-input${adding.regex ? " regex-input" : ""}`}
@@ -217,7 +226,7 @@ export function FileFilterPanel({ site, service, creatorId }: { site: SiteId; se
         <>
           <div className={`row between gap wrap small${stale || preview.isFetching ? " dim" : ""}`}>
             <span>
-              <b>{p.skipCount.toLocaleString()}</b> skipped and <b>{p.keepCount.toLocaleString()}</b> kept by a line, of{" "}
+              <b>{p.skipCount.toLocaleString()}</b> skipped and <b>{p.keepCount.toLocaleString()}</b> kept{p.pairCount ? <> and <b>{p.pairCount.toLocaleString()}</b> paired</> : null} by a line, of{" "}
               {p.filesScanned.toLocaleString()} files in {p.matchPosts.toLocaleString()} of {p.postsScanned.toLocaleString()} posts
               {p.onDisk > 0 && (
                 <>
@@ -296,10 +305,10 @@ function RuleFlags({ rule, onChange }: { rule: FileRule; onChange: (p: Partial<F
         className="version-join small"
         title="Only when the post also has the same file without this word (the other version), so posts with one version keep it"
       >
-        <input type="checkbox" checked={rule.twin} onChange={(e) => onChange({ twin: e.target.checked })} />
+        <input type="checkbox" checked={rule.twin || !!rule.pair} disabled={!!rule.pair} onChange={(e) => onChange({ twin: e.target.checked })} />
         twin
       </label>
-      {rule.twin && !rule.keep && (
+      {rule.twin && !rule.keep && !rule.pair && (
         <label
           className="version-join small"
           title="Skipped files whose twins are one file (the same file on two hosts, e.g. MEGA and Drive) are shown and counted as one file too"
@@ -373,7 +382,7 @@ function RuleFileRow({ f, spot }: { f: RuleFile; spot: boolean }) {
     <Thumb url={null} thumbhash={f.thumbhash} className="version-thumb" fallback={icon} />
   );
   const why =
-    f.verdict === "" ? "Downloaded (no line matches)" : f.builtin ? `Skipped: ${f.builtin}` : `${f.verdict === "keep" ? "Kept" : "Skipped"} by line ${(f.rule ?? 0) + 1}${f.twin ? ` (the other version: ${f.twin})` : ""}`;
+    f.verdict === "" ? "Downloaded (no line matches)" : f.builtin ? `Skipped: ${f.builtin}` : `${f.verdict === "keep" ? "Kept" : f.verdict === "pair" ? "Paired" : "Skipped"} by line ${(f.rule ?? 0) + 1}${f.twin ? ` (the other version: ${f.twin})` : ""}`;
   return (
     <div className={`rule-file ${f.verdict || "none"}${spot ? " spot" : ""}`} title={why}>
       {thumb}
@@ -392,6 +401,8 @@ function RuleFileRow({ f, spot }: { f: RuleFile; spot: boolean }) {
         <span className="badge">{f.builtin ?? "skip"}</span>
       ) : f.verdict === "keep" ? (
         <span className="badge ok">keep</span>
+      ) : f.verdict === "pair" ? (
+        <span className="badge" title="Downloaded, paired with its other version">pair</span>
       ) : (
         <span className="muted small">download</span>
       )}

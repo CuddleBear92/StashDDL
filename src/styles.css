@@ -456,7 +456,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .settings .card .limits input[type="number"] { width: 64px; padding: 2px 6px; }
 .host-badge { position: absolute; top: 6px; left: 6px; z-index: 1; }
 /* Files left out on purpose (a lower resolution of the same video, a preview GIF). */
-.gallery-item.skipped > :not(.badge), .feature-item.skipped .feature-frame > :not(.badge) { opacity: 0.45; }
+.gallery-item.skipped > :not(.badge):not(.version-switch), .feature-item.skipped .feature-frame > :not(.badge):not(.version-switch) { opacity: 0.45; }
 .skip-badge { background: var(--bg-3, var(--bg-2)); color: var(--muted, inherit); border: 1px solid var(--line); cursor: help; }
 .passwords code { background: var(--bg-2); padding: 2px 8px; border-radius: 6px; user-select: all; }
 .passwords, .archives { margin: 12px 0; display: flex; flex-direction: column; gap: 6px; }
@@ -755,3 +755,9 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .rule-file.skip .rule-twin { text-decoration: none; }
 .viewer-stage { position: relative; }
 .viewer-note { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); max-width: min(560px, 90%); background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; font-size: 13px; text-align: center; }
+.rule-line.pair { border-left: 3px solid var(--accent); }
+.versions-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 4px 0 10px; padding: 6px 10px; border: 1px dashed var(--line); border-radius: 8px; }
+.version-switch { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 3; display: inline-flex; border-radius: 999px; overflow: hidden; border: 1px solid var(--line); background: color-mix(in srgb, var(--bg-2) 85%, transparent); font-size: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+.version-switch > span { padding: 3px 10px; cursor: pointer; white-space: nowrap; color: var(--muted, #aaa); }
+.version-switch > span.on { background: var(--accent); color: #fff; }
+.version-flip { margin-left: 6px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--accent); background: none; color: var(--text); font-size: 12px; cursor: pointer; }

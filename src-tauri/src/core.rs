@@ -374,6 +374,21 @@ pub struct CreatorPrefs {
     pub skip_redgifs_copies: bool,
 }
 
+/// Has `url` of the post failed for good, with no other copy of the same
+/// name (on another host) left that hasn't?
+fn twin_lost(post: &Post, url: &str, failed: &[String]) -> bool {
+    if !failed.iter().any(|f| f == url) {
+        return false;
+    }
+    let Some(name) = post.files.iter().find(|f| f.url == url).map(|f| f.name.to_lowercase()) else {
+        return true;
+    };
+    !post
+        .files
+        .iter()
+        .any(|f| f.url != url && f.name.to_lowercase() == name && !failed.contains(&f.url))
+}
+
 /// The start of why a preview GIF of a post was skipped.
 pub const PREVIEW_GIF: &str = "Preview GIF";
 
@@ -1563,6 +1578,7 @@ impl Core {
         }
         self.add_post_extras(&mut p).await;
         p.skipped = self.skip_list(&p);
+        p.versions = self.file_rules_of(&p).pairs;
         // Files found on other hosts count towards an already-downloaded
         // post (so it shows as incomplete until they're downloaded too);
         // skipped files don't.
@@ -2433,7 +2449,19 @@ impl Core {
                 out.push(x);
             }
         }
-        let (ruled, kept) = self.file_rule_split(post);
+        let rules = self.file_rules_of(post);
+        let (mut ruled, kept) = (rules.skip, rules.keep);
+        // A skipped version whose twin failed for good downloads instead.
+        if rules.pairs.iter().any(|x| x.skipped) {
+            let failed = self.failed_urls(post);
+            if !failed.is_empty() {
+                ruled.retain(|x| {
+                    !rules.pairs.iter().any(|p| {
+                        p.skipped && p.url == x.url && twin_lost(post, &p.twin, &failed)
+                    })
+                });
+            }
+        }
         // Keep lines win over the built-in skips.
         out.retain(|x| {
             !kept.contains(&x.url)
@@ -2592,6 +2620,87 @@ impl Core {
         let n = self.enqueue_post_files(&p, &creator_name, 0, Some(&rg))?;
         if n > 0 {
             log::info!("post {post_id}: a video failed to download; queued {n} RedGifs copy/copies instead");
+        }
+        Ok(n)
+    }
+
+    /// URLs of the post's downloads that failed for good.
+    fn failed_urls(&self, post: &Post) -> Vec<String> {
+        self.db
+            .conn()
+            .and_then(|conn| {
+                let mut st = conn.prepare_cached(
+                    "SELECT url FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+                       AND post_id = ?4 AND status = 'failed'",
+                )?;
+                let rows = st
+                    .query_map(
+                        params![post.site.as_str(), post.service, post.creator_id, post.id],
+                        |r| r.get(0),
+                    )?
+                    .collect::<std::result::Result<_, _>>()?;
+                Ok(rows)
+            })
+            .unwrap_or_default()
+    }
+
+    /// A file failed for good: queue the other versions of it that a twin
+    /// line skipped, as stand-ins (labelled with their word, replaced if
+    /// the original comes through later).
+    pub fn queue_twin_backup(
+        &self,
+        site: &str,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+        failed_url: &str,
+    ) -> Result<usize> {
+        let Ok(site) = SiteId::parse(site) else {
+            return Ok(0);
+        };
+        let conn = self.db.conn()?;
+        let Some(p) = Self::cached_post_on(&conn, site, service, creator_id, post_id)? else {
+            return Ok(0);
+        };
+        let p = self.with_cached_extras(&conn, p);
+        drop(conn);
+        if !twin_lost(&p, failed_url, &self.failed_urls(&p)) {
+            return Ok(0); // another copy of it (another host) is still on its way
+        }
+        let twins: Vec<(String, String)> = self
+            .file_rules_of(&p)
+            .pairs
+            .into_iter()
+            .filter(|x| x.skipped && x.twin == failed_url)
+            .map(|x| (x.url, x.word))
+            .collect();
+        if twins.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.db.conn()?;
+        let creator_name: String = conn
+            .query_row(
+                "SELECT creator_name FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+                   AND post_id = ?4 LIMIT 1",
+                params![site.as_str(), service, creator_id, post_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| creator_id.to_string());
+        drop(conn);
+        let urls: Vec<String> = twins.iter().map(|t| t.0.clone()).collect();
+        let n = self.enqueue_post_files(&p, &creator_name, 0, Some(&urls))?;
+        let conn = self.db.conn()?;
+        for (url, word) in &twins {
+            conn.execute(
+                "UPDATE downloads SET quality = ?6, original_url = ?7
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND url = ?5
+                   AND quality IS NULL AND status != 'done'",
+                params![site.as_str(), service, creator_id, post_id, url, word, failed_url],
+            )?;
+        }
+        if n > 0 {
+            log::info!("post {post_id}: a file failed to download; queued {n} other version(s) of it instead");
         }
         Ok(n)
     }
@@ -4355,6 +4464,7 @@ impl Core {
                     links: vec![],
                     passwords: Vec::new(),
                     skipped: Vec::new(),
+                    versions: Vec::new(),
                     embed: None,
                     revisions: Vec::new(),
                 });
@@ -4515,6 +4625,7 @@ impl Core {
                     links: vec![],
                     passwords: Vec::new(),
                     skipped: Vec::new(),
+                    versions: Vec::new(),
                     embed: None,
                     revisions: Vec::new(),
                 },
@@ -5874,6 +5985,7 @@ mod favorites_tests {
             links: vec![],
             passwords: Vec::new(),
             skipped: Vec::new(),
+            versions: Vec::new(),
             embed: None,
             revisions: Vec::new(),
         }
@@ -6136,6 +6248,7 @@ mod favorites_tests {
             regex: false,
             twin,
             merge: true,
+            pair: false,
         };
         core.set_creator_filter(
             SiteId::Pawchive,
@@ -6146,6 +6259,35 @@ mod favorites_tests {
         .unwrap();
         let skipped: Vec<String> = core.skip_list(&h).into_iter().map(|x| x.url).collect();
         assert_eq!(skipped, vec!["https://x/3".to_string()]);
+        let pairs = core.file_rules_of(&h).pairs;
+        assert_eq!(pairs.len(), 1);
+        assert_eq!((pairs[0].url.as_str(), pairs[0].twin.as_str(), pairs[0].word.as_str()), ("https://x/3", "https://x/4", "Dark"));
+
+        // The kept version fails for good: its skipped twin downloads
+        // instead, as a stand-in labelled with its word.
+        core.enqueue_post(&h, "aphy3d", 0).unwrap();
+        db.conn()
+            .unwrap()
+            .execute("UPDATE downloads SET status = 'failed' WHERE url = 'https://x/4'", [])
+            .unwrap();
+        assert!(core.skip_list(&h).is_empty());
+        assert_eq!(core.queue_twin_backup("pawchive", "patreon", "12116330", "556", "https://x/4").unwrap(), 1);
+        let q: Option<String> = db
+            .conn()
+            .unwrap()
+            .query_row("SELECT quality FROM downloads WHERE url = 'https://x/3'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(q.as_deref(), Some("Dark"));
+
+        // A pair line: both versions download, and they're known as a pair.
+        let pair = crate::filters::FileRule { pair: true, ..rule(false, "dark", true) };
+        core.set_creator_filter(SiteId::Pawchive, "patreon", "12116330", &[pair]).unwrap();
+        let mut k = post("557", "Pair", 0);
+        k.files = vec![file("https://y/1", "Elf_Dark.png"), file("https://y/2", "Elf.png")];
+        assert!(core.skip_list(&k).is_empty());
+        let pairs = core.file_rules_of(&k).pairs;
+        assert_eq!(pairs.len(), 1);
+        assert!(!pairs[0].skipped);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
