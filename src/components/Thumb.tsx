@@ -2,6 +2,8 @@ import { useState } from "react";
 import { cached, remote, thumbhashUrl } from "../lib/media";
 
 interface Props {
+  /** The picture failed to load. */
+  onError?: () => void;
   url?: string | null;
   thumbhash?: string | null;
   alt?: string;
@@ -12,7 +14,7 @@ interface Props {
 }
 
 /** Lazy image with a ThumbHash/blank placeholder, served through the thumb cache. */
-export function Thumb({ url, thumbhash, alt = "", className = "", direct, fallback }: Props) {
+export function Thumb({ url, thumbhash, alt = "", className = "", direct, fallback, onError }: Props) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const placeholder = thumbhashUrl(thumbhash);
@@ -31,7 +33,10 @@ export function Thumb({ url, thumbhash, alt = "", className = "", direct, fallba
           draggable={false}
           className={loaded ? "loaded" : ""}
           onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
+          onError={() => {
+            setFailed(true);
+            onError?.();
+          }}
         />
       ) : (
         !placeholder && <div className="thumb-fallback">{fallback}</div>

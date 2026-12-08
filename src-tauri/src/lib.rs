@@ -216,6 +216,7 @@ pub fn run() {
             commands::filter_preview,
             commands::set_creator_filter,
             commands::delete_filtered_files,
+            commands::file_elsewhere,
             commands::version_rule,
             commands::set_version_rule,
             commands::version_preview,

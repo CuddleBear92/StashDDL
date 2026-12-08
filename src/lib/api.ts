@@ -1094,6 +1094,15 @@ export const api = {
     invoke<number>("download_revision", { ...r, postId, revision }),
   externalPicture: (url: string) => invoke<string | null>("external_picture", { url }),
   /** A direct URL to play a file from before it's downloaded (RedGifs). */
+  fileElsewhere: (o: { site: SiteId; service: string; creatorId: string; postId: string; sha256?: string | null }, url: string) =>
+    invoke<{ site: SiteId; url: string } | null>("file_elsewhere", {
+      siteId: o.site,
+      service: o.service,
+      creatorId: o.creatorId,
+      postId: o.postId,
+      url,
+      sha256: o.sha256 ?? null,
+    }),
   externalMedia: (url: string) => invoke<string | null>("external_media", { url }),
   siteIcon: (site: SiteId) => invoke<string | null>("site_icon", { siteId: site }),
   indexStatus: () => invoke<IndexStatus[]>("get_index_status"),

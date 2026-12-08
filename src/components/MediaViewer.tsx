@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, externalHost, type MediaKind } from "../lib/api";
+import { api, externalHost, type MediaKind, type SiteId } from "../lib/api";
+import { SITE_LABELS } from "../lib/site";
 import { Thumb } from "./Thumb";
 import { notify } from "./Toasts";
 import { ask } from "../lib/ask";
@@ -27,6 +28,8 @@ export interface ViewerItem {
   hydrusOnly?: boolean;
   /** Only Hydrus has it and it can't be read now: shown from the site instead. */
   unreachable?: boolean;
+  /** The post it's in (a remote file): another site's copy is used if it won't load. */
+  origin?: { site: SiteId; service: string; creatorId: string; postId: string; sha256?: string | null };
 }
 
 interface Props {
@@ -123,7 +126,30 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
     staleTime: 30 * 60_000,
     retry: false,
   });
-  const src = resolve ? (media.data ?? null) : (f?.src ?? null);
+  // Files that wouldn't load (by URL): the same file is then looked up in
+  // the post on the creator's other sites (by SHA-256) and shown from there.
+  const [failed, setFailed] = useState<Record<string, true>>({});
+  const own = resolve ? (media.data ?? null) : (f?.src ?? null);
+  const lookElsewhere = !!f && f.localId == null && !!f.origin && !!own && !!failed[own];
+  const elsewhere = useQuery({
+    queryKey: ["fileElsewhere", f?.src],
+    queryFn: () => api.fileElsewhere(f!.origin!, f!.src),
+    enabled: lookElsewhere,
+    staleTime: 30 * 60_000,
+    retry: false,
+  });
+  const alt = lookElsewhere ? (elsewhere.data ?? null) : null;
+  const src = alt ? alt.url : own;
+  const broken = !!src && !!failed[src];
+  const fail = (url: string | null) => url && setFailed((m) => (m[url] ? m : { ...m, [url]: true }));
+  // A video that announces itself but never sends anything (cum.st has
+  // files stored empty) shows no error: give it a while to start.
+  const [started, setStarted] = useState<string | null>(null);
+  useEffect(() => {
+    if (f?.kind !== "video" || !src || f.localId != null || started === src || failed[src]) return;
+    const t = window.setTimeout(() => fail(src), 15_000);
+    return () => window.clearTimeout(t);
+  }, [src, started, f?.kind, f?.localId]);
   // The nearest files that aren't skipped, either way.
   let before = index - 1;
   while (before >= 0 && items[before]?.skipped) before--;
@@ -221,6 +247,8 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
               src={remote(src)}
               controls
               autoPlay
+              onLoadedMetadata={() => setStarted(src)}
+              onError={() => fail(src)}
               controlsList="nofullscreen"
               onDoubleClick={(e) => {
                 e.preventDefault();
@@ -231,9 +259,20 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         ) : f.kind === "audio" ? (
           <audio key={f.src} src={remote(f.src)} controls autoPlay />
         ) : f.kind === "image" ? (
-          <Thumb key={src ?? f.src} url={src} thumbhash={f.thumbhash} direct className="viewer-img" />
+          <Thumb key={src ?? f.src} url={src} thumbhash={f.thumbhash} direct className="viewer-img" onError={() => fail(src)} />
         ) : (
           <div className="muted">This file type can't be previewed. {f.localId != null && "Use “Open” to view it."}</div>
+        )}
+        {f.origin && f.localId == null && (lookElsewhere || broken) && (
+          <div className="viewer-note" onClick={(e) => e.stopPropagation()}>
+            {elsewhere.isFetching
+              ? "This file won't load from the site; looking for it on the creator's other sites…"
+              : alt && broken
+                ? `This file won't load from the site or from ${SITE_LABELS[alt.site]}.`
+                : alt
+                  ? null
+                  : "This file won't load from the site, and none of the creator's other sites has it."}
+          </div>
         )}
       </div>
       <div className="viewer-preload" aria-hidden>
@@ -254,6 +293,11 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         <span className="ellipsis">
           {index + 1} / {items.length} · {f.name}
           {f.skipped && <span className="badge skip-badge">skipped</span>}
+          {alt && (
+            <span className="badge" title={`The site's copy won't load: shown from ${SITE_LABELS[alt.site]} (the same file)`}>
+              from {SITE_LABELS[alt.site]}
+            </span>
+          )}
           {f.unreachable ? (
             <span className="badge warn" title="Only Hydrus has it, and its storage and API can't be reached right now: shown from the site">
               Hydrus · not reachable right now

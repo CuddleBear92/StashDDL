@@ -1616,3 +1616,33 @@ pub async fn open_link(
     let prefer = prefer.and_then(|p| SiteId::parse(&p).ok());
     core.inner().open_link(&url, prefer).await
 }
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Elsewhere {
+    pub site: SiteId,
+    pub url: String,
+}
+
+/// The same file (by SHA-256) in the same post on another site, for the
+/// media viewer when the site's own copy won't load.
+#[tauri::command]
+pub async fn file_elsewhere(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    url: String,
+    sha256: Option<String>,
+) -> Result<Option<Elsewhere>> {
+    let core = core.inner().clone();
+    let site = site(&site_id)?;
+    let Some(sha) = sha256.or_else(|| crate::download::sha_in_path(&url)) else {
+        return Ok(None);
+    };
+    Ok(core
+        .file_on_other_site(site, &service, &creator_id, &post_id, &sha)
+        .await
+        .map(|(site, url)| Elsewhere { site, url }))
+}

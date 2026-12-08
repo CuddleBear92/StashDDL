@@ -253,7 +253,7 @@ export function PostPage() {
       ? { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skip, inHydrus: true, hydrusOnly: true, unreachable: true }
       : l
       ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality, skipped: skip, inHydrus: l.inHydrus, hydrusOnly: l.hydrusOnly }
-      : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skip };
+      : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skip, origin: { site, service, creatorId, postId, sha256: f.sha256 } };
   });
   // A file tile: pictures, videos and audio open in the viewer; anything
   // else (archives, documents) opens with its own app once downloaded.

@@ -753,3 +753,5 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .rule-line .regex-input { max-width: none; min-width: 0; }
 .rule-line .version-input { flex: 1; }
 .rule-file.skip .rule-twin { text-decoration: none; }
+.viewer-stage { position: relative; }
+.viewer-note { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); max-width: min(560px, 90%); background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; font-size: 13px; text-align: center; }

@@ -158,8 +158,11 @@ a location you choose.
   or its signed link expired.
 - **Local playback**: downloaded files play from disk in the built-in viewer, with seeking. This works
   from the post page (files on disk get a "✓ local" badge) and from the Downloads page (▶ button).
-  Files not yet downloaded stream from the site. The viewer can also open a file in your default app or
-  show it in its folder.
+  Files not yet downloaded stream from the site. If the site's copy won't load (an error, or a video
+  that never starts within 15 seconds, like cum.st files stored empty), the viewer looks for the same
+  file (by SHA-256) in the same post on the creator's other enabled sites and plays it from there,
+  marked "from Coomer" and so on. The viewer can also open a file in your default app or show it in
+  its folder.
 - **Downloaded page**: everything on disk, followed or not. A **Creators** view (the browse grid
   with banners, plus posts, files and size downloaded per creator, sortable by recent, size, files or
   name) and a **Posts** view (everything downloaded, newest first, with saved/partial/LQ badges).
