@@ -1109,6 +1109,13 @@ export const api = {
   filterPreview: (r: Ref, pattern: string) => invoke<FilterPreview>("filter_preview", { ...r, pattern }),
   setCreatorFilter: (r: Ref, pattern: string) => invoke<FilterResult>("set_creator_filter", { ...r, pattern }),
   deleteFilteredFiles: (r: Ref, pattern: string) => invoke<FilterResult>("delete_filtered_files", { ...r, pattern }),
+  deletePostsContent: (siteId: SiteId, service: string, creatorId: string, postIds: string[]) =>
+    invoke<DeleteResult>("delete_posts_content", { siteId, service, creatorId, postIds }),
+  deleteCreatorContent: (r: Ref) => invoke<DeleteResult>("delete_creator_content", { ...r }),
+  deleteSkippedFiles: (r: Ref, dryRun: boolean) => invoke<DeleteResult>("delete_skipped_files", { ...r, dryRun }),
+  undeletePost: (r: Ref, postId: string) => invoke<number>("undelete_post", { ...r, postId }),
+  undeleteCreator: (r: Ref) => invoke<number>("undelete_creator", { ...r }),
+  deletedCount: (r: Ref) => invoke<number>("deleted_count", { ...r }),
   checkLibraryFiles: (hash: boolean) => invoke<LibraryCheck>("check_library_files", { hash }),
   libraryCheckStatus: () => invoke<LibraryCheck>("library_check_status"),
   cancelLibraryCheck: () => invoke<void>("cancel_library_check"),
@@ -1199,6 +1206,13 @@ export const api = {
     invoke<MoveProgress>("relayout_library", { creatorTemplate, postTemplate, fileTemplate, again }),
   clearCache: () => invoke<void>("clear_cache"),
 };
+
+/** What a delete removed (or, for a dry run, would remove). */
+export interface DeleteResult {
+  files: number;
+  bytes: number;
+  posts: number;
+}
 
 export const ref = (siteId: SiteId, service: string, creatorId: string): Ref => ({ siteId, service, creatorId });
 

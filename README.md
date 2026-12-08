@@ -110,6 +110,14 @@ a location you choose.
   no post or bulk download fetches it again, also from the same post on another site (matched by
   SHA-256). The post shows it as **Deleted** and counts as complete without it; "Allow download
   again" on the post page undoes this. Backspace closes the viewer.
+- **Deleting posts and creators**: *Delete downloaded files* on a post page, or right-click a post
+  in a creator's posts or a posts gallery, removes that post's files, `post.json` and folder from
+  disk. A creator's menu (right-click or ⋯) has *Delete all downloaded content…* for everything from
+  that creator and *Delete skipped files on disk…* for files your current skip rules skip (lower
+  resolutions, earlier versions, filters), with a count first. The posts themselves stay in the app
+  with their stored details, for browsing and history. Deleted post files are remembered as deleted
+  so syncs and *Download all* don't fetch them again; *Allow deleted files again* (post page or
+  creator menu) undoes that. Deleting skipped files isn't remembered: they're skipped anyway.
 - **Library**: every fully downloaded file is recorded in a library that's separate from the
   download queue, so clearing the queue or restarting never forgets what's on disk. Posts show
   **✓ saved** when every file is on disk, **◐ 2/5** when only some are, or **⏳ queued**. "Download

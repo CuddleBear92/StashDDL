@@ -2615,6 +2615,61 @@ mod library_tests {
         assert_eq!(core.enqueue_post(&a, "Tester", 0).unwrap(), 1);
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[tokio::test]
+    async fn deleting_a_post_keeps_it_but_not_its_files() {
+        let port = server().await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(&tmp, &app);
+        let mut s = core.settings();
+        s.write_metadata = true;
+        core.update_settings(s).unwrap();
+        crate::download::spawn_supervisor(core.clone());
+        let a = post(port, "A", &["a1", "a2"]);
+        let b = post(port, "B", &["b1"]);
+        core.store_posts(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(core.enqueue_post(&a, "Tester", 0).unwrap(), 2);
+        assert_eq!(core.enqueue_post(&b, "Tester", 0).unwrap(), 1);
+        let t = Instant::now();
+        while crate::download::summary(&core).unwrap().done < 3 {
+            assert!(t.elapsed() < Duration::from_secs(30));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let local = core.local_files(SiteId::Cumst, "onlyfans", "c1", "A").unwrap();
+        let dir = std::path::Path::new(&local[0].dest).parent().unwrap().to_path_buf();
+        assert!(dir.join("post.json").is_file());
+
+        let r = core
+            .delete_posts_content(SiteId::Cumst, "onlyfans", "c1", &["A".to_string()])
+            .unwrap();
+        assert_eq!((r.files, r.posts), (2, 1));
+        // Files, post.json and the folder are gone; the stored post stays.
+        assert!(!dir.exists());
+        assert!(core.cached_post(SiteId::Cumst, "onlyfans", "c1", "A").unwrap().is_some());
+        assert!(core.local_files(SiteId::Cumst, "onlyfans", "c1", "A").unwrap().is_empty());
+        // The other post is untouched.
+        assert_eq!(core.local_files(SiteId::Cumst, "onlyfans", "c1", "B").unwrap().len(), 1);
+        // Remembered: downloading the post again fetches nothing...
+        assert_eq!(core.enqueue_post(&a, "Tester", 0).unwrap(), 0);
+        assert_eq!(core.deleted_count(SiteId::Cumst, "onlyfans", "c1").unwrap(), 2);
+        // ...until it's allowed again.
+        assert_eq!(core.undelete_post(SiteId::Cumst, "onlyfans", "c1", "A").unwrap(), 2);
+        assert_eq!(core.enqueue_post(&a, "Tester", 0).unwrap(), 2);
+
+        // Everything of the creator.
+        let t = Instant::now();
+        while crate::download::summary(&core).unwrap().done < 3 || crate::download::summary(&core).unwrap().queued > 0 {
+            assert!(t.elapsed() < Duration::from_secs(30));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let r = core.delete_creator_content(SiteId::Cumst, "onlyfans", "c1").unwrap();
+        assert_eq!(r.files, 3);
+        assert!(core.library_creators(None, "", "recent").unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 
 /// Offline test: original fails -> lower-quality fallback; downloading the

@@ -1521,3 +1521,62 @@ pub fn library_check_status() -> crate::fileinfo::LibraryCheck {
 pub fn cancel_library_check() {
     crate::fileinfo::cancel_check()
 }
+
+#[tauri::command]
+pub async fn delete_posts_content(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_ids: Vec<String>,
+) -> Result<crate::deletions::DeleteResult> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.delete_posts_content(s, &service, &creator_id, &post_ids)).await
+}
+
+#[tauri::command]
+pub async fn delete_creator_content(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<crate::deletions::DeleteResult> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.delete_creator_content(s, &service, &creator_id)).await
+}
+
+#[tauri::command]
+pub async fn delete_skipped_files(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    dry_run: bool,
+) -> Result<crate::deletions::DeleteResult> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.delete_skipped_files(s, &service, &creator_id, dry_run)).await
+}
+
+#[tauri::command]
+pub async fn undelete_post(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<usize> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.undelete_post(s, &service, &creator_id, &post_id)).await
+}
+
+#[tauri::command]
+pub async fn undelete_creator(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<usize> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.undelete_creator(s, &service, &creator_id)).await
+}
+
+#[tauri::command]
+pub async fn deleted_count(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<i64> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.deleted_count(s, &service, &creator_id)).await
+}

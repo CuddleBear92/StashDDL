@@ -1213,7 +1213,7 @@ impl Core {
         self.store_posts(std::slice::from_ref(p))
     }
 
-    fn store_posts(&self, posts: &[Post]) -> Result<()> {
+    pub(crate) fn store_posts(&self, posts: &[Post]) -> Result<()> {
         // A post's detail replaces the cached one: carry its earlier
         // versions over (and the cached copy, if the post changed).
         let kept: Vec<Option<Post>> = posts
@@ -3288,28 +3288,45 @@ impl Core {
         Ok(n)
     }
 
+    /// Where a stored post's folder, post.json and link files are, by the
+    /// current folder pattern and the creator name its files were saved under.
+    pub(crate) fn post_paths_of(
+        &self,
+        site: &str,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<Option<paths::PostPaths>> {
+        let Ok(site_id) = SiteId::parse(site) else {
+            return Ok(None);
+        };
+        let Some(post) = self.cached_post(site_id, service, creator_id, post_id)? else {
+            return Ok(None);
+        };
+        let name = crate::fileinfo::saved_creator_name(self, site, service, creator_id, post_id)?
+            .or(post.creator_name.clone())
+            .unwrap_or_else(|| creator_id.to_string());
+        let mut s = self.settings();
+        s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
+            .to_string_lossy()
+            .into_owned();
+        Ok(Some(paths::post_paths(&s, &post, &name)))
+    }
+
     /// Update a post's post.json with what of it is saved (after its files
     /// were downloaded, or found gone): each file's `saved`, `savedAt` and,
     /// where the site gave none, the downloaded file's hashes, size,
     /// dimensions and duration. The rest of the file is kept as written.
     pub(crate) fn rewrite_post_json(&self, site: &str, service: &str, creator_id: &str, post_id: &str) -> Result<()> {
-        let mut s = self.settings();
-        if !s.write_metadata {
+        if !self.settings().write_metadata {
             return Ok(());
         }
         let Ok(site_id) = SiteId::parse(site) else {
             return Ok(());
         };
-        let Some(post) = self.cached_post(site_id, service, creator_id, post_id)? else {
+        let Some(path) = self.post_paths_of(site, service, creator_id, post_id)?.map(|p| p.metadata) else {
             return Ok(());
         };
-        let name = crate::fileinfo::saved_creator_name(self, site, service, creator_id, post_id)?
-            .or(post.creator_name.clone())
-            .unwrap_or_else(|| creator_id.to_string());
-        s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
-            .to_string_lossy()
-            .into_owned();
-        let path = paths::post_paths(&s, &post, &name).metadata;
         // Only a post.json that's there (the post may have been moved, or
         // written without one).
         let Ok(bytes) = std::fs::read(&path) else {

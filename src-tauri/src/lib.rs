@@ -6,6 +6,7 @@ mod core;
 mod crosssite;
 mod db;
 mod deeplink;
+mod deletions;
 mod devalue;
 mod download;
 mod error;
@@ -219,6 +220,12 @@ pub fn run() {
             commands::version_preview,
             commands::delete_lower_versions,
             commands::check_library_files,
+            commands::delete_posts_content,
+            commands::delete_creator_content,
+            commands::delete_skipped_files,
+            commands::undelete_post,
+            commands::undelete_creator,
+            commands::deleted_count,
             commands::library_check_status,
             commands::cancel_library_check,
             commands::version_suggestion,

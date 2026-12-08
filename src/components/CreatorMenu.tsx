@@ -4,6 +4,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, ref, type SiteId } from "../lib/api";
 import { creatorPath, siteUrl, useSites } from "../lib/site";
 import { notify } from "./Toasts";
+import { ask } from "../lib/ask";
+import { formatBytes } from "../lib/media";
 
 export interface MenuCreator {
   site: SiteId;
@@ -47,6 +49,13 @@ export function refreshCreatorState(qc: ReturnType<typeof useQueryClient>) {
   }
 }
 
+/** Invalidate everything that shows what's on disk. */
+export function refreshLibrary(qc: ReturnType<typeof useQueryClient>) {
+  for (const key of ["postStates", "post", "localFiles", "creatorLibraryPosts", "managedCreators", "creatorFolder", "deletedCount", "libraryCreators", "libraryPosts", "creatorStats", "dlSummary", "diskUsage", "storageInfo", "downloads", "archiveLinks"]) {
+    qc.invalidateQueries({ queryKey: [key] });
+  }
+}
+
 function CreatorMenu({ state, onClose }: { state: MenuState; onClose: () => void }) {
   const { creator: c } = state;
   const r = ref(c.site, c.service, c.id);
@@ -55,6 +64,7 @@ function CreatorMenu({ state, onClose }: { state: MenuState; onClose: () => void
   const info = sites.data?.find((s) => s.id === c.site);
   const followed = useQuery({ queryKey: ["followed", c.site, c.service, c.id], queryFn: () => api.isSubscribed(r) });
   const folder = useQuery({ queryKey: ["creatorFolder", c.site, c.service, c.id], queryFn: () => api.creatorFolder(r) });
+  const deleted = useQuery({ queryKey: ["deletedCount", c.site, c.service, c.id], queryFn: () => api.deletedCount(r) });
 
   useEffect(() => {
     const close = () => onClose();
@@ -114,6 +124,47 @@ function CreatorMenu({ state, onClose }: { state: MenuState; onClose: () => void
       <button disabled={!folder.data} title={folder.data ?? "Nothing downloaded yet"} onClick={run(() => api.openCreatorFolder(r))}>
         Open download folder
       </button>
+      <hr />
+      <button
+        className="danger"
+        disabled={!folder.data}
+        title="Deletes the downloaded files and post folders. The posts stay in the app, and their files won't be downloaded again unless you allow it."
+        onClick={run(async () => {
+          if (!(await ask(`Delete everything downloaded from ${c.name}?\n\nFiles and post folders are removed from disk. Posts stay in the app, and these files won't be downloaded again until you allow them.`))) return;
+          const d = await api.deleteCreatorContent(r);
+          notify(`Deleted ${d.files} files (${formatBytes(d.bytes)}) from ${d.posts} posts`);
+          refreshLibrary(qc);
+        })}
+      >
+        Delete all downloaded content…
+      </button>
+      <button
+        className="danger"
+        disabled={!folder.data}
+        title="Deletes files on disk that your skip rules (lower resolutions, earlier versions, filters) now skip"
+        onClick={run(async () => {
+          const dry = await api.deleteSkippedFiles(r, true);
+          if (!dry.files) return notify("No skipped files on disk");
+          if (!(await ask(`Delete ${dry.files} skipped files (${formatBytes(dry.bytes)}) from ${dry.posts} posts?\n\nThese are files already on disk that your current skip rules skip.`))) return;
+          const d = await api.deleteSkippedFiles(r, false);
+          notify(`Deleted ${d.files} skipped files (${formatBytes(d.bytes)})`);
+          refreshLibrary(qc);
+        })}
+      >
+        Delete skipped files on disk…
+      </button>
+      {!!deleted.data && (
+        <button
+          title="Files you deleted aren't downloaded again. This lets Download all fetch them again."
+          onClick={run(async () => {
+            const n = await api.undeleteCreator(r);
+            notify(`${n} deleted files can download again`);
+            refreshLibrary(qc);
+          })}
+        >
+          Allow deleted files again ({deleted.data})
+        </button>
+      )}
       <hr />
       <button
         className="danger"

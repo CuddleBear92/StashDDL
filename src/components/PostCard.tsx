@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
+import { PostMenu, type PostMenuState } from "./PostMenu";
 import { SITE_LABELS } from "../lib/site";
 import { useLinkState } from "../lib/nav";
 import { api, isDm, postDisplayTitle, type LowerVersion, type Post, type PostDownloadState, type PostNav, type SiteId } from "../lib/api";
@@ -34,12 +36,21 @@ export function PostCard({ post, state, showCreator, onDownload, postNav, sites,
   // in place of the thumbnail.
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Infinity });
   const playVideo = settings.data?.cardVideos && state?.coverVideo != null ? localSrc(state.coverVideo) : null;
+  const [menu, setMenu] = useState<PostMenuState | null>(null);
   const link = `/p/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}/${encodeURIComponent(post.id)}`;
   return (
     <div
       className={`post-card${lower && !state?.done && !state?.queued ? " lower-version" : ""}`}
       title={lower ? `Skipped: a better version of this post is downloaded instead (“${lower.betterTitle}”)` : undefined}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenu({ x: e.clientX, y: e.clientY });
+      }}
     >
+      {menu && (
+        <PostMenu post={post} state={state} link={link} linkState={linkState} onDownload={onDownload} at={menu} onClose={() => setMenu(null)} />
+      )}
       <Link to={link} state={linkState} className="post-cover">
         {playVideo ? (
           <div className="thumb">

@@ -22,6 +22,8 @@ import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { PostBody } from "../components/PostBody";
 import { EarlierVersions } from "../components/EarlierVersions";
 import { notify } from "../components/Toasts";
+import { deletePostFiles } from "../components/PostMenu";
+import { refreshLibrary } from "../components/CreatorMenu";
 import { SourceIcon } from "../components/SourceIcon";
 
 
@@ -226,6 +228,7 @@ export function PostPage() {
     return m;
   }, [local.data, post.data?.files]);
   const skipped = useMemo(() => new Map((p?.skipped ?? []).map((x) => [x.url, x.reason])), [p]);
+  const deletedFiles = (p?.skipped ?? []).filter((x) => x.reason === DELETED).length;
   // One entry per file (copies from several sources merged), wanted files
   // first by name, then the skipped ones (their own row).
   const { wanted, skippedGroups } = useMemo(
@@ -604,6 +607,42 @@ export function PostPage() {
               {local.data && local.data.length > 0 && (
                 <button className="btn ghost" title={local.data[0].dest} onClick={() => api.openLocalFolder(local.data![0].id)}>
                   Open folder
+                </button>
+              )}
+              {local.data && local.data.length > 0 && (
+                <button
+                  className="btn ghost danger"
+                  title="Deletes this post's downloaded files and its folder. The post stays in the app."
+                  onClick={async () => {
+                    try {
+                      if (await deletePostFiles(p, postDisplayTitle(p))) {
+                        refreshFiles();
+                        refreshLibrary(qc);
+                      }
+                    } catch (e) {
+                      notify(String(e), "err");
+                    }
+                  }}
+                >
+                  Delete downloaded files
+                </button>
+              )}
+              {deletedFiles > 0 && (
+                <button
+                  className="btn ghost"
+                  title="Files you deleted aren't downloaded again. This lets Download fetch them again."
+                  onClick={async () => {
+                    try {
+                      const n = await api.undeletePost(r, postId);
+                      notify(`${n} deleted file${n === 1 ? "" : "s"} can be downloaded again`);
+                      refreshFiles();
+                      refreshLibrary(qc);
+                    } catch (e) {
+                      notify(String(e), "err");
+                    }
+                  }}
+                >
+                  Allow deleted files again ({deletedFiles})
                 </button>
               )}
               <PostHydrusPicker site={site} service={service} creatorId={creatorId} postId={postId} />

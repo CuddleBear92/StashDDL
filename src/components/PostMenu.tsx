@@ -1,0 +1,106 @@
+import { useEffect } from "react";
+import { createPortal } from "react-dom";
+import { useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { api, postDisplayTitle, type Post, type PostDownloadState } from "../lib/api";
+import { postPath, siteUrl, useSites } from "../lib/site";
+import { formatBytes } from "../lib/media";
+import { ask } from "../lib/ask";
+import { notify } from "./Toasts";
+import { refreshLibrary } from "./CreatorMenu";
+
+export interface PostMenuState {
+  x: number;
+  y: number;
+}
+
+/** Right-click menu for a post card. */
+export function PostMenu({
+  post,
+  state,
+  link,
+  linkState,
+  onDownload,
+  at,
+  onClose,
+}: {
+  post: Post;
+  state?: PostDownloadState;
+  link: string;
+  linkState: unknown;
+  onDownload?: (p: Post) => void;
+  at: PostMenuState;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const sites = useSites();
+  const info = sites.data?.find((s) => s.id === post.site);
+
+  useEffect(() => {
+    const close = () => onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("click", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("scroll", close, true);
+    document.addEventListener("contextmenu", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("scroll", close, true);
+      document.removeEventListener("contextmenu", close, true);
+    };
+  }, [onClose]);
+
+  const run = (f: () => Promise<unknown>) => async () => {
+    onClose();
+    try {
+      await f();
+    } catch (e) {
+      notify(String(e), "err");
+    }
+  };
+
+  const title = postDisplayTitle(post);
+  const onDisk = (state?.done ?? 0) > 0;
+  const x = Math.min(at.x, window.innerWidth - 250);
+  const y = Math.min(at.y, window.innerHeight - 200);
+
+  return createPortal(
+    <div className="context-menu" style={{ left: x, top: y }} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+      <div className="context-title ellipsis">{title}</div>
+      <button onClick={run(async () => navigate(link, { state: linkState }))}>Open post</button>
+      <button onClick={run(() => openUrl(siteUrl(info, postPath(post.site, post.service, post.creatorId, post.id))))}>
+        Open in web browser ↗
+      </button>
+      {onDownload && post.files.length > 0 && <button onClick={run(async () => onDownload(post))}>Download post</button>}
+      <hr />
+      <button
+        className="danger"
+        disabled={!onDisk}
+        title={onDisk ? "Deletes this post's files and folder from disk. The post stays in the app." : "Nothing downloaded"}
+        onClick={run(async () => {
+          if (!(await deletePostFiles(post, title))) return;
+          refreshLibrary(qc);
+        })}
+      >
+        Delete downloaded files…
+      </button>
+    </div>,
+    document.body,
+  );
+}
+
+/** Ask, then delete a post's downloaded files. Returns whether anything was deleted. */
+export async function deletePostFiles(post: Pick<Post, "site" | "service" | "creatorId" | "id">, title: string): Promise<boolean> {
+  if (!(await ask(`Delete the downloaded files of “${title}”?\n\nThe files and post folder are removed from disk. The post stays in the app, and these files won't be downloaded again until you allow them.`)))
+    return false;
+  const d = await api.deletePostsContent(post.site, post.service, post.creatorId, [post.id]);
+  notify(`Deleted ${d.files} files (${formatBytes(d.bytes)})`);
+  return true;
+}
