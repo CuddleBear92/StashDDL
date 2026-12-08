@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, Route, Routes, UNSAFE_LocationContext, UNSAFE_RouteContext, useLocation, useNavigate } from "react-router-dom";
 import type { SiteId } from "../lib/api";
+import { OverlayClose } from "../lib/overlay";
 import { PostPage } from "../pages/PostPage";
 
 export interface OverlayPost {
@@ -26,6 +27,7 @@ export function PostOverlay({ post, onClose }: { post: OverlayPost; onClose: () 
   const appPath = useLocation().pathname;
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  const close = useCallback(() => closeRef.current(), []);
   // Leaving the post: back to this page (just close), or elsewhere.
   const leave = (path: string) => {
     closeRef.current();
@@ -51,12 +53,14 @@ export function PostOverlay({ post, onClose }: { post: OverlayPost; onClose: () 
             one, and the page's route, are hidden from it). */}
         <UNSAFE_LocationContext.Provider value={null as never}>
           <UNSAFE_RouteContext.Provider value={{ outlet: null, matches: [], isDataRoute: false }}>
+            <OverlayClose.Provider value={close}>
             <MemoryRouter initialEntries={[overlayPostPath(post)]}>
               <Routes>
                 <Route path="/p/:site/:service/:creatorId/:postId" element={<PostPage />} />
                 <Route path="*" element={<Leave to={leave} />} />
               </Routes>
             </MemoryRouter>
+            </OverlayClose.Provider>
           </UNSAFE_RouteContext.Provider>
         </UNSAFE_LocationContext.Provider>
       </div>

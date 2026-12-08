@@ -4,6 +4,7 @@ import { ArchiveGlyph, FileIcon, FolderGlyph } from "../components/FileIcon";
 import { SITE_LABELS } from "../lib/site";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useBackspace } from "../lib/useBackspace";
+import { useOverlayClose } from "../lib/overlay";
 import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -149,8 +150,11 @@ export function PostPage() {
   // the creator page fresh otherwise.
   const creatorPath = `/c/${site}/${service}/${encodeURIComponent(creatorId)}`;
   const goUp = useGoUp();
+  // Shown over another page: Backspace closes it, back to that page.
+  const closeOverlay = useOverlayClose();
   useBackspace(() => {
     if (viewing != null) setViewing(null);
+    else if (closeOverlay) closeOverlay();
     else goUp(creatorPath);
   });
 
