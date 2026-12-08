@@ -504,7 +504,8 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 /* Viewer full screen (the window goes full screen; see MediaViewer). */
 .viewer.full { background: #000; }
 .viewer.full .viewer-stage { padding: 0; }
-.viewer.full .viewer-stage video { max-height: calc(100vh - 56px); max-width: 100vw; }
+/* Scaled up to fill the screen, like a video player in full screen. */
+.viewer.full .viewer-stage video { width: 100vw; height: calc(100vh - 56px); max-width: none; max-height: none; object-fit: contain; }
 .viewer-stage video::-webkit-media-controls-fullscreen-button { display: none; }
 
 /* Creator page: "Skip ▾" dropdown and the three-way download filter. */
@@ -709,3 +710,12 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .post-card.lower-version { opacity: .45; transition: opacity .15s; }
 .post-card.lower-version:hover { opacity: .85; }
 .badge.skipped-badge { background: #374151; }
+
+/* Settings: the Save button stays on screen and pulses while there are unsaved changes. */
+.settings > .page-head { position: sticky; top: 0; z-index: 20; background: var(--bg); margin: -24px -28px 16px; padding: 16px 28px 12px; border-bottom: 1px solid var(--line); }
+.unsaved-note { color: var(--warn, #e0a030); font-size: 13px; }
+.btn.pulse { animation: save-pulse 1.6s ease-in-out infinite; }
+@keyframes save-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 0%, transparent); }
+}

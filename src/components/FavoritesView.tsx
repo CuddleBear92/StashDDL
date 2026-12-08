@@ -8,6 +8,7 @@ import { useTauriEvent } from "../lib/events";
 import { formatRelative } from "../lib/media";
 import { useSites } from "../lib/site";
 import { usePersistent } from "../lib/usePersistent";
+import { useUrlState } from "../lib/urlState";
 import { Thumb } from "./Thumb";
 import { PostCard } from "./PostCard";
 import { notify } from "./Toasts";
@@ -26,7 +27,11 @@ export function FavoritesView() {
   const sites = useSites();
   const menu = useCreatorMenu();
   const nav = useNavigate();
-  const [tab, setTab] = useState<"creators" | "posts">("creators");
+  // Tab and filter live in the URL, so coming back to the list (from a
+  // creator page) finds it as it was left, scrolled to the same place.
+  const [tabParam, setTabParam] = useUrlState("favtab", "creators");
+  const tab = tabParam === "posts" ? "posts" : "creators";
+  const setTab = (t: "creators" | "posts") => setTabParam(t);
   const [backfill, setBackfill] = useState(false);
   const status = useQuery({ queryKey: ["favoritesStatus"], queryFn: api.favoritesStatus });
   const creators = useQuery({ queryKey: ["favoriteCreators"], queryFn: () => api.favoriteCreators(false) });
@@ -83,7 +88,7 @@ export function FavoritesView() {
   const st = status.data ?? [];
   const loggedIn = st.filter((s) => s.loggedIn);
   // Filter and order of the favorite creators (kept between visits).
-  const [favQ, setFavQ] = useState("");
+  const [favQ, setFavQ] = useUrlState("favq");
   const [favSort, setFavSort] = usePersistent("favoritesSort", "updated");
   const favCreators = useMemo(() => {
     const words = favQ.trim().toLowerCase().split(/\s+/).filter(Boolean);

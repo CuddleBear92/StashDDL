@@ -101,8 +101,8 @@ a location you choose.
   - **Suggestions**: rules are suggested, never applied on their own. StashDDL finds markers in a
     creator's titles and tries the rules you saved for other creators (so *HD › SD* set up once is
     offered for the next creator who does the same). This runs on the creator page when it opens,
-    shown next to the stats with *Approve*, *Review…* and dismiss. It also runs for all of My
-    creators in the background every few hours: *My creators → 💡 Suggested* lists them to approve
+    shown next to the stats with *Approve*, *Review…* and dismiss. It also runs for everyone in
+    My Creator in the background every few hours: *My Creator → 💡 Filter Suggestions* lists them to approve
     one by one or all at once, with *Check my creators now*. Only posts already stored are used, so
     nothing is fetched.
 - **Deleting files**: delete a downloaded file from the viewer (Delete button or the Delete
@@ -149,7 +149,7 @@ a location you choose.
   with banners, plus posts, files and size downloaded per creator, sortable by recent, size, files or
   name) and a **Posts** view (everything downloaded, newest first, with saved/partial/LQ badges).
   Both can be filtered by site and searched.
-- **My creators**: every followed creator plus everyone you've downloaded from without following,
+- **My Creator**: every followed creator plus everyone you've downloaded from without following,
   with a follow checkbox and sortable columns (follow state, name, posts, latest post, % downloaded,
   storage, last check, auto, on). Filter by All / Following / Not followed, or search. For each creator, the posts, images and videos, the latest
   post date, posts downloaded (with a ring for the % of posts fully downloaded, and an inner ring for
@@ -189,7 +189,7 @@ a location you choose.
   page shows each account's plan and transfer use. Only MEGA's session ID and the Pixeldrain key
   are stored, never the MEGA password. MEGA logins need a short proof of work (MEGA's "hashcash"),
   which the bundled copy of the `mega` crate in `src-tauri/vendor/mega` adds.
-- **Site favorites** (My creators → ★ Site favorites): favorite creators and posts from every site
+- **Site favorites** (My Creator → ★ Site favorites): favorite creators and posts from every site
   you're logged in to, in one list, re-read every few hours. Follow creators one at a time or all at
   once; once followed, a creator leaves the list. Favorite posts show their download state and can
   all be downloaded at once. Settings can auto-follow new favorite creators (optionally with their
@@ -231,6 +231,8 @@ a location you choose.
 - **Preview GIFs (per creator)**: some creators upload a small GIF preview next to every video. The
   *Skip preview GIFs* switch on a creator's page leaves out GIFs uploaded to the site itself when
   the post also has a video.
+  Creators who post a GIF next to a video in a few posts are suggested for it under *My Creator →
+  💡 Filter Suggestions*, with the number of GIFs it would skip and a few example posts.
 - **RedGifs copies (per creator)**: some creators link each video on RedGifs as a lower-quality
   "watch" copy next to the real download (MEGA and so on). The *Skip RedGifs copies* switch on a
   creator's page leaves out a post's RedGifs videos when the post has a video anywhere else. If
@@ -313,10 +315,10 @@ a location you choose.
     `patreon post`. The queue is the library itself, so while Hydrus is closed files wait and go out
     once it is back. A lower-quality stand-in waits for its original; archives are below.
   - **Which client**: a post's own pick (on its page) comes first, then its creator's (on the
-    creator page or My creators → Hydrus, saved on every site the creator is linked on), then the
+    creator page or My Creator → Hydrus, saved on every site the creator is linked on), then the
     site's default (Settings), then the default client. Each can be one client, several, or none. A
     file that goes to several clients goes to each of them, and clean-up waits for all of them.
-    My creators → Hydrus lists every creator with where its files go and, per client, how many are
+    My Creator → Hydrus lists every creator with where its files go and, per client, how many are
     sent, waiting or not sent, with filters and a picker for several selected creators at once.
   - **Checking first**: before a download, Hydrus is asked whether it has the file (by SHA-256, or
     MD5 for Gofile). Files it has aren't downloaded; they count as downloaded and still get their
@@ -341,7 +343,7 @@ a location you choose.
     services per client (Settings → Hydrus → Tag kinds). Only objective kinds (creator id, title,
     page) can go to a public tag repository, after a confirmation. On a creator's page, *Hydrus
     tags* adds extra tags to all their files and picks their tag service per client.
-  - **Creator siblings**: *Save siblings file…* writes every My creators row's `service id:` tags
+  - **Creator siblings**: *Save siblings file…* writes every My Creator row's `service id:` tags
     and the names it goes by as siblings of one `creator:` name (the site's, or the *Name in
     Hydrus* set on the creator's page), in the `kemono.party_siblings.txt` style, to import under
     tags → manage tag siblings.

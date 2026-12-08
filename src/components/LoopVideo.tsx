@@ -6,10 +6,26 @@ import { api } from "../lib/api";
 // them play; the rest wait for a slot (Settings → Display, 0 = no limit).
 const visible: HTMLVideoElement[] = [];
 let limit = 0;
+// Held while the media viewer is open: the cards behind it are covered,
+// and the open file should get the decoder to itself.
+let held = 0;
+
+/** Pause all card videos until the returned function is called. */
+export function holdLoopVideos(): () => void {
+  held++;
+  reconcile();
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    held--;
+    reconcile();
+  };
+}
 
 function reconcile() {
   visible.forEach((v, i) => {
-    if (limit === 0 || i < limit) {
+    if (held === 0 && (limit === 0 || i < limit)) {
       if (v.paused) void v.play().catch(() => {});
     } else if (!v.paused) v.pause();
   });

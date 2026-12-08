@@ -138,6 +138,7 @@ export function SettingsPage() {
   };
 
   if (!s) return <div className="page muted">Loading…</div>;
+  const dirty = !!saved.data && JSON.stringify(s) !== JSON.stringify(saved.data);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
   const sep = s.downloadRoot.includes("\\") ? "\\" : "/";
   const preview = [
@@ -166,9 +167,17 @@ export function SettingsPage() {
     <div className="page settings">
       <header className="page-head row between">
         <h1>Settings</h1>
-        <button className="btn primary" onClick={() => void saveAll()} disabled={save.isPending || !!moving}>
-          Save
-        </button>
+        <div className="row gap save-bar">
+          {dirty && <span className="unsaved-note">Unsaved changes</span>}
+          <button
+            className={`btn primary${dirty ? " pulse" : ""}`}
+            onClick={() => void saveAll()}
+            disabled={save.isPending || !!moving}
+            title={dirty ? "You have changes that aren't saved yet" : "Nothing changed since the last save"}
+          >
+            Save
+          </button>
+        </div>
       </header>
 
       <section className="card">
@@ -731,7 +740,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
           </label>
           <div className="hydrus-sites">
             <span className="muted small">
-              Per site (a creator's own pick on My creators → Hydrus, and a post's on its page, come first):
+              Per site (a creator's own pick on My Creator → Hydrus, and a post's on its page, come first):
             </span>
             {(sites.data ?? []).map((site) => (
               <div key={site.id} className="row gap">
@@ -795,7 +804,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
             <span className="muted small">— the extracted files stay</span>
           </label>
           <p className="muted small">
-            Creator siblings: every creator in My creators, by their <code>service id:</code> tags and every name they go by,
+            Creator siblings: every creator in My Creator, by their <code>service id:</code> tags and every name they go by,
             leading to one <code>creator:</code> name (set per creator under <i>Hydrus tags</i> on their page). Import the
             file in Hydrus under tags → manage tag siblings → import.{" "}
             <button className="btn small" onClick={() => void exportSiblings()}>

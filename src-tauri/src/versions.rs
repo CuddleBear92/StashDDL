@@ -1603,7 +1603,7 @@ impl Core {
     }
 
     /// Followed creators and everyone with files downloaded.
-    fn my_creator_keys(&self) -> Result<Vec<(SiteId, String, String)>> {
+    pub(crate) fn my_creator_keys(&self) -> Result<Vec<(SiteId, String, String)>> {
         let mut keys: Vec<(SiteId, String, String)> = self
             .subscriptions()?
             .into_iter()
@@ -1645,6 +1645,11 @@ impl Core {
                 Ok(None) => {}
                 Err(e) => log::warn!("versions of {service}/{id}: {e}"),
             }
+        }
+        // Same pass: creators to suggest "Hide preview GIFs" for.
+        match self.check_gif_suggestions() {
+            Ok(n) => out.found += n,
+            Err(e) => log::warn!("preview GIF suggestions: {e}"),
         }
         let _ = self.app.emit("version-suggestions-changed", ());
         Ok(out)

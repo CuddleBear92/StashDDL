@@ -14,7 +14,7 @@ import { notify } from "../components/Toasts";
 import { useCreatorMenu } from "../components/CreatorMenu";
 import { FavoritesView } from "../components/FavoritesView";
 import { HydrusCreatorsView } from "../components/HydrusCreatorsView";
-import { VersionSuggestionsView, useVersionSuggestions } from "../components/VersionSuggestionsView";
+import { VersionSuggestionsView, useSuggestionCount } from "../components/VersionSuggestionsView";
 
 type Filter = "all" | "following" | "notFollowing" | "favorites" | "hydrus" | "suggested";
 type SortKey = "follow" | "name" | "posts" | "latest" | "downloaded" | "disk" | "total" | "checked" | "auto" | "on";
@@ -61,7 +61,7 @@ export function FollowingPage() {
   };
   const data = useQuery({ queryKey: ["managedCreators"], queryFn: api.managedCreators, refetchInterval: 15_000 });
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
-  const suggestions = useVersionSuggestions();
+  const suggestionCount = useSuggestionCount();
   // Lists other than the table of creators.
   const own = filter === "favorites" || filter === "hydrus" || filter === "suggested";
   const refresh = () => {
@@ -142,7 +142,7 @@ export function FollowingPage() {
   return (
     <div className="page">
       <header className="page-head">
-        <h1>My creators</h1>
+        <h1>My Creator</h1>
         <div className="row gap wrap">
           <button className="btn primary" onClick={() => syncAll.mutate()}>
             ⟳ Check all followed now
@@ -150,7 +150,7 @@ export function FollowingPage() {
           <button
             className="btn"
             disabled={linkAll.isPending}
-            title="Look up each of My creators on the other active sites where no match is known yet, so their sites merge into one row"
+            title="Look up each creator in My Creator on the other active sites where no match is known yet, so their sites merge into one row"
             onClick={() => linkAll.mutate()}
           >
             {linkAll.isPending ? "Looking up on other sites…" : "Find on other sites"}
@@ -170,7 +170,7 @@ export function FollowingPage() {
                 ["notFollowing", `Not followed (${all.length - followedCount})`],
                 ["favorites", "★ Site favorites"],
                 ...((settings.data?.hydrus.clients.length ?? 0) > 0 ? [["hydrus", "Hydrus"] as [Filter, string]] : []),
-                ["suggested", `💡 Suggested${suggestions.data?.length ? ` (${suggestions.data.length})` : ""}`],
+                ["suggested", `💡 Filter Suggestions${suggestionCount ? ` (${suggestionCount})` : ""}`],
               ] as [Filter, string][]
             ).map(([f, label]) => (
               <button key={f} className={filter === f ? "active" : ""} onClick={() => setFilter(f)}>

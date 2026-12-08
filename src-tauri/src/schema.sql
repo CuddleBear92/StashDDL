@@ -459,3 +459,19 @@ CREATE TABLE IF NOT EXISTS version_suggestions (
     checked_at INTEGER NOT NULL,
     PRIMARY KEY (site, service, creator_id)
 ) WITHOUT ROWID;
+
+-- "Hide preview GIFs" suggested for creators who post a GIF next to a
+-- video. state: new | none | dismissed. Worked out again when the stored
+-- post count (posts_seen) changes; examples is a JSON list of post titles.
+CREATE TABLE IF NOT EXISTS gif_suggestions (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    state      TEXT NOT NULL,
+    posts      INTEGER NOT NULL DEFAULT 0,
+    gifs       INTEGER NOT NULL DEFAULT 0,
+    examples   TEXT NOT NULL DEFAULT '[]',
+    posts_seen INTEGER NOT NULL DEFAULT 0,
+    checked_at INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;

@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, ref, type VersionSuggestion } from "../lib/api";
+import { api, ref, type GifSuggestion, type VersionSuggestion } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
 import { formatRelative } from "../lib/media";
 import { SITE_LABELS } from "../lib/site";
@@ -21,8 +21,20 @@ export function useVersionSuggestions() {
   return useQuery({ queryKey: ["versionSuggestions"], queryFn: api.versionSuggestions, staleTime: 60_000 });
 }
 
+/** Hook for the "Hide preview GIFs" suggestions. */
+export function useGifSuggestions() {
+  const qc = useQueryClient();
+  useTauriEvent("version-suggestions-changed", () => qc.invalidateQueries({ queryKey: ["gifSuggestions"] }));
+  return useQuery({ queryKey: ["gifSuggestions"], queryFn: api.gifSuggestions, staleTime: 60_000 });
+}
+
+/** All open suggestions (rules and preview GIFs), for the tab and menu counts. */
+export function useSuggestionCount(): number {
+  return (useVersionSuggestions().data?.length ?? 0) + (useGifSuggestions().data?.length ?? 0);
+}
+
 /**
- * Suggested actions for My creators: rules that would skip lower versions
+ * Filter suggestions for My Creator: rules that would skip lower versions
  * of posts (tiers, qualities), found among the stored posts of every
  * followed or downloaded creator. Nothing changes until approved.
  */
@@ -55,8 +67,27 @@ export function VersionSuggestionsView({ q }: { q: string }) {
     mutationFn: (s: VersionSuggestion) => api.dismissVersionSuggestion(ref(s.site, s.service, s.creatorId)),
     onSettled: () => refreshVersions(qc),
   });
+  const gifs = useGifSuggestions();
+  const approveGifs = useMutation({
+    mutationFn: async (list: GifSuggestion[]) => {
+      for (const s of list) await api.approveGifSuggestion(ref(s.site, s.service, s.creatorId));
+      return list.length;
+    },
+    onSuccess: (n) => notify(`Preview GIFs hidden for ${n} creator${n === 1 ? "" : "s"}`),
+    onError: (e) => notify(String(e), "err"),
+    onSettled: () => {
+      refreshVersions(qc);
+      qc.invalidateQueries({ queryKey: ["gifSuggestions"] });
+      qc.invalidateQueries({ queryKey: ["creatorPrefs"] });
+    },
+  });
+  const dismissGif = useMutation({
+    mutationFn: (s: GifSuggestion) => api.dismissGifSuggestion(ref(s.site, s.service, s.creatorId)),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["gifSuggestions"] }),
+  });
   const needle = q.trim().toLowerCase();
   const rows = (list.data ?? []).filter((s) => !needle || s.name.toLowerCase().includes(needle));
+  const gifRows = (gifs.data ?? []).filter((s) => !needle || s.name.toLowerCase().includes(needle));
 
   return (
     <div className="suggestions">
@@ -82,7 +113,9 @@ export function VersionSuggestionsView({ q }: { q: string }) {
           <span className="spinner" /> Loading suggestions…
         </div>
       )}
-      {list.data && rows.length === 0 && <div className="empty">No suggestions{needle ? " match" : " right now"}.</div>}
+      {list.data && gifs.data && rows.length === 0 && gifRows.length === 0 && (
+        <div className="empty">No suggestions{needle ? " match" : " right now"}.</div>
+      )}
       {rows.map((s) => {
         const link = `/c/${s.site}/${s.service}/${encodeURIComponent(s.creatorId)}`;
         return (
@@ -138,6 +171,61 @@ export function VersionSuggestionsView({ q }: { q: string }) {
       })}
       {(list.data?.length ?? 0) > 0 && (
         <div className="muted small">A rule can be changed later on the creator's page, under Skip ▾ → Lower versions.</div>
+      )}
+      {gifRows.length > 0 && (
+        <>
+          <div className="row gap wrap between">
+            <h3 className="suggestion-head">Hide preview GIFs</h3>
+            {gifRows.length > 1 && (
+              <button className="btn" disabled={approveGifs.isPending} onClick={() => approveGifs.mutate(gifRows)}>
+                Approve all {gifRows.length}
+              </button>
+            )}
+          </div>
+          <span className="muted small">
+            Creators who post a GIF next to a video, usually a short preview of it. Approving skips those GIFs for the creator
+            (GIFs on file hosts like MEGA are still downloaded).
+          </span>
+          {gifRows.map((s) => {
+            const link = `/c/${s.site}/${s.service}/${encodeURIComponent(s.creatorId)}`;
+            return (
+              <div key={`gif:${s.site}:${s.service}:${s.creatorId}`} className="card suggestion-card">
+                <Link to={link} className="row gap follow-name">
+                  <Thumb url={s.avatarUrl} className="avatar small" fallback={s.name[0]} />
+                  <span className="ellipsis">
+                    {s.name}
+                    <div className="muted small">
+                      {s.service} · {SITE_LABELS[s.site]}
+                    </div>
+                  </span>
+                </Link>
+                <div className="suggestion-body">
+                  <div>
+                    <b>Hide preview GIFs:</b> skips {s.gifs} GIF{s.gifs === 1 ? "" : "s"} in {s.posts} post{s.posts === 1 ? "" : "s"}{" "}
+                    that also have a video, e.g.:
+                  </div>
+                  {s.examples.slice(0, 2).map((t, i) => (
+                    <div key={i} className="suggestion-example small muted">
+                      {t || "(untitled)"}
+                    </div>
+                  ))}
+                </div>
+                <div className="suggestion-actions">
+                  <button className="btn primary small" disabled={approveGifs.isPending} onClick={() => approveGifs.mutate([s])}>
+                    Approve
+                  </button>
+                  <Link className="btn small" to={link}>
+                    Review…
+                  </Link>
+                  <button className="btn ghost small" title="Don't suggest this again" onClick={() => dismissGif.mutate(s)}>
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+          <div className="muted small">Change it later on the creator's page, under Skip ▾ → Preview GIFs.</div>
+        </>
       )}
     </div>
   );

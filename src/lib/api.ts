@@ -1109,6 +1109,9 @@ export const api = {
   filterPreview: (r: Ref, pattern: string) => invoke<FilterPreview>("filter_preview", { ...r, pattern }),
   setCreatorFilter: (r: Ref, pattern: string) => invoke<FilterResult>("set_creator_filter", { ...r, pattern }),
   deleteFilteredFiles: (r: Ref, pattern: string) => invoke<FilterResult>("delete_filtered_files", { ...r, pattern }),
+  gifSuggestions: () => invoke<GifSuggestion[]>("gif_suggestions"),
+  approveGifSuggestion: (r: Ref) => invoke<void>("approve_gif_suggestion", { ...r }),
+  dismissGifSuggestion: (r: Ref) => invoke<void>("dismiss_gif_suggestion", { ...r }),
   deletePostsContent: (siteId: SiteId, service: string, creatorId: string, postIds: string[]) =>
     invoke<DeleteResult>("delete_posts_content", { siteId, service, creatorId, postIds }),
   deleteCreatorContent: (r: Ref) => invoke<DeleteResult>("delete_creator_content", { ...r }),
@@ -1206,6 +1209,18 @@ export const api = {
     invoke<MoveProgress>("relayout_library", { creatorTemplate, postTemplate, fileTemplate, again }),
   clearCache: () => invoke<void>("clear_cache"),
 };
+
+/** A creator to suggest "Hide preview GIFs" for: posts with a GIF next to a video. */
+export interface GifSuggestion {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  name: string;
+  avatarUrl: string | null;
+  posts: number;
+  gifs: number;
+  examples: string[];
+}
 
 /** What a delete removed (or, for a dry run, would remove). */
 export interface DeleteResult {

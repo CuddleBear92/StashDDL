@@ -1580,3 +1580,20 @@ pub async fn deleted_count(core: S<'_>, site_id: String, service: String, creato
     let s = site(&site_id)?;
     blocking(core, move |c| c.deleted_count(s, &service, &creator_id)).await
 }
+
+#[tauri::command]
+pub async fn gif_suggestions(core: S<'_>) -> Result<Vec<crate::gifsuggest::GifSuggestion>> {
+    blocking(core, move |c| c.gif_suggestions()).await
+}
+
+#[tauri::command]
+pub async fn approve_gif_suggestion(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<()> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.approve_gif_suggestion(s, &service, &creator_id)).await
+}
+
+#[tauri::command]
+pub async fn dismiss_gif_suggestion(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<()> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| c.dismiss_gif_suggestion(s, &service, &creator_id)).await
+}

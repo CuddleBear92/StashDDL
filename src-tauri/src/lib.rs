@@ -7,6 +7,7 @@ mod crosssite;
 mod db;
 mod deeplink;
 mod deletions;
+mod gifsuggest;
 mod devalue;
 mod download;
 mod error;
@@ -226,6 +227,9 @@ pub fn run() {
             commands::undelete_post,
             commands::undelete_creator,
             commands::deleted_count,
+            commands::gif_suggestions,
+            commands::approve_gif_suggestion,
+            commands::dismiss_gif_suggestion,
             commands::library_check_status,
             commands::cancel_library_check,
             commands::version_suggestion,

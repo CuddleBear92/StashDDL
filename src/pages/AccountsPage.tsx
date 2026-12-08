@@ -92,7 +92,7 @@ function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo 
             </div>
           ) : null}
           <p className="muted small">
-            All favorites, creators and posts, are listed under <b>My creators → ★ Site favorites</b>.
+            All favorites, creators and posts, are listed under <b>My Creator → ★ Site favorites</b>.
             {site.id === "cumst" && " Reading cum.st bookmarks is experimental."}
           </p>
           <button className="btn ghost" onClick={() => logout.mutate()}>

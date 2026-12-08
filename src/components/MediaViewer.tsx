@@ -7,6 +7,7 @@ import { Thumb } from "./Thumb";
 import { notify } from "./Toasts";
 import { ask } from "../lib/ask";
 import { remote } from "../lib/media";
+import { holdLoopVideos } from "./LoopVideo";
 
 export interface ViewerItem {
   /** What the player loads: a media:// URL for local files, else the remote URL. */
@@ -78,6 +79,9 @@ async function setFullscreen(on: boolean) {
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
 export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted, upcoming }: Props) {
   const f = items[index];
+  const open = !!f;
+  // Card videos behind the viewer pause so the open file plays smoothly.
+  useEffect(() => (open ? holdLoopVideos() : undefined), [open]);
   const close = () => {
     void setFullscreen(false);
     onClose();
