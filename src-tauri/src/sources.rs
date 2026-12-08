@@ -498,12 +498,6 @@ impl crate::core::Core {
     /// count and example posts as links to the sites.
     pub fn export_unsupported_hosts(&self) -> Result<String> {
         let hosts = self.unsupported_hosts(MAX_EXAMPLES as usize)?;
-        let site_url = |site: &str| {
-            SiteId::parse(site)
-                .ok()
-                .map(|id| self.http.base(id))
-                .unwrap_or_default()
-        };
         let list: Vec<serde_json::Value> = hosts
             .iter()
             .map(|h| {
@@ -515,7 +509,9 @@ impl crate::core::Core {
                     "lastSeen": chrono::DateTime::from_timestamp(h.last_seen, 0).map(|d| d.to_rfc3339()),
                     "examples": h.examples.iter().map(|e| serde_json::json!({
                         "link": e.link,
-                        "post": format!("{}/{}/user/{}/post/{}", site_url(&e.site), e.service, e.creator_id, e.post_id),
+                        "post": SiteId::parse(&e.site)
+                            .map(|id| self.post_url(id, &e.service, &e.creator_id, &e.post_id))
+                            .unwrap_or_default(),
                         "site": e.site,
                         "service": e.service,
                         "creatorId": e.creator_id,

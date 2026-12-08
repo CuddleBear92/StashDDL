@@ -50,7 +50,7 @@ export function creatorPath(site: SiteId, service: string, id: string): string {
 }
 
 /** Path of a post or DM on the site itself. */
-export function postPath(_site: SiteId, service: string, creatorId: string, postId: string): string {
+export function postPath(site: SiteId, service: string, creatorId: string, postId: string): string {
   if (postId.startsWith("dm-")) return `/creators/${service}/${creatorId}/dm/${postId.slice(3)}`;
-  return `/${service}/user/${creatorId}/post/${postId}`;
+  return site === "cumst" ? `/creators/${service}/${creatorId}/post/${postId}` : `/${service}/user/${creatorId}/post/${postId}`;
 }

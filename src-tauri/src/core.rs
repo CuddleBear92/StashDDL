@@ -704,6 +704,16 @@ impl Core {
                 uuid
             );
         }
+        // cum.st has its own scheme: /creators/{service}/{id}/post/{post}.
+        if site == SiteId::Cumst {
+            return format!(
+                "{}/creators/{}/{}/post/{}",
+                self.http.base(site),
+                service,
+                creator_id,
+                post_id
+            );
+        }
         format!(
             "{}/{}/user/{}/post/{}",
             self.http.base(site),
