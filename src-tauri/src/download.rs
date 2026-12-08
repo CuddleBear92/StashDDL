@@ -211,6 +211,14 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
             if let Err(e) = finish(&core, &job, result, cancel.load(Ordering::Relaxed)) {
                 log::error!("download {id}: could not record result: {e}");
             }
+            // Saved: note its details and update the post's post.json.
+            let done = core.db.conn().ok().and_then(|c| {
+                c.query_row("SELECT status = 'done' FROM downloads WHERE id = ?1", [id], |r| r.get::<_, bool>(0))
+                    .ok()
+            });
+            if done == Some(true) {
+                crate::fileinfo::file_saved(&core, &job.site, &job.service, &job.creator_id, &job.post_id);
+            }
             core.dl_wake.notify_one();
         });
     }
@@ -1488,7 +1496,7 @@ pub(crate) fn sha256_of(path: &Path) -> std::io::Result<String> {
 }
 
 /// A file's (SHA-256, MD5).
-fn hashes_of(path: &Path) -> std::io::Result<(String, String)> {
+pub(crate) fn hashes_of(path: &Path) -> std::io::Result<(String, String)> {
     let mut f = std::fs::File::open(path)?;
     let mut h = Hashes::default();
     let mut buf = vec![0u8; 1 << 20];
@@ -1554,10 +1562,11 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
         return Err(e);
     }
     tokio::fs::rename(part, &job.dest).await?;
-    // The MD5 is kept for every file (the SHA-256 stays the site's own).
+    // Both hashes are kept for every file (a site's own SHA-256 was
+    // checked above, so it's the same).
     core.db.conn()?.execute(
-        "UPDATE downloads SET md5 = ?2 WHERE id = ?1",
-        params![job.id, md5],
+        "UPDATE downloads SET md5 = ?2, sha256 = COALESCE(sha256, ?3) WHERE id = ?1",
+        params![job.id, md5, sha],
     )?;
     Ok(())
 }
@@ -2585,8 +2594,19 @@ mod library_tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "missing-b2.bin");
 
-        // A file deleted from disk no longer counts.
+        // A file deleted outside the app: the library is trusted (the
+        // folder isn't read to show states)...
         std::fs::remove_file(&local[0].dest).unwrap();
+        let state_of_a = || {
+            let states = core
+                .post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids)
+                .unwrap();
+            let a = states.iter().find(|s| s.post_id == "A").unwrap();
+            (a.state, a.done)
+        };
+        assert_eq!(state_of_a(), ("complete", 2));
+        // ...until it's looked for (opened, or the library checked).
+        assert!(crate::media::dest_for_id(&core, local[0].id).is_none());
         let states = core
             .post_download_states(SiteId::Cumst, "onlyfans", "c1", &ids)
             .unwrap();

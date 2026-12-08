@@ -11,6 +11,7 @@ mod download;
 mod error;
 mod external;
 mod extract;
+mod fileinfo;
 mod filehosts;
 mod filters;
 mod health;
@@ -217,6 +218,9 @@ pub fn run() {
             commands::set_version_rule,
             commands::version_preview,
             commands::delete_lower_versions,
+            commands::check_library_files,
+            commands::library_check_status,
+            commands::cancel_library_check,
             commands::version_suggestion,
             commands::lower_versions,
             commands::version_candidates,

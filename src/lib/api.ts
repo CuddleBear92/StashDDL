@@ -671,6 +671,18 @@ export interface FilterMatch {
 }
 
 /** Versions of a post (tiers, qualities): markers best first; "" = no marker. */
+/** A check of the library against the download folder. */
+export interface LibraryCheck {
+  total: number;
+  checked: number;
+  missing: number;
+  restored: number;
+  filled: number;
+  unreadable: number;
+  running: boolean;
+  error?: string | null;
+}
+
 export interface VersionRule {
   markers: string[];
   windowHours: number;
@@ -1095,6 +1107,9 @@ export const api = {
   filterPreview: (r: Ref, pattern: string) => invoke<FilterPreview>("filter_preview", { ...r, pattern }),
   setCreatorFilter: (r: Ref, pattern: string) => invoke<FilterResult>("set_creator_filter", { ...r, pattern }),
   deleteFilteredFiles: (r: Ref, pattern: string) => invoke<FilterResult>("delete_filtered_files", { ...r, pattern }),
+  checkLibraryFiles: (hash: boolean) => invoke<LibraryCheck>("check_library_files", { hash }),
+  libraryCheckStatus: () => invoke<LibraryCheck>("library_check_status"),
+  cancelLibraryCheck: () => invoke<void>("cancel_library_check"),
   versionRule: (r: Ref) => invoke<VersionRule | null>("version_rule", r),
   setVersionRule: (r: Ref, rule: VersionRule | null) => invoke<VersionResult>("set_version_rule", { ...r, rule }),
   versionPreview: (r: Ref, rule: VersionRule) => invoke<VersionPreview>("version_preview", { ...r, rule }),

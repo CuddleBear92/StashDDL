@@ -112,9 +112,20 @@ a location you choose.
   again" on the post page undoes this. Backspace closes the viewer.
 - **Library**: every fully downloaded file is recorded in a library that's separate from the
   download queue, so clearing the queue or restarting never forgets what's on disk. Posts show
-  **✓ saved** when every file is on disk, **◐ 2/5** when only some are, or **⏳ queued**. Files deleted
-  from disk stop counting. "Download all" skips complete posts and re-queues only the missing or
-  failed files of partial ones; "Download post" does the same for one post.
+  **✓ saved** when every file is on disk, **◐ 2/5** when only some are, or **⏳ queued**. "Download
+  all" skips complete posts and re-queues only the missing or failed files of partial ones;
+  "Download post" does the same for one post. A file that's already in the post's folder is recorded
+  instead of downloaded again.
+  - **The library is the record**: posts, creator pages, stats and filters read what's saved from
+    StashDDL's database, not the download folder, so a NAS or network drive (SMB) is barely touched
+    and a slow or busy drive never makes files look missing. The folder is only read when a file is
+    opened or downloaded. Each library file keeps its size, SHA-256, MD5, width, height and
+    duration (read from the file's header when it's downloaded, for PNG, JPEG, GIF, WebP, MP4/MOV
+    and WebM/MKV; no ffmpeg needed).
+  - **Check files on disk** (*Settings → Download location*): looks at every library file once, to
+    notice files deleted or moved outside StashDDL (they stop counting) or put back, and fills in
+    sizes, dimensions and durations of older downloads. *Also work out missing hashes* reads those
+    files in full. Nothing is marked missing while the download folder itself can't be reached.
 - **Lower-quality fallback** (cum.st): if a video's original can't be downloaded, the best smaller
   version the site offers (e.g. 720p) is saved instead as `name [LQ 720p].mp4` and marked **LQ**
   everywhere. It counts as on disk but not complete, so downloading the post or creator again retries
@@ -185,7 +196,9 @@ a location you choose.
   - File name: `{index} {filename}`
 
   A `post.json` with the title, text, tags, date and file list is written next to each post's files,
-  which is handy for Stash scrapers.
+  which is handy for Stash scrapers. Each file in it says whether it's `saved` (and `savedAt`), and
+  once downloaded, its `sha256`, `md5`, `size`, `width`, `height` and `durationMs` from the file
+  itself where the site gave none (updated a few seconds after a post's files finish).
 - **External file hosts**: files a post links to on MEGA (files and folders), Google Drive (files
   and folders), catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload,
   files.fm and OneDrive (files and folders where the host has them) are added to the post's files and downloaded with it,

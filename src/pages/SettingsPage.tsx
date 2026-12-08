@@ -14,6 +14,7 @@ import { SourcesCard, UnsupportedHostsCard } from "../components/SourcesCard";
 import { UsageBar } from "../components/UsageBar";
 import { HydrusTagRules } from "../components/HydrusTagRules";
 import { useTauriEvent } from "../lib/events";
+import { LibraryCheckRow } from "../components/LibraryCheckRow";
 
 export function SettingsPage() {
   const qc = useQueryClient();
@@ -243,6 +244,7 @@ export function SettingsPage() {
           </button>
           <span className="muted small">Tidies up downloads that aren't where the folder pattern puts them.</span>
         </div>
+        <LibraryCheckRow />
         <label className="check">
           <input type="checkbox" checked={s.writeMetadata} onChange={(e) => set("writeMetadata", e.target.checked)} />
           Save post text and metadata as <code>post.json</code> next to the files

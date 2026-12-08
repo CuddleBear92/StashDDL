@@ -1504,3 +1504,20 @@ pub fn link_scan_status() -> crate::linkscan::ScanStatus {
 pub fn site_health(core: S<'_>) -> Vec<crate::mirrors::SiteHealth> {
     core.mirrors.health()
 }
+
+/// Check every library file against the download folder (on request; the
+/// library is otherwise trusted).
+#[tauri::command]
+pub async fn check_library_files(core: S<'_>, hash: bool) -> Result<crate::fileinfo::LibraryCheck> {
+    crate::fileinfo::start_check(core.inner().clone(), hash)
+}
+
+#[tauri::command]
+pub fn library_check_status() -> crate::fileinfo::LibraryCheck {
+    crate::fileinfo::check_status()
+}
+
+#[tauri::command]
+pub fn cancel_library_check() {
+    crate::fileinfo::cancel_check()
+}

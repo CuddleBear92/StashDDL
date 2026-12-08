@@ -11,7 +11,7 @@ use r2d2_sqlite::rusqlite::{params, OptionalExtension};
 use regex::Regex;
 use serde::Serialize;
 
-use crate::core::{library_file_ok, merge_external_files, Core};
+use crate::core::{merge_external_files, Core};
 use crate::db::{json_col, now};
 use crate::error::{Error, Result};
 use crate::sites::{MediaKind, Post, SiteId};
@@ -248,7 +248,7 @@ impl Core {
         {
             let mut st = conn.prepare_cached(
                 "SELECT id, site, post_id, COALESCE(original_url, url), name, dest, size FROM library_files
-                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND missing_at IS NULL",
             )?;
             for (s, id) in &group {
                 let rows = st.query_map(params![s.as_str(), service, id], |r| {
@@ -264,9 +264,6 @@ impl Core {
                     ))
                 })?;
                 for row in rows.flatten() {
-                    if !library_file_ok(&row.5, row.6) {
-                        continue;
-                    }
                     local.insert(
                         (row.1.clone(), row.2.clone(), row.3.clone()),
                         (row.0, row.6),

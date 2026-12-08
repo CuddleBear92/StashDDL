@@ -25,7 +25,7 @@ use r2d2_sqlite::rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
-use crate::core::{library_file_ok, Core};
+use crate::core::Core;
 use crate::db::{json_col, now};
 use crate::error::{Error, Result};
 use crate::sites::{Post, SiteId};
@@ -1043,7 +1043,8 @@ impl Core {
     ) -> Result<HashMap<String, (usize, i64)>> {
         let conn = self.db.conn()?;
         let mut st = conn.prepare_cached(
-            "SELECT post_id, dest, size FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            "SELECT post_id, dest, size FROM library_files
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND missing_at IS NULL",
         )?;
         let mut out: HashMap<String, (usize, i64)> = HashMap::new();
         let mut seen = HashSet::new();
@@ -1056,7 +1057,7 @@ impl Core {
                 ))
             })?;
             for (post, dest, size) in rows.flatten() {
-                if seen.insert(dest.clone()) && library_file_ok(&dest, size) {
+                if seen.insert(dest.clone()) {
                     let e = out.entry(post).or_default();
                     e.0 += 1;
                     e.1 += size.unwrap_or(0);

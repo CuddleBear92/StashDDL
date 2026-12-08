@@ -275,7 +275,21 @@ pub async fn run(core: &Arc<Core>) -> Result<CleanupResult> {
             out.kept += 1;
             continue;
         }
-        match std::fs::remove_file(&c.dest) {
+        let removed = std::fs::remove_file(&c.dest);
+        if removed
+            .as_ref()
+            .map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |_| true)
+        {
+            // Not in the download folder any more: the library counts it
+            // from Hydrus.
+            if let Ok(conn) = core.db.conn() {
+                let _ = conn.execute(
+                    "UPDATE library_files SET missing_at = ?2, checked_at = ?2 WHERE dest = ?1",
+                    r2d2_sqlite::rusqlite::params![c.dest, crate::db::now()],
+                );
+            }
+        }
+        match removed {
             Ok(()) => {
                 out.files += 1;
                 out.bytes += c.size;

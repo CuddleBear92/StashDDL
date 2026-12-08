@@ -115,14 +115,22 @@ pub fn library_path(core: &Core, id: i64) -> Option<String> {
     let conn = core.db.conn().ok()?;
     let (dest, size): (String, Option<i64>) = conn
         .query_row(
-            "SELECT dest, size FROM library_files WHERE id = ?1",
+            "SELECT dest, size FROM library_files WHERE id = ?1 AND missing_at IS NULL",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .ok()
         .flatten()?;
-    crate::core::library_file_ok(&dest, size).then_some(dest)
+    drop(conn);
+    // Opening it looks anyway: a file found gone is noted in the library.
+    match crate::core::probe_library_file(&dest, size) {
+        Some(false) => {
+            let _ = core.mark_missing(&dest);
+            None
+        }
+        _ => Some(dest),
+    }
 }
 
 fn random_token() -> String {

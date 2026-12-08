@@ -554,16 +554,13 @@ impl Core {
         // The library knows what is on disk even after the queue was cleared.
         let conn = self.db.conn()?;
         let mut st = conn.prepare_cached(
-            "SELECT dest, size FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3
-             ORDER BY completed_at DESC LIMIT 50",
+            "SELECT dest FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+               AND missing_at IS NULL
+             ORDER BY completed_at DESC LIMIT 1",
         )?;
         let dest: Option<String> = st
-            .query_map(params![site.as_str(), service, id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
-            })?
-            .filter_map(|r| r.ok())
-            .find(|(d, sz)| library_file_ok(d, *sz))
-            .map(|(d, _)| d);
+            .query_row(params![site.as_str(), service, id], |r| r.get(0))
+            .optional()?;
         let Some(dest) = dest else { return Ok(None) };
         let name: String = conn
             .query_row(
@@ -2172,7 +2169,7 @@ impl Core {
         Ok(out)
     }
 
-    /// Library files of a post that are still on disk (with the right size).
+    /// Library files of a post that are on disk (by the library's record).
     fn library_for_post(
         &self,
         conn: &crate::db::Conn,
@@ -2182,11 +2179,12 @@ impl Core {
         post_id: &str,
     ) -> Result<Vec<LocalFile>> {
         let mut st = conn.prepare_cached(
-            "SELECT id, url, name, dest, size, sha256, quality, original_url, extracted_to, revision FROM library_files
+            "SELECT id, url, name, dest, size, sha256, quality, original_url, extracted_to, revision, missing_at IS NULL
+             FROM library_files
              WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 ORDER BY quality IS NOT NULL, id",
         )?;
         let rows = st.query_map(params![site.as_str(), service, creator_id, post_id], |r| {
-            Ok(LocalFile {
+            Ok((r.get::<_, bool>(10)?, LocalFile {
                 id: r.get(0)?,
                 url: r.get(1)?,
                 name: r.get(2)?,
@@ -2201,13 +2199,15 @@ impl Core {
                 hydrus_only: false,
                 hydrus_note: None,
                 unreachable: false,
-            })
+            }))
         })?;
         let mut out = Vec::new();
         for f in rows {
-            let mut f = f?;
+            // The library says whether it's on disk: the folder isn't read
+            // (slow on a NAS, and a busy drive isn't a missing file).
+            let (on_disk, mut f) = f?;
             f.hydrus_note = crate::hydrus_push::note_for(self, f.id);
-            if library_file_ok(&f.dest, f.size) {
+            if on_disk {
                 f.in_hydrus = f.sha256.as_deref().is_some_and(|h| {
                     crate::hydrus_store::known_in_hydrus(self, h)
                         || (f.extracted_to.is_some()
@@ -2274,7 +2274,13 @@ impl Core {
             .library_for_post(&conn, site, service, creator_id, post_id)?
             .into_iter()
             .filter(|l| {
-                l.dest != except && std::fs::metadata(&l.dest).is_ok_and(|m| m.len() as i64 == size)
+                // The library's size, else the file's.
+                l.dest != except
+                    && !l.hydrus_only
+                    && match l.size {
+                        Some(sz) if sz > 0 => sz == size,
+                        _ => std::fs::metadata(&l.dest).is_ok_and(|m| m.len() as i64 == size),
+                    }
             })
             .collect())
     }
@@ -2298,7 +2304,8 @@ impl Core {
              SELECT site, service, creator_id, post_id, url, ?2, name, sha256, ?3, ?4, md5, uploaded FROM downloads WHERE id = ?1
              ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
                dest = excluded.dest, sha256 = excluded.sha256, size = excluded.size, completed_at = excluded.completed_at,
-               md5 = COALESCE(excluded.md5, md5), uploaded = COALESCE(excluded.uploaded, uploaded)",
+               md5 = COALESCE(excluded.md5, md5), uploaded = COALESCE(excluded.uploaded, uploaded),
+               missing_at = NULL, checked_at = excluded.completed_at",
             params![download_id, existing, size, now()],
         )?;
         drop(conn);
@@ -2940,12 +2947,13 @@ impl Core {
                     status, priority, created_at, updated_at, fallbacks, md5, uploaded)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15, ?16, ?17)",
             )?;
-            // An existing entry for this file: retry it unless it's running,
-            // waiting, or genuinely done (file still on disk).
+            // An existing entry for this file: retry it unless it's running
+            // or waiting. A "done" one isn't in the library (else it was
+            // skipped above): the download finds it if it's in the folder.
             let mut requeue = tx.prepare_cached(
                 "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0, error = NULL,
                    priority = MAX(priority, ?2), updated_at = ?3
-                 WHERE dest = ?1 AND (status IN ('failed', 'paused') OR (status = 'done' AND ?4 = 0))",
+                 WHERE dest = ?1 AND status IN ('failed', 'paused', 'done')",
             )?;
             let count = post.files.len();
             for (idx, f) in post.files.iter().enumerate() {
@@ -2963,9 +2971,10 @@ impl Core {
                 }
                 let dest = pp.post_dir.join(paths::file_name(&s, post, f, idx, count));
                 let dest_s = dest.to_string_lossy().into_owned();
-                // Already on disk with the expected size (e.g. downloaded before
-                // the library existed): record it instead of downloading again.
-                let on_disk = library_file_ok(&dest_s, f.size);
+                // A file already in the folder but not in the library (e.g.
+                // downloaded before the library existed) is found by the
+                // download itself, which records it without fetching it:
+                // queueing doesn't look in the folder.
                 let inserted = insert.execute(params![
                     post.site.as_str(),
                     post.service,
@@ -2978,7 +2987,7 @@ impl Core {
                     f.name,
                     f.sha256,
                     f.size,
-                    if on_disk { "done" } else { "queued" },
+                    "queued",
                     priority,
                     now(),
                     (!f.alternates.is_empty())
@@ -2986,17 +2995,10 @@ impl Core {
                     f.md5,
                     f.uploaded,
                 ])?;
-                if on_disk {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO library_files
-                           (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, uploaded)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                        params![post.site.as_str(), post.service, post.creator_id, post.id, f.url, dest_s, f.name, f.sha256, f.size, now(), f.uploaded],
-                    )?;
-                } else if inserted > 0 {
+                if inserted > 0 {
                     added += 1;
                 } else {
-                    added += requeue.execute(params![dest_s, priority, now(), on_disk as i64])?;
+                    added += requeue.execute(params![dest_s, priority, now()])?;
                 }
             }
         }
@@ -3166,23 +3168,16 @@ impl Core {
         let mut out = HashSet::new();
         let key = params![post.id, post.service, post.site.as_str()];
         let mut st = conn.prepare_cached(
-            "SELECT sha256, url, dest, size FROM library_files
-             WHERE post_id = ?1 AND service = ?2 AND site != ?3",
+            "SELECT sha256, url FROM library_files
+             WHERE post_id = ?1 AND service = ?2 AND site != ?3 AND missing_at IS NULL",
         )?;
         let rows = st.query_map(key, |r| {
-            Ok((
-                r.get::<_, Option<String>>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<i64>>(3)?,
-            ))
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
         })?;
         for row in rows {
-            let (sha, url, dest, size) = row?;
-            if library_file_ok(&dest, size) {
-                out.extend(sha);
-                out.insert(url);
-            }
+            let (sha, url) = row?;
+            out.extend(sha);
+            out.insert(url);
         }
         let mut st = conn.prepare_cached(
             "SELECT sha256, url FROM downloads
@@ -3293,6 +3288,76 @@ impl Core {
         Ok(n)
     }
 
+    /// Update a post's post.json with what of it is saved (after its files
+    /// were downloaded, or found gone): each file's `saved`, `savedAt` and,
+    /// where the site gave none, the downloaded file's hashes, size,
+    /// dimensions and duration. The rest of the file is kept as written.
+    pub(crate) fn rewrite_post_json(&self, site: &str, service: &str, creator_id: &str, post_id: &str) -> Result<()> {
+        let mut s = self.settings();
+        if !s.write_metadata {
+            return Ok(());
+        }
+        let Ok(site_id) = SiteId::parse(site) else {
+            return Ok(());
+        };
+        let Some(post) = self.cached_post(site_id, service, creator_id, post_id)? else {
+            return Ok(());
+        };
+        let name = crate::fileinfo::saved_creator_name(self, site, service, creator_id, post_id)?
+            .or(post.creator_name.clone())
+            .unwrap_or_else(|| creator_id.to_string());
+        s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
+            .to_string_lossy()
+            .into_owned();
+        let path = paths::post_paths(&s, &post, &name).metadata;
+        // Only a post.json that's there (the post may have been moved, or
+        // written without one).
+        let Ok(bytes) = std::fs::read(&path) else {
+            log::debug!("post {post_id}: no {} to update", path.display());
+            return Ok(());
+        };
+        let Ok(mut meta) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return Ok(());
+        };
+        if meta.get("id").and_then(|v| v.as_str()) != Some(post_id) {
+            return Ok(());
+        }
+        let saved = crate::fileinfo::saved_files(self, site_id, service, creator_id, post_id)?;
+        let iso = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|d| d.to_rfc3339());
+        let mut changed = false;
+        for f in meta
+            .get_mut("files")
+            .and_then(|f| f.as_array_mut())
+            .into_iter()
+            .flatten()
+        {
+            let Some(obj) = f.as_object_mut() else { continue };
+            let l = obj.get("url").and_then(|u| u.as_str()).and_then(|u| saved.get(u));
+            let mut set = |k: &str, v: serde_json::Value, only_if_empty: bool| {
+                let cur = obj.get(k);
+                if (only_if_empty && cur.is_some_and(|c| !c.is_null())) || cur == Some(&v) {
+                    return;
+                }
+                obj.insert(k.to_string(), v);
+                changed = true;
+            };
+            set("saved", l.is_some().into(), false);
+            set("savedAt", l.and_then(|l| iso(l.completed_at)).into(), false);
+            if let Some(l) = l {
+                set("sha256", l.sha256.clone().into(), true);
+                set("md5", l.md5.clone().into(), true);
+                set("size", l.size.into(), true);
+                set("width", l.width.into(), true);
+                set("height", l.height.into(), true);
+                set("durationMs", l.duration_ms.into(), true);
+            }
+        }
+        if changed {
+            std::fs::write(&path, serde_json::to_vec_pretty(&meta)?)?;
+        }
+        Ok(())
+    }
+
     fn write_metadata(
         &self,
         post: &Post,
@@ -3322,6 +3387,9 @@ impl Core {
                 passwords.push(pw.clone());
             }
         }
+        // What of it is saved, by the library (the folder isn't read).
+        let saved = crate::fileinfo::saved_files(self, post.site, &post.service, &post.creator_id, &post.id)
+            .unwrap_or_default();
         let meta = serde_json::json!({
             "site": post.site.as_str(),
             "service": post.service,
@@ -3337,14 +3405,25 @@ impl Core {
             "passwords": passwords,
             "archivePasswords": archive_pws,
             "link": post.embed,
-            "files": post.files.iter().enumerate().map(|(i, f)| serde_json::json!({
-                // `name` is the file's own name (on external hosts, the
-                // host's name for it); `savedAs` is the name on disk.
-                "name": f.name, "savedAs": paths::file_name(&s, post, f, i, post.files.len()),
-                "url": f.url, "host": crate::external::detect(&f.url).map(|h| h.label()),
-                "sha256": f.sha256, "md5": f.md5, "size": f.size,
-                "width": f.width, "height": f.height, "durationMs": f.duration_ms,
-            })).collect::<Vec<_>>(),
+            "files": post.files.iter().enumerate().map(|(i, f)| {
+                let l = saved.get(&f.url);
+                serde_json::json!({
+                    // `name` is the file's own name (on external hosts, the
+                    // host's name for it); `savedAs` is the name on disk.
+                    "name": f.name, "savedAs": paths::file_name(&s, post, f, i, post.files.len()),
+                    "url": f.url, "host": crate::external::detect(&f.url).map(|h| h.label()),
+                    // Whether it's downloaded, and when.
+                    "saved": l.is_some(),
+                    "savedAt": l.and_then(|l| iso(l.completed_at)),
+                    // The site's values, else those of the downloaded file.
+                    "sha256": f.sha256.clone().or_else(|| l.and_then(|l| l.sha256.clone())),
+                    "md5": f.md5.clone().or_else(|| l.and_then(|l| l.md5.clone())),
+                    "size": f.size.or_else(|| l.and_then(|l| l.size)),
+                    "width": f.width.or_else(|| l.and_then(|l| l.width)),
+                    "height": f.height.or_else(|| l.and_then(|l| l.height)),
+                    "durationMs": f.duration_ms.or_else(|| l.and_then(|l| l.duration_ms)),
+                })
+            }).collect::<Vec<_>>(),
             "savedBy": concat!("StashDDL ", env!("CARGO_PKG_VERSION")),
         });
         std::fs::write(path, serde_json::to_vec_pretty(&meta)?)?;
@@ -3696,7 +3775,8 @@ impl Core {
              ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
                dest = excluded.dest, name = excluded.name, sha256 = excluded.sha256, size = excluded.size,
                completed_at = excluded.completed_at, quality = excluded.quality, original_url = excluded.original_url,
-               revision = excluded.revision, md5 = excluded.md5, uploaded = excluded.uploaded",
+               revision = excluded.revision, md5 = excluded.md5, uploaded = excluded.uploaded,
+               missing_at = NULL, checked_at = excluded.completed_at",
             params![download_id, now()],
         )?;
         let row: Option<(String, String, String, String, String, Option<String>)> = conn
@@ -3729,6 +3809,31 @@ impl Core {
             }
         }
         Ok(())
+    }
+
+    /// The download folder can be read (the NAS is up): only then does a
+    /// missing file count as gone.
+    pub fn download_root_reachable(&self) -> bool {
+        let root = storage::absolute_root(&self.dirs, &self.settings().download_root);
+        std::fs::metadata(root).is_ok_and(|m| m.is_dir())
+    }
+
+    /// A library file was looked for and isn't there (or is another size):
+    /// the post no longer counts it as downloaded. Not while the download
+    /// folder itself can't be reached.
+    pub fn mark_missing(&self, dest: &str) -> Result<bool> {
+        if !self.download_root_reachable() {
+            return Ok(false);
+        }
+        let n = self.db.conn()?.execute(
+            "UPDATE library_files SET missing_at = ?2, checked_at = ?2 WHERE dest = ?1 AND missing_at IS NULL",
+            params![dest, now()],
+        )?;
+        if n > 0 {
+            log::info!("{dest} is no longer in the download folder");
+            let _ = self.app.emit("downloads-changed", ());
+        }
+        Ok(n > 0)
     }
 
     // ---- link resolution ------------------------------------------------------------------
@@ -3878,7 +3983,8 @@ impl Core {
     ) -> Result<Vec<LibraryCreator>> {
         let conn = self.db.conn()?;
         let mut st = conn.prepare(
-            "SELECT site, service, creator_id, post_id, dest, size, quality IS NOT NULL, completed_at, sha256
+            "SELECT site, service, creator_id, post_id, dest, size, quality IS NOT NULL, completed_at, sha256,
+               missing_at IS NULL
              FROM library_files WHERE (?1 IS NULL OR site = ?1)",
         )?;
         #[derive(Default)]
@@ -3901,24 +4007,21 @@ impl Core {
                 r.get::<_, bool>(6)?,
                 r.get::<_, i64>(7)?,
                 r.get::<_, Option<String>>(8)?,
+                r.get::<_, bool>(9)?,
             ))
         })?;
         for row in rows {
-            let (site, service, cid, post, dest, size, lowq, at, sha) = row?;
-            let on_disk = std::fs::metadata(&dest)
-                .ok()
-                .filter(|m| m.is_file() && !size.is_some_and(|sz| sz > 0 && m.len() as i64 != sz))
-                .map(|m| m.len() as i64);
-            // Only in Hydrus now: still the creator's file.
-            let len = match on_disk {
-                Some(n) => n,
-                None if sha
+            let (site, service, cid, post, _dest, size, lowq, at, sha, present) = row?;
+            // On disk by the library's record; the folder isn't read.
+            let len = match present {
+                true => size.unwrap_or(0),
+                false if sha
                     .as_deref()
                     .is_some_and(|h| crate::hydrus_store::known_in_hydrus(self, h)) =>
                 {
                     size.unwrap_or(0)
                 }
-                None => continue,
+                false => continue,
             };
             let a = acc.entry((site, service, cid)).or_default();
             a.posts.insert(post);
@@ -4508,7 +4611,8 @@ impl Core {
              WHERE p.site = ?1 AND p.service = ?2 AND p.creator_id = ?3",
         )?;
         let mut lib = conn.prepare_cached(
-            "SELECT post_id, dest, size, quality IS NOT NULL FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            "SELECT post_id, dest, size, quality IS NOT NULL FROM library_files
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND missing_at IS NULL",
         )?;
         let mut on_disk: HashMap<String, i64> = HashMap::new();
         let mut seen_dest: HashSet<String> = HashSet::new();
@@ -4560,18 +4664,15 @@ impl Core {
                 if !seen_dest.insert(dest.clone()) {
                     continue;
                 }
-                if let Ok(m) = std::fs::metadata(&dest) {
-                    if m.is_file() && size.is_none_or(|sz| sz <= 0 || m.len() as i64 == sz) {
-                        st.disk_bytes += m.len() as i64;
-                        st.files_on_disk += 1;
-                        if lowq {
-                            // On disk, but the post isn't "fully downloaded" until the original is.
-                            st.lowq_files += 1;
-                            on_disk.entry(post_id).or_default();
-                        } else {
-                            *on_disk.entry(post_id).or_default() += 1;
-                        }
-                    }
+                // On disk by the library's record; the folder isn't read.
+                st.disk_bytes += size.unwrap_or(0).max(0);
+                st.files_on_disk += 1;
+                if lowq {
+                    // On disk, but the post isn't "fully downloaded" until the original is.
+                    st.lowq_files += 1;
+                    on_disk.entry(post_id).or_default();
+                } else {
+                    *on_disk.entry(post_id).or_default() += 1;
                 }
             }
         }
@@ -5567,17 +5668,21 @@ impl Core {
     }
 }
 
-/// A library entry counts only if the file exists (and has the expected size,
-/// when known).
-pub fn library_file_ok(dest: &str, size: Option<i64>) -> bool {
+/// Whether a library file is on disk, looked at now: `Some(true)` it is
+/// (with the expected size, when known), `Some(false)` it's gone or another
+/// size, `None` the drive couldn't say (busy or unreachable), which never
+/// counts as gone.
+pub fn probe_library_file(dest: &str, size: Option<i64>) -> Option<bool> {
     match std::fs::metadata(dest) {
         // An archive deleted after extracting: its folder stands in for it.
-        Ok(m) if m.is_dir() => true,
-        Ok(m) if m.is_file() => match size {
+        Ok(m) if m.is_dir() => Some(true),
+        Ok(m) if m.is_file() => Some(match size {
             Some(sz) if sz > 0 => m.len() as i64 == sz,
             _ => m.len() > 0,
-        },
-        _ => false,
+        }),
+        Ok(_) => Some(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
     }
 }
 

@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -139,6 +139,16 @@ impl Db {
         if version < 14 {
             // v14: version rules' tiers (markers downloaded together).
             add_column_if_missing(&conn, "version_rules", "joined")?;
+        }
+        if version < 15 {
+            // v15: the library is the record of what's on disk, so reading it
+            // never touches the download folder (slow on a NAS).
+            //   missing_at   when the file was found gone (NULL: on disk)
+            //   checked_at   when the file was last looked at on disk
+            //   width, height, duration_ms   read from the file itself
+            for column in ["missing_at", "checked_at", "width", "height", "duration_ms"] {
+                add_typed_column_if_missing(&conn, "library_files", column, "INTEGER")?;
+            }
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
