@@ -441,6 +441,23 @@ export interface HydrusClient {
   fileDomains: string[];
   /** Per tag kind: namespace and tag services, when not the defaults. */
   tagRules: Record<string, TagRule>;
+  /** Other configs, for files from given sites and services. */
+  presets: HydrusPreset[];
+}
+
+/** A client's config for files from some sites and services. */
+export interface HydrusPreset {
+  id: string;
+  name: string;
+  /** Site ids; empty: any site. */
+  sites: string[];
+  /** Services; empty: any service. */
+  services: string[];
+  /** Empty: the default config's. */
+  fileDomains: string[];
+  /** Empty: the default config's. */
+  tagService: string;
+  tagRules: Record<string, TagRule>;
 }
 
 /** How one kind of tag goes to a client. */
@@ -469,6 +486,8 @@ export interface CreatorTags {
   extraTags: string[];
   /** Their `creator:` name in Hydrus, when not the site's (also where their siblings lead). */
   hydrusName: string | null;
+  /** Client id → config id ("default": the client's default config). */
+  presets?: Record<string, string>;
 }
 
 export interface HydrusSettings {

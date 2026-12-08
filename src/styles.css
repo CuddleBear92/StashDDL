@@ -729,3 +729,10 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .post-overlay { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.6); display: flex; justify-content: center; padding: 24px; }
 .post-overlay-panel { position: relative; width: min(1200px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); overflow-y: auto; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
 .post-overlay-close { position: sticky; top: 10px; float: right; margin: 10px 10px 0 0; z-index: 2; }
+
+/* Hydrus client configs (Settings → Hydrus). */
+.hydrus-configs { display: flex; flex-direction: column; gap: 8px; }
+.hydrus-config { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
+.config-sources > summary { cursor: pointer; }
+.config-sources[open] { display: flex; flex-direction: column; gap: 6px; }
+.stack-tight { display: flex; flex-direction: column; gap: 6px; }

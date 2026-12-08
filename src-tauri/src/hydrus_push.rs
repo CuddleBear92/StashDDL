@@ -322,7 +322,12 @@ pub fn tag_rules_changed(
     let Ok(conn) = core.db.conn() else { return };
     for c in &new.clients {
         let before = old.clients.iter().find(|o| o.id == c.id);
-        if before.is_some_and(|o| o.tag_service != c.tag_service || o.tag_rules != c.tag_rules) {
+        if before.is_some_and(|o| {
+            o.tag_service != c.tag_service
+                || o.tag_rules != c.tag_rules
+                || o.file_domains != c.file_domains
+                || o.presets != c.presets
+        }) {
             let _ = conn.execute(
                 "UPDATE hydrus_sync SET meta_version = 0 WHERE client_id = ?1 AND state = 'done'",
                 [&c.id],
@@ -343,6 +348,82 @@ pub struct CreatorTags {
     /// Their name in Hydrus (`creator:<name>`), when not the site's: also
     /// the name their siblings lead to.
     pub hydrus_name: Option<String>,
+    /// Client id -> config id ("default": the client's default config),
+    /// over the configs picked by site and service.
+    pub presets: std::collections::BTreeMap<String, String>,
+}
+
+/// The configs a file goes through in a client: the creator's pick, else
+/// the configs for its site and service (all of them when several fit),
+/// else the default. Each as the client with that config's file domains,
+/// tag service and tag rules.
+pub fn configs_for(c: &HydrusClient, own: &CreatorTags, site: &str, service: &str) -> Vec<HydrusClient> {
+    let base = HydrusClient {
+        presets: Vec::new(),
+        ..c.clone()
+    };
+    let apply = |p: &crate::hydrus::HydrusPreset| {
+        let mut x = base.clone();
+        if !p.file_domains.is_empty() {
+            x.file_domains = p.file_domains.clone();
+        }
+        if !p.tag_service.is_empty() {
+            x.tag_service = p.tag_service.clone();
+        }
+        x.tag_rules = p.tag_rules.clone();
+        x
+    };
+    match own.presets.get(&c.id).map(String::as_str) {
+        Some("default") => return vec![base],
+        Some(id) => {
+            if let Some(p) = c.presets.iter().find(|p| p.id == id) {
+                return vec![apply(p)];
+            }
+        }
+        None => {}
+    }
+    let picked: Vec<HydrusClient> = c
+        .presets
+        .iter()
+        .filter(|p| p.matches(site, service))
+        .map(apply)
+        .collect();
+    if picked.is_empty() {
+        vec![base]
+    } else {
+        picked
+    }
+}
+
+/// Hydrus's own "my files" domain.
+const MY_FILES: &str = "6c6f63616c2066696c6573";
+
+/// The file domains a file goes into: those of all its configs (a config
+/// without any: Hydrus's default, "my files"). Empty: Hydrus's default.
+fn domains_of(configs: &[HydrusClient]) -> Vec<String> {
+    if configs.iter().all(|x| x.file_domains.is_empty()) {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for x in configs {
+        let list: Vec<String> = if x.file_domains.is_empty() {
+            vec![MY_FILES.to_string()]
+        } else {
+            x.file_domains.clone()
+        };
+        for d in list {
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+    }
+    out
+}
+
+/// A row's file domains in this client.
+fn row_domains(core: &Core, c: &HydrusClient, row: &Row) -> Vec<String> {
+    let own = creator_tags(core, &row.site, &row.service, &row.creator_id);
+    domains_of(&configs_for(c, &own, &row.site, &row.service))
 }
 
 pub fn creator_tags(core: &Core, site: &str, service: &str, creator_id: &str) -> CreatorTags {
@@ -350,14 +431,22 @@ pub fn creator_tags(core: &Core, site: &str, service: &str, creator_id: &str) ->
         return CreatorTags::default();
     };
     conn.query_row(
-        "SELECT tag_services, extra_tags, hydrus_name FROM hydrus_creator_tags WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+        "SELECT tag_services, extra_tags, hydrus_name, presets FROM hydrus_creator_tags WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
         params![site, service, creator_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        },
     )
-    .map(|(s, t, n)| CreatorTags {
+    .map(|(s, t, n, p)| CreatorTags {
         tag_services: serde_json::from_str(&s).unwrap_or_default(),
         extra_tags: serde_json::from_str(&t).unwrap_or_default(),
         hydrus_name: n,
+        presets: p.and_then(|p| serde_json::from_str(&p).ok()).unwrap_or_default(),
     })
     .unwrap_or_default()
 }
@@ -372,6 +461,7 @@ pub fn set_creator_tags(
     mut opts: CreatorTags,
 ) -> Result<()> {
     opts.tag_services.retain(|_, v| !v.trim().is_empty());
+    opts.presets.retain(|_, v| !v.trim().is_empty());
     opts.hydrus_name = opts
         .hydrus_name
         .as_deref()
@@ -395,11 +485,11 @@ pub fn set_creator_tags(
             )?;
         } else {
             tx.execute(
-                "INSERT INTO hydrus_creator_tags (site, service, creator_id, tag_services, extra_tags, hydrus_name, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO hydrus_creator_tags (site, service, creator_id, tag_services, extra_tags, hydrus_name, presets, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(site, service, creator_id) DO UPDATE SET tag_services = excluded.tag_services,
                    extra_tags = excluded.extra_tags, hydrus_name = excluded.hydrus_name,
-                   updated_at = excluded.updated_at",
+                   presets = excluded.presets, updated_at = excluded.updated_at",
                 params![
                     s.as_str(),
                     service,
@@ -407,6 +497,7 @@ pub fn set_creator_tags(
                     serde_json::to_string(&opts.tag_services)?,
                     serde_json::to_string(&opts.extra_tags)?,
                     opts.hydrus_name,
+                    serde_json::to_string(&opts.presets)?,
                     now()
                 ],
             )?;
@@ -1226,11 +1317,17 @@ struct Session {
 
 /// Put files Hydrus already has into the client's chosen file domains too
 /// (it ignores ones they're in already).
-async fn into_domains(api: &Api, c: &HydrusClient, session: &mut Session, present: &[String]) {
-    if session.no_domains || c.file_domains.is_empty() || present.is_empty() {
+async fn into_domains(
+    api: &Api,
+    c: &HydrusClient,
+    session: &mut Session,
+    present: &[String],
+    domains: &[String],
+) {
+    if session.no_domains || domains.is_empty() || present.is_empty() {
         return;
     }
-    match api.migrate_files(present, &c.file_domains).await {
+    match api.migrate_files(present, domains).await {
         Ok(()) => {}
         Err(Error::Api {
             status, message, ..
@@ -1324,11 +1421,12 @@ async fn send_one(
     extra: &Extra,
 ) -> Result<&'static str> {
     let path = extra.path.as_deref().unwrap_or(&row.dest);
-    let domains: &[String] = if session.no_domains {
-        &[]
-    } else {
-        &c.file_domains
-    };
+    // The creator's own options: their name in Hydrus, their tag service
+    // and config in this client, and extra tags.
+    let own = creator_tags(core, &row.site, &row.service, &row.creator_id);
+    let configs = configs_for(c, &own, &row.site, &row.service);
+    let all_domains = domains_of(&configs);
+    let domains: &[String] = if session.no_domains { &[] } else { &all_domains };
     let file_name = extra.name.as_deref().unwrap_or(&row.name);
     match known.map(|k| k.state) {
         Some("deleted") | Some("trashed") => return Ok("deleted"),
@@ -1381,9 +1479,6 @@ async fn send_one(
             .flatten(),
         None => None,
     };
-    // The creator's own options: their name in Hydrus, their tag service
-    // in this client, and extra tags.
-    let own = creator_tags(core, &row.site, &row.service, &row.creator_id);
     let name = own
         .hydrus_name
         .clone()
@@ -1397,13 +1492,31 @@ async fn send_one(
     );
     tags.extend(extra.tags.iter().cloned());
     tags.extend(own.extra_tags.iter().map(|t| ("extra", t.clone())));
-    let default_service = own
-        .tag_services
-        .get(&c.id)
-        .filter(|s| !s.is_empty())
-        .map(String::as_str)
-        .unwrap_or(tag_service);
-    let by_service = route_tags(c, &core.hydrus.services(&c.id), default_service, &tags);
+    // Through each config: its tag service (the creator's own one first)
+    // and rules; the default config's tag service is `tag_service`.
+    let known_services = core.hydrus.services(&c.id);
+    let mut by_service: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for cfg in &configs {
+        let cfg_service = if cfg.tag_service == c.tag_service {
+            tag_service.to_string()
+        } else {
+            tag_service_of(core, cfg)
+        };
+        let default_service = own
+            .tag_services
+            .get(&c.id)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or(cfg_service);
+        for (svc, list) in route_tags(cfg, &known_services, &default_service, &tags) {
+            let into = by_service.entry(svc).or_default();
+            for t in list {
+                if !into.contains(&t) {
+                    into.push(t);
+                }
+            }
+        }
+    }
     api.add_tags(sha, &by_service).await?;
 
     let mut urls: Vec<String> = Vec::new();
@@ -1743,7 +1856,21 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
     } else {
         api.modified_times(&present).await.unwrap_or_default()
     };
-    into_domains(&api, c, session, &present).await;
+    // Into each file's domains (they depend on its config).
+    {
+        let mut by_domains: HashMap<Vec<String>, Vec<String>> = HashMap::new();
+        for (row, sha) in &ready {
+            if known.get(sha).is_some_and(|k| k.state == "present") {
+                let list = by_domains.entry(row_domains(core, c, row)).or_default();
+                if !list.contains(sha) {
+                    list.push(sha.clone());
+                }
+            }
+        }
+        for (domains, hashes) in by_domains {
+            into_domains(&api, c, session, &hashes, &domains).await;
+        }
+    }
 
     let mut imported: Vec<String> = Vec::new();
     let mut left = counts(core, &c.id).map(|x| x.0).unwrap_or(0);
@@ -2102,7 +2229,7 @@ async fn send_archive(
         if !session.no_times && !present.is_empty() {
             times.extend(api.modified_times(&present).await.unwrap_or_default());
         }
-        into_domains(api, c, session, &present).await;
+        into_domains(api, c, session, &present, &row_domains(core, c, row)).await;
         known.extend(states.into_iter().map(|s| (s.hash.clone(), s)));
     }
 
@@ -2691,6 +2818,57 @@ pub fn spawn(core: Arc<Core>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configs_follow_site_service_and_creator() {
+        use crate::hydrus::HydrusPreset;
+        let mut c = HydrusClient {
+            id: "h".into(),
+            file_domains: vec!["main".into()],
+            tag_service: "t-main".into(),
+            ..Default::default()
+        };
+        c.presets = vec![
+            HydrusPreset {
+                id: "of".into(),
+                services: vec!["onlyfans".into()],
+                file_domains: vec!["of-files".into()],
+                ..Default::default()
+            },
+            HydrusPreset {
+                id: "cum".into(),
+                sites: vec!["cumst".into()],
+                tag_service: "t-cum".into(),
+                ..Default::default()
+            },
+            HydrusPreset { id: "manual".into(), file_domains: vec!["m".into()], ..Default::default() },
+        ];
+        let own = CreatorTags::default();
+        // Nothing matches: the default config.
+        let x = configs_for(&c, &own, "kemono", "patreon");
+        assert_eq!(x.len(), 1);
+        assert_eq!(domains_of(&x), vec!["main"]);
+        // One matches by service.
+        let x = configs_for(&c, &own, "coomer", "onlyfans");
+        assert_eq!(domains_of(&x), vec!["of-files"]);
+        assert_eq!(x[0].tag_service, "t-main");
+        // Both match: both domains (the second inherits the default's).
+        let x = configs_for(&c, &own, "cumst", "onlyfans");
+        assert_eq!(x.len(), 2);
+        assert_eq!(domains_of(&x), vec!["of-files", "main"]);
+        assert_eq!(x[1].tag_service, "t-cum");
+        // A config with no sites or services is only used when picked.
+        let mut own = CreatorTags::default();
+        own.presets.insert("h".into(), "manual".into());
+        assert_eq!(domains_of(&configs_for(&c, &own, "cumst", "onlyfans")), vec!["m"]);
+        own.presets.insert("h".into(), "default".into());
+        assert_eq!(domains_of(&configs_for(&c, &own, "cumst", "onlyfans")), vec!["main"]);
+        // No domains anywhere: Hydrus's default; one config without: "my files" too.
+        let plain = HydrusClient { presets: vec![HydrusPreset { id: "a".into(), sites: vec!["kemono".into()], file_domains: vec!["d".into()], ..Default::default() }], ..Default::default() };
+        assert!(domains_of(&configs_for(&plain, &CreatorTags::default(), "coomer", "x")).is_empty());
+        let both = HydrusClient { presets: vec![plain.presets[0].clone(), HydrusPreset { id: "b".into(), services: vec!["x".into()], ..Default::default() }], ..Default::default() };
+        assert_eq!(domains_of(&configs_for(&both, &CreatorTags::default(), "kemono", "x")), vec!["d", MY_FILES]);
+    }
 
     #[test]
     fn pages_only_from_names() {

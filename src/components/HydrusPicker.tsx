@@ -179,7 +179,7 @@ export function CreatorHydrusTags({ site, service, creatorId }: { site: SiteId; 
       .hydrusSetCreatorTags(ref(site, service, creatorId), next)
       .then(() => qc.invalidateQueries({ queryKey: key }))
       .catch((e) => notify(String(e), "err"));
-  const set = o.extraTags.length > 0 || Object.keys(o.tagServices).length > 0 || !!o.hydrusName;
+  const set = o.extraTags.length > 0 || Object.keys(o.tagServices).length > 0 || !!o.hydrusName || Object.keys(o.presets ?? {}).length > 0;
   const text = draft ?? o.extraTags.join(", ");
   return (
     <div className="popover-anchor" ref={box}>
@@ -221,8 +221,38 @@ export function CreatorHydrusTags({ site, service, creatorId }: { site: SiteId; 
           {h.clients.map((c) => {
             const local = (status.data?.find((s) => s.id === c.id)?.services ?? []).filter((s) => s.tagService && !s.tagRepository);
             const cur = o.tagServices[c.id] ?? "";
+            const presets = c.presets ?? [];
+            const curPreset = o.presets?.[c.id] ?? "";
+            // Configs that fit this creator's site and service on their own.
+            const auto = presets.filter(
+              (p) => (p.sites.length || p.services.length) && (!p.sites.length || p.sites.includes(site)) && (!p.services.length || p.services.includes(service)),
+            );
             return (
-              <label key={c.id}>
+              <div key={c.id} className="stack-tight">
+              {presets.length > 0 && (
+                <label>
+                  Config in {c.name}
+                  <select
+                    value={curPreset}
+                    onChange={(e) => {
+                      const next = { ...(o.presets ?? {}) };
+                      if (e.target.value) next[c.id] = e.target.value;
+                      else delete next[c.id];
+                      void save({ ...o, presets: next });
+                    }}
+                  >
+                    <option value="">automatic ({auto.length ? auto.map((p) => p.name).join(" + ") : "default config"})</option>
+                    <option value="default">default config</option>
+                    {presets.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                    {curPreset && curPreset !== "default" && !presets.some((p) => p.id === curPreset) && <option value={curPreset}>(removed config)</option>}
+                  </select>
+                </label>
+              )}
+              <label>
                 Tags in {c.name} go to
                 <select
                   value={cur}
@@ -233,7 +263,7 @@ export function CreatorHydrusTags({ site, service, creatorId }: { site: SiteId; 
                     void save({ ...o, tagServices: next });
                   }}
                 >
-                  <option value="">the client's tag service</option>
+                  <option value="">the config's tag service</option>
                   {local.map((s) => (
                     <option key={s.key} value={s.key}>
                       {s.name}
@@ -242,6 +272,7 @@ export function CreatorHydrusTags({ site, service, creatorId }: { site: SiteId; 
                   {cur && !local.some((s) => s.key === cur) && <option value={cur}>(saved service)</option>}
                 </select>
               </label>
+              </div>
             );
           })}
           <p className="muted small">Saved on every site this creator is linked on. Files already in Hydrus get their tags again.</p>

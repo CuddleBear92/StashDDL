@@ -65,6 +65,65 @@ pub struct HydrusClient {
     /// Per tag kind (see `TAG_KINDS`): its namespace and tag services, when
     /// not the defaults.
     pub tag_rules: std::collections::BTreeMap<String, TagRule>,
+    /// Other configs for files from given sites and services (the fields
+    /// above are the default config).
+    pub presets: Vec<HydrusPreset>,
+}
+
+/// A config of a client for files from some sites and services: its own
+/// file domains, tag service and tag rules. A file from several matching
+/// configs goes through all of them (into each one's file domains, its
+/// tags to each one's services).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HydrusPreset {
+    pub id: String,
+    pub name: String,
+    /// Site ids ("cumst"); empty: any site.
+    pub sites: Vec<String>,
+    /// Services ("onlyfans"); empty: any service.
+    pub services: Vec<String>,
+    /// Empty: the default config's.
+    pub file_domains: Vec<String>,
+    /// Empty: the default config's.
+    pub tag_service: String,
+    pub tag_rules: std::collections::BTreeMap<String, TagRule>,
+}
+
+impl HydrusPreset {
+    /// For files from this site and service (a config with neither picked
+    /// is used only when a creator is set to it).
+    pub fn matches(&self, site: &str, service: &str) -> bool {
+        (!self.sites.is_empty() || !self.services.is_empty())
+            && (self.sites.is_empty() || self.sites.iter().any(|s| s == site))
+            && (self.services.is_empty() || self.services.iter().any(|s| s == service))
+    }
+}
+
+/// Known kinds only, namespaces as Hydrus wants them, no empty rules.
+fn normalize_tag_rules(rules: &mut std::collections::BTreeMap<String, TagRule>) {
+    rules.retain(|k, _| tag_kind(k).is_some());
+    for (k, r) in rules.iter_mut() {
+        let kind = tag_kind(k).expect("kept above");
+        r.namespace = r
+            .namespace
+            .as_deref()
+            .map(|n| n.trim().trim_end_matches(':').trim().to_lowercase())
+            .filter(|n| !kind.namespace.is_empty() && !n.is_empty() && n != kind.namespace);
+        if let Some(v) = &mut r.services {
+            let mut seen = std::collections::HashSet::new();
+            v.retain(|s| !s.trim().is_empty() && seen.insert(s.clone()));
+        }
+    }
+    rules.retain(|_, r| r.services.is_some() || r.namespace.is_some());
+}
+
+fn clean_keys(v: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    v.iter()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty() && seen.insert(k.clone()))
+        .collect()
 }
 
 /// How one kind of tag is sent to a client.
@@ -174,6 +233,7 @@ impl Default for HydrusClient {
             storage_roots: Vec::new(),
             file_domains: Vec::new(),
             tag_rules: Default::default(),
+            presets: Vec::new(),
         }
     }
 }
@@ -240,29 +300,22 @@ impl HydrusSettings {
                 .map(|r| r.trim().to_string())
                 .filter(|r| !r.is_empty())
                 .collect();
-            // Known kinds only; namespaces as Hydrus wants them.
-            c.tag_rules.retain(|k, _| tag_kind(k).is_some());
-            for (k, r) in c.tag_rules.iter_mut() {
-                let kind = tag_kind(k).expect("kept above");
-                r.namespace = r
-                    .namespace
-                    .as_deref()
-                    .map(|n| n.trim().trim_end_matches(':').trim().to_lowercase())
-                    .filter(|n| !kind.namespace.is_empty() && !n.is_empty() && n != kind.namespace);
-                if let Some(v) = &mut r.services {
-                    let mut seen = std::collections::HashSet::new();
-                    v.retain(|s| !s.trim().is_empty() && seen.insert(s.clone()));
+            normalize_tag_rules(&mut c.tag_rules);
+            c.file_domains = clean_keys(&c.file_domains);
+            for (j, p) in c.presets.iter_mut().enumerate() {
+                if p.id.trim().is_empty() {
+                    p.id = format!("{}-{}", new_id(i), j + 1);
                 }
+                p.name = p.name.trim().to_string();
+                if p.name.is_empty() {
+                    p.name = format!("Config {}", j + 1);
+                }
+                p.sites = clean_keys(&p.sites);
+                p.services = clean_keys(&p.services);
+                p.file_domains = clean_keys(&p.file_domains);
+                p.tag_service = p.tag_service.trim().to_string();
+                normalize_tag_rules(&mut p.tag_rules);
             }
-            c.tag_rules
-                .retain(|_, r| r.services.is_some() || r.namespace.is_some());
-            let mut seen = std::collections::HashSet::new();
-            c.file_domains = c
-                .file_domains
-                .iter()
-                .map(|k| k.trim().to_string())
-                .filter(|k| !k.is_empty() && seen.insert(k.clone()))
-                .collect();
         }
         let ids: Vec<String> = self.clients.iter().map(|c| c.id.clone()).collect();
         for v in self.site_clients.values_mut() {

@@ -350,8 +350,15 @@ a location you choose.
     and the names it goes by as siblings of one `creator:` name (the site's, or the *Name in
     Hydrus* set on the creator's page), in the `kemono.party_siblings.txt` style, to import under
     tags → manage tag siblings.
-  - **File domains**: when Hydrus has more than one local file domain, each client can choose
-    which ones files go into.
+  - **File domains**: each client lists Hydrus's local file domains (read from Hydrus) to choose
+    which ones files go into; none ticked is Hydrus's default, "my files". Files Hydrus already
+    has are added to them too.
+  - **Configs**: besides its default settings, a client can have configs, each with its own file
+    domains, tag service and tag kinds, used for files from the sites and services you tick (e.g.
+    Cum.st, or onlyfans and fansly on any site). A file that fits several configs goes through all
+    of them: into all their file domains, with its tags in all their tag services. A config with
+    no sites or services ticked is only used by creators set to it. On a creator's page, *Hydrus
+    tags ▾* sets the creator to a config (or the default one) instead of picking by site.
   - **Finding what Hydrus has**: *Find files it has* looks up files of known posts that aren't
     downloaded (by hash, else by URL), and counts the ones Hydrus has as downloaded.
   - **Archives**: zip, 7z and rar files are extracted (with the password from the post or the

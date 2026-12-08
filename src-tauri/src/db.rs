@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -149,6 +149,11 @@ impl Db {
             for column in ["missing_at", "checked_at", "width", "height", "duration_ms"] {
                 add_typed_column_if_missing(&conn, "library_files", column, "INTEGER")?;
             }
+        }
+        if version < 16 {
+            // v16: a creator's Hydrus config per client ({client id: config
+            // id}, "default" for the client's default config).
+            add_column_if_missing(&conn, "hydrus_creator_tags", "presets")?;
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
