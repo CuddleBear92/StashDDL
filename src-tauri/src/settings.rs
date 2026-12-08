@@ -27,7 +27,8 @@ pub struct Settings {
     /// Write a `post.json` with title, text and metadata next to each post's files.
     pub write_metadata: bool,
     /// How dates are shown in the app: system | iso | dmy-dot | dmy-slash |
-    /// mdy | mon-d-y | d-mon-y.
+    /// mdy | mon-d-y | d-mon-y. Display only: folder and file names keep
+    /// `{date}` as YYYY-MM-DD.
     pub date_format: String,
     pub max_concurrent_downloads: usize,
     pub paused: bool,

@@ -93,6 +93,9 @@ fn post_title_inner(post: &Post) -> String {
     }
 }
 
+/// `{date}`, `{year}`, `{month}` of folder and file names: always
+/// YYYY-MM-DD (UTC), whatever date format the app shows dates in, so folders
+/// sort by date and never move when that setting changes.
 fn date_parts(ts: i64) -> (String, String, String) {
     match chrono::DateTime::from_timestamp(ts, 0).filter(|_| ts > 0) {
         Some(d) => (
@@ -295,5 +298,18 @@ pub(crate) mod tests {
             ..s
         };
         assert_eq!(file_name(&s2, &post(), &f, 0, 3), "image.PNG");
+    }
+}
+
+#[cfg(test)]
+mod date_tests {
+    #[test]
+    fn folder_dates_are_always_iso() {
+        // 2025-12-06 10:00 UTC
+        assert_eq!(
+            super::date_parts(1_765_015_200),
+            ("2025-12-06".to_string(), "2025".to_string(), "12".to_string())
+        );
+        assert_eq!(super::date_parts(0).0, "undated");
     }
 }

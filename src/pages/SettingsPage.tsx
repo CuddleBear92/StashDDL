@@ -384,7 +384,7 @@ export function SettingsPage() {
       <section className="card">
         <h2>Display</h2>
         <label>
-          Date format <span className="muted small">for every date in the app</span>
+          Date format <span className="muted small">for every date shown in the app (folder names always use YYYY-MM-DD)</span>
           <select value={s.dateFormat ?? "system"} onChange={(e) => set("dateFormat", e.target.value as DateFormat)}>
             {DATE_FORMATS.map(([k, label]) => (
               <option key={k} value={k}>
