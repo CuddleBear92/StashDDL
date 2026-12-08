@@ -28,6 +28,8 @@ export interface ViewerItem {
   hydrusOnly?: boolean;
   /** Only Hydrus has it and it can't be read now: shown from the site instead. */
   unreachable?: boolean;
+  /** Lower-quality streams of a remote file, best first (cum.st variants). */
+  alternates?: { url: string; label: string }[];
   /** The post it's in (a remote file): another site's copy is used if it won't load. */
   origin?: { site: SiteId; service: string; creatorId: string; postId: string; sha256?: string | null };
 }
@@ -130,7 +132,8 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   // the post on the creator's other sites (by SHA-256) and shown from there.
   const [failed, setFailed] = useState<Record<string, true>>({});
   const own = resolve ? (media.data ?? null) : (f?.src ?? null);
-  const lookElsewhere = !!f && f.localId == null && !!f.origin && !!own && !!failed[own];
+  const ownFailed = !!f && f.localId == null && !!own && !!failed[own];
+  const lookElsewhere = ownFailed && !!f.origin;
   const elsewhere = useQuery({
     queryKey: ["fileElsewhere", f?.src],
     queryFn: () => api.fileElsewhere(f!.origin!, f!.src),
@@ -138,8 +141,12 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
     staleTime: 30 * 60_000,
     retry: false,
   });
-  const alt = lookElsewhere ? (elsewhere.data ?? null) : null;
-  const src = alt ? alt.url : own;
+  // Then: the same file on another site; then the site's lower-quality
+  // streams (cum.st video variants), best first.
+  const found = lookElsewhere ? (elsewhere.data ?? null) : null;
+  const alt = found && !failed[found.url] ? found : null;
+  const lower = ownFailed && !alt && !elsewhere.isFetching ? (f.alternates ?? []).find((a) => !failed[a.url]) ?? null : null;
+  const src = alt ? alt.url : lower ? lower.url : found && failed[found.url] ? found.url : own;
   const broken = !!src && !!failed[src];
   const fail = (url: string | null) => url && setFailed((m) => (m[url] ? m : { ...m, [url]: true }));
   // A video that announces itself but never sends anything (cum.st has
@@ -263,15 +270,11 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         ) : (
           <div className="muted">This file type can't be previewed. {f.localId != null && "Use “Open” to view it."}</div>
         )}
-        {f.origin && f.localId == null && (lookElsewhere || broken) && (
+        {ownFailed && (elsewhere.isFetching || broken || (!alt && !lower)) && (
           <div className="viewer-note" onClick={(e) => e.stopPropagation()}>
             {elsewhere.isFetching
               ? "This file won't load from the site; looking for it on the creator's other sites…"
-              : alt && broken
-                ? `This file won't load from the site or from ${SITE_LABELS[alt.site]}.`
-                : alt
-                  ? null
-                  : "This file won't load from the site, and none of the creator's other sites has it."}
+              : `This file won't load from the site${found ? ` or from ${SITE_LABELS[found.site]}` : f.origin ? ", none of the creator's other sites has it" : ""}${f.alternates?.length ? ", and neither do its lower-quality versions" : ""}.`}
           </div>
         )}
       </div>
@@ -296,6 +299,11 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           {alt && (
             <span className="badge" title={`The site's copy won't load: shown from ${SITE_LABELS[alt.site]} (the same file)`}>
               from {SITE_LABELS[alt.site]}
+            </span>
+          )}
+          {lower && !broken && (
+            <span className="badge warn" title="The original won't load (here or on the creator's other sites): playing a lower-quality version">
+              {lower.label} · lower quality
             </span>
           )}
           {f.unreachable ? (

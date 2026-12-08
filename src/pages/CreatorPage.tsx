@@ -161,6 +161,9 @@ export function CreatorPage() {
   const tagInfo = tags.data?.find((t) => t.tag === tag);
   const shown = downloadedOnly
     ? libItems
+        // Posts on disk only as lower-quality stand-ins are listed under
+        // "Not downloaded" instead.
+        .filter((lp) => lp.state?.state !== "lowq")
         .map((lp) => lp.post)
         .filter((p) => !info?.hasDms || isDm(p.id) === dms)
         // The site filters the online list; downloaded posts are filtered here.
@@ -181,7 +184,8 @@ export function CreatorPage() {
   const listed = notDownloaded
     ? shown.slice(0, checked).filter((p) => {
         const st = onlineStates.get(p.id);
-        return !isTextOnly(p) && (!st || (st.done === 0 && st.queued === 0));
+        // Lower-quality stand-ins only: the originals are still missing.
+        return !isTextOnly(p) && (!st || st.state === "lowq" || (st.done === 0 && st.queued === 0));
       })
     : hideText && !downloadedOnly
       ? shown.filter((p) => !isTextOnly(p))
@@ -401,7 +405,11 @@ export function CreatorPage() {
             <option value="text">Text only</option>
           </select>
         )}
-        <div className="segmented" role="group" title="Filter by what's on disk">
+        <div
+          className="segmented"
+          role="group"
+          title="Filter by what's on disk. Posts that only have lower-quality stand-ins (the original failed) count as not downloaded."
+        >
           {(
             [
               ["", "All"],

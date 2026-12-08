@@ -51,6 +51,8 @@ export interface MediaFile {
   width: number | null;
   height: number | null;
   durationMs: number | null;
+  /** Lower-quality versions, best first (cum.st video variants). */
+  alternates?: { url: string; label: string; size: number | null }[];
 }
 
 export interface Post {

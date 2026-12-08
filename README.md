@@ -161,7 +161,8 @@ a location you choose.
   Files not yet downloaded stream from the site. If the site's copy won't load (an error, or a video
   that never starts within 15 seconds, like cum.st files stored empty), the viewer looks for the same
   file (by SHA-256) in the same post on the creator's other enabled sites and plays it from there,
-  marked "from Coomer" and so on. The viewer can also open a file in your default app or show it in
+  marked "from Coomer" and so on. Failing that, it plays the site's lower-quality versions (cum.st's
+  720p/240p streams), marked "lower quality". The viewer can also open a file in your default app or show it in
   its folder.
 - **Downloaded page**: everything on disk, followed or not. A **Creators** view (the browse grid
   with banners, plus posts, files and size downloaded per creator, sortable by recent, size, files or
