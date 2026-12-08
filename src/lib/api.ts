@@ -108,6 +108,8 @@ export interface PostEmbed {
 export interface SkippedFile {
   url: string;
   reason: string;
+  /** Skipped by a twin rule (with merge): the other version's URL. */
+  twin?: string;
 }
 
 /** Per-creator choices. */
@@ -680,6 +682,8 @@ export interface FileRule {
   regex: boolean;
   /** Only when the post also has the same file without this word. */
   twin: boolean;
+  /** With twin: skipped files whose twins are one file are one file too. */
+  merge: boolean;
 }
 
 export interface RuleFile {

@@ -18,11 +18,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::sites::{MediaFile, MediaKind};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SkippedFile {
     pub url: String,
     pub reason: String,
+    /// For a file a twin rule skipped (with "merge" on): the other
+    /// version's URL. Skipped files whose twins are one file (the same
+    /// file on two hosts) are shown as one file too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twin: Option<String>,
 }
 
 static RES: LazyLock<Regex> = LazyLock::new(|| {
@@ -113,6 +118,7 @@ pub fn skipped(files: &[MediaFile], lower_res: bool, preview_gifs: bool) -> Vec<
                         "Lower resolution: the same video is here in {best_label} (“{}”)",
                         best.name
                     ),
+                    twin: None,
                 });
             }
         }
@@ -128,6 +134,7 @@ pub fn skipped(files: &[MediaFile], lower_res: bool, preview_gifs: bool) -> Vec<
                 out.push(SkippedFile {
                     url: f.url.clone(),
                     reason: "Preview GIF (skipped for this creator; downloaded if the video fails)".into(),
+                    twin: None,
                 });
             }
         }

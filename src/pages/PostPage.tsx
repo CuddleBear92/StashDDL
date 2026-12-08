@@ -61,6 +61,7 @@ function groupFiles(
   files: MediaFile[],
   localByUrl: Map<string, LocalFile>,
   skipped: Map<string, string>,
+  twins: Map<string, string> = new Map(),
 ): { wanted: FileGroup[]; skippedGroups: FileGroup[] } {
   const lists: MediaFile[][] = [];
   const byKey = new Map<string, number>();
@@ -74,6 +75,28 @@ function groupFiles(
     lists[i].push(f);
     for (const k of keys) if (!byKey.has(k)) byKey.set(k, i);
   }
+  // Files a twin rule skipped (never downloaded, so nothing proves two are
+  // the same): when their twins are one file on two hosts, they are too.
+  // E.g. "Scene (Black).mp4" on MEGA and on Drive, next to "Scene (White)"
+  // on both, which was downloaded and found identical.
+  const listOf = new Map<string, number>();
+  lists.forEach((list, i) => list.forEach((f) => listOf.set(f.url, i)));
+  const byTwin = new Map<string, number>();
+  for (let i = 0; i < lists.length; i++) {
+    const list = lists[i];
+    if (list.length !== 1) continue;
+    const twin = twins.get(list[0].url);
+    const at = twin ? listOf.get(twin) : undefined;
+    if (at === undefined || lists[at].length < 2) continue;
+    const key = `${at}|${skipped.get(list[0].url)}`;
+    const into = byTwin.get(key);
+    if (into === undefined) byTwin.set(key, i);
+    else {
+      lists[into].push(list[0]);
+      lists[i] = [];
+    }
+  }
+  for (let i = lists.length - 1; i >= 0; i--) if (!lists[i].length) lists.splice(i, 1);
   const rank = (f: MediaFile) =>
     (skipped.has(f.url) ? 4 : 0) + (MADE_UP_NAMES.has(externalHost(f.url) ?? "") ? 2 : 0) + (externalHost(f.url) ? 1 : 0);
   const groups = lists.map((list): FileGroup => {
@@ -235,12 +258,13 @@ export function PostPage() {
     return m;
   }, [local.data, post.data?.files]);
   const skipped = useMemo(() => new Map((p?.skipped ?? []).map((x) => [x.url, x.reason])), [p]);
+  const twins = useMemo(() => new Map((p?.skipped ?? []).filter((x) => x.twin).map((x) => [x.url, x.twin!])), [p]);
   const deletedFiles = (p?.skipped ?? []).filter((x) => x.reason === DELETED).length;
   // One entry per file (copies from several sources merged), wanted files
   // first by name, then the skipped ones (their own row).
   const { wanted, skippedGroups } = useMemo(
-    () => groupFiles(p?.files ?? [], localByUrl, skipped),
-    [p?.files, localByUrl, skipped],
+    () => groupFiles(p?.files ?? [], localByUrl, skipped, twins),
+    [p?.files, localByUrl, skipped, twins],
   );
   const ordered = [...wanted, ...skippedGroups];
   // Skipped files (even if already on disk): Prev/Next in the viewer pass
@@ -440,7 +464,8 @@ export function PostPage() {
     if (!q) return [];
     const locals = new Map((aheadLocal.data ?? []).filter((l) => !l.quality).map((l) => [l.url, l]));
     const skips = new Map((q.skipped ?? []).map((x) => [x.url, x.reason]));
-    return groupFiles(q.files, locals, skips)
+    const twinsAhead = new Map((q.skipped ?? []).filter((x) => x.twin).map((x) => [x.url, x.twin!]));
+    return groupFiles(q.files, locals, skips, twinsAhead)
       .wanted.filter((g) => inViewer(g.file.kind))
       .map((g): ViewerItem => (g.local ? { src: localSrc(g.local.id), name: g.file.name, kind: g.file.kind, localId: g.local.id } : { src: g.file.url, name: g.file.name, kind: g.file.kind }));
   }, [aheadPost.data, aheadLocal.data]);

@@ -83,7 +83,9 @@ a location you choose.
   "Alternative.mp4"); tick `.*` for a regular expression instead. Tick *twin* and a line only applies
   when the post also has the same file without that word: `black` skips
   "bellacomm_black_post.jpg" only next to "bellacomm_white_post.jpg" (or any name that differs by one
-  word), so posts with just one version keep it. Keep lines win over the built-in skips (preview
+  word), so posts with just one version keep it. With *merge* (on by default), skipped files whose twins
+  turned out to be one file (the same video on MEGA and Drive) are shown and counted as one file
+  too, since nothing is downloaded to prove they're the same. Keep lines win over the built-in skips (preview
   GIFs, RedGifs copies, lower resolutions), which sit at the bottom of the same list.
   Rules apply to every download (post, Download all, automatic checks) and to the creator on every
   linked site, and saving them removes skipped files still waiting in the queue. While editing, a

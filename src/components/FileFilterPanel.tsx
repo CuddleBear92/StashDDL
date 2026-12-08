@@ -18,7 +18,7 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
-const blank = (keep = false): FileRule => ({ keep, text: "", regex: false, twin: true });
+const blank = (keep = false): FileRule => ({ keep, text: "", regex: false, twin: true, merge: true });
 const usable = (rules: FileRule[]) => rules.filter((r) => r.text.trim());
 type Built = { gifs: boolean; redgifs: boolean };
 
@@ -299,6 +299,15 @@ function RuleFlags({ rule, onChange }: { rule: FileRule; onChange: (p: Partial<F
         <input type="checkbox" checked={rule.twin} onChange={(e) => onChange({ twin: e.target.checked })} />
         twin
       </label>
+      {rule.twin && !rule.keep && (
+        <label
+          className="version-join small"
+          title="Skipped files whose twins are one file (the same file on two hosts, e.g. MEGA and Drive) are shown and counted as one file too"
+        >
+          <input type="checkbox" checked={rule.merge ?? true} onChange={(e) => onChange({ merge: e.target.checked })} />
+          merge
+        </label>
+      )}
     </>
   );
 }

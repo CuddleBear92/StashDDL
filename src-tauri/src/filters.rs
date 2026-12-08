@@ -61,6 +61,14 @@ pub struct FileRule {
     /// Only when the post also has the same file without this word.
     #[serde(default)]
     pub twin: bool,
+    /// With `twin`: files it skips whose twins are one file (the same file
+    /// on two hosts) are one file too.
+    #[serde(default = "yes")]
+    pub merge: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A rule ready to match: the expression and which group is the hit.
@@ -100,7 +108,7 @@ fn parse_stored(p: &str) -> Vec<FileRule> {
     match p.strip_prefix(STORED) {
         Some(json) => serde_json::from_str(json).unwrap_or_default(),
         // Before rules: one expression, skipping every file it matched.
-        None => vec![FileRule { keep: false, text: p.to_string(), regex: true, twin: false }],
+        None => vec![FileRule { keep: false, text: p.to_string(), regex: true, twin: false, merge: true }],
     }
 }
 
@@ -117,6 +125,9 @@ pub struct Verdict {
     pub label: Option<String>,
     /// For a twin rule: the other version's name.
     pub twin: Option<String>,
+    /// ... and its index among the post's files.
+    #[serde(skip)]
+    pub twin_at: Option<usize>,
 }
 
 /// Where a rule matches a file: in its name, or else in the text of the
@@ -217,18 +228,23 @@ pub fn judge(
             for (r, (rule, _)) in rules.iter().enumerate() {
                 let Some((hit, label)) = &hits[i][r] else { continue };
                 let mut twin = None;
+                let mut twin_at = None;
                 if rule.twin {
                     let text = label.as_deref().unwrap_or(name);
                     let key = twin_key(&without(text, *hit));
                     let found = (!key.is_empty())
                         .then(|| {
                             (0..files.len()).find(|&j| {
-                                j != i && keys[j].iter().any(|(kr, k)| *kr != Some(r) && *k == key)
+                                // The other version: without this line's word.
+                                j != i
+                                    && hits[j][r].is_none()
+                                    && keys[j].iter().any(|(kr, k)| *kr != Some(r) && *k == key)
                             })
                         })
                         .flatten();
                     let Some(j) = found else { continue };
                     twin = Some(files[j].0.to_string());
+                    twin_at = Some(j);
                 }
                 return Some(Verdict {
                     rule: r,
@@ -236,6 +252,7 @@ pub fn judge(
                     hit: *hit,
                     label: label.clone(),
                     twin,
+                    twin_at,
                 });
             }
             None
@@ -408,9 +425,14 @@ impl Core {
             if v.keep {
                 keep.push(f.url.clone());
             } else {
+                let rule = &rules[v.rule].0;
                 skip.push(crate::variants::SkippedFile {
                     url: f.url.clone(),
-                    reason: skip_reason(&rules[v.rule].0, &v),
+                    reason: skip_reason(rule, &v),
+                    twin: v
+                        .twin_at
+                        .filter(|_| rule.merge)
+                        .map(|j| post.files[j].url.clone()),
                 });
             }
         }
@@ -818,7 +840,7 @@ mod tests {
     use super::*;
 
     fn rule(keep: bool, text: &str, twin: bool) -> FileRule {
-        FileRule { keep, text: text.into(), regex: false, twin }
+        FileRule { keep, text: text.into(), regex: false, twin, merge: true }
     }
 
     fn run(rules: &[FileRule], names: &[&str]) -> Vec<Option<(usize, bool)>> {
@@ -869,6 +891,16 @@ mod tests {
             vec![Some((0, false)), None, None]
         );
         assert_eq!(run(&r, &["solo_black_post.jpg", "other.jpg"]), vec![None, None]);
+        // The same pair on two hosts: each black copy pairs with a white
+        // one, never with the other black copy.
+        let rules = compile_all(&[rule(false, "black", true)]).unwrap();
+        let names = ["Scene (Black).mp4", "Scene (Black).mp4", "Scene (White).mp4", "Scene (White).mp4"];
+        let files: Vec<(&str, Option<&String>)> = names.iter().map(|n| (*n, None)).collect();
+        let v = judge(&rules, &files);
+        for i in 0..2 {
+            assert!(v[i].as_ref().unwrap().twin_at.is_some_and(|j| j >= 2), "{:?}", v[i]);
+        }
+        assert!(v[2].is_none() && v[3].is_none());
         // Two race versions, each named: the other line's word counts too.
         let r = [rule(false, "orc", true), rule(true, "human", false)];
         assert_eq!(
@@ -881,7 +913,7 @@ mod tests {
     fn old_expressions_become_one_skip_line() {
         assert_eq!(
             parse_stored(r"(?i)\balt\b"),
-            vec![FileRule { keep: false, text: r"(?i)\balt\b".into(), regex: true, twin: false }]
+            vec![FileRule { keep: false, text: r"(?i)\balt\b".into(), regex: true, twin: false, merge: true }]
         );
         let stored = format!("{STORED}{}", serde_json::to_string(&[rule(true, "x", true)]).unwrap());
         assert_eq!(parse_stored(&stored), vec![rule(true, "x", true)]);

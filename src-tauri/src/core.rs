@@ -2410,6 +2410,7 @@ impl Core {
                     out.push(crate::variants::SkippedFile {
                         url,
                         reason: REDGIFS_COPY.into(),
+                        twin: None,
                     });
                 }
             }
@@ -2422,6 +2423,7 @@ impl Core {
                     out.push(crate::variants::SkippedFile {
                         url: f.url.clone(),
                         reason: crate::sources::SOURCE_OFF.into(),
+                        twin: None,
                     });
                 }
             }
@@ -2457,6 +2459,7 @@ impl Core {
                     out.push(crate::variants::SkippedFile {
                         url: f.url.clone(),
                         reason: "deleted by you".into(),
+                        twin: None,
                     });
                 }
             }
@@ -6132,6 +6135,7 @@ mod favorites_tests {
             text: text.into(),
             regex: false,
             twin,
+            merge: true,
         };
         core.set_creator_filter(
             SiteId::Pawchive,

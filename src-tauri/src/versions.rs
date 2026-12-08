@@ -921,6 +921,7 @@ impl Core {
             .map(|f| crate::variants::SkippedFile {
                 url: f.url.clone(),
                 reason: format!("{LOWER_VERSION} “{title}”"),
+                twin: None,
             })
             .collect()
     }
