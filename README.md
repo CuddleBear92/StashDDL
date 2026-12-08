@@ -97,7 +97,10 @@ a location you choose.
   *4K 120FPS = 4K 60FPS › 1080p › WIP Preview* downloads both 4K versions). The window defaults to a
   week, for creators who post a preview days before the release. A preview groups the creator's stored posts into versions before you save, and
   *Delete N lower-version files on disk* removes lower versions whose better version is on disk
-  too. The rule applies on every linked site.
+  too. The rule applies on every linked site. In the preview, click a post to see it over the page
+  (your unsaved rule stays as it is; Esc or Backspace closes it), middle-click to open it on its
+  site, filter it by title, and use a line's 👁 to highlight the posts that line matches. The preview
+  updates a second after you stop typing.
   - **Suggestions**: rules are suggested, never applied on their own. StashDDL finds markers in a
     creator's titles and tries the rules you saved for other creators (so *HD › SD* set up once is
     offered for the next creator who does the same). This runs on the creator page when it opens,

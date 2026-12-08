@@ -3,9 +3,8 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Link } from "react-router-dom";
 import { api, type SiteId, type Settings } from "../lib/api";
-import { postPath } from "../lib/site";
+import { PostOverlay, type OverlayPost } from "./PostOverlay";
 import { notify } from "./Toasts";
 
 type Set = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
@@ -61,6 +60,7 @@ export function UnsupportedHostsCard({ s, set }: { s: Settings; set: Set }) {
   const hosts = useQuery({ queryKey: ["unsupportedHosts"], queryFn: api.unsupportedHosts });
   const scan = useQuery({ queryKey: ["linkScanStatus"], queryFn: api.linkScanStatus, refetchInterval: 10_000 });
   const [open, setOpen] = useState<string | null>(null);
+  const [preview, setPreview] = useState<OverlayPost | null>(null);
   const [showIgnored, setShowIgnored] = useState(false);
   const [adding, setAdding] = useState("");
   // Hosts ignored since the last save are hidden right away.
@@ -155,9 +155,13 @@ export function UnsupportedHostsCard({ s, set }: { s: Settings; set: Set }) {
                 <ul className="link-host-examples small">
                   {h.examples.map((e) => (
                     <li key={`${e.site}/${e.service}/${e.creatorId}/${e.postId}`}>
-                      <Link to={postPath(e.site as SiteId, e.service, e.creatorId, e.postId)}>
+                      <button
+                        className="link-btn"
+                        title="Preview the post"
+                        onClick={() => setPreview({ site: e.site as SiteId, service: e.service, creatorId: e.creatorId, postId: e.postId })}
+                      >
                         {e.site} · {e.service} · post {e.postId}
-                      </Link>{" "}
+                      </button>{" "}
                       <button className="link-btn muted" onClick={() => openUrl(e.link)} title={e.link}>
                         {e.link.length > 80 ? `${e.link.slice(0, 80)}…` : e.link}
                       </button>
@@ -203,6 +207,7 @@ export function UnsupportedHostsCard({ s, set }: { s: Settings; set: Set }) {
           </>
         )}
       </div>
+      {preview && <PostOverlay post={preview} onClose={() => setPreview(null)} />}
     </section>
   );
 }

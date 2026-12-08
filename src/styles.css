@@ -681,7 +681,12 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .versions-candidates { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .version-groups { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow-y: auto; }
 .version-group { border: 1px solid var(--line); border-radius: 8px; padding: 4px; display: flex; flex-direction: column; gap: 2px; }
-.version-post { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; color: inherit; text-decoration: none; font-size: 13px; }
+.version-post { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; color: inherit; text-decoration: none; font-size: 13px; width: 100%; background: none; border: 0; text-align: left; cursor: pointer; font-family: inherit; }
+/* Hovering a line shows its whole title. */
+.version-post:hover .version-title { white-space: normal; overflow: visible; }
+.version-post.spot { background: color-mix(in srgb, var(--accent) 22%, transparent); outline: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); }
+.version-group.spot { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.icon-btn.active { color: var(--accent); }
 .version-post:hover { background: var(--bg-2); }
 .version-post.skipped { opacity: .6; }
 .version-post.skipped .ellipsis { text-decoration: line-through; }
@@ -719,3 +724,8 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent); }
   50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 0%, transparent); }
 }
+
+/* A post shown over the current page (PostOverlay). */
+.post-overlay { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.6); display: flex; justify-content: center; padding: 24px; }
+.post-overlay-panel { position: relative; width: min(1200px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); overflow-y: auto; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+.post-overlay-close { position: sticky; top: 10px; float: right; margin: 10px 10px 0 0; z-index: 2; }

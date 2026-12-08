@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type SiteId, type VersionPost, type VersionRule, type VersionSuggestion } from "../lib/api";
 import { ask } from "../lib/ask";
 import { formatBytes, formatDate } from "../lib/media";
-import { SITE_LABELS } from "../lib/site";
+import { SITE_LABELS, postPath, siteUrl, useSites } from "../lib/site";
+import { PostOverlay, type OverlayPost } from "./PostOverlay";
 import { Thumb } from "./Thumb";
 import { notify } from "./Toasts";
 
@@ -87,7 +88,9 @@ export function VersionsPanel({
   const rule: VersionRule = draft ?? start ?? { markers: [], windowHours: 168 };
   const set = (p: Partial<VersionRule>) => setDraft({ ...rule, ...p });
   const valid = rule.markers.filter((m) => m.trim() || m === "").length >= 2;
-  const debounced = useDebounced(rule, 350);
+  // The preview is worked out again a second after the last change, so
+  // typing a marker isn't held up.
+  const debounced = useDebounced(rule, 1000);
   const preview = useQuery({
     queryKey: ["versionPreview", site, service, creatorId, debounced],
     queryFn: () => api.versionPreview(r, debounced),
@@ -146,6 +149,12 @@ export function VersionsPanel({
     addInput.current?.focus();
   };
   const hasPlain = rule.markers.includes("");
+  // A rule line whose posts are highlighted below, a title filter for the
+  // preview, and the post shown over the page.
+  const [spot, setSpot] = useState<string | null>(null);
+  const [titleQ, setTitleQ] = useState("");
+  const [opened, setOpened] = useState<OverlayPost | null>(null);
+  const groupsRef = useRef<HTMLDivElement>(null);
 
   const p = preview.data;
   const changed = !sameRule(rule, saved.data) && rule.markers.length > 0;
@@ -174,7 +183,7 @@ export function VersionsPanel({
           <div className="muted small">Best first. Drag to reorder.</div>
           {rule.markers.map((m, i) => (
             <div
-              key={`${i}:${m}`}
+              key={i}
               data-version-line={i}
               className={`version-line${dragging === i ? " dragging" : ""}${over === i && dragging !== null && dragging !== i ? " drop-target" : ""}`}
               // Pointer dragging (HTML5 drag and drop is off in the Windows
@@ -238,6 +247,22 @@ export function VersionsPanel({
                   same tier
                 </label>
               )}
+              <button
+                className={`icon-btn small${spot === m ? " active" : ""}`}
+                title="Show the posts this line matches in the preview below"
+                disabled={!p || stale}
+                onClick={() => {
+                  const next = spot === m ? null : m;
+                  setSpot(next);
+                  if (next == null) return;
+                  // After the highlight is drawn: to the first post it matches.
+                  requestAnimationFrame(() =>
+                    groupsRef.current?.querySelector(".version-post.spot")?.scrollIntoView({ block: "center", behavior: "smooth" }),
+                  );
+                }}
+              >
+                👁
+              </button>
               <button className="icon-btn small" title="Move up" disabled={i === 0} onClick={() => move(i, i - 1)}>
                 ↑
               </button>
@@ -379,15 +404,24 @@ export function VersionsPanel({
               </button>
             </div>
           )}
-          <div className={`version-groups${stale ? " dim" : ""}`}>
-            {p.groups.map((g) => (
-              <div key={g.map((x) => x.postId).join(",")} className="version-group">
-                {g.map((v) => (
-                  <VersionRow key={v.postId} v={v} multiSite={p.sites.length > 1} />
-                ))}
-              </div>
-            ))}
+          <div className="row gap">
+            <input
+              className="grow"
+              placeholder="Filter the preview by title"
+              value={titleQ}
+              onChange={(e) => setTitleQ(e.target.value)}
+              spellCheck={false}
+            />
+            {titleQ && (
+              <button className="btn ghost small" onClick={() => setTitleQ("")}>
+                Clear
+              </button>
+            )}
           </div>
+          <div ref={groupsRef} className={`version-groups${stale ? " dim" : ""}`}>
+            <VersionGroups groups={p.groups} multiSite={p.sites.length > 1} titleQ={titleQ} spot={spot} onOpen={setOpened} />
+          </div>
+          {opened && <PostOverlay post={opened} onClose={() => setOpened(null)} />}
           {p.groupCount > p.groups.length && <div className="muted small">Showing the newest {p.groups.length} of {p.groupCount.toLocaleString()}.</div>}
           {p.groupCount === 0 && <div className="muted small">No versions found with these markers.</div>}
         </>
@@ -396,16 +430,78 @@ export function VersionsPanel({
   );
 }
 
-function VersionRow({ v, multiSite }: { v: VersionPost; multiSite: boolean }) {
+/**
+ * The preview's groups, filtered by title, with the posts of one rule line
+ * highlighted. Drawn again only when those change, not on every key press.
+ */
+const VersionGroups = memo(function VersionGroups({
+  groups,
+  multiSite,
+  titleQ,
+  spot,
+  onOpen,
+}: {
+  groups: VersionPost[][];
+  multiSite: boolean;
+  titleQ: string;
+  spot: string | null;
+  onOpen: (p: OverlayPost) => void;
+}) {
+  const sites = useSites();
+  const shown = useMemo(() => {
+    const words = splitWords(titleQ);
+    return words.length ? groups.filter((g) => g.some((v) => words.every((w) => v.title.toLowerCase().includes(w)))) : groups;
+  }, [groups, titleQ]);
+  const onSite = (v: VersionPost) => {
+    const info = sites.data?.find((s) => s.id === v.site);
+    void openUrl(siteUrl(info, postPath(v.site, v.service, v.creatorId, v.postId)));
+  };
   return (
-    <Link
-      className={`version-post${v.kept ? " kept" : " skipped"}`}
-      to={`/p/${v.site}/${v.service}/${encodeURIComponent(v.creatorId)}/${encodeURIComponent(v.postId)}`}
-      title={v.note ?? (v.kept ? "Downloaded" : "Skipped: a better version is downloaded")}
+    <>
+      {shown.map((g) => (
+        <div key={g.map((x) => x.postId).join(",")} className={`version-group${spot != null && g.some((v) => v.marker === spot) ? " spot" : ""}`}>
+          {g.map((v) => (
+            <VersionRow key={v.postId} v={v} multiSite={multiSite} spot={spot != null && v.marker === spot} onOpen={onOpen} onSite={onSite} />
+          ))}
+        </div>
+      ))}
+      {shown.length === 0 && groups.length > 0 && <div className="muted small">No titles match the filter.</div>}
+    </>
+  );
+});
+
+const splitWords = (q: string) => q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+function VersionRow({
+  v,
+  multiSite,
+  spot,
+  onOpen,
+  onSite,
+}: {
+  v: VersionPost;
+  multiSite: boolean;
+  spot: boolean;
+  onOpen: (p: OverlayPost) => void;
+  onSite: (v: VersionPost) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`version-post${v.kept ? " kept" : " skipped"}${spot ? " spot" : ""}`}
+      onClick={() => onOpen(v)}
+      // Middle click: the post on its site, in the web browser.
+      onAuxClick={(e) => {
+        if (e.button !== 1) return;
+        e.preventDefault();
+        onSite(v);
+      }}
+      onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+      title={`${v.note ?? (v.kept ? "Downloaded" : "Skipped: a better version is downloaded")}\nClick to preview · middle-click to open on the site`}
     >
       <Thumb url={v.thumbUrl} thumbhash={v.thumbhash} className="version-thumb" fallback={<span className="muted">{v.files || "∅"}</span>} />
       <span className="chip on version-chip">{v.marker || "no marker"}</span>
-      <span className="ellipsis grow">{v.title}</span>
+      <span className="ellipsis grow version-title">{v.title}</span>
       {multiSite && <span className="muted small">{SITE_LABELS[v.site]}</span>}
       <span className="muted small">{formatDate(v.published)}</span>
       <span className="muted small">
@@ -413,6 +509,6 @@ function VersionRow({ v, multiSite }: { v: VersionPost; multiSite: boolean }) {
         {v.onDisk > 0 && ` · ${v.onDisk} on disk`}
       </span>
       {v.kept ? <span className="badge ok">{v.note ? "fallback" : "download"}</span> : <span className="badge">skip</span>}
-    </Link>
+    </button>
   );
 }

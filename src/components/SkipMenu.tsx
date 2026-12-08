@@ -84,7 +84,7 @@ export function SkipMenu({
             }}
             title={versions ? `Versions: ${versions}` : "Posts the creator makes several times (per tier or quality): download only the best"}
           >
-            {versionsOpen ? "Hide versions" : versions ? `Lower versions ✓ (${versions})` : "Lower versions of a post (tiers, HD/SD)…"}
+            {versionsOpen ? "Hide versions" : versions ? "Lower versions ✓" : "Lower versions of a post (tiers, HD/SD)…"}
           </button>
         </div>
       )}
