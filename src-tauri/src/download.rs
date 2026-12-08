@@ -1071,6 +1071,8 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
     let mut url = job.url.clone();
     let mut refreshed = false;
     let mut tried_other_site = false;
+    // Answers that announced a file but sent none of it, in a row.
+    let mut empty_answers: u32 = 0;
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -1248,6 +1250,31 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
         let Some(reason) = dropped else {
             return finalize(core, job, &part, hasher).await;
         };
+        // The server says the file is there but never sends a byte of it
+        // (cum.st has files stored empty): not an outage. Use another
+        // site's copy, else give up on this one.
+        if done as u64 == start && total.is_some_and(|t| t > done) {
+            empty_answers += 1;
+        } else {
+            empty_answers = 0;
+        }
+        if empty_answers >= 3 {
+            if !tried_other_site {
+                tried_other_site = true;
+                if let Some(alt) = other_site_url(core, job).await {
+                    log::info!("download {}: the server sends no data; trying another site's copy", job.id);
+                    url = alt;
+                    stalls = 0;
+                    empty_answers = 0;
+                    continue;
+                }
+            }
+            return Err(Error::Api {
+                site: "file server".into(),
+                status: 410,
+                message: "the site's copy of this file is broken (it's listed, but the server sends no data)".into(),
+            });
+        }
         // Dropped mid-file: reconnect and continue from where it stopped.
         if done as u64 > start {
             stalls = 0;
@@ -1841,6 +1868,92 @@ mod flaky_server_tests {
             }
         });
         port
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_served_empty_fails_without_an_outage() {
+        let data: Arc<Vec<u8>> =
+            Arc::new((0..3_000_000u32).map(|i| (i * 31 % 251) as u8).collect());
+        let sha = hex::encode(Sha256::digest(&data[..]));
+        let hits = Arc::new(AtomicUsize::new(0));
+        // The server announces the file but never sends a byte (cum.st files
+        // stored empty).
+        let port = flaky_server(data.clone(), hits.clone(), 0).await;
+
+        let tmp = std::env::temp_dir().join(format!("stashddl-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into(),
+            write_metadata: false,
+            ..Default::default()
+        };
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        crate::download::spawn_supervisor(core.clone());
+
+        let post = Post {
+            site: SiteId::Cumst,
+            service: "onlyfans".into(),
+            creator_id: "c1".into(),
+            creator_name: Some("Tester".into()),
+            id: "p1".into(),
+            title: "Flaky".into(),
+            text: String::new(),
+            html: None,
+            published: 0,
+            added: 0,
+            files: vec![MediaFile {
+                alternates: vec![],
+                url: format!("http://127.0.0.1:{port}/file.bin"),
+                name: "file.bin".into(),
+                kind: MediaKind::Other,
+                thumb_url: None,
+                thumbhash: None,
+                sha256: Some(sha),
+                md5: None,
+                uploaded: None,
+                size: Some(data.len() as i64),
+                width: None,
+                height: None,
+                duration_ms: None,
+            }],
+            tags: vec![],
+            is_detail: true,
+            prev_id: None,
+            next_id: None,
+            cover_url: None,
+            unlisted_files: 0,
+            links: vec![],
+            passwords: Vec::new(),
+            skipped: Vec::new(),
+            embed: None,
+            revisions: Vec::new(),
+        };
+        assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
+
+        let t = Instant::now();
+        loop {
+            let row = &crate::download::list(&core, None, 1, 0).unwrap()[0];
+            if row.status == "failed" {
+                let err = row.error.clone().unwrap_or_default();
+                assert!(err.contains("broken"), "{err}");
+                break;
+            }
+            assert_ne!(row.status, "done", "{row:?}");
+            assert!(t.elapsed() < Duration::from_secs(60), "{row:?}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        // Given up after a few answers, not retried as an outage.
+        assert!(hits.load(Ordering::SeqCst) <= 4, "{} requests", hits.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test(flavor = "multi_thread")]
