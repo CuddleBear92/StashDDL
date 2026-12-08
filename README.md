@@ -77,14 +77,21 @@ a location you choose.
   - Resume via HTTP Range, `.part` files, sha256 verification when the site provides a hash, and
     retries with backoff.
   - Per-file pause, resume and remove, plus pause-all, and clearing finished, failed or all entries.
-- **File filter** (per creator, *File filter* on the creator page): a regular expression matched
-  against file names, e.g. `\bAlt\b` to skip a creator's alternate versions. Matching files are
-  skipped by every download (post, Download all, automatic checks), and saving the filter removes
-  matching files still waiting in the queue. It applies to the creator on every linked site.
-  While typing, a preview shows every matching file across the creator's stored posts on all those
-  sites, with thumbnails and the matched part highlighted, and how many are already on disk;
-  *Delete N matching files on disk* removes those (removing the filter later allows them again).
+- **File rules** (per creator, *Skip ▾ → File rules*): ranked lines that skip or keep files by a
+  word in their name, like a blacklist and whitelist in one list; the first line that matches a file
+  decides. A word matches whole words in any case (`alt` catches "Scene Alt.mp4", not
+  "Alternative.mp4"); tick `.*` for a regular expression instead. Tick *twin* and a line only applies
+  when the post also has the same file without that word: `black` skips
+  "bellacomm_black_post.jpg" only next to "bellacomm_white_post.jpg" (or any name that differs by one
+  word), so posts with just one version keep it. Keep lines win over the built-in skips (preview
+  GIFs, RedGifs copies, lower resolutions), which sit at the bottom of the same list.
+  Rules apply to every download (post, Download all, automatic checks) and to the creator on every
+  linked site, and saving them removes skipped files still waiting in the queue. While editing, a
+  preview lists each post a line touches with all its files (skipped, kept, the other version it
+  matched, what's on disk); 👁 highlights one line's posts and a click opens the post over the panel.
+  *Delete N skipped files on disk* removes those (changing the rules later allows them again).
   Catbox gives files made-up names, so for catbox links the text of the post's link is matched too.
+  A filter saved by an older version becomes one regular-expression skip line.
 - **Versions of a post** (per creator, *Skip ▾ → Lower versions*): for creators who post the same
   thing once per tier or quality ("Scene (HD)" and "Scene (SD)", "Pinup 2K", "Pinup 720p" and
   "Pinup IMAGE", "Comic MAX" and plain "Comic"). List the markers one per line and drag them into
@@ -237,8 +244,10 @@ a location you choose.
   and videos whose lengths are known and differ are kept. Skipped files are dimmed on the post page,
   with the reason. Switch off in Settings.
 - **Preview GIFs (per creator)**: some creators upload a small GIF preview next to every video. The
-  *Skip preview GIFs* switch on a creator's page leaves out GIFs uploaded to the site itself when
-  the post also has a video.
+  *Skip preview GIFs* switch on a creator's page (or in its file rules) leaves out GIFs uploaded to
+  the site itself when the post also has a video. If that video fails to download for good, the
+  GIFs are downloaded after all, as lower-quality stand-ins (replaced if the video comes through
+  later).
   Creators who post a GIF next to a video in a few posts are suggested for it under *My Creator →
   💡 Filter Suggestions*, with the number of GIFs it would skip and a few example posts.
 - **RedGifs copies (per creator)**: some creators link each video on RedGifs as a lower-quality

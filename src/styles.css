@@ -736,3 +736,20 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .config-sources > summary { cursor: pointer; }
 .config-sources[open] { display: flex; flex-direction: column; gap: 6px; }
 .stack-tight { display: flex; flex-direction: column; gap: 6px; }
+.rule-line { display: flex; align-items: center; gap: 6px; }
+.rule-line select { padding: 2px 4px; }
+.rule-line.keep { border-left: 3px solid var(--ok, #3a3); }
+.rule-line.skip { border-left: 3px solid var(--warn, #c83); }
+.rule-line.builtin { cursor: pointer; background: none; }
+.rule-files { display: flex; flex-direction: column; gap: 2px; padding: 2px 4px 4px 12px; }
+.rule-file { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 1px 4px; border-radius: 4px; }
+.rule-file.skip { opacity: .6; }
+.rule-file.skip .ellipsis { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--text) 40%, transparent); }
+.rule-file.spot { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.rule-file .version-thumb { width: 32px; height: 32px; flex: none; }
+.rule-file mark { background: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--text); border-radius: 2px; }
+.rule-twin { max-width: 30%; }
+.rule-post-head { font-weight: 600; }
+.rule-line .regex-input { max-width: none; min-width: 0; }
+.rule-line .version-input { flex: 1; }
+.rule-file.skip .rule-twin { text-decoration: none; }

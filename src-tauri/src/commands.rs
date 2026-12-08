@@ -141,23 +141,26 @@ pub fn creator_filter(
     site_id: String,
     service: String,
     creator_id: String,
-) -> Result<Option<String>> {
+) -> Result<Vec<FileRule>> {
     core.creator_filter(site(&site_id)?, &service, &creator_id)
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn filter_preview(
     core: S<'_>,
     site_id: String,
     service: String,
     creator_id: String,
-    pattern: String,
+    rules: Vec<FileRule>,
+    gifs: bool,
+    redgifs: bool,
 ) -> Result<crate::filters::FilterPreview> {
     let core = core.inner().clone();
     let site = site(&site_id)?;
     // Scanning a big creator's posts takes a moment: off the async threads.
     tauri::async_runtime::spawn_blocking(move || {
-        core.filter_preview(site, &service, &creator_id, &pattern)
+        core.filter_preview(site, &service, &creator_id, &rules, gifs, redgifs)
     })
     .await
     .map_err(|e| crate::error::Error::other(e.to_string()))?
@@ -169,23 +172,28 @@ pub fn set_creator_filter(
     site_id: String,
     service: String,
     creator_id: String,
-    pattern: String,
+    rules: Vec<FileRule>,
 ) -> Result<crate::filters::FilterResult> {
-    let r = core.set_creator_filter(site(&site_id)?, &service, &creator_id, &pattern)?;
+    let r = core.set_creator_filter(site(&site_id)?, &service, &creator_id, &rules)?;
     core.dl_wake.notify_one();
     Ok(r)
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn delete_filtered_files(
     core: S<'_>,
     site_id: String,
     service: String,
     creator_id: String,
-    pattern: String,
+    rules: Vec<FileRule>,
+    gifs: bool,
+    redgifs: bool,
 ) -> Result<crate::filters::FilterResult> {
-    core.delete_filtered_files(site(&site_id)?, &service, &creator_id, &pattern)
+    core.delete_filtered_files(site(&site_id)?, &service, &creator_id, &rules, gifs, redgifs)
 }
+
+use crate::filters::FileRule;
 
 // ---- versions of a post (tiers, qualities) -----------------------------------------
 

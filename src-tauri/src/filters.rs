@@ -1,15 +1,19 @@
-//! Per-creator file-name rules: a regular expression, and files whose name
-//! matches it are skipped by every download (post, creator, automatic).
+//! Per-creator file rules: ranked lines that skip or keep files of a post
+//! by a word (or regular expression) in their name. The first line that
+//! matches a file decides. A line can ask for a "twin": it then only applies
+//! when the post also has the same file without that word (the other
+//! version), so `Dark` skips `Elf_Dark.png` only when `Elf.png` is there.
 //!
-//! A rule belongs to the creator, so it also applies to the same creator on
-//! the other sites (as linked in `creator_links`).
+//! Keep lines win over the built-in skips (preview GIFs, RedGifs copies,
+//! lower resolutions). The rules belong to the creator, so they also apply
+//! to the same creator on the other sites (as linked in `creator_links`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 use r2d2_sqlite::rusqlite::{params, OptionalExtension};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::core::{merge_external_files, Core};
 use crate::db::{json_col, now};
@@ -37,18 +41,220 @@ pub fn compile(pattern: &str) -> Result<Regex> {
     Ok(r)
 }
 
-/// The reason a file skipped by a rule shows on the post page.
-pub const FILTERED: &str = "matches your file filter";
+/// The start of the reason a file skipped by a rule shows on the post page.
+pub const FILTERED: &str = "matches your file rule";
 
+/// How rules are stored (older versions kept one bare expression).
+const STORED: &str = "rules:";
+
+/// One line of a creator's file rules.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRule {
+    /// Keep (rather than skip) the files it matches.
+    #[serde(default)]
+    pub keep: bool,
+    /// A word or phrase (any case, whole words), or a regular expression.
+    pub text: String,
+    #[serde(default)]
+    pub regex: bool,
+    /// Only when the post also has the same file without this word.
+    #[serde(default)]
+    pub twin: bool,
+}
+
+/// A rule ready to match: the expression and which group is the hit.
+#[derive(Clone)]
+pub struct Compiled {
+    re: Regex,
+    group: usize,
+}
+
+impl FileRule {
+    pub fn compile(&self) -> Result<Compiled> {
+        let t = self.text.trim();
+        if t.is_empty() {
+            return Err(Error::other("A rule has no text"));
+        }
+        if self.regex {
+            return Ok(Compiled { re: compile(t)?, group: 0 });
+        }
+        // Whole words: a word character at either end must not continue
+        // into a longer word ("Alt" isn't "Alternative"); `_`, `-`, spaces
+        // and brackets separate.
+        let w = |c: char| c.is_alphanumeric();
+        let pre = if t.chars().next().is_some_and(w) { r"(?:^|[^\p{L}\p{N}])" } else { "" };
+        let post = if t.chars().last().is_some_and(w) { r"(?:[^\p{L}\p{N}]|$)" } else { "" };
+        Ok(Compiled {
+            re: compile(&format!("(?i){pre}({}){post}", regex::escape(t)))?,
+            group: 1,
+        })
+    }
+}
+
+fn parse_stored(p: &str) -> Vec<FileRule> {
+    let p = p.trim();
+    if p.is_empty() {
+        return vec![];
+    }
+    match p.strip_prefix(STORED) {
+        Some(json) => serde_json::from_str(json).unwrap_or_default(),
+        // Before rules: one expression, skipping every file it matched.
+        None => vec![FileRule { keep: false, text: p.to_string(), regex: true, twin: false }],
+    }
+}
+
+/// What a rule decided for a file.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Verdict {
+    /// Index of the rule (the first that applied).
+    pub rule: usize,
+    pub keep: bool,
+    /// The matched part of the name (or of `label`), as character offsets.
+    pub hit: (usize, usize),
+    /// The post's link text, when that's what matched (catbox).
+    pub label: Option<String>,
+    /// For a twin rule: the other version's name.
+    pub twin: Option<String>,
+}
+
+/// Where a rule matches a file: in its name, or else in the text of the
+/// post's link to it (catbox names are made up). The label is returned when
+/// that's what matched.
+fn find_in(
+    c: &Compiled,
+    name: &str,
+    label: Option<&String>,
+) -> Option<((usize, usize), Option<String>)> {
+    let find = |s: &str| {
+        let caps = c.re.captures(s)?;
+        let m = caps.get(c.group).or_else(|| caps.get(0))?;
+        Some(char_range(s, m.start(), m.end()))
+    };
+    if let Some(r) = find(name) {
+        return Some((r, None));
+    }
+    let label = label?;
+    find(label).map(|r| (r, Some(label.clone())))
+}
+
+fn char_range(name: &str, start: usize, end: usize) -> (usize, usize) {
+    (name[..start].chars().count(), name[..end].chars().count())
+}
+
+/// A name for comparing versions: no extension, case, or separators.
+fn twin_key(name: &str) -> String {
+    let stem = match name.rfind('.') {
+        Some(i) if (1..=5).contains(&(name.len() - i - 1))
+            && name[i + 1..].chars().all(|c| c.is_ascii_alphanumeric()) => &name[..i],
+        _ => name,
+    };
+    stem.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// `text` without the characters in `hit`.
+fn without(text: &str, hit: (usize, usize)) -> String {
+    text.chars()
+        .enumerate()
+        .filter(|(i, _)| *i < hit.0 || *i >= hit.1)
+        .map(|x| x.1)
+        .collect()
+}
+
+/// Where a rule matched (character offsets) and the link text, if that's what matched.
+type Hit = ((usize, usize), Option<String>);
+
+/// The rules' verdict on each file of a post (`(name, link text)`), in
+/// order. A twin rule applies when another file of the post has the same
+/// name without its word, or without a word another rule matched in it
+/// (`Elf_Orc.png` is the twin of `Elf_Human.png` when both words are rules).
+pub fn judge(
+    rules: &[(FileRule, Compiled)],
+    files: &[(&str, Option<&String>)],
+) -> Vec<Option<Verdict>> {
+    let hits: Vec<Vec<Option<Hit>>> = files
+        .iter()
+        .map(|(name, label)| rules.iter().map(|(_, c)| find_in(c, name, *label)).collect())
+        .collect();
+    // Each file's comparable names: as is, and without each rule's word.
+    let keys: Vec<Vec<(Option<usize>, String)>> = files
+        .iter()
+        .enumerate()
+        .map(|(i, (name, label))| {
+            let mut k = vec![(None, twin_key(name))];
+            if let Some(l) = label {
+                k.push((None, twin_key(l)));
+            }
+            // Without any one of its words: `x_white_post` for `x_black_post`.
+            let words: Vec<&str> =
+                name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+            let stem_words = words.len().saturating_sub(usize::from(name.contains('.')));
+            if stem_words > 1 {
+                for skip in 0..stem_words {
+                    let rest: String = words
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != skip && *i < stem_words)
+                        .map(|(_, w)| w.to_lowercase())
+                        .collect();
+                    k.push((None, rest));
+                }
+            }
+            for (r, h) in hits[i].iter().enumerate() {
+                if let Some((hit, lab)) = h {
+                    let text = lab.as_deref().unwrap_or(name);
+                    k.push((Some(r), twin_key(&without(text, *hit))));
+                }
+            }
+            k
+        })
+        .collect();
+    files
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| {
+            for (r, (rule, _)) in rules.iter().enumerate() {
+                let Some((hit, label)) = &hits[i][r] else { continue };
+                let mut twin = None;
+                if rule.twin {
+                    let text = label.as_deref().unwrap_or(name);
+                    let key = twin_key(&without(text, *hit));
+                    let found = (!key.is_empty())
+                        .then(|| {
+                            (0..files.len()).find(|&j| {
+                                j != i && keys[j].iter().any(|(kr, k)| *kr != Some(r) && *k == key)
+                            })
+                        })
+                        .flatten();
+                    let Some(j) = found else { continue };
+                    twin = Some(files[j].0.to_string());
+                }
+                return Some(Verdict {
+                    rule: r,
+                    keep: rule.keep,
+                    hit: *hit,
+                    label: label.clone(),
+                    twin,
+                });
+            }
+            None
+        })
+        .collect()
+}
+
+/// The reason shown for a file a rule skips.
+pub fn skip_reason(rule: &FileRule, v: &Verdict) -> String {
+    match &v.twin {
+        Some(t) => format!("{FILTERED} “{}” (the other version: “{t}”)", rule.text.trim()),
+        None => format!("{FILTERED} “{}”", rule.text.trim()),
+    }
+}
+
+/// A file of a post in the rules preview.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FilterMatch {
-    pub site: SiteId,
-    pub service: String,
-    pub creator_id: String,
-    pub post_id: String,
-    pub post_title: String,
-    pub published: i64,
+pub struct RuleFile {
     pub name: String,
     pub url: String,
     pub kind: MediaKind,
@@ -57,31 +263,54 @@ pub struct FilterMatch {
     pub size: Option<i64>,
     /// Set when the file is on disk.
     pub library_id: Option<i64>,
-    /// The matched part of the name (or of `label` when that's what
-    /// matched), as character offsets [start, end).
-    pub hit: (usize, usize),
-    /// For a host that makes up names (catbox): the text of the post's link
-    /// to it, when the rule matched that instead of the name.
+    /// "skip", "keep" or "" (no rule).
+    pub verdict: &'static str,
+    /// The user rule that decided, if one did.
+    pub rule: Option<usize>,
+    /// A built-in skip (preview GIF, RedGifs copy), when that decided.
+    pub builtin: Option<String>,
+    pub hit: Option<(usize, usize)>,
     pub label: Option<String>,
+    pub twin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RulePost {
+    pub site: SiteId,
+    pub service: String,
+    pub creator_id: String,
+    pub post_id: String,
+    pub post_title: String,
+    pub published: i64,
+    pub files: Vec<RuleFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct FilterPreview {
-    /// Matching files (the first few hundred), newest posts first.
-    pub matches: Vec<FilterMatch>,
-    pub match_count: usize,
+    /// Posts where a rule decided something (the newest few hundred), with
+    /// all their files so both versions show.
+    pub posts: Vec<RulePost>,
+    pub skip_count: usize,
+    pub keep_count: usize,
     pub match_posts: usize,
+    /// Files each rule decided.
+    pub rule_counts: Vec<usize>,
+    pub gif_count: usize,
+    pub redgifs_count: usize,
     pub files_scanned: usize,
     pub posts_scanned: usize,
     /// Posts the sites say the creator has, where known (to tell whether
     /// the stored list is complete).
     pub posts_on_site: Option<i64>,
-    /// Matching files on disk, and their size.
+    /// Skipped files on disk, and their size.
     pub on_disk: usize,
     pub on_disk_bytes: i64,
     /// The sites scanned (this creator and its linked counterparts).
     pub sites: Vec<SiteId>,
+    #[serde(skip)]
+    disk_ids: Vec<(i64, Option<i64>)>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -91,26 +320,14 @@ pub struct FilterResult {
     pub bytes: i64,
 }
 
-const MAX_SHOWN: usize = 400;
+const MAX_POSTS: usize = 200;
 
-/// Where `re` matches a file: in its name, or else in the text of the
-/// post's link to it (catbox names are made up). The label is returned when
-/// that's what matched.
-fn find_in(
-    re: &Regex,
-    name: &str,
-    label: Option<&String>,
-) -> Option<((usize, usize), Option<String>)> {
-    if let Some(m) = re.find(name) {
-        return Some((char_range(name, m.start(), m.end()), None));
-    }
-    let label = label?;
-    let m = re.find(label)?;
-    Some((char_range(label, m.start(), m.end()), Some(label.clone())))
-}
-
-fn char_range(name: &str, start: usize, end: usize) -> (usize, usize) {
-    (name[..start].chars().count(), name[..end].chars().count())
+fn compile_all(rules: &[FileRule]) -> Result<Vec<(FileRule, Compiled)>> {
+    rules
+        .iter()
+        .filter(|r| !r.text.trim().is_empty())
+        .map(|r| Ok((r.clone(), r.compile()?)))
+        .collect()
 }
 
 impl Core {
@@ -142,13 +359,14 @@ impl Core {
         Ok(out)
     }
 
-    /// The creator's file filter: its own, or one set on a linked site.
+
+    /// The creator's file rules: its own, or those set on a linked site.
     pub fn creator_filter(
         &self,
         site: SiteId,
         service: &str,
         creator_id: &str,
-    ) -> Result<Option<String>> {
+    ) -> Result<Vec<FileRule>> {
         let conn = self.db.conn()?;
         for (s, id) in self.creator_group(site, service, creator_id)? {
             let p: Option<String> = conn
@@ -158,30 +376,46 @@ impl Core {
                     |r| r.get(0),
                 )
                 .optional()?;
-            if let Some(p) = p.filter(|p| !p.is_empty()) {
-                return Ok(Some(p));
+            let rules = parse_stored(p.as_deref().unwrap_or(""));
+            if !rules.is_empty() {
+                return Ok(rules);
             }
         }
-        Ok(None)
+        Ok(vec![])
     }
 
-    /// Files of `post` that the creator's filter skips.
-    pub fn filtered_files(&self, post: &Post) -> Vec<String> {
-        let Ok(Some(pattern)) = self.creator_filter(post.site, &post.service, &post.creator_id)
-        else {
-            return vec![];
-        };
-        let Ok(re) = compile(&pattern) else {
-            return vec![];
-        };
+    fn rule_verdicts(&self, rules: &[(FileRule, Compiled)], post: &Post) -> Vec<Option<Verdict>> {
+        if rules.is_empty() {
+            return vec![None; post.files.len()];
+        }
         let labels = crate::external::link_labels(post.html.as_deref().unwrap_or(""));
-        post.files
-            .iter()
-            .filter(|f| find_in(&re, &f.name, labels.get(&f.url)).is_some())
-            .map(|f| f.url.clone())
-            .collect()
+        let files: Vec<(&str, Option<&String>)> =
+            post.files.iter().map(|f| (f.name.as_str(), labels.get(&f.url))).collect();
+        judge(rules, &files)
     }
 
+    /// Files of `post` the creator's rules skip (with why), and those they
+    /// keep whatever the built-in skips say.
+    pub fn file_rule_split(&self, post: &Post) -> (Vec<crate::variants::SkippedFile>, Vec<String>) {
+        let rules = self
+            .creator_filter(post.site, &post.service, &post.creator_id)
+            .ok()
+            .and_then(|r| compile_all(&r).ok())
+            .unwrap_or_default();
+        let (mut skip, mut keep) = (Vec::new(), Vec::new());
+        for (f, v) in post.files.iter().zip(self.rule_verdicts(&rules, post)) {
+            let Some(v) = v else { continue };
+            if v.keep {
+                keep.push(f.url.clone());
+            } else {
+                skip.push(crate::variants::SkippedFile {
+                    url: f.url.clone(),
+                    reason: skip_reason(&rules[v.rule].0, &v),
+                });
+            }
+        }
+        (skip, keep)
+    }
     /// A stored post with the files it links to on other hosts, from what
     /// was found before (nothing is fetched).
     pub(crate) fn with_cached_extras(&self, conn: &crate::db::Conn, mut p: Post) -> Post {
@@ -227,16 +461,19 @@ impl Core {
         Ok(out)
     }
 
-    /// What `pattern` would catch among all the creator's files (on every
-    /// linked site), with the matching files on disk.
+
+    /// What `rules` (and the built-in preview-GIF and RedGifs skips, as
+    /// given) would do to all the creator's files on every linked site.
     pub fn filter_preview(
         &self,
         site: SiteId,
         service: &str,
         creator_id: &str,
-        pattern: &str,
+        rules: &[FileRule],
+        gifs: bool,
+        redgifs: bool,
     ) -> Result<FilterPreview> {
-        let re = compile(pattern)?;
+        let rules = compile_all(rules)?;
         let group = self.creator_group(site, service, creator_id)?;
         let posts = self.group_posts(&group, service)?;
         let conn = self.db.conn()?;
@@ -247,7 +484,7 @@ impl Core {
         let mut local_rows = Vec::new();
         {
             let mut st = conn.prepare_cached(
-                "SELECT id, site, post_id, COALESCE(original_url, url), name, dest, size FROM library_files
+                "SELECT id, site, post_id, COALESCE(original_url, url), name, size FROM library_files
                  WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND missing_at IS NULL",
             )?;
             for (s, id) in &group {
@@ -258,86 +495,130 @@ impl Core {
                         r.get::<_, String>(2)?,
                         r.get::<_, String>(3)?,
                         r.get::<_, String>(4)?,
-                        r.get::<_, String>(5)?,
-                        r.get::<_, Option<i64>>(6)?,
-                        id.clone(),
+                        r.get::<_, Option<i64>>(5)?,
                     ))
                 })?;
                 for row in rows.flatten() {
-                    local.insert(
-                        (row.1.clone(), row.2.clone(), row.3.clone()),
-                        (row.0, row.6),
-                    );
-                    local_by_name.insert((row.2.clone(), row.4.clone()), (row.0, row.6));
+                    local.insert((row.1.clone(), row.2.clone(), row.3.clone()), (row.0, row.5));
+                    local_by_name.insert((row.2.clone(), row.4.clone()), (row.0, row.5));
                     local_rows.push(row);
                 }
             }
         }
+        drop(conn);
 
-        let mut matches = Vec::new();
-        let mut seen: HashSet<(String, String)> = HashSet::new();
-        let mut match_posts = HashSet::new();
+        let mut out = FilterPreview {
+            rule_counts: vec![0; rules.len()],
+            sites: group.iter().map(|g| g.0).collect(),
+            ..Default::default()
+        };
+        let mut seen_posts = HashSet::new();
+        let mut seen_names: HashSet<(String, String)> = HashSet::new();
         let mut counted_local = HashSet::new();
-        let (mut files_scanned, mut match_count, mut on_disk, mut on_disk_bytes) = (0, 0, 0, 0i64);
-        let mut posts_scanned = HashSet::new();
         for p in &posts {
-            posts_scanned.insert(p.id.clone());
-            let labels = crate::external::link_labels(p.html.as_deref().unwrap_or(""));
-            for f in &p.files {
-                // The same post on two sites lists the same files.
-                if !seen.insert((p.id.clone(), f.name.clone())) {
-                    continue;
-                }
-                files_scanned += 1;
-                let Some((m, label)) = find_in(&re, &f.name, labels.get(&f.url)) else {
-                    continue;
+            // The same post on two sites lists the same files.
+            if !seen_posts.insert(p.id.clone()) {
+                continue;
+            }
+            out.posts_scanned += 1;
+            out.files_scanned += p.files.len();
+            let verdicts = self.rule_verdicts(&rules, p);
+            let gif_skips: Vec<String> = if gifs {
+                crate::variants::skipped(&p.files, false, true).into_iter().map(|x| x.url).collect()
+            } else {
+                vec![]
+            };
+            let rg_skips = if redgifs { self.redgifs_copies(p) } else { vec![] };
+            let mut files = Vec::new();
+            let mut any = false;
+            for (f, v) in p.files.iter().zip(verdicts) {
+                seen_names.insert((p.id.clone(), f.name.clone()));
+                let builtin = if v.is_some() {
+                    None
+                } else if gif_skips.contains(&f.url) {
+                    out.gif_count += 1;
+                    Some("Preview GIF".to_string())
+                } else if rg_skips.contains(&f.url) {
+                    out.redgifs_count += 1;
+                    Some("RedGifs copy".to_string())
+                } else {
+                    None
                 };
-                match_count += 1;
-                match_posts.insert(p.id.clone());
+                let verdict = match (&v, &builtin) {
+                    (Some(v), _) if v.keep => "keep",
+                    (Some(_), _) | (None, Some(_)) => "skip",
+                    _ => "",
+                };
+                if let Some(v) = &v {
+                    out.rule_counts[v.rule] += 1;
+                }
+                match verdict {
+                    "keep" => out.keep_count += 1,
+                    "skip" => out.skip_count += 1,
+                    _ => {}
+                }
+                any |= !verdict.is_empty();
                 let lib = local
                     .get(&(p.site.as_str().to_string(), p.id.clone(), f.url.clone()))
                     .or_else(|| local_by_name.get(&(p.id.clone(), f.name.clone())))
                     .copied();
-                if let Some((id, size)) = lib {
-                    if counted_local.insert(id) {
-                        on_disk += 1;
-                        on_disk_bytes += size.unwrap_or(0);
+                if verdict == "skip" {
+                    if let Some((id, size)) = lib {
+                        if counted_local.insert(id) {
+                            out.on_disk += 1;
+                            out.on_disk_bytes += size.unwrap_or(0);
+                            out.disk_ids.push((id, size));
+                        }
                     }
                 }
-                if matches.len() < MAX_SHOWN {
-                    matches.push(FilterMatch {
+                files.push(RuleFile {
+                    name: f.name.clone(),
+                    url: f.url.clone(),
+                    kind: f.kind,
+                    thumb_url: f.thumb_url.clone(),
+                    thumbhash: f.thumbhash.clone(),
+                    size: f.size,
+                    library_id: lib.map(|l| l.0),
+                    verdict,
+                    rule: v.as_ref().map(|v| v.rule),
+                    builtin,
+                    hit: v.as_ref().map(|v| v.hit),
+                    label: v.as_ref().and_then(|v| v.label.clone()),
+                    twin: v.and_then(|v| v.twin),
+                });
+            }
+            if any {
+                out.match_posts += 1;
+                if out.posts.len() < MAX_POSTS {
+                    out.posts.push(RulePost {
                         site: p.site,
                         service: p.service.clone(),
                         creator_id: p.creator_id.clone(),
                         post_id: p.id.clone(),
-                        post_title: crate::paths::post_title(&p),
+                        post_title: crate::paths::post_title(p),
                         published: p.published,
-                        name: f.name.clone(),
-                        url: f.url.clone(),
-                        kind: f.kind,
-                        thumb_url: f.thumb_url.clone(),
-                        thumbhash: f.thumbhash.clone(),
-                        size: f.size,
-                        library_id: lib.map(|l| l.0),
-                        hit: m,
-                        label,
+                        files,
                     });
                 }
             }
         }
-        // Downloaded files of posts that aren't stored any more.
+        // Downloaded files of posts that aren't stored any more: only rules
+        // that don't need the rest of the post can tell.
         for row in &local_rows {
-            if counted_local.contains(&row.0) || seen.contains(&(row.2.clone(), row.4.clone())) {
+            if counted_local.contains(&row.0) || seen_names.contains(&(row.2.clone(), row.4.clone())) {
                 continue;
             }
-            if re.is_match(&row.4) {
+            let first = rules.iter().find(|(r, c)| !r.twin && find_in(c, &row.4, None).is_some());
+            if first.is_some_and(|(r, _)| !r.keep) {
                 counted_local.insert(row.0);
-                on_disk += 1;
-                on_disk_bytes += row.6.unwrap_or(0);
+                out.on_disk += 1;
+                out.on_disk_bytes += row.5.unwrap_or(0);
+                out.disk_ids.push((row.0, row.5));
             }
         }
 
-        let posts_on_site: Option<i64> = group
+        let conn = self.db.conn()?;
+        out.posts_on_site = group
             .iter()
             .filter_map(|(s, id)| {
                 conn.query_row(
@@ -351,38 +632,31 @@ impl Core {
                 .flatten()
             })
             .max();
-        Ok(FilterPreview {
-            match_count,
-            matches,
-            match_posts: match_posts.len(),
-            files_scanned,
-            posts_scanned: posts_scanned.len(),
-            posts_on_site,
-            on_disk,
-            on_disk_bytes,
-            sites: group.iter().map(|g| g.0).collect(),
-        })
+        Ok(out)
     }
 
-    /// Save (or with an empty pattern, remove) the creator's filter on every
-    /// linked site. Queued downloads it now skips are removed, and
+    /// Save (or with no rules, remove) the creator's file rules on every
+    /// linked site. Queued downloads they now skip are removed, and
     /// downloaded posts count as complete without the skipped files.
     pub fn set_creator_filter(
         &self,
         site: SiteId,
         service: &str,
         creator_id: &str,
-        pattern: &str,
+        rules: &[FileRule],
     ) -> Result<FilterResult> {
-        let pattern = pattern.trim();
-        if !pattern.is_empty() {
-            compile(pattern)?;
-        }
+        let rules: Vec<FileRule> = rules
+            .iter()
+            .filter(|r| !r.text.trim().is_empty())
+            .map(|r| FileRule { text: r.text.trim().to_string(), ..r.clone() })
+            .collect();
+        compile_all(&rules)?;
         let group = self.creator_group(site, service, creator_id)?;
+        let stored = format!("{STORED}{}", serde_json::to_string(&rules).unwrap_or_default());
         {
             let conn = self.db.conn()?;
             for (s, id) in &group {
-                if pattern.is_empty() {
+                if rules.is_empty() {
                     conn.execute(
                         "DELETE FROM creator_filters WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
                         params![s.as_str(), service, id],
@@ -393,48 +667,65 @@ impl Core {
                          VALUES (?1, ?2, ?3, ?4, ?5)
                          ON CONFLICT(site, service, creator_id) DO UPDATE SET
                            pattern = excluded.pattern, updated_at = excluded.updated_at",
-                        params![s.as_str(), service, id, pattern, now()],
+                        params![s.as_str(), service, id, stored, now()],
                     )?;
                 }
             }
         }
         let mut removed = FilterResult::default();
-        if !pattern.is_empty() {
-            let re = compile(pattern)?;
+        if rules.iter().any(|r| !r.keep) {
             let conn = self.db.conn()?;
-            let mut st = conn.prepare(
-                "SELECT id, name, total_bytes FROM downloads
-                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3
-                   AND status IN ('queued', 'paused', 'failed')",
-            )?;
-            let mut ids = Vec::new();
-            for (s, id) in &group {
-                let rows = st.query_map(params![s.as_str(), service, id], |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, Option<i64>>(2)?,
-                    ))
-                })?;
-                for (dl, name, size) in rows.flatten() {
-                    // Queue entries are named "01 file.mp4"; match the file's own name too.
-                    let bare = name.split_once(' ').map(|x| x.1).unwrap_or(&name);
-                    if re.is_match(&name) || re.is_match(bare) {
-                        ids.push(dl);
-                        removed.files += 1;
-                        removed.bytes += size.unwrap_or(0);
-                    }
+            let mut queued = Vec::new();
+            {
+                let mut st = conn.prepare(
+                    "SELECT id, post_id, url, total_bytes FROM downloads
+                     WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+                       AND status IN ('queued', 'paused', 'failed')",
+                )?;
+                for (s, id) in &group {
+                    let rows = st.query_map(params![s.as_str(), service, id], |r| {
+                        Ok((
+                            *s,
+                            id.clone(),
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, Option<i64>>(3)?,
+                        ))
+                    })?;
+                    queued.extend(rows.flatten());
                 }
             }
-            drop(st);
-            for id in ids {
+            let mut skips: HashMap<(SiteId, String), Vec<String>> = HashMap::new();
+            let mut gone = Vec::new();
+            for (s, cid, dl, post_id, url, size) in queued {
+                let skip = skips.entry((s, post_id.clone())).or_insert_with(|| {
+                    Self::cached_post_on(&conn, s, service, &cid, &post_id)
+                        .ok()
+                        .flatten()
+                        .map(|p| {
+                            let p = self.with_cached_extras(&conn, p);
+                            self.file_rule_split(&p).0.into_iter().map(|x| x.url).collect()
+                        })
+                        .unwrap_or_default()
+                });
+                if skip.contains(&url) {
+                    gone.push(dl);
+                    removed.files += 1;
+                    removed.bytes += size.unwrap_or(0);
+                }
+            }
+            for id in gone {
                 conn.execute("DELETE FROM downloads WHERE id = ?1", [id])?;
+            }
+            if removed.files > 0 {
+                use tauri::Emitter;
+                let _ = self.app.emit("downloads-changed", ());
             }
         }
         self.recount_group_posts(&group, service)?;
         Ok(removed)
     }
-
     /// Downloaded posts' file counts after a filter change, from the
     /// stored posts (and files they link to, as found before).
     pub(crate) fn recount_group_posts(
@@ -477,63 +768,32 @@ impl Core {
         Ok(())
     }
 
+
     /// Delete from disk every downloaded file of the creator (on every
-    /// linked site) whose name matches `pattern`. They aren't added to the
-    /// deleted-files list: the filter keeps them out, and removing the
-    /// filter lets them be downloaded again.
+    /// linked site) that `rules` (and the built-in skips, as given) leave
+    /// out. They aren't added to the deleted-files list: the rules keep them
+    /// out, and changing the rules lets them be downloaded again.
     pub fn delete_filtered_files(
         &self,
         site: SiteId,
         service: &str,
         creator_id: &str,
-        pattern: &str,
+        rules: &[FileRule],
+        gifs: bool,
+        redgifs: bool,
     ) -> Result<FilterResult> {
-        let re = compile(pattern.trim())?;
-        let group = self.creator_group(site, service, creator_id)?;
+        let preview = self.filter_preview(site, service, creator_id, rules, gifs, redgifs)?;
         let conn = self.db.conn()?;
         let mut out = FilterResult::default();
-        let mut gone = Vec::new();
-        {
-            let mut st = conn.prepare(
-                "SELECT id, name, dest, size, post_id, COALESCE(original_url, url) FROM library_files
-                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
-            )?;
-            // Link texts of each post (for catbox's made-up names).
-            let mut labels: HashMap<(SiteId, String), HashMap<String, String>> = HashMap::new();
-            for (s, id) in &group {
-                let rows = st.query_map(params![s.as_str(), service, id], |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, Option<i64>>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, String>(5)?,
-                    ))
-                })?;
-                for (lib, name, dest, size, post_id, url) in rows.flatten() {
-                    let hit = re.is_match(&name)
-                        || (crate::external::detect(&url).is_some_and(|h| h.generated_names())
-                            && {
-                                let l = labels.entry((*s, post_id.clone())).or_insert_with(|| {
-                                conn.query_row(
-                                    "SELECT data FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
-                                    params![s.as_str(), service, id, post_id],
-                                    |r| json_col::<Post>(r.get(0)?),
-                                )
-                                .ok()
-                                .map(|p| crate::external::link_labels(p.html.as_deref().unwrap_or("")))
-                                .unwrap_or_default()
-                            });
-                                l.get(&url).is_some_and(|t| re.is_match(t))
-                            });
-                    if hit {
-                        gone.push((lib, dest, size));
-                    }
-                }
-            }
-        }
-        for (lib, dest, size) in gone {
+        for (lib, size) in preview.disk_ids {
+            let Some(dest) = conn
+                .query_row("SELECT dest FROM library_files WHERE id = ?1", [lib], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()?
+            else {
+                continue;
+            };
             match std::fs::remove_file(&dest) {
                 Ok(()) => {
                     out.files += 1;
@@ -548,11 +808,7 @@ impl Core {
             conn.execute("DELETE FROM library_files WHERE id = ?1", [lib])?;
             conn.execute("DELETE FROM downloads WHERE dest = ?1", [&dest])?;
         }
-        log::info!(
-            "deleted {} files ({} bytes) matching the file filter",
-            out.files,
-            out.bytes
-        );
+        log::info!("deleted {} files ({} bytes) skipped by the file rules", out.files, out.bytes);
         Ok(out)
     }
 }
@@ -561,22 +817,81 @@ impl Core {
 mod tests {
     use super::*;
 
+    fn rule(keep: bool, text: &str, twin: bool) -> FileRule {
+        FileRule { keep, text: text.into(), regex: false, twin }
+    }
+
+    fn run(rules: &[FileRule], names: &[&str]) -> Vec<Option<(usize, bool)>> {
+        let rules = compile_all(rules).unwrap();
+        let files: Vec<(&str, Option<&String>)> = names.iter().map(|n| (*n, None)).collect();
+        judge(&rules, &files).into_iter().map(|v| v.map(|v| (v.rule, v.keep))).collect()
+    }
+
     #[test]
     fn compiles_and_reports_bad_patterns() {
-        assert!(compile(r"\bAlt\b")
-            .unwrap()
-            .is_match("Shion 047 Full Alt (4K) EVILBAKA.mp4"));
-        assert!(!compile(r"\bAlt\b")
-            .unwrap()
-            .is_match("Shion 047 Full (4K) EVILBAKA.mp4"));
-        assert!(compile("(?i)alt").unwrap().is_match("ALT.mp4"));
+        assert!(compile(r"\bAlt\b").unwrap().is_match("Shion 047 Full Alt (4K) EVILBAKA.mp4"));
         assert!(compile("(unclosed").is_err());
+        let bad = FileRule { regex: true, text: "(unclosed".into(), ..Default::default() };
+        assert!(bad.compile().is_err());
+    }
+
+    #[test]
+    fn words_match_whole_words_in_any_case() {
+        let r = [rule(false, "alt", false)];
+        assert_eq!(
+            run(&r, &["Shion Alt (4K).mp4", "Shion_ALT.mp4", "Alternative.mp4", "Shion.mp4"]),
+            vec![Some((0, false)), Some((0, false)), None, None]
+        );
+        // Brackets at the edge need no word boundary.
+        assert_eq!(run(&[rule(false, "(1080)", false)], &["x(1080).mp4"]), vec![Some((0, false))]);
+    }
+
+    #[test]
+    fn first_matching_line_decides() {
+        let r = [rule(true, "alt full", false), rule(false, "alt", false)];
+        assert_eq!(
+            run(&r, &["Shion Alt Full.mp4", "Shion Alt.mp4"]),
+            vec![Some((0, true)), Some((1, false))]
+        );
+    }
+
+    #[test]
+    fn twin_rules_need_the_other_version() {
+        let r = [rule(false, "dark", true)];
+        // A post with both versions: only the dark one goes.
+        assert_eq!(run(&r, &["Elf_Girl_Dark.png", "Elf_Girl.png"]), vec![Some((0, false)), None]);
+        // Only the dark version: it stays.
+        assert_eq!(run(&r, &["Elf_Girl_Dark.png", "Orc.png"]), vec![None, None]);
+        // The other version has a word of its own instead.
+        let r = [rule(false, "black", true)];
+        assert_eq!(
+            run(&r, &["bellacomm_black_post.jpg", "bellacomm_white_post.jpg", "v1ckyblacked_post.jpg"]),
+            vec![Some((0, false)), None, None]
+        );
+        assert_eq!(run(&r, &["solo_black_post.jpg", "other.jpg"]), vec![None, None]);
+        // Two race versions, each named: the other line's word counts too.
+        let r = [rule(false, "orc", true), rule(true, "human", false)];
+        assert_eq!(
+            run(&r, &["pinup orc.png", "pinup human.png", "orc sketch.png"]),
+            vec![Some((0, false)), Some((1, true)), None]
+        );
+    }
+
+    #[test]
+    fn old_expressions_become_one_skip_line() {
+        assert_eq!(
+            parse_stored(r"(?i)\balt\b"),
+            vec![FileRule { keep: false, text: r"(?i)\balt\b".into(), regex: true, twin: false }]
+        );
+        let stored = format!("{STORED}{}", serde_json::to_string(&[rule(true, "x", true)]).unwrap());
+        assert_eq!(parse_stored(&stored), vec![rule(true, "x", true)]);
+        assert!(parse_stored("").is_empty());
     }
 
     #[test]
     fn hit_offsets_are_characters() {
         let name = "ドール Alt.mp4";
-        let m = compile("Alt").unwrap().find(name).unwrap();
-        assert_eq!(char_range(name, m.start(), m.end()), (4, 7));
+        let v = judge(&compile_all(&[rule(false, "alt", false)]).unwrap(), &[(name, None)]);
+        assert_eq!(v[0].as_ref().unwrap().hit, (4, 7));
     }
 }

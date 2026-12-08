@@ -127,7 +127,7 @@ pub fn skipped(files: &[MediaFile], lower_res: bool, preview_gifs: bool) -> Vec<
             if has_video && is_gif(&f.name) && crate::external::detect(&f.url).is_none() {
                 out.push(SkippedFile {
                     url: f.url.clone(),
-                    reason: "Preview GIF (skipped for this creator)".into(),
+                    reason: "Preview GIF (skipped for this creator; downloaded if the video fails)".into(),
                 });
             }
         }

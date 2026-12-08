@@ -374,6 +374,12 @@ pub struct CreatorPrefs {
     pub skip_redgifs_copies: bool,
 }
 
+/// The start of why a preview GIF of a post was skipped.
+pub const PREVIEW_GIF: &str = "Preview GIF";
+
+/// The quality of a preview GIF downloaded because its video failed.
+pub const GIF_STAND_IN: &str = "GIF";
+
 /// Why a RedGifs file of a post was skipped.
 pub const REDGIFS_COPY: &str =
     "RedGifs copy: this post has the video elsewhere (downloaded if that copy fails)";
@@ -1304,7 +1310,7 @@ impl Core {
         Self::cached_post_on(&self.db.conn()?, site, service, creator_id, post_id)
     }
 
-    fn cached_post_on(
+    pub(crate) fn cached_post_on(
         conn: &crate::db::Conn,
         site: SiteId,
         service: &str,
@@ -2393,6 +2399,11 @@ impl Core {
             self.settings().skip_lower_resolutions,
             prefs.skip_preview_gifs,
         );
+        // A video of the post failed for good: its preview GIFs are the
+        // fallback (downloaded as lower-quality stand-ins).
+        if out.iter().any(|x| x.reason.starts_with(PREVIEW_GIF)) && !self.failed_videos(post).is_empty() {
+            out.retain(|x| !x.reason.starts_with(PREVIEW_GIF));
+        }
         if prefs.skip_redgifs_copies {
             for url in self.redgifs_copies(post) {
                 if !out.iter().any(|x| x.url == url) {
@@ -2420,12 +2431,17 @@ impl Core {
                 out.push(x);
             }
         }
-        for url in self.filtered_files(post) {
-            if !out.iter().any(|x| x.url == url) {
-                out.push(crate::variants::SkippedFile {
-                    url,
-                    reason: crate::filters::FILTERED.into(),
-                });
+        let (ruled, kept) = self.file_rule_split(post);
+        // Keep lines win over the built-in skips.
+        out.retain(|x| {
+            !kept.contains(&x.url)
+                || !(x.reason.starts_with(PREVIEW_GIF)
+                    || x.reason == REDGIFS_COPY
+                    || x.reason.starts_with("Lower resolution"))
+        });
+        for x in ruled {
+            if !out.iter().any(|y| y.url == x.url) {
+                out.push(x);
             }
         }
         if let Ok(deleted) = self.deleted_in_post(post) {
@@ -2451,7 +2467,7 @@ impl Core {
     /// RedGifs videos of a post that also has a video somewhere else (a
     /// file host or the site), unless one of those other videos failed to
     /// download for good: then the RedGifs copies are the backup.
-    fn redgifs_copies(&self, post: &Post) -> Vec<String> {
+    pub(crate) fn redgifs_copies(&self, post: &Post) -> Vec<String> {
         use crate::external::{detect, Host};
         let is_video = |f: &&MediaFile| f.kind == MediaKind::Video;
         let rg: Vec<&MediaFile> = post
@@ -2573,6 +2589,97 @@ impl Core {
         let n = self.enqueue_post_files(&p, &creator_name, 0, Some(&rg))?;
         if n > 0 {
             log::info!("post {post_id}: a video failed to download; queued {n} RedGifs copy/copies instead");
+        }
+        Ok(n)
+    }
+
+    /// Videos (not GIFs) of the post whose download failed for good.
+    fn failed_videos(&self, post: &Post) -> Vec<String> {
+        let videos: Vec<&MediaFile> = post
+            .files
+            .iter()
+            .filter(|f| f.kind == MediaKind::Video && !f.name.to_ascii_lowercase().ends_with(".gif"))
+            .collect();
+        if videos.is_empty() {
+            return vec![];
+        }
+        let failed: Vec<String> = self
+            .db
+            .conn()
+            .and_then(|conn| {
+                let mut st = conn.prepare_cached(
+                    "SELECT url FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+                       AND post_id = ?4 AND status = 'failed'",
+                )?;
+                let rows = st
+                    .query_map(
+                        params![post.site.as_str(), post.service, post.creator_id, post.id],
+                        |r| r.get(0),
+                    )?
+                    .collect::<std::result::Result<_, _>>()?;
+                Ok(rows)
+            })
+            .unwrap_or_default();
+        videos
+            .into_iter()
+            .filter(|f| failed.contains(&f.url))
+            .map(|f| f.url.clone())
+            .collect()
+    }
+
+    /// A video of the post failed for good: queue the preview GIFs left out
+    /// because of it, as lower-quality stand-ins for that video.
+    pub fn queue_gif_backup(
+        &self,
+        site: &str,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+        failed_url: &str,
+    ) -> Result<usize> {
+        let Ok(site) = SiteId::parse(site) else {
+            return Ok(0);
+        };
+        if !self.creator_prefs(site, service, creator_id)?.skip_preview_gifs {
+            return Ok(0);
+        }
+        let conn = self.db.conn()?;
+        let Some(p) = Self::cached_post_on(&conn, site, service, creator_id, post_id)? else {
+            return Ok(0);
+        };
+        let p = self.with_cached_extras(&conn, p);
+        let creator_name: String = conn
+            .query_row(
+                "SELECT creator_name FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+                   AND post_id = ?4 LIMIT 1",
+                params![site.as_str(), service, creator_id, post_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| creator_id.to_string());
+        drop(conn);
+        if !self.failed_videos(&p).iter().any(|u| u == failed_url) {
+            return Ok(0);
+        }
+        let gifs: Vec<String> = crate::variants::skipped(&p.files, false, true)
+            .into_iter()
+            .map(|x| x.url)
+            .collect();
+        if gifs.is_empty() {
+            return Ok(0);
+        }
+        let n = self.enqueue_post_files(&p, &creator_name, 0, Some(&gifs))?;
+        let conn = self.db.conn()?;
+        for g in &gifs {
+            conn.execute(
+                "UPDATE downloads SET quality = ?6, original_url = ?7
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND url = ?5
+                   AND quality IS NULL AND status != 'done'",
+                params![site.as_str(), service, creator_id, post_id, g, GIF_STAND_IN, failed_url],
+            )?;
+        }
+        if n > 0 {
+            log::info!("post {post_id}: a video failed to download; queued {n} preview GIF(s) instead");
         }
         Ok(n)
     }
@@ -5981,6 +6088,60 @@ mod favorites_tests {
         assert_eq!(n, 1);
         assert_eq!(urls(&core), vec![mega.to_string(), rg.to_string()]);
         assert!(core.skip_list(&p).is_empty());
+
+        // Preview GIFs: skipped next to a video, queued as a lower-quality
+        // stand-in when that video fails for good.
+        let vid = "https://n1.kemono.su/data/aa/scene.mp4";
+        let gif = "https://n1.kemono.su/data/bb/scene.gif";
+        let mut g = post("555", "Scene", 0);
+        g.files = vec![file(vid, "Scene.mp4"), file(gif, "Scene.gif")];
+        let prefs = super::CreatorPrefs { skip_preview_gifs: true, skip_redgifs_copies: true };
+        core.set_creator_prefs(SiteId::Pawchive, "patreon", "12116330", &prefs).unwrap();
+        let skipped = core.skip_list(&g);
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].reason.starts_with(super::PREVIEW_GIF));
+        core.enqueue_post(&g, "aphy3d", 0).unwrap();
+        assert!(!urls(&core).contains(&gif.to_string()));
+        db.conn()
+            .unwrap()
+            .execute("UPDATE downloads SET status = 'failed' WHERE url = ?1", params![vid])
+            .unwrap();
+        let n = core.queue_gif_backup("pawchive", "patreon", "12116330", "555", vid).unwrap();
+        assert_eq!(n, 1);
+        let (q, orig): (Option<String>, Option<String>) = db
+            .conn()
+            .unwrap()
+            .query_row("SELECT quality, original_url FROM downloads WHERE url = ?1", params![gif], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((q.as_deref(), orig.as_deref()), (Some(super::GIF_STAND_IN), Some(vid)));
+
+        // File rules: a keep line wins over the preview-GIF skip; a skip line
+        // with a twin only applies next to the other version.
+        let mut h = post("556", "Two races", 0);
+        h.files = vec![
+            file("https://x/1", "Pinup.mp4"),
+            file("https://x/2", "Pinup.gif"),
+            file("https://x/3", "Elf_Dark.png"),
+            file("https://x/4", "Elf.png"),
+            file("https://x/5", "Solo_Dark.png"),
+        ];
+        let rule = |keep: bool, text: &str, twin: bool| crate::filters::FileRule {
+            keep,
+            text: text.into(),
+            regex: false,
+            twin,
+        };
+        core.set_creator_filter(
+            SiteId::Pawchive,
+            "patreon",
+            "12116330",
+            &[rule(true, "pinup", false), rule(false, "dark", true)],
+        )
+        .unwrap();
+        let skipped: Vec<String> = core.skip_list(&h).into_iter().map(|x| x.url).collect();
+        assert_eq!(skipped, vec!["https://x/3".to_string()]);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

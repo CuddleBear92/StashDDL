@@ -317,7 +317,7 @@ export function CreatorPage() {
                   onChange: (v) => setPrefs.mutate({ skipRedgifsCopies: v }),
                 },
               ]}
-              filter={savedFilter.data ?? null}
+              filter={savedFilter.data?.length ? savedFilter.data.map((x) => `${x.keep ? "keep" : "skip"} ${x.text}`).join(", ") : null}
               filterOpen={showFilter}
               onFilter={() => setShowFilter(!showFilter)}
               versions={versionRule.data ? ruleText(versionRule.data) : null}

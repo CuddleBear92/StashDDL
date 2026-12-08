@@ -671,13 +671,16 @@ export interface BlacklistEntry {
   avatarUrl: string | null;
 }
 
-export interface FilterMatch {
-  site: SiteId;
-  service: string;
-  creatorId: string;
-  postId: string;
-  postTitle: string;
-  published: number;
+/** One line of a creator's file rules. */
+export interface FileRule {
+  keep: boolean;
+  text: string;
+  regex: boolean;
+  /** Only when the post also has the same file without this word. */
+  twin: boolean;
+}
+
+export interface RuleFile {
   name: string;
   url: string;
   kind: MediaKind;
@@ -685,10 +688,23 @@ export interface FilterMatch {
   thumbhash: string | null;
   size: number | null;
   libraryId: number | null;
+  verdict: "skip" | "keep" | "";
+  rule: number | null;
+  builtin: string | null;
   /** Matched part, as character offsets [start, end) of `label ?? name`. */
-  hit: [number, number];
-  /** Catbox: the post's link text, when that's what matched. */
+  hit: [number, number] | null;
   label: string | null;
+  twin: string | null;
+}
+
+export interface RulePost {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  postTitle: string;
+  published: number;
+  files: RuleFile[];
 }
 
 /** Versions of a post (tiers, qualities): markers best first; "" = no marker. */
@@ -770,9 +786,13 @@ export interface VersionResult {
 }
 
 export interface FilterPreview {
-  matches: FilterMatch[];
-  matchCount: number;
+  posts: RulePost[];
+  skipCount: number;
+  keepCount: number;
   matchPosts: number;
+  ruleCounts: number[];
+  gifCount: number;
+  redgifsCount: number;
   filesScanned: number;
   postsScanned: number;
   postsOnSite: number | null;
@@ -1124,10 +1144,12 @@ export const api = {
   creatorFolder: (r: Ref) => invoke<string | null>("creator_folder", r),
   openCreatorFolder: (r: Ref) => invoke<void>("open_creator_folder", r),
   creatorPrefs: (r: Ref) => invoke<CreatorPrefs>("creator_prefs", r),
-  creatorFilter: (r: Ref) => invoke<string | null>("creator_filter", r),
-  filterPreview: (r: Ref, pattern: string) => invoke<FilterPreview>("filter_preview", { ...r, pattern }),
-  setCreatorFilter: (r: Ref, pattern: string) => invoke<FilterResult>("set_creator_filter", { ...r, pattern }),
-  deleteFilteredFiles: (r: Ref, pattern: string) => invoke<FilterResult>("delete_filtered_files", { ...r, pattern }),
+  creatorFilter: (r: Ref) => invoke<FileRule[]>("creator_filter", r),
+  filterPreview: (r: Ref, rules: FileRule[], gifs: boolean, redgifs: boolean) =>
+    invoke<FilterPreview>("filter_preview", { ...r, rules, gifs, redgifs }),
+  setCreatorFilter: (r: Ref, rules: FileRule[]) => invoke<FilterResult>("set_creator_filter", { ...r, rules }),
+  deleteFilteredFiles: (r: Ref, rules: FileRule[], gifs: boolean, redgifs: boolean) =>
+    invoke<FilterResult>("delete_filtered_files", { ...r, rules, gifs, redgifs }),
   openLink: (url: string, prefer: SiteId | null) =>
     invoke<{ site: SiteId; service: string; creatorId: string; postId: string | null } | null>("open_link", { url, prefer }),
   gifSuggestions: () => invoke<GifSuggestion[]>("gif_suggestions"),

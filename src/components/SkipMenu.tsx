@@ -21,7 +21,7 @@ export function SkipMenu({
   onVersions,
 }: {
   options: SkipOption[];
-  /** The creator's file filter pattern, if one is saved. */
+  /** The creator's file rules as text, if any are saved. */
   filter: string | null;
   filterOpen: boolean;
   onFilter: () => void;
@@ -72,9 +72,9 @@ export function SkipMenu({
               onFilter();
               setOpen(false);
             }}
-            title={filter ? `File filter: ${filter}` : undefined}
+            title={filter ? `File rules: ${filter}` : undefined}
           >
-            {filterOpen ? "Hide file filter" : filter ? "Edit file filter ✓" : "File filter (by name)…"}
+            {filterOpen ? "Hide file rules" : filter ? "Edit file rules ✓" : "File rules (by name)…"}
           </button>
           <button
             className="btn small"
