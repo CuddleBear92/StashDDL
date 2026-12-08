@@ -21,6 +21,7 @@ import { PostHydrusPicker } from "../components/HydrusPicker";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { PostBody } from "../components/PostBody";
 import { EarlierVersions } from "../components/EarlierVersions";
+import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
 import { deletePostFiles } from "../components/PostMenu";
 import { refreshLibrary } from "../components/CreatorMenu";
@@ -130,6 +131,8 @@ export function PostPage() {
   const { service = "", creatorId = "", postId = "" } = params;
   const r = ref(site, service, creatorId);
   const info = useSite(site);
+  // Ctrl+C (nothing selected) copies this page's link on the site.
+  usePageLink(info ? siteUrl(info, postPath(site, service, creatorId, postId)) : null);
   const nav = useNavigate();
   const [viewing, setViewing] = useState<number | null>(null);
   // An extracted archive's files, shown over the page.
@@ -603,6 +606,13 @@ export function PostPage() {
                 onClick={() => openUrl(siteUrl(info, postPath(site, service, creatorId, postId)))}
               >
                 Open on site ↗
+              </button>
+              <button
+                className="btn ghost"
+                title="Copy the link on the site (Ctrl+C)"
+                onClick={() => void copyText(siteUrl(info, postPath(site, service, creatorId, postId))).then(() => notify("Link copied"))}
+              >
+                ⧉ Copy link
               </button>
               {local.data && local.data.length > 0 && (
                 <button className="btn ghost" title={local.data[0].dest} onClick={() => api.openLocalFolder(local.data![0].id)}>

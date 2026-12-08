@@ -1128,6 +1128,8 @@ export const api = {
   filterPreview: (r: Ref, pattern: string) => invoke<FilterPreview>("filter_preview", { ...r, pattern }),
   setCreatorFilter: (r: Ref, pattern: string) => invoke<FilterResult>("set_creator_filter", { ...r, pattern }),
   deleteFilteredFiles: (r: Ref, pattern: string) => invoke<FilterResult>("delete_filtered_files", { ...r, pattern }),
+  openLink: (url: string, prefer: SiteId | null) =>
+    invoke<{ site: SiteId; service: string; creatorId: string; postId: string | null } | null>("open_link", { url, prefer }),
   gifSuggestions: () => invoke<GifSuggestion[]>("gif_suggestions"),
   approveGifSuggestion: (r: Ref) => invoke<void>("approve_gif_suggestion", { ...r }),
   dismissGifSuggestion: (r: Ref) => invoke<void>("dismiss_gif_suggestion", { ...r }),

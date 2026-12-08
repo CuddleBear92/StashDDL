@@ -108,6 +108,11 @@ a location you choose.
     My Creator in the background every few hours: *My Creator → 💡 Filter Suggestions* lists them to approve
     one by one or all at once, with *Check my creators now*. Only posts already stored are used, so
     nothing is fetched.
+- **Copy and paste links**: *Copy link* on a post or creator page (or Ctrl+C with nothing selected)
+  copies its link on the site. Ctrl+V anywhere outside a text box opens a pasted link: a post or
+  creator on Kemono, Coomer, Pawchive or Cum.st, or a post or creator page on Patreon, Fanbox,
+  Fantia, OnlyFans, Fansly, SubscribeStar, Boosty, Gumroad, Afdian, DLsite, Discord or CandFans,
+  looked up on the active sites (the one you're on first).
 - **Deleting files**: delete a downloaded file from the viewer (Delete button or the Delete
   key), the Downloads list (🗑) or a post's Archives list. It's removed from disk and remembered, so
   no post or bulk download fetches it again, also from the same post on another site (matched by

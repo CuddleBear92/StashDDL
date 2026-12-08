@@ -82,6 +82,14 @@ pub fn parse(url: &str, configured: &dyn Fn(SiteId) -> String) -> Option<SourceR
                 post_id: seg(4).into(),
             }));
         }
+        if seg(0) == "creators" && seg(3) == "post" && !seg(4).is_empty() {
+            return Some(SourceRef::Ours(LinkTarget {
+                site,
+                service: seg(1).into(),
+                creator_id: seg(2).into(),
+                post_id: seg(4).into(),
+            }));
+        }
         if seg(0) == "creators" && seg(3) == "dm" && !seg(4).is_empty() {
             return Some(SourceRef::Ours(LinkTarget {
                 site,
@@ -121,6 +129,195 @@ pub fn parse(url: &str, configured: &dyn Fn(SiteId) -> String) -> Option<SourceR
         }
         "boosty.to" if seg(1) == "posts" && !seg(2).is_empty() => platform("boosty", seg(2).into()),
         _ => None,
+    }
+}
+
+/// A creator a URL points at, before looking them up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreatorRef {
+    /// A creator page on one of our sites.
+    Ours { site: SiteId, service: String, creator_id: String },
+    /// A creator on a source platform, by the id the sites use for them, or
+    /// by name (their handle there) when the URL doesn't hold that id.
+    Platform { service: String, id: Option<String>, name: Option<String> },
+}
+
+/// Recognise creator links: our sites' creator pages, and creator pages on
+/// the platforms (Patreon, Fanbox, OnlyFans, …).
+pub fn parse_creator(url: &str, configured: &dyn Fn(SiteId) -> String) -> Option<CreatorRef> {
+    let (host, segs) = split_url(url)?;
+    let seg = |i: usize| segs.get(i).map(String::as_str).unwrap_or("");
+    if let Some(site) = our_site_for_host(&host, configured) {
+        // /{service}/user/{id}, cum.st /creators/{service}/{id}
+        if seg(1) == "user" && !seg(2).is_empty() {
+            return Some(CreatorRef::Ours { site, service: seg(0).into(), creator_id: seg(2).into() });
+        }
+        if seg(0) == "creators" && !seg(2).is_empty() {
+            return Some(CreatorRef::Ours { site, service: seg(1).into(), creator_id: seg(2).into() });
+        }
+        return None;
+    }
+    let query = url.split_once('?').map(|x| x.1).unwrap_or("");
+    let param = |k: &str| {
+        query
+            .split(['&', '#'])
+            .find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let by_id = |service: &str, id: &str| {
+        (!id.is_empty()).then(|| CreatorRef::Platform { service: service.into(), id: Some(id.into()), name: None })
+    };
+    let by_name = |service: &str, name: &str| {
+        let name = name.trim_start_matches('@');
+        (!name.is_empty()).then(|| CreatorRef::Platform {
+            service: service.into(),
+            id: None,
+            name: Some(name.into()),
+        })
+    };
+    // Paths that are site pages, not creators.
+    let reserved = |s: &str| {
+        matches!(
+            s,
+            "" | "home" | "login" | "signup" | "search" | "explore" | "settings" | "messages" | "my" | "notifications"
+        )
+    };
+    match host.as_str() {
+        // patreon.com/user?u=123, patreon.com/<vanity>, patreon.com/c/<vanity>
+        "patreon.com" => {
+            if let Some(u) = param("u") {
+                return by_id("patreon", &u);
+            }
+            let v = if seg(0) == "c" || seg(0) == "cw" { seg(1) } else { seg(0) };
+            if reserved(v) || v == "posts" || v == "user" {
+                return None;
+            }
+            by_name("patreon", v)
+        }
+        // <creator>.fanbox.cc, fanbox.cc/@creator
+        h if h.ends_with(".fanbox.cc") => by_name("fanbox", h.trim_end_matches(".fanbox.cc")),
+        "fanbox.cc" if seg(0).starts_with('@') => by_name("fanbox", seg(0)),
+        "fantia.jp" if seg(0) == "fanclubs" => by_id("fantia", seg(1)),
+        // The sites use the OnlyFans username as the id.
+        "onlyfans.com" if !reserved(seg(0)) && !seg(0).chars().all(|c| c.is_ascii_digit()) => by_id("onlyfans", seg(0)),
+        "fansly.com" if !reserved(seg(0)) && seg(0) != "post" => by_name("fansly", seg(0)),
+        "subscribestar.com" | "subscribestar.adult" if !reserved(seg(0)) && seg(0) != "posts" => {
+            by_id("subscribestar", seg(0))
+        }
+        "boosty.to" if !reserved(seg(0)) => by_id("boosty", seg(0)),
+        h if h.ends_with(".gumroad.com") => by_name("gumroad", h.trim_end_matches(".gumroad.com")),
+        "afdian.com" | "afdian.net" | "ifdian.net" if seg(0) == "a" => by_name("afdian", seg(1)),
+        // dlsite.com/…/maker_id/RG12345.html
+        h if h.ends_with("dlsite.com") => {
+            let i = segs.iter().position(|s| s == "maker_id")?;
+            by_id("dlsite", segs.get(i + 1)?.trim_end_matches(".html"))
+        }
+        "discord.com" | "discordapp.com" if seg(0) == "channels" && seg(1).chars().all(|c| c.is_ascii_digit()) => {
+            by_id("discord", seg(1))
+        }
+        "candfans.jp" if !reserved(seg(0)) => by_name("candfans", seg(0)),
+        _ => None,
+    }
+}
+
+/// Where a pasted URL leads in the app.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenTarget {
+    pub site: SiteId,
+    pub service: String,
+    pub creator_id: String,
+    /// Set for a post; none for a creator.
+    pub post_id: Option<String>,
+}
+
+impl crate::core::Core {
+    /// The post or creator a URL is about: on one of our sites, or a post or
+    /// creator page on a platform, looked up on the active sites (`prefer`
+    /// first). None when it's neither, or no site has it.
+    pub async fn open_link(
+        self: &std::sync::Arc<Self>,
+        url: &str,
+        prefer: Option<SiteId>,
+    ) -> crate::error::Result<Option<OpenTarget>> {
+        let host = |s| self.http.host(s);
+        let settings = self.settings();
+        let mut order: Vec<SiteId> = SiteId::ALL.iter().copied().filter(|s| settings.site_enabled(*s)).collect();
+        if let Some(p) = prefer {
+            order.sort_by_key(|s| *s != p);
+        }
+        match parse(url, &host) {
+            Some(SourceRef::Ours(t)) => {
+                return Ok(Some(OpenTarget {
+                    site: t.site,
+                    service: t.service,
+                    creator_id: t.creator_id,
+                    post_id: Some(t.post_id),
+                }))
+            }
+            Some(SourceRef::Platform { service, post_id }) => {
+                for site in order.iter().copied() {
+                    if !site.has_post_lookup() || !site.services().contains(&service.as_str()) {
+                        continue;
+                    }
+                    if let Ok(Some(cid)) = crate::sites::kemono::lookup_post(&self.http, site, &service, &post_id).await {
+                        return Ok(Some(OpenTarget { site, service, creator_id: cid, post_id: Some(post_id) }));
+                    }
+                }
+                return Ok(None);
+            }
+            None => {}
+        }
+        let (service, id, name) = match parse_creator(url, &host) {
+            Some(CreatorRef::Ours { site, service, creator_id }) => {
+                return Ok(Some(OpenTarget { site, service, creator_id, post_id: None }))
+            }
+            Some(CreatorRef::Platform { service, id, name }) => (service, id, name),
+            None => return Ok(None),
+        };
+        for site in order {
+            if !site.services().contains(&service.as_str()) {
+                continue;
+            }
+            let found = if site.has_creator_index() {
+                let _ = self.ensure_index(site).await;
+                let conn = self.db.conn()?;
+                conn.query_row(
+                    "SELECT id FROM creators WHERE site = ?1 AND service = ?2
+                       AND (id = ?3 OR name = ?4 COLLATE NOCASE OR display_name = ?4 COLLATE NOCASE)
+                     ORDER BY id = ?3 DESC, favorited DESC LIMIT 1",
+                    r2d2_sqlite::rusqlite::params![site.as_str(), service, id.as_deref().unwrap_or(""), name.as_deref().unwrap_or("\u{0}")],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+            } else {
+                // No local index (cum.st): the site's own search.
+                let q = crate::sites::CreatorQuery {
+                    q: id.clone().or(name.clone()),
+                    service: Some(service.clone()),
+                    limit: 20,
+                    ..Default::default()
+                };
+                self.search_creators(site, q).await.ok().and_then(|page| {
+                    page.items
+                        .into_iter()
+                        .find(|c| {
+                            id.as_deref() == Some(c.id.as_str())
+                                || name.as_deref().is_some_and(|n| {
+                                    c.name.eq_ignore_ascii_case(n)
+                                        || c.display_name.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(n))
+                                })
+                                || id.as_deref().is_some_and(|n| c.name.eq_ignore_ascii_case(n))
+                        })
+                        .map(|c| c.id)
+                })
+            };
+            if let Some(creator_id) = found {
+                return Ok(Some(OpenTarget { site, service, creator_id, post_id: None }));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -199,5 +396,40 @@ mod tests {
             t(SiteId::Cumst, "onlyfans", "9", "dm-abc-def")
         );
         assert_eq!(p("https://kemono.cr/patreon/user/1"), None);
+    }
+
+    #[test]
+    fn recognises_creator_links() {
+        let c = |u: &str| parse_creator(u, &hosts);
+        let plat = |svc: &str, id: Option<&str>, name: Option<&str>| {
+            Some(CreatorRef::Platform { service: svc.into(), id: id.map(Into::into), name: name.map(Into::into) })
+        };
+        assert_eq!(
+            c("https://pawchive.pw/patreon/user/19052037"),
+            Some(CreatorRef::Ours { site: SiteId::Pawchive, service: "patreon".into(), creator_id: "19052037".into() })
+        );
+        assert_eq!(
+            c("https://cum.st/creators/onlyfans/150261383"),
+            Some(CreatorRef::Ours { site: SiteId::Cumst, service: "onlyfans".into(), creator_id: "150261383".into() })
+        );
+        assert_eq!(c("https://www.patreon.com/user?u=123"), plat("patreon", Some("123"), None));
+        assert_eq!(c("https://www.patreon.com/mrpotatoparty/posts"), plat("patreon", None, Some("mrpotatoparty")));
+        assert_eq!(c("https://www.patreon.com/c/someone"), plat("patreon", None, Some("someone")));
+        assert_eq!(c("https://abc.fanbox.cc/"), plat("fanbox", None, Some("abc")));
+        assert_eq!(c("https://www.fanbox.cc/@abc"), plat("fanbox", None, Some("abc")));
+        assert_eq!(c("https://fantia.jp/fanclubs/1234"), plat("fantia", Some("1234"), None));
+        assert_eq!(c("https://onlyfans.com/someone"), plat("onlyfans", Some("someone"), None));
+        assert_eq!(c("https://fansly.com/someone/posts"), plat("fansly", None, Some("someone")));
+        assert_eq!(c("https://boosty.to/someone"), plat("boosty", Some("someone"), None));
+        assert_eq!(c("https://subscribestar.adult/someone"), plat("subscribestar", Some("someone"), None));
+        assert_eq!(c("https://www.dlsite.com/maniax/circle/profile/=/maker_id/RG12345.html"), plat("dlsite", Some("RG12345"), None));
+        assert_eq!(c("https://discord.com/channels/111/222"), plat("discord", Some("111"), None));
+        assert_eq!(c("https://www.patreon.com/home"), None);
+        assert_eq!(c("https://example.com/x"), None);
+        // cum.st post links are posts.
+        assert_eq!(
+            parse("https://cum.st/creators/onlyfans/1/post/2", &hosts),
+            Some(SourceRef::Ours(LinkTarget { site: SiteId::Cumst, service: "onlyfans".into(), creator_id: "1".into(), post_id: "2".into() }))
+        );
     }
 }

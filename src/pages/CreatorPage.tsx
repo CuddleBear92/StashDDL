@@ -15,6 +15,7 @@ import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { FollowButton } from "../components/FollowButton";
 import { CreatorSites } from "../components/CreatorSites";
+import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
 import { usePostStates } from "./usePostStates";
 import { refreshCreatorState, useCreatorMenu } from "../components/CreatorMenu";
@@ -32,6 +33,8 @@ export function CreatorPage() {
   const creatorId = params.id!;
   const r = ref(site, service, creatorId);
   const info = useSite(site);
+  // Ctrl+C (nothing selected) copies this page's link on the site.
+  usePageLink(info ? siteUrl(info, creatorPath(site, service, creatorId)) : null);
   // Backspace goes back to the creator list (with its search kept).
   const goUp = useGoUp();
   useBackspace(() => goUp(`/browse/${site}`));
@@ -285,6 +288,13 @@ export function CreatorPage() {
             <button className="btn ghost" onClick={() => openUrl(siteUrl(info, creatorPath(site, service, creatorId)))}>
               Open on site ↗
             </button>
+              <button
+                className="btn ghost"
+                title="Copy the link on the site (Ctrl+C)"
+                onClick={() => void copyText(siteUrl(info, creatorPath(site, service, creatorId))).then(() => notify("Link copied"))}
+              >
+                ⧉ Copy link
+              </button>
             {folder.data && (
               <button className="btn ghost" title={folder.data} onClick={() => api.openCreatorFolder(r)}>
                 📂 Folder

@@ -228,6 +228,7 @@ pub fn run() {
             commands::undelete_creator,
             commands::deleted_count,
             commands::gif_suggestions,
+            commands::open_link,
             commands::approve_gif_suggestion,
             commands::dismiss_gif_suggestion,
             commands::library_check_status,

@@ -1597,3 +1597,14 @@ pub async fn dismiss_gif_suggestion(core: S<'_>, site_id: String, service: Strin
     let s = site(&site_id)?;
     blocking(core, move |c| c.dismiss_gif_suggestion(s, &service, &creator_id)).await
 }
+
+/// Where a pasted URL leads: a post or creator on one of the sites.
+#[tauri::command]
+pub async fn open_link(
+    core: S<'_>,
+    url: String,
+    prefer: Option<String>,
+) -> Result<Option<crate::links::OpenTarget>> {
+    let prefer = prefer.and_then(|p| SiteId::parse(&p).ok());
+    core.inner().open_link(&url, prefer).await
+}

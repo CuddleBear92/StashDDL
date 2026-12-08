@@ -5,7 +5,8 @@ import { api } from "./lib/api";
 import { setDateFormat } from "./lib/media";
 import { CurrentSiteContext, isSiteId, isSource, useCurrentSite, useEnabledSites, useSites, type Source } from "./lib/site";
 import { useTauriEvent } from "./lib/events";
-import { Notifier, Toasts } from "./components/Toasts";
+import { Notifier, Toasts, notify } from "./components/Toasts";
+import { currentPageLink, urlIn } from "./lib/clipboard";
 import { BrowsePage } from "./pages/BrowsePage";
 import { FeedPage } from "./pages/FeedPage";
 import { CreatorPage } from "./pages/CreatorPage";
@@ -48,6 +49,58 @@ function LinkOpener() {
   return null;
 }
 
+/**
+ * Ctrl+C with nothing selected copies the open post's or creator's link on
+ * its site; Ctrl+V outside text fields opens a pasted link (a post or
+ * creator on one of the sites, or on Patreon, Fanbox, OnlyFans and the
+ * other services) in the app.
+ */
+function ClipboardLinks() {
+  const navigate = useNavigate();
+  const { site, setSite } = useCurrentSite();
+  useEffect(() => {
+    const inField = (t: EventTarget | null) => {
+      const el = t as HTMLElement | null;
+      return !!el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
+    };
+    const onCopy = (e: ClipboardEvent) => {
+      if (inField(e.target) || (window.getSelection()?.toString() ?? "") !== "") return;
+      const url = currentPageLink();
+      if (!url || !e.clipboardData) return;
+      e.preventDefault();
+      e.clipboardData.setData("text/plain", url);
+      notify("Link copied");
+    };
+    const onPaste = async (e: ClipboardEvent) => {
+      if (inField(e.target)) return;
+      const url = urlIn(e.clipboardData?.getData("text") ?? "");
+      if (!url) return;
+      e.preventDefault();
+      notify("Opening the pasted link…");
+      try {
+        const t = await api.openLink(url, isSiteId(site) ? site : null);
+        if (!t) {
+          notify("No post or creator found for that link on the active sites", "err");
+          return;
+        }
+        setSite(t.site);
+        const c = `${t.site}/${t.service}/${encodeURIComponent(t.creatorId)}`;
+        navigate(t.postId ? `/p/${c}/${encodeURIComponent(t.postId)}` : `/c/${c}`);
+      } catch (err) {
+        notify(String(err), "err");
+      }
+    };
+    const paste = (e: ClipboardEvent) => void onPaste(e);
+    document.addEventListener("copy", onCopy);
+    document.addEventListener("paste", paste);
+    return () => {
+      document.removeEventListener("copy", onCopy);
+      document.removeEventListener("paste", paste);
+    };
+  }, [navigate, site, setSite]);
+  return null;
+}
+
 function loadSite(): Source {
   try {
     const s = localStorage.getItem("site") ?? undefined;
@@ -78,6 +131,7 @@ export function App() {
         <div className="shell">
           <Sidebar />
           <LinkOpener />
+          <ClipboardLinks />
           <ScrollRestorer />
           <main className="content" key={dateFormat}>
             <PageErrorBoundary>
