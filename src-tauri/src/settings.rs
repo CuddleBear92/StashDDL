@@ -26,6 +26,9 @@ pub struct Settings {
     pub file_template: String,
     /// Write a `post.json` with title, text and metadata next to each post's files.
     pub write_metadata: bool,
+    /// How dates are shown in the app: system | iso | dmy-dot | dmy-slash |
+    /// mdy | mon-d-y | d-mon-y.
+    pub date_format: String,
     pub max_concurrent_downloads: usize,
     pub paused: bool,
     /// How long after its last check a followed creator is checked again
@@ -194,6 +197,7 @@ impl Default for Settings {
             post_template: "{date} {title} [{post_id}]".into(),
             file_template: "{index} {filename}".into(),
             write_metadata: true,
+            date_format: "system".into(),
             max_concurrent_downloads: 3,
             paused: false,
             check_interval_hours: 24,

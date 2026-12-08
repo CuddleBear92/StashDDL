@@ -94,9 +94,60 @@ export function formatBytes(n: number | null | undefined): string {
   return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
+/** How dates are shown (Settings → Display). */
+export type DateFormat = "system" | "iso" | "dmy-dot" | "dmy-slash" | "mdy" | "mon-d-y" | "d-mon-y";
+
+export const DATE_FORMATS: [DateFormat, string][] = [
+  ["system", "System default"],
+  ["iso", "2026-12-06 (YYYY-MM-DD)"],
+  ["dmy-dot", "06.12.2026 (DD.MM.YYYY)"],
+  ["dmy-slash", "06/12/2026 (DD/MM/YYYY)"],
+  ["mdy", "12/06/2026 (MM/DD/YYYY)"],
+  ["mon-d-y", "Dec 6, 2026"],
+  ["d-mon-y", "6 Dec 2026"],
+];
+
+let dateFormat: DateFormat = "system";
+
+/** Set from the settings when they load or change. */
+export function setDateFormat(f: DateFormat | undefined | null) {
+  dateFormat = f && DATE_FORMATS.some(([k]) => k === f) ? f : "system";
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A date in the chosen format. */
+export function formatDay(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const [y, m, day] = [d.getFullYear(), d.getMonth() + 1, d.getDate()];
+  switch (dateFormat) {
+    case "iso":
+      return `${y}-${pad(m)}-${pad(day)}`;
+    case "dmy-dot":
+      return `${pad(day)}.${pad(m)}.${y}`;
+    case "dmy-slash":
+      return `${pad(day)}/${pad(m)}/${y}`;
+    case "mdy":
+      return `${pad(m)}/${pad(day)}/${y}`;
+    case "mon-d-y":
+      return `${MONTHS[m - 1]} ${day}, ${y}`;
+    case "d-mon-y":
+      return `${day} ${MONTHS[m - 1]} ${y}`;
+    default:
+      return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  }
+}
+
 export function formatDate(ts: number): string {
   if (!ts) return "—";
-  return new Date(ts * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  return formatDay(new Date(ts * 1000));
+}
+
+/** Date and time (hours and minutes) in the chosen format. */
+export function formatDateTime(ts: number): string {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000);
+  return `${formatDay(d)} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
 }
 
 export function formatRelative(ts: number): string {

@@ -1,3 +1,4 @@
+import type { DateFormat } from "./media";
 // Typed wrappers around the Rust commands in src-tauri/src/commands.rs.
 import { invoke } from "@tauri-apps/api/core";
 
@@ -288,6 +289,7 @@ export interface Settings {
   postTemplate: string;
   fileTemplate: string;
   writeMetadata: boolean;
+  dateFormat: DateFormat;
   maxConcurrentDownloads: number;
   paused: boolean;
   /** Hours after a followed creator's last check before it's checked again. */

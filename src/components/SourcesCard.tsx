@@ -1,3 +1,4 @@
+import { formatDate } from "../lib/media";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -135,7 +136,7 @@ export function UnsupportedHostsCard({ s, set }: { s: Settings; set: Set }) {
                     {open === h.host ? "▾" : "▸"} <b>{h.host}</b>
                   </button>
                   <span className="muted small">
-                    {h.posts.toLocaleString()} post{h.posts === 1 ? "" : "s"} · last seen {new Date(h.lastSeen * 1000).toLocaleDateString()}
+                    {h.posts.toLocaleString()} post{h.posts === 1 ? "" : "s"} · last seen {formatDate(h.lastSeen)}
                   </span>
                 </div>
                 <div className="row gap">

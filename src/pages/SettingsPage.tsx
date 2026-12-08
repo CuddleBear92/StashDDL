@@ -7,7 +7,7 @@ import { api, type CleanupPlan, type DiskUsage, type HydrusClient, type HydrusSt
 import { HydrusDot, STATE_LABEL } from "../components/HydrusLights";
 import { HydrusPicker } from "../components/HydrusPicker";
 import { useSites } from "../lib/site";
-import { formatBytes, setRemoteThroughApp } from "../lib/media";
+import { DATE_FORMATS, formatBytes, setRemoteThroughApp, type DateFormat } from "../lib/media";
 import { notify } from "../components/Toasts";
 import { SitesCard } from "../components/SitesCard";
 import { SourcesCard, UnsupportedHostsCard } from "../components/SourcesCard";
@@ -383,6 +383,16 @@ export function SettingsPage() {
 
       <section className="card">
         <h2>Display</h2>
+        <label>
+          Date format <span className="muted small">for every date in the app</span>
+          <select value={s.dateFormat ?? "system"} onChange={(e) => set("dateFormat", e.target.value as DateFormat)}>
+            {DATE_FORMATS.map(([k, label]) => (
+              <option key={k} value={k}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="check">
           <input type="checkbox" checked={s.cardVideos} onChange={(e) => set("cardVideos", e.target.checked)} />
           Play downloaded videos on post cards

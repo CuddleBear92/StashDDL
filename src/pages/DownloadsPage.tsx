@@ -7,7 +7,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, type DownloadRow, type DownloadStatus, type Progress, type SiteId } from "../lib/api";
 import { SITE_LABELS } from "../lib/site";
 import { useTauriEvent } from "../lib/events";
-import { formatBytes, kindFromName, localSrc } from "../lib/media";
+import { formatBytes, formatDateTime, kindFromName, localSrc } from "../lib/media";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { SourceIcon } from "../components/SourceIcon";
 import { notify } from "../components/Toasts";
@@ -33,7 +33,7 @@ function untilText(unix: number): string {
   const d = new Date(unix * 1000);
   const mins = Math.max(1, Math.round((unix * 1000 - Date.now()) / 60000));
   const left = mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
-  const time = d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleString();
+  const time = d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : formatDateTime(unix);
   return `${time} (in ${left})`;
 }
 

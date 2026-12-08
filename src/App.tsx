@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./lib/api";
+import { setDateFormat } from "./lib/media";
 import { CurrentSiteContext, isSiteId, isSource, useCurrentSite, useEnabledSites, useSites, type Source } from "./lib/site";
 import { useTauriEvent } from "./lib/events";
 import { Notifier, Toasts } from "./components/Toasts";
@@ -58,6 +59,10 @@ function loadSite(): Source {
 
 export function App() {
   const [site, setSiteState] = useState<Source>(loadSite);
+  // Dates everywhere follow the setting; pages are drawn again when it changes.
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const dateFormat = settings.data?.dateFormat ?? "system";
+  setDateFormat(dateFormat);
   const setSite = (s: Source) => {
     setSiteState(s);
     try {
@@ -74,7 +79,7 @@ export function App() {
           <Sidebar />
           <LinkOpener />
           <ScrollRestorer />
-          <main className="content">
+          <main className="content" key={dateFormat}>
             <PageErrorBoundary>
             <Routes>
               <Route path="/" element={<Navigate to={`/browse/${site}`} replace />} />
