@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Mac-555?style=flat-square">
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-555?style=flat-square">
   <a href="https://github.com/CuddleBear92/StashDDL"><img alt="Top language" src="https://img.shields.io/github/languages/top/CuddleBear92/StashDDL?style=flat-square"></a>
   <img alt="Code size" src="https://img.shields.io/github/languages/code-size/CuddleBear92/StashDDL?style=flat-square">
   <br>
