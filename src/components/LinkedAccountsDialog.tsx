@@ -38,7 +38,7 @@ export function LinkedAccountsDialog({ creator: c, onClose }: { creator: DialogC
   });
   const removed = useQuery({
     queryKey: ["removedLinks", c.service, c.id],
-    queryFn: () => api.removedLinkedAccounts(c.service, c.id),
+    queryFn: () => api.removedLinkedAccounts(c.site, c.service, c.id),
   });
   const [q, setQ] = useState("");
   useEffect(() => {
@@ -123,7 +123,7 @@ export function LinkedAccountsDialog({ creator: c, onClose }: { creator: DialogC
             <button
               className="btn small danger"
               disabled={busy}
-              onClick={() => act(() => api.removeLinkedAccount(c.service, c.id, a.service, a.id), `Took ${a.name} (${a.service}) out`)}
+              onClick={() => act(() => api.removeLinkedAccount(c.site, c.service, c.id, a.service, a.id), `Took ${a.name} (${a.service}) out`)}
             >
               Remove
             </button>,
@@ -149,7 +149,7 @@ export function LinkedAccountsDialog({ creator: c, onClose }: { creator: DialogC
               <button
                 className="btn small"
                 disabled={busy}
-                onClick={() => act(() => api.addLinkedAccount(c.service, c.id, a.service, a.id, a.name), `Linked ${a.name} (${a.service})`)}
+                onClick={() => act(() => api.addLinkedAccount(c.site, c.service, c.id, a.service, a.id, a.name), `Linked ${a.name} (${a.service})`)}
               >
                 Link
               </button>
@@ -167,7 +167,7 @@ export function LinkedAccountsDialog({ creator: c, onClose }: { creator: DialogC
                 <button
                   className="btn small"
                   disabled={busy}
-                  onClick={() => act(() => api.addLinkedAccount(c.service, c.id, a.service, a.id, a.name), `Put ${a.name} (${a.service}) back`)}
+                  onClick={() => act(() => api.addLinkedAccount(c.site, c.service, c.id, a.service, a.id, a.name), `Put ${a.name} (${a.service}) back`)}
                 >
                   Put back
                 </button>,

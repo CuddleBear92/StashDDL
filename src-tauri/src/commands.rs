@@ -1736,38 +1736,53 @@ pub async fn linked_accounts(
     let site = site(&site_id)?;
     core.check_linked_accounts(site, &service, &creator_id, force.unwrap_or(false))
         .await;
-    core.linked_accounts(&service, &creator_id)
+    core.linked_accounts(&service, &core.account_id(Some(site), &service, &creator_id))
+}
+
+/// The ID a creator's linked accounts are kept under (see `account_id`).
+fn account_id(core: &Core, site_id: Option<&str>, service: &str, creator_id: &str) -> String {
+    core.account_id(site_id.and_then(|s| site(s).ok()), service, creator_id)
 }
 
 /// Take an account out of the creator's group (stays out when sites list it).
 #[tauri::command]
 pub fn remove_linked_account(
     core: S<'_>,
+    site_id: Option<String>,
     service: String,
     creator_id: String,
     other_service: String,
     other_id: String,
 ) -> Result<()> {
-    core.remove_linked_account(&service, &creator_id, &other_service, &other_id)
+    let id = account_id(&core, site_id.as_deref(), &service, &creator_id);
+    core.remove_linked_account(&service, &id, &other_service, &other_id)
 }
 
 /// Link an account to the creator by hand.
 #[tauri::command]
 pub fn add_linked_account(
     core: S<'_>,
+    site_id: Option<String>,
     service: String,
     creator_id: String,
     other_service: String,
     other_id: String,
     other_name: Option<String>,
 ) -> Result<()> {
-    core.add_linked_account(&service, &creator_id, &other_service, &other_id, other_name.as_deref().unwrap_or(""))
+    let id = account_id(&core, site_id.as_deref(), &service, &creator_id);
+    core.add_linked_account(&service, &id, &other_service, &other_id, other_name.as_deref().unwrap_or(""))
 }
 
 /// Accounts taken out of the creator's group.
 #[tauri::command]
-pub fn removed_linked_accounts(core: S<'_>, service: String, creator_id: String) -> Result<Vec<crate::accounts::LinkedAccount>> {
-    core.removed_linked_accounts(&service, &creator_id)
+pub fn removed_linked_accounts(
+    core: S<'_>,
+    site_id: Option<String>,
+    service: String,
+    creator_id: String,
+) -> Result<Vec<crate::accounts::LinkedAccount>> {
+    let id = account_id(&core, site_id.as_deref(), &service, &creator_id);
+    core.removed_linked_accounts(&service, &id)
 }
 
 /// Accounts to link by hand (a creator link, "service:id" or a name).

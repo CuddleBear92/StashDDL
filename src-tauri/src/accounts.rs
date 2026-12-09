@@ -81,6 +81,21 @@ impl Core {
     /// Read the creator's linked accounts from its copies on the sites that
     /// list them, unless read within `RECHECK` (`force`: always). Returns
     /// how many sites were asked.
+    /// The ID linked accounts are kept under for a creator. Kemono-family
+    /// sites use the platform's own ID; cum.st keys Patreon creators by their
+    /// vanity name (and OnlyFans ones by number), so a cum.st creator uses
+    /// the ID of its copy on a Kemono-family site.
+    pub fn account_id(&self, site: Option<SiteId>, service: &str, creator_id: &str) -> String {
+        let Some(site) = site.filter(|s| s.family() != Family::Kemono) else {
+            return creator_id.to_string();
+        };
+        self.creator_copies(site, service, creator_id)
+            .into_iter()
+            .find(|(s, _)| s.family() == Family::Kemono)
+            .map(|(_, id)| id)
+            .unwrap_or_else(|| creator_id.to_string())
+    }
+
     pub async fn check_linked_accounts(
         &self,
         site: SiteId,

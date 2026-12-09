@@ -1305,14 +1305,14 @@ export const api = {
   /** Add linked accounts from an export; [new links, creators read]. */
   importLinkedAccounts: (path: string) => invoke<[number, number]>("import_linked_accounts", { path }),
   /** Take an account out of the creator's group (it stays out when sites list it again). */
-  removeLinkedAccount: (service: string, creatorId: string, otherService: string, otherId: string) =>
-    invoke<void>("remove_linked_account", { service, creatorId, otherService, otherId }),
+  removeLinkedAccount: (siteId: SiteId, service: string, creatorId: string, otherService: string, otherId: string) =>
+    invoke<void>("remove_linked_account", { siteId, service, creatorId, otherService, otherId }),
   /** Link an account to the creator by hand (undoes a removal). */
-  addLinkedAccount: (service: string, creatorId: string, otherService: string, otherId: string, otherName?: string) =>
-    invoke<void>("add_linked_account", { service, creatorId, otherService, otherId, otherName }),
+  addLinkedAccount: (siteId: SiteId, service: string, creatorId: string, otherService: string, otherId: string, otherName?: string) =>
+    invoke<void>("add_linked_account", { siteId, service, creatorId, otherService, otherId, otherName }),
   /** Accounts taken out of the creator's group. */
-  removedLinkedAccounts: (service: string, creatorId: string) =>
-    invoke<LinkedAccount[]>("removed_linked_accounts", { service, creatorId }),
+  removedLinkedAccounts: (siteId: SiteId, service: string, creatorId: string) =>
+    invoke<LinkedAccount[]>("removed_linked_accounts", { siteId, service, creatorId }),
   /** Accounts to link by hand: a creator link, "service:id", or a name. */
   findAccounts: (query: string) => invoke<LinkedAccount[]>("find_accounts", { query }),
   /** A platform's small icon (URL). */
