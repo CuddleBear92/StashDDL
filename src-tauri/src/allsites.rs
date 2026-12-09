@@ -151,6 +151,11 @@ fn file_count(p: &Post) -> i64 {
     p.files.len() as i64 + p.unlisted_files
 }
 
+/// The copy has something to show (files, or a cover image).
+fn has_media(p: &Post) -> bool {
+    file_count(p) > 0 || p.cover_url.is_some()
+}
+
 /// Merge the sites' feed pages newest first, noting in `next` where each
 /// site is up to.
 fn merge_feeds(pages: Vec<(SiteId, i64, Page<Post>)>, next: &mut FeedCursor) -> Vec<MergedPost> {
@@ -214,8 +219,8 @@ fn merge_feeds(pages: Vec<(SiteId, i64, Page<Post>)>, next: &mut FeedCursor) -> 
 
 /// Merge one creator's post pages from its copies on several sites, newest
 /// (published) first. The same post on several sites is listed once: the
-/// copy on the first site in `order` (the user's site order), the others
-/// noted in `also_on`.
+/// copy on the first site in `order` (the user's site order) that has
+/// files, the others noted in `also_on`.
 fn merge_creator_pages(
     pages: Vec<(SiteId, i64, Page<Post>)>,
     order: &[SiteId],
@@ -253,7 +258,15 @@ fn merge_creator_pages(
         match at.get(&p.id) {
             Some(&i) => {
                 let m = &mut items[i];
-                if rank(site) < rank(m.post.site) {
+                // A copy with files beats one without (a site that didn't
+                // get the files lists the post as text only); then the
+                // site order.
+                let better = match (has_media(&p), has_media(&m.post)) {
+                    (true, false) => true,
+                    (false, true) => false,
+                    _ => rank(site) < rank(m.post.site),
+                };
+                if better {
                     let old = std::mem::replace(&mut m.post, p);
                     m.also_on.push(old.site);
                 } else if !m.also_on.contains(&site) && m.post.site != site {
@@ -1075,6 +1088,26 @@ mod tests {
             ]
         );
         assert_eq!(next.get(&SiteId::Cumst), Some(&2));
+    }
+
+    #[test]
+    fn a_copy_with_files_beats_an_empty_one() {
+        // cum.st is first in the order but didn't get the files.
+        let mut a = post(SiteId::Cumst, "1", 300, 0);
+        a.published = 300;
+        let mut b = post(SiteId::Pawchive, "1", 300, 4);
+        b.published = 300;
+        let mut next = HashMap::new();
+        let items = merge_creator_pages(
+            vec![
+                (SiteId::Cumst, 0, page(vec![a], 0, false)),
+                (SiteId::Pawchive, 0, page(vec![b], 0, false)),
+            ],
+            &[SiteId::Cumst, SiteId::Pawchive],
+            &mut next,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!((items[0].post.site, items[0].also_on.clone()), (SiteId::Pawchive, vec![SiteId::Cumst]));
     }
 
     #[test]

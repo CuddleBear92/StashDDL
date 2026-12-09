@@ -405,8 +405,8 @@ export function VersionsPanel({
           {rule.inText && p.withoutText > 0 && (
             <div className="notice small">
               {p.withoutText.toLocaleString()} post{p.withoutText === 1 ? "'s" : "s'"} descriptions aren't read yet, so
-              they're left alone for now (downloaded as usual). Once the rule is saved they're read in the background, a few
-              seconds apart.
+              they're left alone for now (downloaded as usual).{" "}
+              {savedNow ? "They're being read in the background, a few seconds apart." : "Once the rule is saved they're read in the background, a few seconds apart."}
             </div>
           )}
           {incomplete && (
