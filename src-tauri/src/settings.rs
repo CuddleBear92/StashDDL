@@ -26,6 +26,9 @@ pub struct Settings {
     pub file_template: String,
     /// Write a `post.json` with title, text and metadata next to each post's files.
     pub write_metadata: bool,
+    /// Report broken posts to their site for re-import: files its server
+    /// won't give, files another site's copy has, dead download links.
+    pub report_broken: bool,
     /// How dates are shown in the app: system | iso | dmy-dot | dmy-slash |
     /// mdy | mon-d-y | d-mon-y. Display only: folder and file names keep
     /// `{date}` as YYYY-MM-DD.
@@ -214,6 +217,7 @@ impl Default for Settings {
             post_template: "{date} {title} [{post_id}]".into(),
             file_template: "{index} {filename}".into(),
             write_metadata: true,
+            report_broken: false,
             date_format: "system".into(),
             max_concurrent_downloads: 3,
             paused: false,

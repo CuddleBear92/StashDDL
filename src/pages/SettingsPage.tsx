@@ -14,6 +14,7 @@ import { SitesCard } from "../components/SitesCard";
 import { SourcesCard, UnsupportedHostsCard } from "../components/SourcesCard";
 import { UsageBar } from "../components/UsageBar";
 import { HydrusConfigs, HydrusPageOption } from "../components/HydrusConfigs";
+import { ReportsPanel } from "../components/ReportsPanel";
 import { HydrusTagRules } from "../components/HydrusTagRules";
 import { useTauriEvent } from "../lib/events";
 import { LibraryCheckRow } from "../components/LibraryCheckRow";
@@ -256,6 +257,12 @@ export function SettingsPage() {
           <span className="muted small">Tidies up downloads that aren't where the folder pattern puts them.</span>
         </div>
         <LibraryCheckRow />
+        <label className="check" title="Kemono, Coomer and Pawchive get the post flagged for re-import; cum.st gets a report with what's wrong. Each post once per site, and only while you're signed in there.">
+          <input type="checkbox" checked={s.reportBroken} onChange={(e) => set("reportBroken", e.target.checked)} />
+          Report broken posts to their site: files its server won't give, files another site's copy of the post has, and
+          dead download links (removed, taken down)
+        </label>
+        {s.reportBroken && <ReportsPanel />}
         <label className="check">
           <input type="checkbox" checked={s.writeMetadata} onChange={(e) => set("writeMetadata", e.target.checked)} />
           Save post text and metadata as <code>post.json</code> next to the files

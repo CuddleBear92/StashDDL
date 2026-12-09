@@ -665,6 +665,13 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 )?;
                 // Hand this connection back first (queueing takes others).
                 drop(conn);
+                // A file or link that's gone: reported to the post's site.
+                if let (Ok(site), Some(p)) = (
+                    SiteId::parse(&job.site),
+                    crate::reports::problem_for_failed_download(&job.url, &job.name, &e),
+                ) {
+                    core.report_problem(site, &job.service, &job.creator_id, &job.post_id, p);
+                }
                 // What an earlier version of the post had in its place (not
                 // for files that are themselves from an earlier version).
                 if !is_revision_file(core, job.id) {

@@ -564,3 +564,17 @@ CREATE TABLE IF NOT EXISTS removed_links (
     removed_at INTEGER NOT NULL,
     PRIMARY KEY (service, creator_id, other_service, other_id)
 ) WITHOUT ROWID;
+
+-- Broken posts reported to their site for re-import (one per post per site).
+CREATE TABLE IF NOT EXISTS post_reports (
+    site TEXT NOT NULL,
+    service TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    post_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    sent_at INTEGER,
+    PRIMARY KEY (site, service, creator_id, post_id)
+);

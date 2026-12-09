@@ -122,6 +122,20 @@ export interface TagPreviewPost {
   fileNames: Record<string, string>;
 }
 
+/** A broken post reported to its site. */
+export interface PostReport {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  reason: string;
+  /** pending | sent | already | failed */
+  status: string;
+  error: string | null;
+  createdAt: number;
+  sentAt: number | null;
+}
+
 export interface TagPreview {
   lineCounts: number[];
   postsScanned: number;
@@ -390,6 +404,8 @@ export interface Settings {
   postTemplate: string;
   fileTemplate: string;
   writeMetadata: boolean;
+  /** Report broken posts to their site for re-import. */
+  reportBroken: boolean;
   dateFormat: DateFormat;
   maxConcurrentDownloads: number;
   paused: boolean;
@@ -1347,6 +1363,8 @@ export const api = {
   /** The creator's copies on the enabled sites, in the sites' order. */
   creatorCopies: (r: Ref) => invoke<[SiteId, string][]>("creator_copies", r),
   /** The site a creator's files come from first (null: the sites' order). */
+  postReports: () => invoke<PostReport[]>("post_reports"),
+  retryPostReports: () => invoke<void>("retry_post_reports"),
   preferredSite: (r: Ref) => invoke<SiteId | null>("preferred_site", r),
   setPreferredSite: (r: Ref, preferred: SiteId | null) => invoke<void>("set_preferred_site", { ...r, preferred }),
   /** The creator's other accounts (read from the sites when not read lately; `force`: now). */

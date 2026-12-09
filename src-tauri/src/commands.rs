@@ -223,6 +223,18 @@ pub async fn filter_preview(
     .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
+/// Broken posts reported to their sites, newest first.
+#[tauri::command]
+pub fn post_reports(core: S<'_>) -> Result<Vec<crate::reports::Report>> {
+    core.reports(200)
+}
+
+/// Send failed reports again.
+#[tauri::command]
+pub fn retry_post_reports(core: S<'_>) -> Result<()> {
+    core.retry_reports()
+}
+
 /// The site a creator's files come from first (None: the site order).
 #[tauri::command]
 pub fn preferred_site(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<Option<SiteId>> {

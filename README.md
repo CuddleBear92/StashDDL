@@ -323,6 +323,12 @@ a location you choose.
   which is handy for Stash scrapers. Each file in it says whether it's `saved` (and `savedAt`), and
   once downloaded, its `sha256`, `md5`, `size`, `width`, `height` and `durationMs` from the file
   itself where the site gave none (updated a few seconds after a post's files finish).
+- **Reporting broken posts** (off by default, Settings → Downloads): a post is reported to its site
+  for re-import when a file can't be had from the site's own server (404), when another site's copy
+  of the post has files it lacks (seen when downloading a merged post), or when a download link in
+  it is dead (removed, taken down, DMCA). Kemono, Coomer and Pawchive get the post flagged; cum.st
+  gets a report whose text says what's wrong in plain words. Each post is reported once per site,
+  20 seconds apart, and only while you're signed in there. The list of reports sits under the setting.
 - **External file hosts**: files a post links to on MEGA (files and folders), Google Drive (files
   and folders), catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload,
   files.fm, OneDrive (files and folders where the host has them) and Catbox Cloud (an artist's own

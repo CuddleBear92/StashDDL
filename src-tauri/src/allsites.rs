@@ -306,7 +306,7 @@ pub struct MergedPostDetail {
 
 /// A picture known only by its hash (no file name of its own): how Kemono
 /// and Coomer list images placed in the post text.
-fn hash_named(f: &crate::sites::MediaFile) -> bool {
+pub(crate) fn hash_named(f: &crate::sites::MediaFile) -> bool {
     let stem = f.name.split('.').next().unwrap_or("");
     f.kind == crate::sites::MediaKind::Image
         && stem.len() == 64
@@ -621,8 +621,12 @@ impl Core {
         }
         // Pictures another copy has as named files come from that copy.
         let twins = text_picture_twins(&posts.iter().map(|(_, _, p)| p).collect::<Vec<_>>());
-        for (s, cid, mut post) in posts {
-            post.files.retain(|f| !twins.contains(&f.url));
+        for (_, _, p) in posts.iter_mut() {
+            p.files.retain(|f| !twins.contains(&f.url));
+        }
+        // Copies that lack files another has: reported to their site.
+        self.report_missing_files(service, &posts.iter().map(|(s, c, p)| (*s, c.clone(), p)).collect::<Vec<_>>());
+        for (s, cid, post) in posts {
             let name = match &post.creator_name {
                 Some(n) => n.clone(),
                 None => self.creator_name(s, service, &cid).await,

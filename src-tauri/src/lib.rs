@@ -33,6 +33,7 @@ mod passwords;
 mod paths;
 mod proxy;
 mod relayout;
+mod reports;
 mod relocate;
 mod revisions;
 mod settings;
@@ -139,6 +140,7 @@ pub fn run() {
             download::spawn_supervisor(core.clone());
             mirrors::spawn(core.clone());
             linkscan::spawn(core.clone());
+            reports::spawn(core.clone());
             sync::spawn_scheduler(core.clone());
             hydrus::spawn(core.clone());
             hydrus_push::spawn(core.clone());
@@ -259,6 +261,8 @@ pub fn run() {
             commands::set_creator_filter,
             commands::tag_lines,
             commands::preferred_site,
+            commands::post_reports,
+            commands::retry_post_reports,
             commands::set_preferred_site,
             commands::set_tag_lines,
             commands::tag_preview,
