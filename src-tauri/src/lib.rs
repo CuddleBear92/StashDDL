@@ -167,12 +167,28 @@ pub fn run() {
                 let core = core.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
+                    if let Err(e) = core.import_bundled_links() {
+                        log::warn!("bundled linked accounts: {e}");
+                    }
+                    if let Err(e) = core.ensure_account_groups() {
+                        log::warn!("account groups: {e}");
+                    }
                     loop {
+                        // Followed creators first, then everyone else
+                        // (Settings), a few seconds apart.
                         let n = core.check_followed_links(30).await;
                         if n > 0 {
-                            log::info!("linked accounts: read {n} lists");
+                            log::info!("linked accounts: read {n} lists of followed creators");
                         }
-                        tokio::time::sleep(std::time::Duration::from_secs(20 * 60)).await;
+                        let (m, failed) = if n == 0 { core.map_linked_accounts(100).await } else { (0, false) };
+                        let pause = if failed {
+                            30 * 60
+                        } else if n > 0 || m > 0 {
+                            60
+                        } else {
+                            20 * 60
+                        };
+                        tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
                     }
                 });
             }
@@ -321,6 +337,10 @@ pub fn run() {
             commands::account_suggestions,
             commands::dismiss_suggestion,
             commands::check_followed_links,
+            commands::link_map_status,
+            commands::export_linked_accounts,
+            commands::import_linked_accounts,
+            commands::service_icon,
             commands::download_merged_post,
             commands::creator_copies,
             commands::refresh_creator_posts,

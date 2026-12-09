@@ -11,12 +11,15 @@ export function CreatorCard({
   followed,
   extra,
   sites,
+  services,
 }: {
   c: Creator;
   followed?: boolean;
   extra?: React.ReactNode;
   /** The sites the creator is on (merged lists). */
   sites?: SiteId[];
+  /** Every platform the creator is on (linked accounts, merged lists). */
+  services?: string[];
 }) {
   const menu = useCreatorMenu();
   const state = useLinkState();
@@ -41,7 +44,12 @@ export function CreatorCard({
             {followed && <span className="badge accent">following</span>}
           </div>
           <div className="muted small">
-            <span className={`service svc-${c.service}`}>{c.service}</span>
+            {(services?.length ? services : [c.service]).map((sv, i) => (
+              <span key={sv}>
+                {i > 0 && " + "}
+                <span className={`service svc-${sv}`}>{sv}</span>
+              </span>
+            ))}
             {c.postCount != null && <> · {c.postCount} posts</>}
             {c.favorited > 0 && <> · ♥ {c.favorited}</>}
             {sites && <SiteDots sites={sites} />}

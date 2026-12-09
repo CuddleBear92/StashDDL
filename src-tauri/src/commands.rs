@@ -1759,3 +1759,39 @@ pub fn dismiss_suggestion(core: S<'_>, key: String) -> Result<()> {
 pub async fn check_followed_links(core: S<'_>, limit: Option<usize>) -> Result<usize> {
     Ok(core.inner().check_followed_links(limit.unwrap_or(usize::MAX)).await)
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkMapStatus {
+    /// Creators of the Kemono and Coomer lists read (or grouped through
+    /// another's list), of all of them; accounts in groups.
+    pub done: i64,
+    pub total: i64,
+    pub grouped: i64,
+}
+
+#[tauri::command]
+pub fn link_map_status(core: S<'_>) -> Result<LinkMapStatus> {
+    let (done, total, grouped) = core.link_map_progress()?;
+    Ok(LinkMapStatus { done, total, grouped })
+}
+
+/// Save the linked accounts found so far to a zip file; returns (links, creators read).
+#[tauri::command]
+pub fn export_linked_accounts(core: S<'_>, path: String) -> Result<(usize, usize)> {
+    core.export_linked_accounts(std::path::Path::new(&path))
+}
+
+/// Add linked accounts from an export; returns (new links, creators read).
+#[tauri::command]
+pub fn import_linked_accounts(core: S<'_>, path: String) -> Result<(usize, usize)> {
+    let bytes = std::fs::read(&path)?;
+    core.import_linked_accounts(&bytes)
+}
+
+/// A platform's small icon (Kemono's), for rows of services.
+#[tauri::command]
+pub fn service_icon(core: S<'_>, service: String) -> String {
+    let svc: String = service.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    format!("{}/static/small_icons/{svc}.png", core.http.base(crate::sites::SiteId::Kemono))
+}

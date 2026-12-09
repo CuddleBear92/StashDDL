@@ -502,3 +502,12 @@ CREATE TABLE IF NOT EXISTS linked_accounts_checked (
 CREATE TABLE IF NOT EXISTS dismissed_suggestions (
     key TEXT PRIMARY KEY
 ) WITHOUT ROWID;
+-- Linked accounts joined into groups (every account reachable through
+-- links): grp is the group's first "service:id". One creator listing each.
+CREATE TABLE IF NOT EXISTS account_groups (
+    service TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    grp TEXT NOT NULL,
+    PRIMARY KEY (service, creator_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS account_groups_grp ON account_groups (grp);

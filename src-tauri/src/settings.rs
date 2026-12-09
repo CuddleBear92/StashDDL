@@ -56,6 +56,14 @@ pub struct Settings {
     /// background, when it's opened). 0: never on its own.
     #[serde(default = "default_post_recheck_days")]
     pub post_recheck_days: u64,
+    /// Following a creator also follows their linked accounts (the same
+    /// person on other platforms), and unfollowing unfollows them.
+    #[serde(default = "yes")]
+    pub follow_linked_accounts: bool,
+    /// Read every known creator's linked accounts slowly in the background
+    /// (followed creators' are read regardless).
+    #[serde(default = "yes")]
+    pub map_linked_accounts: bool,
     /// Domain overrides, e.g. {"kemono": "https://kemono.cr"}. These sites move
     /// domains every so often, so this is user-editable.
     pub base_urls: HashMap<String, String>,
@@ -217,6 +225,8 @@ impl Default for Settings {
             thumb_cache_mb: 2048,
             post_cache_mb: default_post_cache_mb(),
             post_recheck_days: default_post_recheck_days(),
+            follow_linked_accounts: true,
+            map_linked_accounts: true,
             base_urls: HashMap::new(),
             auto_check_updates: true,
             auto_install_updates: false,
@@ -386,4 +396,8 @@ fn default_post_cache_mb() -> u64 {
 
 fn default_post_recheck_days() -> u64 {
     7
+}
+
+fn yes() -> bool {
+    true
 }

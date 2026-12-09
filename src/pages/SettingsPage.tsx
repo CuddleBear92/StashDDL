@@ -501,6 +501,13 @@ export function SettingsPage() {
         )}
       </section>
 
+      <LinkedAccountsCard
+        follow={s.followLinkedAccounts}
+        map={s.mapLinkedAccounts}
+        onFollow={(v) => set("followLinkedAccounts", v)}
+        onMap={(v) => set("mapLinkedAccounts", v)}
+      />
+
       <section className="card">
         <h2>Cache</h2>
         {cache.data && (
@@ -1214,6 +1221,87 @@ function ProxyCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k:
         </button>
         {result && <span className={`small ${result.ok ? "ok-text" : "err"}`}>{result.ok ? `✓ ${result.text}` : result.text}</span>}
       </div>
+    </section>
+  );
+}
+
+/** Linked accounts (the same creator on other platforms): following them
+ * together, the background mapping, and sharing what it found. */
+function LinkedAccountsCard({
+  follow,
+  map,
+  onFollow,
+  onMap,
+}: {
+  follow: boolean;
+  map: boolean;
+  onFollow: (v: boolean) => void;
+  onMap: (v: boolean) => void;
+}) {
+  const qc = useQueryClient();
+  const status = useQuery({ queryKey: ["linkMapStatus"], queryFn: api.linkMapStatus, refetchInterval: 30_000 });
+  const exportIt = async () => {
+    const path = await saveDialog({ defaultPath: "stashddl_linked_accounts.zip", filters: [{ name: "Zip", extensions: ["zip"] }] });
+    if (!path) return;
+    try {
+      const [links, read] = await api.exportLinkedAccounts(path);
+      notify(`Saved ${links.toLocaleString()} links (${read.toLocaleString()} creators read)`);
+    } catch (e) {
+      notify(String(e), "err");
+    }
+  };
+  const importIt = async () => {
+    const path = await open({ multiple: false, filters: [{ name: "Linked accounts", extensions: ["zip", "json"] }] });
+    if (!path || Array.isArray(path)) return;
+    try {
+      const [added, read] = await api.importLinkedAccounts(path);
+      notify(`Imported ${added.toLocaleString()} new links (${read.toLocaleString()} creators read)`);
+      void status.refetch();
+      void qc.invalidateQueries({ queryKey: ["linkedAccounts"] });
+      void qc.invalidateQueries({ queryKey: ["accountSuggestions"] });
+      void qc.invalidateQueries({ queryKey: ["allCreators"] });
+    } catch (e) {
+      notify(String(e), "err");
+    }
+  };
+  const st = status.data;
+  return (
+    <section className="card">
+      <h2>Linked accounts</h2>
+      <p className="muted small">
+        The same creator on other platforms (Patreon, SubscribeStar, Fanbox, Gumroad…), as Kemono, Coomer and Pawchive list
+        them. A creator page shows them after its sites, and the All sites list shows such a creator once.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={follow} onChange={(e) => onFollow(e.target.checked)} />
+        Following a creator also follows their linked accounts (and unfollowing unfollows them)
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={map} onChange={(e) => onMap(e.target.checked)} />
+        Map every creator's linked accounts in the background (one creator every few seconds, most favorited first;
+        followed creators' are always read)
+      </label>
+      {st && (
+        <div className="usage">
+          <UsageBar total={Math.max(st.total, 1)} parts={[{ label: "read", bytes: st.done, tone: "accent" }]} />
+          <span className="muted small">
+            {st.done.toLocaleString()} of {st.total.toLocaleString()} Kemono and Coomer creators mapped (
+            {st.total ? Math.floor((st.done / st.total) * 100) : 0}%) · {st.grouped.toLocaleString()} accounts in groups
+          </span>
+        </div>
+      )}
+      <div className="row gap">
+        <button className="btn ghost" onClick={exportIt}>
+          Export…
+        </button>
+        <button className="btn ghost" onClick={importIt}>
+          Import…
+        </button>
+      </div>
+      <p className="muted small">
+        Mapping everyone takes days, so it can be shared: an export holds every link found and which creators were read,
+        and an import adds them (nothing is removed). The app also ships with a mapping, added on its first start.
+      </p>
     </section>
   );
 }

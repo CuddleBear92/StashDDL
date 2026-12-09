@@ -20,6 +20,9 @@ use crate::core::Core;
 use crate::error::{Error, Result};
 use crate::sites::{Family, SiteId};
 
+/// Marks an export of linked accounts.
+const LINKS_FORMAT: &str = "stashddl-linked-accounts";
+
 /// How long a site's list of a creator's linked accounts is trusted.
 const RECHECK: i64 = 30 * 24 * 3600;
 
@@ -156,9 +159,74 @@ impl Core {
                  VALUES (?1, ?2, ?3, ?4)",
                 params![site.as_str(), service, creator_id, crate::db::now()],
             )?;
+            if !list.is_empty() {
+                regroup(&tx, service, creator_id)?;
+            }
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Group every linked account (once, when the groups were never made).
+    pub fn ensure_account_groups(&self) -> Result<()> {
+        let mut conn = self.db.conn()?;
+        let missing: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM linked_accounts)
+                    AND NOT EXISTS(SELECT 1 FROM account_groups)",
+            [],
+            |r| r.get(0),
+        )?;
+        if !missing {
+            return Ok(());
+        }
+        let tx = conn.transaction()?;
+        let starts: Vec<(String, String)> = {
+            let mut st = tx.prepare("SELECT DISTINCT service, creator_id FROM linked_accounts")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+            rows
+        };
+        let mut done = HashSet::new();
+        for (svc, id) in starts {
+            if done.contains(&(svc.clone(), id.clone())) {
+                continue;
+            }
+            for m in regroup(&tx, &svc, &id)? {
+                done.insert(m);
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The accounts grouped with this one (itself included), if any.
+    pub fn account_group(&self, service: &str, creator_id: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT service, creator_id FROM account_groups WHERE grp =
+               (SELECT grp FROM account_groups WHERE service = ?1 AND creator_id = ?2)
+             ORDER BY service, creator_id",
+        )?;
+        let rows = st
+            .query_map(params![service, creator_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// The other accounts to follow (or unfollow) with this one, each on
+    /// the site it opens on, when following linked accounts together is on.
+    pub fn accounts_followed_together(&self, service: &str, creator_id: &str) -> Vec<(SiteId, String, String)> {
+        if !self.settings().follow_linked_accounts {
+            return vec![];
+        }
+        self.account_group(service, creator_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(s, i)| (s.as_str(), i.as_str()) != (service, creator_id))
+            .filter_map(|(s, i)| {
+                let (site, _, _) = self.where_is(&s, &i).ok()?;
+                Some((site?, s, i))
+            })
+            .collect()
     }
 
     /// The creator's linked accounts as stored (see `check_linked_accounts`).
@@ -194,7 +262,7 @@ impl Core {
     /// The site an account opens on: the first in the user's order whose
     /// creator list has it, else the first that has the platform. With
     /// whether a site has it, and its name there.
-    fn where_is(&self, service: &str, id: &str) -> Result<(Option<SiteId>, bool, Option<String>)> {
+    pub(crate) fn where_is(&self, service: &str, id: &str) -> Result<(Option<SiteId>, bool, Option<String>)> {
         let settings = self.settings();
         let sites: Vec<SiteId> = settings
             .ordered_sites()
@@ -278,6 +346,218 @@ impl Core {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
         asked
+    }
+
+    /// Map more of everyone's linked accounts (after the followed
+    /// creators'): up to `limit` creators of the Kemono and Coomer lists
+    /// never read, the most favorited first, skipping accounts already
+    /// grouped through another's list; 3 seconds apart. Stops at the first
+    /// error other than "not found". Returns (read, failed).
+    pub async fn map_linked_accounts(&self, limit: usize) -> (usize, bool) {
+        if !self.settings().map_linked_accounts {
+            return (0, false);
+        }
+        let sites: Vec<SiteId> = [SiteId::Kemono, SiteId::Coomer]
+            .into_iter()
+            .filter(|s| self.settings().site_enabled(*s))
+            .collect();
+        let mut read = 0;
+        for site in sites {
+            let todo: Vec<(String, String)> = match self.db.conn().and_then(|c| {
+                let mut st = c.prepare(
+                    "SELECT c.service, c.id FROM creators c
+                     WHERE c.site = ?1
+                       AND NOT EXISTS (SELECT 1 FROM linked_accounts_checked k
+                                       WHERE k.site = c.site AND k.service = c.service AND k.creator_id = c.id)
+                       AND NOT EXISTS (SELECT 1 FROM account_groups g
+                                       WHERE g.service = c.service AND g.creator_id = c.id)
+                     ORDER BY c.favorited DESC LIMIT ?2",
+                )?;
+                let rows = st
+                    .query_map(params![site.as_str(), (limit - read) as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<std::result::Result<_, _>>()?;
+                Ok(rows)
+            }) {
+                Ok(t) => t,
+                Err(e) => {
+                    log::warn!("mapping linked accounts: {e}");
+                    return (read, true);
+                }
+            };
+            for (service, id) in todo {
+                match crate::sites::kemono::linked_accounts(&self.http, site, &service, &id).await {
+                    Ok(list) => {
+                        let _ = self.store_linked_accounts(site, &service, &id, &list);
+                    }
+                    Err(Error::NotFound) | Err(Error::Api { status: 404, .. }) => {
+                        let _ = self.store_linked_accounts(site, &service, &id, &[]);
+                    }
+                    Err(e) => {
+                        log::info!("mapping linked accounts on {}: {e}; pausing", site.label());
+                        return (read, true);
+                    }
+                }
+                read += 1;
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            }
+            if read >= limit {
+                break;
+            }
+        }
+        (read, false)
+    }
+
+    /// How far the mapping is: creators of the Kemono and Coomer lists read
+    /// or grouped, of all of them, and the accounts in groups.
+    pub fn link_map_progress(&self) -> Result<(i64, i64, i64)> {
+        Ok(self.db.conn()?.query_row(
+            "SELECT
+               (SELECT COUNT(*) FROM creators c WHERE c.site IN ('kemono', 'coomer') AND (
+                  EXISTS (SELECT 1 FROM linked_accounts_checked k WHERE k.site = c.site AND k.service = c.service AND k.creator_id = c.id)
+                  OR EXISTS (SELECT 1 FROM account_groups g WHERE g.service = c.service AND g.creator_id = c.id))),
+               (SELECT COUNT(*) FROM creators WHERE site IN ('kemono', 'coomer')),
+               (SELECT COUNT(*) FROM account_groups)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?)
+    }
+
+    /// Write every linked account found so far (and which creators were
+    /// read, so an import doesn't read them again) to a zip file to share.
+    /// Returns (links, creators read).
+    pub fn export_linked_accounts(&self, path: &std::path::Path) -> Result<(usize, usize)> {
+        let conn = self.db.conn()?;
+        let links: Vec<serde_json::Value> = {
+            let mut st = conn.prepare(
+                "SELECT service, creator_id, other_service, other_id, COALESCE(other_name, ''), source
+                 FROM linked_accounts ORDER BY service, creator_id",
+            )?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok(serde_json::json!([
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?
+                    ]))
+                })?
+                .collect::<std::result::Result<_, _>>()?;
+            rows
+        };
+        let checked: Vec<serde_json::Value> = {
+            let mut st = conn.prepare(
+                "SELECT site, service, creator_id, checked_at FROM linked_accounts_checked ORDER BY site, service, creator_id",
+            )?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok(serde_json::json!([
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?
+                    ]))
+                })?
+                .collect::<std::result::Result<_, _>>()?;
+            rows
+        };
+        let doc = serde_json::json!({
+            "format": LINKS_FORMAT,
+            "version": 1,
+            "exported": crate::db::now(),
+            "links": links,
+            "checked": checked,
+        });
+        let file = std::fs::File::create(path)?;
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file(
+            "linked_accounts.json",
+            zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+        )
+        .map_err(|e| Error::Other(e.to_string()))?;
+        serde_json::to_writer(&mut zip, &doc)?;
+        zip.finish().map_err(|e| Error::Other(e.to_string()))?;
+        Ok((links.len(), checked.len()))
+    }
+
+    /// Add linked accounts from an export (a zip, or its JSON): nothing is
+    /// removed, and a creator read here more recently keeps its date.
+    /// Returns (new links, creators read).
+    pub fn import_linked_accounts(&self, bytes: &[u8]) -> Result<(usize, usize)> {
+        let json: Vec<u8> = if bytes.starts_with(b"PK") {
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| Error::Other(e.to_string()))?;
+            let mut f = zip.by_name("linked_accounts.json").map_err(|_| {
+                Error::Other("not a linked accounts export (no linked_accounts.json in it)".into())
+            })?;
+            let mut out = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut out)?;
+            out
+        } else {
+            bytes.to_vec()
+        };
+        let doc: serde_json::Value = serde_json::from_slice(&json)?;
+        if doc.get("format").and_then(|f| f.as_str()) != Some(LINKS_FORMAT) {
+            return Err(Error::Other("not a linked accounts export".into()));
+        }
+        let text = |v: &serde_json::Value, i: usize| v.get(i).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        let mut added = 0;
+        let mut read = 0;
+        {
+            let mut st = tx.prepare(
+                "INSERT INTO linked_accounts (service, creator_id, other_service, other_id, other_name, source)
+                 VALUES (?1, ?2, ?3, ?4, NULLIF(?5, ''), ?6)
+                 ON CONFLICT(service, creator_id, other_service, other_id) DO UPDATE SET
+                   other_name = COALESCE(other_name, excluded.other_name)",
+            )?;
+            let mut exists = tx.prepare(
+                "SELECT 1 FROM linked_accounts WHERE service = ?1 AND creator_id = ?2 AND other_service = ?3 AND other_id = ?4",
+            )?;
+            for l in doc.get("links").and_then(|x| x.as_array()).into_iter().flatten() {
+                let (a, b, c, d) = (text(l, 0), text(l, 1), text(l, 2), text(l, 3));
+                if a.is_empty() || b.is_empty() || c.is_empty() || d.is_empty() || (&a, &b) == (&c, &d) {
+                    continue;
+                }
+                if !exists.exists(params![a, b, c, d])? {
+                    added += 1;
+                }
+                st.execute(params![a, b, c, d, text(l, 4), text(l, 5)])?;
+            }
+            let mut ck = tx.prepare(
+                "INSERT INTO linked_accounts_checked (site, service, creator_id, checked_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(site, service, creator_id) DO UPDATE SET checked_at = MAX(checked_at, excluded.checked_at)",
+            )?;
+            for c in doc.get("checked").and_then(|x| x.as_array()).into_iter().flatten() {
+                let at = c.get(3).and_then(|x| x.as_i64()).unwrap_or(0);
+                if SiteId::parse(&text(c, 0)).is_err() || text(c, 2).is_empty() {
+                    continue;
+                }
+                ck.execute(params![text(c, 0), text(c, 1), text(c, 2), at])?;
+                read += 1;
+            }
+            // Groups made again from all the links.
+            tx.execute("DELETE FROM account_groups", [])?;
+        }
+        tx.commit()?;
+        self.ensure_account_groups()?;
+        Ok((added, read))
+    }
+
+    /// Import the mapping that ships with the app, once per version of it.
+    pub fn import_bundled_links(&self) -> Result<()> {
+        use sha2::Digest;
+        let bytes: &[u8] = include_bytes!("../data/linked_accounts.zip");
+        let hash = hex::encode(sha2::Sha256::digest(bytes));
+        if self.db.get_setting("bundled_links")?.as_deref() == Some(hash.as_str()) {
+            return Ok(());
+        }
+        let (added, read) = self.import_linked_accounts(bytes)?;
+        if added > 0 || read > 0 {
+            log::info!("bundled linked accounts: {added} new links, {read} creators read");
+        }
+        self.db.set_setting("bundled_links", &hash)
     }
 
     fn dismissed(&self) -> Result<HashSet<String>> {
@@ -432,9 +712,97 @@ impl Core {
     }
 }
 
+/// Join the accounts linked (directly or not) to this one into one group:
+/// its id is the group's first "service:id". Returns the group's accounts.
+fn regroup(conn: &r2d2_sqlite::rusqlite::Connection, service: &str, creator_id: &str) -> Result<Vec<(String, String)>> {
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut todo = vec![(service.to_string(), creator_id.to_string())];
+    {
+        let mut st = conn.prepare_cached(
+            "SELECT other_service, other_id FROM linked_accounts WHERE service = ?1 AND creator_id = ?2",
+        )?;
+        while let Some(at) = todo.pop() {
+            if !seen.insert(at.clone()) || seen.len() > 200 {
+                continue;
+            }
+            let next: Vec<(String, String)> = st
+                .query_map(params![at.0, at.1], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            todo.extend(next.into_iter().filter(|n| !seen.contains(n)));
+        }
+    }
+    let mut members: Vec<(String, String)> = seen.into_iter().collect();
+    members.sort();
+    let grp = members.first().map(|(s, i)| format!("{s}:{i}")).unwrap_or_default();
+    let mut st = conn.prepare_cached(
+        "INSERT INTO account_groups (service, creator_id, grp) VALUES (?1, ?2, ?3)
+         ON CONFLICT(service, creator_id) DO UPDATE SET grp = excluded.grp",
+    )?;
+    for (s, i) in &members {
+        st.execute(params![s, i, grp])?;
+    }
+    Ok(members)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn core(tag: &str) -> (Core, std::path::PathBuf) {
+        let tmp = std::env::temp_dir().join(format!("stashddl-acct-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let core = Core::new(
+            app.handle().clone(),
+            db,
+            http,
+            crate::settings::Settings::default(),
+            crate::storage::Dirs::for_test(&tmp),
+        );
+        (core, tmp)
+    }
+
+    #[test]
+    fn linked_accounts_group_and_survive_export_and_import() {
+        let (a, tmp) = core("a");
+        let list = |v: &[(&str, &str, &str)]| -> Vec<(String, String, String)> {
+            v.iter().map(|(s, i, n)| (s.to_string(), i.to_string(), n.to_string())).collect()
+        };
+        // Fanbox lists Patreon and Gumroad; Patreon (read elsewhere) lists
+        // SubscribeStar: all four are one group.
+        a.store_linked_accounts(SiteId::Kemono, "fanbox", "1", &list(&[("patreon", "2", "P"), ("gumroad", "3", "G")]))
+            .unwrap();
+        a.store_linked_accounts(SiteId::Pawchive, "patreon", "2", &list(&[("subscribestar", "x", "S")])).unwrap();
+        a.store_linked_accounts(SiteId::Kemono, "fanbox", "9", &[]).unwrap();
+        let g = a.account_group("subscribestar", "x").unwrap();
+        assert_eq!(g.len(), 4);
+        assert_eq!(a.account_group("gumroad", "3").unwrap(), g);
+        let zip = tmp.join("links.zip");
+        let (links, read) = a.export_linked_accounts(&zip).unwrap();
+        assert!(links >= 8 && read == 3);
+
+        let (b, tmp_b) = core("b");
+        let (added, read) = b.import_linked_accounts(&std::fs::read(&zip).unwrap()).unwrap();
+        assert_eq!((added, read), (links, 3));
+        assert_eq!(b.account_group("fanbox", "1").unwrap(), g);
+        // Read before: not read again by the mapping.
+        assert!(b.links_checked_at(SiteId::Kemono, "fanbox", "9").is_some());
+        // Importing again adds nothing.
+        assert_eq!(b.import_linked_accounts(&std::fs::read(&zip).unwrap()).unwrap().0, 0);
+        assert!(b.import_linked_accounts(b"{}").is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::remove_dir_all(&tmp_b);
+    }
+
+    #[test]
+    fn the_bundled_mapping_reads() {
+        let (a, tmp) = core("bundled");
+        a.import_bundled_links().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn names_compare_by_letters_and_digits() {

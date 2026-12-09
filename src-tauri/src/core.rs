@@ -5334,6 +5334,18 @@ impl Core {
             }
             self.subscribe_one(s, service, &id, backfill, auto_download).await?;
         }
+        // The creator's linked accounts (other platforms) too, when that's
+        // on (Settings): each on every site that has it.
+        for (osite, osvc, oid) in self.accounts_followed_together(service, creator_id) {
+            for (s, id) in self.follow_group(osite, &osvc, &oid) {
+                if self.is_blacklisted(s, &osvc, &id) {
+                    continue;
+                }
+                if let Err(e) = self.subscribe_one(s, &osvc, &id, backfill, auto_download).await {
+                    log::info!("following linked account {osvc}/{id} on {}: {e}", s.label());
+                }
+            }
+        }
         Ok(())
     }
 
@@ -5403,10 +5415,10 @@ impl Core {
     /// Stop following a creator, on every site.
     pub fn unsubscribe(&self, site: SiteId, service: &str, creator_id: &str) -> Result<()> {
         let conn = self.db.conn()?;
-        for (s, id) in self.copies_followed(site, service, creator_id) {
+        for (s, svc, id) in self.copies_followed(site, service, creator_id) {
             conn.execute(
                 "DELETE FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
-                params![s.as_str(), service, id],
+                params![s.as_str(), svc, id],
             )?;
         }
         let _ = self.app.emit("subscriptions-changed", ());
@@ -5422,11 +5434,11 @@ impl Core {
         auto_download: Option<bool>,
     ) -> Result<()> {
         let conn = self.db.conn()?;
-        for (s, id) in self.copies_followed(site, service, creator_id) {
+        for (s, svc, id) in self.copies_followed(site, service, creator_id) {
             conn.execute(
                 "UPDATE subscriptions SET enabled = COALESCE(?4, enabled), auto_download = COALESCE(?5, auto_download)
                  WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
-                params![s.as_str(), service, id, enabled, auto_download],
+                params![s.as_str(), svc, id, enabled, auto_download],
             )?;
         }
         Ok(())
@@ -5434,9 +5446,20 @@ impl Core {
 
     /// Every copy of the creator (linked, on any site), for changes to a
     /// follow: they're one follow.
-    fn copies_followed(&self, site: SiteId, service: &str, creator_id: &str) -> Vec<(SiteId, String)> {
-        self.creator_group(site, service, creator_id)
+    fn copies_followed(&self, site: SiteId, service: &str, creator_id: &str) -> Vec<(SiteId, String, String)> {
+        let mut out: Vec<(SiteId, String, String)> = self
+            .creator_group(site, service, creator_id)
             .unwrap_or_else(|_| vec![(site, creator_id.to_string())])
+            .into_iter()
+            .map(|(s, i)| (s, service.to_string(), i))
+            .collect();
+        // With the linked accounts, when they're followed together.
+        for (osite, osvc, oid) in self.accounts_followed_together(service, creator_id) {
+            for (s, i) in self.creator_group(osite, &osvc, &oid).unwrap_or_else(|_| vec![(osite, oid.clone())]) {
+                out.push((s, osvc.clone(), i));
+            }
+        }
+        out
     }
 
     /// Check one followed creator for new posts and queue them.

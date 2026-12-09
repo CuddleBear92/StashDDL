@@ -243,9 +243,19 @@ a location you choose.
   posts read longest ago go first (checked at startup); downloaded posts are always kept.
 - **Linked accounts** (the same creator on other platforms: Patreon, SubscribeStar, Fanbox, Gumroad…):
   Kemono, Coomer and Pawchive list them per creator (made by their community; cum.st has no such list).
-  A creator page shows them under its name (*Also on:*), each opening that account's page; they're read
-  when the page opens and, for followed creators, slowly in the background (about once a month each),
-  and kept for good, even if a site goes away.
+  They're kept for good, even if a site goes away, and joined into groups (every account reachable
+  through links).
+  - **Creator page**: after the row of sites, a divider and the creator's platforms (the open one
+    lit); each opens that account's page, itself merged across sites.
+  - **All sites creators**: a creator with linked accounts is one entry, listing every platform.
+  - **Following**: following a creator also follows their linked accounts, and unfollowing unfollows
+    them (*Settings → Linked accounts*, on by default; off, each platform is followed on its own).
+  - **Mapping**: followed creators' links are read first (about once a month each), then every creator
+    of the Kemono and Coomer lists, most favorited first, one every few seconds (*Settings → Linked
+    accounts*, with how far it is). An account already found through another's list isn't read again.
+  - **Sharing**: *Export…* saves every link found and which creators were read to a zip; *Import…*
+    adds one (nothing is removed). The app ships with a mapping too (`src-tauri/data/linked_accounts.zip`,
+    an export), added on first start and whenever a new version brings a new one.
 - **My Creator → 💡 Suggestions** groups what's suggested into sections that fold away (remembered):
   *Filter rules* (lower versions, preview GIFs), *Linked accounts* (other accounts of followed
   creators, not followed yet) and *Possibly the same creator* (the same handle on another platform or

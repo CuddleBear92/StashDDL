@@ -827,3 +827,13 @@ video.kept-version {
 .suggestion-group + .suggestion-group {
   margin-top: 10px;
 }
+
+/* Creator page: between the sites and the creator's other platforms. */
+.creator-sites .sites-divider {
+  width: 2px;
+  height: 22px;
+  margin: 0 4px;
+  border-radius: 1px;
+  background: var(--muted);
+  opacity: 0.6;
+}

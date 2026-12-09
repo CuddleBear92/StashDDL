@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { api, type Creator, type PostCopy, type SiteId } from "../lib/api";
+import { api, type Creator, type LinkedAccount, type PostCopy, type SiteId } from "../lib/api";
 import { cached, formatRelative } from "../lib/media";
 import { SITE_IDS, SITE_LABELS, useSites } from "../lib/site";
 
@@ -39,6 +39,28 @@ function SiteCircle({ site, active, title, onClick }: { site: SiteId; active: bo
   );
 }
 
+/** A platform's icon (Patreon, Fanbox…) in a round button. */
+function ServiceCircle({ service, active, title, onClick }: { service: string; active: boolean; title: string; onClick?: () => void }) {
+  const [failed, setFailed] = useState(false);
+  const icon = useQuery({ queryKey: ["serviceIcon", service], queryFn: () => api.serviceIcon(service), staleTime: Infinity });
+  return (
+    <button
+      type="button"
+      className={`site-circle service-circle${active ? " active" : ""}`}
+      title={title}
+      aria-label={service}
+      aria-pressed={active}
+      onClick={onClick}
+    >
+      {icon.data && !failed ? (
+        <img src={cached(icon.data)} alt="" draggable={false} onError={() => setFailed(true)} />
+      ) : (
+        <span>{service.slice(0, 1).toUpperCase()}</span>
+      )}
+    </button>
+  );
+}
+
 /**
  * Every site the creator is on, as round favicons: the open one lit. Ordered
  * by when each site last updated them (then by site), so the row looks the
@@ -49,12 +71,16 @@ export function CreatorSites({
   others,
   merged,
   onMerged,
+  accounts,
 }: {
   current: Creator | undefined;
   others: Creator[];
   /** All sites' posts listed together (undefined: not offered). */
   merged?: boolean;
   onMerged?: (on: boolean) => void;
+  /** The creator's linked accounts (other platforms): after a divider, the
+   * open platform lit, the others opening their pages. */
+  accounts?: LinkedAccount[];
 }) {
   const nav = useNavigate();
   const sites = useSites();
@@ -95,6 +121,21 @@ export function CreatorSites({
           />
         );
       })}
+      {!!accounts?.length && (
+        <>
+          <span className="sites-divider" aria-hidden="true" />
+          <ServiceCircle service={current.service} active title={`${current.service} (open): ${current.displayName || current.name}`} />
+          {accounts.map((a) => (
+            <ServiceCircle
+              key={`${a.service}:${a.id}`}
+              service={a.service}
+              active={false}
+              title={`${a.service}: ${a.name}${a.followed ? " (followed)" : ""}${a.site ? "" : " (no enabled site has it)"}${a.source ? `\nLinked on ${a.source}` : ""}`}
+              onClick={a.site ? () => nav(`/c/${a.site}/${a.service}/${encodeURIComponent(a.id)}`) : undefined}
+            />
+          ))}
+        </>
+      )}
     </div>
   );
 }

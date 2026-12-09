@@ -637,7 +637,8 @@ impl Core {
         // Anything that changes the result changes the key.
         let (rows, top, links, black): (i64, i64, i64, i64) = conn.query_row(
             "SELECT (SELECT COUNT(*) FROM creators), (SELECT COALESCE(MAX(rowid), 0) FROM creators),
-                    (SELECT COUNT(*) FROM creator_links WHERE other_id IS NOT NULL),
+                    (SELECT COUNT(*) FROM creator_links WHERE other_id IS NOT NULL)
+                      + (SELECT COUNT(*) FROM account_groups),
                     (SELECT COUNT(*) FROM blacklist)",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -702,7 +703,9 @@ impl Core {
              WHERE c.site IN ({site_list}){filter}
                AND NOT EXISTS (SELECT 1 FROM blacklist b
                                WHERE b.site = c.site AND b.service = c.service AND b.creator_id = c.id)
-             GROUP BY c.service, {GROUP_KEY}
+             GROUP BY COALESCE(
+               (SELECT g.grp FROM account_groups g WHERE g.service = c.service AND g.creator_id = {GROUP_KEY}),
+               c.service || ':' || {GROUP_KEY})
              ORDER BY {rank}{order}, MIN(c.rowid)"
         );
         let mut st = conn.prepare(&sql)?;
@@ -737,6 +740,39 @@ impl Core {
             [first],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        // A creator with linked accounts (other platforms) is one entry
+        // with all of them.
+        let mut accounts: Vec<(String, String)> = {
+            let mut st = conn.prepare_cached(
+                "SELECT service, creator_id FROM account_groups WHERE grp =
+                   (SELECT grp FROM account_groups WHERE service = ?1 AND creator_id = ?2)",
+            )?;
+            let rows = st
+                .query_map([&service, &key], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows
+        };
+        if accounts.is_empty() {
+            accounts.push((service.clone(), key.clone()));
+        }
+        // The matched account first, so it's the one opened when it can be.
+        accounts.sort_by_key(|(s, k)| (s, k) != (&service, &key));
+        let mut copies = Vec::new();
+        for (service, key) in accounts {
+            copies.extend(self.account_copies(conn, sites, &service, &key)?);
+        }
+        Ok(copies)
+    }
+
+    /// One account's copies on the active sites (`key`: the platform id, or
+    /// "cumst#<id>" for a cum.st creator not matched to one).
+    fn account_copies(
+        &self,
+        conn: &crate::db::Conn,
+        sites: &[SiteId],
+        service: &str,
+        key: &str,
+    ) -> Result<Vec<Creator>> {
         let sql = format!(
             "SELECT {CREATOR_COLS} FROM creators c
              WHERE c.rowid IN (

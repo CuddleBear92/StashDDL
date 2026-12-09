@@ -87,8 +87,8 @@ export function AllCreatorsPage() {
         <div className="muted small row gap wrap">
           {total != null && <span>{total.toLocaleString()} creators</span>}
           <span>
-            · {active.map((s) => s.label).join(", ")} merged: a creator on several sites is one entry, opening the most
-            recently updated copy (or the one with more posts)
+            · {active.map((s) => s.label).join(", ")} merged: a creator on several sites, or with linked accounts on other
+            platforms, is one entry, opening the most recently updated copy (or the one with more posts)
           </span>
           {loading.map(({ s, idx }) => (
             <span key={s.id}>
@@ -110,6 +110,7 @@ export function AllCreatorsPage() {
             key={`${c.site}:${c.service}:${c.id}`}
             c={c}
             sites={[c.site, ...c.copies.map((x) => x.site)]}
+            services={[c.service, ...c.copies.map((x) => x.service)].filter((v, i, a) => a.indexOf(v) === i)}
             followed={c.copies.some((x) => followed.has(`${x.site}:${x.service}:${x.id}`))}
           />
         ))}

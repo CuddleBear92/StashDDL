@@ -361,6 +361,10 @@ export interface Settings {
   postCacheMb: number;
   /** Days before a stored post is checked with its site again (0: never on its own). */
   postRecheckDays: number;
+  /** Following a creator also follows their linked accounts (other platforms). */
+  followLinkedAccounts: boolean;
+  /** Read every known creator's linked accounts slowly in the background. */
+  mapLinkedAccounts: boolean;
   baseUrls: Record<string, string>;
   autoCheckUpdates: boolean;
   autoInstallUpdates: boolean;
@@ -1287,6 +1291,14 @@ export const api = {
   accountSuggestions: () => invoke<AccountSuggestion[]>("account_suggestions"),
   dismissSuggestion: (key: string) => invoke<void>("dismiss_suggestion", { key }),
   checkFollowedLinks: () => invoke<number>("check_followed_links", {}),
+  /** How far the background mapping of linked accounts is. */
+  linkMapStatus: () => invoke<{ done: number; total: number; grouped: number }>("link_map_status"),
+  /** Save the linked accounts found so far to a zip; [links, creators read]. */
+  exportLinkedAccounts: (path: string) => invoke<[number, number]>("export_linked_accounts", { path }),
+  /** Add linked accounts from an export; [new links, creators read]. */
+  importLinkedAccounts: (path: string) => invoke<[number, number]>("import_linked_accounts", { path }),
+  /** A platform's small icon (URL). */
+  serviceIcon: (service: string) => invoke<string>("service_icon", { service }),
   resolveLinks: (siteId: SiteId, creatorId: string, urls: string[]) =>
     invoke<{ url: string; target: { site: SiteId; service: string; creatorId: string; postId: string } | null }[]>(
       "resolve_links",
