@@ -140,6 +140,8 @@ impl Db {
             // v14: version rules' tiers (markers downloaded together).
             add_column_if_missing(&conn, "version_rules", "joined")?;
         }
+        // Version rules that look in descriptions too.
+        add_typed_column_if_missing(&conn, "version_rules", "in_text", "INTEGER NOT NULL DEFAULT 0")?;
         if version < 15 {
             // v15: the library is the record of what's on disk, so reading it
             // never touches the download folder (slow on a NAS).

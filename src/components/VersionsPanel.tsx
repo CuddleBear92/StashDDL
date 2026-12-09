@@ -43,6 +43,7 @@ const sameRule = (a: VersionRule | null | undefined, b: VersionRule | null | und
   !!a &&
   !!b &&
   a.windowHours === b.windowHours &&
+  !!a.inText === !!b.inText &&
   a.markers.length === b.markers.length &&
   a.markers.every((m, i) => m === b.markers[i] && joinedAt(a, i) === joinedAt(b, i));
 
@@ -320,10 +321,16 @@ export function VersionsPanel({
             </select>{" "}
             of each other
           </label>
+          <label className="small row gap" title="For creators who write the tier in the post (“Tier 2 Release”) instead of the title">
+            <input type="checkbox" checked={!!rule.inText} onChange={(e) => set({ inText: e.target.checked })} />
+            Also look for the markers in the description
+          </label>
           <div className="muted small">
             Titles are compared word by word, ignoring case, brackets and punctuation: “Scene (HD)” and “Scene [SD]” are
             versions of “Scene”. A lower version is still downloaded when the better one has nothing to download or one
             of its files fails.
+            {rule.inText &&
+              " With the description: a title without a marker takes the first marker near the top of its description, and the titles are compared as they are (“Remedy for G8F” is a version of “Remedy & Toxin for G8F”). Each post's full text is read once, in the background."}
           </div>
           {others.length > 0 && (
             <div className="versions-candidates">
@@ -395,6 +402,13 @@ export function VersionsPanel({
               </span>
             )}
           </div>
+          {rule.inText && p.withoutText > 0 && (
+            <div className="notice small">
+              {p.withoutText.toLocaleString()} post{p.withoutText === 1 ? "'s" : "s'"} descriptions aren't read yet, so
+              they're left alone for now (downloaded as usual). Once the rule is saved they're read in the background, a few
+              seconds apart.
+            </div>
+          )}
           {incomplete && (
             <div className="notice small">
               Only {p.postsScanned.toLocaleString()} of {p.postsOnSite!.toLocaleString()} posts are stored locally, so some

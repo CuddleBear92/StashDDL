@@ -444,6 +444,8 @@ CREATE TABLE IF NOT EXISTS version_rules (
     -- JSON list: marker i is the same tier as the one above (both kept).
     joined       TEXT,
     updated_at   INTEGER NOT NULL,
+    -- 1: markers are looked for in the post's description too.
+    in_text      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (site, service, creator_id)
 ) WITHOUT ROWID;
 

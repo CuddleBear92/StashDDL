@@ -795,6 +795,8 @@ export interface VersionRule {
   windowHours: number;
   /** joined[i]: marker i is the same tier as the one above (both downloaded). */
   joined?: boolean[];
+  /** Also look for the markers in the post's description ("Tier 2 Release"). */
+  inText?: boolean;
 }
 
 export interface VersionPost {
@@ -826,6 +828,8 @@ export interface VersionPreview {
   postsScanned: number;
   postsOnSite: number | null;
   sites: SiteId[];
+  /** Posts whose description isn't stored yet (rules that look there). */
+  withoutText: number;
 }
 
 export interface VersionSuggestion {

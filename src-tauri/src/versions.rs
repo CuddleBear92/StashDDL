@@ -48,6 +48,11 @@ pub struct VersionRule {
     /// downloaded). Missing entries are false.
     #[serde(default)]
     pub joined: Vec<bool>,
+    /// Also look for the markers in the post's description ("Tier 2
+    /// Release" under a title without one). Needs each post's full text,
+    /// read in the background.
+    #[serde(default)]
+    pub in_text: bool,
 }
 
 fn default_window() -> i64 {
@@ -88,6 +93,7 @@ impl VersionRule {
             markers,
             window_hours: self.window_hours.clamp(1, 24 * 60),
             joined,
+            in_text: self.in_text,
         })
     }
 
@@ -99,6 +105,9 @@ impl VersionRule {
                 out.push_str(if self.joined.get(i).copied().unwrap_or(false) { " = " } else { " > " });
             }
             out.push_str(&tokens(m).join(" "));
+        }
+        if self.in_text {
+            out.push_str(" +text");
         }
         out
     }
@@ -128,7 +137,16 @@ pub struct Matcher {
     tier: Vec<usize>,
     unmarked: Option<usize>,
     pub window: i64,
+    /// Markers are looked for in the description too.
+    in_text: bool,
+    /// Post id → the start of its description (words), for posts whose full
+    /// text is stored. A post missing here has no known description.
+    texts: HashMap<String, Vec<String>>,
 }
+
+/// How much of a description is searched for a marker (the tier line is
+/// near the top; later mentions are often about other posts).
+const TEXT_WORDS: usize = 60;
 
 impl Matcher {
     pub fn new(rule: &VersionRule) -> Self {
@@ -148,18 +166,65 @@ impl Matcher {
             tier,
             unmarked,
             window: rule.window_hours.max(1) * 3600,
+            in_text: rule.in_text,
+            texts: HashMap::new(),
         }
     }
 
-    /// (rank, the title without its marker) for a title the rule covers;
-    /// the rank is the marker's tier.
-    pub fn classify(&self, title: &str) -> Option<(usize, String)> {
-        self.find(title).map(|(i, base)| (self.tier[i], base))
+    /// The rule with the posts' descriptions (post id → full text).
+    pub fn with_texts(rule: &VersionRule, texts: HashMap<String, String>) -> Self {
+        let mut m = Self::new(rule);
+        if m.in_text {
+            m.texts = texts
+                .into_iter()
+                .map(|(id, t)| (id, tokens(&t).into_iter().take(TEXT_WORDS).collect()))
+                .collect();
+        }
+        m
     }
 
-    /// Which marker a title has (its index in the rule).
-    pub fn marker_of(&self, title: &str) -> Option<usize> {
-        self.find(title).map(|x| x.0)
+    /// (rank, the title without its marker) for a post the rule covers;
+    /// the rank is the marker's tier.
+    pub fn classify(&self, id: &str, title: &str) -> Option<(usize, String)> {
+        self.find_post(id, title).map(|(i, base)| (self.tier[i], base))
+    }
+
+    /// Which marker a post has (its index in the rule).
+    pub fn marker_of(&self, id: &str, title: &str) -> Option<usize> {
+        self.find_post(id, title).map(|x| x.0)
+    }
+
+    /// The title's marker; with `in_text`, failing that the first marker in
+    /// the description (the title is then the post's name as a whole). A
+    /// post whose description isn't known yet isn't classified.
+    fn find_post(&self, id: &str, title: &str) -> Option<(usize, String)> {
+        if !self.in_text {
+            return self.find(title);
+        }
+        if let Some(found) = self.find(title).filter(|(i, _)| !self.markers[*i].is_empty()) {
+            return Some(found);
+        }
+        let text = self.texts.get(id)?;
+        let t = tokens(title);
+        if t.is_empty() {
+            return None;
+        }
+        // Earliest marker in the text; the longest one where several start.
+        let mut best: Option<(usize, usize, usize)> = None;
+        for (rank, m) in self.markers.iter().enumerate() {
+            if m.is_empty() || m.len() > text.len() {
+                continue;
+            }
+            if let Some(start) = (0..=text.len() - m.len()).find(|&i| text[i..i + m.len()] == m[..]) {
+                if best.is_none_or(|(_, s, len)| start < s || (start == s && m.len() > len)) {
+                    best = Some((rank, start, m.len()));
+                }
+            }
+        }
+        match best {
+            Some((rank, _, _)) => Some((rank, t.join(" "))),
+            None => Some((self.unmarked?, t.join(" "))),
+        }
     }
 
     /// (marker index, the title without the marker). The longest marker
@@ -226,7 +291,7 @@ fn classified(m: &Matcher, items: &[Item]) -> Vec<(usize, usize, String)> {
     let mut out: Vec<(usize, usize, String)> = items
         .iter()
         .enumerate()
-        .filter_map(|(i, it)| m.classify(&it.title).map(|(r, b)| (i, r, b)))
+        .filter_map(|(i, it)| m.classify(&it.id, &it.title).map(|(r, b)| (i, r, b)))
         .collect();
     out.sort_by_key(|x| items[x.0].published);
     out
@@ -552,6 +617,7 @@ fn detect(items: &[Item], known: &[VersionRule]) -> Option<VersionRule> {
         markers,
         window_hours: DEFAULT_WINDOW_HOURS,
         joined: Vec::new(),
+        in_text: false,
     })
 }
 
@@ -567,6 +633,7 @@ fn presets() -> Vec<VersionRule> {
         markers: m.into_iter().map(String::from).collect(),
         window_hours: DEFAULT_WINDOW_HOURS,
         joined: Vec::new(),
+        in_text: false,
     })
     .collect()
 }
@@ -583,7 +650,7 @@ fn better_among(
     near.iter()
         .filter(|q| q.id != id)
         .filter_map(|q| {
-            let (r, b) = m.classify(&q.title)?;
+            let (r, b) = m.classify(&q.id, &q.title)?;
             (r < rank && same_base(&b, base) && Core::usable(q, failed)).then_some((r, q))
         })
         .min_by_key(|(r, _)| *r)
@@ -639,6 +706,9 @@ pub struct VersionPreview {
     pub posts_scanned: usize,
     pub posts_on_site: Option<i64>,
     pub sites: Vec<SiteId>,
+    /// Posts whose description isn't stored yet (rules that look there):
+    /// they're left alone until it is.
+    pub without_text: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -702,20 +772,21 @@ impl Core {
     ) -> Result<Option<VersionRule>> {
         let conn = self.db.conn()?;
         for (s, id) in self.creator_group(site, service, creator_id)? {
-            let row: Option<(String, i64, Option<String>)> = conn
+            let row: Option<(String, i64, Option<String>, i64)> = conn
                 .query_row(
-                    "SELECT markers, window_hours, joined FROM version_rules
+                    "SELECT markers, window_hours, joined, in_text FROM version_rules
                      WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
                     params![s.as_str(), service, id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            if let Some((markers, window_hours, joined)) = row {
+            if let Some((markers, window_hours, joined, in_text)) = row {
                 if let Ok(markers) = serde_json::from_str(&markers) {
                     return Ok(Some(VersionRule {
                         markers,
                         window_hours,
                         joined: parse_joined(joined),
+                        in_text: in_text != 0,
                     }));
                 }
             }
@@ -727,18 +798,19 @@ impl Core {
     fn known_rules(&self) -> Result<Vec<VersionRule>> {
         let conn = self.db.conn()?;
         let mut st = conn.prepare_cached(
-            "SELECT markers, window_hours, joined FROM version_rules ORDER BY updated_at DESC",
+            "SELECT markers, window_hours, joined, in_text FROM version_rules ORDER BY updated_at DESC",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, Option<String>>(2)?,
+                r.get::<_, i64>(3)?,
             ))
         })?;
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for (m, w, j) in rows.flatten() {
+        for (m, w, j, t) in rows.flatten() {
             let Ok(markers) = serde_json::from_str::<Vec<String>>(&m) else {
                 continue;
             };
@@ -746,6 +818,7 @@ impl Core {
                 markers,
                 window_hours: w,
                 joined: parse_joined(j),
+                in_text: t != 0,
             };
             if seen.insert(r.key()) {
                 out.push(r);
@@ -785,6 +858,75 @@ impl Core {
         Ok(out)
     }
 
+    /// The rule ready to use on the group's posts: with their descriptions
+    /// (posts published in `range`, or all) when the rule looks there.
+    fn matcher(
+        &self,
+        rule: &VersionRule,
+        group: &[(SiteId, String)],
+        service: &str,
+        range: Option<(i64, i64)>,
+    ) -> Result<Matcher> {
+        if !rule.in_text {
+            return Ok(Matcher::new(rule));
+        }
+        let (from, to) = range.unwrap_or((i64::MIN, i64::MAX));
+        let conn = self.db.conn()?;
+        // Full texts only: a post's own page, or Pawchive's list (which has
+        // the whole text).
+        let mut st = conn.prepare_cached(
+            "SELECT id, COALESCE(json_extract(data, '$.text'), '') FROM posts
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND published BETWEEN ?4 AND ?5
+               AND (has_detail = 1 OR site = 'pawchive')",
+        )?;
+        let mut texts = HashMap::new();
+        for (s, id) in group {
+            for row in st.query_map(params![s.as_str(), service, id, from, to], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (pid, text) = row?;
+                texts.entry(pid).or_insert(text);
+            }
+        }
+        Ok(Matcher::with_texts(rule, texts))
+    }
+
+    /// Posts of the group whose description isn't stored yet (for rules
+    /// that look there).
+    pub fn posts_without_text(&self, group: &[(SiteId, String)], service: &str) -> Result<usize> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT id, has_detail = 1 OR site = 'pawchive' FROM posts
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+        )?;
+        let mut all = HashSet::new();
+        let mut known = HashSet::new();
+        for (s, id) in group {
+            for row in st.query_map(params![s.as_str(), service, id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+            })? {
+                let (pid, full) = row?;
+                if full {
+                    known.insert(pid.clone());
+                }
+                all.insert(pid);
+            }
+        }
+        Ok(all.difference(&known).count())
+    }
+
+    /// Creators with a rule that looks in descriptions (one site each).
+    pub fn text_rule_creators(&self) -> Result<Vec<(SiteId, String, String)>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached("SELECT site, service, creator_id FROM version_rules WHERE in_text = 1")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+            .filter_map(|r| r.ok())
+            .filter_map(|(s, sv, id)| Some((SiteId::parse(&s).ok()?, sv, id)))
+            .collect();
+        Ok(rows)
+    }
+
     /// Post ids of the group with a file that failed for good.
     fn failed_posts(&self, group: &[(SiteId, String)], service: &str) -> Result<HashSet<String>> {
         let conn = self.db.conn()?;
@@ -819,14 +961,17 @@ impl Core {
             .version_rule(post.site, &post.service, &post.creator_id)
             .ok()
             .flatten()?;
-        let m = Matcher::new(&rule);
-        let (rank, base) = m.classify(&post.title)?;
-        if rank == 0 {
-            return None;
-        }
         let group = self
             .creator_group(post.site, &post.service, &post.creator_id)
             .ok()?;
+        let window = rule.window_hours.max(1) * 3600;
+        let m = self
+            .matcher(&rule, &group, &post.service, Some((post.published - window, post.published + window)))
+            .ok()?;
+        let (rank, base) = m.classify(&post.id, &post.title)?;
+        if rank == 0 {
+            return None;
+        }
         let near = self
             .group_posts_between(
                 &group,
@@ -852,8 +997,8 @@ impl Core {
         let Some(rule) = self.version_rule(site, service, creator_id)? else {
             return Ok(Vec::new());
         };
-        let m = Matcher::new(&rule);
         let group = self.creator_group(site, service, creator_id)?;
+        let m = self.matcher(&rule, &group, service, None)?;
         // The asked-for posts, as stored (any of the creator's sites).
         let mut wanted: Vec<(String, String, i64)> = Vec::new();
         {
@@ -882,7 +1027,7 @@ impl Core {
         let ranked: Vec<(&String, usize, String, i64)> = wanted
             .iter()
             .filter_map(|(id, title, published)| {
-                let (rank, base) = m.classify(title)?;
+                let (rank, base) = m.classify(id, title)?;
                 (rank > 0).then(|| (id, rank, base, *published))
             })
             .collect();
@@ -936,8 +1081,8 @@ impl Core {
         rule: &VersionRule,
     ) -> Result<VersionPreview> {
         let rule = rule.cleaned()?;
-        let m = Matcher::new(&rule);
         let group = self.creator_group(site, service, creator_id)?;
+        let m = self.matcher(&rule, &group, service, None)?;
         let mut posts = self.group_posts(&group, service)?;
         // One per post id (the copy with the most files).
         let mut seen: HashMap<String, usize> = HashMap::new();
@@ -980,6 +1125,7 @@ impl Core {
             posts_scanned: uniq.len(),
             posts_on_site: self.posts_on_site(&group, service),
             sites: group.iter().map(|g| g.0).collect(),
+            without_text: if rule.in_text { self.posts_without_text(&group, service)? } else { 0 },
         };
         for i in 0..uniq.len() {
             if skipped(i) {
@@ -1016,7 +1162,7 @@ impl Core {
                         published: p.published,
                         rank,
                         marker: m
-                            .marker_of(&p.title)
+                            .marker_of(&p.id, &p.title)
                             .map(|i| rule.markers[i].clone())
                             .unwrap_or_default(),
                         kept,
@@ -1109,11 +1255,12 @@ impl Core {
                     }
                     Some(r) => {
                         conn.execute(
-                            "INSERT INTO version_rules (site, service, creator_id, markers, window_hours, joined, updated_at)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                            "INSERT INTO version_rules (site, service, creator_id, markers, window_hours, joined, updated_at, in_text)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                              ON CONFLICT(site, service, creator_id) DO UPDATE SET
                                markers = excluded.markers, window_hours = excluded.window_hours,
-                               joined = excluded.joined, updated_at = excluded.updated_at",
+                               joined = excluded.joined, updated_at = excluded.updated_at,
+                               in_text = excluded.in_text",
                             params![
                                 s.as_str(),
                                 service,
@@ -1121,7 +1268,8 @@ impl Core {
                                 serde_json::to_string(&r.markers)?,
                                 r.window_hours,
                                 (!r.joined.is_empty()).then(|| serde_json::to_string(&r.joined)).transpose()?,
-                                now()
+                                now(),
+                                r.in_text as i64
                             ],
                         )?;
                     }
@@ -1180,6 +1328,9 @@ impl Core {
             }
         }
         self.recount_group_posts(&group, service)?;
+        if rule.as_ref().is_some_and(|r| r.in_text) {
+            crate::linkscan::wake();
+        }
         let _ = self.app.emit("downloads-changed", ());
         let _ = self.app.emit("version-suggestions-changed", ());
         Ok(out)
@@ -1203,11 +1354,12 @@ impl Core {
         let Some(failed) = self.cached_post(site, service, creator_id, post_id)? else {
             return Ok(0);
         };
-        let m = Matcher::new(&rule);
-        let Some((rank, base)) = m.classify(&failed.title) else {
+        let group = self.creator_group(site, service, creator_id)?;
+        let window = rule.window_hours.max(1) * 3600;
+        let m = self.matcher(&rule, &group, service, Some((failed.published - window, failed.published + window)))?;
+        let Some((rank, base)) = m.classify(&failed.id, &failed.title) else {
             return Ok(0);
         };
-        let group = self.creator_group(site, service, creator_id)?;
         let near = self.group_posts_between(
             &group,
             service,
@@ -1227,7 +1379,7 @@ impl Core {
             .unwrap_or_else(|| creator_id.to_string());
         let mut n = 0;
         for q in near {
-            let Some((r, b)) = m.classify(&q.title) else {
+            let Some((r, b)) = m.classify(&q.id, &q.title) else {
                 continue;
             };
             if r <= rank || !same_base(&b, &base) || self.better_version(&q).is_some() {
@@ -1259,8 +1411,8 @@ impl Core {
         let Some(rule) = self.version_rule(site, service, creator_id)? else {
             return Ok(VersionResult::default());
         };
-        let m = Matcher::new(&rule);
         let group = self.creator_group(site, service, creator_id)?;
+        let m = self.matcher(&rule, &group, service, None)?;
         let posts = self.group_posts(&group, service)?;
         let mut seen = HashSet::new();
         let uniq: Vec<Post> = posts.into_iter().filter(|p| seen.insert(p.id.clone())).collect();
@@ -1699,6 +1851,7 @@ mod tests {
             markers: m.iter().map(|s| s.to_string()).collect(),
             window_hours: DEFAULT_WINDOW_HOURS,
             joined: Vec::new(),
+            in_text: false,
         }
     }
 
@@ -1711,27 +1864,60 @@ mod tests {
     }
 
     #[test]
+    fn tiers_from_descriptions() {
+        // Dazzworks3d: the tier is the first line of the description.
+        let mut r = rule(&["Tier 3", "Tier 2", "Tier 1"]);
+        r.in_text = true;
+        let texts: HashMap<String, String> = [
+            ("a", "FN Remedy & Toxin for G8F Tier 3 Release Double the danger"),
+            ("b", "FN Remedy for G8F Tier 2 Release Remedy makes her debut"),
+            ("c", "FN Remedy Morphs for G8F Tier 1 Release Genesis 8 Female"),
+            ("d", "Steve G8M Public Free Release While this would normally be a Tier 1 release"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let m = Matcher::with_texts(&r, texts);
+        assert_eq!(m.classify("b", "💉 FN Remedy for G8F 💉"), Some((1, "fn remedy for g8f".into())));
+        // A title marker still counts; no text known yet: left alone.
+        assert_eq!(m.classify("x", "Scene Tier 1").unwrap().0, 2);
+        assert_eq!(m.classify("y", "Scene"), None);
+        // The first marker in the text.
+        assert_eq!(m.classify("d", "Steve").unwrap().0, 2);
+        let items = vec![
+            item("a", "💊 FN Remedy & Toxin for G8F 💀", 0),
+            item("b", "💉 FN Remedy for G8F 💉", 24),
+            item("c", "💉 FN Remedy Morphs for G8F 💉", 72),
+        ];
+        let lower = lower_versions(&m, &items);
+        assert_eq!(lower.get(&1), Some(&vec![0]));
+        assert_eq!(lower.get(&2), Some(&vec![1]));
+        // Off: titles only, nothing matched.
+        assert!(lower_versions(&Matcher::new(&rule(&["Tier 3", "Tier 2", "Tier 1"])), &items).is_empty());
+    }
+
+    #[test]
     fn classifies_titles_by_marker() {
         let m = Matcher::new(&rule(&["without watermark", "2k", "720p", "IMAGE"]));
         assert_eq!(
-            m.classify("Tifa Lockhart (without watermark)"),
+            m.classify("", "Tifa Lockhart (without watermark)"),
             Some((0, "tifa lockhart".into()))
         );
-        assert_eq!(m.classify("Tifa Lockhart [2K]"), Some((1, "tifa lockhart".into())));
-        assert_eq!(m.classify("Tifa Lockhart - 720p"), Some((2, "tifa lockhart".into())));
-        assert_eq!(m.classify("Tifa Lockhart IMAGE"), Some((3, "tifa lockhart".into())));
+        assert_eq!(m.classify("", "Tifa Lockhart [2K]"), Some((1, "tifa lockhart".into())));
+        assert_eq!(m.classify("", "Tifa Lockhart - 720p"), Some((2, "tifa lockhart".into())));
+        assert_eq!(m.classify("", "Tifa Lockhart IMAGE"), Some((3, "tifa lockhart".into())));
         // No marker, and no "unmarked" entry: not covered.
-        assert_eq!(m.classify("Tifa Lockhart"), None);
+        assert_eq!(m.classify("", "Tifa Lockhart"), None);
         // A title that is only the marker has nothing to compare.
-        assert_eq!(m.classify("(2K)"), None);
+        assert_eq!(m.classify("", "(2K)"), None);
         // The longest marker wins.
         let m = Matcher::new(&rule(&["without watermark", "watermark"]));
-        assert_eq!(m.classify("Scene (Without Watermark)").unwrap().0, 0);
-        assert_eq!(m.classify("Scene (watermark)").unwrap().0, 1);
+        assert_eq!(m.classify("", "Scene (Without Watermark)").unwrap().0, 0);
+        assert_eq!(m.classify("", "Scene (watermark)").unwrap().0, 1);
         // The plain title as a version.
         let m = Matcher::new(&rule(&["MAX", ""]));
-        assert_eq!(m.classify("Comic 12 MAX"), Some((0, "comic 12".into())));
-        assert_eq!(m.classify("Comic 12"), Some((1, "comic 12".into())));
+        assert_eq!(m.classify("", "Comic 12 MAX"), Some((0, "comic 12".into())));
+        assert_eq!(m.classify("", "Comic 12"), Some((1, "comic 12".into())));
     }
 
     #[test]

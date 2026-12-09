@@ -9,6 +9,9 @@
 //! Kemono and Coomer list posts without their text and cum.st cuts it
 //! short, so their posts are fetched one by one, slowly, once each (a
 //! post's full version is kept, so this is never repeated).
+//!
+//! Creators with a version rule that looks in descriptions are read first,
+//! and even when the scan is off (the rule needs every post's text).
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
@@ -59,6 +62,27 @@ fn set_status(f: impl FnOnce(&mut ScanStatus)) {
     f(s.get_or_insert_with(ScanStatus::default));
 }
 
+/// Wakes the scan early (a rule that needs posts' text was saved).
+static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Set by `wake`: the round in progress stops so a new one starts with the
+/// creators whose rule needs texts.
+static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn wake() {
+    RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
+    WAKE.notify_one();
+}
+
+fn restart_asked() -> bool {
+    RESTART.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether there's anything to read: the scan is on, or a rule needs texts.
+fn active(core: &Core) -> bool {
+    core.settings().scan_creator_links || core.text_rule_creators().is_ok_and(|v| !v.is_empty())
+}
+
 /// Sites that list posts without their whole text.
 fn needs_full_posts(site: SiteId) -> bool {
     !matches!(site, SiteId::Pawchive)
@@ -69,9 +93,9 @@ pub fn spawn(core: Arc<Core>) {
         // Let the app start up first.
         tokio::time::sleep(Duration::from_secs(60)).await;
         loop {
-            if !core.settings().scan_creator_links {
+            if !active(&core) {
                 set_status(|s| *s = ScanStatus::default());
-                tokio::time::sleep(Duration::from_secs(60)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(60), WAKE.notified()).await;
                 continue;
             }
             let worked = match round(&core).await {
@@ -84,7 +108,7 @@ pub fn spawn(core: Arc<Core>) {
             set_status(|s| s.current = None);
             if worked == 0 {
                 set_status(|s| s.running = false);
-                tokio::time::sleep(Duration::from_secs(600)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(600), WAKE.notified()).await;
             }
         }
     });
@@ -108,10 +132,24 @@ fn targets(core: &Core) -> Result<Vec<Target>> {
     let settings = core.settings();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    let own: Vec<(String, String, String)> = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .filter_map(|r| r.ok())
-        .collect();
+    // Creators whose version rule reads descriptions: every copy, first.
+    for (site, service, id) in core.text_rule_creators()? {
+        for (s, cid) in core.creator_group(site, &service, &id)? {
+            if settings.site_enabled(s)
+                && !core.is_blacklisted(s, &service, &cid)
+                && seen.insert((s, service.clone(), cid.clone()))
+            {
+                out.push((s, service.clone(), cid));
+            }
+        }
+    }
+    let own: Vec<(String, String, String)> = if settings.scan_creator_links {
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .filter_map(|r| r.ok())
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (site, service, id) in own {
         let linked: Vec<(String, String)> = mirrors
             .query_map(params![site, service, id], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -164,6 +202,7 @@ fn posts_to_read(
 
 /// One pass over all creators; the number of requests made.
 async fn round(core: &Arc<Core>) -> Result<usize> {
+    RESTART.store(false, std::sync::atomic::Ordering::Relaxed);
     let targets = targets(core)?;
     let left: usize = targets
         .iter()
@@ -181,10 +220,24 @@ async fn round(core: &Arc<Core>) -> Result<usize> {
     });
     let mut worked = 0;
     let mut seen: HashSet<Target> = targets.iter().cloned().collect();
+    // Creators whose version rule needs texts are read through, not in batches.
+    let urgent: HashSet<Target> = core
+        .text_rule_creators()?
+        .into_iter()
+        .flat_map(|(s, sv, id)| {
+            core.creator_group(s, &sv, &id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |(s2, id2)| (s2, sv.clone(), id2))
+        })
+        .collect();
     let mut queue: VecDeque<Target> = targets.into();
     while let Some((site, service, creator_id)) = queue.pop_front() {
-        if !core.settings().scan_creator_links {
+        if !active(core) {
             break;
+        }
+        if restart_asked() {
+            return Ok(worked.max(1));
         }
         // The same creator on the other sites (looked up once, misses again
         // after a few days): read right after this one.
@@ -236,9 +289,12 @@ async fn round(core: &Arc<Core>) -> Result<usize> {
         }
         for post_id in posts_to_read(core, site, &service, &creator_id)?
             .into_iter()
-            .take(BATCH)
+            .take(if urgent.contains(&(site, service.clone(), creator_id.clone())) { usize::MAX } else { BATCH })
         {
-            if !core.settings().scan_creator_links {
+            if !active(core) {
+                break;
+            }
+            if RESTART.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
             }
             worked += 1;

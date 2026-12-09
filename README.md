@@ -120,7 +120,12 @@ a location you choose.
   and a title may have extra words ("Scene 4K 120FPS version out now" and "Scene WIP Preview" are
   versions of one post). Tick *same tier* on a line to keep both it and the line above (e.g.
   *4K 120FPS = 4K 60FPS › 1080p › WIP Preview* downloads both 4K versions). The window defaults to a
-  week, for creators who post a preview days before the release. A preview groups the creator's stored posts into versions before you save, and
+  week, for creators who post a preview days before the release. *Also look for the markers in the
+  description* is for creators who write the tier in the post instead ("Tier 2 Release" as its first
+  line): a title without a marker takes the first marker near the top of the description, and titles
+  are compared as they are ("FN Remedy for G8F" is a version of "FN Remedy & Toxin for G8F"). Each
+  post's full text is read once in the background, a few seconds apart (even with the link scan
+  off); posts not read yet are left alone. A preview groups the creator's stored posts into versions before you save, and
   *Delete N lower-version files on disk* removes lower versions whose better version is on disk
   too. The rule applies on every linked site. In the preview, click a post to see it over the page
   (your unsaved rule stays as it is; Esc or Backspace closes it), middle-click to open it on its
