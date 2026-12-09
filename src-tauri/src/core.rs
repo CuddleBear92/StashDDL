@@ -6489,13 +6489,13 @@ mod metadata_password_tests {
 
 /// Add files a post links to on other hosts to its file list, leaving out
 /// ones the post already has (same URL, same SHA-256 or MD5, or exactly the
-/// same size).
+/// same size and name; see `external::same_name`).
 pub(crate) fn merge_external_files(p: &mut Post, found: Vec<crate::external::ExtFile>) {
     for f in crate::external::dedupe(found) {
         if p.files.iter().any(|x| {
             x.url == f.url
                 || f.same_hash(x.sha256.as_deref(), x.md5.as_deref())
-                || (f.size.is_some_and(|s| s > 0) && x.size == f.size)
+                || (f.size.is_some_and(|s| s > 0) && x.size == f.size && f.may_be_same(f.host, &x.name))
         }) {
             continue;
         }

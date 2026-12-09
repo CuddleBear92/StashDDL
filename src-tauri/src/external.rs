@@ -505,7 +505,32 @@ async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec
     Ok(files)
 }
 
-/// Keep one file per (size) when the same file is linked on several hosts.
+/// Whether two names may be the same file. A size match alone isn't proof:
+/// it also needs the same name (ignoring case, separators and extension),
+/// unless a host made its name up. Two different files are both kept;
+/// a duplicate costs only a download, and the copies merge by SHA-256 once
+/// on disk.
+pub fn same_name(a: &str, b: &str) -> bool {
+    fn norm(n: &str) -> String {
+        let stem = n.rsplit_once('.').map_or(n, |(s, _)| s);
+        stem.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    let (a, b) = (norm(a), norm(b));
+    !a.is_empty() && a == b
+}
+
+impl ExtFile {
+    /// A file of the same size on `host` named `name` may be this one.
+    pub fn may_be_same(&self, host: Host, name: &str) -> bool {
+        self.host.generated_names() || host.generated_names() || same_name(&self.name, name)
+    }
+}
+
+/// Keep one file per (hash, or size and name) when the same file is linked
+/// on several hosts.
 pub fn dedupe(mut files: Vec<ExtFile>) -> Vec<ExtFile> {
     files.sort_by_key(|f| f.host.rank());
     let mut out: Vec<ExtFile> = Vec::new();
@@ -516,10 +541,10 @@ pub fn dedupe(mut files: Vec<ExtFile>) -> Vec<ExtFile> {
             .position(|o| f.same_hash(o.sha256.as_deref(), o.md5.as_deref()));
         let same = match by_hash {
             Some(i) => out.get_mut(i),
-            None => f
-                .size
-                .filter(|s| *s > 0)
-                .and_then(|s| out.iter_mut().find(|o| o.size == Some(s))),
+            None => f.size.filter(|s| *s > 0).and_then(|s| {
+                out.iter_mut()
+                    .find(|o| o.size == Some(s) && f.may_be_same(o.host, &o.name))
+            }),
         };
         if let Some(kept) = same {
             // The kept copy takes the real name when its host made one up.
@@ -1931,6 +1956,14 @@ mod tests {
         assert_eq!(named.len(), 1);
         assert_eq!(named[0].url, "https://files.catbox.moe/q7w8e9.mp4");
         assert_eq!(named[0].name, "Full Video 4K.mp4");
+        // The same size under two different names: two files, both kept.
+        let two = dedupe(vec![
+            ExtFile { name: "Scene (White).mp4".into(), ..f("https://mega.nz/file/w#1", Some(100), Host::Mega) },
+            ExtFile { name: "Scene (Black).mp4".into(), ..f("https://mega.nz/file/k#2", Some(100), Host::Mega) },
+            ExtFile { name: "scene_white.MP4".into(), ..f("https://pixeldrain.com/u/w", Some(100), Host::Pixeldrain) },
+        ]);
+        let urls: Vec<&str> = two.iter().map(|f| f.url.as_str()).collect();
+        assert_eq!(urls, vec!["https://pixeldrain.com/u/w", "https://mega.nz/file/k#2"]);
     }
 
     #[test]
