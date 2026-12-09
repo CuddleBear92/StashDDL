@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use r2d2_sqlite::rusqlite::params_from_iter;
+use r2d2_sqlite::rusqlite::{params, params_from_iter};
 use serde::Serialize;
 
 use crate::core::{Core, CREATOR_COLS};
@@ -378,14 +378,30 @@ fn merge_post_copies(frame: SiteId, found: Vec<(SiteId, String, Post)>) -> Optio
     };
     let twins = text_picture_twins(&found.iter().map(|(_, _, p)| p).collect::<Vec<_>>());
     let mut files = Vec::new();
+    // File names of the copies before, counted: the same post with a file
+    // of the same name on two sites is one file (one site may keep it
+    // smaller). Each earlier file stands for one later file of its name,
+    // so posts of "image.png"s keep as many as the fullest copy has.
+    let mut names_before: std::collections::HashMap<String, usize> = Default::default();
     for (_, _, p) in &found {
+        let mut names = Vec::new();
         for f in &p.files {
             let keys = key_of(f);
-            if twins.contains(&f.url) || keys.iter().any(|k| seen.contains(k)) {
+            let name = f.name.trim().to_lowercase();
+            let left = names_before.get_mut(&name).filter(|n| **n > 0);
+            let same = twins.contains(&f.url) || keys.iter().any(|k| seen.contains(k));
+            if same || left.is_some() {
+                if let Some(n) = left {
+                    *n -= 1;
+                }
                 continue;
             }
             seen.extend(keys);
+            names.push(name);
             files.push(f.clone());
+        }
+        for n in names {
+            *names_before.entry(n).or_insert(0) += 1;
         }
         for pw in &p.passwords {
             if !post.passwords.contains(pw) {
@@ -422,7 +438,53 @@ impl Core {
             .collect();
         g.sort_by_key(|(s, _)| order.iter().position(|o| o == s));
         g.dedup_by_key(|(s, _)| *s);
+        // The creator's preferred site goes first.
+        if let Some(p) = self.preferred_site(site, service, creator_id) {
+            if let Some(i) = g.iter().position(|(s, _)| *s == p) {
+                let x = g.remove(i);
+                g.insert(0, x);
+            }
+        }
         g
+    }
+
+    /// The site this creator's files should come from first, if one was
+    /// chosen (on any linked site).
+    pub fn preferred_site(&self, site: SiteId, service: &str, creator_id: &str) -> Option<SiteId> {
+        let conn = self.db.conn().ok()?;
+        for (s, id) in self.creator_group(site, service, creator_id).ok()? {
+            let p: Option<String> = conn
+                .query_row(
+                    "SELECT preferred FROM creator_preferred_site WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                    params![s.as_str(), service, id],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(p) = p.and_then(|p| SiteId::parse(&p).ok()) {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    /// Choose (or with `None`, clear) the creator's preferred site, on each
+    /// of its linked sites.
+    pub fn set_preferred_site(&self, site: SiteId, service: &str, creator_id: &str, preferred: Option<SiteId>) -> Result<()> {
+        let conn = self.db.conn()?;
+        for (s, id) in self.creator_group(site, service, creator_id)? {
+            match preferred {
+                Some(p) => conn.execute(
+                    "INSERT INTO creator_preferred_site (site, service, creator_id, preferred) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(site, service, creator_id) DO UPDATE SET preferred = excluded.preferred",
+                    params![s.as_str(), service, id, p.as_str()],
+                )?,
+                None => conn.execute(
+                    "DELETE FROM creator_preferred_site WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                    params![s.as_str(), service, id],
+                )?,
+            };
+        }
+        Ok(())
     }
 
     /// One creator's posts from all of its copies, merged: each post once,
@@ -1083,6 +1145,17 @@ mod tests {
         // A text picture next to the same named files is a picture of its own.
         kem.files = vec![pic("k1", &h('a')), pic("p1", "Peach-AB.jpg"), pic("p2", "Peach-CD.jpg"), pic("p3", "Peach-EF.jpg")];
         assert!(text_picture_twins(&[&kem, &paw]).is_empty());
+        // The same name in two copies of the post: one file, from the first.
+        let mut cum = post(SiteId::Cumst, "9", 100, 0);
+        cum.files = vec![pic("c1", "Chloe-29.png"), pic("c2", "extra.png")];
+        paw.files = vec![pic("p1", "chloe-29.PNG")];
+        let m = merge_post_copies(
+            SiteId::Cumst,
+            vec![(SiteId::Pawchive, "p".into(), paw), (SiteId::Cumst, "c".into(), cum)],
+        )
+        .unwrap();
+        let urls: Vec<&str> = m.post.files.iter().map(|f| f.url.as_str()).collect();
+        assert_eq!(urls, vec!["p1", "c2"]);
     }
 
     fn post(site: SiteId, id: &str, added: i64, files: usize) -> Post {

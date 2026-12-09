@@ -258,6 +258,8 @@ pub fn run() {
             commands::filter_preview,
             commands::set_creator_filter,
             commands::tag_lines,
+            commands::preferred_site,
+            commands::set_preferred_site,
             commands::set_tag_lines,
             commands::tag_preview,
             commands::delete_filtered_files,

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import type { SiteId } from "../lib/api";
+import { SITE_LABELS } from "../lib/site";
 
 /**
  * "Rules ▾": what downloads of this creator skip or keep. Opens the file
@@ -16,6 +18,9 @@ export function SkipMenu({
   tags,
   tagsOpen,
   onTags,
+  sites,
+  preferred,
+  onPreferred,
 }: {
   /** How many built-in skips are on (preview GIFs, RedGifs copies). */
   builtIn: number;
@@ -31,6 +36,10 @@ export function SkipMenu({
   tags: string | null;
   tagsOpen: boolean;
   onTags: () => void;
+  /** The sites the creator is on (in order); the choice shows with two or more. */
+  sites: SiteId[];
+  preferred: SiteId | null;
+  onPreferred: (s: SiteId | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -45,7 +54,7 @@ export function SkipMenu({
       document.removeEventListener("keydown", esc);
     };
   }, [open]);
-  const count = builtIn + (filter ? 1 : 0) + (versions ? 1 : 0) + (tags ? 1 : 0);
+  const count = builtIn + (filter ? 1 : 0) + (versions ? 1 : 0) + (tags ? 1 : 0) + (preferred ? 1 : 0);
   return (
     <div className="popover-anchor" ref={box}>
       <button
@@ -92,6 +101,22 @@ export function SkipMenu({
               {versions ?? "Posts made several times (per tier, HD/SD): download only the best"}
             </span>
           </button>
+          {sites.length > 1 && (
+            <label
+              className="rule-choice"
+              title="When several sites have a post, its files come from this site first (one site may keep smaller, recompressed copies). Merged posts show and download that site's copy of a file."
+            >
+              <strong>Files from</strong>
+              <select value={preferred ?? ""} onChange={(e) => onPreferred((e.target.value || null) as SiteId | null)}>
+                <option value="">The sites' order (Settings)</option>
+                {sites.map((s) => (
+                  <option key={s} value={s}>
+                    {SITE_LABELS[s]} first
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <button
             className={`rule-choice${tagsOpen ? " open" : ""}`}
             onClick={() => {

@@ -223,6 +223,24 @@ pub async fn filter_preview(
     .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
+/// The site a creator's files come from first (None: the site order).
+#[tauri::command]
+pub fn preferred_site(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<Option<SiteId>> {
+    Ok(core.preferred_site(site(&site_id)?, &service, &creator_id))
+}
+
+#[tauri::command]
+pub fn set_preferred_site(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    preferred: Option<String>,
+) -> Result<()> {
+    let p = preferred.as_deref().map(site).transpose()?;
+    core.set_preferred_site(site(&site_id)?, &service, &creator_id, p)
+}
+
 /// Tag rules: the creator's lines, or with no creator the global ones.
 #[tauri::command]
 pub fn tag_lines(

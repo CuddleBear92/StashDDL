@@ -319,6 +319,16 @@ CREATE TABLE IF NOT EXISTS creator_filters (
     PRIMARY KEY (site, service, creator_id)
 ) WITHOUT ROWID;
 
+-- The site a creator's files should come from first when several sites
+-- have a post (saved on each linked site of the creator).
+CREATE TABLE IF NOT EXISTS creator_preferred_site (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    preferred  TEXT NOT NULL,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;
+
 -- Tag rules (see autotags.rs): the lines of a creator (saved on each linked
 -- site), or the global lines (site, service and creator_id empty).
 CREATE TABLE IF NOT EXISTS tag_lines (

@@ -89,6 +89,10 @@ a location you choose.
     taken down fails, so another version or a RedGifs copy never stands in for one that's still
     online. MEGA files that failed earlier for a passing reason go back in the queue at startup.
   - Per-file pause, resume and remove, plus pause-all, and clearing finished, failed or all entries.
+- **Files from** (per creator, *Rules ▾ → Files from*, for creators on several sites): the site whose
+  copy of a file is shown and downloaded first in merged posts, when another site keeps smaller,
+  recompressed copies. Otherwise the sites' order in Settings decides. Files of the same post with
+  the same name on two sites count as one file.
 - **Tag rules** (per creator under *Rules ▾ → Tag rules*, for everyone in Settings): lines that tag
   posts and files by a word (or `.*` regular expression) in the title, file names, description or the
   post's own tags, as ticked per line. A match in a file name tags that file; anywhere else, every

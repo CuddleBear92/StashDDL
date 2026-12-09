@@ -75,6 +75,7 @@ export function CreatorPage() {
   });
   const [showFilter, setShowFilter] = useState(false);
   const [showTags, setShowTags] = useState(false);
+  const preferred = useQuery({ queryKey: ["preferredSite", site, service, creatorId], queryFn: () => api.preferredSite(r) });
   const tagLines = useQuery({ queryKey: ["tagLines", site, service, creatorId], queryFn: () => api.tagLines(r) });
   // The versions panel ("?versions=1" opens it, e.g. from a suggestion).
   const [versionsParam, setVersionsParam] = useUrlState("versions");
@@ -365,6 +366,12 @@ export function CreatorPage() {
               tags={tagLines.data?.length ? tagLines.data.map((x) => `${x.text} → ${x.tag}`).join(", ") : null}
               tagsOpen={showTags}
               onTags={() => setShowTags(!showTags)}
+              sites={(copies.data ?? []).map(([s]) => s)}
+              preferred={preferred.data ?? null}
+              onPreferred={async (p) => {
+                await api.setPreferredSite(r, p);
+                for (const k of ["preferredSite", "creatorCopies", "mergedPost", "mergedCreatorPosts", "post"]) qc.invalidateQueries({ queryKey: [k] });
+              }}
             />
             <button
               className="btn ghost"

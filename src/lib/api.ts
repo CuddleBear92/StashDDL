@@ -1340,6 +1340,9 @@ export const api = {
     invoke<MergedPostPage>("get_merged_creator_posts", { ...r, query, cursor }),
   /** The creator's copies on the enabled sites, in the sites' order. */
   creatorCopies: (r: Ref) => invoke<[SiteId, string][]>("creator_copies", r),
+  /** The site a creator's files come from first (null: the sites' order). */
+  preferredSite: (r: Ref) => invoke<SiteId | null>("preferred_site", r),
+  setPreferredSite: (r: Ref, preferred: SiteId | null) => invoke<void>("set_preferred_site", { ...r, preferred }),
   /** The creator's other accounts (read from the sites when not read lately; `force`: now). */
   linkedAccounts: (r: Ref, force = false) => invoke<LinkedAccount[]>("linked_accounts", { ...r, force }),
   accountSuggestions: () => invoke<AccountSuggestion[]>("account_suggestions"),
