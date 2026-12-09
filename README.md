@@ -277,8 +277,8 @@ a location you choose.
   Creators who post a GIF next to a video in a few posts are suggested for it under *My Creator →
   💡 Filter Suggestions*, with the number of GIFs it would skip and a few example posts.
 - **RedGifs copies (per creator)**: some creators link each video on RedGifs as a lower-quality
-  "watch" copy next to the real download (MEGA and so on). The *Skip RedGifs copies* switch on a
-  creator's page leaves out a post's RedGifs videos when the post has a video anywhere else. If
+  "watch" copy next to the real download (MEGA and so on). The *Skip RedGifs copies* switch in a
+  creator's file rules leaves out a post's RedGifs videos when the post has a video anywhere else. If
   one of those other videos fails to download for good, the RedGifs copies are downloaded after
   all, as a backup. Posts with only RedGifs videos are downloaded as usual. Off by default.
 - **Archive passwords and extraction**: passwords written in a post ("Password: …") are shown on the
