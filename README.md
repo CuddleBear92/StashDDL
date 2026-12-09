@@ -309,10 +309,12 @@ a location you choose.
   itself where the site gave none (updated a few seconds after a post's files finish).
 - **External file hosts**: files a post links to on MEGA (files and folders), Google Drive (files
   and folders), catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload,
-  files.fm and OneDrive (files and folders where the host has them) are added to the post's files and downloaded with it,
+  files.fm, OneDrive (files and folders where the host has them) and Catbox Cloud (an artist's own
+  `<name>.catbox.cloud` pages; each pack's files) are added to the post's files and downloaded with it,
   with resume (MEGA files are decrypted while downloading). A MEGA link posted without its key is
   joined up with the key written elsewhere in the post (when it's clear which key goes with which
-  link), and passworded Gofile, Workupload and files.fm links are opened with the post's passwords. The same file linked on several hosts
+  link), and passworded Gofile, Workupload, files.fm and Catbox Cloud links are opened with the post's passwords
+  (the password that worked is remembered for the link's downloads). The same file linked on several hosts
   is downloaded once, from the most direct host: files of equal size and the same name (or a made-up one) are matched before download, so two different files that happen to share a size are both kept;
   a download whose first megabyte matches a file the post already has is stopped, and finished
   files are compared by SHA-256 (a copy is never kept twice). catbox and RedGifs replace file names with made-up ones, so such a file takes

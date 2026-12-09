@@ -23,6 +23,28 @@ mod api {
         assert!(items.windows(2).all(|w| w[0].updated >= w[1].updated - 3600));
     }
 
+    /// A passworded Catbox Cloud pack: listed with the post's password, and
+    /// a file's download link answers (from the same address).
+    #[tokio::test]
+    #[ignore]
+    async fn catboxcloud_pack() {
+        let http = http();
+        let link = "https://mantisx.catbox.cloud/view?aid=z1yjqz5xrf0t";
+        assert!(crate::external::list(&http, link, &[]).await.is_err());
+        let files = crate::external::list(&http, link, &["wrong".into(), "AlmostInTime".into()])
+            .await
+            .unwrap();
+        println!("{files:?}");
+        assert_eq!(files.len(), 2);
+        let src = crate::external::source(&http, &files[0].url).await.unwrap();
+        let mut req = http.client().get(&src.url).header("Range", "bytes=0-99");
+        for (k, v) in &src.headers {
+            req = req.header(*k, v);
+        }
+        let r = req.send().await.unwrap();
+        println!("{} {:?}", r.status(), r.headers().get("content-range"));
+    }
+
     #[tokio::test]
     #[ignore]
     async fn kemono_family() {

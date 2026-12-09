@@ -19,6 +19,7 @@ const HOST_ICONS: Record<string, string> = {
   Workupload: "https://workupload.com/favicon.ico",
   "files.fm": "https://files.fm/favicon.ico",
   OneDrive: "https://onedrive.live.com/favicon.ico",
+  "Catbox Cloud": "https://catbox.moe/favicon.ico",
 };
 
 /** The icon of where a file comes from: its file host, else the site. */

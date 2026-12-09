@@ -97,6 +97,13 @@ pub fn canonical(host: Host, url: &str) -> Option<String> {
             };
             ok.then(|| url.to_string())
         }
+        Host::CatboxCloud => {
+            let (base, aid, file) = catboxcloud_parts(url)?;
+            Some(match file {
+                Some(f) => format!("{base}view?aid={aid}#{f}"),
+                None => format!("{base}view?aid={aid}"),
+            })
+        }
         _ => None,
     }
 }
@@ -117,6 +124,7 @@ pub async fn list(
         Host::Workupload => workupload_list(http, link, passwords).await,
         Host::FilesFm => filesfm_list(http, link, passwords).await,
         Host::OneDrive => onedrive_list(http, link).await,
+        Host::CatboxCloud => catboxcloud_list(http, link, passwords).await,
         _ => Err(Error::other("not a supported file host")),
     }
 }
@@ -130,6 +138,7 @@ pub async fn source(http: &Http, host: Host, link: &str) -> Result<Source> {
         Host::Workupload => workupload_source(http, link).await,
         Host::FilesFm => filesfm_source(http, link).await,
         Host::OneDrive => onedrive_source(http, link).await,
+        Host::CatboxCloud => catboxcloud_source(http, link).await,
         _ => Err(Error::other("not a supported file host")),
     }
 }
@@ -996,6 +1005,161 @@ async fn workupload_source(http: &Http, link: &str) -> Result<Source> {
     ))
 }
 
+// ---- Catbox Cloud (Catbox Spaces) ------------------------------------------------
+
+/// `https://<name>.catbox.cloud/view?aid=<pack>[#<file>]`: the space's
+/// address (with a trailing slash), the pack, and one file of it (the
+/// hash its content address is named by).
+fn catboxcloud_parts(url: &str) -> Option<(String, String, Option<String>)> {
+    static CC: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^https?://((?:[a-z0-9-]+\.)+catbox\.cloud)/(?:view|passwordCheck)(?:\.php)?\?(?:[^#]*&)?aid=([a-z0-9]+)[^#]*(?:#([0-9a-f]{16,}))?").unwrap()
+    });
+    let c = CC.captures(url.trim())?;
+    Some((
+        format!("https://{}/", c[1].to_ascii_lowercase()),
+        c[2].to_ascii_lowercase(),
+        c.get(3).map(|f| f.as_str().to_ascii_lowercase()),
+    ))
+}
+
+fn catboxcloud_key(base: &str, aid: &str) -> String {
+    format!("catboxcloud:{base}{aid}")
+}
+
+/// The files a pack's page shows: their content address, the hash it's
+/// named by, and the name the page gives.
+fn catboxcloud_items(page: &str) -> Vec<(String, String, String)> {
+    static ITEM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<a\b[^>]*href\s*=\s*['"](https?://[^'"]+/content/([0-9a-f]{16,})(\.[a-z0-9]{1,8})?(?:\?[^'"]*)?)['"][^>]*>(.*?)</a>"#).unwrap()
+    });
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    for c in ITEM.captures_iter(page) {
+        let url = html_unescape(&c[1]);
+        let hash = c[2].to_ascii_lowercase();
+        if out.iter().any(|(_, h, _)| *h == hash) {
+            continue;
+        }
+        let inner = &c[4];
+        let name = attr(&c[0], "data-tippy-content")
+            .or_else(|| {
+                static TIP: LazyLock<Regex> = LazyLock::new(|| {
+                    Regex::new(r#"(?is)<[^>]*\sdata-tippy-content\s*=[^>]*>"#).unwrap()
+                });
+                TIP.find(inner).and_then(|t| attr(t.as_str(), "data-tippy-content"))
+            })
+            .or_else(|| attr(&c[0], "data-caption"))
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| format!("{hash}{}", c.get(3).map_or("", |e| e.as_str())));
+        out.push((url, hash, name));
+    }
+    out
+}
+
+/// Whether a page asks for the pack's password.
+fn catboxcloud_locked(page: &str) -> bool {
+    page.contains("name=\"passphrase\"") || page.contains("name='passphrase'")
+}
+
+/// A pack's page, opened with the first of `passwords` that works when it
+/// has one (the unlocked page shows once per password sent): the page and
+/// the password that opened it.
+async fn catboxcloud_open(
+    c: &reqwest::Client,
+    base: &str,
+    aid: &str,
+    passwords: &[String],
+) -> Result<(String, Option<String>)> {
+    let view = format!("{base}view?aid={aid}");
+    let resp = c.get(&view).send().await?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(removed(Host::CatboxCloud));
+    }
+    let page = resp.text().await?;
+    if !catboxcloud_locked(&page) {
+        return Ok((page, None));
+    }
+    for pw in passwords {
+        let back = c
+            .post(format!("{base}internal.passwordCheck.php"))
+            .form(&[("passphrase", pw.as_str()), ("aid", aid)])
+            .header(REFERER, format!("{base}passwordCheck?aid={aid}"))
+            .send()
+            .await?
+            .text()
+            .await?;
+        if !catboxcloud_locked(&back) && !catboxcloud_items(&back).is_empty() {
+            return Ok((back, Some(pw.clone())));
+        }
+    }
+    Err(Error::other(if passwords.is_empty() {
+        "this Catbox Cloud pack has a password"
+    } else {
+        "this Catbox Cloud pack has a password, and none of the post's passwords open it"
+    }))
+}
+
+async fn catboxcloud_list(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
+    let (base, aid, only) =
+        catboxcloud_parts(link).ok_or_else(|| Error::other("not a Catbox Cloud pack link"))?;
+    let key = catboxcloud_key(&base, &aid);
+    let (c, _) = session(http)?;
+    let (page, pw) = catboxcloud_open(&c, &base, &aid, &candidates(http, &key, passwords)).await?;
+    if let Some(pw) = pw {
+        log::info!("Catbox Cloud pack {aid}: opened with a password from the post");
+        http.set_link_password(&key, &pw);
+    }
+    let files: Vec<ExtFile> = catboxcloud_items(&page)
+        .into_iter()
+        .filter(|(_, h, _)| only.as_ref().is_none_or(|o| o == h))
+        .take(MAX_FILES)
+        .map(|(_, hash, name)| ExtFile {
+            url: format!("{base}view?aid={aid}#{hash}"),
+            name,
+            size: None,
+            host: Host::CatboxCloud,
+            sha256: None,
+            md5: None,
+            uploaded: None,
+        })
+        .collect();
+    if files.is_empty() {
+        return Err(Error::other("Catbox Cloud: no files found in that pack"));
+    }
+    Ok(files)
+}
+
+/// A fresh link to one file of a pack. The page's links are made for the
+/// session (and address) that opened it, so the download goes out with
+/// that session's cookie.
+async fn catboxcloud_source(http: &Http, link: &str) -> Result<Source> {
+    let (base, aid, file) =
+        catboxcloud_parts(link).ok_or_else(|| Error::other("not a Catbox Cloud pack link"))?;
+    let file = file.ok_or_else(|| Error::other("not a link to one file of a Catbox Cloud pack"))?;
+    let (c, jar) = session(http)?;
+    let known: Vec<String> = http
+        .link_password(&catboxcloud_key(&base, &aid))
+        .into_iter()
+        .collect();
+    let (page, _) = catboxcloud_open(&c, &base, &aid, &known).await?;
+    let (url, _, _) = catboxcloud_items(&page)
+        .into_iter()
+        .find(|(_, h, _)| *h == file)
+        .ok_or_else(|| removed(Host::CatboxCloud))?;
+    let mut headers = vec![
+        ("Referer", format!("{base}view?aid={aid}")),
+        ("User-Agent", BROWSER_UA.to_string()),
+    ];
+    if let Some(cookie) = reqwest::Url::parse(&url)
+        .ok()
+        .and_then(|u| reqwest::cookie::CookieStore::cookies(&*jar, &u))
+        .and_then(|v| v.to_str().ok().map(str::to_string))
+    {
+        headers.push(("Cookie", cookie));
+    }
+    Ok(direct(url, headers))
+}
+
 // ---- files.fm ----------------------------------------------------------------
 
 const FILESFM: &str = "https://files.fm/";
@@ -1396,6 +1560,37 @@ async fn onedrive_source(http: &Http, link: &str) -> Result<Source> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn catboxcloud_links_and_packs() {
+        let link = "https://MantisX.catbox.cloud/view?aid=z1yjqz5xrf0t";
+        assert_eq!(crate::external::detect(link), Some(Host::CatboxCloud));
+        assert_eq!(
+            canonical(Host::CatboxCloud, link).as_deref(),
+            Some("https://mantisx.catbox.cloud/view?aid=z1yjqz5xrf0t")
+        );
+        assert_eq!(
+            canonical(Host::CatboxCloud, "https://a.catbox.cloud/passwordCheck?aid=abc").as_deref(),
+            Some("https://a.catbox.cloud/view?aid=abc")
+        );
+        assert_eq!(canonical(Host::CatboxCloud, "https://a.catbox.cloud/viewFree"), None);
+        let page = "<div><a href='https://m.catbox.cloud/content/ab1ba19ccd8faa013c9f3059.mp4?md5=AC&amp;expires=1'  data-fancybox='gallery'><video preload='metadata' data-tippy-content='Hinaween-FullA.mp4' src='x' controls></video></a><a href='https://m.catbox.cloud/content/e45cc50dc733ac038623304b.png?md5=jf&expires=1'><img src='https://m.catbox.cloud/content/thumbs/t_e45c.jpg'></a></div>";
+        let items = catboxcloud_items(page);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].1, "ab1ba19ccd8faa013c9f3059");
+        assert_eq!(items[0].2, "Hinaween-FullA.mp4");
+        assert!(items[0].0.ends_with("md5=AC&expires=1"));
+        assert_eq!(items[1].2, "e45cc50dc733ac038623304b.png");
+        assert!(!catboxcloud_locked(page));
+        assert!(catboxcloud_locked("<input class=\"stylized\" id=\"passphrase\" type=\"password\" name=\"passphrase\">"));
+        let pw = crate::passwords::find(
+            Some("<div><a href=\"https://m.catbox.cloud/view?aid=z\">Catbox</a><br><br><em>Password : AlmostInTime</em></div>"),
+            "",
+            &[],
+        );
+        assert_eq!(pw, vec!["AlmostInTime".to_string()]);
+    }
+
     use super::*;
 
     #[test]

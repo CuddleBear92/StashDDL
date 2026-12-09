@@ -34,10 +34,13 @@ pub enum Host {
     Workupload,
     FilesFm,
     OneDrive,
+    /// Catbox Spaces (`<name>.catbox.cloud`): an artist's own pages of
+    /// packs, often with a password from the post.
+    CatboxCloud,
 }
 
 impl Host {
-    pub const ALL: [Host; 13] = [
+    pub const ALL: [Host; 14] = [
         Host::Mega,
         Host::GoogleDrive,
         Host::Pixeldrain,
@@ -51,6 +54,7 @@ impl Host {
         Host::Workupload,
         Host::FilesFm,
         Host::OneDrive,
+        Host::CatboxCloud,
     ];
 
     /// Stable id (as serialized), used for download sources in the settings.
@@ -69,6 +73,7 @@ impl Host {
             Host::Workupload => "workupload",
             Host::FilesFm => "filesfm",
             Host::OneDrive => "onedrive",
+            Host::CatboxCloud => "catboxcloud",
         }
     }
 
@@ -87,6 +92,7 @@ impl Host {
             Host::Workupload => "Workupload",
             Host::FilesFm => "files.fm",
             Host::OneDrive => "OneDrive",
+            Host::CatboxCloud => "Catbox Cloud",
         }
     }
 
@@ -107,6 +113,7 @@ impl Host {
             Host::Dropbox => 3,
             Host::Gofile => 4,
             Host::OneDrive => 5,
+            Host::CatboxCloud => 6,
             Host::Mediafire => 6,
             Host::FilesFm => 7,
             Host::Krakenfiles => 8,
@@ -193,6 +200,7 @@ pub fn detect(url: &str) -> Option<Host> {
         "workupload.com" | "en.workupload.com" => Some(Host::Workupload),
         "files.fm" => Some(Host::FilesFm),
         "1drv.ms" | "onedrive.live.com" => Some(Host::OneDrive),
+        h if h.ends_with(".catbox.cloud") => Some(Host::CatboxCloud),
         // bunkr.cr, bunkr.si, bunkrr.su, ...: the domain keeps changing.
         h if matches!(h.split_once('.'), Some(("bunkr" | "bunkrr", tld)) if !tld.contains('.')) => {
             Some(Host::Bunkr)
@@ -473,7 +481,8 @@ async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec
         | Host::Krakenfiles
         | Host::Workupload
         | Host::FilesFm
-        | Host::OneDrive) => crate::filehosts::list(http, h, link, passwords).await?,
+        | Host::OneDrive
+        | Host::CatboxCloud) => crate::filehosts::list(http, h, link, passwords).await?,
         Host::Redgifs => {
             let (media, _) = redgifs_gif(http, link).await?;
             let (_, size) = probe(http, link).await?;
