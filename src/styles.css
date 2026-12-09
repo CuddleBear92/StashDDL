@@ -483,8 +483,8 @@ select.active-filter, input.active-filter { border-color: var(--accent); }
 .auto-tag { border-color: var(--accent); }
 .auto-tag.file { border-style: dashed; }
 .tag-line .tag-input { flex: 0 1 200px; }
-/* At most ~40% of the window, never under three lines. */
-.tag-lines-scroll { max-height: max(96px, 38vh); overflow-y: auto; padding-right: 2px; gap: 2px; }
+/* At most ~20% of the window, never under three lines. */
+.tag-lines-scroll { max-height: max(96px, 19vh); overflow-y: auto; padding-right: 2px; gap: 2px; }
 /* Compact rows: about half the height of other rule lines. */
 .version-line.tag-line { padding: 1px 4px; gap: 4px; border-radius: 5px; }
 .tag-line input:not([type="checkbox"]) { padding: 2px 8px; font-size: 13px; border-radius: 5px; }
