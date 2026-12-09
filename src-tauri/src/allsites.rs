@@ -48,6 +48,9 @@ pub struct MergedPost {
 /// Where each site's feed is up to; sites missing from it have no more.
 pub type FeedCursor = HashMap<SiteId, i64>;
 
+/// The page size every site pages creator posts in.
+const PAGE_STEP: i64 = 50;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergedPostPage {
@@ -171,7 +174,7 @@ fn merge_feeds(pages: Vec<(SiteId, i64, Page<Post>)>, next: &mut FeedCursor) -> 
         }
         if used == page.items.len() {
             if page.has_more {
-                next.insert(site, page.next_offset.max(offset + 1));
+                next.insert(site, page.next_offset.max(offset + used as i64).max(offset + 1));
             }
         } else {
             // Partly listed: the rest comes again next time. (Counted in
@@ -237,7 +240,7 @@ fn merge_creator_pages(
         }
         if used == page.items.len() {
             if page.has_more {
-                next.insert(site, page.next_offset.max(offset + 1));
+                next.insert(site, page.next_offset.max(offset + used as i64).max(offset + 1));
             }
         } else {
             next.insert(site, offset + used as i64);
@@ -298,8 +301,11 @@ impl Core {
         let cursor = cursor.unwrap_or_else(|| copies.iter().map(|(s, _)| (*s, 0)).collect());
         let fetches = copies.iter().filter_map(|(s, cid)| {
             let offset = *cursor.get(s)?;
+            // Sites only page in whole steps of 50: fetch the page the
+            // offset falls in and drop the posts already listed.
+            let skip = offset.rem_euclid(PAGE_STEP);
             let mut sq = q.clone();
-            sq.offset = offset;
+            sq.offset = offset - skip;
             sq.dms = false;
             // Site-only filters don't mean anything on other sites.
             if *s != SiteId::Cumst {
@@ -309,7 +315,11 @@ impl Core {
             Some(async move {
                 let r = self
                     .creator_posts(s, service, &cid, &sq, Some(Duration::from_secs(120)))
-                    .await;
+                    .await
+                    .map(|mut p| {
+                        p.items.drain(..(skip as usize).min(p.items.len()));
+                        p
+                    });
                 (s, offset, r)
             })
         });

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
 
@@ -48,7 +48,26 @@ function hide(v: HTMLVideoElement) {
  * It only plays while on screen, so a post full of videos doesn't decode
  * them all at once.
  */
-export function LoopVideo({
+export function LoopVideo(props: { src: string; poster?: string; onRatio?: (r: number) => void; className?: string }) {
+  // A file shown in two versions (file rules' twins): each version shown
+  // once stays loaded (hidden, paused), so flipping back is instant.
+  const [seen, setSeen] = useState<string[]>([props.src]);
+  if (!seen.includes(props.src)) setSeen([...seen, props.src]);
+  const list = seen.includes(props.src) ? seen : [...seen, props.src];
+  return (
+    <>
+      {list.map((s) =>
+        s === props.src ? (
+          <OneLoopVideo key={s} {...props} />
+        ) : (
+          <OneLoopVideo key={s} src={s} className={`${props.className ?? ""} kept-version`} />
+        ),
+      )}
+    </>
+  );
+}
+
+function OneLoopVideo({
   src,
   poster,
   onRatio,

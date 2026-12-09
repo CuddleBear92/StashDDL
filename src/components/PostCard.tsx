@@ -25,7 +25,7 @@ interface Props {
 }
 
 export function PostCard({ post, state, showCreator, onDownload, postNav, sites, lower }: Props) {
-  const linkState = useLinkState(postNav ? { postNav } : undefined);
+  const linkState = useLinkState({ ...(postNav ? { postNav } : {}), ...(sites ? { merged: true } : {}) });
   const cover = post.files.find((f) => f.thumbUrl || f.thumbhash) ?? post.files[0];
   const images = post.files.filter((f) => f.kind === "image").length;
   const videos = post.files.filter((f) => f.kind === "video");
@@ -74,7 +74,7 @@ export function PostCard({ post, state, showCreator, onDownload, postNav, sites,
           {videos.length > 0 && (
             <span className="badge">▶ {videos.length}{longest ? ` · ${formatDuration(longest)}` : ""}</span>
           )}
-          {state && <SavedBadge state={state} />}
+          {state && <SavedBadge state={sites ? { ...state, via: undefined } : state} />}
           {lower && <span className="badge skipped-badge">skipped · lower version</span>}
         </div>
         {onDownload && post.files.length > 0 && (

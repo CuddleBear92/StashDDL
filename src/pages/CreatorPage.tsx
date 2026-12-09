@@ -152,9 +152,15 @@ export function CreatorPage() {
     ? uniquePages(mergedPosts.data?.pages.map((p) => ({ items: p.items as Post[], offset: 0, nextOffset: 0, total: null, hasMore: false }) as Page<Post>), (p) => p.id)
     : uniquePages(posts.data?.pages, (p) => p.id);
   // Which sites a listed post is on (merged list): the shown copy first.
-  const sitesOf = new Map(
-    merged ? (mergedPosts.data?.pages.flatMap((p) => p.items) ?? []).map((p) => [p.id, [p.site, ...p.alsoOn]]) : [],
-  );
+  // A post met again on a later page (its dates differ by site) adds its
+  // sites to the first listing.
+  const sitesOf = new Map<string, Post["site"][]>();
+  if (merged)
+    for (const p of mergedPosts.data?.pages.flatMap((pg) => pg.items) ?? []) {
+      const had = sitesOf.get(p.id) ?? [];
+      for (const s of [p.site, ...p.alsoOn]) if (!had.includes(s)) had.push(s);
+      sitesOf.set(p.id, had);
+    }
   const { states: onlineStates, checked } = usePostStates(onlineItems);
   // Lower versions of posts (the creator's versions rule): dimmed with a
   // badge, or hidden.

@@ -776,3 +776,8 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .skip-menu .rule-choice strong { font-size: 14px; }
 .skip-menu .rule-choice:hover { border-color: var(--accent); }
 .skip-menu .rule-choice.open { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg-2)); }
+
+/* A version of a file kept loaded while the other one shows. */
+video.kept-version {
+  display: none;
+}

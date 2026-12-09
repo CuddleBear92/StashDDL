@@ -182,7 +182,7 @@ function carryTime(key: string, time: number, paused: boolean) {
   const seek = () => {
     const v = [...document.querySelectorAll<HTMLElement>("[data-version]")]
       .find((el) => el.dataset.version === key)
-      ?.querySelector("video");
+      ?.querySelector<HTMLVideoElement>("video:not(.kept-version)");
     if (!v) {
       if (++tries < 40) window.setTimeout(seek, 50);
       return;
@@ -207,7 +207,8 @@ const PREFETCH_FRESH = 5 * 60_000;
 let travel: "newer" | "older" = "older";
 
 /** "✓ local", or a Hydrus label when Hydrus has the file too, or only Hydrus does. */
-function localBadge(l: LocalFile) {
+function localBadge(l: LocalFile, showVia = true) {
+  if (!showVia) l = { ...l, via: undefined };
   const note = l.hydrusNote ? `\nHydrus: ${l.hydrusNote}` : "";
   if (l.unreachable)
     return (
@@ -398,7 +399,7 @@ export function PostPage() {
       if (other === t.showingOther) return;
       // The other version's video starts where this one was.
       const tile = (e.currentTarget as HTMLElement).closest("[data-version]");
-      const v = tile?.querySelector("video");
+      const v = tile?.querySelector<HTMLVideoElement>("video:not(.kept-version)");
       flipVersion(t);
       if (v) carryTime(t.main.file.url, v.currentTime, v.paused);
     };
@@ -527,6 +528,9 @@ export function PostPage() {
   // and filters) when it passed one, else the site's own order.
   const location = useLocation();
   const postNav = (location.state as { postNav?: PostNav } | null)?.postNav;
+  // Opened from a merged (all sites) list: which site a file came
+  // through doesn't matter there.
+  const showVia = !(location.state as { merged?: boolean } | null)?.merged;
   const listIdx = postNav?.ids ? postNav.ids.indexOf(postId) : -1;
   const inList = listIdx >= 0;
   const newerId = inList ? (postNav!.ids![listIdx - 1] ?? null) : (p?.prevId ?? null);
@@ -657,7 +661,7 @@ export function PostPage() {
             </span>
           </div>
           {sourceBadge(g)}
-          {localBadge(g.local!)}
+          {localBadge(g.local!, showVia)}
           <div className="gallery-caption">
             <span className="ellipsis" title={f.name}>
               {f.name}
@@ -669,7 +673,7 @@ export function PostPage() {
     }
     return (
       <button
-        key={f.url}
+        key={g.version?.main.file.url ?? f.url}
         data-version={g.version?.main.file.url}
         className={`gallery-item kind-${f.kind}${g.skipReason ? " skipped" : ""}`}
         onClick={() => openTile(g, i)}
@@ -689,7 +693,7 @@ export function PostPage() {
               LQ {g.local.quality}
             </span>
           ) : (
-            localBadge(g.local)
+            localBadge(g.local, showVia)
           ))}
         {skipBadge(g)}
         {versionSwitch(g)}
@@ -765,14 +769,14 @@ export function PostPage() {
                 <>
                   {" "}·{" "}
                   {st.state === "complete" ? (
-                    <span className="ok">all files downloaded{st.via ? ` from ${SITE_LABELS[st.via]}` : ""}</span>
+                    <span className="ok">all files downloaded{st.via && showVia ? ` from ${SITE_LABELS[st.via]}` : ""}</span>
                   ) : st.state === "lowq" ? (
                     <span className="warn-text">
                       all files saved, {st.lowq} only in lower quality (the original couldn't be downloaded)
                     </span>
                   ) : (
                     <span className={st.done ? "warn-text" : ""}>
-                      {st.done}/{st.total} downloaded{st.via ? ` from ${SITE_LABELS[st.via]}` : ""}{st.queued ? ` · ${st.queued} in the queue` : ""}
+                      {st.done}/{st.total} downloaded{st.via && showVia ? ` from ${SITE_LABELS[st.via]}` : ""}{st.queued ? ` · ${st.queued} in the queue` : ""}
                       {st.failed ? ` · ${st.failed} failed` : ""}
                     </span>
                   )}
@@ -876,7 +880,7 @@ export function PostPage() {
                 const g = wanted[i];
                 return (
                   <button
-                    key={g.file.url}
+                    key={g.version?.main.file.url ?? g.file.url}
                     data-version={g.version?.main.file.url}
                     className={`feature-item kind-${g.file.kind}${g.skipReason ? " skipped" : ""}`}
                     onClick={() => setViewing(i)}
@@ -891,7 +895,7 @@ export function PostPage() {
                     >
                       {sourceBadge(g)}
                       {archiveBadge(g)}
-                      {g.local && localBadge(g.local)}
+                      {g.local && localBadge(g.local, showVia)}
                       {versionSwitch(g)}
                     </FeaturedFile>
                   </button>

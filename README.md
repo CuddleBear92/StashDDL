@@ -107,7 +107,7 @@ a location you choose.
     two files as versions of each other.
   - **Post page**: twins show as one tile with the kept file in front and a switch (`white | black ·
     skipped`) to the other version; *Versions together / Apart* above the files shows them as separate
-    tiles instead. In the viewer, V (or the button in the bar) flips between the two; a video carries on from the same moment (on the tile too), so the versions swap in place.
+    tiles instead. In the viewer, V (or the button in the bar) flips between the two; a video carries on from the same moment (on the tile too), so the versions swap in place. Once a version has been shown it stays loaded while the file is open, so flipping back and forth is instant (the other version isn't loaded until the first flip).
   - **Hydrus**: a twin gets a `version:<word>` tag, and twins already in Hydrus are set as alternates
     of each other (needs the key's *manage file relationships* permission).
 - **Versions of a post** (per creator, *Rules ▾ → Lower versions*): for creators who post the same
@@ -220,11 +220,12 @@ a location you choose.
   are down a file is fetched from the same post on another site instead (checked against its
   SHA-256).
 - **One creator page across sites**: a creator on several sites lists the posts of all of them
-  together (the ⧉ All sites button in the row of site icons, the default): each post once, from the
-  first site in Settings' order that has it, with the other sites' icons on the card. *Downloaded*
-  counts what's on disk through any of them, and *Download all* fills the gaps from each. A site's
-  icon shows only that site's posts. Files downloaded through the same post on another site play
-  from disk ("✓ local · via Pawchive").
+  together (the ⧉ All sites button in the row of site icons, the default): every post that's on any
+  of them, each once (matched by the platform's post id), newest first, with the sites it's on as
+  icons on the card. Settings' site order decides which copy's files load first, the others standing
+  in when one won't load. *Downloaded* counts what's on disk through any of them, and *Download all*
+  fills the gaps from each. A site's icon shows only that site's posts. Files downloaded through the
+  same post on another site play from disk (on a single site's page marked "✓ local · via Pawchive").
 - **Sidebar**: the arrow on *All sites* folds the site list away (the open site stays shown).
 - **Tags**: a creator page has a dropdown of that creator's tags (with post counts) that narrows
   the current search, and tags on a post page open the creator filtered by that tag. The Posts page

@@ -161,11 +161,33 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   // the time (and play/pause) the old one was at.
   const video = useRef<HTMLVideoElement>(null);
   const carry = useRef<{ time: number; paused: boolean } | null>(null);
+  // Versions already shown stay loaded (hidden, paused) while this file is
+  // open, so flipping back is instant. Nothing is loaded before the first
+  // flip.
+  const [warm, setWarm] = useState<string[]>([]);
+  useEffect(() => setWarm([]), [index]);
   const flipVersion = () => {
     const v = video.current;
     carry.current = v && f?.kind === "video" ? { time: v.currentTime, paused: v.paused } : null;
+    if (v && src && f?.kind === "video") {
+      v.pause();
+      setWarm((w) => (w.includes(src) ? w : [...w, src]));
+    }
     onOtherVersion?.(index);
   };
+  // Flipped to a version that's already loaded: no load event comes, so
+  // carry the time over here.
+  useEffect(() => {
+    const v = video.current;
+    const c = carry.current;
+    if (!v || !src || v.readyState < 1) return;
+    setStarted(src);
+    if (!c) return;
+    carry.current = null;
+    v.currentTime = c.time;
+    if (c.paused) v.pause();
+    else v.play().catch(() => {});
+  }, [src]);
   useEffect(() => {
     if (f?.kind !== "video" || !src || f.localId != null || started === src || failed[src]) return;
     const t = window.setTimeout(() => fail(src), 15_000);
@@ -269,7 +291,11 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         }}
       >
         {f.kind === "video" ? (
-          src && (
+          src &&
+          (warm.includes(src) ? warm : [...warm, src]).map((s) =>
+            s !== src ? (
+              <video key={s} src={remote(s)} preload="auto" style={{ display: "none" }} />
+            ) : (
             <video
               key={src}
               ref={video}
@@ -293,6 +319,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
                 toggleFull();
               }}
             />
+            ),
           )
         ) : f.kind === "audio" ? (
           <audio key={f.src} src={remote(f.src)} controls autoPlay />
