@@ -304,6 +304,40 @@ pub struct MergedPostDetail {
     pub text_from: SiteId,
 }
 
+/// A picture known only by its hash (no file name of its own): how Kemono
+/// and Coomer list images placed in the post text.
+fn hash_named(f: &crate::sites::MediaFile) -> bool {
+    let stem = f.name.split('.').next().unwrap_or("");
+    f.kind == crate::sites::MediaKind::Image
+        && stem.len() == 64
+        && stem.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Pictures one copy has only in its text that another copy lists as real,
+/// named files. The site may keep a different encoding of the same picture
+/// (another hash), so they can't be matched by hash: a copy's hash-named
+/// pictures are taken as the other copy's when that copy has at least as
+/// many named pictures more than this one has. Returns their links.
+pub(crate) fn text_picture_twins(copies: &[&Post]) -> std::collections::HashSet<String> {
+    let named = |p: &Post| p.files.iter().filter(|f| f.kind == crate::sites::MediaKind::Image && !hash_named(f)).count();
+    let mut out = std::collections::HashSet::new();
+    for (i, p) in copies.iter().enumerate() {
+        let bare: Vec<&str> = p.files.iter().filter(|f| hash_named(f)).map(|f| f.url.as_str()).collect();
+        if bare.is_empty() {
+            continue;
+        }
+        let own = named(p);
+        let covered = copies
+            .iter()
+            .enumerate()
+            .any(|(j, o)| j != i && named(o) >= own + bare.len());
+        if covered {
+            out.extend(bare.into_iter().map(str::to_string));
+        }
+    }
+    out
+}
+
 /// Merge the copies of one post (in the user's site order). `frame` is the
 /// site the page was opened on: its copy keeps its place (site, creator,
 /// neighbours, revisions) when it has the post.
@@ -342,11 +376,12 @@ fn merge_post_copies(frame: SiteId, found: Vec<(SiteId, String, Post)>) -> Optio
         }
         k
     };
+    let twins = text_picture_twins(&found.iter().map(|(_, _, p)| p).collect::<Vec<_>>());
     let mut files = Vec::new();
     for (_, _, p) in &found {
         for f in &p.files {
             let keys = key_of(f);
-            if keys.iter().any(|k| seen.contains(k)) {
+            if twins.contains(&f.url) || keys.iter().any(|k| seen.contains(k)) {
                 continue;
             }
             seen.extend(keys);
@@ -508,8 +543,27 @@ impl Core {
         let mut total = 0;
         let mut any = false;
         let mut first_err = None;
+        let mut posts = Vec::new();
         for (s, cid) in self.creator_copies(site, service, creator_id) {
-            match self.download_post(s, service, &cid, post_id).await {
+            match self.post(s, service, &cid, post_id).await {
+                Ok(p) => posts.push((s, cid, p)),
+                Err(e) => {
+                    if s == site || first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        // Pictures another copy has as named files come from that copy.
+        let twins = text_picture_twins(&posts.iter().map(|(_, _, p)| p).collect::<Vec<_>>());
+        for (s, cid, mut post) in posts {
+            post.files.retain(|f| !twins.contains(&f.url));
+            let name = match &post.creator_name {
+                Some(n) => n.clone(),
+                None => self.creator_name(s, service, &cid).await,
+            };
+            // Manual single-post downloads jump the queue.
+            match self.enqueue_post(&post, &name, 10) {
                 Ok(n) => {
                     any = true;
                     total += n;
@@ -1001,6 +1055,31 @@ mod tests {
         let urls: Vec<&str> = m.post.files.iter().map(|f| f.url.as_str()).collect();
         assert_eq!(urls, vec!["https://cum/a", "https://mega.nz/x", "https://paw/b"]);
         assert_eq!(m.copies.len(), 2);
+    }
+
+    #[test]
+    fn text_pictures_give_way_to_named_files() {
+        let pic = |url: &str, name: &str| {
+            let mut x = post(SiteId::Kemono, "1", 0, 1).files.remove(0);
+            x.url = url.into();
+            x.name = name.into();
+            x
+        };
+        let h = |c: char| format!("{}.jpg", c.to_string().repeat(64));
+        let mut kem = post(SiteId::Kemono, "9", 100, 0);
+        kem.files = vec![pic("k1", &h('a')), pic("k2", &h('b')), pic("k3", &h('c'))];
+        let mut paw = post(SiteId::Pawchive, "9", 100, 0);
+        paw.files = vec![pic("p1", "Peach-AB.jpg"), pic("p2", "Peach-CD.jpg"), pic("p3", "Peach-EF.jpg")];
+        let m = merge_post_copies(
+            SiteId::Kemono,
+            vec![(SiteId::Kemono, "k".into(), kem.clone()), (SiteId::Pawchive, "p".into(), paw.clone())],
+        )
+        .unwrap();
+        let urls: Vec<&str> = m.post.files.iter().map(|f| f.url.as_str()).collect();
+        assert_eq!(urls, vec!["p1", "p2", "p3"]);
+        // A text picture next to the same named files is a picture of its own.
+        kem.files = vec![pic("k1", &h('a')), pic("p1", "Peach-AB.jpg"), pic("p2", "Peach-CD.jpg"), pic("p3", "Peach-EF.jpg")];
+        assert!(text_picture_twins(&[&kem, &paw]).is_empty());
     }
 
     fn post(site: SiteId, id: &str, added: i64, files: usize) -> Post {
