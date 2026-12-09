@@ -33,6 +33,12 @@ pub fn spawn_scheduler(core: Arc<Core>) {
 
 /// Check every due subscription, one at a time (polite to the sites).
 pub async fn run_due(core: &Arc<Core>, force: bool) {
+    // Copies of followed creators linked since are followed too.
+    match core.extend_follows().await {
+        Ok(0) => {}
+        Ok(n) => log::info!("following {n} more copies of followed creators on other sites"),
+        Err(e) => log::warn!("following linked copies: {e}"),
+    }
     let due = match core.due_subscriptions(force) {
         Ok(d) => d,
         Err(e) => {

@@ -5083,16 +5083,105 @@ impl Core {
         service: &str,
         id: &str,
     ) -> Result<bool> {
+        // A follow is of the creator, not of one site's copy: a linked copy
+        // that's followed counts.
         Ok(conn
             .prepare_cached(
-                "SELECT 1 FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                "SELECT 1 FROM subscriptions s WHERE s.service = ?2 AND (
+                   (s.site = ?1 AND s.creator_id = ?3)
+                   OR EXISTS (SELECT 1 FROM creator_links l
+                              WHERE l.site = ?1 AND l.service = ?2 AND l.creator_id = ?3
+                                AND l.other_site = s.site AND l.other_id = s.creator_id))",
             )?
             .exists(params![site.as_str(), service, id])?)
     }
 
-    /// Follow a creator. `backfill` downloads the existing posts too; otherwise
-    /// only posts that appear from now on are downloaded.
+    /// The creator's copies on the enabled sites that have the service
+    /// (this one first, then in the sites' order).
+    fn follow_group(&self, site: SiteId, service: &str, creator_id: &str) -> Vec<(SiteId, String)> {
+        let settings = self.settings();
+        let order = settings.ordered_sites();
+        let mut g: Vec<(SiteId, String)> = self
+            .creator_group(site, service, creator_id)
+            .unwrap_or_else(|_| vec![(site, creator_id.to_string())])
+            .into_iter()
+            .filter(|(s, _)| {
+                *s == site || (settings.site_enabled(*s) && s.services().contains(&service))
+            })
+            .collect();
+        g.sort_by_key(|(s, _)| (*s != site, order.iter().position(|o| o == s)));
+        g
+    }
+
+    /// Follow the copies of followed creators that were linked since (a
+    /// follow is of the creator on every site). New copies start from now:
+    /// their existing posts count as handled, and the same post already
+    /// downloaded through another site is never fetched twice anyway.
+    pub async fn extend_follows(self: &Arc<Self>) -> Result<usize> {
+        let subs: Vec<(String, String, String, bool, bool)> = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare(
+                "SELECT site, service, creator_id, enabled, auto_download FROM subscriptions",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let mut added = 0;
+        for (site, service, id, enabled, auto) in subs {
+            let Ok(site) = SiteId::parse(&site) else { continue };
+            for (s, cid) in self.follow_group(site, &service, &id).into_iter().skip(1) {
+                if self.own_subscription(s, &service, &cid)? || self.is_blacklisted(s, &service, &cid) {
+                    continue;
+                }
+                if self.subscribe_one(s, &service, &cid, false, auto).await.is_ok() {
+                    added += 1;
+                    if !enabled {
+                        self.db.conn()?.execute(
+                            "UPDATE subscriptions SET enabled = 0 WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                            params![s.as_str(), service, cid],
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(added)
+    }
+
+    /// This site's copy itself is followed.
+    fn own_subscription(&self, site: SiteId, service: &str, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .conn()?
+            .prepare_cached("SELECT 1 FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3")?
+            .exists(params![site.as_str(), service, id])?)
+    }
+
+    /// Follow a creator: on this site and every other site linked to it
+    /// (and those linked later). `backfill` downloads the existing posts
+    /// too; otherwise only posts that appear from now on are downloaded.
     pub async fn subscribe(
+        self: &Arc<Self>,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        backfill: bool,
+        auto_download: bool,
+    ) -> Result<()> {
+        if self.is_blacklisted(site, service, creator_id) {
+            return Err(Error::other(
+                "this creator is blacklisted; remove them from the blacklist first",
+            ));
+        }
+        for (s, id) in self.follow_group(site, service, creator_id) {
+            if s != site && self.is_blacklisted(s, service, &id) {
+                continue;
+            }
+            self.subscribe_one(s, service, &id, backfill, auto_download).await?;
+        }
+        Ok(())
+    }
+
+    async fn subscribe_one(
         self: &Arc<Self>,
         site: SiteId,
         service: &str,
@@ -5155,11 +5244,15 @@ impl Core {
         Ok(())
     }
 
+    /// Stop following a creator, on every site.
     pub fn unsubscribe(&self, site: SiteId, service: &str, creator_id: &str) -> Result<()> {
-        self.db.conn()?.execute(
-            "DELETE FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
-            params![site.as_str(), service, creator_id],
-        )?;
+        let conn = self.db.conn()?;
+        for (s, id) in self.copies_followed(site, service, creator_id) {
+            conn.execute(
+                "DELETE FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                params![s.as_str(), service, id],
+            )?;
+        }
         let _ = self.app.emit("subscriptions-changed", ());
         Ok(())
     }
@@ -5172,12 +5265,22 @@ impl Core {
         enabled: Option<bool>,
         auto_download: Option<bool>,
     ) -> Result<()> {
-        self.db.conn()?.execute(
-            "UPDATE subscriptions SET enabled = COALESCE(?4, enabled), auto_download = COALESCE(?5, auto_download)
-             WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
-            params![site.as_str(), service, creator_id, enabled, auto_download],
-        )?;
+        let conn = self.db.conn()?;
+        for (s, id) in self.copies_followed(site, service, creator_id) {
+            conn.execute(
+                "UPDATE subscriptions SET enabled = COALESCE(?4, enabled), auto_download = COALESCE(?5, auto_download)
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                params![s.as_str(), service, id, enabled, auto_download],
+            )?;
+        }
         Ok(())
+    }
+
+    /// Every copy of the creator (linked, on any site), for changes to a
+    /// follow: they're one follow.
+    fn copies_followed(&self, site: SiteId, service: &str, creator_id: &str) -> Vec<(SiteId, String)> {
+        self.creator_group(site, service, creator_id)
+            .unwrap_or_else(|_| vec![(site, creator_id.to_string())])
     }
 
     /// Check one followed creator for new posts and queue them.
