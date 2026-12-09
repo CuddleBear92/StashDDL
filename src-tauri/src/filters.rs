@@ -980,6 +980,33 @@ mod tests {
     }
 
     #[test]
+    fn twins_pair_up_beside_full_and_loop_versions() {
+        // Patreon 8998275 post 173995346: every scene in white and black,
+        // and the bonus scene as a full cut and a loop on top.
+        let names = [
+            "preview.gif",
+            "159 Widow (White).mp4", "159 Widow (Black).mp4",
+            "159a Widow Standing-doggy (White).mp4", "159a Widow Standing-doggy (Black).mp4",
+            "159b Widow Missionary (White).mp4", "159b Widow Missionary (Black).mp4",
+            "159c Cowgirl-bj (White).mp4", "159c Cowgirl-bj (Black).mp4",
+            "159d BJ (White).mp4", "159d BJ (Black).mp4",
+            "159e Blowbang (Full)(White).mp4", "159e Blowbang (Full)(Black).mp4",
+            "159e Blowbang (Loop)(White).mp4", "159e Blowbang (Loop)(Black).mp4",
+        ];
+        let rules = compile_all(&[rule(false, "black", true)]).unwrap();
+        let files: Vec<(&str, Option<&String>)> = names.iter().map(|n| (*n, None)).collect();
+        let v = judge(&rules, &files);
+        for (i, name) in names.iter().enumerate() {
+            if name.contains("Black") {
+                let at = v[i].as_ref().and_then(|v| v.twin_at);
+                assert_eq!(at, Some(i - 1), "{name} should pair with {}", names[i - 1]);
+            } else {
+                assert!(v[i].is_none(), "{name} should stay");
+            }
+        }
+    }
+
+    #[test]
     fn old_expressions_become_one_skip_line() {
         assert_eq!(
             parse_stored(r"(?i)\balt\b"),
