@@ -201,8 +201,12 @@ function localBadge(l: LocalFile) {
     );
   return (
     <>
-      <span className="badge ok local-badge" title={(l.inHydrus ? "On disk and in Hydrus" : "") + note || undefined}>
+      <span
+        className="badge ok local-badge"
+        title={[l.via && `Downloaded through the same post on ${SITE_LABELS[l.via]}`, l.inHydrus && "On disk and in Hydrus", l.dest].filter(Boolean).join("\n") + note}
+      >
         {l.inHydrus ? "✓ local · Hydrus" : "✓ local"}
+        {l.via ? ` · via ${SITE_LABELS[l.via]}` : ""}
       </span>
       {l.hydrusNote && <span className="muted small hydrus-note">Hydrus: {l.hydrusNote}</span>}
     </>
@@ -308,9 +312,14 @@ export function PostPage() {
     const full = all.filter((l) => !l.quality);
     const byHash = new Map(full.filter((l) => l.sha256).map((l) => [l.sha256!.toLowerCase(), l]));
     const m = new Map(full.map((l) => [l.url, l]));
+    // Files downloaded through another site have that site's URLs: match
+    // them by hash, else by name and size.
+    const byNameSize = new Map(full.filter((l) => l.size).map((l) => [`${l.name.toLowerCase()}|${l.size}`, l]));
     for (const f of post.data?.files ?? []) {
+      if (m.has(f.url)) continue;
       const h = f.sha256?.toLowerCase();
-      if (!m.has(f.url) && h && byHash.has(h)) m.set(f.url, byHash.get(h)!);
+      const hit = (h && byHash.get(h)) || (f.size ? byNameSize.get(`${f.name.toLowerCase()}|${f.size}`) : undefined);
+      if (hit) m.set(f.url, hit);
     }
     for (const l of all.filter((l) => l.quality && l.originalUrl)) {
       if (!m.has(l.originalUrl!)) m.set(l.originalUrl!, l);

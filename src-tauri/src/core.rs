@@ -430,6 +430,9 @@ pub struct LocalFile {
     /// Only Hydrus has it and it can't be read right now (its storage
     /// can't be reached, no client that has it is online).
     pub unreachable: bool,
+    /// Downloaded through the same post on another site.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<SiteId>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -612,6 +615,12 @@ impl Core {
             .nth(up)
             .filter(|p| p.is_dir())
             .map(PathBuf::from))
+    }
+
+    /// All sites in the user's chosen order (Settings → sites): which copy
+    /// of a creator or post comes first, and the fallbacks after it.
+    pub fn site_order(&self) -> Vec<SiteId> {
+        self.settings().ordered_sites()
     }
 
     pub fn settings(&self) -> Settings {
@@ -2231,6 +2240,7 @@ impl Core {
                 hydrus_only: false,
                 hydrus_note: None,
                 unreachable: false,
+                via: None,
             }))
         })?;
         let mut out = Vec::new();
@@ -2285,7 +2295,38 @@ impl Core {
         post_id: &str,
     ) -> Result<Vec<LocalFile>> {
         let conn = self.db.conn()?;
-        self.library_for_post(&conn, site, service, creator_id, post_id)
+        let mut out = self.library_for_post(&conn, site, service, creator_id, post_id)?;
+        // The same post (same platform post ID) downloaded through another
+        // site: its files are this post's files too, played from disk.
+        let mut others = conn.prepare_cached(
+            "SELECT DISTINCT site, creator_id FROM library_files
+             WHERE service = ?1 AND post_id = ?2 AND site != ?3",
+        )?;
+        let found: Vec<(String, String)> = others
+            .query_map(params![service, post_id, site.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut found: Vec<(SiteId, String)> = found
+            .into_iter()
+            .filter_map(|(s, c)| SiteId::parse(&s).ok().map(|s| (s, c)))
+            .collect();
+        // In the order of the sites in Settings.
+        let order = self.site_order();
+        found.sort_by_key(|(s, _)| order.iter().position(|o| o == s).unwrap_or(usize::MAX));
+        for (osite, ocreator) in found {
+            for mut f in self.library_for_post(&conn, osite, service, &ocreator, post_id)? {
+                let dup = out.iter().any(|o| {
+                    o.url == f.url
+                        || (o.sha256.is_some()
+                            && o.sha256.as_deref().map(str::to_ascii_lowercase)
+                                == f.sha256.as_deref().map(str::to_ascii_lowercase))
+                });
+                if !dup {
+                    f.via = Some(osite);
+                    out.push(f);
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Files of a post on disk with exactly this size, other than `except`.

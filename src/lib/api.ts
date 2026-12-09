@@ -1004,6 +1004,8 @@ export interface LocalFile {
   /** Only Hydrus has it (StashDDL's own copy is gone); dest is then the
    * file in Hydrus's storage. */
   hydrusOnly: boolean;
+  /** Downloaded through the same post on another site. */
+  via?: SiteId;
   /** What sending it to Hydrus ran into or left out (an archive needing a password, …). */
   hydrusNote: string | null;
   /** Only Hydrus has it and it can't be read right now (storage unplugged, Hydrus closed). */
