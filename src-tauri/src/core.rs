@@ -34,9 +34,6 @@ pub type Rt = tauri::test::MockRuntime;
 const INDEX_MAX_AGE: i64 = 24 * 3600;
 /// A finished page-by-page creator list (cum.st) catches up this often.
 const PAGED_CATCH_UP_EVERY: i64 = 3600;
-/// A post opened from its stored copy is read again from the site in the
-/// background when the copy is older than this.
-pub(crate) const STORED_POST_REFRESH: i64 = 6 * 3600;
 /// A first pass that stopped (app closed, network down) resumes after this.
 const PAGED_RETRY_AFTER: i64 = 15 * 60;
 /// Catch-up pages read at the quicker pace before slowing down.
@@ -1290,7 +1287,9 @@ impl Core {
                 "INSERT INTO posts (site, service, creator_id, id, title, published, has_detail, data, fetched_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(site, service, creator_id, id) DO UPDATE SET
-                   title = excluded.title, fetched_at = excluded.fetched_at,
+                   title = excluded.title,
+                   -- When the post's full copy was last read (a list doesn't renew it).
+                   fetched_at = CASE WHEN excluded.has_detail >= has_detail THEN excluded.fetched_at ELSE fetched_at END,
                    published = CASE WHEN excluded.published > 0 THEN excluded.published ELSE published END,
                    data = CASE WHEN excluded.has_detail >= has_detail THEN excluded.data ELSE data END,
                    has_detail = MAX(has_detail, excluded.has_detail)",
@@ -1600,73 +1599,62 @@ impl Core {
         self.finish_post(p).await
     }
 
-    /// A post the page can use without asking the site, if the stored copy
-    /// will do: a full copy of a downloaded (or queued) post always (all of
-    /// it is saved anyway), else one fetched within `fresh` seconds. With
-    /// `list_ok`, the copy from a creator's stored post list also does
-    /// (files complete, text maybe shortened) when the list is kept up to
-    /// date (a followed or fully read creator) and was read within a day.
+    /// A post the page can use without asking the site: its stored full
+    /// copy, kept until the post cache is full (downloaded posts always).
+    /// With `list_ok`, the copy from a creator's stored post list also does
+    /// (files complete, text maybe shortened) when that list is kept up to
+    /// date (a followed or fully read creator). With the copy: how long ago
+    /// the site was last asked.
     pub(crate) fn stored_post(
         &self,
         site: SiteId,
         service: &str,
         creator_id: &str,
         post_id: &str,
-        fresh: i64,
         list_ok: bool,
     ) -> Result<Option<(Post, i64)>> {
         let row = self
             .db
             .conn()?
             .query_row(
-                "SELECT data, has_detail, fetched_at,
-                   EXISTS(SELECT 1 FROM library_posts l WHERE l.site = posts.site AND l.service = posts.service
-                            AND l.creator_id = posts.creator_id AND l.post_id = posts.id)
-                 FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
+                "SELECT data, has_detail, fetched_at FROM posts
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
                 params![site.as_str(), service, creator_id, post_id],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)? != 0,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, bool>(3)?,
-                    ))
-                },
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0, r.get::<_, i64>(2)?)),
             )
             .optional()?;
-        let Some((data, detail, fetched, downloaded)) = row else {
+        let Some((data, detail, fetched)) = row else {
             return Ok(None);
         };
-        let age = now() - fetched;
-        let ok = if detail {
-            downloaded || age < fresh
-        } else {
-            list_ok && age < 24 * 3600 && self.creator_sync(site, service, creator_id)?.is_some()
-        };
-        Ok(if ok { serde_json::from_str(&data).ok().map(|p| (p, age)) } else { None })
+        let ok = detail || (list_ok && self.creator_sync(site, service, creator_id)?.is_some());
+        Ok(if ok { serde_json::from_str(&data).ok().map(|p| (p, now() - fetched)) } else { None })
     }
 
-    /// The post page's copy of a post: the stored one when it will do (see
-    /// `stored_post`), else fetched. A stored copy older than
-    /// `STORED_POST_REFRESH` is read again from the site in the background,
-    /// so an edit shows the next time the post opens.
+    /// The post page's copy of a post: the stored one when there is one (see
+    /// `stored_post`), else fetched; `force` always asks the site. A stored
+    /// copy the site wasn't asked about for `post_recheck_days` is read
+    /// again in the background, so an edit shows the next time it opens.
     pub async fn post_cached_first(
         self: &Arc<Self>,
         site: SiteId,
         service: &str,
         creator_id: &str,
         post_id: &str,
-        fresh: i64,
         list_ok: bool,
+        force: bool,
     ) -> Result<Post> {
-        match self.stored_post(site, service, creator_id, post_id, fresh, list_ok)? {
+        if force {
+            return self.post(site, service, creator_id, post_id).await;
+        }
+        match self.stored_post(site, service, creator_id, post_id, list_ok)? {
             Some((p, age)) => {
-                if age > STORED_POST_REFRESH {
+                let days = self.settings().post_recheck_days as i64;
+                if days > 0 && age > days * 24 * 3600 {
                     let (core, service, cid, pid) =
                         (self.clone(), service.to_string(), creator_id.to_string(), post_id.to_string());
                     tauri::async_runtime::spawn(async move {
                         if let Err(e) = core.post(site, &service, &cid, &pid).await {
-                            log::info!("refreshing stored post {pid}: {e}");
+                            log::info!("re-checking stored post {pid}: {e}");
                         }
                     });
                 }
@@ -1674,6 +1662,67 @@ impl Core {
             }
             None => self.post(site, service, creator_id, post_id).await,
         }
+    }
+
+    /// Bytes of stored post data: all of it, and the part kept regardless
+    /// of the limit (downloaded or queued posts).
+    pub fn post_cache_bytes(&self) -> Result<(u64, u64)> {
+        Ok(self.db.conn()?.query_row(
+            "SELECT COALESCE(SUM(LENGTH(data)), 0),
+                    COALESCE(SUM(CASE WHEN EXISTS(SELECT 1 FROM library_posts l WHERE l.site = posts.site
+                       AND l.service = posts.service AND l.creator_id = posts.creator_id AND l.post_id = posts.id)
+                     THEN LENGTH(data) ELSE 0 END), 0)
+             FROM posts",
+            [],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+        )?)
+    }
+
+    /// Keep the stored post data under `cap_mb`: the posts the site was
+    /// asked about longest ago go first, never a downloaded (or queued) one.
+    /// A creator whose stored post list loses posts is read in full again
+    /// the next time it's needed. Returns (bytes now, posts removed).
+    pub fn prune_post_cache(&self, cap_mb: u64) -> Result<(u64, usize)> {
+        let (total, _) = self.post_cache_bytes()?;
+        let cap = cap_mb.saturating_mul(1024 * 1024);
+        if total <= cap {
+            return Ok((total, 0));
+        }
+        let mut over = (total - cap) as i64;
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        let mut gone: Vec<(String, String, String, String)> = Vec::new();
+        {
+            let mut st = tx.prepare(
+                "SELECT site, service, creator_id, id, LENGTH(data) FROM posts
+                 WHERE NOT EXISTS(SELECT 1 FROM library_posts l WHERE l.site = posts.site
+                   AND l.service = posts.service AND l.creator_id = posts.creator_id AND l.post_id = posts.id)
+                 ORDER BY fetched_at",
+            )?;
+            let mut rows = st.query([])?;
+            while over > 0 {
+                let Some(r) = rows.next()? else { break };
+                over -= r.get::<_, i64>(4)?;
+                gone.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
+            }
+        }
+        {
+            let mut del = tx.prepare(
+                "DELETE FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
+            )?;
+            let mut unsync = tx.prepare(
+                "DELETE FROM creator_sync WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            )?;
+            let mut done = HashSet::new();
+            for (site, service, cid, id) in &gone {
+                del.execute(params![site, service, cid, id])?;
+                if done.insert((site.clone(), service.clone(), cid.clone())) {
+                    unsync.execute(params![site, service, cid])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok((self.post_cache_bytes()?.0, gone.len()))
     }
 
     /// What every copy of a post gets before it's shown: the creator's name,
@@ -6240,6 +6289,44 @@ mod favorites_tests {
             embed: None,
             revisions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn post_cache_prune_keeps_downloaded_posts() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(&tmp));
+        let (site, svc, cid) = (SiteId::Pawchive, "patreon", "12116330");
+        let mut posts: Vec<_> = (0..40).map(|i| post(&format!("{}", 1000 + i), "t", 1000 + i)).collect();
+        for p in &mut posts {
+            p.text = "x".repeat(60_000);
+        }
+        core.store_posts(&posts).unwrap();
+        core.mark_synced(site, svc, cid, 500, true).unwrap();
+        let conn = db.conn().unwrap();
+        // Oldest first, but the first post is downloaded.
+        for (i, p) in posts.iter().enumerate() {
+            conn.execute("UPDATE posts SET fetched_at = ?1 WHERE id = ?2", params![i as i64, p.id]).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO library_posts (site, service, creator_id, post_id, file_count, updated_at) VALUES (?1, ?2, ?3, '1000', 1, 0)",
+            params![site.as_str(), svc, cid],
+        )
+        .unwrap();
+        let (before, kept) = core.post_cache_bytes().unwrap();
+        assert!(before > 2 * 1024 * 1024 && kept > 0 && kept < before);
+        let (after, removed) = core.prune_post_cache(1).unwrap();
+        assert!(after <= 1024 * 1024 && removed > 0);
+        assert!(core.cached_post(site, svc, cid, "1000").unwrap().is_some());
+        assert!(core.cached_post(site, svc, cid, "1001").unwrap().is_none());
+        assert!(core.cached_post(site, svc, cid, "1039").unwrap().is_some());
+        // The stored list isn't whole any more: read it in full again.
+        assert!(core.creator_sync(site, svc, cid).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

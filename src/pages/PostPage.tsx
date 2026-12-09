@@ -287,6 +287,7 @@ export function PostPage() {
   const postKey = (id: string | null) => ["post", site, service, creatorId, id, merged ? "all" : "one"];
   const fetchPost = (id: string): Promise<Post> => (merged ? api.mergedPost(r, id) : api.post(r, id));
   const post = useQuery({ queryKey: postKey(postId), queryFn: () => fetchPost(postId), enabled: ready });
+  const [refreshing, setRefreshing] = useState(false);
   // The creator's name while a post loads (same query as the creator page,
   // so it's usually cached already).
   const creatorInfo = useQuery({
@@ -753,6 +754,26 @@ export function PostPage() {
           </button>
           <button className="btn ghost" disabled={!olderId} onClick={() => olderId && goPost(olderId, "older")}>
             Older ›
+          </button>
+          <button
+            className="btn ghost"
+            disabled={refreshing || !p}
+            title={merged ? "Read this post again from every site that has it" : "Read this post again from the site"}
+            onClick={async () => {
+              setRefreshing(true);
+              try {
+                const fresh = merged ? await api.mergedPost(r, postId, true) : await api.post(r, postId, true);
+                qc.setQueryData(postKey(postId), fresh);
+                void local.refetch();
+                void states.refetch();
+              } catch (e) {
+                notify(String(e), "err");
+              } finally {
+                setRefreshing(false);
+              }
+            }}
+          >
+            {refreshing ? <span className="spinner" /> : "↻"} Refresh
           </button>
         </div>
       </div>

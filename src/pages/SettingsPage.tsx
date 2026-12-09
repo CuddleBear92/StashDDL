@@ -520,12 +520,44 @@ export function SettingsPage() {
               {Math.round((cache.data.thumbBytes / (s.thumbCacheMb * 1024 * 1024)) * 100)}% of the limit) in{" "}
               <code>{cache.data.thumbsDir}</code>
             </span>
+            <UsageBar
+              total={Math.max(s.postCacheMb * 1024 * 1024, cache.data.postBytes)}
+              parts={[
+                { label: "downloaded posts (always kept)", bytes: cache.data.postKeptBytes, tone: "other" },
+                {
+                  label: "other posts",
+                  bytes: cache.data.postBytes - cache.data.postKeptBytes,
+                  tone: cache.data.postBytes > s.postCacheMb * 1024 * 1024 * 0.9 ? "warn" : "accent",
+                },
+              ]}
+            />
+            <span className="muted small">
+              Post data (titles, text, file lists): {formatBytes(cache.data.postBytes)} of{" "}
+              {formatBytes(s.postCacheMb * 1024 * 1024)}, {formatBytes(cache.data.postKeptBytes)} of it downloaded posts
+            </span>
           </div>
         )}
         <label>
           Thumbnail cache limit (MB)
           <input type="number" min={100} value={s.thumbCacheMb} onChange={(e) => set("thumbCacheMb", +e.target.value)} />
         </label>
+        <label>
+          Post data limit (MB)
+          <input type="number" min={100} value={s.postCacheMb} onChange={(e) => set("postCacheMb", +e.target.value)} />
+        </label>
+        <p className="muted small">
+          Posts open from what's stored of them, without asking the site. A post is about 5 KB, so 10 GB holds around
+          two million. When the limit is reached, the posts read longest ago go first (checked at startup); downloaded
+          posts are always kept.
+        </p>
+        <label>
+          Check stored posts with their site every (days)
+          <input type="number" min={0} value={s.postRecheckDays} onChange={(e) => set("postRecheckDays", +e.target.value)} />
+        </label>
+        <p className="muted small">
+          A post opened after this many days is read again from the site in the background, so an edit shows the next
+          time it opens. 0: only when you press ↻ Refresh on the post page.
+        </p>
         <button className="btn ghost" onClick={async () => await ask("Clear the thumbnail and API caches?") && clear.mutate()}>
           Clear cache
         </button>

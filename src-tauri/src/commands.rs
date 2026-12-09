@@ -84,8 +84,9 @@ pub async fn get_merged_post(
     service: String,
     creator_id: String,
     post_id: String,
+    force: Option<bool>,
 ) -> Result<crate::allsites::MergedPostDetail> {
-    core.inner().merged_post(site(&site_id)?, &service, &creator_id, &post_id)
+    core.inner().merged_post(site(&site_id)?, &service, &creator_id, &post_id, force.unwrap_or(false))
         .await
 }
 
@@ -159,11 +160,12 @@ pub async fn get_post(
     service: String,
     creator_id: String,
     post_id: String,
+    force: Option<bool>,
 ) -> Result<Post> {
-    // A downloaded post opens from what's saved of it (and is read again in
-    // the background now and then); others are asked of the site.
+    // A stored post opens from what's saved of it (and is checked with the
+    // site in the background once a week); `force` asks the site now.
     core.inner()
-        .post_cached_first(site(&site_id)?, &service, &creator_id, &post_id, 0, false)
+        .post_cached_first(site(&site_id)?, &service, &creator_id, &post_id, false, force.unwrap_or(false))
         .await
 }
 
@@ -1053,13 +1055,20 @@ pub async fn set_site_favorite(
 pub struct CacheInfo {
     thumb_bytes: u64,
     thumbs_dir: String,
+    /// Stored post data, and the part of it kept regardless of the limit
+    /// (downloaded posts).
+    post_bytes: u64,
+    post_kept_bytes: u64,
 }
 
 #[tauri::command]
 pub fn cache_info(core: S<'_>) -> CacheInfo {
+    let posts = core.post_cache_bytes().unwrap_or((0, 0));
     CacheInfo {
         thumb_bytes: thumbs::size_bytes(&core.thumbs_dir),
         thumbs_dir: core.thumbs_dir.to_string_lossy().into_owned(),
+        post_bytes: posts.0,
+        post_kept_bytes: posts.1,
     }
 }
 

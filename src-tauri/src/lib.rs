@@ -170,6 +170,13 @@ pub fn run() {
                     }
                     Err(e) => log::warn!("thumb cache prune failed: {e}"),
                 }
+                match hk.prune_post_cache(hk.settings().post_cache_mb) {
+                    Ok((_, 0)) => {}
+                    Ok((bytes, n)) => {
+                        log::info!("post cache: {} MB, pruned {n} posts", bytes / 1_048_576)
+                    }
+                    Err(e) => log::warn!("post cache prune failed: {e}"),
+                }
                 let _ = hk.db.cache_prune(14 * 24 * 3600);
                 match hk.backfill_link_files() {
                     Ok(0) => {}

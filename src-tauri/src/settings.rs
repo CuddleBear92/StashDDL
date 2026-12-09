@@ -48,6 +48,14 @@ pub struct Settings {
     pub api_min_interval_ms: u64,
     /// Thumbnail disk cache cap.
     pub thumb_cache_mb: u64,
+    /// Limit for stored post data (titles, text, file lists); downloaded
+    /// posts are kept regardless.
+    #[serde(default = "default_post_cache_mb")]
+    pub post_cache_mb: u64,
+    /// Days before a stored post is checked with its site again (in the
+    /// background, when it's opened). 0: never on its own.
+    #[serde(default = "default_post_recheck_days")]
+    pub post_recheck_days: u64,
     /// Domain overrides, e.g. {"kemono": "https://kemono.cr"}. These sites move
     /// domains every so often, so this is user-editable.
     pub base_urls: HashMap<String, String>,
@@ -207,6 +215,8 @@ impl Default for Settings {
             speed_limit_unit: "MB/s".into(),
             api_min_interval_ms: 350,
             thumb_cache_mb: 2048,
+            post_cache_mb: default_post_cache_mb(),
+            post_recheck_days: default_post_recheck_days(),
             base_urls: HashMap::new(),
             auto_check_updates: true,
             auto_install_updates: false,
@@ -368,4 +378,12 @@ mod tests {
         let k = s.limits(SiteId::Kemono);
         assert_eq!((k.max_files, k.file_gap_ms, k.api_gap_ms), (1, 2000, 50));
     }
+}
+
+fn default_post_cache_mb() -> u64 {
+    10 * 1024
+}
+
+fn default_post_recheck_days() -> u64 {
+    7
 }

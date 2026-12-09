@@ -48,10 +48,6 @@ pub struct MergedPost {
 /// Where each site's feed is up to; sites missing from it have no more.
 pub type FeedCursor = HashMap<SiteId, i64>;
 
-/// How long a post's stored copies are used by the merged post page
-/// before the sites are asked again (downloaded posts: always).
-const COPY_FRESH: i64 = crate::core::STORED_POST_REFRESH;
-
 /// The page size every site pages creator posts in.
 const PAGE_STEP: i64 = 50;
 
@@ -453,14 +449,15 @@ impl Core {
         service: &str,
         creator_id: &str,
         post_id: &str,
+        force: bool,
     ) -> Result<MergedPostDetail> {
         let copies = self.creator_copies(site, service, creator_id);
-        // Stored copies are used where they'll do (downloaded posts always,
-        // others for a while); the other sites' copies may come from a
-        // followed creator's stored post list too.
+        // Stored copies are used where there are some (`force`: every site
+        // is asked); the other sites' copies may come from a followed
+        // creator's stored post list too.
         let fetches = copies.iter().map(|(s, cid)| async move {
             let r = self
-                .post_cached_first(*s, service, cid, post_id, COPY_FRESH, *s != site)
+                .post_cached_first(*s, service, cid, post_id, *s != site, force)
                 .await;
             (*s, cid.clone(), r)
         });

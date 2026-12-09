@@ -232,11 +232,15 @@ a location you choose.
   first site in Settings' order. The title, text and tags come from the copy updated last. *Download*
   fetches the post from each site in that order, so each file comes once, from the first site that
   has it. From a merged creator page, Older/Newer move through the merged list. The other sites' copies come
-  from what's stored where they can (a followed creator's post list, a copy read in the last 6 hours),
-  so a merged post opens without asking every site again.
-- **Downloaded posts open from what's saved**: the post page shows a downloaded (or queued) post from
-  its stored copy straight away; when that copy is over 6 hours old, the site is read again in the
-  background, so an edit shows the next time the post opens.
+  from what's stored where there is one (a copy read before, or a followed creator's post list), so a
+  merged post opens without asking every site again.
+- **Posts open from what's stored**: a post read once opens from its stored copy from then on, without
+  asking the site. When a stored post is opened after *Settings → Cache → Check stored posts with their
+  site every (days)* (7 by default; 0 = never on its own), the site is read again in the background, so
+  an edit shows the next time it opens. *↻ Refresh* on the post page reads it again right away (from
+  every site, in the merged view). Stored post data is kept up to the *Post data limit* (10 GB by
+  default; a post is about 5 KB, so that's around two million posts). When the limit is reached, the
+  posts read longest ago go first (checked at startup); downloaded posts are always kept.
 - **Sidebar**: the arrow on *All sites* folds the site list away (the open site stays shown).
 - **Tags**: a creator page has a dropdown of that creator's tags (with post counts) that narrows
   the current search, and tags on a post page open the creator filtered by that tag. The Posts page

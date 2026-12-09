@@ -330,6 +330,10 @@ export interface Settings {
   speedLimitUnit: "MB/s" | "Mbit/s";
   apiMinIntervalMs: number;
   thumbCacheMb: number;
+  /** Limit for stored post data (MB); downloaded posts are kept regardless. */
+  postCacheMb: number;
+  /** Days before a stored post is checked with its site again (0: never on its own). */
+  postRecheckDays: number;
   baseUrls: Record<string, string>;
   autoCheckUpdates: boolean;
   autoInstallUpdates: boolean;
@@ -1109,8 +1113,9 @@ export const api = {
   /** The post feeds of every active site, merged newest first. */
   allPosts: (query: PostQuery, cursor: FeedCursor | null) =>
     invoke<MergedPostPage>("get_all_posts", { query, cursor }),
-  post: (r: Ref, postId: string) => invoke<Post>("get_post", { ...r, postId }),
-  mergedPost: (r: Ref, postId: string) => invoke<MergedPostDetail>("get_merged_post", { ...r, postId }),
+  /** A post (its stored copy when there is one; `force`: ask the site now). */
+  post: (r: Ref, postId: string, force = false) => invoke<Post>("get_post", { ...r, postId, force }),
+  mergedPost: (r: Ref, postId: string, force = false) => invoke<MergedPostDetail>("get_merged_post", { ...r, postId, force }),
   postStates: (r: Ref, postIds: string[]) =>
     invoke<PostDownloadState[]>("get_post_download_states", { ...r, postIds }),
   archiveLinks: (r: Ref, postId: string) => invoke<PostArchiveLinks>("archive_links", { ...r, postId }),
@@ -1269,7 +1274,7 @@ export const api = {
   downloadFavoritePosts: () => invoke<number>("download_favorite_posts"),
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   setPortable: (portable: boolean) => invoke<void>("set_portable", { portable }),
-  cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string }>("cache_info"),
+  cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string; postBytes: number; postKeptBytes: number }>("cache_info"),
   /** How full the drive of the download folder (or of `path`) is. */
   diskUsage: (path?: string) => invoke<DiskUsage>("disk_usage", { path: path ?? null }),
   /** Use another download folder, moving the downloads there first when `moveFiles`. */
