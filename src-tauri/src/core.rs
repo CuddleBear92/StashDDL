@@ -3419,6 +3419,8 @@ impl Core {
         // Keep the post's data (title, files, dates) for the Library page,
         // independent of the download queue.
         self.store_posts(std::slice::from_ref(post))?;
+        // Files in their place that are another site's copy, not this one.
+        self.release_borrowed_files(post)?;
         // Files already in the folder go in the library, not the queue.
         self.take_in_from_disk(post, creator_name, only)?;
         let mut conn = self.db.conn()?;
@@ -4327,6 +4329,124 @@ impl Core {
                     [&dest],
                 )?;
                 log::info!("replaced lower-quality {dest} with the original");
+            }
+        }
+        drop(conn);
+        self.keep_larger_copy(download_id)?;
+        Ok(())
+    }
+
+    /// The same post's file of the same name downloaded through two sites
+    /// as different files (one site keeps a smaller, recompressed copy):
+    /// the larger stays and the smaller is deleted (and not fetched again).
+    fn keep_larger_copy(&self, download_id: i64) -> Result<()> {
+        let conn = self.db.conn()?;
+        let row: Option<(i64, String, String, String, String, String, Option<String>)> = conn
+            .query_row(
+                "SELECT l.id, l.site, l.service, l.post_id, l.name, l.dest, l.sha256 FROM downloads d
+                 JOIN library_files l ON l.site = d.site AND l.service = d.service AND l.creator_id = d.creator_id
+                   AND l.post_id = d.post_id AND l.url = d.url
+                 WHERE d.id = ?1",
+                [download_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )
+            .optional()?;
+        let Some((id, site, service, post_id, name, dest, sha)) = row else { return Ok(()) };
+        // Per site, the files of the post with this name: one each, or the
+        // name can't tell them apart.
+        let mut st = conn.prepare(
+            "SELECT id, site, dest, sha256 FROM library_files
+             WHERE service = ?1 AND post_id = ?2 AND lower(trim(name)) = lower(trim(?3)) AND missing_at IS NULL",
+        )?;
+        let same: Vec<(i64, String, String, Option<String>)> = st
+            .query_map(params![service, post_id, name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        drop(st);
+        drop(conn);
+        if same.iter().filter(|x| x.1 == site).count() != 1 {
+            return Ok(());
+        }
+        let size = |d: &str| std::fs::metadata(d).map(|m| m.len()).unwrap_or(0);
+        let mine = size(&dest);
+        for (oid, osite, odest, osha) in same {
+            if osite == site || odest == dest || mine == 0 {
+                continue;
+            }
+            if sha.is_some() && osha.as_ref().zip(sha.as_ref()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)) {
+                continue;
+            }
+            let theirs = size(&odest);
+            if theirs == 0 || theirs == mine {
+                continue;
+            }
+            let smaller = if theirs < mine { oid } else { id };
+            log::info!(
+                "{name}: {} copy is larger ({mine} vs {theirs} bytes); deleting the smaller one",
+                if theirs < mine { &site } else { &osite }
+            );
+            self.delete_library_file(smaller)?;
+            if smaller == id {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// A download whose place holds another site's larger copy of the file:
+    /// it counts as that file (its own hash not known to be the file's).
+    pub fn record_kept_larger(&self, download_id: i64, existing: &str) -> Result<()> {
+        let conn = self.db.conn()?;
+        let size = std::fs::metadata(existing).map(|m| m.len() as i64).ok();
+        conn.execute(
+            "UPDATE downloads SET status = 'done', error = ?2, total_bytes = COALESCE(?3, total_bytes),
+               done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?4 WHERE id = ?1",
+            params![download_id, "Another site's copy of this file is larger; kept that one.", size, now()],
+        )?;
+        conn.execute(
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, uploaded)
+             SELECT site, service, creator_id, post_id, url, ?2, name, NULL, ?3, ?4, uploaded FROM downloads WHERE id = ?1
+             ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
+               dest = excluded.dest, sha256 = NULL, md5 = NULL, size = excluded.size, completed_at = excluded.completed_at,
+               missing_at = NULL, checked_at = excluded.completed_at",
+            params![download_id, existing, size, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Library rows of this post's site that share their file with another
+    /// site's row: when the file there isn't this site's file (its hash
+    /// differs), the row is dropped so the file is downloaded again and the
+    /// larger copy kept. (Before, a file in its place counted as downloaded
+    /// whatever it was.)
+    fn release_borrowed_files(&self, post: &Post) -> Result<()> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT l.id, l.dest, l.sha256,
+                    (SELECT COUNT(*) FROM library_files o WHERE o.dest = l.dest AND o.site != l.site AND
+                       (o.sha256 IS NULL OR lower(o.sha256) != lower(l.sha256)))
+             FROM library_files l
+             WHERE l.site = ?1 AND l.service = ?2 AND l.creator_id = ?3 AND l.post_id = ?4
+               AND l.sha256 IS NOT NULL AND l.missing_at IS NULL AND l.quality IS NULL",
+        )?;
+        let rows: Vec<(i64, String, String, i64)> = st
+            .query_map(params![post.site.as_str(), post.service, post.creator_id, post.id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        drop(st);
+        for (id, dest, sha, unsure) in rows {
+            if unsure == 0 {
+                continue;
+            }
+            let Ok(actual) = crate::download::sha256_of(std::path::Path::new(&dest)) else { continue };
+            // What's there is known now: the other sites' unknown hashes too.
+            conn.execute(
+                "UPDATE library_files SET sha256 = ?2 WHERE dest = ?1 AND sha256 IS NULL",
+                params![dest, actual],
+            )?;
+            if !actual.eq_ignore_ascii_case(&sha) {
+                log::info!("{dest} is another site's copy, not {}'s: downloading that one to compare", post.site.as_str());
+                conn.execute("DELETE FROM library_files WHERE id = ?1", [id])?;
             }
         }
         Ok(())

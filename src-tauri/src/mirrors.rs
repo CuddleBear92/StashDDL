@@ -175,7 +175,13 @@ pub fn mirrors_of(
            AND m.service = ?2 AND m.post_id = ?4 AND m.file_key = ?5 AND m.site != ?1",
     )?;
     let mut out: Vec<(SiteId, String)> = Vec::new();
-    for key in keys(sha256, name) {
+    // A file whose hash is known is only taken from a copy with the same
+    // hash: one of the same name may be another (smaller) encoding.
+    let mut ks = keys(sha256, name);
+    if ks.len() > 1 && sha256.is_some_and(|h| h.len() == 64) {
+        ks.truncate(1);
+    }
+    for key in ks {
         let rows = st
             .query_map(params![site, service, creator_id, post_id, key], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))

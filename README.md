@@ -92,7 +92,11 @@ a location you choose.
 - **Files from** (per creator, *Rules ▾ → Files from*, for creators on several sites): the site whose
   copy of a file is shown and downloaded first in merged posts, when another site keeps smaller,
   recompressed copies. Otherwise the sites' order in Settings decides. Files of the same post with
-  the same name on two sites count as one file.
+  the same name on two sites count as one file. When both sites' copies are downloaded and differ,
+  the larger one is kept: a copy in the other's place replaces it only when larger, and the smaller
+  of two copies side by side is deleted (and not fetched again). A file another site already put in
+  its place no longer counts as downloaded unless it's the same file, so downloading the post again
+  swaps in the better copy.
 - **Tag rules** (per creator under *Rules ▾ → Tag rules*, for everyone in Settings): lines that tag
   posts and files by a word (or `.*` regular expression) in the title, file names, description or the
   post's own tags, as ticked per line. A match in a file name tags that file; anywhere else, every

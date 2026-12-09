@@ -297,7 +297,7 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
                  JOIN creator_links l ON l.other_site = m.site AND l.other_id = m.creator_id
                  WHERE l.site = d.site AND l.service = d.service AND l.creator_id = d.creator_id
                    AND m.service = d.service AND m.post_id = d.post_id
-                   AND m.file_key IN (lower(d.sha256), 'name:' || lower(trim(d.name)))
+                   AND m.file_key = COALESCE(lower(d.sha256), 'name:' || lower(trim(d.name)))
                    AND m.site IN ({o})))",
             b = list(&mut blocked.iter().copied()),
             o = list(&mut open.iter().copied())
@@ -502,6 +502,16 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             );
             drop(conn);
             let _ = core.app.emit("downloads-changed", ());
+        }
+        // Another site's larger copy of the file is in its place.
+        Err(Error::Smaller(existing)) => {
+            drop(conn);
+            log::info!(
+                "download {}: {} is no larger than the other site's copy; kept that one",
+                job.id,
+                job.name
+            );
+            core.record_kept_larger(job.id, &existing)?;
         }
         // Another host's copy of a file the post already has.
         Err(Error::Duplicate(existing)) => {
@@ -1131,6 +1141,7 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool, slot: &Mutex<Stri
     if tokio::fs::metadata(&job.dest)
         .await
         .is_ok_and(|m| m.len() > 0)
+        && !other_sites_copy(core, job).await
     {
         return Ok(()); // already there
     }
@@ -1717,11 +1728,67 @@ async fn finish_external(core: &Core, job: &Job, part: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The file at the job's place is another site's copy of it (the same
+/// post's file of the same name) that may not be the same file: it isn't
+/// this file's download, so this one is fetched and the larger kept.
+async fn other_sites_copy(core: &Core, job: &Job) -> bool {
+    let dest = job.dest.to_string_lossy().into_owned();
+    let Ok(conn) = core.db.conn() else { return false };
+    let theirs: Vec<Option<String>> = conn
+        .prepare_cached("SELECT sha256 FROM library_files WHERE dest = ?1 AND site != ?2 AND missing_at IS NULL")
+        .and_then(|mut st| {
+            st.query_map(params![dest, job.site], |r| r.get::<_, Option<String>>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()
+        })
+        .unwrap_or_default();
+    drop(conn);
+    if theirs.is_empty() {
+        return false;
+    }
+    // Known to be the same file: nothing to fetch.
+    match &job.sha256 {
+        Some(h) => !theirs.iter().flatten().any(|t| t.eq_ignore_ascii_case(h)),
+        None => true,
+    }
+}
+
 async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result<()> {
     let (sha, md5) = hasher.finish();
     if let Err(e) = check_hashes(job, &sha, &md5) {
         let _ = tokio::fs::remove_file(part).await;
         return Err(e);
+    }
+    // Another site's copy is in its place: the larger one stays.
+    if let Ok(old) = tokio::fs::metadata(&job.dest).await {
+        if old.len() > 0 {
+            let dest_s = job.dest.to_string_lossy().into_owned();
+            let new_len = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
+            let p = job.dest.clone();
+            let same = tokio::task::spawn_blocking(move || sha256_of(&p))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .is_some_and(|h| h.eq_ignore_ascii_case(&sha));
+            if same {
+                let _ = tokio::fs::remove_file(part).await;
+                return Err(Error::Duplicate(dest_s));
+            }
+            if new_len <= old.len() {
+                let _ = tokio::fs::remove_file(part).await;
+                return Err(Error::Smaller(dest_s));
+            }
+            log::info!(
+                "download {}: {} is larger than the other site's copy ({new_len} > {} bytes); replacing it",
+                job.id,
+                job.name,
+                old.len()
+            );
+            // The other sites' records were of the old file.
+            core.db.conn()?.execute(
+                "DELETE FROM library_files WHERE dest = ?1 AND site != ?2",
+                params![dest_s, job.site],
+            )?;
+        }
     }
     tokio::fs::rename(part, &job.dest).await?;
     // Both hashes are kept for every file (a site's own SHA-256 was
@@ -2630,6 +2697,62 @@ mod library_tests {
             )
             .unwrap();
         assert!(left < 3, "dead copies should be forgotten");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Another site's copy of a file in its place: the larger one stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn larger_copy_replaces_another_sites_file() {
+        let port = server().await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-larger-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(&tmp, &app);
+        // The server sends 200 KiB: more than the 10 bytes in place for
+        // the first post, less than the 300 KiB for the second.
+        for (id, before, kept) in [("S", 10usize, 200 * 1024u64), ("L", 300 * 1024, 300 * 1024)] {
+            assert_eq!(core.enqueue_post(&post(port, id, &["f"]), "Tester", 0).unwrap(), 1);
+            let conn = core.db.conn().unwrap();
+            let dest: String = conn
+                .query_row("SELECT dest FROM downloads WHERE post_id = ?1", [id], |r| r.get(0))
+                .unwrap();
+            std::fs::create_dir_all(std::path::Path::new(&dest).parent().unwrap()).unwrap();
+            std::fs::write(&dest, vec![7u8; before]).unwrap();
+            conn.execute(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at)
+                 VALUES ('coomer', 'onlyfans', 'c2', ?1, 'http://other/f', ?2, 'f.bin', NULL, ?3, 0)",
+                r2d2_sqlite::rusqlite::params![id, dest, before as i64],
+            )
+            .unwrap();
+            drop(conn);
+            if id == "S" {
+                crate::download::spawn_supervisor(core.clone());
+            }
+            core.dl_wake.notify_one();
+            let t = Instant::now();
+            loop {
+                let s = crate::download::summary(&core).unwrap();
+                if s.queued + s.active == 0 {
+                    break;
+                }
+                assert!(t.elapsed() < Duration::from_secs(20), "{s:?}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_eq!(std::fs::metadata(&dest).unwrap().len(), kept, "post {id}");
+            let conn = core.db.conn().unwrap();
+            let sites: Vec<String> = conn
+                .prepare("SELECT site FROM library_files WHERE dest = ?1 ORDER BY site")
+                .unwrap()
+                .query_map([&dest], |r| r.get(0))
+                .unwrap()
+                .flatten()
+                .collect();
+            // Replaced: the other site's record (of the old file) goes.
+            // Kept: both sites have the file in place.
+            let want: Vec<&str> = if id == "S" { vec!["cumst"] } else { vec!["coomer", "cumst"] };
+            assert_eq!(sites, want, "post {id}");
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

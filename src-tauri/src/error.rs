@@ -38,6 +38,10 @@ pub enum Error {
     /// host's copy); holds that file's path.
     #[error("same file as {0}")]
     Duplicate(String),
+    /// Another site's copy of the file, already at its place, is at least
+    /// as large (better quality): it stays. Holds its path.
+    #[error("a larger copy is already at {0}")]
+    Smaller(String),
     /// The file host said to slow down or that a download quota is used up:
     /// every file from it waits (`wait` seconds when the host said).
     #[error("{message}")]
