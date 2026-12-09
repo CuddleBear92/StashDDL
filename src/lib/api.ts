@@ -235,6 +235,33 @@ export interface PostNav {
   only?: boolean;
 }
 
+/** One of a creator's other accounts (the same person on another platform). */
+export interface LinkedAccount {
+  service: string;
+  id: string;
+  name: string;
+  /** Where it opens (null: no enabled site has the platform). */
+  site: SiteId | null;
+  /** A site's creator list has it. */
+  known: boolean;
+  followed: boolean;
+  /** The site that listed the link ("" for a name match). */
+  source: string;
+}
+
+/** A followed creator's possible other account. */
+export interface AccountSuggestion {
+  /** "linked": a site lists it as the same person; "name": same handle. */
+  kind: "linked" | "name";
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  name: string;
+  other: LinkedAccount;
+  otherPostCount: number | null;
+  key: string;
+}
+
 /** One site's copy of a post. */
 export interface PostCopy {
   site: SiteId;
@@ -1255,6 +1282,11 @@ export const api = {
     invoke<MergedPostPage>("get_merged_creator_posts", { ...r, query, cursor }),
   /** The creator's copies on the enabled sites, in the sites' order. */
   creatorCopies: (r: Ref) => invoke<[SiteId, string][]>("creator_copies", r),
+  /** The creator's other accounts (read from the sites when not read lately; `force`: now). */
+  linkedAccounts: (r: Ref, force = false) => invoke<LinkedAccount[]>("linked_accounts", { ...r, force }),
+  accountSuggestions: () => invoke<AccountSuggestion[]>("account_suggestions"),
+  dismissSuggestion: (key: string) => invoke<void>("dismiss_suggestion", { key }),
+  checkFollowedLinks: () => invoke<number>("check_followed_links", {}),
   resolveLinks: (siteId: SiteId, creatorId: string, urls: string[]) =>
     invoke<{ url: string; target: { site: SiteId; service: string; creatorId: string; postId: string } | null }[]>(
       "resolve_links",

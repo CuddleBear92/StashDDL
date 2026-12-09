@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useUrlState } from "../lib/urlState";
 import { useBackspace } from "../lib/useBackspace";
 import { useGoUp } from "../lib/nav";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { CreatorHydrusPicker, CreatorHydrusTags } from "../components/HydrusPicker";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -60,6 +60,12 @@ export function CreatorPage() {
     queryKey: ["creatorStats", site, service, creatorId],
     queryFn: () => api.creatorStats(r),
     staleTime: 60_000,
+  });
+  // The same person on other platforms (the sites' "Linked accounts").
+  const accounts = useQuery({
+    queryKey: ["linkedAccounts", service, creatorId],
+    queryFn: () => api.linkedAccounts(r),
+    staleTime: 3600_000,
   });
   const elsewhere = useQuery({
     queryKey: ["counterparts", site, service, creatorId],
@@ -305,6 +311,33 @@ export function CreatorPage() {
                 </span>
               )}
             </div>
+            {(accounts.data?.length ?? 0) > 0 && (
+              <div className="linked-accounts" title="The same creator on other platforms, as the sites list them (Linked accounts)">
+                <span className="muted small">Also on:</span>
+                {accounts.data!.map((a) => {
+                  const label = (
+                    <>
+                      <span className={`service svc-${a.service}`}>{a.service}</span> {a.name}
+                      {a.followed && <span className="ok-text" title="Followed"> ✓</span>}
+                    </>
+                  );
+                  return a.site ? (
+                    <Link
+                      key={`${a.service}:${a.id}`}
+                      className={`chip linked-account${a.known ? "" : " unknown"}`}
+                      to={`/c/${a.site}/${a.service}/${encodeURIComponent(a.id)}`}
+                      title={`${a.service} ${a.id}${a.known ? "" : " (not seen in the sites' creator lists yet)"}${a.source ? `\nListed on ${a.source}` : ""}`}
+                    >
+                      {label}
+                    </Link>
+                  ) : (
+                    <span key={`${a.service}:${a.id}`} className="chip linked-account unknown" title={`${a.service} ${a.id}: none of the enabled sites has ${a.service}`}>
+                      {label}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
             {suggestion.data && !versionRule.data && !showVersions && (
               <div className="suggestion-pill" title={suggestion.data.examples[0]?.titles.map(([t, r]) => `${r === 0 ? "✓" : "✕"} ${t}`).join("\n")}>
                 <span>

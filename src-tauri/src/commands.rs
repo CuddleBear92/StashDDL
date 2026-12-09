@@ -1720,3 +1720,42 @@ pub async fn file_elsewhere(
         .await
         .map(|(site, url)| Elsewhere { site, url }))
 }
+
+// ---- linked accounts & suggestions -----------------------------------------------------
+
+/// The creator's other accounts (Patreon + SubscribeStar...), read from the
+/// sites that list them when not read lately (`force`: now).
+#[tauri::command]
+pub async fn linked_accounts(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    force: Option<bool>,
+) -> Result<Vec<crate::accounts::LinkedAccount>> {
+    let site = site(&site_id)?;
+    core.check_linked_accounts(site, &service, &creator_id, force.unwrap_or(false))
+        .await;
+    core.linked_accounts(&service, &creator_id)
+}
+
+/// Possible other accounts of the followed creators.
+#[tauri::command]
+pub async fn account_suggestions(core: S<'_>) -> Result<Vec<crate::accounts::AccountSuggestion>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.account_suggestions())
+        .await
+        .map_err(|e| crate::error::Error::Other(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn dismiss_suggestion(core: S<'_>, key: String) -> Result<()> {
+    core.dismiss_suggestion(&key)
+}
+
+/// Read the linked accounts of the followed creators not read lately (up to
+/// `limit` sites asked); returns how many were asked.
+#[tauri::command]
+pub async fn check_followed_links(core: S<'_>, limit: Option<usize>) -> Result<usize> {
+    Ok(core.inner().check_followed_links(limit.unwrap_or(usize::MAX)).await)
+}

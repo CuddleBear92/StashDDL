@@ -130,7 +130,7 @@ a location you choose.
     creator's titles and tries the rules you saved for other creators (so *HD › SD* set up once is
     offered for the next creator who does the same). This runs on the creator page when it opens,
     shown next to the stats with *Approve*, *Review…* and dismiss. It also runs for everyone in
-    My Creator in the background every few hours: *My Creator → 💡 Filter Suggestions* lists them to approve
+    My Creator in the background every few hours: *My Creator → 💡 Suggestions → Filter rules* lists them to approve
     one by one or all at once, with *Check my creators now*. Only posts already stored are used, so
     nothing is fetched.
 - **Copy and paste links**: *Copy link* on a post or creator page (or Ctrl+C with nothing selected)
@@ -241,6 +241,15 @@ a location you choose.
   every site, in the merged view). Stored post data is kept up to the *Post data limit* (10 GB by
   default; a post is about 5 KB, so that's around two million posts). When the limit is reached, the
   posts read longest ago go first (checked at startup); downloaded posts are always kept.
+- **Linked accounts** (the same creator on other platforms: Patreon, SubscribeStar, Fanbox, Gumroad…):
+  Kemono, Coomer and Pawchive list them per creator (made by their community; cum.st has no such list).
+  A creator page shows them under its name (*Also on:*), each opening that account's page; they're read
+  when the page opens and, for followed creators, slowly in the background (about once a month each),
+  and kept for good, even if a site goes away.
+- **My Creator → 💡 Suggestions** groups what's suggested into sections that fold away (remembered):
+  *Filter rules* (lower versions, preview GIFs), *Linked accounts* (other accounts of followed
+  creators, not followed yet) and *Possibly the same creator* (the same handle on another platform or
+  under another ID: a guess to check). Each can be followed, opened or dismissed.
 - **Sidebar**: the arrow on *All sites* folds the site list away (the open site stays shown).
 - **Tags**: a creator page has a dropdown of that creator's tags (with post counts) that narrows
   the current search, and tags on a post page open the creator filtered by that tag. The Posts page
@@ -298,7 +307,7 @@ a location you choose.
   GIFs are downloaded after all, as lower-quality stand-ins (replaced if the video comes through
   later).
   Creators who post a GIF next to a video in a few posts are suggested for it under *My Creator →
-  💡 Filter Suggestions*, with the number of GIFs it would skip and a few example posts.
+  💡 Suggestions → Filter rules*, with the number of GIFs it would skip and a few example posts.
 - **RedGifs copies (per creator)**: some creators link each video on RedGifs as a lower-quality
   "watch" copy next to the real download (MEGA and so on). The *Skip RedGifs copies* switch in a
   creator's file rules leaves out a post's RedGifs videos when the post has a video anywhere else. If

@@ -1,6 +1,8 @@
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, ref, type GifSuggestion, type VersionSuggestion } from "../lib/api";
+import { api, ref, type AccountSuggestion, type GifSuggestion, type VersionSuggestion } from "../lib/api";
+import { usePersistent } from "../lib/usePersistent";
+import { FollowButton } from "./FollowButton";
 import { useTauriEvent } from "../lib/events";
 import { formatRelative } from "../lib/media";
 import { SITE_LABELS } from "../lib/site";
@@ -30,7 +32,143 @@ export function useGifSuggestions() {
 
 /** All open suggestions (rules and preview GIFs), for the tab and menu counts. */
 export function useSuggestionCount(): number {
-  return (useVersionSuggestions().data?.length ?? 0) + (useGifSuggestions().data?.length ?? 0);
+  return (
+    (useVersionSuggestions().data?.length ?? 0) + (useGifSuggestions().data?.length ?? 0) + (useAccountSuggestions().data?.length ?? 0)
+  );
+}
+
+/** Possible other accounts of the followed creators. */
+export function useAccountSuggestions() {
+  return useQuery({ queryKey: ["accountSuggestions"], queryFn: api.accountSuggestions, staleTime: 600_000 });
+}
+
+/**
+ * My creators → Suggestions: each kind in its own group that folds away
+ * (remembered), so one can be dealt with at a time.
+ */
+export function SuggestionsView({ q }: { q: string }) {
+  const [open, setOpen] = usePersistent<Record<string, boolean>>("suggestionGroups", { rules: true, linked: true, name: false });
+  const rules = (useVersionSuggestions().data?.length ?? 0) + (useGifSuggestions().data?.length ?? 0);
+  const accounts = useAccountSuggestions();
+  const needle = q.trim().toLowerCase();
+  const match = (s: AccountSuggestion) => !needle || s.name.toLowerCase().includes(needle) || s.other.name.toLowerCase().includes(needle);
+  const linked = (accounts.data ?? []).filter((s) => s.kind === "linked" && match(s));
+  const named = (accounts.data ?? []).filter((s) => s.kind === "name" && match(s));
+  const group = (key: string, title: string, count: number, body: React.ReactNode) => (
+    <details
+      className="suggestion-group"
+      open={open[key] ?? false}
+      onToggle={(e) => {
+        const now = (e.currentTarget as HTMLDetailsElement).open;
+        if (now !== (open[key] ?? false)) setOpen({ ...open, [key]: now });
+      }}
+    >
+      <summary>
+        <h3>{title}</h3>
+        <span className="muted">({count})</span>
+      </summary>
+      {open[key] && body}
+    </details>
+  );
+  return (
+    <div className="suggestions">
+      {group("rules", "Filter rules", rules, <VersionSuggestionsView q={q} />)}
+      {group(
+        "linked",
+        "Linked accounts",
+        linked.length,
+        <AccountSuggestionList
+          list={linked}
+          canRead
+          loading={accounts.isLoading}
+          intro="Other accounts of creators you follow (another platform: SubscribeStar, Gumroad, Fanbox…), as Kemono, Coomer and Pawchive list them. Read for followed creators in the background, about once a month each."
+        />,
+      )}
+      {group(
+        "name",
+        "Possibly the same creator",
+        named.length,
+        <AccountSuggestionList
+          list={named}
+          loading={accounts.isLoading}
+          intro="Creators with the same handle as one you follow, on another platform or under another ID. A guess: open them to check."
+        />,
+      )}
+    </div>
+  );
+}
+
+function AccountSuggestionList({ list, loading, intro, canRead }: { list: AccountSuggestion[]; loading: boolean; intro: string; canRead?: boolean }) {
+  const qc = useQueryClient();
+  const check = useMutation({
+    mutationFn: api.checkFollowedLinks,
+    onSuccess: (n) => notify(n ? `Read the linked accounts of ${n} creator${n === 1 ? "" : "s"}` : "All followed creators were read lately"),
+    onError: (e) => notify(String(e), "err"),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["accountSuggestions"] }),
+  });
+  const dismiss = useMutation({
+    mutationFn: (s: AccountSuggestion) => api.dismissSuggestion(s.key),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["accountSuggestions"] }),
+  });
+  return (
+    <>
+      <div className="row gap wrap between">
+        <span className="muted small">{intro}</span>
+        {canRead && (
+          <button className="btn" disabled={check.isPending} onClick={() => check.mutate()}>
+            {check.isPending ? "Reading…" : "Read my creators' links now"}
+          </button>
+        )}
+      </div>
+      {loading && (
+        <div className="muted pad">
+          <span className="spinner" /> Loading…
+        </div>
+      )}
+      {!loading && list.length === 0 && <div className="empty">Nothing here right now.</div>}
+      {list.map((s) => {
+        const own = `/c/${s.site}/${s.service}/${encodeURIComponent(s.creatorId)}`;
+        const other = s.other.site ? `/c/${s.other.site}/${s.other.service}/${encodeURIComponent(s.other.id)}` : null;
+        return (
+          <div key={s.key} className="card suggestion-card">
+            <Link to={own} className="row gap follow-name">
+              <span className="ellipsis">
+                {s.name}
+                <div className="muted small">
+                  {s.service} · {SITE_LABELS[s.site]}
+                </div>
+              </span>
+            </Link>
+            <div className="suggestion-body">
+              <div>
+                {s.kind === "linked" ? "Also on " : "Same handle on "}
+                <span className={`service svc-${s.other.service}`}>{s.other.service}</span>{" "}
+                {other ? <Link to={other}>{s.other.name}</Link> : <b>{s.other.name}</b>}
+                <span className="muted small">
+                  {" "}
+                  ({s.other.id}
+                  {s.otherPostCount != null ? ` · ${s.otherPostCount} posts` : ""}
+                  {s.other.site ? ` · on ${SITE_LABELS[s.other.site]}` : " · no enabled site has this platform"}
+                  {s.other.source ? ` · listed on ${s.other.source}` : ""})
+                </span>
+              </div>
+            </div>
+            <div className="suggestion-actions">
+              {s.other.site && <FollowButton site={s.other.site} service={s.other.service} creatorId={s.other.id} />}
+              {other && (
+                <Link className="btn small" to={other}>
+                  Open…
+                </Link>
+              )}
+              <button className="btn ghost small" title="Don't suggest this again" onClick={() => dismiss.mutate(s)}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
 }
 
 /**
@@ -170,7 +308,7 @@ export function VersionSuggestionsView({ q }: { q: string }) {
         );
       })}
       {(list.data?.length ?? 0) > 0 && (
-        <div className="muted small">A rule can be changed later on the creator's page, under Skip ▾ → Lower versions.</div>
+        <div className="muted small">A rule can be changed later on the creator's page, under Rules ▾ → Lower versions.</div>
       )}
       {gifRows.length > 0 && (
         <>
@@ -224,7 +362,7 @@ export function VersionSuggestionsView({ q }: { q: string }) {
               </div>
             );
           })}
-          <div className="muted small">Change it later on the creator's page, under Skip ▾ → Preview GIFs.</div>
+          <div className="muted small">Change it later on the creator's page, under Rules ▾ → File rules.</div>
         </>
       )}
     </div>

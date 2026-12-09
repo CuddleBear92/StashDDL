@@ -790,3 +790,40 @@ video.kept-version {
 .crumbs .grow {
   flex: 1;
 }
+
+/* Creator page: the creator's other accounts. */
+.linked-accounts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.linked-accounts .linked-account {
+  text-decoration: none;
+  color: inherit;
+}
+.linked-accounts .linked-account.unknown {
+  opacity: 0.6;
+}
+.suggestion-group > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+.suggestion-group > summary::before {
+  content: "▸";
+  transition: transform 0.15s;
+}
+.suggestion-group[open] > summary::before {
+  transform: rotate(90deg);
+}
+.suggestion-group > summary h3 {
+  margin: 0;
+}
+.suggestion-group + .suggestion-group {
+  margin-top: 10px;
+}

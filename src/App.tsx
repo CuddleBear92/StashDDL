@@ -261,7 +261,7 @@ function Sidebar() {
       <MemLink section="page:/following" to="/following" fresh>
         My Creator
         {suggested > 0 && (
-          <span className="count" title={`${suggested} filter suggestion${suggested === 1 ? "" : "s"} (My Creator → Filter Suggestions)`}>
+          <span className="count" title={`${suggested} suggestion${suggested === 1 ? "" : "s"} (My Creator → Suggestions)`}>
             {suggested}
           </span>
         )}

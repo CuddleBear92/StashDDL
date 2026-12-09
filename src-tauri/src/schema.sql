@@ -477,3 +477,28 @@ CREATE TABLE IF NOT EXISTS gif_suggestions (
     checked_at INTEGER NOT NULL,
     PRIMARY KEY (site, service, creator_id)
 ) WITHOUT ROWID;
+
+-- A creator's other accounts (Patreon + SubscribeStar + Gumroad...), as the
+-- Kemono-framework sites list them ("Linked accounts", made by their
+-- community), both ways. Kept for good, also if the site goes away.
+CREATE TABLE IF NOT EXISTS linked_accounts (
+    service TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    other_service TEXT NOT NULL,
+    other_id TEXT NOT NULL,
+    other_name TEXT,
+    source TEXT NOT NULL,
+    PRIMARY KEY (service, creator_id, other_service, other_id)
+) WITHOUT ROWID;
+-- When a site's list of a creator's linked accounts was last read.
+CREATE TABLE IF NOT EXISTS linked_accounts_checked (
+    site TEXT NOT NULL,
+    service TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    checked_at INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;
+-- Suggestions the user said no to ("{kind}:{key}").
+CREATE TABLE IF NOT EXISTS dismissed_suggestions (
+    key TEXT PRIMARY KEY
+) WITHOUT ROWID;

@@ -1,3 +1,4 @@
+mod accounts;
 mod allsites;
 mod archives;
 mod ci;
@@ -160,6 +161,22 @@ pub fn run() {
                 });
             }
 
+            // Followed creators' linked accounts (other platforms), read
+            // slowly in the background and kept.
+            {
+                let core = core.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
+                    loop {
+                        let n = core.check_followed_links(30).await;
+                        if n > 0 {
+                            log::info!("linked accounts: read {n} lists");
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(20 * 60)).await;
+                    }
+                });
+            }
+
             // Housekeeping off the main thread.
             let hk = core.clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -300,6 +317,10 @@ pub fn run() {
             commands::get_all_posts,
             commands::get_merged_creator_posts,
             commands::get_merged_post,
+            commands::linked_accounts,
+            commands::account_suggestions,
+            commands::dismiss_suggestion,
+            commands::check_followed_links,
             commands::download_merged_post,
             commands::creator_copies,
             commands::refresh_creator_posts,

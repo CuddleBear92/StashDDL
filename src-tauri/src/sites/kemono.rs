@@ -33,6 +33,31 @@ fn api(http: &Http, site: SiteId, path: &str) -> String {
     format!("{}/api/v1{}", http.base(site), path)
 }
 
+/// A creator's other accounts as the site lists them ("Linked accounts":
+/// the same person on another platform, added by the community):
+/// GET /api/v1/{service}/user/{id}/links -> [{id, name, service}].
+/// (service, id, name) each.
+pub async fn linked_accounts(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    creator_id: &str,
+) -> Result<Vec<(String, String, String)>> {
+    let url = api(http, site, &format!("/{}/user/{}/links", enc(service), enc(creator_id)));
+    let v = http.get_json(site, &url, Some(Duration::from_secs(3600))).await?;
+    Ok(v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| {
+                    let id = s(x, "id")?;
+                    let svc = s(x, "service")?;
+                    Some((svc, id, s(x, "name").unwrap_or_default()))
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 /// The archive password the site keeps for a file (Kemono/Coomer's file
 /// API: `{"file": {...}, "password": "..."}`), if it knows one.
 pub async fn archive_password(http: &Http, site: SiteId, sha256: &str) -> Result<Option<String>> {

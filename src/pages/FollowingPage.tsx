@@ -14,7 +14,7 @@ import { notify } from "../components/Toasts";
 import { useCreatorMenu } from "../components/CreatorMenu";
 import { FavoritesView } from "../components/FavoritesView";
 import { HydrusCreatorsView } from "../components/HydrusCreatorsView";
-import { VersionSuggestionsView, useSuggestionCount } from "../components/VersionSuggestionsView";
+import { SuggestionsView, useSuggestionCount } from "../components/VersionSuggestionsView";
 
 type Filter = "all" | "following" | "notFollowing" | "favorites" | "hydrus" | "suggested";
 type SortKey = "follow" | "name" | "posts" | "latest" | "downloaded" | "disk" | "total" | "checked" | "auto" | "on";
@@ -170,7 +170,7 @@ export function FollowingPage() {
                 ["notFollowing", `Not followed (${all.length - followedCount})`],
                 ["favorites", "★ Site favorites"],
                 ...((settings.data?.hydrus.clients.length ?? 0) > 0 ? [["hydrus", "Hydrus"] as [Filter, string]] : []),
-                ["suggested", `💡 Filter Suggestions${suggestionCount ? ` (${suggestionCount})` : ""}`],
+                ["suggested", `💡 Suggestions${suggestionCount ? ` (${suggestionCount})` : ""}`],
               ] as [Filter, string][]
             ).map(([f, label]) => (
               <button key={f} className={filter === f ? "active" : ""} onClick={() => setFilter(f)}>
@@ -186,7 +186,7 @@ export function FollowingPage() {
 
       {filter === "favorites" && <FavoritesView />}
       {filter === "hydrus" && settings.data && <HydrusCreatorsView all={all} q={q} settings={settings.data} />}
-      {filter === "suggested" && <VersionSuggestionsView q={q} />}
+      {filter === "suggested" && <SuggestionsView q={q} />}
       {!own && data.isLoading && <div className="muted pad"><span className="spinner" /> Reading your library…</div>}
       {!own && data.data && all.length === 0 && (
         <div className="empty">
