@@ -363,7 +363,14 @@ export function CreatorPage() {
               versions={versionRule.data ? ruleText(versionRule.data) : null}
               versionsOpen={showVersions}
               onVersions={() => setVersionsParam(showVersions ? "" : "1")}
-              tags={tagLines.data?.length ? tagLines.data.map((x) => `${x.text} → ${x.tag}`).join(", ") : null}
+              tags={
+                tagLines.data?.length
+                  ? `${tagLines.data.length} line${tagLines.data.length === 1 ? "" : "s"}: ${tagLines.data
+                      .slice(0, 3)
+                      .map((x) => x.text)
+                      .join(", ")}${tagLines.data.length > 3 ? ", …" : ""}`
+                  : null
+              }
               tagsOpen={showTags}
               onTags={() => setShowTags(!showTags)}
               sites={(copies.data ?? []).map(([s]) => s)}
