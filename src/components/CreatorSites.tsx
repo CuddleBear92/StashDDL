@@ -107,16 +107,14 @@ export function PostSites({
   copies,
   current,
   merged,
-  has,
   textFrom,
   onAll,
   onSite,
 }: {
+  /** The sites that have the post. */
   copies: PostCopy[];
   current: SiteId;
   merged: boolean;
-  /** The sites known to have the post (merged view); others are dimmed. */
-  has?: SiteId[];
   textFrom?: SiteId;
   onAll: () => void;
   onSite: (c: PostCopy) => void;
@@ -135,13 +133,12 @@ export function PostSites({
       </button>
       {copies.map((c) => {
         const lit = !merged && c.site === current;
-        const missing = !!has && !has.includes(c.site);
         return (
-          <span key={c.site} className={missing ? "site-missing" : undefined}>
+          <span key={c.site}>
             <SiteCircle
               site={c.site}
               active={lit}
-              title={`${SITE_LABELS[c.site]}${lit ? " (open)" : " only"}${missing ? ": doesn't have this post" : ""}${merged && textFrom === c.site ? " · the text shown is from here (updated last)" : ""}`}
+              title={`${SITE_LABELS[c.site]}${lit ? " (open)" : " only"}${merged && textFrom === c.site ? " · the text shown is from here (updated last)" : ""}`}
               onClick={lit ? undefined : () => onSite(c)}
             />
           </span>

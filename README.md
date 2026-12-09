@@ -227,8 +227,8 @@ a location you choose.
   fills the gaps from each. A site's icon shows only that site's posts. Files downloaded through the
   same post on another site play from disk (on a single site's page marked "✓ local · via Pawchive").
 - **One post page across sites**: a post of a creator on several sites shows as all of them have it
-  (the same ⧉ All sites row of icons under the title; a site's icon opens just that site's copy, and
-  sites without the post are dimmed). Files with the same hash or the same link show once, from the
+  (the same ⧉ All sites row of icons, after the creator's name at the top; it lists only the sites
+  that have the post, and isn't there when just one does; a site's icon opens just that site's copy). Files with the same hash or the same link show once, from the
   first site in Settings' order. The title, text and tags come from the copy updated last. *Download*
   fetches the post from each site in that order, so each file comes once, from the first site that
   has it. From a merged creator page, Older/Newer move through the merged list. The other sites' copies come

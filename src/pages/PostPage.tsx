@@ -288,6 +288,16 @@ export function PostPage() {
   const fetchPost = (id: string): Promise<Post> => (merged ? api.mergedPost(r, id) : api.post(r, id));
   const post = useQuery({ queryKey: postKey(postId), queryFn: () => fetchPost(postId), enabled: ready });
   const [refreshing, setRefreshing] = useState(false);
+  // The sites that have this post (only those are offered; none when just
+  // one has it). One site's copy open: asked of the merged post, which
+  // comes from what's stored.
+  const postCopies = useQuery({
+    queryKey: postKey(postId).slice(0, 5).concat("all"),
+    queryFn: () => api.mergedPost(r, postId),
+    enabled: ready && !merged && (copies.data?.length ?? 0) > 1,
+    staleTime: 600_000,
+  });
+  const siteRow = ((merged ? (post.data as MergedPostDetail | undefined) : postCopies.data)?.copies ?? []);
   // The creator's name while a post loads (same query as the creator page,
   // so it's usually cached already).
   const creatorInfo = useQuery({
@@ -747,6 +757,21 @@ export function PostPage() {
         >
           ← {p?.creatorName ?? (creatorInfo.data?.displayName || creatorInfo.data?.name || creatorId)}
         </Link>
+        <PostSites
+          copies={siteRow}
+          current={site}
+          merged={merged}
+          textFrom={merged && p ? (p as MergedPostDetail).textFrom : undefined}
+          onAll={() => nav(postLink(postId), { replace: true, state: { ...(location.state as object | null), only: false, postNav: { ...postNav, only: false } } })}
+          onSite={(c) =>
+            nav(`/p/${c.site}/${service}/${encodeURIComponent(c.creatorId)}/${encodeURIComponent(postId)}`, {
+              replace: true,
+              // That site's own neighbours, not the merged list's.
+              state: { ...(location.state as object | null), only: true, postNav: undefined },
+            })
+          }
+        />
+        <span className="grow" />
         <div className="row gap">
           {/* The API's "prev" is the newer post. */}
           <button className="btn ghost" disabled={!newerId} onClick={() => newerId && goPost(newerId, "newer")}>
@@ -786,21 +811,6 @@ export function PostPage() {
               {isDm(p.id) && <span className="badge accent dm-badge">DM</span>}
               {postDisplayTitle(p)}
             </h1>
-            <PostSites
-              copies={(copies.data ?? []).map(([s, c]) => ({ site: s, creatorId: c }))}
-              current={site}
-              merged={merged}
-              has={merged ? (p as MergedPostDetail).copies?.map((c) => c.site) : undefined}
-              textFrom={merged ? (p as MergedPostDetail).textFrom : undefined}
-              onAll={() => nav(postLink(postId), { replace: true, state: { ...(location.state as object | null), only: false, postNav: { ...postNav, only: false } } })}
-              onSite={(c) =>
-                nav(`/p/${c.site}/${service}/${encodeURIComponent(c.creatorId)}/${encodeURIComponent(postId)}`, {
-                  replace: true,
-                  // That site's own neighbours, not the merged list's.
-                  state: { ...(location.state as object | null), only: true, postNav: undefined },
-                })
-              }
-            />
             <div className="muted">
               {formatDate(p.published)} · {ordered.length} file{ordered.length === 1 ? "" : "s"}
               {paired > 0 && ` (+${paired} other version${paired === 1 ? "" : "s"})`}

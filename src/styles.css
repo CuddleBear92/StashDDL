@@ -782,10 +782,11 @@ video.kept-version {
   display: none;
 }
 
-/* Post page: a site of the creator's that doesn't have the post. */
-.post-sites .site-missing {
-  opacity: 0.35;
+
+/* Post page: the sites that have the post, after the creator's name. */
+.crumbs .post-sites {
+  margin-left: 12px;
 }
-.page-head .post-sites {
-  margin: 4px 0;
+.crumbs .grow {
+  flex: 1;
 }
