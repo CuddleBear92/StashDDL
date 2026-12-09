@@ -24,7 +24,8 @@ import { VersionBadge } from "./components/VersionBadge";
 import { HydrusLights } from "./components/HydrusLights";
 import { ScrollRestorer } from "./components/ScrollRestorer";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
-import { SiteDot } from "./components/CreatorSites";
+import { AllSitesIcon, SiteDot } from "./components/CreatorSites";
+import { usePersistent } from "./lib/usePersistent";
 import { place, reopen } from "./lib/nav";
 import { useSuggestionCount } from "./components/VersionSuggestionsView";
 
@@ -186,15 +187,6 @@ function MemLink({ section, to, fresh, children }: { section: string; to: string
 }
 
 /** Overlapping circles: every site at once. */
-function AllSitesIcon() {
-  return (
-    <svg className="site-dot" viewBox="0 0 16 16" aria-hidden="true">
-      <circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      <circle cx="10" cy="10" r="4" fill="none" stroke="currentColor" strokeWidth="1.5" />
-    </svg>
-  );
-}
-
 function Sidebar() {
   const { site, setSite } = useCurrentSite();
   const sites = useSites();
@@ -211,6 +203,8 @@ function Sidebar() {
   const s = summary.data;
   const pending = s ? s.active + s.queued : 0;
   const suggested = useSuggestionCount();
+  // The site list folded under "All sites" (the open site stays shown).
+  const [folded, setFolded] = usePersistent("sitesFolded", false);
 
   return (
     <nav className="sidebar">
@@ -219,10 +213,12 @@ function Sidebar() {
       </div>
       <div className="site-switch">
         {/* With two or more sites on: all of them merged, as one more source. */}
-        {(enabled.length > 1 ? (["all", ...enabled] as Source[]) : enabled).map((id) => (
+        {(enabled.length > 1 ? (["all", ...enabled] as Source[]) : enabled)
+          .filter((id) => !folded || enabled.length < 2 || id === "all" || id === site)
+          .map((id) => (
           <button
             key={id}
-            className={site === id ? "active" : ""}
+            className={`${site === id ? "active" : ""}${id !== "all" && enabled.length > 1 ? " site-sub" : ""}`}
             onClick={() => {
               // Clicking the open site on its creator or post list: back to the top.
               if (site === id && new RegExp(`^/(browse|feed)/${id}/?$`).test(location.pathname)) {
@@ -239,6 +235,19 @@ function Sidebar() {
           >
             {id === "all" ? <AllSitesIcon /> : <SiteDot site={id} />}
             {id === "all" ? "All sites" : (sites.data?.find((x) => x.id === id)?.label ?? id)}
+            {id === "all" && (
+              <span
+                role="button"
+                className={`fold-arrow${folded ? " folded" : ""}`}
+                title={folded ? "Show the sites" : "Hide the sites (the open one stays)"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFolded(!folded);
+                }}
+              >
+                ▾
+              </span>
+            )}
           </button>
         ))}
       </div>

@@ -108,6 +108,14 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .site-switch .site-dot { width: 18px; height: 18px; font-size: 10px; flex-shrink: 0; }
 .site-switch svg.site-dot { padding: 2px; color: var(--muted); }
 .site-switch button.active svg.site-dot { color: var(--accent); }
+/* Under "All sites": its sources, folded away with its arrow. */
+.site-switch button.site-sub { margin-left: 12px; }
+.site-switch .fold-arrow { margin-left: auto; padding: 0 4px; color: var(--muted); border-radius: 4px; transition: transform .15s; }
+.site-switch .fold-arrow:hover { color: var(--text); background: var(--bg-2); }
+.site-switch .fold-arrow.folded { transform: rotate(-90deg); }
+.creator-sites .all-sites { color: var(--muted); }
+.creator-sites .all-sites.active { color: var(--accent); }
+.creator-sites .all-sites svg.site-dot { width: 18px; height: 18px; }
 .nav-group { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; padding: 14px 10px 4px; }
 .sidebar a { padding: 7px 10px; border-radius: 8px; display: flex; align-items: center; gap: 6px; }
 .sidebar a.active { background: var(--bg-3); color: var(--text); }

@@ -209,7 +209,169 @@ fn merge_feeds(pages: Vec<(SiteId, i64, Page<Post>)>, next: &mut FeedCursor) -> 
     items
 }
 
+/// Merge one creator's post pages from its copies on several sites, newest
+/// (published) first. The same post on several sites is listed once: the
+/// copy on the first site in `order` (the user's site order), the others
+/// noted in `also_on`.
+fn merge_creator_pages(
+    pages: Vec<(SiteId, i64, Page<Post>)>,
+    order: &[SiteId],
+    next: &mut FeedCursor,
+) -> Vec<MergedPost> {
+    let rank = |s: SiteId| order.iter().position(|o| *o == s).unwrap_or(usize::MAX);
+    let floor = pages
+        .iter()
+        .filter(|(_, _, p)| p.has_more && !p.items.is_empty())
+        .map(|(_, _, p)| p.items.iter().map(|x| x.published).min().unwrap_or(0))
+        .max()
+        .unwrap_or(i64::MIN);
+    let mut taken: Vec<(Post, SiteId)> = Vec::new();
+    for (site, offset, page) in pages {
+        let mut used = 0;
+        for p in &page.items {
+            if p.published < floor {
+                break;
+            }
+            used += 1;
+            taken.push((p.clone(), site));
+        }
+        if used == page.items.len() {
+            if page.has_more {
+                next.insert(site, page.next_offset.max(offset + 1));
+            }
+        } else {
+            next.insert(site, offset + used as i64);
+        }
+    }
+    taken.sort_by(|(a, sa), (b, sb)| b.published.cmp(&a.published).then(rank(*sa).cmp(&rank(*sb))));
+    let mut items: Vec<MergedPost> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for (p, site) in taken {
+        match at.get(&p.id) {
+            Some(&i) => {
+                let m = &mut items[i];
+                if rank(site) < rank(m.post.site) {
+                    let old = std::mem::replace(&mut m.post, p);
+                    m.also_on.push(old.site);
+                } else if !m.also_on.contains(&site) && m.post.site != site {
+                    m.also_on.push(site);
+                }
+            }
+            None => {
+                at.insert(p.id.clone(), items.len());
+                items.push(MergedPost { post: p, also_on: vec![] });
+            }
+        }
+    }
+    items
+}
+
 impl Core {
+    /// The creator's copies on the enabled sites (linked ones, this one
+    /// included), in the user's site order.
+    pub fn creator_copies(&self, site: SiteId, service: &str, creator_id: &str) -> Vec<(SiteId, String)> {
+        let settings = self.settings();
+        let order = settings.ordered_sites();
+        let mut g: Vec<(SiteId, String)> = self
+            .creator_group(site, service, creator_id)
+            .unwrap_or_else(|_| vec![(site, creator_id.to_string())])
+            .into_iter()
+            .filter(|(s, _)| *s == site || (settings.site_enabled(*s) && s.services().contains(&service)))
+            .collect();
+        g.sort_by_key(|(s, _)| order.iter().position(|o| o == s));
+        g.dedup_by_key(|(s, _)| *s);
+        g
+    }
+
+    /// One creator's posts from all of its copies, merged: each post once,
+    /// from the first site in the user's order that has it.
+    pub async fn merged_creator_posts(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        q: &PostQuery,
+        cursor: Option<FeedCursor>,
+    ) -> Result<MergedPostPage> {
+        let copies = self.creator_copies(site, service, creator_id);
+        let order: Vec<SiteId> = copies.iter().map(|(s, _)| *s).collect();
+        let cursor = cursor.unwrap_or_else(|| copies.iter().map(|(s, _)| (*s, 0)).collect());
+        let fetches = copies.iter().filter_map(|(s, cid)| {
+            let offset = *cursor.get(s)?;
+            let mut sq = q.clone();
+            sq.offset = offset;
+            sq.dms = false;
+            // Site-only filters don't mean anything on other sites.
+            if *s != SiteId::Cumst {
+                sq.media_type = None;
+            }
+            let (s, cid) = (*s, cid.clone());
+            Some(async move {
+                let r = self
+                    .creator_posts(s, service, &cid, &sq, Some(Duration::from_secs(120)))
+                    .await;
+                (s, offset, r)
+            })
+        });
+        let results = futures_util::future::join_all(fetches).await;
+        let mut errors = Vec::new();
+        let mut next: FeedCursor = HashMap::new();
+        let mut pages = Vec::new();
+        for (s, offset, r) in results {
+            match r {
+                Ok(p) => pages.push((s, offset, p)),
+                Err(e) => {
+                    errors.push(format!("{}: {e}", s.label()));
+                    // The site whose page this is fails loudly; the others
+                    // are tried again on the next page.
+                    if s == site && pages.is_empty() && copies.len() == 1 {
+                        return Err(e);
+                    }
+                    next.insert(s, offset);
+                }
+            }
+        }
+        let items = merge_creator_pages(pages, &order, &mut next);
+        Ok(MergedPostPage {
+            items,
+            cursor: (!next.is_empty()).then_some(next),
+            errors,
+        })
+    }
+
+    /// One creator's downloaded posts from all of its copies, newest first,
+    /// each post once (the copy on the first site in the user's order).
+    pub fn merged_library_posts(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Page<crate::core::LibraryPost>> {
+        let mut all: Vec<crate::core::LibraryPost> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (s, cid) in self.creator_copies(site, service, creator_id) {
+            let page = self.library_posts_filtered(Some(s), Some((service, &cid)), "", "published", 0, i64::MAX)?;
+            for lp in page.items {
+                if seen.insert(lp.post.id.clone()) {
+                    all.push(lp);
+                }
+            }
+        }
+        all.sort_by(|a, b| b.post.published.cmp(&a.post.published).then(b.last_download.cmp(&a.last_download)));
+        let total = all.len() as i64;
+        let start = offset.clamp(0, total) as usize;
+        let end = (start + limit.max(0) as usize).min(all.len());
+        Ok(Page {
+            items: all.drain(start..end).collect(),
+            offset,
+            next_offset: end as i64,
+            total: Some(total),
+            has_more: (end as i64) < total,
+        })
+    }
+
     fn enabled_sites(&self) -> Vec<SiteId> {
         let s = self.settings();
         SiteId::ALL
@@ -632,6 +794,40 @@ mod tests {
             total: None,
             has_more,
         }
+    }
+
+    #[test]
+    fn creator_copies_merge_by_site_order() {
+        let mut a = post(SiteId::Cumst, "1", 300, 2);
+        a.published = 300;
+        let mut b = post(SiteId::Pawchive, "1", 900, 5);
+        b.published = 300;
+        let mut c = post(SiteId::Pawchive, "2", 100, 1);
+        c.published = 200;
+        let mut d = post(SiteId::Cumst, "3", 100, 1);
+        d.published = 100;
+        let order = [SiteId::Pawchive, SiteId::Cumst];
+        let mut next = HashMap::new();
+        let items = merge_creator_pages(
+            vec![
+                (SiteId::Cumst, 0, page(vec![a, d], 0, true)),
+                (SiteId::Pawchive, 0, page(vec![b, c], 0, false)),
+            ],
+            &order,
+            &mut next,
+        );
+        // Post 1 from Pawchive (first in the order), also on cum.st.
+        let got: Vec<(&str, SiteId, Vec<SiteId>)> =
+            items.iter().map(|m| (m.post.id.as_str(), m.post.site, m.also_on.clone())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("1", SiteId::Pawchive, vec![SiteId::Cumst]),
+                ("2", SiteId::Pawchive, vec![]),
+                ("3", SiteId::Cumst, vec![]),
+            ]
+        );
+        assert_eq!(next.get(&SiteId::Cumst), Some(&2));
     }
 
     #[test]

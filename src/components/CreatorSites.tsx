@@ -5,6 +5,16 @@ import { api, type Creator, type SiteId } from "../lib/api";
 import { cached, formatRelative } from "../lib/media";
 import { SITE_IDS, SITE_LABELS, useSites } from "../lib/site";
 
+/** The "All sites" mark: two overlapping rings. */
+export function AllSitesIcon() {
+  return (
+    <svg className="site-dot" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+      <circle cx="10" cy="10" r="4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
 /** A site's favicon in a round button. */
 function SiteCircle({ site, active, title, onClick }: { site: SiteId; active: boolean; title: string; onClick?: () => void }) {
   const sites = useSites();
@@ -34,7 +44,18 @@ function SiteCircle({ site, active, title, onClick }: { site: SiteId; active: bo
  * by when each site last updated them (then by site), so the row looks the
  * same on all of the creator's pages.
  */
-export function CreatorSites({ current, others }: { current: Creator | undefined; others: Creator[] }) {
+export function CreatorSites({
+  current,
+  others,
+  merged,
+  onMerged,
+}: {
+  current: Creator | undefined;
+  others: Creator[];
+  /** All sites' posts listed together (undefined: not offered). */
+  merged?: boolean;
+  onMerged?: (on: boolean) => void;
+}) {
   const nav = useNavigate();
   const sites = useSites();
   if (!current) return null;
@@ -43,16 +64,34 @@ export function CreatorSites({ current, others }: { current: Creator | undefined
   const label = (s: SiteId) => sites.data?.find((x) => x.id === s)?.label ?? s;
   return (
     <div className="creator-sites" role="group" aria-label="Sites this creator is on">
+      {merged !== undefined && (
+        <button
+          type="button"
+          className={`site-circle all-sites${merged ? " active" : ""}`}
+          title="All sites: the posts of every site this creator is on, each post once"
+          aria-pressed={merged}
+          onClick={() => onMerged?.(true)}
+        >
+          <AllSitesIcon />
+        </button>
+      )}
       {all.map((c) => {
         const here = c.site === current.site;
+        const lit = here && !merged;
         const name = c.displayName || c.name;
         return (
           <SiteCircle
             key={c.site}
             site={c.site}
-            active={here}
-            title={`${label(c.site)}${here ? " (open)" : ""}: ${name}${c.updated ? `, updated ${formatRelative(c.updated)}` : ""}`}
-            onClick={here ? undefined : () => nav(`/c/${c.site}/${c.service}/${encodeURIComponent(c.id)}`)}
+            active={lit}
+            title={`${label(c.site)}${lit ? " (open)" : merged !== undefined ? " only" : ""}: ${name}${c.updated ? `, updated ${formatRelative(c.updated)}` : ""}`}
+            onClick={
+              lit
+                ? undefined
+                : here
+                  ? () => onMerged?.(false)
+                  : () => nav(`/c/${c.site}/${c.service}/${encodeURIComponent(c.id)}${merged !== undefined ? "?only=1" : ""}`)
+            }
           />
         );
       })}

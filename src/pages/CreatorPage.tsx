@@ -6,7 +6,7 @@ import { useParams } from "react-router-dom";
 import { CreatorHydrusPicker, CreatorHydrusTags } from "../components/HydrusPicker";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type CreatorPrefs, type Post, type PostNav } from "../lib/api";
+import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type CreatorPrefs, type FeedCursor, type Page, type Post, type PostNav } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
 import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
 import { formatBytes, formatDate, formatRelative } from "../lib/media";
@@ -105,13 +105,33 @@ export function CreatorPage() {
     enabled: !!info?.hasDms,
     staleTime: 300_000,
   });
+  // The creator's copies on the other enabled sites: with more than one,
+  // the posts of all of them are listed together (each post once, from
+  // the first site in the sites' order), unless "only this site" is on.
+  const copies = useQuery({
+    queryKey: ["creatorCopies", site, service, creatorId, elsewhere.data?.length ?? 0],
+    queryFn: () => api.creatorCopies(r),
+    staleTime: 60_000,
+  });
+  const [onlyParam, setOnly] = useUrlState("only");
+  const multi = (copies.data?.length ?? 0) > 1;
+  const merged = multi && onlyParam !== "1" && !dms;
+  const postQuery = { q: search || undefined, mediaType: mediaType || undefined, dms, tag: tag || undefined };
   const posts = useInfiniteQuery({
     queryKey: ["creatorPosts", site, service, creatorId, search, mediaType, kind, tag],
-    queryFn: ({ pageParam }) =>
-      api.creatorPosts(r, { offset: pageParam, q: search || undefined, mediaType: mediaType || undefined, dms, tag: tag || undefined }),
+    queryFn: ({ pageParam }) => api.creatorPosts(r, { offset: pageParam, ...postQuery }),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
+    enabled: copies.isFetched && !merged,
   });
+  const mergedPosts = useInfiniteQuery({
+    queryKey: ["mergedCreatorPosts", site, service, creatorId, search, mediaType, tag],
+    queryFn: ({ pageParam }) => api.mergedCreatorPosts(r, postQuery, pageParam),
+    initialPageParam: null as FeedCursor | null,
+    getNextPageParam: (last) => last.cursor ?? undefined,
+    enabled: merged,
+  });
+  const mergedErrors = merged ? [...new Set(mergedPosts.data?.pages.flatMap((p) => p.errors) ?? [])] : [];
   // Worked out in the background from the stored posts once the first
   // page is in (cached until they change): a rule that would skip lower
   // versions of posts, reusing rules saved for other creators.
@@ -130,15 +150,21 @@ export function CreatorPage() {
   const downloadedOnly = dlParam === "1";
   const notDownloaded = dlParam === "0";
   const libPosts = useInfiniteQuery({
-    queryKey: ["creatorLibraryPosts", site, service, creatorId],
-    queryFn: ({ pageParam }) => api.creatorLibraryPosts(r, pageParam),
+    queryKey: ["creatorLibraryPosts", site, service, creatorId, merged],
+    queryFn: ({ pageParam }) => api.creatorLibraryPosts(r, pageParam, 60, merged),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
     enabled: downloadedOnly,
   });
   useTauriEvent("download-status", () => downloadedOnly && qc.invalidateQueries({ queryKey: ["creatorLibraryPosts"] }));
   const libItems = libPosts.data?.pages.flatMap((p) => p.items) ?? [];
-  const onlineItems = uniquePages(posts.data?.pages, (p) => p.id);
+  const onlineItems: Post[] = merged
+    ? uniquePages(mergedPosts.data?.pages.map((p) => ({ items: p.items as Post[], offset: 0, nextOffset: 0, total: null, hasMore: false }) as Page<Post>), (p) => p.id)
+    : uniquePages(posts.data?.pages, (p) => p.id);
+  // Which sites a listed post is on (merged list): the shown copy first.
+  const sitesOf = new Map(
+    merged ? (mergedPosts.data?.pages.flatMap((p) => p.items) ?? []).map((p) => [p.id, [p.site, ...p.alsoOn]]) : [],
+  );
   const { states: onlineStates, checked } = usePostStates(onlineItems);
   // Lower versions of posts (the creator's versions rule): dimmed with a
   // badge, or hidden.
@@ -194,18 +220,27 @@ export function CreatorPage() {
   const states = downloadedOnly
     ? new Map(libItems.filter((lp) => lp.state).map((lp) => [lp.post.id, lp.state!]))
     : onlineStates;
-  const active = downloadedOnly ? libPosts : posts;
+  const active = downloadedOnly ? libPosts : merged ? mergedPosts : posts;
   // Opened posts move through this same list when it's filtered; with only
   // "Hide text-only" on, through the site's order minus text-only posts.
   const filtered = !!search || !!mediaType || !!tag || downloadedOnly || notDownloaded || dms || hidingLower;
-  const postNav: PostNav | undefined = filtered
+  // (Merged lists hold posts of several sites: a post page moves through
+  // its own site's list.)
+  const postNav: PostNav | undefined = merged
+    ? undefined
+    : filtered
     ? { ids: items.map((p) => p.id) }
     : hideText
       ? { skipText: true }
       : undefined;
 
   const dlAll = useMutation({
-    mutationFn: () => api.downloadCreator(r),
+    mutationFn: async () => {
+      // Every copy: a post already downloaded (or queued) through one site
+      // isn't fetched again through another, so the others fill the gaps.
+      const list = merged ? copies.data! : [[site, creatorId] as const];
+      for (const [s, id] of list) await api.downloadCreator(ref(s, service, id));
+    },
     onSuccess: () => notify("Queueing all posts. Watch Downloads for progress."),
     onError: (e) => notify(String(e), "err"),
   });
@@ -244,7 +279,12 @@ export function CreatorPage() {
           <div className="hero-text">
             <div className="hero-title">
               <h1>{c?.displayName || c?.name || creatorId}</h1>
-              <CreatorSites current={c} others={elsewhere.data ?? []} />
+              <CreatorSites
+                current={c}
+                others={elsewhere.data ?? []}
+                merged={multi ? merged : undefined}
+                onMerged={(on) => setOnly(on ? "" : "1")}
+              />
             </div>
             <div className="muted">
               <span className={`service svc-${service}`}>{service}</span>
@@ -452,6 +492,16 @@ export function CreatorPage() {
         />
       )}
       {active.isError && <div className="error">{String(active.error)}</div>}
+      {merged && (
+        <div className="muted small pad-s merged-note">
+          Posts from all {copies.data!.length} sites this creator is on, each post once (from the first site in
+          Settings' order that has it).{" "}
+          <button className="link-btn" onClick={() => setOnly("1")}>
+            Show only {info?.label ?? site}
+          </button>
+          {mergedErrors.length > 0 && <span className="err-text"> · Not reached: {mergedErrors.join("; ")}</span>}
+        </div>
+      )}
       {active.isLoading && <div className="muted pad"><span className="spinner" /> Loading posts…</div>}
       {downloadedOnly && libPosts.data && (
         <div className="muted small pad-s">{(libPosts.data.pages[0]?.total ?? 0).toLocaleString()} posts with files on disk</div>
@@ -464,6 +514,7 @@ export function CreatorPage() {
             state={states.get(p.id)}
             onDownload={(p) => dlPost.mutate(p)}
             postNav={postNav}
+            sites={merged ? sitesOf.get(p.id) : undefined}
             lower={!downloadedOnly && isSkippedLower(p) ? lowerMap.get(p.id) : undefined}
           />
         ))}

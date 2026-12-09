@@ -1228,8 +1228,13 @@ export const api = {
   managedCreators: () => invoke<ManagedCreator[]>("managed_creators"),
   /** Look up all of My creators on the other active sites; progress comes as a job. */
   linkAllMyCreators: () => invoke<{ checked: number; found: number; failed: number }>("link_all_my_creators"),
-  creatorLibraryPosts: (r: Ref, offset: number, limit = 60) =>
-    invoke<Page<LibraryPost>>("creator_library_posts", { ...r, offset, limit }),
+  creatorLibraryPosts: (r: Ref, offset: number, limit = 60, allSites = false) =>
+    invoke<Page<LibraryPost>>("creator_library_posts", { ...r, offset, limit, allSites }),
+  /** One creator's posts from all of its copies (each post once). */
+  mergedCreatorPosts: (r: Ref, query: PostQuery, cursor: FeedCursor | null) =>
+    invoke<MergedPostPage>("get_merged_creator_posts", { ...r, query, cursor }),
+  /** The creator's copies on the enabled sites, in the sites' order. */
+  creatorCopies: (r: Ref) => invoke<[SiteId, string][]>("creator_copies", r),
   resolveLinks: (siteId: SiteId, creatorId: string, urls: string[]) =>
     invoke<{ url: string; target: { site: SiteId; service: string; creatorId: string; postId: string } | null }[]>(
       "resolve_links",

@@ -212,6 +212,13 @@ a location you choose.
   downloaded a second time from another site (matched by SHA-256), and when a site's file servers
   are down a file is fetched from the same post on another site instead (checked against its
   SHA-256).
+- **One creator page across sites**: a creator on several sites lists the posts of all of them
+  together (the ⧉ All sites button in the row of site icons, the default): each post once, from the
+  first site in Settings' order that has it, with the other sites' icons on the card. *Downloaded*
+  counts what's on disk through any of them, and *Download all* fills the gaps from each. A site's
+  icon shows only that site's posts. Files downloaded through the same post on another site play
+  from disk ("✓ local · via Pawchive").
+- **Sidebar**: the arrow on *All sites* folds the site list away (the open site stays shown).
 - **Tags**: a creator page has a dropdown of that creator's tags (with post counts) that narrows
   the current search, and tags on a post page open the creator filtered by that tag. The Posts page
   has a tag filter with suggestions from the site's popular tags (Kemono, Coomer and cum.st;

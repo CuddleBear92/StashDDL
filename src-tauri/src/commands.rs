@@ -76,6 +76,32 @@ pub async fn get_creator_posts(
     .await
 }
 
+/// One creator's posts from all of its copies on the enabled sites,
+/// merged (each post once, from the first site in the user's order).
+#[tauri::command]
+pub async fn get_merged_creator_posts(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    query: PostQuery,
+    cursor: Option<crate::allsites::FeedCursor>,
+) -> Result<crate::allsites::MergedPostPage> {
+    core.merged_creator_posts(site(&site_id)?, &service, &creator_id, &query, cursor)
+        .await
+}
+
+/// The creator's copies on the enabled sites, in the user's site order.
+#[tauri::command]
+pub fn creator_copies(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+) -> Result<Vec<(crate::sites::SiteId, String)>> {
+    Ok(core.creator_copies(site(&site_id)?, &service, &creator_id))
+}
+
 #[tauri::command]
 pub async fn get_posts(core: S<'_>, site_id: String, query: PostQuery) -> Result<Page<Post>> {
     core.posts(site(&site_id)?, &query).await
@@ -1237,10 +1263,20 @@ pub async fn creator_library_posts(
     creator_id: String,
     offset: Option<i64>,
     limit: Option<i64>,
+    all_sites: Option<bool>,
 ) -> Result<Page<LibraryPost>> {
     let core = core.inner().clone();
     let site = site(&site_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        if all_sites.unwrap_or(false) {
+            return core.merged_library_posts(
+                site,
+                &service,
+                &creator_id,
+                offset.unwrap_or(0),
+                limit.unwrap_or(60).clamp(1, 200),
+            );
+        }
         core.library_posts_filtered(
             Some(site),
             Some((&service, &creator_id)),
