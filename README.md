@@ -476,6 +476,11 @@ a location you choose.
     of them: into all their file domains, with its tags in all their tag services. A config with
     no sites or services ticked is only used by creators set to it. On a creator's page, *Hydrus
     tags ▾* sets the creator to a config (or the default one) instead of picking by site.
+  - **Hydrus page**: *Show new files in a Hydrus page* (on the default config or any config) adds
+    each file it sends to a page (tab) in Hydrus, "StashDDL" unless you name it, for reviewing new
+    files. A page with that name is used, or a file search page is made when there's none (or it
+    was closed). It needs the access key's *manage pages* permission: *Request access* asks for it,
+    or tick it on the key in Hydrus (review services → client api).
   - **Finding what Hydrus has**: *Find files it has* looks up files of known posts that aren't
     downloaded (by hash, else by URL), and counts the ones Hydrus has as downloaded.
   - **Archives**: zip, 7z and rar files are extracted (with the password from the post or the

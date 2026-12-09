@@ -552,6 +552,9 @@ export interface HydrusClient {
   tagRules: Record<string, TagRule>;
   /** Other configs, for files from given sites and services. */
   presets: HydrusPreset[];
+  /** Show files this config sends in a page (tab) of Hydrus. */
+  page: boolean;
+  pageName: string;
 }
 
 /** A client's config for files from some sites and services. */
@@ -567,6 +570,8 @@ export interface HydrusPreset {
   /** Empty: the default config's. */
   tagService: string;
   tagRules: Record<string, TagRule>;
+  page: boolean;
+  pageName: string;
 }
 
 /** How one kind of tag goes to a client. */

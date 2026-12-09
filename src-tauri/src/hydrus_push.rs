@@ -371,6 +371,8 @@ pub fn configs_for(c: &HydrusClient, own: &CreatorTags, site: &str, service: &st
             x.tag_service = p.tag_service.clone();
         }
         x.tag_rules = p.tag_rules.clone();
+        x.page = p.page;
+        x.page_name = p.page_name.clone();
         x
     };
     match own.presets.get(&c.id).map(String::as_str) {
@@ -1357,6 +1359,60 @@ struct Session {
     no_domains: bool,
     /// This Hydrus (or its API key) can't set file relationships.
     no_relationships: bool,
+    /// This Hydrus (or its API key) can't manage pages.
+    no_pages: bool,
+    /// Pages found or made, by name.
+    page_keys: HashMap<String, String>,
+}
+
+/// Show a file just sent in the configs' pages, making ones that are
+/// missing (or were closed).
+async fn show_in_pages(api: &Api, c: &HydrusClient, session: &mut Session, configs: &[HydrusClient], sha: &str) {
+    if session.no_pages {
+        return;
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for x in configs.iter().filter(|x| x.page) {
+        let n = if x.page_name.trim().is_empty() { crate::hydrus::DEFAULT_PAGE } else { x.page_name.trim() };
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    let hashes = [sha.to_string()];
+    for name in names {
+        let r: Result<()> = async {
+            if let Some(key) = session.page_keys.get(name).cloned() {
+                match api.add_to_page(&key, &hashes).await {
+                    Err(Error::Api { status: 404 | 400, .. }) => {
+                        session.page_keys.remove(name);
+                    }
+                    r => return r,
+                }
+            }
+            if let Some(key) = api.find_page(name).await? {
+                api.add_to_page(&key, &hashes).await?;
+                session.page_keys.insert(name.to_string(), key);
+                return Ok(());
+            }
+            let key = api.new_page(name, &hashes).await?;
+            session.page_keys.insert(name.to_string(), key);
+            Ok(())
+        }
+        .await;
+        match r {
+            Ok(()) => {}
+            Err(Error::Unauthorized(m)) => {
+                log::warn!("hydrus {}: can't show files in a page; allow \"manage pages\" for the access key ({m})", c.name);
+                session.no_pages = true;
+            }
+            // Too old for making pages.
+            Err(Error::Api { status: 404, message, .. }) => {
+                log::warn!("hydrus {}: can't make pages; update Hydrus ({message})", c.name);
+                session.no_pages = true;
+            }
+            Err(e) => log::warn!("hydrus {}: showing a file in page {name}: {e}", c.name),
+        }
+    }
 }
 
 /// Put files Hydrus already has into the client's chosen file domains too
@@ -1513,6 +1569,7 @@ async fn send_one(
                     log::warn!("hydrus: {file_name} imported as {h}, expected {sha}");
                 }
             }
+            show_in_pages(api, c, session, &configs, r.hash.as_deref().unwrap_or(sha)).await;
         }
     }
     let site = SiteId::parse(&row.site).ok();

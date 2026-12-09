@@ -23,6 +23,8 @@ use crate::error::{Error, Result};
 /// Header that carries the access key.
 const KEY_HEADER: &str = "Hydrus-Client-API-Access-Key";
 pub const DEFAULT_URL: &str = "http://127.0.0.1:45869";
+/// The page (tab) in Hydrus that sent files are shown in.
+pub const DEFAULT_PAGE: &str = "StashDDL";
 /// How long one request may take before the client counts as unreachable.
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Slower than this, the client is up but busy (heavy database work,
@@ -41,6 +43,9 @@ pub const PERMISSIONS: &[(u8, &str)] = &[
     (11, "edit file times"),
     (13, "see local file paths"),
 ];
+
+/// The Client API's "manage pages" permission.
+pub const MANAGE_PAGES: u8 = 4;
 
 /// One Hydrus client as set up in Settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +73,11 @@ pub struct HydrusClient {
     /// Other configs for files from given sites and services (the fields
     /// above are the default config).
     pub presets: Vec<HydrusPreset>,
+    /// Show files this config sends in a page (tab) of Hydrus, made when
+    /// missing.
+    pub page: bool,
+    /// That page's name; empty: "StashDDL".
+    pub page_name: String,
 }
 
 /// A config of a client for files from some sites and services: its own
@@ -88,6 +98,10 @@ pub struct HydrusPreset {
     /// Empty: the default config's.
     pub tag_service: String,
     pub tag_rules: std::collections::BTreeMap<String, TagRule>,
+    /// Show files this config sends in a page (tab) of Hydrus.
+    pub page: bool,
+    /// That page's name; empty: "StashDDL".
+    pub page_name: String,
 }
 
 impl HydrusPreset {
@@ -97,6 +111,13 @@ impl HydrusPreset {
         (!self.sites.is_empty() || !self.services.is_empty())
             && (self.sites.is_empty() || self.sites.iter().any(|s| s == site))
             && (self.services.is_empty() || self.services.iter().any(|s| s == service))
+    }
+}
+
+fn page_name(name: &str) -> String {
+    match name.trim() {
+        "" => DEFAULT_PAGE.into(),
+        n => n.into(),
     }
 }
 
@@ -248,6 +269,8 @@ impl Default for HydrusClient {
             file_domains: Vec::new(),
             tag_rules: Default::default(),
             presets: Vec::new(),
+            page: false,
+            page_name: DEFAULT_PAGE.into(),
         }
     }
 }
@@ -316,6 +339,7 @@ impl HydrusSettings {
                 .collect();
             normalize_tag_rules(&mut c.tag_rules);
             c.file_domains = clean_keys(&c.file_domains);
+            c.page_name = page_name(&c.page_name);
             for (j, p) in c.presets.iter_mut().enumerate() {
                 if p.id.trim().is_empty() {
                     p.id = format!("{}-{}", new_id(i), j + 1);
@@ -328,6 +352,7 @@ impl HydrusSettings {
                 p.services = clean_keys(&p.services);
                 p.file_domains = clean_keys(&p.file_domains);
                 p.tag_service = p.tag_service.trim().to_string();
+                p.page_name = page_name(&p.page_name);
                 normalize_tag_rules(&mut p.tag_rules);
             }
         }
@@ -358,6 +383,24 @@ fn new_id(salt: usize) -> String {
 }
 
 /// `127.0.0.1:45869` -> `http://127.0.0.1:45869`, without a trailing slash.
+/// A media page by name in a `get_pages` tree, file search pages first.
+pub fn find_page_in(tree: &Value, name: &str) -> Option<String> {
+    fn walk<'a>(v: &'a Value, name: &str, out: &mut Vec<&'a Value>) {
+        if v.get("is_media_page").and_then(Value::as_bool) == Some(true)
+            && v.get("name").and_then(Value::as_str).is_some_and(|n| n.trim() == name)
+        {
+            out.push(v);
+        }
+        for p in v.get("pages").and_then(Value::as_array).into_iter().flatten() {
+            walk(p, name, out);
+        }
+    }
+    let mut found = Vec::new();
+    walk(tree, name.trim(), &mut found);
+    found.sort_by_key(|p| p.get("page_type").and_then(Value::as_i64) != Some(6));
+    found.first().and_then(|p| p.get("page_key")).and_then(Value::as_str).map(String::from)
+}
+
 pub fn normalize_url(url: &str) -> String {
     let u = url.trim().trim_end_matches('/');
     if u.is_empty() {
@@ -776,6 +819,35 @@ impl Api {
         Ok(())
     }
 
+    /// The key of the media page named `name` (searched through pages of
+    /// pages), if one is open.
+    pub async fn find_page(&self, name: &str) -> Result<Option<String>> {
+        let v = self.get("/manage_pages/get_pages", &[], true).await?;
+        Ok(find_page_in(v.get("pages").unwrap_or(&Value::Null), name))
+    }
+
+    /// Make a file search page named `name` holding `hashes`, without
+    /// switching to it. Returns its key.
+    pub async fn new_page(&self, name: &str, hashes: &[String]) -> Result<String> {
+        let v = self
+            .post_json(
+                "/manage_pages/new_page",
+                &serde_json::json!({ "page_type": 6, "page_name": name, "focus_page": false, "hashes": hashes }),
+            )
+            .await?;
+        v.get("page_key")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .ok_or_else(|| Error::Other("Hydrus didn't say which page it made".into()))
+    }
+
+    /// Append files to a page (404 when the page is gone).
+    pub async fn add_to_page(&self, page_key: &str, hashes: &[String]) -> Result<()> {
+        self.post_json("/manage_pages/add_files", &serde_json::json!({ "page_key": page_key, "hashes": hashes }))
+            .await
+            .map(|_| ())
+    }
+
     /// Import a file Hydrus can read from disk (same computer), into the
     /// given local file domains (none: Hydrus's default).
     pub async fn add_file_path(&self, path: &str, domains: &[String]) -> Result<Imported> {
@@ -1028,7 +1100,10 @@ impl Api {
     /// Hydrus's "add from api request" dialog open (services > review
     /// services > client api > add).
     pub async fn request_access(&self, name: &str) -> Result<String> {
-        let perms: Vec<u8> = PERMISSIONS.iter().map(|(n, _)| *n).collect();
+        // Also "manage pages", for configs that show files in a page; not
+        // required, so keys made before don't count as lacking it.
+        let mut perms: Vec<u8> = PERMISSIONS.iter().map(|(n, _)| *n).collect();
+        perms.push(MANAGE_PAGES);
         let v = self
             .get(
                 "/request_new_permissions",
@@ -1525,5 +1600,25 @@ mod tests {
         let c = client(format!("127.0.0.1:{port}"), "good");
         let s = Api::new(&c).unwrap().check(&c).await;
         assert_eq!(s.state, "offline");
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    #[test]
+    fn finds_a_media_page_by_name_in_nested_pages() {
+        let tree = serde_json::json!({
+            "name": "top", "page_key": "top", "page_type": 10, "is_media_page": false,
+            "pages": [
+                { "name": "StashDDL", "page_key": "watch", "page_type": 9, "is_media_page": true },
+                { "name": "pages", "page_key": "pp", "page_type": 10, "is_media_page": false, "pages": [
+                    { "name": "StashDDL", "page_key": "search", "page_type": 6, "is_media_page": true }
+                ]},
+                { "name": "Other", "page_key": "o", "page_type": 6, "is_media_page": true }
+            ]
+        });
+        assert_eq!(super::find_page_in(&tree, "StashDDL").as_deref(), Some("search"));
+        assert_eq!(super::find_page_in(&tree, "pages"), None);
+        assert_eq!(super::find_page_in(&tree, "Missing"), None);
     }
 }

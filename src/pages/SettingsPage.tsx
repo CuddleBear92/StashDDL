@@ -13,7 +13,7 @@ import { notify } from "../components/Toasts";
 import { SitesCard } from "../components/SitesCard";
 import { SourcesCard, UnsupportedHostsCard } from "../components/SourcesCard";
 import { UsageBar } from "../components/UsageBar";
-import { HydrusConfigs } from "../components/HydrusConfigs";
+import { HydrusConfigs, HydrusPageOption } from "../components/HydrusConfigs";
 import { HydrusTagRules } from "../components/HydrusTagRules";
 import { useTauriEvent } from "../lib/events";
 import { LibraryCheckRow } from "../components/LibraryCheckRow";
@@ -655,7 +655,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
       ...h,
       clients: [
         ...h.clients,
-        { id: "", name: n ? `Hydrus ${n + 1}` : "Hydrus", url: `http://127.0.0.1:${port}`, accessKey: "", enabled: true, tagService: "", storageRoots: [], fileDomains: [], tagRules: {}, presets: [] },
+        { id: "", name: n ? `Hydrus ${n + 1}` : "Hydrus", url: `http://127.0.0.1:${port}`, accessKey: "", enabled: true, tagService: "", storageRoots: [], fileDomains: [], tagRules: {}, presets: [], page: false, pageName: "StashDDL" },
       ],
     });
   };
@@ -1044,6 +1044,7 @@ function HydrusClientRow({
           </div>
         </div>
       )}
+      <HydrusPageOption on={c.page} name={c.pageName} onChange={edit} />
       <HydrusConfigs client={c} services={shown?.services ?? []} onChange={(presets) => edit({ presets })} />
       <label>
         Hydrus storage folders <span className="muted small">(optional, one per line: client_files, or where its f00…ff folders are; for playing files from Hydrus while it is closed)</span>

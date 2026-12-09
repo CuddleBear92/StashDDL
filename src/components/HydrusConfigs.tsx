@@ -46,7 +46,7 @@ export function HydrusConfigs({
   const add = () =>
     onChange([
       ...presets,
-      { id: "", name: `Config ${presets.length + 1}`, sites: [], services: [], fileDomains: [], tagService: "", tagRules: { ...c.tagRules } },
+      { id: "", name: `Config ${presets.length + 1}`, sites: [], services: [], fileDomains: [], tagService: "", tagRules: { ...c.tagRules }, page: false, pageName: "StashDDL" },
     ]);
 
   return (
@@ -121,6 +121,7 @@ export function HydrusConfigs({
               {p.tagService && !localTags.some((t) => t.key === p.tagService) && <option value={p.tagService}>(saved service)</option>}
             </select>
           </label>
+          <HydrusPageOption on={p.page} name={p.pageName} onChange={(x) => put(i, x)} />
           <details className="hydrus-tag-details">
             <summary>Tag kinds: namespaces and tag services</summary>
             <HydrusTagRules
@@ -137,6 +138,42 @@ export function HydrusConfigs({
           {overlaps.length > 4 ? ` and ${overlaps.length - 4} more` : ""} fit more than one config: they go through each of them (into all their
           file domains, with tags for all their tag services).
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Show the files a config sends in a page (tab) of Hydrus: one with that
+ * name is used, or made when missing.
+ */
+export function HydrusPageOption({
+  on,
+  name,
+  onChange,
+}: {
+  on: boolean;
+  name: string;
+  onChange: (x: { page?: boolean; pageName?: string }) => void;
+}) {
+  return (
+    <div className="row gap wrap">
+      <label className="check" title="Each file sent is added to this page in Hydrus, for reviewing new files. A page with this name is used, or made when there's none (or it was closed).">
+        <input type="checkbox" checked={on} onChange={(e) => onChange({ page: e.target.checked })} />
+        Show new files in a Hydrus page
+      </label>
+      {on && (
+        <>
+          <input
+            value={name}
+            placeholder="StashDDL"
+            spellCheck={false}
+            style={{ width: 180 }}
+            onChange={(e) => onChange({ pageName: e.target.value })}
+            onBlur={() => !name.trim() && onChange({ pageName: "StashDDL" })}
+          />
+          <span className="muted small">Needs the access key's "manage pages" permission (Request access gives it).</span>
+        </>
       )}
     </div>
   );
