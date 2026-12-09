@@ -2882,7 +2882,12 @@ impl Core {
         );
         let row: Option<Row> = conn
             .query_row(
-                "SELECT site, service, creator_id, post_id, COALESCE(original_url, url), dest, name, sha256
+                // A lower-quality copy ("[LQ 720p]") is the original's
+                // stand-in: deleting it means not wanting that file. A GIF
+                // or another version that stood in is a file of its own.
+                "SELECT site, service, creator_id, post_id,
+                        CASE WHEN dest LIKE '% [LQ %' THEN COALESCE(original_url, url) ELSE url END,
+                        dest, name, sha256
                  FROM library_files WHERE id = ?1",
                 [id],
                 |r| {

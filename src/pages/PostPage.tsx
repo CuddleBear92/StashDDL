@@ -221,6 +221,15 @@ function localBadge(l: LocalFile) {
         ✓ Hydrus
       </span>
     );
+  if (l.quality && l.originalUrl && !l.dest.includes(" [LQ "))
+    return (
+      <span
+        className="badge warn local-badge"
+        title={`Downloaded in place of another file of this post that failed to download (${l.quality} version). Replaced if that one arrives later.\n${l.dest}${note}`}
+      >
+        ✓ local · stand-in
+      </span>
+    );
   return (
     <>
       <span
@@ -343,11 +352,15 @@ export function PostPage() {
       const hit = (h && byHash.get(h)) || (f.size ? byNameSize.get(`${f.name.toLowerCase()}|${f.size}`) : undefined);
       if (hit) m.set(f.url, hit);
     }
+    // Another version of a file (file rules' twins) downloaded because the
+    // kept one failed shows on its own tile, not in the kept one's place.
+    const versionUrls = new Set((post.data?.versions ?? []).flatMap((v) => [v.url, v.twin]));
     for (const l of all.filter((l) => l.quality && l.originalUrl)) {
-      if (!m.has(l.originalUrl!)) m.set(l.originalUrl!, l);
+      if (versionUrls.has(l.url)) m.set(l.url, l);
+      else if (!m.has(l.originalUrl!)) m.set(l.originalUrl!, l);
     }
     return m;
-  }, [local.data, post.data?.files]);
+  }, [local.data, post.data?.files, post.data?.versions]);
   const skipped = useMemo(() => new Map((p?.skipped ?? []).map((x) => [x.url, x.reason])), [p]);
   const twins = useMemo(() => new Map((p?.skipped ?? []).filter((x) => x.twin).map((x) => [x.url, x.twin!])), [p]);
   const deletedFiles = (p?.skipped ?? []).filter((x) => x.reason === DELETED).length;

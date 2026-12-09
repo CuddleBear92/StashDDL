@@ -95,8 +95,10 @@ a location you choose.
   Catbox gives files made-up names, so for catbox links the text of the post's link is matched too.
   A filter saved by an older version becomes one regular-expression skip line.
   - **Twins as versions**: a skipped twin is a backup. If its kept twin fails for good (and no other
-    host still has that file), the skipped one downloads in its place as a stand-in, replaced if the
-    original arrives later. A *Pair* line (instead of Skip or Keep) skips nothing and only marks the
+    host still has that file, not even a link with the same text like RedGifs "(White)" next to MEGA
+    "(White)"), the skipped one downloads in its place as a stand-in, under its own name, replaced if
+    the original arrives later. The post page shows it on its own tile ("✓ local · stand-in"), never
+    in the kept file's place; deleting it doesn't stop the kept file from downloading. A *Pair* line (instead of Skip or Keep) skips nothing and only marks the
     two files as versions of each other.
   - **Post page**: twins show as one tile with the kept file in front and a switch (`white | black ·
     skipped`) to the other version; *Versions together / Apart* above the files shows them as separate
