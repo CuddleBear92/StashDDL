@@ -15,7 +15,7 @@ pub enum SiteId {
     Kemono,
     Coomer,
     Cumst,
-    /// pawchive.pw: a Kemono-framework clone (patreon, fanbox).
+    /// pawchive.pw: a Kemono-framework clone (patreon, fanbox, subscribestar).
     Pawchive,
 }
 
@@ -104,7 +104,7 @@ impl SiteId {
             ],
             SiteId::Coomer => &["onlyfans", "fansly", "candfans"],
             SiteId::Cumst => &["onlyfans", "fansly", "patreon"],
-            SiteId::Pawchive => &["patreon", "fanbox"],
+            SiteId::Pawchive => &["patreon", "fanbox", "subscribestar"],
         }
     }
 

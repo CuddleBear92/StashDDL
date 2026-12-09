@@ -215,7 +215,7 @@ a location you choose.
   it has already handled, and queues the new ones. Each creator keeps its own last-checked time, so
   restarting or updating the app doesn't check them all again.
 - **Across sites**: the same creator is found on the other sites that have them, service by service
-  (Patreon and Fanbox on Kemono and Pawchive; Patreon on cum.st; OnlyFans and Fansly on Coomer and
+  (Patreon, Fanbox and SubscribeStar on Kemono and Pawchive; Patreon on cum.st; OnlyFans and Fansly on Coomer and
   cum.st). A creator page links to them ("Also on"), and *Site favorites* can follow one site's
   favorites (or cum.st bookmarks) on another, e.g. Coomer favorites on cum.st when Coomer's files are
   down. Kemono, Pawchive and Coomer share IDs; cum.st is matched by the OnlyFans number (Coomer's
