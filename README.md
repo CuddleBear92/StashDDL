@@ -253,8 +253,13 @@ a location you choose.
   - **Mapping**: followed creators' links are read first (about once a month each), then every creator
     of the Kemono and Coomer lists, most favorited first, one every few seconds (*Settings → Linked
     accounts*, with how far it is). An account already found through another's list isn't read again.
-  - **Sharing**: *Export…* saves every link found and which creators were read to a zip; *Import…*
-    adds one (nothing is removed). The app ships with a mapping too (`src-tauri/data/linked_accounts.zip`,
+  - **Editing** (*⋯ → Linked accounts…* on a creator): every linked account, with where the link
+    came from; *Remove* takes one out of the group and keeps it out when a site lists it again
+    (*Taken out* lists them, to put back). *Add an account* finds one by name, a creator link
+    (`…/patreon/user/123`) or `service:id`. A link a site stops listing is dropped on the next read;
+    links added by hand stay.
+  - **Sharing**: *Export…* saves every link found, the ones taken out and which creators were read to a
+    zip; *Import…* adds one (links it took out are taken out here too, unless linked by hand here). The app ships with a mapping too (`src-tauri/data/linked_accounts.zip`,
     an export), added on first start and whenever a new version brings a new one.
 - **My Creator → 💡 Suggestions** groups what's suggested into sections that fold away (remembered):
   *Filter rules* (lower versions, preview GIFs), *Linked accounts* (other accounts of followed

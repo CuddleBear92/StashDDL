@@ -644,9 +644,10 @@ impl Core {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         let key = format!(
-            "{:p}|{sites:?}|{term}|{service:?}|{sort:?}|{}|{rows}|{top}|{links}|{black}",
+            "{:p}|{sites:?}|{term}|{service:?}|{sort:?}|{}|{rows}|{top}|{links}|{black}|{}",
             Arc::as_ptr(self),
-            hidden.join(",")
+            hidden.join(","),
+            crate::accounts::LINKS_EPOCH.load(std::sync::atomic::Ordering::Relaxed)
         );
         {
             let cache = grouped_cache().lock().unwrap_or_else(|e| e.into_inner());

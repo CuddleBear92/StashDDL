@@ -245,7 +245,8 @@ export interface LinkedAccount {
   /** A site's creator list has it. */
   known: boolean;
   followed: boolean;
-  /** The site that listed the link ("" for a name match). */
+  /** The site that listed the link, "manual" when linked by hand, "" when
+   *  linked through another account (or a name match). */
   source: string;
 }
 
@@ -1297,6 +1298,17 @@ export const api = {
   exportLinkedAccounts: (path: string) => invoke<[number, number]>("export_linked_accounts", { path }),
   /** Add linked accounts from an export; [new links, creators read]. */
   importLinkedAccounts: (path: string) => invoke<[number, number]>("import_linked_accounts", { path }),
+  /** Take an account out of the creator's group (it stays out when sites list it again). */
+  removeLinkedAccount: (service: string, creatorId: string, otherService: string, otherId: string) =>
+    invoke<void>("remove_linked_account", { service, creatorId, otherService, otherId }),
+  /** Link an account to the creator by hand (undoes a removal). */
+  addLinkedAccount: (service: string, creatorId: string, otherService: string, otherId: string, otherName?: string) =>
+    invoke<void>("add_linked_account", { service, creatorId, otherService, otherId, otherName }),
+  /** Accounts taken out of the creator's group. */
+  removedLinkedAccounts: (service: string, creatorId: string) =>
+    invoke<LinkedAccount[]>("removed_linked_accounts", { service, creatorId }),
+  /** Accounts to link by hand: a creator link, "service:id", or a name. */
+  findAccounts: (query: string) => invoke<LinkedAccount[]>("find_accounts", { query }),
   /** A platform's small icon (URL). */
   serviceIcon: (service: string) => invoke<string>("service_icon", { service }),
   resolveLinks: (siteId: SiteId, creatorId: string, urls: string[]) =>

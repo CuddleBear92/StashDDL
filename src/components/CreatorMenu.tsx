@@ -6,6 +6,7 @@ import { creatorPath, siteUrl, useSites } from "../lib/site";
 import { notify } from "./Toasts";
 import { ask } from "../lib/ask";
 import { formatBytes } from "../lib/media";
+import { LinkedAccountsDialog } from "./LinkedAccountsDialog";
 
 export interface MenuCreator {
   site: SiteId;
@@ -29,6 +30,7 @@ export function useCreatorMenu() {
 
 export function CreatorMenuProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<MenuState | null>(null);
+  const [links, setLinks] = useState<MenuCreator | null>(null);
   const open = (creator: MenuCreator, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -37,7 +39,8 @@ export function CreatorMenuProvider({ children }: { children: React.ReactNode })
   return (
     <Ctx.Provider value={open}>
       {children}
-      {state && <CreatorMenu state={state} onClose={() => setState(null)} />}
+      {state && <CreatorMenu state={state} onClose={() => setState(null)} onLinks={setLinks} />}
+      {links && <LinkedAccountsDialog creator={links} onClose={() => setLinks(null)} />}
     </Ctx.Provider>
   );
 }
@@ -56,7 +59,7 @@ export function refreshLibrary(qc: ReturnType<typeof useQueryClient>) {
   }
 }
 
-function CreatorMenu({ state, onClose }: { state: MenuState; onClose: () => void }) {
+function CreatorMenu({ state, onClose, onLinks }: { state: MenuState; onClose: () => void; onLinks: (c: MenuCreator) => void }) {
   const { creator: c } = state;
   const r = ref(c.site, c.service, c.id);
   const qc = useQueryClient();
@@ -96,7 +99,7 @@ function CreatorMenu({ state, onClose }: { state: MenuState; onClose: () => void
 
   // Keep the menu on screen.
   const x = Math.min(state.x, window.innerWidth - 250);
-  const y = Math.min(state.y, window.innerHeight - 340);
+  const y = Math.min(state.y, window.innerHeight - 380);
 
   return (
     <div className="context-menu" style={{ left: x, top: y }} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
@@ -119,6 +122,15 @@ function CreatorMenu({ state, onClose }: { state: MenuState; onClose: () => void
       </button>
       {followed.data && <button onClick={run(() => api.syncSubscription(r))}>Check for new posts</button>}
       <button onClick={run(() => api.refreshCreatorPosts(r), `Refreshing ${c.name}'s post list for stats…`)}>Refresh post list</button>
+      <button
+        title="The same person's accounts on other platforms: see why they're linked, take one out or add one"
+        onClick={() => {
+          onClose();
+          onLinks(c);
+        }}
+      >
+        Linked accounts…
+      </button>
       <hr />
       <button onClick={run(() => openUrl(siteUrl(info, creatorPath(c.site, c.service, c.id))))}>Open in web browser ↗</button>
       <button disabled={!folder.data} title={folder.data ?? "Nothing downloaded yet"} onClick={run(() => api.openCreatorFolder(r))}>

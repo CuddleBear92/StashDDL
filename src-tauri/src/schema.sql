@@ -511,3 +511,12 @@ CREATE TABLE IF NOT EXISTS account_groups (
     PRIMARY KEY (service, creator_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS account_groups_grp ON account_groups (grp);
+-- Links the user removed (both ways): not stored again when a site lists them.
+CREATE TABLE IF NOT EXISTS removed_links (
+    service TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    other_service TEXT NOT NULL,
+    other_id TEXT NOT NULL,
+    removed_at INTEGER NOT NULL,
+    PRIMARY KEY (service, creator_id, other_service, other_id)
+) WITHOUT ROWID;

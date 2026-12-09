@@ -837,3 +837,20 @@ video.kept-version {
   background: var(--muted);
   opacity: 0.6;
 }
+
+/* Linked accounts window (creator ⋯ menu). */
+.dialog-backdrop { position: fixed; inset: 0; z-index: 95; background: rgba(0,0,0,.6); display: flex; align-items: flex-start; justify-content: center; padding: 48px 16px; overflow-y: auto; }
+.dialog { width: min(620px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 12px 40px rgba(0,0,0,.5); padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 6px; }
+.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dialog-head h3 { margin: 0; }
+.dialog h4 { margin: 12px 0 2px; }
+.dialog .input { width: 100%; box-sizing: border-box; }
+.link-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.link-section-head h4 { margin-bottom: 0; }
+.link-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.link-row:last-child { border-bottom: none; }
+.link-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.link-row-text .link-name { background: none; border: none; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-row-text .link-name:hover:not(:disabled) { text-decoration: underline; }
+.link-row-text .link-name:disabled { cursor: default; }
+.link-row-actions { flex-shrink: 0; }

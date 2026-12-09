@@ -40,7 +40,7 @@ function SiteCircle({ site, active, title, onClick }: { site: SiteId; active: bo
 }
 
 /** A platform's icon (Patreon, Fanbox…) in a round button. */
-function ServiceCircle({ service, active, title, onClick }: { service: string; active: boolean; title: string; onClick?: () => void }) {
+export function ServiceCircle({ service, active, title, onClick }: { service: string; active: boolean; title: string; onClick?: () => void }) {
   const [failed, setFailed] = useState(false);
   const icon = useQuery({ queryKey: ["serviceIcon", service], queryFn: () => api.serviceIcon(service), staleTime: Infinity });
   return (

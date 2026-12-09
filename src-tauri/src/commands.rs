@@ -1739,6 +1739,46 @@ pub async fn linked_accounts(
     core.linked_accounts(&service, &creator_id)
 }
 
+/// Take an account out of the creator's group (stays out when sites list it).
+#[tauri::command]
+pub fn remove_linked_account(
+    core: S<'_>,
+    service: String,
+    creator_id: String,
+    other_service: String,
+    other_id: String,
+) -> Result<()> {
+    core.remove_linked_account(&service, &creator_id, &other_service, &other_id)
+}
+
+/// Link an account to the creator by hand.
+#[tauri::command]
+pub fn add_linked_account(
+    core: S<'_>,
+    service: String,
+    creator_id: String,
+    other_service: String,
+    other_id: String,
+    other_name: Option<String>,
+) -> Result<()> {
+    core.add_linked_account(&service, &creator_id, &other_service, &other_id, other_name.as_deref().unwrap_or(""))
+}
+
+/// Accounts taken out of the creator's group.
+#[tauri::command]
+pub fn removed_linked_accounts(core: S<'_>, service: String, creator_id: String) -> Result<Vec<crate::accounts::LinkedAccount>> {
+    core.removed_linked_accounts(&service, &creator_id)
+}
+
+/// Accounts to link by hand (a creator link, "service:id" or a name).
+#[tauri::command]
+pub async fn find_accounts(core: S<'_>, query: String) -> Result<Vec<crate::accounts::LinkedAccount>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.find_accounts(&query))
+        .await
+        .map_err(|e| crate::error::Error::Other(e.to_string()))?
+}
+
 /// Possible other accounts of the followed creators.
 #[tauri::command]
 pub async fn account_suggestions(core: S<'_>) -> Result<Vec<crate::accounts::AccountSuggestion>> {
