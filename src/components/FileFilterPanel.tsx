@@ -29,7 +29,17 @@ type Built = { gifs: boolean; redgifs: boolean };
  * same file without the word, so one version of a pair is kept. Shows what
  * the lines do to every post of the creator before they're saved.
  */
-export function FileFilterPanel({ site, service, creatorId }: { site: SiteId; service: string; creatorId: string }) {
+export function FileFilterPanel({
+  site,
+  service,
+  creatorId,
+  onClose,
+}: {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  onClose?: () => void;
+}) {
   const r = { siteId: site, service, creatorId };
   const qc = useQueryClient();
   const saved = useQuery({ queryKey: ["creatorFilter", site, service, creatorId], queryFn: () => api.creatorFilter(r) });
@@ -125,6 +135,11 @@ export function FileFilterPanel({ site, service, creatorId }: { site: SiteId; se
           Skip or keep files by a word in their name. The first line that matches a file decides
           {p && p.sites.length > 1 ? ` (on ${p.sites.map((s) => SITE_LABELS[s]).join(", ")})` : ""}.
         </span>
+        {onClose && (
+          <button className="icon-btn" title="Close" onClick={onClose}>
+            ✕
+          </button>
+        )}
       </div>
       <div className="versions-list">
         {rules.map((x, i) => (

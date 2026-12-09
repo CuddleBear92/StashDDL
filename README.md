@@ -77,7 +77,7 @@ a location you choose.
   - Resume via HTTP Range, `.part` files, sha256 verification when the site provides a hash, and
     retries with backoff.
   - Per-file pause, resume and remove, plus pause-all, and clearing finished, failed or all entries.
-- **File rules** (per creator, *Skip ▾ → File rules*): ranked lines that skip or keep files by a
+- **File rules** (per creator, *Rules ▾ → File rules*): ranked lines that skip or keep files by a
   word in their name, like a blacklist and whitelist in one list; the first line that matches a file
   decides. A word matches whole words in any case (`alt` catches "Scene Alt.mp4", not
   "Alternative.mp4"); tick `.*` for a regular expression instead. Tick *twin* and a line only applies
@@ -100,10 +100,10 @@ a location you choose.
     two files as versions of each other.
   - **Post page**: twins show as one tile with the kept file in front and a switch (`white | black ·
     skipped`) to the other version; *Versions together / Apart* above the files shows them as separate
-    tiles instead. In the viewer, V (or the button in the bar) flips between the two.
+    tiles instead. In the viewer, V (or the button in the bar) flips between the two; a video carries on from the same moment (on the tile too), so the versions swap in place.
   - **Hydrus**: a twin gets a `version:<word>` tag, and twins already in Hydrus are set as alternates
     of each other (needs the key's *manage file relationships* permission).
-- **Versions of a post** (per creator, *Skip ▾ → Lower versions*): for creators who post the same
+- **Versions of a post** (per creator, *Rules ▾ → Lower versions*): for creators who post the same
   thing once per tier or quality ("Scene (HD)" and "Scene (SD)", "Pinup 2K", "Pinup 720p" and
   "Pinup IMAGE", "Comic MAX" and plain "Comic"). List the markers one per line and drag them into
   order, best first. Posts whose titles match apart from a marker, and were posted within the chosen
@@ -270,7 +270,7 @@ a location you choose.
   and videos whose lengths are known and differ are kept. Skipped files are dimmed on the post page,
   with the reason. Switch off in Settings.
 - **Preview GIFs (per creator)**: some creators upload a small GIF preview next to every video. The
-  *Skip preview GIFs* switch on a creator's page (or in its file rules) leaves out GIFs uploaded to
+  *Skip preview GIFs* switch in a creator's file rules (Rules ▾ → File rules) leaves out GIFs uploaded to
   the site itself when the post also has a video. If that video fails to download for good, the
   GIFs are downloaded after all, as lower-quality stand-ins (replaced if the video comes through
   later).

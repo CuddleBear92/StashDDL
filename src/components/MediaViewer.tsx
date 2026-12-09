@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -157,6 +157,15 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   // A video that announces itself but never sends anything (cum.st has
   // files stored empty) shows no error: give it a while to start.
   const [started, setStarted] = useState<string | null>(null);
+  // Switching to the other version of a file (V): the new video starts at
+  // the time (and play/pause) the old one was at.
+  const video = useRef<HTMLVideoElement>(null);
+  const carry = useRef<{ time: number; paused: boolean } | null>(null);
+  const flipVersion = () => {
+    const v = video.current;
+    carry.current = v && f?.kind === "video" ? { time: v.currentTime, paused: v.paused } : null;
+    onOtherVersion?.(index);
+  };
   useEffect(() => {
     if (f?.kind !== "video" || !src || f.localId != null || started === src || failed[src]) return;
     const t = window.setTimeout(() => fail(src), 15_000);
@@ -223,7 +232,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         const t = e.target as HTMLElement | null;
         if (t && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
         e.preventDefault();
-        onOtherVersion(index);
+        flipVersion();
         return;
       }
       if ((e.key === "f" || e.key === "F") && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -263,10 +272,20 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           src && (
             <video
               key={src}
+              ref={video}
               src={remote(src)}
               controls
               autoPlay
-              onLoadedMetadata={() => setStarted(src)}
+              onLoadedMetadata={(e) => {
+                setStarted(src);
+                // The other version of a file picks up where this one was.
+                const c = carry.current;
+                if (c) {
+                  carry.current = null;
+                  e.currentTarget.currentTime = c.time;
+                  if (c.paused) e.currentTarget.pause();
+                }
+              }}
               onError={() => fail(src)}
               controlsList="nofullscreen"
               onDoubleClick={(e) => {
@@ -309,7 +328,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           {index + 1} / {items.length} · {f.name}
           {f.skipped && <span className="badge skip-badge">skipped</span>}
           {f.version && onOtherVersion && (
-            <button className="version-flip" title="Show the other version of this file (V)" onClick={() => onOtherVersion(index)}>
+            <button className="version-flip" title="Show the other version of this file (V), at the same time" onClick={flipVersion}>
               <b>{f.version.labels[f.version.showingOther ? 1 : 0]}</b> ⇄ {f.version.labels[f.version.showingOther ? 0 : 1]} (V)
             </button>
           )}

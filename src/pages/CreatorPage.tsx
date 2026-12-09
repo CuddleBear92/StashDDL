@@ -6,7 +6,7 @@ import { useParams } from "react-router-dom";
 import { CreatorHydrusPicker, CreatorHydrusTags } from "../components/HydrusPicker";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type CreatorPrefs, type FeedCursor, type Page, type Post, type PostNav } from "../lib/api";
+import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type FeedCursor, type Page, type Post, type PostNav } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
 import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
 import { formatBytes, formatDate, formatRelative } from "../lib/media";
@@ -85,16 +85,6 @@ export function CreatorPage() {
   });
   const savedFilter = useQuery({ queryKey: ["creatorFilter", site, service, creatorId], queryFn: () => api.creatorFilter(r) });
   const prefs = useQuery({ queryKey: ["creatorPrefs", site, service, creatorId], queryFn: () => api.creatorPrefs(r) });
-  const setPrefs = useMutation({
-    mutationFn: (p: Partial<CreatorPrefs>) =>
-      api.setCreatorPrefs(r, { skipPreviewGifs: false, skipRedgifsCopies: false, ...prefs.data, ...p }),
-    onSuccess: () => {
-      for (const key of ["creatorPrefs", "post", "postStates", "libraryPosts", "creatorLibraryPosts", "libraryCreators", "subscriptionStats"]) {
-        qc.invalidateQueries({ queryKey: [key] });
-      }
-    },
-    onError: (e) => notify(String(e), "err"),
-  });
   // Posts or DMs (sites that publish DMs, e.g. cum.st).
   const [kindParam, setKind] = useUrlState("kind", "posts");
   const kind: "posts" | "dms" = kindParam === "dms" ? "dms" : "posts";
@@ -347,20 +337,7 @@ export function CreatorPage() {
             <CreatorHydrusPicker site={site} service={service} creatorId={creatorId} />
             <CreatorHydrusTags site={site} service={service} creatorId={creatorId} />
             <SkipMenu
-              options={[
-                {
-                  label: "Preview GIFs",
-                  hint: "GIFs uploaded to the site when the post also has a video (low-res previews of it)",
-                  checked: prefs.data?.skipPreviewGifs ?? false,
-                  onChange: (v) => setPrefs.mutate({ skipPreviewGifs: v }),
-                },
-                {
-                  label: "RedGifs copies",
-                  hint: "RedGifs videos when the post also has the video elsewhere (MEGA, Drive, the site). Downloaded anyway if that other copy fails.",
-                  checked: prefs.data?.skipRedgifsCopies ?? false,
-                  onChange: (v) => setPrefs.mutate({ skipRedgifsCopies: v }),
-                },
-              ]}
+              builtIn={(prefs.data?.skipPreviewGifs ? 1 : 0) + (prefs.data?.skipRedgifsCopies ? 1 : 0)}
               filter={savedFilter.data?.length ? savedFilter.data.map((x) => `${x.keep ? "keep" : "skip"} ${x.text}`).join(", ") : null}
               filterOpen={showFilter}
               onFilter={() => setShowFilter(!showFilter)}
@@ -481,7 +458,7 @@ export function CreatorPage() {
         />
       </div>
 
-      {showFilter && <FileFilterPanel site={site} service={service} creatorId={creatorId} />}
+      {showFilter && <FileFilterPanel site={site} service={service} creatorId={creatorId} onClose={() => setShowFilter(false)} />}
       {showVersions && (
         <VersionsPanel
           site={site}

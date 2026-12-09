@@ -175,6 +175,28 @@ function groupFiles(
     skippedGroups: groups.filter((g) => g.skipReason).sort(byName),
   };
 }
+/** After a tile switched versions: seek its new video (once it's there)
+ * to `time`, so the two versions swap at the same frame. */
+function carryTime(key: string, time: number, paused: boolean) {
+  let tries = 0;
+  const seek = () => {
+    const v = [...document.querySelectorAll<HTMLElement>("[data-version]")]
+      .find((el) => el.dataset.version === key)
+      ?.querySelector("video");
+    if (!v) {
+      if (++tries < 40) window.setTimeout(seek, 50);
+      return;
+    }
+    const go = () => {
+      v.currentTime = time;
+      if (paused) v.pause();
+    };
+    if (v.readyState >= 1) go();
+    else v.addEventListener("loadedmetadata", go, { once: true });
+  };
+  window.setTimeout(seek, 0);
+}
+
 /** Kinds the media viewer shows. */
 const inViewer = (k: MediaFile["kind"]) => k === "image" || k === "video" || k === "audio";
 /** Posts loaded ahead the way the user is moving. */
@@ -360,7 +382,12 @@ export function PostPage() {
     const pick = (other: boolean) => (e: React.MouseEvent) => {
       e.stopPropagation();
       e.preventDefault();
-      if (other !== t.showingOther) flipVersion(t);
+      if (other === t.showingOther) return;
+      // The other version's video starts where this one was.
+      const tile = (e.currentTarget as HTMLElement).closest("[data-version]");
+      const v = tile?.querySelector("video");
+      flipVersion(t);
+      if (v) carryTime(t.main.file.url, v.currentTime, v.paused);
     };
     return (
       <span className="version-switch" onClick={(e) => e.stopPropagation()} title="Two versions of this file (your file rules paired them): switch which one shows">
@@ -630,6 +657,7 @@ export function PostPage() {
     return (
       <button
         key={f.url}
+        data-version={g.version?.main.file.url}
         className={`gallery-item kind-${f.kind}${g.skipReason ? " skipped" : ""}`}
         onClick={() => openTile(g, i)}
         title={g.skipReason}
@@ -836,6 +864,7 @@ export function PostPage() {
                 return (
                   <button
                     key={g.file.url}
+                    data-version={g.version?.main.file.url}
                     className={`feature-item kind-${g.file.kind}${g.skipReason ? " skipped" : ""}`}
                     onClick={() => setViewing(i)}
                     title={g.file.name}

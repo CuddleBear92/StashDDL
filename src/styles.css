@@ -770,3 +770,9 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 .version-switch > span { padding: 3px 10px; cursor: pointer; white-space: nowrap; color: var(--muted, #aaa); }
 .version-switch > span.on { background: var(--accent); color: #fff; }
 .version-flip { margin-left: 6px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--accent); background: none; color: var(--text); font-size: 12px; cursor: pointer; }
+
+/* Rules ▾: the two rule panels as large choices. */
+.skip-menu .rule-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; text-align: left; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text); cursor: pointer; font: inherit; }
+.skip-menu .rule-choice strong { font-size: 14px; }
+.skip-menu .rule-choice:hover { border-color: var(--accent); }
+.skip-menu .rule-choice.open { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg-2)); }
