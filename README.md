@@ -203,6 +203,10 @@ a location you choose.
   `public_id`), the Fansly ID, or the Patreon vanity name (Kemono uses the Patreon user ID, cum.st
   the campaign ID). Matches are stored; creators not found are looked up again after a few days. Everyone in My
   creators (followed or downloaded from) is matched in the background, a few each minute.
+  A follow is of the creator, not of one site: following (or unfollowing, pausing, switching
+  auto-download) on any site does it on every linked site, and copies linked later are followed
+  too, starting from their next new post. A post already downloaded through one site is never
+  fetched again through another, so each site only fills the gaps.
   Posts keep the platform's own post ID on every site, so the same post is linked too: a post
   downloaded from one site shows as downloaded on the others ("via Pawchive"), its files aren't
   downloaded a second time from another site (matched by SHA-256), and when a site's file servers
