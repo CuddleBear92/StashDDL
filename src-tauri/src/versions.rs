@@ -773,7 +773,7 @@ pub struct CheckResult {
 const MAX_GROUPS: usize = 300;
 
 /// Changes when finding markers changes, so stored suggestions are redone.
-const DETECT_VERSION: &str = "2";
+const DETECT_VERSION: &str = "3";
 
 /// Rows of `version_suggestions`.
 const NEW: &str = "new";
