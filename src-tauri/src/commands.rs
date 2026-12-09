@@ -76,6 +76,32 @@ pub async fn get_creator_posts(
     .await
 }
 
+/// A post as all of the creator's sites have it, merged.
+#[tauri::command]
+pub async fn get_merged_post(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<crate::allsites::MergedPostDetail> {
+    core.merged_post(site(&site_id)?, &service, &creator_id, &post_id)
+        .await
+}
+
+/// Download a post from every site that has it, each file once.
+#[tauri::command]
+pub async fn download_merged_post(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<usize> {
+    core.download_merged_post(site(&site_id)?, &service, &creator_id, &post_id)
+        .await
+}
+
 /// One creator's posts from all of its copies on the enabled sites,
 /// merged (each post once, from the first site in the user's order).
 #[tauri::command]

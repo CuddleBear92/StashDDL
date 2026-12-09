@@ -781,3 +781,11 @@ a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-
 video.kept-version {
   display: none;
 }
+
+/* Post page: a site of the creator's that doesn't have the post. */
+.post-sites .site-missing {
+  opacity: 0.35;
+}
+.page-head .post-sites {
+  margin: 4px 0;
+}

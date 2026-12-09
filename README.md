@@ -226,6 +226,12 @@ a location you choose.
   in when one won't load. *Downloaded* counts what's on disk through any of them, and *Download all*
   fills the gaps from each. A site's icon shows only that site's posts. Files downloaded through the
   same post on another site play from disk (on a single site's page marked "✓ local · via Pawchive").
+- **One post page across sites**: a post of a creator on several sites shows as all of them have it
+  (the same ⧉ All sites row of icons under the title; a site's icon opens just that site's copy, and
+  sites without the post are dimmed). Files with the same hash or the same link show once, from the
+  first site in Settings' order. The title, text and tags come from the copy updated last. *Download*
+  fetches the post from each site in that order, so each file comes once, from the first site that
+  has it. From a merged creator page, Older/Newer move through the merged list.
 - **Sidebar**: the arrow on *All sites* folds the site list away (the open site stays shown).
 - **Tags**: a creator page has a dropdown of that creator's tags (with post counts) that narrows
   the current search, and tags on a post page open the creator filtered by that tag. The Posts page

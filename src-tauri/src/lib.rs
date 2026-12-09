@@ -292,6 +292,8 @@ pub fn run() {
             commands::search_all_creators,
             commands::get_all_posts,
             commands::get_merged_creator_posts,
+            commands::get_merged_post,
+            commands::download_merged_post,
             commands::creator_copies,
             commands::refresh_creator_posts,
             commands::install_update,

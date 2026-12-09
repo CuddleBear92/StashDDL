@@ -9,7 +9,7 @@ import { useOverlayClose } from "../lib/overlay";
 import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type LocalFile, type MediaFile, type Post, type PostEmbed, type PostNav, type TwinPair } from "../lib/api";
+import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type TwinPair } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDuration, localSrc, remote, thumbSrc } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
@@ -28,6 +28,7 @@ import { notify } from "../components/Toasts";
 import { deletePostFiles } from "../components/PostMenu";
 import { refreshLibrary } from "../components/CreatorMenu";
 import { SourceIcon } from "../components/SourceIcon";
+import { PostSites } from "../components/CreatorSites";
 
 
 /** The skip reason the backend gives files the user deleted by hand. */
@@ -277,7 +278,15 @@ export function PostPage() {
     else goUp(creatorPath);
   });
 
-  const post = useQuery({ queryKey: ["post", site, service, creatorId, postId], queryFn: () => api.post(r, postId) });
+  // A creator on several sites: the post as all of them have it, unless
+  // opened from one site's list (or that site's icon here).
+  const opened = useLocation().state as { only?: boolean; postNav?: PostNav } | null;
+  const copies = useQuery({ queryKey: ["creatorCopies", site, service, creatorId], queryFn: () => api.creatorCopies(r), staleTime: 300_000 });
+  const merged = (copies.data?.length ?? 0) > 1 && !(opened?.only ?? opened?.postNav?.only);
+  const ready = copies.isSuccess || copies.isError;
+  const postKey = (id: string | null) => ["post", site, service, creatorId, id, merged ? "all" : "one"];
+  const fetchPost = (id: string): Promise<Post> => (merged ? api.mergedPost(r, id) : api.post(r, id));
+  const post = useQuery({ queryKey: postKey(postId), queryFn: () => fetchPost(postId), enabled: ready });
   // The creator's name while a post loads (same query as the creator page,
   // so it's usually cached already).
   const creatorInfo = useQuery({
@@ -323,7 +332,7 @@ export function PostPage() {
     }
   };
   const dl = useMutation({
-    mutationFn: () => api.downloadPost(r, postId),
+    mutationFn: () => (merged ? api.downloadMergedPost(r, postId) : api.downloadPost(r, postId)),
     onSuccess: (n) => {
       notify(n > 0 ? `Queued ${n} file${n === 1 ? "" : "s"}` : "Nothing to download: everything is on disk or already in the queue");
       states.refetch();
@@ -530,7 +539,7 @@ export function PostPage() {
   const postNav = (location.state as { postNav?: PostNav } | null)?.postNav;
   // Opened from a merged (all sites) list: which site a file came
   // through doesn't matter there.
-  const showVia = !(location.state as { merged?: boolean } | null)?.merged;
+  const showVia = !merged && !(location.state as { merged?: boolean } | null)?.merged;
   const listIdx = postNav?.ids ? postNav.ids.indexOf(postId) : -1;
   const inList = listIdx >= 0;
   const newerId = inList ? (postNav!.ids![listIdx - 1] ?? null) : (p?.prevId ?? null);
@@ -593,7 +602,7 @@ export function PostPage() {
         const at = id;
         void qc.prefetchQuery({ queryKey: ["localFiles", site, service, creatorId, at], queryFn: () => api.localFiles(r, at), staleTime: 60_000 });
         try {
-          const q = await qc.fetchQuery({ queryKey: ["post", site, service, creatorId, at], queryFn: () => api.post(r, at), staleTime: PREFETCH_FRESH });
+          const q = await qc.fetchQuery({ queryKey: postKey(at), queryFn: () => fetchPost(at), staleTime: PREFETCH_FRESH });
           id = step(at, d, q);
         } catch {
           return;
@@ -612,9 +621,9 @@ export function PostPage() {
   // In the viewer, the next post's first files are loaded ahead too.
   const aheadId = viewing != null ? olderId : null;
   const aheadPost = useQuery({
-    queryKey: ["post", site, service, creatorId, aheadId],
-    queryFn: () => api.post(r, aheadId!),
-    enabled: !!aheadId,
+    queryKey: postKey(aheadId),
+    queryFn: () => fetchPost(aheadId!),
+    enabled: !!aheadId && ready,
     staleTime: PREFETCH_FRESH,
   });
   const aheadLocal = useQuery({
@@ -756,6 +765,21 @@ export function PostPage() {
               {isDm(p.id) && <span className="badge accent dm-badge">DM</span>}
               {postDisplayTitle(p)}
             </h1>
+            <PostSites
+              copies={(copies.data ?? []).map(([s, c]) => ({ site: s, creatorId: c }))}
+              current={site}
+              merged={merged}
+              has={merged ? (p as MergedPostDetail).copies?.map((c) => c.site) : undefined}
+              textFrom={merged ? (p as MergedPostDetail).textFrom : undefined}
+              onAll={() => nav(postLink(postId), { replace: true, state: { ...(location.state as object | null), only: false, postNav: { ...postNav, only: false } } })}
+              onSite={(c) =>
+                nav(`/p/${c.site}/${service}/${encodeURIComponent(c.creatorId)}/${encodeURIComponent(postId)}`, {
+                  replace: true,
+                  // That site's own neighbours, not the merged list's.
+                  state: { ...(location.state as object | null), only: true, postNav: undefined },
+                })
+              }
+            />
             <div className="muted">
               {formatDate(p.published)} · {ordered.length} file{ordered.length === 1 ? "" : "s"}
               {paired > 0 && ` (+${paired} other version${paired === 1 ? "" : "s"})`}

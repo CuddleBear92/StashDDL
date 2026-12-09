@@ -231,7 +231,19 @@ export function postDisplayTitle(p: { id: string; title: string; text: string })
 export interface PostNav {
   ids?: string[];
   skipText?: boolean;
+  /** Opened from one site's list of a creator on several: that site's copy only. */
+  only?: boolean;
 }
+
+/** One site's copy of a post. */
+export interface PostCopy {
+  site: SiteId;
+  creatorId: string;
+}
+
+/** A post as all of the creator's sites have it: the text of the copy
+ * updated last, the files of all of them (each once). */
+export type MergedPostDetail = Post & { copies: PostCopy[]; textFrom: SiteId };
 
 /** Text with no files of its own and no links to files on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile and the other supported file hosts. */
 export function isTextOnly(p: Post): boolean {
@@ -1098,6 +1110,7 @@ export const api = {
   allPosts: (query: PostQuery, cursor: FeedCursor | null) =>
     invoke<MergedPostPage>("get_all_posts", { query, cursor }),
   post: (r: Ref, postId: string) => invoke<Post>("get_post", { ...r, postId }),
+  mergedPost: (r: Ref, postId: string) => invoke<MergedPostDetail>("get_merged_post", { ...r, postId }),
   postStates: (r: Ref, postIds: string[]) =>
     invoke<PostDownloadState[]>("get_post_download_states", { ...r, postIds }),
   archiveLinks: (r: Ref, postId: string) => invoke<PostArchiveLinks>("archive_links", { ...r, postId }),
@@ -1134,6 +1147,8 @@ export const api = {
   refreshIndex: (siteId: SiteId) => invoke<number>("refresh_index", { siteId }),
 
   downloadPost: (r: Ref, postId: string) => invoke<number>("download_post", { ...r, postId }),
+  /** Download a post from every site that has it, each file once. */
+  downloadMergedPost: (r: Ref, postId: string) => invoke<number>("download_merged_post", { ...r, postId }),
   downloadCreator: (r: Ref) => invoke<void>("download_creator", r),
   downloads: (status?: DownloadStatus, limit = 300, offset = 0) =>
     invoke<DownloadRow[]>("list_downloads", { status: status ?? null, limit, offset }),

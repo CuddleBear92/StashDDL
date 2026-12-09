@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { api, type Creator, type SiteId } from "../lib/api";
+import { api, type Creator, type PostCopy, type SiteId } from "../lib/api";
 import { cached, formatRelative } from "../lib/media";
 import { SITE_IDS, SITE_LABELS, useSites } from "../lib/site";
 
@@ -93,6 +93,58 @@ export function CreatorSites({
                   : () => nav(`/c/${c.site}/${c.service}/${encodeURIComponent(c.id)}${merged !== undefined ? "?only=1" : ""}`)
             }
           />
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * The sites a post is on (the creator's copies), with All sites first: the
+ * post page's version of the creator page's row.
+ */
+export function PostSites({
+  copies,
+  current,
+  merged,
+  has,
+  textFrom,
+  onAll,
+  onSite,
+}: {
+  copies: PostCopy[];
+  current: SiteId;
+  merged: boolean;
+  /** The sites known to have the post (merged view); others are dimmed. */
+  has?: SiteId[];
+  textFrom?: SiteId;
+  onAll: () => void;
+  onSite: (c: PostCopy) => void;
+}) {
+  if (copies.length < 2) return null;
+  return (
+    <div className="creator-sites post-sites" role="group" aria-label="Sites this post is on">
+      <button
+        type="button"
+        className={`site-circle all-sites${merged ? " active" : ""}`}
+        title="All sites: this post as all of the creator's sites have it (each file once; the text of the copy updated last)"
+        aria-pressed={merged}
+        onClick={merged ? undefined : onAll}
+      >
+        <AllSitesIcon />
+      </button>
+      {copies.map((c) => {
+        const lit = !merged && c.site === current;
+        const missing = !!has && !has.includes(c.site);
+        return (
+          <span key={c.site} className={missing ? "site-missing" : undefined}>
+            <SiteCircle
+              site={c.site}
+              active={lit}
+              title={`${SITE_LABELS[c.site]}${lit ? " (open)" : " only"}${missing ? ": doesn't have this post" : ""}${merged && textFrom === c.site ? " · the text shown is from here (updated last)" : ""}`}
+              onClick={lit ? undefined : () => onSite(c)}
+            />
+          </span>
         );
       })}
     </div>

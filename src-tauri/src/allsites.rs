@@ -269,6 +269,94 @@ fn merge_creator_pages(
     items
 }
 
+/// One site's copy of a post, for the post page's row of sites.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostCopy {
+    pub site: SiteId,
+    pub creator_id: String,
+}
+
+/// A post as all of the creator's sites have it: the text of the copy
+/// updated last, the files of all of them (each once, the copy on the first
+/// site in the user's order kept, so its file loads first).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedPostDetail {
+    #[serde(flatten)]
+    pub post: Post,
+    /// The sites that have the post, in the user's order.
+    pub copies: Vec<PostCopy>,
+    /// The site whose title and text are shown.
+    pub text_from: SiteId,
+}
+
+/// Merge the copies of one post (in the user's site order). `frame` is the
+/// site the page was opened on: its copy keeps its place (site, creator,
+/// neighbours, revisions) when it has the post.
+fn merge_post_copies(frame: SiteId, found: Vec<(SiteId, String, Post)>) -> Option<MergedPostDetail> {
+    let fi = found.iter().position(|(s, _, _)| *s == frame).unwrap_or(0);
+    // The copy updated last speaks for the post (title, text, tags); the
+    // first in order on a tie.
+    let ti = found
+        .iter()
+        .enumerate()
+        .max_by(|(i, a), (j, b)| a.2.added.cmp(&b.2.added).then(j.cmp(i)))
+        .map(|(i, _)| i)?;
+    let mut post = found.get(fi)?.2.clone();
+    let text = &found[ti].2;
+    if ti != fi {
+        post.title = text.title.clone();
+        post.text = text.text.clone();
+        post.html = text.html.clone();
+        post.tags = text.tags.clone();
+        if text.embed.is_some() {
+            post.embed = text.embed.clone();
+        }
+        post.is_detail |= text.is_detail;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let key_of = |f: &crate::sites::MediaFile| {
+        let mut k = vec![f.url.clone()];
+        if let Some(h) = &f.sha256 {
+            k.push(format!("sha:{}", h.to_ascii_lowercase()));
+        }
+        if let Some(n) = f.size.filter(|n| *n > 0) {
+            k.push(format!("name:{}|{n}", f.name.to_lowercase()));
+        }
+        k
+    };
+    let mut files = Vec::new();
+    for (_, _, p) in &found {
+        for f in &p.files {
+            let keys = key_of(f);
+            if keys.iter().any(|k| seen.contains(k)) {
+                continue;
+            }
+            seen.extend(keys);
+            files.push(f.clone());
+        }
+        for pw in &p.passwords {
+            if !post.passwords.contains(pw) {
+                post.passwords.push(pw.clone());
+            }
+        }
+        post.unlisted_files = post.unlisted_files.max(p.unlisted_files);
+        if post.cover_url.is_none() {
+            post.cover_url = p.cover_url.clone();
+        }
+        if post.creator_name.is_none() {
+            post.creator_name = p.creator_name.clone();
+        }
+    }
+    post.files = files;
+    Some(MergedPostDetail {
+        copies: found.iter().map(|(s, c, _)| PostCopy { site: *s, creator_id: c.clone() }).collect(),
+        text_from: found[ti].0,
+        post,
+    })
+}
+
 impl Core {
     /// The creator's copies on the enabled sites (linked ones, this one
     /// included), in the user's site order.
@@ -347,6 +435,73 @@ impl Core {
             cursor: (!next.is_empty()).then_some(next),
             errors,
         })
+    }
+
+    /// A post as all of the creator's sites have it (see
+    /// `MergedPostDetail`). Sites without the post are left out; it fails
+    /// only when none has it.
+    pub async fn merged_post(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<MergedPostDetail> {
+        let copies = self.creator_copies(site, service, creator_id);
+        let fetches = copies.iter().map(|(s, cid)| async move {
+            (*s, cid.clone(), self.post(*s, service, cid, post_id).await)
+        });
+        let mut found = Vec::new();
+        let mut first_err = None;
+        for (s, cid, r) in futures_util::future::join_all(fetches).await {
+            match r {
+                Ok(p) => found.push((s, cid, p)),
+                Err(e) => {
+                    if s == site || first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        let Some(mut m) = merge_post_copies(site, found) else {
+            return Err(first_err.unwrap_or_else(|| crate::error::Error::NotFound));
+        };
+        // Rules apply to the files of all the copies together.
+        m.post.skipped = self.skip_list(&m.post);
+        m.post.versions = self.file_rules_of(&m.post).pairs;
+        Ok(m)
+    }
+
+    /// Download a post from every site that has it, in the user's order:
+    /// a file already queued or saved through an earlier site is left to it,
+    /// so each file comes once, from the first site that has it.
+    pub async fn download_merged_post(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<usize> {
+        let mut total = 0;
+        let mut any = false;
+        let mut first_err = None;
+        for (s, cid) in self.creator_copies(site, service, creator_id) {
+            match self.download_post(s, service, &cid, post_id).await {
+                Ok(n) => {
+                    any = true;
+                    total += n;
+                }
+                Err(e) => {
+                    if s == site || first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        match (any, first_err) {
+            (false, Some(e)) => Err(e),
+            _ => Ok(total),
+        }
     }
 
     /// One creator's downloaded posts from all of its copies, newest first,
@@ -751,6 +906,41 @@ mod tests {
         assert_eq!(m.creator.site, SiteId::Pawchive);
         assert_eq!(m.copies.len(), 3);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn post_copies_merge_files_and_take_the_newest_text() {
+        let f = |url: &str, sha: Option<&str>| {
+            let mut x = post(SiteId::Kemono, "1", 0, 1).files.remove(0);
+            x.url = url.into();
+            x.sha256 = sha.map(Into::into);
+            x
+        };
+        let mut cum = post(SiteId::Cumst, "9", 100, 0);
+        cum.title = "old".into();
+        cum.files = vec![f("https://cum/a", Some("AA")), f("https://mega.nz/x", None)];
+        let mut paw = post(SiteId::Pawchive, "9", 500, 0);
+        paw.title = "new".into();
+        paw.passwords = vec!["pw".into()];
+        paw.files = vec![
+            f("https://paw/a", Some("aa")),
+            f("https://mega.nz/x", None),
+            f("https://paw/b", Some("bb")),
+        ];
+        let m = merge_post_copies(
+            SiteId::Cumst,
+            vec![(SiteId::Cumst, "c".into(), cum), (SiteId::Pawchive, "p".into(), paw)],
+        )
+        .unwrap();
+        // The page's own copy keeps its place; the newer copy's text shows.
+        assert_eq!(m.post.site, SiteId::Cumst);
+        assert_eq!(m.post.title, "new");
+        assert_eq!(m.text_from, SiteId::Pawchive);
+        assert_eq!(m.post.passwords, vec!["pw".to_string()]);
+        // Same hash or same link: once, from the first site in order.
+        let urls: Vec<&str> = m.post.files.iter().map(|f| f.url.as_str()).collect();
+        assert_eq!(urls, vec!["https://cum/a", "https://mega.nz/x", "https://paw/b"]);
+        assert_eq!(m.copies.len(), 2);
     }
 
     fn post(site: SiteId, id: &str, added: i64, files: usize) -> Post {

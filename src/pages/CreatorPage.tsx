@@ -220,15 +220,17 @@ export function CreatorPage() {
   // Opened posts move through this same list when it's filtered; with only
   // "Hide text-only" on, through the site's order minus text-only posts.
   const filtered = !!search || !!mediaType || !!tag || downloadedOnly || notDownloaded || dms || hidingLower;
-  // (Merged lists hold posts of several sites: a post page moves through
-  // its own site's list.)
+  // A merged list moves through its own posts (the same post id on every
+  // site); one site's list of a creator on several opens that site's copy.
   const postNav: PostNav | undefined = merged
-    ? undefined
-    : filtered
     ? { ids: items.map((p) => p.id) }
+    : filtered
+    ? { ids: items.map((p) => p.id), only: multi || undefined }
     : hideText
-      ? { skipText: true }
-      : undefined;
+      ? { skipText: true, only: multi || undefined }
+      : multi
+        ? { only: true }
+        : undefined;
 
   const dlAll = useMutation({
     mutationFn: async () => {
