@@ -562,6 +562,10 @@ Settings → Updates) and shows **Install & restart** in the sidebar when there'
 - The update downloads while your downloads keep running. Then the queue stops starting new files,
   the ones in progress finish, and the update installs and restarts. While it waits, the sidebar
   offers **Install now** (interrupted files resume after the restart) and **Cancel**.
+- When the update installs while you're in another app (a game, say), it stays out of the way: the
+  Windows installer runs without a window, and StashDDL comes back hidden in the system tray
+  instead of opening over what you're doing. Click the tray icon (or *Open StashDDL* in its menu)
+  to bring it up. The tray icon is always there, with *Quit* in its menu.
 - Installed Windows builds, macOS and the AppImage update through Tauri's signed updater.
 - The portable Windows build downloads the new signed `…-portable.exe`, checks its signature, swaps
   itself in place and restarts. Your `StashDDL-data` folder is untouched.

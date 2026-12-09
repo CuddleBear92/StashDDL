@@ -190,11 +190,7 @@ pub fn handle(app: &tauri::AppHandle<Rt>, urls: &[String]) {
         *p.0.lock() = Some(r.clone());
     }
     let _ = app.emit("open-route", r);
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
+    crate::tray::show_main(app);
 }
 
 /// Write `<dir>/<stem>.<ext>` pointing at `url`, as the platform's own link

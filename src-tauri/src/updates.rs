@@ -148,9 +148,17 @@ pub async fn install(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
 
 async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
     let portable = core.dirs.portable;
-    let update = app
-        .updater_builder()
-        .with_proxy_of(app)?
+    // Installing while the user is elsewhere (a game, another app): no
+    // installer window, and the app comes back hidden in the tray.
+    let quiet = !crate::tray::in_use(app);
+    let mut builder = app.updater_builder().with_proxy_of(app)?;
+    if quiet
+        && cfg!(windows)
+        && tauri::utils::platform::bundle_type() == Some(tauri::utils::config::BundleType::Nsis)
+    {
+        builder = builder.installer_arg("/S");
+    }
+    let update = builder
         .build()
         .map_err(|e| Error::other(e.to_string()))?
         .check()
@@ -174,6 +182,10 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
                 .map_err(|e| Error::other(format!("update download failed: {e}")))?;
             wait_for_idle(app, core).await?;
             emit_state(app, "installing", 0);
+            // Decided again: the user may have come back while it waited.
+            if !crate::tray::in_use(app) {
+                crate::tray::start_next_in_tray();
+            }
             update
                 .install(bytes)
                 .map_err(|e| Error::other(format!("update failed: {e}")))?;
@@ -183,6 +195,9 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
             let bytes = download_portable(app, core, &update.version).await?;
             wait_for_idle(app, core).await?;
             emit_state(app, "installing", 0);
+            if !crate::tray::in_use(app) {
+                crate::tray::start_next_in_tray();
+            }
             swap_portable(app, &update.version, &bytes)
         }
         UpdateKind::Manual => Err(Error::other(

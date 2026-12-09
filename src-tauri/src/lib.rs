@@ -41,6 +41,7 @@ mod storage;
 mod sync;
 mod throttle;
 mod thumbs;
+mod tray;
 mod updates;
 mod variants;
 mod versions;
@@ -63,11 +64,7 @@ pub fn run() {
         // arguments to the running app and quits. With the deep-link feature
         // the links among them reach the deep-link handler below.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
+            tray::show_main(app);
         }))
         .plugin(tauri_plugin_deep_link::init())
         .manage(deeplink::Pending::default())
@@ -93,6 +90,9 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            // The window first: the rest of setup (links it was opened
+            // with) may show it.
+            tray::setup(app)?;
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 // Register the scheme for this exe (installers do it too, but
