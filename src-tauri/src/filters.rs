@@ -183,6 +183,44 @@ fn without(text: &str, hit: (usize, usize)) -> String {
         .collect()
 }
 
+/// When `other` is `text` with only the part at `hit` (character offsets)
+/// different, ignoring case: that part of `other`, without what it shares
+/// with the matched part at its ends ("A" for "ComboB" against "ComboA").
+/// The rest has to be enough of the name to tell (three characters), and the
+/// different part short.
+fn differs_only_in(text: &str, hit: (usize, usize), other: &str) -> Option<String> {
+    let t: Vec<char> = text.chars().collect();
+    let o: Vec<char> = other.chars().collect();
+    let same = |a: char, b: char| a.to_lowercase().eq(b.to_lowercase());
+    let (pre, suf) = (&t[..hit.0], &t[hit.1..]);
+    if pre.len() + suf.len() < 3 || o.len() <= pre.len() + suf.len() {
+        return None;
+    }
+    if !pre.iter().zip(&o).all(|(a, b)| same(*a, *b))
+        || !suf.iter().rev().zip(o.iter().rev()).all(|(a, b)| same(*a, *b))
+    {
+        return None;
+    }
+    let mid = &o[pre.len()..o.len() - suf.len()];
+    let word = &t[hit.0..hit.1];
+    if mid.len() > word.len() + 8 {
+        return None;
+    }
+    // The part that differs, without the ends the two share.
+    let lead = word.iter().zip(mid).take_while(|(a, b)| same(**a, **b)).count();
+    let trail = word[lead..]
+        .iter()
+        .rev()
+        .zip(mid[lead..].iter().rev())
+        .take_while(|(a, b)| same(**a, **b))
+        .count();
+    let diff: String = mid[lead..mid.len() - trail].iter().collect();
+    if mid[lead..mid.len() - trail].is_empty() && word[lead..word.len() - trail].is_empty() {
+        return None; // the same name
+    }
+    Some(if diff.is_empty() { mid.iter().collect() } else { diff })
+}
+
 /// Where a rule matched (character offsets) and the link text, if that's what matched.
 type Hit = ((usize, usize), Option<String>);
 
@@ -260,6 +298,18 @@ pub fn judge(
                             })
                         })
                         .flatten();
+                    // A name that differs only where this line matched
+                    // ("ComboBFixed2" and "ComboAFixed2", "Scene4B.mp4" and
+                    // "Scene4A.mp4"): the version is inside a word.
+                    let found = found.or_else(|| {
+                        (0..files.len()).find_map(|j| {
+                            if j == i || hits[j][r].is_some() {
+                                return None;
+                            }
+                            let other = if label.is_some() { files[j].1?.as_str() } else { files[j].0 };
+                            differs_only_in(text, *hit, other).map(|w| (j, Some(w)))
+                        })
+                    });
                     // Links whose text is only the word ("(Black)" next
                     // to "(White)", files with made-up names): the nearest
                     // link whose text is one other word.
@@ -930,6 +980,34 @@ mod tests {
 
     fn rule(keep: bool, text: &str, twin: bool) -> FileRule {
         FileRule { keep, text: text.into(), regex: false, twin, merge: true, pair: false }
+    }
+
+    #[test]
+    fn twins_inside_a_word() {
+        let names = [
+            "NagatoroNelson-4kA.mp4",
+            "BeachNagatoro-ComboAFixed2.mp4",
+            "BeachNagatoro-ComboBFixed2.mp4",
+            "BeachNagatoro-Scene4A.mp4",
+            "BeachNagatoro-Scene4B.mp4",
+            "NagatorooNelson-4kB.mp4",
+            "Solo-Scene9B.mp4",
+        ];
+        let re = |t: &str| FileRule { regex: true, ..rule(false, t, true) };
+        let rules = compile_all(&[re("ComboB"), re(r"B\.mp4"), rule(false, "4kB", true)]).unwrap();
+        let files: Vec<(&str, Option<&String>)> = names.iter().map(|n| (*n, None)).collect();
+        let v = judge(&rules, &files);
+        let got: Vec<Option<(usize, Option<String>, Option<String>)>> =
+            v.into_iter().map(|v| v.map(|v| (v.rule, v.twin, v.twin_word))).collect();
+        assert_eq!(got[0], None);
+        assert_eq!(got[1], None);
+        assert_eq!(got[2], Some((0, Some(names[1].to_string()), Some("A".to_string()))));
+        assert_eq!(got[3], None);
+        assert_eq!(got[4], Some((1, Some(names[3].to_string()), Some("A".to_string()))));
+        // No "NagatorooNelson-4kA": the B file has no other version, and
+        // neither has Solo-Scene9B (both kept).
+        assert_eq!(got[5], None);
+        assert_eq!(got[6], None);
     }
 
     fn run(rules: &[FileRule], names: &[&str]) -> Vec<Option<(usize, bool)>> {

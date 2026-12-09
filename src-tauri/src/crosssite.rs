@@ -221,6 +221,11 @@ impl Core {
         id: &str,
         to: SiteId,
     ) -> Result<Option<Creator>> {
+        // A site without the service can't have them: not a miss to keep
+        // (the service may be added to the site later).
+        if !to.services().contains(&service) || !site.services().contains(&service) {
+            return Ok(None);
+        }
         let cached: Option<(Option<String>, i64)> = self
             .db
             .conn()?

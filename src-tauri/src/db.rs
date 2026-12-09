@@ -9,7 +9,7 @@ use crate::error::Result;
 pub type Conn = PooledConnection<SqliteConnectionManager>;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -156,6 +156,16 @@ impl Db {
             // v16: a creator's Hydrus config per client ({client id: config
             // id}, "default" for the client's default config).
             add_column_if_missing(&conn, "hydrus_creator_tags", "presets")?;
+        }
+        if version < 17 {
+            // v17: Pawchive has SubscribeStar creators too. Earlier versions
+            // noted them as "not on Pawchive" (and Pawchive's as "not on
+            // Kemono") without asking: look again.
+            conn.execute(
+                "DELETE FROM creator_links WHERE other_id IS NULL AND service = 'subscribestar'
+                   AND (site = 'pawchive' OR other_site = 'pawchive')",
+                [],
+            )?;
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
