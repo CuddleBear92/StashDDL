@@ -1,6 +1,7 @@
 mod accounts;
 mod allsites;
 mod archives;
+mod autotags;
 mod ci;
 mod commands;
 mod core;
@@ -256,6 +257,9 @@ pub fn run() {
             commands::creator_filter,
             commands::filter_preview,
             commands::set_creator_filter,
+            commands::tag_lines,
+            commands::set_tag_lines,
+            commands::tag_preview,
             commands::delete_filtered_files,
             commands::file_elsewhere,
             commands::version_rule,

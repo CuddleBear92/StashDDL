@@ -89,6 +89,14 @@ a location you choose.
     taken down fails, so another version or a RedGifs copy never stands in for one that's still
     online. MEGA files that failed earlier for a passing reason go back in the queue at startup.
   - Per-file pause, resume and remove, plus pause-all, and clearing finished, failed or all entries.
+- **Tag rules** (per creator under *Rules ▾ → Tag rules*, for everyone in Settings): lines that tag
+  posts and files by a word (or `.*` regular expression) in the title, file names, description or the
+  post's own tags, as ticked per line. A match in a file name tags that file; anywhere else, every
+  file of the post. A post tag a line matches is replaced by the line's tag, so a creator's tags can
+  be cleaned up. Write namespaces into the tag (`character:nami`). Only stored posts are read, and a
+  post is tagged again only when the lines change. The tags show under the post, apart from its own,
+  and go to Hydrus as the *Your tag rules* kind; renaming or removing one takes the old tag back off
+  files on your own tag services (never a public tag repository).
 - **File rules** (per creator, *Rules ▾ → File rules*): ranked lines that skip or keep files by a
   word in their name, like a blacklist and whitelist in one list; the first line that matches a file
   decides. A word matches whole words in any case (`alt` catches "Scene Alt.mp4", not

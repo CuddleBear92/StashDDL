@@ -216,6 +216,13 @@ pub const TAG_KINDS: &[TagKind] = &[
         example: "version:black",
     },
     TagKind {
+        id: "tag rules",
+        label: "Your tag rules",
+        namespace: "",
+        public: false,
+        example: "character:nami",
+    },
+    TagKind {
         id: "extra",
         label: "A creator's extra tags",
         namespace: "",
@@ -834,6 +841,31 @@ impl Api {
             &serde_json::json!({
                 "hashes": [hash],
                 "service_keys_to_tags": by_service,
+            }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Take tags off a file on local tag services.
+    pub async fn remove_tags(
+        &self,
+        hash: &str,
+        by_service: &std::collections::BTreeMap<String, Vec<String>>,
+    ) -> Result<()> {
+        let actions: serde_json::Map<String, Value> = by_service
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| (k.clone(), serde_json::json!({ "1": v })))
+            .collect();
+        if actions.is_empty() {
+            return Ok(());
+        }
+        self.post_json(
+            "/add_tags/add_tags",
+            &serde_json::json!({
+                "hashes": [hash],
+                "service_keys_to_actions_to_tags": actions,
             }),
         )
         .await

@@ -22,6 +22,7 @@ import { refreshCreatorState, useCreatorMenu } from "../components/CreatorMenu";
 import { useQueryClient } from "@tanstack/react-query";
 import { HideMenu } from "../components/HideMenu";
 import { FileFilterPanel } from "../components/FileFilterPanel";
+import { TagRulesPanel } from "../components/TagRulesPanel";
 import { VersionsPanel, refreshVersions, ruleText } from "../components/VersionsPanel";
 import { SkipMenu } from "../components/SkipMenu";
 import { useTauriEvent } from "../lib/events";
@@ -73,6 +74,8 @@ export function CreatorPage() {
     staleTime: 3600_000,
   });
   const [showFilter, setShowFilter] = useState(false);
+  const [showTags, setShowTags] = useState(false);
+  const tagLines = useQuery({ queryKey: ["tagLines", site, service, creatorId], queryFn: () => api.tagLines(r) });
   // The versions panel ("?versions=1" opens it, e.g. from a suggestion).
   const [versionsParam, setVersionsParam] = useUrlState("versions");
   const showVersions = versionsParam === "1";
@@ -359,6 +362,9 @@ export function CreatorPage() {
               versions={versionRule.data ? ruleText(versionRule.data) : null}
               versionsOpen={showVersions}
               onVersions={() => setVersionsParam(showVersions ? "" : "1")}
+              tags={tagLines.data?.length ? tagLines.data.map((x) => `${x.text} → ${x.tag}`).join(", ") : null}
+              tagsOpen={showTags}
+              onTags={() => setShowTags(!showTags)}
             />
             <button
               className="btn ghost"
@@ -474,6 +480,7 @@ export function CreatorPage() {
       </div>
 
       {showFilter && <FileFilterPanel site={site} service={service} creatorId={creatorId} onClose={() => setShowFilter(false)} />}
+      {showTags && <TagRulesPanel site={site} service={service} creatorId={creatorId} onClose={() => setShowTags(false)} />}
       {showVersions && (
         <VersionsPanel
           site={site}

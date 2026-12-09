@@ -308,6 +308,10 @@ pub struct Post {
     /// and pair lines). Set on the post page's copy.
     #[serde(default)]
     pub versions: Vec<crate::filters::TwinPair>,
+    /// The tags the tag rules give the post and its files. Set on the post
+    /// page's copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_tags: Option<crate::autotags::AutoTags>,
     /// A link the creator attached to the post (Patreon's link posts:
     /// an article, a video page, a file host), shown as a preview card.
     #[serde(default)]

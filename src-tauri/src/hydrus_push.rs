@@ -1237,6 +1237,48 @@ fn route_tags(
     out
 }
 
+/// The tags of the kinds that can be taken back, as last sent.
+fn sent_tags(core: &Core, client_id: &str, library_id: i64) -> Option<std::collections::BTreeMap<String, Vec<String>>> {
+    let conn = core.db.conn().ok()?;
+    conn.query_row(
+        "SELECT tags FROM hydrus_sent_tags WHERE client_id = ?1 AND library_id = ?2",
+        params![client_id, library_id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|t| serde_json::from_str(&t).ok())
+}
+
+fn save_sent_tags(core: &Core, client_id: &str, library_id: i64, tags: &std::collections::BTreeMap<String, Vec<String>>) {
+    let Ok(conn) = core.db.conn() else { return };
+    let _ = conn.execute(
+        "INSERT INTO hydrus_sent_tags (client_id, library_id, tags) VALUES (?1, ?2, ?3)
+         ON CONFLICT(client_id, library_id) DO UPDATE SET tags = excluded.tags",
+        params![client_id, library_id, serde_json::to_string(tags).unwrap_or_default()],
+    );
+}
+
+/// Tags sent before and not now, on the services `local` allows (a public
+/// tag repository is never edited).
+fn taken_back(
+    before: &std::collections::BTreeMap<String, Vec<String>>,
+    now: &std::collections::BTreeMap<String, Vec<String>>,
+    local: impl Fn(&str) -> bool,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out = std::collections::BTreeMap::new();
+    for (svc, list) in before {
+        if !local(svc) {
+            continue;
+        }
+        let keep = now.get(svc);
+        let gone: Vec<String> = list.iter().filter(|t| !keep.is_some_and(|k| k.contains(t))).cloned().collect();
+        if !gone.is_empty() {
+            out.insert(svc.clone(), gone);
+        }
+    }
+    out
+}
+
 /// The post's text as a note, named after its service ("patreon post"),
 /// and its embed as `embed description`.
 fn notes_for(service: &str, post: Option<&Post>) -> serde_json::Map<String, Value> {
@@ -1494,6 +1536,16 @@ async fn send_one(
     );
     tags.extend(extra.tags.iter().cloned());
     tags.extend(own.extra_tags.iter().map(|t| ("extra", t.clone())));
+    // The post's own tags as the site gives them: what a file sent before
+    // tag rules were tracked has.
+    let site_tags: Vec<(&'static str, String)> = tags.iter().filter(|(k, _)| *k == "post tags").cloned().collect();
+    // The tag rules' tags; post tags a line replaced aren't sent.
+    if let Some(s) = site {
+        let auto = core.stored_auto_tags(s, &row.service, &row.creator_id, &row.post_id);
+        let gone: HashSet<String> = auto.replaced.iter().filter_map(|t| clean_tag(&t.replace(':', " "))).collect();
+        tags.retain(|(k, t)| !(*k == "post tags" && gone.contains(t)));
+        tags.extend(auto.for_file(&row.url).into_iter().map(|t| ("tag rules", t)));
+    }
     // Versions a file rule paired (twin and pair lines): each file is
     // tagged with its word, and the two are alternates in Hydrus.
     let twins = post.as_ref().map(|p| file_twins(core, p, row)).unwrap_or_default();
@@ -1506,6 +1558,12 @@ async fn send_one(
     // and rules; the default config's tag service is `tag_service`.
     let known_services = core.hydrus.services(&c.id);
     let mut by_service: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    // Those of the kinds that can change under a file (tag rules, post
+    // tags), to take back the ones no longer given.
+    let changing: Vec<(&'static str, String)> =
+        tags.iter().filter(|(k, _)| matches!(*k, "tag rules" | "post tags")).cloned().collect();
+    let mut tracked: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut untracked: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for cfg in &configs {
         let cfg_service = if cfg.tag_service == c.tag_service {
             tag_service.to_string()
@@ -1526,8 +1584,26 @@ async fn send_one(
                 }
             }
         }
+        for (into, from) in [(&mut tracked, &changing), (&mut untracked, &site_tags)] {
+            for (svc, list) in route_tags(cfg, &known_services, &default_service, from) {
+                let into = into.entry(svc).or_default();
+                for t in list {
+                    if !into.contains(&t) {
+                        into.push(t);
+                    }
+                }
+            }
+        }
     }
+    let before = sent_tags(core, &c.id, row.id).unwrap_or(untracked);
     api.add_tags(sha, &by_service).await?;
+    let gone = taken_back(&before, &tracked, |key| {
+        key == MY_TAGS || known_services.iter().any(|s| s.key == key && s.tag_service && !s.tag_repository)
+    });
+    if !gone.is_empty() {
+        api.remove_tags(sha, &gone).await?;
+    }
+    save_sent_tags(core, &c.id, row.id, &tracked);
     if !session.no_relationships {
         for (_, other) in &twins {
             let Some(other_sha) = other else { continue };
@@ -2940,6 +3016,17 @@ mod tests {
         assert_eq!(page_from_name("0.jpg"), None);
         assert_eq!(page_from_name("12345.jpg"), None);
         assert_eq!(page_from_name("artwork.png"), None);
+    }
+
+    #[test]
+    fn renamed_rule_tags_are_taken_back_on_local_services_only() {
+        let m = |v: &[(&str, &[&str])]| -> std::collections::BTreeMap<String, Vec<String>> {
+            v.iter().map(|(k, t)| (k.to_string(), t.iter().map(|x| x.to_string()).collect())).collect()
+        };
+        let before = m(&[("local", &["character:nami", "cms"]), ("ptr", &["cms"])]);
+        let now = m(&[("local", &["character:nami robin"]), ("ptr", &[])]);
+        let gone = taken_back(&before, &now, |k| k == "local");
+        assert_eq!(gone, m(&[("local", &["character:nami", "cms"])]));
     }
 
     #[test]

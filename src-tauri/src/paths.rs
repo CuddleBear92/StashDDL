@@ -254,6 +254,7 @@ pub(crate) mod tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             versions: Vec::new(),
+            auto_tags: None,
             embed: None,
             revisions: Vec::new(),
         }

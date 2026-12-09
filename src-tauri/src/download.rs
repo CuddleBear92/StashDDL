@@ -2060,6 +2060,7 @@ mod flaky_server_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             versions: Vec::new(),
+            auto_tags: None,
             embed: None,
             revisions: Vec::new(),
         };
@@ -2145,6 +2146,7 @@ mod flaky_server_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             versions: Vec::new(),
+            auto_tags: None,
             embed: None,
             revisions: Vec::new(),
         };
@@ -2240,6 +2242,7 @@ mod flaky_server_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             versions: Vec::new(),
+            auto_tags: None,
             embed: None,
             revisions: Vec::new(),
         };
@@ -2367,6 +2370,7 @@ mod library_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             versions: Vec::new(),
+            auto_tags: None,
             embed: None,
             revisions: Vec::new(),
         }
@@ -3051,6 +3055,7 @@ mod fallback_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             versions: Vec::new(),
+            auto_tags: None,
             embed: None,
             revisions: Vec::new(),
         };

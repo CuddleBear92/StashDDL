@@ -319,6 +319,29 @@ CREATE TABLE IF NOT EXISTS creator_filters (
     PRIMARY KEY (site, service, creator_id)
 ) WITHOUT ROWID;
 
+-- Tag rules (see autotags.rs): the lines of a creator (saved on each linked
+-- site), or the global lines (site, service and creator_id empty).
+CREATE TABLE IF NOT EXISTS tag_lines (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    lines      TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (site, service, creator_id)
+) WITHOUT ROWID;
+
+-- The tags the tag rules gave each post (AutoTags as JSON), with the
+-- version of the lines that gave them.
+CREATE TABLE IF NOT EXISTS post_auto_tags (
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    version    TEXT NOT NULL,
+    data       TEXT NOT NULL,
+    PRIMARY KEY (site, service, creator_id, post_id)
+) WITHOUT ROWID;
+
 -- Hosts of external links in posts that can't be downloaded from (yet),
 -- logged so they can be reported. Posts are kept by id only, up to a few
 -- hundred per host.
@@ -390,6 +413,15 @@ CREATE TABLE IF NOT EXISTS hydrus_sync (
     updated_at      INTEGER NOT NULL,
     PRIMARY KEY (client_id, library_id)
 );
+
+-- Hydrus Network: tags of the kinds that can be taken back (tag rules,
+-- post tags) as last sent for a library file, {service key: [tag]}.
+CREATE TABLE IF NOT EXISTS hydrus_sent_tags (
+    client_id  TEXT NOT NULL,
+    library_id INTEGER NOT NULL,
+    tags       TEXT NOT NULL,
+    PRIMARY KEY (client_id, library_id)
+) WITHOUT ROWID;
 
 -- Hydrus Network: which folder holds each storage prefix (`f3a` -> prefix
 -- "3a"), so files can be read straight from disk without the API.

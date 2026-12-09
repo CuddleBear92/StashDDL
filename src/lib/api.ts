@@ -85,6 +85,48 @@ export interface Post {
   embed?: PostEmbed | null;
   /** Earlier versions, each with only what the current version lacks. */
   revisions?: Revision[];
+  /** The tags your tag rules give the post and its files. */
+  autoTags?: AutoTags;
+}
+
+/** A tag rule line: a word (or expression) and where to look for it. */
+export interface TagLine {
+  text: string;
+  regex: boolean;
+  title: boolean;
+  filename: boolean;
+  description: boolean;
+  /** The post's own tags (a matched one is replaced by this line's tag). */
+  tags: boolean;
+  /** The tag it gives, e.g. character:nami. */
+  tag: string;
+}
+
+export interface AutoTags {
+  /** Tags for every file of the post. */
+  post: string[];
+  /** Tags for one file only, by the file's link. */
+  files: Record<string, string[]>;
+  /** The post's own tags that lines replaced. */
+  replaced: string[];
+}
+
+export interface TagPreviewPost {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  postTitle: string;
+  published: number;
+  tags: AutoTags;
+  fileNames: Record<string, string>;
+}
+
+export interface TagPreview {
+  lineCounts: number[];
+  postsScanned: number;
+  taggedPosts: number;
+  posts: TagPreviewPost[];
 }
 
 export interface Revision {
@@ -1240,6 +1282,11 @@ export const api = {
   filterPreview: (r: Ref, rules: FileRule[], gifs: boolean, redgifs: boolean) =>
     invoke<FilterPreview>("filter_preview", { ...r, rules, gifs, redgifs }),
   setCreatorFilter: (r: Ref, rules: FileRule[]) => invoke<FilterResult>("set_creator_filter", { ...r, rules }),
+  /** Tag rules of a creator, or the global ones (no creator). */
+  tagLines: (r: Ref | null) => invoke<TagLine[]>("tag_lines", { ...(r ?? {}) }),
+  /** Save them; returns how many posts' tags changed. */
+  setTagLines: (r: Ref | null, lines: TagLine[]) => invoke<number>("set_tag_lines", { ...(r ?? {}), lines }),
+  tagPreview: (r: Ref | null, lines: TagLine[]) => invoke<TagPreview>("tag_preview", { ...(r ?? {}), lines }),
   deleteFilteredFiles: (r: Ref, rules: FileRule[], gifs: boolean, redgifs: boolean) =>
     invoke<FilterResult>("delete_filtered_files", { ...r, rules, gifs, redgifs }),
   openLink: (url: string, prefer: SiteId | null) =>

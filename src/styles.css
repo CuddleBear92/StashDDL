@@ -480,6 +480,9 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 /* A filter that is narrowing the list. */
 select.active-filter, input.active-filter { border-color: var(--accent); }
 .tag-input { width: 160px; }
+.auto-tag { border-color: var(--accent); }
+.auto-tag.file { border-style: dashed; }
+.tag-line .tag-input { flex: 0 1 200px; }
 a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-color: var(--accent); color: var(--accent-2); }
 
 /* One file from several sources (the site and MEGA...): "Merged" and each source's icon. */

@@ -9,7 +9,7 @@ import { useOverlayClose } from "../lib/overlay";
 import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type TwinPair } from "../lib/api";
+import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type TwinPair } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDuration, localSrc, remote, thumbSrc } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
@@ -1025,6 +1025,7 @@ export function PostPage() {
               ))}
             </div>
           )}
+          {p.autoTags && <AutoTagRow tags={p.autoTags} files={p.files} />}
         </>
       )}
       {p && viewing != null && (
@@ -1292,6 +1293,29 @@ function Archives({
         </div>
         );
       })}
+    </div>
+  );
+}
+
+/** The tags the tag rules give the post (and single files of it). */
+function AutoTagRow({ tags, files }: { tags: AutoTags; files: MediaFile[] }) {
+  const name = (url: string) => files.find((f) => f.url === url)?.name ?? "one file";
+  const perFile = Object.entries(tags.files);
+  if (!tags.post.length && !perFile.length) return null;
+  return (
+    <div className="tags auto-tags" title="From your tag rules (saved apart from the post's own tags)">
+      {tags.post.map((t) => (
+        <span key={t} className="badge auto-tag">
+          {t}
+        </span>
+      ))}
+      {perFile.map(([url, ts]) =>
+        ts.map((t) => (
+          <span key={url + t} className="badge auto-tag file" title={`Only ${name(url)}`}>
+            {t} · {name(url)}
+          </span>
+        )),
+      )}
     </div>
   );
 }

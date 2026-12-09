@@ -1739,6 +1739,7 @@ impl Core {
         self.add_post_extras(&mut p).await;
         p.skipped = self.skip_list(&p);
         p.versions = self.file_rules_of(&p).pairs;
+        p.auto_tags = Some(self.auto_tags(&p)).filter(|t| !t.is_empty());
         // Files found on other hosts count towards an already-downloaded
         // post (so it shows as incomplete until they're downloaded too);
         // skipped files don't.
@@ -3390,6 +3391,9 @@ impl Core {
             .to_string_lossy()
             .into_owned();
         let skip = self.skip_list(post);
+        // Tagged now, from what's stored (a few ms), so the tags are there
+        // when its files are.
+        let _ = self.auto_tags(post);
         // A lower version of a post whose better version is downloaded:
         // nothing of it is wanted, not even its folder.
         if only.is_none()
@@ -4736,6 +4740,7 @@ impl Core {
                     passwords: Vec::new(),
                     skipped: Vec::new(),
                     versions: Vec::new(),
+                    auto_tags: None,
                     embed: None,
                     revisions: Vec::new(),
                 });
@@ -4897,6 +4902,7 @@ impl Core {
                     passwords: Vec::new(),
                     skipped: Vec::new(),
                     versions: Vec::new(),
+                    auto_tags: None,
                     embed: None,
                     revisions: Vec::new(),
                 },
@@ -6383,6 +6389,7 @@ mod favorites_tests {
             passwords: Vec::new(),
             skipped: Vec::new(),
             versions: Vec::new(),
+            auto_tags: None,
             embed: None,
             revisions: Vec::new(),
         }

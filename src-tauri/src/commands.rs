@@ -223,6 +223,61 @@ pub async fn filter_preview(
     .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
+/// Tag rules: the creator's lines, or with no creator the global ones.
+#[tauri::command]
+pub fn tag_lines(
+    core: S<'_>,
+    site_id: Option<String>,
+    service: Option<String>,
+    creator_id: Option<String>,
+) -> Result<Vec<crate::autotags::TagLine>> {
+    match (site_id, service, creator_id) {
+        (Some(s), Some(sv), Some(id)) => core.creator_tag_lines(site(&s)?, &sv, &id),
+        _ => core.global_tag_lines(),
+    }
+}
+
+#[tauri::command]
+pub async fn set_tag_lines(
+    core: S<'_>,
+    site_id: Option<String>,
+    service: Option<String>,
+    creator_id: Option<String>,
+    lines: Vec<crate::autotags::TagLine>,
+) -> Result<usize> {
+    let core = core.inner().clone();
+    let who = match (site_id, service, creator_id) {
+        (Some(s), Some(sv), Some(id)) => Some((site(&s)?, sv, id)),
+        _ => None,
+    };
+    // Every stored post may be tagged again: off the async threads.
+    tauri::async_runtime::spawn_blocking(move || {
+        core.set_tag_lines(who.as_ref().map(|(s, sv, id)| (*s, sv.as_str(), id.as_str())), &lines)
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn tag_preview(
+    core: S<'_>,
+    site_id: Option<String>,
+    service: Option<String>,
+    creator_id: Option<String>,
+    lines: Vec<crate::autotags::TagLine>,
+) -> Result<crate::autotags::TagPreview> {
+    let core = core.inner().clone();
+    let who = match (site_id, service, creator_id) {
+        (Some(s), Some(sv), Some(id)) => Some((site(&s)?, sv, id)),
+        _ => None,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        core.tag_preview(who.as_ref().map(|(s, sv, id)| (*s, sv.as_str(), id.as_str())), &lines)
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
 #[tauri::command]
 pub fn set_creator_filter(
     core: S<'_>,

@@ -82,6 +82,12 @@ pub struct Compiled {
     group: usize,
 }
 
+impl Compiled {
+    pub fn is_match(&self, s: &str) -> bool {
+        self.re.is_match(s)
+    }
+}
+
 impl FileRule {
     pub fn compile(&self) -> Result<Compiled> {
         let t = self.text.trim();

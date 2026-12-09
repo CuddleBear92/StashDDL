@@ -527,6 +527,9 @@ impl Core {
         // Rules apply to the files of all the copies together.
         m.post.skipped = self.skip_list(&m.post);
         m.post.versions = self.file_rules_of(&m.post).pairs;
+        // Worked out for the merged files (each copy keeps its own stored).
+        let (lines, _) = self.lines_for(m.post.site, &m.post.service, &m.post.creator_id);
+        m.post.auto_tags = Some(crate::autotags::tag_post(&lines, &m.post, None)).filter(|t| !t.is_empty());
         Ok(m)
     }
 
@@ -1120,6 +1123,7 @@ mod tests {
             passwords: vec![],
             skipped: vec![],
             versions: Vec::new(),
+            auto_tags: None,
             embed: None,
             revisions: vec![],
         }

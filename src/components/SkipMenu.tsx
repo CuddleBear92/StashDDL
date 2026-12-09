@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 
 /**
  * "Rules ▾": what downloads of this creator skip or keep. Opens the file
- * rules (by name, with the built-in preview GIF and RedGifs skips) and the
- * versions rule, each as its own panel.
+ * rules (by name, with the built-in preview GIF and RedGifs skips), the
+ * versions rule and the tag rules, each as its own panel.
  */
 export function SkipMenu({
   builtIn,
@@ -13,6 +13,9 @@ export function SkipMenu({
   versions,
   versionsOpen,
   onVersions,
+  tags,
+  tagsOpen,
+  onTags,
 }: {
   /** How many built-in skips are on (preview GIFs, RedGifs copies). */
   builtIn: number;
@@ -24,6 +27,10 @@ export function SkipMenu({
   versions: string | null;
   versionsOpen: boolean;
   onVersions: () => void;
+  /** The creator's tag rules as text, if any are saved. */
+  tags: string | null;
+  tagsOpen: boolean;
+  onTags: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -38,7 +45,7 @@ export function SkipMenu({
       document.removeEventListener("keydown", esc);
     };
   }, [open]);
-  const count = builtIn + (filter ? 1 : 0) + (versions ? 1 : 0);
+  const count = builtIn + (filter ? 1 : 0) + (versions ? 1 : 0) + (tags ? 1 : 0);
   return (
     <div className="popover-anchor" ref={box}>
       <button
@@ -83,6 +90,21 @@ export function SkipMenu({
             </strong>
             <span className="muted small">
               {versions ?? "Posts made several times (per tier, HD/SD): download only the best"}
+            </span>
+          </button>
+          <button
+            className={`rule-choice${tagsOpen ? " open" : ""}`}
+            onClick={() => {
+              onTags();
+              setOpen(false);
+            }}
+          >
+            <strong>
+              {tagsOpen ? "Hide tag rules" : "Tag rules"}
+              {tags ? " ✓" : ""}
+            </strong>
+            <span className="muted small">
+              {tags ?? "Tag posts and files by a word in their title, file names, description or tags (characters, series)"}
             </span>
           </button>
         </div>

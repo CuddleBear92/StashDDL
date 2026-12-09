@@ -1,3 +1,4 @@
+import { TagRulesPanel } from "../components/TagRulesPanel";
 import { useEffect, useState } from "react";
 import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -291,6 +292,8 @@ export function SettingsPage() {
           Also download files only earlier versions of a post had (into the post folder's “Earlier versions”)
         </label>
       </section>
+
+      <TagRulesPanel />
 
       <section className="card">
         <h2>Downloads &amp; sync</h2>
