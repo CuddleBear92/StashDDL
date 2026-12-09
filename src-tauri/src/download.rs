@@ -565,7 +565,26 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                     core.emit_health();
                 }
             }
-            if outage && attempts < MAX_OUTAGE_ATTEMPTS {
+            // A MEGA file that's still online is always waited for: its
+            // errors are quota and busy answers, or connections MEGA drops
+            // when the quota runs out. It never fails over to another
+            // version or a RedGifs copy; only a removed file fails.
+            let mega_wait = crate::external::detect(&job.url) == Some(crate::external::Host::Mega)
+                && !crate::external::mega_gone(&e);
+            if mega_wait {
+                let delay = (60 * 2i64.pow((attempts as u32 - 1).min(6))).min(3600); // 1m … 1h
+                conn.execute(
+                    "UPDATE downloads SET status = 'queued', error = ?2, attempts = ?3, next_attempt_at = ?4, updated_at = ?5
+                     WHERE id = ?1",
+                    params![
+                        job.id,
+                        format!("{e} MEGA files are waited for until they download; trying again automatically."),
+                        attempts,
+                        now() + delay,
+                        now()
+                    ],
+                )?;
+            } else if outage && attempts < MAX_OUTAGE_ATTEMPTS {
                 // Keep it queued and check back every so often; it resumes by
                 // itself once the servers are back. With a copy on another
                 // site, that one is used right away.

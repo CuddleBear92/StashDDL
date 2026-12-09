@@ -76,6 +76,11 @@ a location you choose.
     new limit as soon as it's saved.
   - Resume via HTTP Range, `.part` files, sha256 verification when the site provides a hash, and
     retries with backoff.
+  - MEGA files are waited for, however long that takes: quota and busy answers, and connections
+    MEGA drops when the quota runs out, never fail a file (it retries, up to an hour apart, and a
+    used-up quota holds every MEGA download until it's back). Only a file MEGA says is removed or
+    taken down fails, so another version or a RedGifs copy never stands in for one that's still
+    online. MEGA files that failed earlier for a passing reason go back in the queue at startup.
   - Per-file pause, resume and remove, plus pause-all, and clearing finished, failed or all entries.
 - **File rules** (per creator, *Rules ▾ → File rules*): ranked lines that skip or keep files by a
   word in their name, like a blacklist and whitelist in one list; the first line that matches a file

@@ -163,6 +163,16 @@ impl Db {
             "UPDATE downloads SET status = 'queued' WHERE status = 'active'",
             [],
         )?;
+        // MEGA files that failed for a passing reason (quota, busy, dropped
+        // connections) are waited for now: back in the queue.
+        conn.execute(
+            "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0
+             WHERE status = 'failed' AND url LIKE 'https://mega.nz/%'
+               AND COALESCE(error, '') NOT LIKE '%file was removed%'
+               AND COALESCE(error, '') NOT LIKE '%taken down or blocked%'
+               AND COALESCE(error, '') NOT LIKE '%not found%'",
+            [],
+        )?;
         Ok(())
     }
 

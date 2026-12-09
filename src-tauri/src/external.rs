@@ -1763,6 +1763,18 @@ async fn mega_picture_inner(http: &Http, link: &str) -> Result<Option<Vec<u8>>> 
     }
 }
 
+/// MEGA says the file is gone for good (removed, taken down, blocked, or
+/// the link doesn't exist), as opposed to quota and busy answers that pass.
+pub fn mega_gone(e: &Error) -> bool {
+    match e {
+        Error::NotFound | Error::Api { status: 404 | 410, .. } => true,
+        _ => {
+            let m = e.to_string();
+            m.contains("MEGA: the file was removed") || m.contains("MEGA: the file was taken down or blocked")
+        }
+    }
+}
+
 fn mega_code(code: i64) -> String {
     match code {
         -3 => "MEGA is busy; try again shortly".into(),
@@ -1778,6 +1790,17 @@ fn mega_code(code: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_removed_mega_file_is_gone() {
+        use crate::error::Error;
+        assert!(super::mega_gone(&Error::other(super::mega_code(-9))));
+        assert!(super::mega_gone(&Error::other(super::mega_code(-11))));
+        assert!(super::mega_gone(&Error::NotFound));
+        assert!(!super::mega_gone(&Error::other(super::mega_code(-18))));
+        assert!(!super::mega_gone(&Error::other(super::mega_code(-3))));
+        assert!(!super::mega_gone(&Error::Unreachable("connection reset".into())));
+    }
+
     #[test]
     fn finds_links_glued_to_text() {
         let l = super::find_links(
