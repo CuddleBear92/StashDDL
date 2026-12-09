@@ -383,10 +383,24 @@ fn twin_lost(post: &Post, url: &str, failed: &[String]) -> bool {
     let Some(name) = post.files.iter().find(|f| f.url == url).map(|f| f.name.to_lowercase()) else {
         return true;
     };
-    !post
+    if post
         .files
         .iter()
         .any(|f| f.url != url && f.name.to_lowercase() == name && !failed.contains(&f.url))
+    {
+        return false;
+    }
+    // The same link text: "(White)" on MEGA failed, "(White)" on RedGifs
+    // is still there (its name is made up, so only the text says so).
+    let texts = crate::external::link_texts(post.html.as_deref().unwrap_or(""), true);
+    let Some(text) = texts.get(url).map(|t| t.to_lowercase()) else {
+        return true;
+    };
+    !post.files.iter().any(|f| {
+        f.url != url
+            && !failed.contains(&f.url)
+            && texts.get(&f.url).is_some_and(|t| t.to_lowercase() == text)
+    })
 }
 
 /// The start of why a preview GIF of a post was skipped.
@@ -6257,6 +6271,35 @@ mod favorites_tests {
         assert_eq!(order(&core), want);
         drop(core);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_twin_with_a_copy_under_the_same_link_text_is_not_lost() {
+        use crate::sites::{MediaFile, MediaKind};
+        let file = |url: &str, name: &str| MediaFile {
+            kind: MediaKind::Video,
+            url: url.into(),
+            alternates: vec![],
+            name: name.into(),
+            thumb_url: None,
+            thumbhash: None,
+            sha256: None,
+            md5: None,
+            uploaded: None,
+            size: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+        };
+        let mega = "https://mega.nz/file/xedSyKrL#k";
+        let rg = "https://www.redgifs.com/watch/pointlessyouthfulhorseshoecrab";
+        let mut p = post("91231964", "D.Va", 0);
+        p.html = Some(format!(r#"<a href="{rg}">(White)</a> <a href="{mega}">(White)</a>"#));
+        p.files = vec![file(mega, "Dva (White).mp4"), file(rg, "PointlessYouthfulHorseshoecrab.mp4")];
+        // MEGA's white failed, RedGifs' "(White)" is still there.
+        assert!(!super::twin_lost(&p, mega, &[mega.to_string()]));
+        // Both failed: lost.
+        assert!(super::twin_lost(&p, mega, &[mega.to_string(), rg.to_string()]));
     }
 
     #[test]

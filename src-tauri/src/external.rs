@@ -401,12 +401,18 @@ static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").unwrap());
 /// often the file's real name or what it is ("Alt 4K"), which a file
 /// filter can match on.
 pub fn link_labels(html: &str) -> std::collections::HashMap<String, String> {
+    link_texts(html, false)
+}
+
+/// The text of the post's links to files, by link: only for hosts that
+/// make names up, or (`all`) for every file host.
+pub fn link_texts(html: &str, all: bool) -> std::collections::HashMap<String, String> {
     let mut out = std::collections::HashMap::new();
     for c in ANCHOR.captures_iter(html) {
         let Some(link) = canonical(&c[1]) else {
             continue;
         };
-        if !detect(&link).is_some_and(|h| h.generated_names()) {
+        if !all && !detect(&link).is_some_and(|h| h.generated_names()) {
             continue;
         }
         let text = html_unescape(&TAG.replace_all(&c[2], " "))

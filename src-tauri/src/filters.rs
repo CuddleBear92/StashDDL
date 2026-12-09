@@ -260,6 +260,25 @@ pub fn judge(
                             })
                         })
                         .flatten();
+                    // Links whose text is only the word ("(Black)" next
+                    // to "(White)", files with made-up names): the nearest
+                    // link whose text is one other word.
+                    let one_word = |l: &str| {
+                        let w: Vec<&str> =
+                            l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+                        (w.len() == 1).then(|| w[0].to_string())
+                    };
+                    let found = found.or_else(|| {
+                        if !key.is_empty() {
+                            return None;
+                        }
+                        label.as_deref().and_then(one_word)?;
+                        (0..files.len())
+                            .filter(|&j| j != i && hits[j][r].is_none())
+                            .filter_map(|j| Some((j, one_word(files[j].1?)?)))
+                            .min_by_key(|(j, _)| j.abs_diff(i))
+                            .map(|(j, w)| (j, Some(w)))
+                    });
                     let Some((j, w)) = found else { continue };
                     twin = Some(files[j].0.to_string());
                     twin_at = Some(j);
@@ -977,6 +996,28 @@ mod tests {
             run(&r, &["pinup orc.png", "pinup human.png", "orc sketch.png"]),
             vec![Some((0, false)), Some((1, true)), None]
         );
+    }
+
+    #[test]
+    fn links_named_only_by_their_word_pair_up() {
+        // Patreon 8998275 post 91231964: RedGifs links (made-up names)
+        // whose text is just "(White)" or "(Black)".
+        let rules = compile_all(&[rule(false, "black", true)]).unwrap();
+        let (w, b) = ("(White)".to_string(), "(Black)".to_string());
+        let files: Vec<(&str, Option<&String>)> = vec![
+            ("PointlessYouthfulHorseshoecrab.mp4", Some(&w)),
+            ("SnarlingLeafyAntelope.mp4", Some(&b)),
+            ("SpanishFlusteredPhoenix.mp4", Some(&w)),
+            ("UnacceptableFruitfulFlea.mp4", Some(&b)),
+        ];
+        let v = judge(&rules, &files);
+        assert!(v[0].is_none() && v[2].is_none());
+        assert_eq!(v[1].as_ref().unwrap().twin_at, Some(0));
+        assert_eq!(v[3].as_ref().unwrap().twin_at, Some(2));
+        assert_eq!(v[3].as_ref().unwrap().twin_word.as_deref(), Some("White"));
+        // A lone "(Black)" link stays.
+        let v = judge(&rules, &files[1..2]);
+        assert!(v[0].is_none());
     }
 
     #[test]
