@@ -469,6 +469,8 @@ fn plausible_marker(seg: &[String]) -> bool {
 /// recurs. `known` are rules saved for other creators.
 fn detect(items: &[Item], known: &[VersionRule]) -> Option<VersionRule> {
     const WINDOW: i64 = DEFAULT_WINDOW_HOURS * 3600;
+    // Titles that may share a post's name and differ only by markers.
+    const MAX_ALIKE: usize = 8;
     let mut sorted: Vec<(i64, Vec<String>, Vec<String>)> = items
         .iter()
         .map(|it| {
@@ -480,6 +482,8 @@ fn detect(items: &[Item], known: &[VersionRule]) -> Option<VersionRule> {
     sorted.sort_by_key(|x| x.0);
     // marker (lowercase) → (as written, posts it marks)
     let mut found: HashMap<String, (String, HashSet<usize>)> = HashMap::new();
+    // (start, end) a pair shares → how many titles have that start and end
+    let mut shapes: HashMap<(Vec<String>, Vec<String>), usize> = HashMap::new();
     // pair of markers → the titles (without them) they were seen on
     let mut edges: HashMap<(String, String), HashSet<String>> = HashMap::new();
     for i in 0..sorted.len() {
@@ -505,6 +509,21 @@ fn detect(items: &[Item], known: &[VersionRule]) -> Option<VersionRule> {
             let (ma, mb) = (&a[p..a.len() - s], &b[p..b.len() - s]);
             // The shared part must be the bulk of the title.
             if (p + s) * 2 < ma.len().max(mb.len()) || !plausible_marker(ma) || !plausible_marker(mb) {
+                continue;
+            }
+            // The shared part must name one post: when many titles have
+            // it ("… for G8F", "… Morphs for G8F"), it's the creator's
+            // boilerplate and the differing words are the subjects.
+            let shape = (a[..p].to_vec(), a[a.len() - s..].to_vec());
+            let alike = *shapes.entry(shape).or_insert_with_key(|(pre, suf)| {
+                sorted
+                    .iter()
+                    .filter(|(_, t, _)| {
+                        t.len() >= pre.len() + suf.len() && t.starts_with(pre) && t.ends_with(suf)
+                    })
+                    .count()
+            });
+            if alike > MAX_ALIKE {
                 continue;
             }
             let (ka, kb) = (ma.join(" "), mb.join(" "));
@@ -1971,6 +1990,34 @@ mod tests {
         let mut skipped: Vec<usize> = lower.keys().copied().collect();
         skipped.sort();
         assert_eq!(skipped, vec![0, 3]);
+    }
+
+    #[test]
+    fn names_before_the_same_words_are_not_markers() {
+        // Dazzworks3d: a few releases a week, each "<name> for G8F" and
+        // "<name> Morphs for G8F": the names aren't versions.
+        let names = [
+            "CoD Laura Croft", "DBH Rose Chapman", "FN Remedy", "MR Undead Queen", "SF6 AKI", "FN Hela",
+            "SF6 Viper", "TK8 Steve Fox", "FN Rumi", "MR Mantis",
+        ];
+        let mut items = Vec::new();
+        for (i, n) in names.iter().enumerate() {
+            let h = i as i64 * 30;
+            items.push(item(&format!("{i}a"), &format!("{n} for G8F"), h));
+            items.push(item(&format!("{i}b"), &format!("{n} Morphs for G8F"), h + 10));
+        }
+        // "Morphs" is a version word here (the plain title is the full
+        // release); the names never are.
+        let got = detect(&items, &[]).map(|r| r.markers);
+        assert_eq!(got, Some(vec!["".to_string(), "Morphs".to_string()]));
+        // Real versions among them are still found.
+        for (i, n) in ["Beach Day", "Gym Night"].iter().enumerate() {
+            let h = 1000 + i as i64 * 200;
+            items.push(item(&format!("v{i}h"), &format!("{n} (HD)"), h));
+            items.push(item(&format!("v{i}s"), &format!("{n} (SD)"), h + 1));
+        }
+        let got = detect(&items, &[]).map(|r| r.markers).unwrap();
+        assert!(!got.iter().any(|m| names.iter().any(|n| n.eq_ignore_ascii_case(m))), "{got:?}");
     }
 
     #[test]
