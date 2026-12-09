@@ -231,7 +231,12 @@ a location you choose.
   sites without the post are dimmed). Files with the same hash or the same link show once, from the
   first site in Settings' order. The title, text and tags come from the copy updated last. *Download*
   fetches the post from each site in that order, so each file comes once, from the first site that
-  has it. From a merged creator page, Older/Newer move through the merged list.
+  has it. From a merged creator page, Older/Newer move through the merged list. The other sites' copies come
+  from what's stored where they can (a followed creator's post list, a copy read in the last 6 hours),
+  so a merged post opens without asking every site again.
+- **Downloaded posts open from what's saved**: the post page shows a downloaded (or queued) post from
+  its stored copy straight away; when that copy is over 6 hours old, the site is read again in the
+  background, so an edit shows the next time the post opens.
 - **Sidebar**: the arrow on *All sites* folds the site list away (the open site stays shown).
 - **Tags**: a creator page has a dropdown of that creator's tags (with post counts) that narrows
   the current search, and tags on a post page open the creator filtered by that tag. The Posts page

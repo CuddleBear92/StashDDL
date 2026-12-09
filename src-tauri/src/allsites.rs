@@ -48,6 +48,10 @@ pub struct MergedPost {
 /// Where each site's feed is up to; sites missing from it have no more.
 pub type FeedCursor = HashMap<SiteId, i64>;
 
+/// How long a post's stored copies are used by the merged post page
+/// before the sites are asked again (downloaded posts: always).
+const COPY_FRESH: i64 = crate::core::STORED_POST_REFRESH;
+
 /// The page size every site pages creator posts in.
 const PAGE_STEP: i64 = 50;
 
@@ -297,11 +301,14 @@ pub struct MergedPostDetail {
 fn merge_post_copies(frame: SiteId, found: Vec<(SiteId, String, Post)>) -> Option<MergedPostDetail> {
     let fi = found.iter().position(|(s, _, _)| *s == frame).unwrap_or(0);
     // The copy updated last speaks for the post (title, text, tags); the
-    // first in order on a tie.
+    // first in order on a tie. A copy from a post list (text maybe
+    // shortened) only when no full one is there.
     let ti = found
         .iter()
         .enumerate()
-        .max_by(|(i, a), (j, b)| a.2.added.cmp(&b.2.added).then(j.cmp(i)))
+        .max_by(|(i, a), (j, b)| {
+            (a.2.is_detail, a.2.added).cmp(&(b.2.is_detail, b.2.added)).then(j.cmp(i))
+        })
         .map(|(i, _)| i)?;
     let mut post = found.get(fi)?.2.clone();
     let text = &found[ti].2;
@@ -441,15 +448,21 @@ impl Core {
     /// `MergedPostDetail`). Sites without the post are left out; it fails
     /// only when none has it.
     pub async fn merged_post(
-        &self,
+        self: &Arc<Self>,
         site: SiteId,
         service: &str,
         creator_id: &str,
         post_id: &str,
     ) -> Result<MergedPostDetail> {
         let copies = self.creator_copies(site, service, creator_id);
+        // Stored copies are used where they'll do (downloaded posts always,
+        // others for a while); the other sites' copies may come from a
+        // followed creator's stored post list too.
         let fetches = copies.iter().map(|(s, cid)| async move {
-            (*s, cid.clone(), self.post(*s, service, cid, post_id).await)
+            let r = self
+                .post_cached_first(*s, service, cid, post_id, COPY_FRESH, *s != site)
+                .await;
+            (*s, cid.clone(), r)
         });
         let mut found = Vec::new();
         let mut first_err = None;

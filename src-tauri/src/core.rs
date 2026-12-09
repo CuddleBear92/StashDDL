@@ -34,6 +34,9 @@ pub type Rt = tauri::test::MockRuntime;
 const INDEX_MAX_AGE: i64 = 24 * 3600;
 /// A finished page-by-page creator list (cum.st) catches up this often.
 const PAGED_CATCH_UP_EVERY: i64 = 3600;
+/// A post opened from its stored copy is read again from the site in the
+/// background when the copy is older than this.
+pub(crate) const STORED_POST_REFRESH: i64 = 6 * 3600;
 /// A first pass that stopped (app closed, network down) resumes after this.
 const PAGED_RETRY_AFTER: i64 = 15 * 60;
 /// Catch-up pages read at the quicker pace before slowing down.
@@ -1583,7 +1586,7 @@ impl Core {
                 onlyhaven::post(&self.http, site, service, creator_id, post_id).await
             }
         };
-        let mut p = match fetched {
+        let p = match fetched {
             Ok(mut p) => {
                 self.keep_revisions(&mut p);
                 self.store_posts(std::slice::from_ref(&p))?;
@@ -1594,6 +1597,91 @@ impl Core {
                 .cached_post(site, service, creator_id, post_id)?
                 .ok_or(e)?,
         };
+        self.finish_post(p).await
+    }
+
+    /// A post the page can use without asking the site, if the stored copy
+    /// will do: a full copy of a downloaded (or queued) post always (all of
+    /// it is saved anyway), else one fetched within `fresh` seconds. With
+    /// `list_ok`, the copy from a creator's stored post list also does
+    /// (files complete, text maybe shortened) when the list is kept up to
+    /// date (a followed or fully read creator) and was read within a day.
+    pub(crate) fn stored_post(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+        fresh: i64,
+        list_ok: bool,
+    ) -> Result<Option<(Post, i64)>> {
+        let row = self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT data, has_detail, fetched_at,
+                   EXISTS(SELECT 1 FROM library_posts l WHERE l.site = posts.site AND l.service = posts.service
+                            AND l.creator_id = posts.creator_id AND l.post_id = posts.id)
+                 FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
+                params![site.as_str(), service, creator_id, post_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)? != 0,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((data, detail, fetched, downloaded)) = row else {
+            return Ok(None);
+        };
+        let age = now() - fetched;
+        let ok = if detail {
+            downloaded || age < fresh
+        } else {
+            list_ok && age < 24 * 3600 && self.creator_sync(site, service, creator_id)?.is_some()
+        };
+        Ok(if ok { serde_json::from_str(&data).ok().map(|p| (p, age)) } else { None })
+    }
+
+    /// The post page's copy of a post: the stored one when it will do (see
+    /// `stored_post`), else fetched. A stored copy older than
+    /// `STORED_POST_REFRESH` is read again from the site in the background,
+    /// so an edit shows the next time the post opens.
+    pub async fn post_cached_first(
+        self: &Arc<Self>,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+        fresh: i64,
+        list_ok: bool,
+    ) -> Result<Post> {
+        match self.stored_post(site, service, creator_id, post_id, fresh, list_ok)? {
+            Some((p, age)) => {
+                if age > STORED_POST_REFRESH {
+                    let (core, service, cid, pid) =
+                        (self.clone(), service.to_string(), creator_id.to_string(), post_id.to_string());
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(e) = core.post(site, &service, &cid, &pid).await {
+                            log::info!("refreshing stored post {pid}: {e}");
+                        }
+                    });
+                }
+                self.finish_post(p).await
+            }
+            None => self.post(site, service, creator_id, post_id).await,
+        }
+    }
+
+    /// What every copy of a post gets before it's shown: the creator's name,
+    /// links' files, passwords, and the rules' skips and versions.
+    async fn finish_post(&self, mut p: Post) -> Result<Post> {
+        let (site, service, creator_id, post_id) =
+            (p.site, p.service.clone(), p.creator_id.clone(), p.id.clone());
+        let (service, creator_id, post_id) = (service.as_str(), creator_id.as_str(), post_id.as_str());
         if p.creator_name.is_none() {
             p.creator_name = self
                 .local_creator(site, service, creator_id)?

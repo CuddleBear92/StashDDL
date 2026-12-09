@@ -85,7 +85,7 @@ pub async fn get_merged_post(
     creator_id: String,
     post_id: String,
 ) -> Result<crate::allsites::MergedPostDetail> {
-    core.merged_post(site(&site_id)?, &service, &creator_id, &post_id)
+    core.inner().merged_post(site(&site_id)?, &service, &creator_id, &post_id)
         .await
 }
 
@@ -160,7 +160,10 @@ pub async fn get_post(
     creator_id: String,
     post_id: String,
 ) -> Result<Post> {
-    core.post(site(&site_id)?, &service, &creator_id, &post_id)
+    // A downloaded post opens from what's saved of it (and is read again in
+    // the background now and then); others are asked of the site.
+    core.inner()
+        .post_cached_first(site(&site_id)?, &service, &creator_id, &post_id, 0, false)
         .await
 }
 
