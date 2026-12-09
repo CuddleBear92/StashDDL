@@ -483,6 +483,10 @@ select.active-filter, input.active-filter { border-color: var(--accent); }
 .auto-tag { border-color: var(--accent); }
 .auto-tag.file { border-style: dashed; }
 .tag-line .tag-input { flex: 0 1 200px; }
+/* At most ~40% of the window, never under three lines. */
+.tag-lines-scroll { max-height: max(140px, 38vh); overflow-y: auto; padding-right: 2px; }
+.line-count { white-space: nowrap; font-size: 12px; color: var(--muted); }
+.line-count.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
 a.tag-link { text-decoration: none; color: inherit; } a.tag-link:hover { border-color: var(--accent); color: var(--accent-2); }
 
 /* One file from several sources (the site and MEGA...): "Merged" and each source's icon. */

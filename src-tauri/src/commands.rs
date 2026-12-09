@@ -283,6 +283,7 @@ pub async fn tag_preview(
     service: Option<String>,
     creator_id: Option<String>,
     lines: Vec<crate::autotags::TagLine>,
+    only: Option<usize>,
 ) -> Result<crate::autotags::TagPreview> {
     let core = core.inner().clone();
     let who = match (site_id, service, creator_id) {
@@ -290,7 +291,7 @@ pub async fn tag_preview(
         _ => None,
     };
     tauri::async_runtime::spawn_blocking(move || {
-        core.tag_preview(who.as_ref().map(|(s, sv, id)| (*s, sv.as_str(), id.as_str())), &lines)
+        core.tag_preview(who.as_ref().map(|(s, sv, id)| (*s, sv.as_str(), id.as_str())), &lines, only)
     })
     .await
     .map_err(|e| crate::error::Error::other(e.to_string()))?

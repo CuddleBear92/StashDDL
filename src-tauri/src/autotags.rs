@@ -387,8 +387,9 @@ impl Core {
 
     /// What `lines` (with the global lines after them, unless they are the
     /// global lines) would tag among a creator's stored posts, or among all
-    /// stored posts for the global lines.
-    pub fn tag_preview(&self, creator: Option<(SiteId, &str, &str)>, lines: &[TagLine]) -> Result<TagPreview> {
+    /// stored posts for the global lines. With `only`, the posts listed and
+    /// counted are those that line (an index into `lines`) tags.
+    pub fn tag_preview(&self, creator: Option<(SiteId, &str, &str)>, lines: &[TagLine], only: Option<usize>) -> Result<TagPreview> {
         let own = compile_lines(lines)?;
         let n_own = own.len();
         let mut all = own;
@@ -408,8 +409,12 @@ impl Core {
         let mut out = TagPreview { line_counts: vec![0; all.len()], ..Default::default() };
         for p in &posts {
             out.posts_scanned += 1;
-            let t = tag_post(&all, p, Some(&mut out.line_counts));
-            if t.is_empty() {
+            let mut counts = vec![0; all.len()];
+            let t = tag_post(&all, p, Some(&mut counts));
+            for (a, b) in out.line_counts.iter_mut().zip(&counts) {
+                *a += b;
+            }
+            if t.is_empty() || only.is_some_and(|i| counts.get(i).copied().unwrap_or(0) == 0) {
                 continue;
             }
             out.tagged_posts += 1;

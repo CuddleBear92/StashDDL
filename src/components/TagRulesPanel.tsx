@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type SiteId, type TagLine } from "../lib/api";
 import { formatDate } from "../lib/media";
@@ -50,19 +50,25 @@ export function TagRulesPanel({
   const lines = draft ?? saved.data ?? [];
   const [adding, setAdding] = useState(blank());
   const [opened, setOpened] = useState<OverlayPost | null>(null);
+  // A line (index among the usable lines) whose posts alone are listed.
+  const [only, setOnly] = useState<number | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
 
   const key = JSON.stringify(usable(lines));
   const debounced = useDebounced(key, 400);
   const dLines = JSON.parse(debounced) as TagLine[];
+  const onlyLine = only != null && only < dLines.length ? only : null;
   const preview = useQuery({
-    queryKey: ["tagPreview", site ?? "", service ?? "", creatorId ?? "", debounced],
-    queryFn: () => api.tagPreview(r, dLines),
+    queryKey: ["tagPreview", site ?? "", service ?? "", creatorId ?? "", debounced, onlyLine],
+    queryFn: () => api.tagPreview(r, dLines, onlyLine),
     enabled: dLines.length > 0,
     retry: false,
     placeholderData: (prev) => prev,
   });
   const set = (i: number, patch: Partial<TagLine>) => setDraft(lines.map((x, k) => (k === i ? { ...x, ...patch } : x)));
   const move = (i: number, j: number) => {
+    setOnly(null);
     const list = [...lines];
     const [x] = list.splice(i, 1);
     list.splice(j, 0, x);
@@ -72,6 +78,7 @@ export function TagRulesPanel({
     mutationFn: () => api.setTagLines(r, usable(lines)),
     onSuccess: (n) => {
       setDraft(null);
+      setOnly(null);
       notify(`Tag rules saved${n ? `; ${n} post${n === 1 ? "'s" : "s'"} tags changed` : ""}`);
       for (const k of ["tagLines", "tagPreview", "post", "mergedPost"]) qc.invalidateQueries({ queryKey: [k] });
     },
@@ -83,6 +90,7 @@ export function TagRulesPanel({
   const add = () => {
     if (!adding.text.trim()) return;
     setDraft([...lines, { ...adding, text: adding.text.trim(), tag: adding.tag.trim() || adding.text.trim() }]);
+    window.setTimeout(() => listRef.current?.scrollTo({ top: listRef.current.scrollHeight }), 0);
     setAdding({ ...blank(), title: adding.title, filename: adding.filename, description: adding.description, tags: adding.tags });
   };
 
@@ -102,6 +110,7 @@ export function TagRulesPanel({
         )}
       </div>
       <div className="versions-list">
+        <div className="versions-list tag-lines-scroll" ref={listRef}>
         {lines.map((x, i) => (
           <div key={i} className="version-line rule-line tag-line">
             <span className="version-rank">{i + 1}</span>
@@ -115,22 +124,39 @@ export function TagRulesPanel({
             <TagFlags line={x} onChange={(patch) => set(i, patch)} />
             <span className="muted">→</span>
             <input className="version-input tag-input" value={x.tag} spellCheck={false} title="The tag it gives" onChange={(e) => set(i, { tag: e.target.value })} />
-            {p && !stale && (
-              <span className="muted small" title="Files this line tags">
-                {p.lineCounts[usable(lines).indexOf(x)] ?? 0}
-              </span>
-            )}
+            {p && !stale && (() => {
+              const u = usable(lines).indexOf(x);
+              const on = u >= 0 && onlyLine === u;
+              return (
+                <button
+                  type="button"
+                  className={`icon-btn small line-count${on ? " on" : ""}`}
+                  title={on ? "Showing only this line's posts below; click to show all" : "Files this line tags; click to list only its posts below"}
+                  disabled={u < 0}
+                  onClick={() => {
+                    setOnly(on ? null : u);
+                    if (!on) previewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }}
+                >
+                  👁 {p.lineCounts[u] ?? 0}
+                </button>
+              );
+            })()}
             <button className="icon-btn small" title="Move up" disabled={i === 0} onClick={() => move(i, i - 1)}>
               ↑
             </button>
             <button className="icon-btn small" title="Move down" disabled={i === lines.length - 1} onClick={() => move(i, i + 1)}>
               ↓
             </button>
-            <button className="icon-btn small" title="Remove (its tag is taken off the posts, and off files in Hydrus)" onClick={() => setDraft(lines.filter((_, k) => k !== i))}>
+            <button className="icon-btn small" title="Remove (its tag is taken off the posts, and off files in Hydrus)" onClick={() => {
+                setOnly(null);
+                setDraft(lines.filter((_, k) => k !== i));
+              }}>
               ✕
             </button>
           </div>
         ))}
+        </div>
         <form
           className="version-line add rule-line tag-line"
           onSubmit={(e) => {
@@ -172,9 +198,26 @@ export function TagRulesPanel({
       {preview.isError && <div className="err small">{String(preview.error)}</div>}
       {p && dLines.length > 0 && !preview.isError && (
         <>
-          <div className={`small${stale || preview.isFetching ? " dim" : ""}`}>
-            <b>{p.taggedPosts.toLocaleString()}</b> of {p.postsScanned.toLocaleString()} stored posts get a tag
-            {global ? "" : " (the global lines included)"}.
+          <div ref={previewRef} className={`row gap wrap small${stale || preview.isFetching ? " dim" : ""}`}>
+            {onlyLine != null ? (
+              <>
+                <span>
+                  <b>{p.taggedPosts.toLocaleString()}</b> of {p.postsScanned.toLocaleString()} stored posts get a tag from line{" "}
+                  {(() => {
+                    let c = -1;
+                    return lines.findIndex((l) => l.text.trim() && ++c === onlyLine) + 1;
+                  })()} (<b>{dLines[onlyLine]?.tag}</b>).
+                </span>
+                <button className="btn ghost small" onClick={() => setOnly(null)}>
+                  Show all lines
+                </button>
+              </>
+            ) : (
+              <span>
+                <b>{p.taggedPosts.toLocaleString()}</b> of {p.postsScanned.toLocaleString()} stored posts get a tag
+                {global ? "" : " (the global lines included)"}.
+              </span>
+            )}
           </div>
           <div className={`version-groups${stale ? " dim" : ""}`}>
             {p.posts.map((x) => (

@@ -1286,7 +1286,8 @@ export const api = {
   tagLines: (r: Ref | null) => invoke<TagLine[]>("tag_lines", { ...(r ?? {}) }),
   /** Save them; returns how many posts' tags changed. */
   setTagLines: (r: Ref | null, lines: TagLine[]) => invoke<number>("set_tag_lines", { ...(r ?? {}), lines }),
-  tagPreview: (r: Ref | null, lines: TagLine[]) => invoke<TagPreview>("tag_preview", { ...(r ?? {}), lines }),
+  tagPreview: (r: Ref | null, lines: TagLine[], only: number | null = null) =>
+    invoke<TagPreview>("tag_preview", { ...(r ?? {}), lines, only }),
   deleteFilteredFiles: (r: Ref, rules: FileRule[], gifs: boolean, redgifs: boolean) =>
     invoke<FilterResult>("delete_filtered_files", { ...r, rules, gifs, redgifs }),
   openLink: (url: string, prefer: SiteId | null) =>
