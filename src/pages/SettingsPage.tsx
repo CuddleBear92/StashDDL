@@ -294,8 +294,8 @@ export function SettingsPage() {
 
       <section className="card">
         <h2>Downloads &amp; sync</h2>
-        <label>
-          Parallel downloads
+        <label title="Files downloading at once from each server (a site's file servers, or a file host like MEGA): a slow one never holds up the others. A site's own limit under Sites can be lower.">
+          Parallel downloads per server
           <input type="number" min={1} max={16} value={s.maxConcurrentDownloads} onChange={(e) => set("maxConcurrentDownloads", +e.target.value)} />
         </label>
         <label title="For all downloads together. Running downloads slow down (or speed up) as soon as you save.">

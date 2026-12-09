@@ -71,7 +71,14 @@ a location you choose.
   - API responses are cached in SQLite and served stale when a site is unreachable.
   - Posts you have browsed are stored locally.
 - **Downloads**:
-  - A persistent queue with N parallel workers.
+  - A persistent queue with N parallel downloads per server (each site's file servers and each file
+    host count on their own), so a slow server never holds up the others.
+  - A file that gets less than 2 MB in 3 minutes gives its slot back: it tries the same file from the
+    post's copy on another site, else waits and tries again later.
+  - Files already in the download folder that StashDDL doesn't know about (from an earlier version,
+    another folder pattern or another site's copy of the post) are recognised by name when a post
+    is queued, and recorded as downloaded instead of fetched again. *Check files on disk* in
+    Settings does the same for every stored post.
   - An optional speed limit (MB/s or Mbit/s) shared by all downloads; running downloads follow a
     new limit as soon as it's saved.
   - Resume via HTTP Range, `.part` files, sha256 verification when the site provides a hash, and

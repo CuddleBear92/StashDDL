@@ -471,7 +471,7 @@ fn stored_post(
 
 /// The creator name the post's folders were made with: the one its
 /// downloads were queued under.
-fn creator_name(core: &Core, site: SiteId, service: &str, creator_id: &str) -> Result<String> {
+pub(crate) fn creator_name(core: &Core, site: SiteId, service: &str, creator_id: &str) -> Result<String> {
     let queued: Option<String> = core
         .db
         .conn()?

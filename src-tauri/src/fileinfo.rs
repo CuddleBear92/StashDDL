@@ -516,6 +516,8 @@ pub struct LibraryCheck {
     pub filled: i64,
     /// Couldn't be read (the drive was busy): left as they were.
     pub unreadable: i64,
+    /// Files in the folder the library didn't know about, taken in.
+    pub found: i64,
     pub running: bool,
     pub error: Option<String>,
 }
@@ -662,9 +664,66 @@ fn run_check(core: &Arc<Core>, hash: bool) -> Result<()> {
             emit(core);
         }
     }
+    if !CHECK_CANCEL.load(Ordering::SeqCst) {
+        take_in_untracked(core, &mut changed)?;
+    }
     for (site, service, creator_id, post_id) in changed {
         if let Err(e) = core.rewrite_post_json(&site, &service, &creator_id, &post_id) {
             log::warn!("post {post_id}: could not update its post.json: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// Files already in the folder that the library doesn't know about (from
+/// an earlier version, another folder pattern or another site's copy):
+/// every stored post of a creator something was downloaded from is looked
+/// for in the folder, and what's there is recorded as downloaded.
+fn take_in_untracked(core: &Arc<Core>, changed: &mut HashSet<PostKey>) -> Result<()> {
+    // Creators with downloads (any site: the folder is shared).
+    let creators: Vec<(String, String)> = {
+        let conn = core.db.conn()?;
+        let mut st = conn.prepare(
+            "SELECT service, creator_id FROM downloads UNION SELECT service, creator_id FROM library_files",
+        )?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        rows
+    };
+    for (service, creator_id) in creators {
+        for site in SiteId::ALL {
+            if CHECK_CANCEL.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            let posts: Vec<String> = {
+                let conn = core.db.conn()?;
+                let mut st = conn.prepare_cached(
+                    "SELECT data FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                )?;
+                let rows = st
+                    .query_map(params![site.as_str(), service, creator_id], |r| r.get(0))?
+                    .collect::<std::result::Result<_, _>>()?;
+                rows
+            };
+            if posts.is_empty() {
+                continue;
+            }
+            let name = crate::relayout::creator_name(core, site, &service, &creator_id)?;
+            for data in posts {
+                let Ok(post) = serde_json::from_str::<crate::sites::Post>(&data) else {
+                    continue;
+                };
+                match core.take_in_from_disk(&post, &name, None) {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        CHECK.get_or_init(Default::default).lock().found += n as i64;
+                        changed.insert((site.as_str().to_string(), service.clone(), creator_id.clone(), post.id.clone()));
+                        let _ = core.app.emit("library-check", check_status());
+                    }
+                    Err(e) => log::warn!("post {}: could not look in its folder: {e}", post.id),
+                }
+            }
         }
     }
     Ok(())

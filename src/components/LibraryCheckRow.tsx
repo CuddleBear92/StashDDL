@@ -21,7 +21,7 @@ export function LibraryCheckRow() {
       if (p.error) notify(`File check: ${p.error}`, "err");
       else
         notify(
-          `Checked ${p.checked.toLocaleString()} files: ${p.missing} gone, ${p.restored} back, ${p.filled} with details filled in${p.unreadable ? `, ${p.unreadable} couldn't be read (left as they were)` : ""}`,
+          `Checked ${p.checked.toLocaleString()} files: ${p.missing} gone, ${p.restored} back, ${p.filled} with details filled in, ${p.found} found in the folder and taken in${p.unreadable ? `, ${p.unreadable} couldn't be read (left as they were)` : ""}`,
         );
     }
   });
@@ -57,14 +57,15 @@ export function LibraryCheckRow() {
           <UsageBar total={c.total} parts={[{ label: "checked", bytes: c.checked, tone: "accent" }]} />
           <span className="muted small">
             Checking files… {c.checked.toLocaleString()} of {c.total.toLocaleString()} ({c.missing} gone, {c.restored} back,{" "}
-            {c.filled} filled in)
+            {c.filled} filled in{c.found ? `, ${c.found} taken in` : ""})
           </span>
         </div>
       ) : (
         <span className="muted small">
           What's downloaded is kept in StashDDL's database, so posts and creator pages don't read the download folder (slow on a
           NAS). Run this after deleting or moving files outside StashDDL, or to fill in sizes, dimensions and durations of older
-          downloads (also in their post.json).
+          downloads (also in their post.json). It also takes in files already in the folder that StashDDL doesn't know about
+          (from earlier versions, another folder pattern or another site's copy of the post), so they count as downloaded.
         </span>
       )}
     </div>

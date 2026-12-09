@@ -3305,6 +3305,79 @@ impl Core {
     }
 
     /// `enqueue_post`, limited to the files in `only` when given.
+    /// Record the post's files that are already in the download folder but
+    /// not in the library (from an earlier version, another folder or file
+    /// name pattern, or another site's copy of the post), so they count as
+    /// downloaded without being fetched again. With `only`, just those
+    /// files. Returns how many were recorded.
+    pub fn take_in_from_disk(
+        &self,
+        post: &Post,
+        creator_name: &str,
+        only: Option<&[String]>,
+    ) -> Result<usize> {
+        if post.files.is_empty() {
+            return Ok(0);
+        }
+        let mut s = self.settings();
+        s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
+            .to_string_lossy()
+            .into_owned();
+        let skip = self.skip_list(post);
+        let mut conn = self.db.conn()?;
+        let elsewhere = self.post_files_elsewhere(&conn, post)?;
+        let local =
+            self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
+        let candidates: Vec<(usize, &MediaFile)> = post
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| {
+                only.is_none_or(|o| o.contains(&f.url))
+                    && !skip.iter().any(|x| x.url == f.url)
+                    && !f.sha256.as_ref().is_some_and(|h| elsewhere.contains(h))
+                    && !Self::file_in_library(&local, f)
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        let pp = paths::post_paths(&s, post, creator_name);
+        let taken: HashSet<String> = local.iter().map(|l| l.dest.clone()).collect();
+        let found = crate::ondisk::find(&conn, &s, post, &pp, &candidates, &taken);
+        if found.is_empty() {
+            return Ok(0);
+        }
+        let tx = conn.transaction()?;
+        for (_, f) in &candidates {
+            let Some((path, len)) = found.get(&f.url) else {
+                continue;
+            };
+            tx.execute(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, md5, uploaded)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
+                   dest = excluded.dest, size = excluded.size, completed_at = excluded.completed_at,
+                   sha256 = COALESCE(excluded.sha256, sha256), missing_at = NULL, checked_at = excluded.completed_at",
+                params![
+                    post.site.as_str(), post.service, post.creator_id, post.id, f.url,
+                    path.to_string_lossy(), f.name, f.sha256, len, now(), f.md5, f.uploaded,
+                ],
+            )?;
+            tx.execute(
+                "UPDATE downloads SET status = 'done', error = NULL, done_bytes = ?6, total_bytes = ?6, updated_at = ?7
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND url = ?5
+                   AND status != 'active'",
+                params![post.site.as_str(), post.service, post.creator_id, post.id, f.url, len, now()],
+            )?;
+        }
+        tx.commit()?;
+        log::info!("post {}: {} file(s) already in the folder, recorded", post.id, found.len());
+        self.hydrus.push_wake.notify_one();
+        let _ = self.app.emit("downloads-changed", ());
+        Ok(found.len())
+    }
+
     fn enqueue_post_files(
         &self,
         post: &Post,
@@ -3342,6 +3415,8 @@ impl Core {
         // Keep the post's data (title, files, dates) for the Library page,
         // independent of the download queue.
         self.store_posts(std::slice::from_ref(post))?;
+        // Files already in the folder go in the library, not the queue.
+        self.take_in_from_disk(post, creator_name, only)?;
         let mut conn = self.db.conn()?;
         // Files of this post already downloaded or queued from another site
         // (same platform post ID): same SHA-256, or the same linked file.
@@ -3397,10 +3472,9 @@ impl Core {
                 }
                 let dest = pp.post_dir.join(paths::file_name(&s, post, f, idx, count));
                 let dest_s = dest.to_string_lossy().into_owned();
-                // A file already in the folder but not in the library (e.g.
-                // downloaded before the library existed) is found by the
-                // download itself, which records it without fetching it:
-                // queueing doesn't look in the folder.
+                // A file in the folder that `take_in_from_disk` didn't
+                // recognise is still found by the download itself, which
+                // records it without fetching it.
                 let inserted = insert.execute(params![
                     post.site.as_str(),
                     post.service,

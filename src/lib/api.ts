@@ -786,6 +786,7 @@ export interface LibraryCheck {
   restored: number;
   filled: number;
   unreadable: number;
+  found: number;
   running: boolean;
   error?: string | null;
 }

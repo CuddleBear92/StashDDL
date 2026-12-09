@@ -168,7 +168,7 @@ impl Default for ProxySettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteLimits {
-    /// Files downloading from this site at once (also capped by the global limit).
+    /// Files downloading from this site at once (also capped by the per-server limit).
     pub max_files: usize,
     /// Minimum pause between starting files, and after one finishes (ms).
     pub file_gap_ms: u64,

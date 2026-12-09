@@ -1,5 +1,5 @@
 //! Download queue. A supervisor task keeps up to `max_concurrent_downloads`
-//! workers busy, pulling `queued` rows from SQLite. Files stream to
+//! workers busy on each source (a site's file servers or an external host), pulling `queued` rows from SQLite. Files stream to
 //! `<dest>.part`, resume with HTTP Range, get a sha256 check when the site
 //! gives one, and are renamed into place when complete.
 
@@ -20,6 +20,7 @@ use crate::core::Core;
 use crate::db::now;
 use crate::error::{Error, Result};
 use crate::sites::SiteId;
+use parking_lot::Mutex;
 
 const MAX_ATTEMPTS: i64 = 6;
 /// Outages (servers unreachable) are retried for about a day before failing.
@@ -143,7 +144,7 @@ fn blocked_sites(
         let Some(&(running, next)) = slots.get(site.as_str()) else {
             continue;
         };
-        if running >= s.limits(site).max_files {
+        if running >= source_limit(s, site.as_str()) {
             blocked.push(site.as_str());
         } else if next > now {
             blocked.push(site.as_str());
@@ -153,6 +154,27 @@ fn blocked_sites(
     }
     (blocked, wait)
 }
+
+/// Files that may download at once from one source (a site's file servers
+/// or an external host): the "Parallel downloads" setting counts per
+/// server, so a slow one never holds up the others; a site's own limit
+/// can be lower.
+fn source_limit(s: &crate::settings::Settings, source: &str) -> usize {
+    let all = s.max_concurrent_downloads.max(1);
+    match SiteId::parse(source) {
+        Ok(site) => s.limits(site).max_files.min(all),
+        Err(_) => all,
+    }
+}
+
+/// Whether one more file may start on `source` now.
+fn has_room(core: &Core, source: &str) -> bool {
+    let running = core.site_slots.lock().get(source).map_or(0, |x| x.0);
+    running < source_limit(&core.settings(), source)
+}
+
+/// Files running at once over all sources, whatever the per-source limits.
+const MAX_RUNNING: usize = 48;
 
 /// Note a file starting (`start`) or ending on a site, and set when the next
 /// one may start.
@@ -186,12 +208,20 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
         return Ok(Some(Duration::from_secs(30)));
     }
     let mut wait = None;
-    while core.active.lock().len() < s.max_concurrent_downloads {
+    while core.active.lock().len() < MAX_RUNNING {
         let (blocked, w) = blocked_sites(core, &s);
         wait = w;
         // Sources on hold, or switched off in the settings.
         let mut skip = core.holds.held();
         skip.extend(s.disabled_sources.iter().cloned());
+        // External hosts with all their slots taken.
+        skip.extend(
+            core.site_slots
+                .lock()
+                .iter()
+                .filter(|(k, v)| SiteId::parse(k).is_err() && v.0 >= source_limit(&s, k))
+                .map(|(k, _)| k.clone()),
+        );
         if let Some(end) = core.holds.next_end() {
             let w = Duration::from_secs((end - now()).max(1) as u64);
             wait = Some(wait.map_or(w, |x: Duration| x.min(w)));
@@ -201,13 +231,15 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         core.active.lock().insert(job.id, cancel.clone());
-        mark_slot(core, job.served_by(), true);
+        // The slot follows the file when it moves to another site's copy.
+        let slot = Mutex::new(job.source());
+        mark_slot(core, &slot.lock(), true);
         let core = core.clone();
         tauri::async_runtime::spawn(async move {
             let id = job.id;
-            let result = run(&core, &job, &cancel).await;
+            let result = run(&core, &job, &cancel, &slot).await;
             core.active.lock().remove(&id);
-            mark_slot(&core, job.served_by(), false);
+            mark_slot(&core, &slot.lock(), false);
             if let Err(e) = finish(&core, &job, result, cancel.load(Ordering::Relaxed)) {
                 log::error!("download {id}: could not record result: {e}");
             }
@@ -315,9 +347,7 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
             };
             // A linked file (MEGA, ...) is the same link whichever post has it.
             if crate::external::detect(url).is_some() {
-                if !blocked.contains(&own.as_str())
-                    && !skip.contains(&crate::sources::source_of(url, site))
-                {
+                if !skip.contains(&crate::sources::source_of(url, site)) {
                     break 'found (*id, None);
                 }
                 continue;
@@ -1029,7 +1059,7 @@ async fn refresh_url(core: &Core, job: &Job) -> Option<String> {
 
 /// The job's file from the same post on another site, matched by SHA-256
 /// (the hash the site gave, or the one in a Kemono-style file path).
-async fn other_site_url(core: &Arc<Core>, job: &Job) -> Option<String> {
+async fn other_site_url(core: &Arc<Core>, job: &Job, slot: &Mutex<String>) -> Option<String> {
     if job.via.is_some() {
         return None;
     }
@@ -1038,6 +1068,17 @@ async fn other_site_url(core: &Arc<Core>, job: &Job) -> Option<String> {
     let (other, url) = core
         .file_on_other_site(site, &job.service, &job.creator_id, &job.post_id, &sha)
         .await?;
+    // That site's servers failing too, or its slots all taken: wait for
+    // the own site instead of holding a slot on a third.
+    if core.mirrors.is_bad(other) || !has_room(core, other.as_str()) {
+        return None;
+    }
+    // The file now takes a slot on the other site's servers.
+    let mut s = slot.lock();
+    mark_slot(core, &s, false);
+    mark_slot(core, other.as_str(), true);
+    *s = other.as_str().to_string();
+    drop(s);
     log::info!(
         "download {}: {} unreachable, getting the same file from {}",
         job.id,
@@ -1060,11 +1101,30 @@ pub(crate) fn sha_in_path(url: &str) -> Option<String> {
         .then(|| stem.to_ascii_lowercase())
 }
 
+/// A file that gets less than `SLOW_BYTES` in `SLOW_WINDOW` (a server that
+/// trickles, or keeps dropping and reconnecting) gives its slot up.
+const SLOW_WINDOW: Duration = Duration::from_secs(180);
+const SLOW_BYTES: i64 = 2 << 20;
+const SLOW_MESSAGE: &str = "the server is too slow right now (under 2 MB in 3 minutes); trying again later";
+
+/// Whether the stretch that `mark` began has run its time with too little
+/// arriving; a stretch that got enough starts a new one.
+fn too_slow(mark: &mut (Instant, i64), bytes: i64) -> bool {
+    if mark.0.elapsed() < SLOW_WINDOW {
+        return false;
+    }
+    if bytes - mark.1 < SLOW_BYTES {
+        return true;
+    }
+    *mark = (Instant::now(), bytes);
+    false
+}
+
 /// Reconnects in a row without receiving any new bytes before giving up on
 /// this attempt (progress resets the count).
 const RECONNECTS: u32 = 5;
 
-async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
+async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool, slot: &Mutex<String>) -> Result<()> {
     if let Some(dir) = job.dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
@@ -1102,8 +1162,15 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
     let mut tried_other_site = false;
     // Answers that announced a file but sent none of it, in a row.
     let mut empty_answers: u32 = 0;
+    // When the last stretch of `SLOW_WINDOW` began, and the bytes on disk then.
+    let mut mark = (Instant::now(), 0i64);
+    // A low speed limit of the user's own isn't a slow server.
+    let check_slow = {
+        let l = core.settings().speed_limit_bytes();
+        l == 0 || l >= 1 << 20
+    };
 
-    loop {
+    'attempt: loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::other("cancelled"));
         }
@@ -1111,6 +1178,20 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
             .await
             .map(|m| m.len())
             .unwrap_or(0);
+        // Reconnecting over and over without getting anywhere: give the
+        // slot back (another site's copy, else a retry later).
+        if check_slow && too_slow(&mut mark, start as i64) {
+            if !tried_other_site {
+                tried_other_site = true;
+                if let Some(alt) = other_site_url(core, job, slot).await {
+                    url = alt;
+                    stalls = 0;
+                    mark = (Instant::now(), start as i64);
+                    continue;
+                }
+            }
+            return Err(Error::Unreachable(SLOW_MESSAGE.into()));
+        }
         let resp = match open_stream(core, &url, start).await {
             Ok(r) => r,
             Err(Error::Unreachable(_)) if stalls < RECONNECTS && start > 0 => {
@@ -1131,7 +1212,7 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
                 // servers down: Pawchive or cum.st, by SHA-256).
                 if !tried_other_site && matches!(e, Error::Unreachable(_) | Error::NotFound) {
                     tried_other_site = true;
-                    if let Some(alt) = other_site_url(core, job).await {
+                    if let Some(alt) = other_site_url(core, job, slot).await {
                         url = alt;
                         continue;
                     }
@@ -1243,6 +1324,21 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
             hasher.update(&chunk);
             hashed += chunk.len() as u64;
             done += chunk.len() as i64;
+            if check_slow && too_slow(&mut mark, done) {
+                out.flush().await?;
+                drop(out);
+                if !tried_other_site {
+                    tried_other_site = true;
+                    if let Some(alt) = other_site_url(core, job, slot).await {
+                        log::info!("download {}: too slow; trying another site's copy", job.id);
+                        url = alt;
+                        stalls = 0;
+                        mark = (Instant::now(), done);
+                        continue 'attempt;
+                    }
+                }
+                return Err(Error::Unreachable(SLOW_MESSAGE.into()));
+            }
             if last_emit.elapsed() >= Duration::from_millis(500) {
                 let secs = window.0.elapsed().as_secs_f64().max(0.001);
                 let speed = (done - window.1) as f64 / secs;
@@ -1290,7 +1386,7 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool) -> Result<()> {
         if empty_answers >= 3 {
             if !tried_other_site {
                 tried_other_site = true;
-                if let Some(alt) = other_site_url(core, job).await {
+                if let Some(alt) = other_site_url(core, job, slot).await {
                     log::info!("download {}: the server sends no data; trying another site's copy", job.id);
                     url = alt;
                     stalls = 0;

@@ -27,6 +27,7 @@ mod links;
 mod linkscan;
 mod media;
 mod mirrors;
+mod ondisk;
 mod passwords;
 mod paths;
 mod proxy;
