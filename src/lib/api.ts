@@ -1664,6 +1664,8 @@ export const api = {
     invoke<BooruQueued>("queue_booru_creator", { siteId, service, creatorId, creatorName, booru }),
   setBooruBlocked: (booru: BooruKey, postId: string, blocked: boolean) =>
     invoke<void>("set_booru_blocked", { booru, postId, blocked }),
+  fileBooruPosts: (libraryId: number | null, md5: string | null, sha256: string | null) =>
+    invoke<BooruPost[]>("file_booru_posts", { libraryId, md5, sha256 }),
   booruFollowInfo: (service: string, creatorId: string) =>
     invoke<BooruFollowInfo>("booru_follow_info", { service, creatorId }),
   booruFollow: (siteId: SiteId, service: string, creatorId: string, creatorName: string, backfill: boolean) =>

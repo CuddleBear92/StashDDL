@@ -2127,6 +2127,17 @@ pub async fn queue_booru_creator(
         .await
 }
 
+/// The booru posts (and tags) of one file, by library id or hashes.
+#[tauri::command]
+pub async fn file_booru_posts(
+    core: S<'_>,
+    library_id: Option<i64>,
+    md5: Option<String>,
+    sha256: Option<String>,
+) -> Result<Vec<crate::boorus::BooruPost>> {
+    core.file_booru_posts(library_id, md5, sha256)
+}
+
 /// Whether the creator's booru posts are followed, and the counts.
 #[tauri::command]
 pub async fn booru_follow_info(core: S<'_>, service: String, creator_id: String) -> Result<crate::boorus::BooruFollowInfo> {

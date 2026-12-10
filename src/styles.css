@@ -258,7 +258,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .tags .badge { margin: 0; background: var(--bg-3); }
 
 .viewer { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.92); display: flex; flex-direction: column; }
-.viewer-stage { flex: 1; display: grid; place-items: center; min-height: 0; padding: 20px; overflow: hidden; }
+.viewer-stage { flex: 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 0; padding: 20px; overflow: hidden; }
 /* Files loaded ahead: kept rendered (so videos buffer) but out of sight. */
 .viewer-preload { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
 .viewer-preload > * { width: 1px; height: 1px; }
@@ -1016,3 +1016,7 @@ video.kept-version {
   background: var(--bg-3); border: 2px dashed var(--line); color: var(--muted); font-size: 11px; cursor: pointer;
 }
 .booru-more:hover { color: var(--text); }
+
+/* The booru tags of the shown file (viewer details). */
+.viewer-booru-tags { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.viewer-booru-post { display: grid; gap: 4px; }

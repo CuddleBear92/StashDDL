@@ -1496,6 +1496,62 @@ fn site_post_for(conn: &crate::db::Conn, md5: Option<&str>, sha256: Option<&str>
     })
 }
 
+/// The booru posts with a file, by its MD5 or SHA-256: tags from every
+/// booru that has it.
+pub(crate) fn posts_by_hash(conn: &crate::db::Conn, md5: Option<&str>, sha256: Option<&str>) -> Result<Vec<BooruPost>> {
+    let md5 = md5.map(|m| m.to_ascii_lowercase());
+    let sha = sha256.map(|m| m.to_ascii_lowercase());
+    let mut posts: Vec<BooruPost> = Vec::new();
+    if md5.is_none() && sha.is_none() {
+        return Ok(posts);
+    }
+    let mut st = conn.prepare_cached(
+        "SELECT booru, post_id, url, tags, sources, file_url, width, height, via_hydrus, hidden, preview_url, sample_url, md5
+         FROM booru_posts WHERE (?1 IS NOT NULL AND md5 = ?1) OR (?2 IS NOT NULL AND sha256 = ?2)",
+    )?;
+    let rows = st.query_map(params![md5, sha], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<i64>>(6)?,
+            r.get::<_, Option<i64>>(7)?,
+            r.get::<_, Option<bool>>(8)?,
+            r.get::<_, Option<String>>(9)?,
+            r.get::<_, Option<String>>(10)?,
+            r.get::<_, Option<String>>(11)?,
+            r.get::<_, Option<String>>(12)?,
+        ))
+    })?;
+    for row in rows.flatten() {
+        let Some(b) = Booru::parse(&row.0) else { continue };
+        if posts.iter().any(|p| p.booru == b && p.id == row.1) {
+            continue;
+        }
+        let id = row.1;
+        posts.push(BooruPost {
+            booru: b,
+            url: row.2.unwrap_or_else(|| b.post_url(&id)),
+            id,
+            md5: row.12.or_else(|| md5.clone()),
+            tags: row.3.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
+            sources: row.4.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
+            file_url: row.5,
+            width: row.6,
+            height: row.7,
+            via_hydrus: row.8.unwrap_or(false),
+            hidden: row.9,
+            preview_url: row.10,
+            sample_url: row.11,
+        });
+    }
+    posts.sort_by_key(|p| Booru::all().iter().position(|b| *b == p.booru));
+    Ok(posts)
+}
+
 /// A booru download as the Downloaded page shows it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2369,6 +2425,25 @@ impl Core {
         self.booru_lookup(files, &active).await
     }
 
+    /// The booru posts (with their tags) of one file: a library file, or
+    /// given hashes.
+    pub fn file_booru_posts(&self, library_id: Option<i64>, md5: Option<String>, sha256: Option<String>) -> Result<Vec<BooruPost>> {
+        let conn = self.db.conn()?;
+        let (mut md5, mut sha) = (md5, sha256);
+        if let Some(id) = library_id {
+            if let Some((m, s)) = conn
+                .query_row("SELECT md5, sha256 FROM library_files WHERE id = ?1", [id], |r| {
+                    Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))
+                })
+                .optional()?
+            {
+                md5 = md5.or(m);
+                sha = sha.or(s);
+            }
+        }
+        posts_by_hash(&conn, md5.as_deref(), sha.as_deref())
+    }
+
     /// What the boorus have of a post's downloaded files.
     pub fn post_boorus(&self, site: crate::sites::SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Vec<FileBoorus>> {
         let conn = self.db.conn()?;
@@ -2379,59 +2454,14 @@ impl Core {
             )?
             .query_map(params![site.as_str(), service, creator_id, post_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<std::result::Result<_, _>>()?;
-        // The booru posts with this file, by either hash.
-        let mut known = conn.prepare_cached(
-            "SELECT booru, post_id, url, tags, sources, file_url, width, height, via_hydrus, hidden, preview_url, sample_url
-             FROM booru_posts WHERE (?1 IS NOT NULL AND md5 = ?1) OR (?2 IS NOT NULL AND sha256 = ?2)",
-        )?;
         // The boorus asked that had nothing.
         let mut misses = conn.prepare_cached("SELECT booru FROM booru_checks WHERE md5 = ?1 AND post_id IS NULL")?;
         let mut out = Vec::new();
         for (library_id, url, md5, sha256) in files {
             let md5 = md5.map(|m| m.to_ascii_lowercase());
             let sha = sha256.map(|m| m.to_ascii_lowercase());
-            let mut posts: Vec<BooruPost> = Vec::new();
             let mut not_found = Vec::new();
-            if md5.is_some() || sha.is_some() {
-                let rows = known.query_map(params![md5, sha], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, Option<String>>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                        r.get::<_, Option<String>>(5)?,
-                        r.get::<_, Option<i64>>(6)?,
-                        r.get::<_, Option<i64>>(7)?,
-                        r.get::<_, Option<bool>>(8)?,
-                        r.get::<_, Option<String>>(9)?,
-                        r.get::<_, Option<String>>(10)?,
-                        r.get::<_, Option<String>>(11)?,
-                    ))
-                })?;
-                for row in rows.flatten() {
-                    let Some(b) = Booru::parse(&row.0) else { continue };
-                    if posts.iter().any(|p| p.booru == b && p.id == row.1) {
-                        continue;
-                    }
-                    let id = row.1;
-                    posts.push(BooruPost {
-                        booru: b,
-                        url: row.2.unwrap_or_else(|| b.post_url(&id)),
-                        id,
-                        md5: md5.clone(),
-                        tags: row.3.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
-                        sources: row.4.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
-                        file_url: row.5,
-                        width: row.6,
-                        height: row.7,
-                        via_hydrus: row.8.unwrap_or(false),
-                        hidden: row.9,
-                        preview_url: row.10,
-                        sample_url: row.11,
-                    });
-                }
-            }
+            let mut posts = posts_by_hash(&conn, md5.as_deref(), sha.as_deref())?;
             if let Some(m) = &md5 {
                 for b in misses.query_map([m], |r| r.get::<_, String>(0))?.flatten() {
                     if let Some(b) = Booru::parse(&b) {

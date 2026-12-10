@@ -22,6 +22,7 @@ import {
 import { cached, kindFromName, localSrc, relayed, thumbSrc } from "../lib/media";
 import { notify } from "./Toasts";
 import { Thumb } from "./Thumb";
+import { BooruPostTags } from "./BooruTags";
 import { InfiniteSentinel } from "./InfiniteSentinel";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 
@@ -166,34 +167,6 @@ function BooruAccountLine({ booru, a }: { booru: BooruKey; a: BooruAccount }) {
       Signed in as {i.name} · {i.levelName || `level ${i.level}`} ·{" "}
       {i.tagLimit == null || i.tagLimit <= 0 ? "no tag limit per search" : `${i.tagLimit} tags per search`}
       {i.level < 30 && " · censored tags hidden (Gold and above)"}
-    </div>
-  );
-}
-
-/** A tag's namespace for its colour. */
-function tagKind(t: string) {
-  const i = t.indexOf(":");
-  return i > 0 ? t.slice(0, i) : "";
-}
-
-function BooruPostTags({ p }: { p: BooruPost }) {
-  const [all, setAll] = useState(false);
-  const named = p.tags.filter((t) => tagKind(t) && !t.startsWith("rating:"));
-  const rest = p.tags.filter((t) => !tagKind(t) || t.startsWith("rating:"));
-  const shown = all ? [...named, ...rest] : named;
-  if (p.viaHydrus && p.tags.length === 0) return <span className="muted small">Link from Hydrus</span>;
-  return (
-    <div className="booru-tags">
-      {shown.map((t) => (
-        <span key={t} className={`booru-tag ns-${tagKind(t) || "none"}`}>
-          {t}
-        </span>
-      ))}
-      {rest.length > 0 && (
-        <button className="link small" onClick={() => setAll(!all)}>
-          {all ? "fewer" : `+${rest.length} tags`}
-        </button>
-      )}
     </div>
   );
 }
@@ -576,7 +549,7 @@ export function BooruLibraryCard({ lp, showCreator }: { lp: LibraryPost & { boor
       </div>
       {viewing && b.libraryId != null && (
         <MediaViewer
-          items={[{ src: localSrc(b.libraryId), name: b.name ?? `${label(b.booru)} ${b.postId}`, kind }]}
+          items={[{ src: localSrc(b.libraryId), name: b.name ?? `${label(b.booru)} ${b.postId}`, kind, hashes: { libraryId: b.libraryId } }]}
           index={0}
           onIndex={() => {}}
           onClose={() => setViewing(false)}
@@ -694,6 +667,7 @@ export function BooruGallery({
       src: p.libraryId != null ? localSrc(p.libraryId) : relayed(p.fileUrl!),
       name: `${name} ${p.id}${file ? ` - ${file}` : ""}`,
       kind: file ? kindFromName(file) : "image",
+      hashes: { libraryId: p.libraryId, md5: p.md5 },
     };
   });
   const [viewing, setViewing] = useState<number | null>(null);
