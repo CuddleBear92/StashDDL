@@ -1245,6 +1245,12 @@ pub async fn build_status(
     Ok(crate::ci::status(&core.http, &current).await)
 }
 
+/// The test channel of this build (None for releases).
+#[tauri::command]
+pub fn build_channel() -> Option<&'static str> {
+    crate::updates::channel()
+}
+
 #[tauri::command]
 pub async fn check_update(
     app: tauri::AppHandle<crate::core::Rt>,

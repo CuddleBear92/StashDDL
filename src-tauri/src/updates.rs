@@ -55,6 +55,8 @@ pub enum UpdateKind {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub current_version: String,
+    /// Set on test builds (from a feature branch), which never update.
+    pub channel: Option<String>,
     pub available: bool,
     pub version: Option<String>,
     pub notes: Option<String>,
@@ -80,6 +82,14 @@ pub fn kind(portable: bool) -> UpdateKind {
     }
 }
 
+/// The test channel this build is from (a feature branch's name), set by
+/// the build workflow; None for releases. Test builds never update.
+pub const CHANNEL: Option<&str> = option_env!("STASHDDL_CHANNEL");
+
+pub fn channel() -> Option<&'static str> {
+    CHANNEL.map(|c| c.strip_prefix("feature/").unwrap_or(c)).filter(|c| !c.is_empty())
+}
+
 pub fn release_url(version: &str) -> String {
     format!("https://github.com/{REPO}/releases/tag/v{version}")
 }
@@ -97,6 +107,18 @@ fn check_error(e: tauri_plugin_updater::Error) -> Error {
 
 pub async fn check(app: &AppHandle<Rt>, portable: bool) -> Result<UpdateInfo> {
     let current = app.package_info().version.to_string();
+    if let Some(ch) = channel() {
+        return Ok(UpdateInfo {
+            release_url: format!("https://github.com/{REPO}/releases/latest"),
+            current_version: current,
+            channel: Some(ch.to_string()),
+            available: false,
+            version: None,
+            notes: None,
+            date: None,
+            kind: kind(portable),
+        });
+    }
     let update = app
         .updater_builder()
         .with_proxy_of(app)?
@@ -109,6 +131,7 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool) -> Result<UpdateInfo> {
     Ok(match update {
         Some(u) => UpdateInfo {
             current_version: current,
+            channel: None,
             available: true,
             release_url: release_url(&u.version),
             version: Some(u.version.clone()),
@@ -119,6 +142,7 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool) -> Result<UpdateInfo> {
         None => UpdateInfo {
             release_url: format!("https://github.com/{REPO}/releases/latest"),
             current_version: current,
+            channel: None,
             available: false,
             version: None,
             notes: None,
@@ -131,6 +155,11 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool) -> Result<UpdateInfo> {
 /// Download the update, let running downloads finish (without starting new
 /// ones), then install and restart.
 pub async fn install(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
+    if let Some(ch) = channel() {
+        return Err(Error::other(format!(
+            "This is a test build ({ch}), which doesn't update itself: install a release from GitHub to get back on the normal updates."
+        )));
+    }
     let gate = &core.update_gate;
     if gate.busy.swap(true, Ordering::SeqCst) {
         return Err(Error::other("an update is already in progress"));

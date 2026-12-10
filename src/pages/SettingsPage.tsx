@@ -23,6 +23,7 @@ import { useTauriEvent } from "../lib/events";
 import { LibraryCheckRow } from "../components/LibraryCheckRow";
 import { useLocation } from "react-router-dom";
 import hydrusLogo from "../assets/hydrus.svg";
+import { BoorusCard } from "../components/Boorus";
 
 const TABS = [
   { id: "library", label: "Library & files" },
@@ -31,6 +32,7 @@ const TABS = [
   { id: "sites", label: "Sites & network" },
   { id: "tags", label: "Tag rules" },
   { id: "hydrus", label: "Hydrus Network", icon: hydrusLogo },
+  { id: "boorus", label: "Boorus" },
   { id: "display", label: "Display" },
   { id: "shortcuts", label: "Shortcuts" },
   { id: "storage", label: "Storage & cache" },
@@ -601,6 +603,11 @@ export function SettingsPage() {
           {show("hydrus") && (
             <SettingsGroup id="hydrus" searching={searching}>
             <HydrusCard s={s} set={set} />
+            </SettingsGroup>
+          )}
+          {show("boorus") && (
+            <SettingsGroup id="boorus" searching={searching}>
+            <BoorusCard s={s} set={set} />
             </SettingsGroup>
           )}
           {show("display") && (

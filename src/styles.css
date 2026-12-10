@@ -967,3 +967,21 @@ video.kept-version {
 .shortcut-key.off { color: var(--muted); font-style: italic; }
 .shortcut-key.recording { border-color: var(--accent); color: var(--accent); }
 .preview-only-bar { margin: 8px 0; padding: 8px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+
+/* Boorus (issue 22) */
+.booru-list { display: flex; flex-direction: column; gap: 10px; }
+.booru-row { display: flex; flex-direction: column; gap: 4px; }
+.booru-row input:not([type="checkbox"]) { width: 220px; }
+.post-boorus { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+.post-boorus h3 { margin: 0; }
+.post-boorus-file { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--panel-2, rgba(127,127,127,.08)); }
+.post-boorus-post { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.booru-tags { display: flex; flex-wrap: wrap; gap: 4px; flex-basis: 100%; }
+.booru-tag { font-size: 12px; padding: 1px 6px; border-radius: 4px; background: rgba(127,127,127,.15); }
+.booru-tag.ns-creator { color: #e06c75; }
+.booru-tag.ns-series { color: #c678dd; }
+.booru-tag.ns-character { color: #98c379; }
+.booru-tag.ns-species { color: #e5c07b; }
+.booru-tag.ns-meta, .booru-tag.ns-rating { color: #d19a66; }
+.booru-tag.ns-lore { color: #56b6c2; }
+.version-channel { color: var(--warn); font-size: 11px; }

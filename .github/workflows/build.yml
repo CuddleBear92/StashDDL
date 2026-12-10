@@ -10,7 +10,9 @@ name: Build
 # Without it, releases are still published, just without update data.
 on:
   push:
-    branches: [main]
+    # feature/* branches make test builds: workflow artifacts only (kept 30
+    # days), no release, and the app never updates itself (STASHDDL_CHANNEL).
+    branches: [main, "feature/**"]
     # Documentation-only pushes don't make a release, nor does a new
     # linked-accounts mapping on its own: it ships with the next release
     # (or run this workflow by hand).
@@ -82,6 +84,7 @@ jobs:
     runs-on: ${{ matrix.platform }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      STASHDDL_CHANNEL: ${{ startsWith(github.ref, 'refs/heads/feature/') && github.ref_name || '' }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:

@@ -68,6 +68,63 @@ export interface PreviewOnly {
   since: number;
 }
 
+export type BooruKey =
+  | "danbooru"
+  | "safebooru"
+  | "gelbooru"
+  | "rule34"
+  | "safebooruorg"
+  | "e621"
+  | "e926"
+  | "yandere"
+  | "konachan";
+
+export interface BooruAccount {
+  enabled: boolean;
+  /** Danbooru/e621/Moebooru: the user name; Gelbooru/rule34.xxx: the user id. */
+  user: string;
+  apiKey: string;
+}
+
+export interface BooruSettings {
+  /** Look up downloaded files on the boorus that are on, in the background. */
+  lookup: boolean;
+  /** Add the booru posts' links and tags to the files in Hydrus. */
+  sendToHydrus: boolean;
+  sites: Partial<Record<BooruKey, BooruAccount>>;
+}
+
+export interface BooruPost {
+  booru: BooruKey;
+  id: string;
+  url: string;
+  md5: string | null;
+  tags: string[];
+  sources: string[];
+  fileUrl: string | null;
+  width: number | null;
+  height: number | null;
+  /** Found among the URLs Hydrus has for the file (no tags read). */
+  viaHydrus: boolean;
+}
+
+export interface FileBoorus {
+  libraryId: number;
+  url: string;
+  md5: string | null;
+  posts: BooruPost[];
+  notFound: BooruKey[];
+}
+
+export interface BooruStats {
+  checked: number;
+  found: number;
+  /** Per booru: [asked, found]. */
+  perBooru: Partial<Record<BooruKey, [number, number]>>;
+  waiting: number;
+  resting: BooruKey[];
+}
+
 export interface PreviewPost {
   site: SiteId;
   service: string;
@@ -499,6 +556,7 @@ export interface Settings {
   reportBroken: boolean;
   /** Shortcuts changed from their defaults (action id → binding; "" = off). */
   shortcuts: Record<string, string>;
+  boorus: BooruSettings;
   dateFormat: DateFormat;
   maxConcurrentDownloads: number;
   paused: boolean;
@@ -1059,6 +1117,8 @@ export interface BuildStatus {
 
 export interface UpdateInfo {
   currentVersion: string;
+  /** Set on test builds (from a feature branch), which never update. */
+  channel: string | null;
   available: boolean;
   version: string | null;
   notes: string | null;
@@ -1431,6 +1491,8 @@ export const api = {
   dismissVersionSuggestion: (r: Ref) => invoke<void>("dismiss_version_suggestion", r),
   setCreatorPrefs: (r: Ref, prefs: CreatorPrefs) => invoke<void>("set_creator_prefs", { ...r, prefs }),
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
+  /** The test channel of this build (null for releases). */
+  buildChannel: () => invoke<string | null>("build_channel"),
   buildStatus: () => invoke<BuildStatus>("build_status"),
   installUpdate: () => invoke<void>("install_update"),
   updateInstallNow: () => invoke<void>("update_install_now"),
@@ -1459,6 +1521,12 @@ export const api = {
   changelog: (page: number) => invoke<Release[]>("changelog", { page }),
   fileDetails: (r: Ref, postId: string) => invoke<FileDetails[]>("file_details", { ...r, postId }),
   previewPosts: () => invoke<PreviewPost[]>("preview_posts"),
+  postBoorus: (r: Ref, postId: string) => invoke<FileBoorus[]>("post_boorus", { ...r, postId }),
+  /** Look the post's files up on the boorus that are on now; the number found. */
+  booruLookupPost: (r: Ref, postId: string) => invoke<number>("booru_lookup_post", { ...r, postId }),
+  booruStats: () => invoke<BooruStats>("booru_stats"),
+  /** Forget the boorus' "not found" answers so those files are asked again. */
+  booruForgetMisses: () => invoke<number>("booru_forget_misses"),
   logText: (full: boolean) => invoke<LogText>("log_text", { full }),
   openLogFolder: () => invoke<void>("open_log_folder"),
   postReports: () => invoke<PostReport[]>("post_reports"),

@@ -30,6 +30,7 @@ import { refreshLibrary } from "../components/CreatorMenu";
 import { SourceIcon } from "../components/SourceIcon";
 import { PostSites } from "../components/CreatorSites";
 import { PostFileDetails } from "../components/FileDetails";
+import { PostBoorus } from "../components/Boorus";
 import { inTextField, isKey, useShortcuts } from "../lib/shortcuts";
 
 
@@ -990,6 +991,13 @@ export function PostPage() {
                 {skippedGroups.map((g, i) => tile(g, wanted.length + i))}
               </div>
             </>
+          )}
+
+          {ordered.some((g) => g.local) && (
+            <PostBoorus
+              post={{ site, service, creatorId, postId }}
+              names={new Map(ordered.flatMap((g) => (g.local ? [[g.local.id, g.file.name] as [number, string]] : [])))}
+            />
           )}
 
           {showDetails && ordered.length > 0 && (
