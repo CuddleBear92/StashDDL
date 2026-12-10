@@ -13,7 +13,7 @@ import {
   type Settings,
   type SiteId,
 } from "../lib/api";
-import { cached, kindFromName, relayed } from "../lib/media";
+import { cached, kindFromName, localSrc, relayed, thumbSrc } from "../lib/media";
 import { notify } from "./Toasts";
 import { Thumb } from "./Thumb";
 import { InfiniteSentinel } from "./InfiniteSentinel";
@@ -436,13 +436,17 @@ export function BooruGallery({
       seen.add(p.id);
       items.push(p);
     }
-  // The viewer shows the posts that have a file the booru lets us see.
-  const viewable = items.filter((p) => p.fileUrl);
-  const viewerItems: ViewerItem[] = viewable.map((p) => ({
-    src: relayed(p.fileUrl!),
-    name: `${name} ${p.id} - ${fileName(p.fileUrl!)}`,
-    kind: kindFromName(fileName(p.fileUrl!)),
-  }));
+  // The viewer shows the posts whose file is downloaded (from disk) or
+  // that the booru lets us see.
+  const viewable = items.filter((p) => p.libraryId != null || p.fileUrl);
+  const viewerItems: ViewerItem[] = viewable.map((p) => {
+    const file = p.fileUrl ? fileName(p.fileUrl) : "";
+    return {
+      src: p.libraryId != null ? localSrc(p.libraryId) : relayed(p.fileUrl!),
+      name: `${name} ${p.id}${file ? ` - ${file}` : ""}`,
+      kind: file ? kindFromName(file) : "image",
+    };
+  });
   const [viewing, setViewing] = useState<number | null>(null);
   const dirty = text.trim() !== (row.search ?? "");
   return (
@@ -522,7 +526,7 @@ export function BooruGallery({
       )}
       <div className="grid posts">
         {items.map((p) => {
-          const at = p.fileUrl ? viewable.indexOf(p) : -1;
+          const at = viewable.indexOf(p);
           const video = p.fileUrl ? kindFromName(fileName(p.fileUrl)) === "video" : false;
           return (
             <div
@@ -535,13 +539,18 @@ export function BooruGallery({
                 title={at >= 0 ? p.tags.slice(0, 30).join(", ") : `${name} doesn't show this post's file without an account that may see it`}
                 onClick={() => (at >= 0 ? setViewing(at) : openUrl(p.url))}
               >
-                <Thumb url={p.previewUrl} fallback={<span className="thumb-fallback">?</span>} />
+                {p.libraryId != null && !video ? (
+                  // Downloaded: the file itself, from disk.
+                  <Thumb url={thumbSrc(p.libraryId)} direct fallback={<span className="thumb-fallback">?</span>} />
+                ) : (
+                  <Thumb url={p.previewUrl} fallback={<span className="thumb-fallback">?</span>} />
+                )}
                 <span className="booru-card-badges">
                   {p.downloaded && <span className="badge ok">✓ Downloaded</span>}
                   {!p.downloaded && p.queued && <span className="badge">Queued</span>}
                   {p.blocked && <span className="badge warn">Blacklisted</span>}
                   {video && <span className="badge">▶ Video</span>}
-                  {at < 0 && <span className="badge">Hidden</span>}
+                  {!p.fileUrl && <span className="badge">Hidden</span>}
                 </span>
               </button>
               <div className="post-meta small row gap">

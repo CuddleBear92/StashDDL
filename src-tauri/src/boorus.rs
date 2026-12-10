@@ -212,17 +212,21 @@ impl Booru {
         })
     }
 
-    /// Add what the booru's file servers expect, as a browser on the
-    /// booru's own pages would send it: a browser User-Agent and the
-    /// booru as Referer. Some refuse pictures without these (Gelbooru,
-    /// Danbooru's CDN). Other URLs go out unchanged.
+    /// Add what the booru's file servers expect, as gallery-dl sends it:
+    /// the booru as Referer, and a browser User-Agent, except on Danbooru
+    /// and e621, whose Cloudflare turns away a browser User-Agent that
+    /// doesn't act like a browser (403) and wants the tool's own. Other
+    /// URLs go out unchanged.
     pub fn file_request(req: reqwest::RequestBuilder, url: &str) -> reqwest::RequestBuilder {
-        match Booru::for_url(url) {
-            Some(b) => req
-                .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
-                .header(reqwest::header::REFERER, format!("https://{}/", b.host())),
-            None => req,
-        }
+        let Some(b) = Booru::for_url(url) else {
+            return req;
+        };
+        let ua = match b.family() {
+            Family::Danbooru | Family::E621 => crate::http::USER_AGENT,
+            Family::Gelbooru | Family::Moebooru => crate::filehosts::BROWSER_UA,
+        };
+        req.header(reqwest::header::USER_AGENT, ua)
+            .header(reqwest::header::REFERER, format!("https://{}/", b.host()))
     }
 
     /// The booru's search page for these tags.
@@ -840,6 +844,8 @@ pub struct BooruListed {
     pub post: BooruPost,
     /// A downloaded file is this post's file (same MD5).
     pub downloaded: bool,
+    /// That file in the library (shown from disk instead of the booru).
+    pub library_id: Option<i64>,
     /// Its file is in the download queue (waiting, running or failed).
     pub queued: bool,
     /// On the blacklist: never downloaded.
@@ -1231,16 +1237,26 @@ impl Core {
         let acct = self.settings().boorus.account(b);
         let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
         let conn = self.db.conn()?;
-        let mut have = conn.prepare_cached("SELECT 1 FROM library_files WHERE md5 = ?1 AND missing_at IS NULL LIMIT 1")?;
+        let mut have = conn.prepare_cached(
+            "SELECT id FROM library_files WHERE md5 = ?1 AND missing_at IS NULL AND extracted_to IS NULL
+             ORDER BY id LIMIT 1",
+        )?;
         let mut queued = conn.prepare_cached("SELECT 1 FROM downloads WHERE post_id = ?1 AND status != 'done' LIMIT 1")?;
         let mut blocked = conn.prepare_cached("SELECT 1 FROM booru_blocked WHERE booru = ?1 AND post_id = ?2")?;
         let items = posts
             .into_iter()
-            .map(|p| BooruListed {
-                downloaded: p.md5.as_ref().is_some_and(|m| have.exists([m.to_ascii_lowercase()]).unwrap_or(false)),
+            .map(|p| {
+                let library_id: Option<i64> = p
+                    .md5
+                    .as_ref()
+                    .and_then(|m| have.query_row([m.to_ascii_lowercase()], |r| r.get(0)).ok());
+                BooruListed {
+                downloaded: library_id.is_some(),
+                library_id,
                 queued: queued.exists([queue_post_id(&p)]).unwrap_or(false),
                 blocked: blocked.exists(params![b.key(), p.id]).unwrap_or(false),
                 post: p,
+                }
             })
             .collect();
         Ok(BooruPage { items, next })

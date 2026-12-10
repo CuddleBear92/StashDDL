@@ -212,7 +212,7 @@ function Row({
     <>
       <div className="dl-main">
         <div className="ellipsis" title={r.dest}>
-          <span className={`status-dot ${r.status}`} /> <SourceIcon site={r.site} url={r.url} /> {r.name}
+          <span className={`status-dot ${r.status}`} /> <SourceIcon site={r.site} url={r.url} postId={r.postId} /> {r.name}
           {r.quality && (
             <span className="badge warn" title="The original couldn't be downloaded, so a lower-quality version is used">
               LQ {r.quality}

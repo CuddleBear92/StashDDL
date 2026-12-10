@@ -137,6 +137,8 @@ export interface CreatorBooru {
 /** A post in a booru's search, and whether its file is downloaded. */
 export interface BooruListed extends BooruPost {
   downloaded: boolean;
+  /** The downloaded file in the library (shown from disk). */
+  libraryId: number | null;
   /** Its file is in the download queue. */
   queued: boolean;
   /** On the blacklist: never downloaded. */

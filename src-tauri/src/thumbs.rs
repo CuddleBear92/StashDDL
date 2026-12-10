@@ -57,10 +57,16 @@ fn respond(status: StatusCode, body: Vec<u8>) -> Response<Vec<u8>> {
     } else {
         "text/plain"
     };
+    // A failure is never kept: the next look tries again.
+    let cache = if status.is_success() {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-store"
+    };
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, ct)
-        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .header(header::CACHE_CONTROL, cache)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(body)
         .unwrap()
@@ -82,6 +88,11 @@ pub async fn handle(core: Arc<Core>, req: Request<Vec<u8>>) -> Response<Vec<u8>>
         return respond(StatusCode::OK, bytes);
     }
     match fetch(&core, &url).await {
+        // Not a picture (a block or challenge page sent as 200): not kept.
+        Ok(bytes) if !sniff(&bytes).starts_with("image/") => {
+            log::debug!("thumbnail {url}: not a picture");
+            respond(StatusCode::BAD_GATEWAY, Vec::new())
+        }
         Ok(bytes) => {
             if let Some(dir) = path.parent() {
                 let _ = tokio::fs::create_dir_all(dir).await;
@@ -96,12 +107,32 @@ pub async fn handle(core: Arc<Core>, req: Request<Vec<u8>>) -> Response<Vec<u8>>
     }
 }
 
+/// Thumbnails fetched at once from one booru: a page of 60 at once gets
+/// rate limited (and the boorus are run by volunteers).
+const BOORU_AT_ONCE: usize = 4;
+
+fn booru_gate(b: crate::boorus::Booru) -> Arc<tokio::sync::Semaphore> {
+    static GATES: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<&'static str, Arc<tokio::sync::Semaphore>>>> =
+        std::sync::LazyLock::new(Default::default);
+    GATES
+        .lock()
+        .entry(b.key())
+        .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(BOORU_AT_ONCE)))
+        .clone()
+}
+
 async fn fetch(core: &Core, url: &str) -> Result<Vec<u8>, StatusCode> {
+    let gate = crate::boorus::Booru::for_url(url).map(booru_gate);
+    let _turn = match &gate {
+        Some(g) => Some(g.acquire().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?),
+        None => None,
+    };
     let r = crate::boorus::Booru::file_request(core.http.client().get(url), url)
         .send()
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     if !r.status().is_success() {
+        log::debug!("thumbnail {url}: {}", r.status());
         return Err(StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY));
     }
     if r.content_length().is_some_and(|l| l as usize > MAX_BYTES) {
