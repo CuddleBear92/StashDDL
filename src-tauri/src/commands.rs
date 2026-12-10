@@ -2081,6 +2081,27 @@ pub async fn set_creator_booru_search(
     core.set_creator_booru_search(&service, &creator_id, booru_key(&booru)?, search, &names).await
 }
 
+/// Browse the boorus by tags: one booru, or every booru that is on, merged.
+#[tauri::command]
+pub async fn booru_browse(core: S<'_>, search: String, booru: Option<String>, cursor: Option<String>) -> Result<crate::boorus::BooruPage> {
+    let core = core.inner().clone();
+    let only = match booru.as_deref() {
+        Some(b) if !b.is_empty() => Some(booru_key(b)?),
+        _ => None,
+    };
+    core.booru_browse(&search, only, cursor).await
+}
+
+/// Queue booru posts found by browsing (under their creator, or the search).
+#[tauri::command]
+pub async fn queue_booru_browse(core: S<'_>, search: String, posts: Vec<crate::boorus::BooruPost>) -> Result<crate::boorus::BooruQueued> {
+    let posts: Vec<_> = posts
+        .into_iter()
+        .filter(|p| p.file_url.as_deref().is_some_and(crate::boorus::Booru::is_booru_host))
+        .collect();
+    core.queue_booru_browse(&search, &posts)
+}
+
 /// A page of the creator's posts on all of their boorus, each file once.
 #[tauri::command]
 pub async fn booru_creator_merged(

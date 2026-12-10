@@ -834,7 +834,7 @@ export function MergedBooruGallery({
 }
 
 /** What queueing booru posts did, as a message. */
-function toldQueued(r: BooruQueued, name: string) {
+export function toldQueued(r: BooruQueued, name: string) {
   const parts = [
     `${r.queued.toLocaleString()} file${r.queued === 1 ? "" : "s"} queued from ${name}`,
     r.had ? `${r.had.toLocaleString()} already downloaded or queued` : "",
@@ -849,18 +849,21 @@ function toldQueued(r: BooruQueued, name: string) {
  * Booru posts as cards (one booru's search, or all of the creator's boorus
  * merged): view, download, blacklist.
  */
-function BooruPostGrid({
+export function BooruPostGrid({
   site,
   service,
   creatorId,
   creatorName,
+  queue,
   postsKey,
   posts,
 }: {
-  site: SiteId;
-  service: string;
-  creatorId: string;
-  creatorName: string;
+  site?: SiteId;
+  service?: string;
+  creatorId?: string;
+  creatorName?: string;
+  /** How a post is queued (instead of under the creator above). */
+  queue?: (p: BooruListed) => Promise<BooruQueued>;
   postsKey: readonly unknown[];
   posts: UseInfiniteQueryResult<InfiniteData<BooruPage>>;
 }) {
@@ -877,7 +880,8 @@ function BooruPostGrid({
       },
     );
   const queueOne = useMutation({
-    mutationFn: (p: BooruListed) => api.queueBooruPosts(site, service, creatorId, creatorName, [p]),
+    mutationFn: (p: BooruListed) =>
+      queue ? queue(p) : api.queueBooruPosts(site!, service!, creatorId!, creatorName!, [p]),
     onSuccess: (r, p) => {
       if (r.queued) patch(p, { queued: true });
       toldQueued(r, label(p.booru));

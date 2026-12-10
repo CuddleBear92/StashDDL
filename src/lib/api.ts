@@ -1673,6 +1673,12 @@ export const api = {
   /** A page of the creator's posts on a booru. */
   booruCreatorPosts: (service: string, creatorId: string, booru: BooruKey, cursor: string | null) =>
     invoke<BooruPage>("booru_creator_posts", { service, creatorId, booru, cursor }),
+  /** Browse the boorus by tags: one booru, or every booru that is on (merged). */
+  booruBrowse: (search: string, booru: string | null, cursor: string | null) =>
+    invoke<BooruPage>("booru_browse", { search, booru, cursor }),
+  /** Queue browsed posts: under their creator (by booru search), or the search. */
+  queueBooruBrowse: (search: string, posts: BooruPost[]) =>
+    invoke<BooruQueued>("queue_booru_browse", { search, posts }),
   /** A page of the creator's posts on all of their boorus, each file once. */
   booruCreatorMerged: (service: string, creatorId: string, cursor: string | null) =>
     invoke<BooruPage>("booru_creator_merged", { service, creatorId, cursor }),

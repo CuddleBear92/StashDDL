@@ -139,6 +139,18 @@ search; downloads of the same MD5 don't run side by side (the picker skips a
 queued download whose MD5 is being fetched), so the later ones link to the
 first file instead of fetching it.
 
+### Browse (sidebar → Boorus)
+
+`/boorus` searches the boorus by tags: every booru that is on
+(`booru_browse` with no booru: side by side, merged by `merge_pages`, each
+file once) or one picked in the dropdown. Results are kept in the post index
+(no creator link) and listed like a creator's gallery (`list_posts`); only
+the global tag blacklist counts. `queue_booru_browse` files each post under
+the creator whose saved booru search (`booru_creators.search`, on that
+booru) is one of its tags, with or without the namespace; otherwise under
+service `booru` with the search as the creator id and name. Downloads links
+those back to `/boorus?q=…`.
+
 ### Blacklists (by file)
 
 - ⛔ blacklists the file, not the booru post id: `booru_blocked.md5` holds

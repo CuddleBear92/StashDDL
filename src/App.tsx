@@ -17,6 +17,7 @@ import { AccountsPage } from "./pages/AccountsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { BlacklistPage } from "./pages/BlacklistPage";
 import { LibraryPage } from "./pages/LibraryPage";
+import { BoorusPage } from "./pages/BoorusPage";
 import { CreatorMenuProvider } from "./components/CreatorMenu";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { BuildTracker } from "./components/BuildTracker";
@@ -148,6 +149,7 @@ export function App() {
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/blacklist" element={<BlacklistPage />} />
               <Route path="/library" element={<LibraryPage />} />
+              <Route path="/boorus" element={<BoorusPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
             </PageErrorBoundary>
@@ -254,6 +256,9 @@ function Sidebar() {
       <div className="nav-group">Browse</div>
       <MemLink section={`browse:${site}`} to={`/browse/${site}`}>Creators</MemLink>
       <MemLink section={`feed:${site}`} to={`/feed/${site}`}>Posts</MemLink>
+      <MemLink section="page:/boorus" to="/boorus">
+        Boorus
+      </MemLink>
       <div className="nav-group">Library</div>
       <MemLink section="page:/library" to="/library" fresh>
         Downloaded

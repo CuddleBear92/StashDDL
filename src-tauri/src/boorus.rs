@@ -1437,33 +1437,111 @@ impl Core {
         let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
         let conn = self.db.conn()?;
         index_posts(&conn, service, creator_id, b, &posts)?;
-        let mut have = conn.prepare_cached(
-            "SELECT id FROM library_files WHERE md5 = ?1 AND missing_at IS NULL AND extracted_to IS NULL
-             ORDER BY id LIMIT 1",
-        )?;
-        let mut queued = conn.prepare_cached("SELECT 1 FROM downloads WHERE post_id = ?1 AND status != 'done' LIMIT 1")?;
-        let mut blocked = conn.prepare_cached("SELECT 1 FROM booru_blocked WHERE (booru = ?1 AND post_id = ?2) OR (?3 IS NOT NULL AND md5 = ?3) LIMIT 1")?;
-        let tags = self.tag_blacklist(service, creator_id);
-        let items = posts
-            .into_iter()
-            .map(|p| {
-                let library_id: Option<i64> = p
-                    .md5
-                    .as_ref()
-                    .and_then(|m| have.query_row([m.to_ascii_lowercase()], |r| r.get(0)).ok());
-                BooruListed {
-                    downloaded: library_id.is_some(),
-                    library_id,
-                    queued: queued.exists([queue_post_id(&p)]).unwrap_or(false),
-                    blocked: blocked.exists(params![b.key(), p.id, md5_of_post(&p)]).unwrap_or(false),
-                    site_post: site_post_for(&conn, p.md5.as_deref(), None),
-                    tag_blocked: tags.hit_file(&conn, &p),
-                    also: Vec::new(),
-                    post: p,
-                }
-            })
-            .collect();
+        let items = list_posts(&conn, posts, &self.tag_blacklist(service, creator_id))?;
         Ok(BooruPage { items, next })
+    }
+
+    /// Browse: a tag search on one booru, or on every booru that is on
+    /// (side by side, merged, each file once by MD5). Only the global tag
+    /// blacklist counts here.
+    pub async fn booru_browse(&self, search: &str, only: Option<Booru>, cursor: Option<String>) -> Result<BooruPage> {
+        let search = search.trim();
+        if search.is_empty() {
+            return Ok(BooruPage { items: Vec::new(), next: None });
+        }
+        let settings = self.settings().boorus;
+        let tags = TagBlacklist::new(settings.blocked_tags.iter());
+        let tags = &tags;
+        let one = |b: Booru, at: Option<String>| {
+            let acct = settings.account(b);
+            async move {
+                if resting(b) {
+                    return Err(Error::other(format!("{} is resting (rate limited, or it refused the account): try again later", b.host())));
+                }
+                let (posts, next) = search_posts(&self.http, b, &acct, search, at.as_deref()).await?;
+                let conn = self.db.conn()?;
+                for p in &posts {
+                    save_post(&conn, p, None)?;
+                }
+                Ok::<_, Error>((list_posts(&conn, posts, &tags)?, next))
+            }
+        };
+        if let Some(b) = only {
+            let (items, next) = one(b, cursor).await?;
+            return Ok(BooruPage { items, next });
+        }
+        let mut cur: MergedCursor = cursor.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or_default();
+        let boorus: Vec<Booru> = settings.active().into_iter().filter(|b| !matches!(cur.0.get(b.key()), Some(None))).collect();
+        let asks = boorus.iter().map(|&b| {
+            let at = cur.0.get(b.key()).cloned().flatten();
+            let f = one(b, at);
+            async move { (b, f.await) }
+        });
+        let mut pages = Vec::new();
+        let mut waiting = false;
+        for (b, r) in futures_util::future::join_all(asks).await {
+            match r {
+                Ok((items, next)) => {
+                    cur.0.insert(b.key().to_string(), next);
+                    pages.push(items);
+                }
+                Err(e) => {
+                    log::warn!("{}: booru browse: {e}", b.host());
+                    waiting = true;
+                }
+            }
+        }
+        let more = cur.0.values().any(|v| v.is_some()) || (waiting && !pages.is_empty());
+        Ok(BooruPage {
+            items: merge_pages(pages),
+            next: more.then(|| serde_json::to_string(&cur).unwrap_or_default()),
+        })
+    }
+
+    /// Queue booru posts found by browsing. Each goes under the creator
+    /// whose saved booru search is one of its tags (My creators), or else
+    /// under the search itself (service "booru").
+    pub fn queue_booru_browse(&self, search: &str, posts: &[BooruPost]) -> Result<BooruQueued> {
+        let mut groups: Vec<((crate::sites::SiteId, String, String, String), Vec<BooruPost>)> = Vec::new();
+        {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare_cached(
+                "SELECT c.site, c.service, c.id, COALESCE(NULLIF(c.display_name, ''), c.name)
+                 FROM booru_creators bc JOIN creators c ON c.service = bc.service AND c.id = bc.creator_id
+                 WHERE bc.booru = ?1 AND lower(bc.search) = ?2
+                 ORDER BY c.rowid LIMIT 1",
+            )?;
+            for p in posts {
+                let owner = p.tags.iter().find_map(|t| {
+                    let t = t.to_ascii_lowercase();
+                    let bare = t.split_once(':').map(|(_, x)| x.to_string()).unwrap_or_else(|| t.clone());
+                    [t, bare].into_iter().find_map(|k| {
+                        st.query_row(params![p.booru.key(), k], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+                        })
+                        .ok()
+                        .and_then(|(site, sv, id, name)| Some((crate::sites::SiteId::parse(&site).ok()?, sv, id, name)))
+                    })
+                });
+                let key = owner.unwrap_or_else(|| {
+                    (crate::sites::SiteId::Kemono, "booru".to_string(), search.trim().to_string(), search.trim().to_string())
+                });
+                match groups.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, v)) => v.push(p.clone()),
+                    None => groups.push((key, vec![p.clone()])),
+                }
+            }
+        }
+        let mut out = BooruQueued::default();
+        for ((site, service, id, name), ps) in groups {
+            let r = self.queue_booru_posts(site, &service, &id, &name, &ps, 1)?;
+            out.queued += r.queued;
+            out.had += r.had;
+            out.blocked += r.blocked;
+            out.tag_blocked += r.tag_blocked;
+            out.no_file += r.no_file;
+        }
+        Ok(out)
     }
 
     /// A page of the creator's posts on all of their boorus at once: a page
@@ -1741,6 +1819,36 @@ pub fn booru_card(
 
 fn md5_of_post(p: &BooruPost) -> Option<String> {
     p.md5.as_ref().map(|m| m.to_ascii_lowercase())
+}
+
+/// Booru posts as listed: downloaded, queued, blacklisted (by file or tag),
+/// and the site post with the same file.
+fn list_posts(conn: &crate::db::Conn, posts: Vec<BooruPost>, tags: &TagBlacklist) -> Result<Vec<BooruListed>> {
+    let mut have = conn.prepare_cached(
+        "SELECT id FROM library_files WHERE md5 = ?1 AND missing_at IS NULL AND extracted_to IS NULL
+         ORDER BY id LIMIT 1",
+    )?;
+    let mut queued = conn.prepare_cached("SELECT 1 FROM downloads WHERE post_id = ?1 AND status != 'done' LIMIT 1")?;
+    let mut blocked = conn.prepare_cached("SELECT 1 FROM booru_blocked WHERE (booru = ?1 AND post_id = ?2) OR (?3 IS NOT NULL AND md5 = ?3) LIMIT 1")?;
+    Ok(posts
+        .into_iter()
+        .map(|p| {
+            let library_id: Option<i64> = p
+                .md5
+                .as_ref()
+                .and_then(|m| have.query_row([m.to_ascii_lowercase()], |r| r.get(0)).ok());
+            BooruListed {
+                downloaded: library_id.is_some(),
+                library_id,
+                queued: queued.exists([queue_post_id(&p)]).unwrap_or(false),
+                blocked: blocked.exists(params![p.booru.key(), p.id, md5_of_post(&p)]).unwrap_or(false),
+                site_post: site_post_for(conn, p.md5.as_deref(), None),
+                tag_blocked: tags.hit_file(conn, &p),
+                also: Vec::new(),
+                post: p,
+            }
+        })
+        .collect())
 }
 
 /// A booru download's queue post id → (booru, post id).
