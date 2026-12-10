@@ -17,6 +17,24 @@ in `src-tauri/data/boorus.json` under `basedOn`. The gallery-dl files used:
 | `gelbooru` | `gallery_dl/extractor/gelbooru.py`, `gelbooru_v02.py` |
 | `e621` | `gallery_dl/extractor/e621.py` |
 | `moebooru` | `gallery_dl/extractor/moebooru.py` |
+| `shimmie` | `gallery_dl/extractor/shimmie2.py` |
+
+The boorus by family:
+
+* `danbooru`: Danbooru, Safebooru (Danbooru)
+* `gelbooru`: Gelbooru, Rule34.xxx, Safebooru.org, TBIB, Xbooru. TBIB's API
+  leaves out the file and thumbnail links, so they are built from `directory`
+  and `image`.
+* `e621`: e621, e926
+* `moebooru`: Yande.re, Konachan, Lolibooru, Sakugabooru
+* `shimmie`: Rule34Hentai. It has no API, so its pages are read instead:
+  * `/post/list/md5=X/1` goes to the post page, or answers 404 when there is
+    no match.
+  * The post page has the tags (with no kinds), the file and the rating.
+  * Each thumbnail on a post list has the post's id, tags, size, type and MD5.
+    The file is at `/_images/<md5>/<id>.<ext>`.
+  * There is no post count. The artist search is a tag of that name that has
+    posts.
 
 When a booru breaks, compare these files between 1.32.22 and the newest
 gallery-dl, then bring the change over and update `basedOn`.
@@ -222,6 +240,8 @@ answers.
 cd src-tauri && cargo test --lib booru_md5_lookups -- --ignored --nocapture
 ```
 
-This asks the real boorus for known posts. Gelbooru and Rule34.xxx are left
+This asks the real boorus for known posts. `booru_search_uncounted` pages
+through a search on the boorus that give no count (Rule34Hentai, TBIB,
+Xbooru, Sakugabooru). Gelbooru and Rule34.xxx are left
 out because they need an account. It prints each post's tags, so missing
 namespaces show at a glance.

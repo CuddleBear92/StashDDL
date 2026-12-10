@@ -1676,6 +1676,10 @@ mod boorus {
             (Booru::parse("e621").unwrap(), "0be4a25b46cfce2680fad71e8284b78e"),
             (Booru::parse("yandere").unwrap(), "6401b51be69bdd7e646e9d2ccb9f716d"),
             (Booru::parse("konachan").unwrap(), "d925bafc29c507158a7634b6c3382c02"),
+            (Booru::parse("tbib").unwrap(), "7035bbbd6b0d881caee4cffc89166e97"),
+            (Booru::parse("xbooru").unwrap(), "fdd1a9082be2c537f5a9de08a09ff788"),
+            (Booru::parse("sakugabooru").unwrap(), "7c8b517e97b9d06d0ede561a61f3f6f0"),
+            (Booru::parse("rule34hentai").unwrap(), "e219c6bea607c188ba09d3a9b6d4a123"),
         ] {
             let p = lookup_md5(&http, b, &BooruAccount::default(), md5).await.unwrap().expect("post");
             println!("{b:?} {} {} {:?}", p.id, p.url, p.tags);
@@ -1708,6 +1712,36 @@ mod boorus {
             assert!(!page2.is_empty() && page2[0].id != first.id, "{key}");
             assert!(crate::boorus::artist_tag(&http, b, &acct, "zzqqxx_no_such_artist").await.unwrap().is_none(), "{key}");
         }
+    }
+
+    /// The boorus without a count: a search's first two pages, and a file.
+    #[tokio::test]
+    #[ignore]
+    async fn booru_search_uncounted() {
+        let http = super::api_http();
+        let acct = BooruAccount::default();
+        for (key, search) in [("rule34hentai", "Ivy_Valentine"), ("tbib", "fox_ears"), ("xbooru", "blonde_hair"), ("sakugabooru", "effects")] {
+            let b = Booru::parse(key).unwrap();
+            let (page, next) = crate::boorus::search_posts(&http, b, &acct, search, None).await.unwrap();
+            let first = page.first().expect(key).clone();
+            println!("{key}: page 1: {} next {next:?}; {} {:?} {:?} {:?}", page.len(), first.url, first.preview_url, first.file_url, first.tags);
+            assert!(first.preview_url.is_some() && first.file_url.is_some(), "{key}");
+            let (page2, _) = crate::boorus::search_posts(&http, b, &acct, search, next.as_deref()).await.unwrap();
+            assert!(!page2.is_empty() && page2[0].id != first.id, "{key}");
+            let file = first.file_url.unwrap();
+            if key == "xbooru" {
+                continue; // img.xbooru.com: not reachable from the test environment
+            }
+            let res = crate::boorus::Booru::file_request(http.client().get(&file), &file)
+                .header(reqwest::header::RANGE, "bytes=0-99")
+                .send()
+                .await
+                .unwrap();
+            assert!(res.status().is_success(), "{key}: {file} {}", res.status());
+        }
+        let b = Booru::parse("rule34hentai").unwrap();
+        assert!(crate::boorus::artist_tag(&http, b, &acct, "Ivy_Valentine").await.unwrap().is_some());
+        assert!(crate::boorus::artist_tag(&http, b, &acct, "zzqqxx_no_such_artist").await.unwrap().is_none());
     }
 }
 

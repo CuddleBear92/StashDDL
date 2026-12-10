@@ -5,9 +5,10 @@
 //! ratings) are data: `data/boorus.json`, which also notes the gallery-dl
 //! version this was checked against. This file has the code per API family:
 //! * Danbooru (danbooru.donmai.us, safebooru.donmai.us): `/posts.json`
-//! * Gelbooru 0.2 (gelbooru.com, rule34.xxx, safebooru.org): `index.php?page=dapi`
+//! * Gelbooru 0.2 (gelbooru.com, rule34.xxx, safebooru.org, tbib.org, xbooru.com): `index.php?page=dapi`
 //! * e621 (e621.net, e926.net): `/posts.json`, a descriptive User-Agent
-//! * Moebooru (yande.re, konachan.com): `/post.json`
+//! * Moebooru (yande.re, konachan.com, lolibooru.moe, sakugabooru.com): `/post.json`
+//! * Shimmie2 (rule34hentai.net): no API; its post lists and post pages
 //!
 //! Every lookup is paced per booru, and a file Hydrus already has is first
 //! looked for among the URLs Hydrus knows for it: a booru post found there
@@ -35,6 +36,7 @@ pub enum Family {
     Gelbooru,
     E621,
     Moebooru,
+    Shimmie,
 }
 
 /// A booru kind → Hydrus namespace map: "" no namespace, null drops the tag.
@@ -223,7 +225,7 @@ impl Booru {
         };
         let ua = match b.family() {
             Family::Danbooru | Family::E621 => crate::http::USER_AGENT,
-            Family::Gelbooru | Family::Moebooru => crate::filehosts::BROWSER_UA,
+            Family::Gelbooru | Family::Moebooru | Family::Shimmie => crate::filehosts::BROWSER_UA,
         };
         req.header(reqwest::header::USER_AGENT, ua)
             .header(reqwest::header::REFERER, format!("https://{}/", b.host()))
@@ -231,7 +233,11 @@ impl Booru {
 
     /// The booru's search page for these tags.
     pub fn search_url(self, tags: &str) -> String {
-        self.fam().search_url.replace("{host}", self.host()).replace("{tags}", &urlencoding::encode(tags))
+        let tags = match self.family() {
+            Family::Shimmie => shimmie_tags(tags),
+            _ => urlencoding::encode(tags).into_owned(),
+        };
+        self.fam().search_url.replace("{host}", self.host()).replace("{tags}", &tags)
     }
 
     pub fn label(self) -> &'static str {
@@ -473,14 +479,27 @@ fn parse_gelbooru(b: Booru, v: &Value, kinds: &Kinds, map: &NsMap) -> Option<Boo
         md5: text(p, "md5").or_else(|| text(p, "hash")),
         tags: ordered(tags),
         sources: sources_of(text(p, "source")),
-        file_url: text(p, "file_url"),
+        // tbib.org leaves the links out: they follow from the folder and name.
+        file_url: text(p, "file_url").or_else(|| gelbooru_link(b, p, "images", "")),
         width: int(p, "width"),
         height: int(p, "height"),
         via_hydrus: false,
-        preview_url: text(p, "preview_url"),
+        preview_url: text(p, "preview_url").or_else(|| gelbooru_link(b, p, "thumbnails", "thumbnail_")),
         sample_url: text(p, "sample_url"),
         hidden: None,
     })
+}
+
+/// `https://{host}/{dir}/{directory}/{prefix}{image}` (a thumbnail is a .jpg).
+fn gelbooru_link(b: Booru, p: &Value, dir: &str, prefix: &str) -> Option<String> {
+    let folder = text(p, "directory").or_else(|| int(p, "directory").map(|d| d.to_string()))?;
+    let image = text(p, "image")?;
+    let name = if prefix.is_empty() {
+        image
+    } else {
+        format!("{}.jpg", image.rsplit_once('.').map(|(s, _)| s).unwrap_or(&image))
+    };
+    Some(format!("https://{}/{dir}/{folder}/{prefix}{name}", b.host()))
 }
 
 /// e621: `{"posts": [{id, file: {md5, url, width, height}, tags: {artist: [], …}}]}`,
@@ -570,6 +589,121 @@ fn parse_moebooru(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
     })
 }
 
+/// Shimmie2 search terms in a path: each one encoded, joined by `+`.
+fn shimmie_tags(search: &str) -> String {
+    search.split_whitespace().map(|t| urlencoding::encode(t).into_owned()).collect::<Vec<_>>().join("+")
+}
+
+fn unescape(s: &str) -> String {
+    s.replace("&amp;", "&").replace("&#039;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">")
+}
+
+fn shimmie_ext(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "image/avif" => "avif",
+        _ => "jpg",
+    }
+}
+
+/// A Shimmie2 post page (`/post/view/{id}`): its tags (no kinds on
+/// rule34hentai), file, size and rating.
+fn parse_shimmie_view(b: Booru, html: &str) -> Option<BooruPost> {
+    static ID: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"<title>\s*Post (\d+)|name=['"]image_id['"] value=['"](\d+)"#).unwrap());
+    static FILE: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"(?:https?://[^/'" ]+)?/_images/([0-9a-fA-F]{32})/[^'" >]+"#).unwrap());
+    static TAG: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"class=['"]tag_name['"][^>]*href=['"][^'"]*/post/list/([^/'"]+)/1['"]"#).unwrap());
+    static WH: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"id=['"]main_image['"][^>]*data-width=['"](\d+)['"][^>]*data-height=['"](\d+)"#).unwrap());
+    static RATING: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r"<th>Rating</th>\s*<td>\s*([A-Za-z]+)").unwrap());
+    let c = ID.captures(html)?;
+    let id = c.get(1).or_else(|| c.get(2))?.as_str().to_string();
+    let file = FILE.captures(html)?;
+    let md5 = file[1].to_ascii_lowercase();
+    let path = file[0].to_string();
+    let file_url = if path.starts_with('/') { format!("https://{}{path}", b.host()) } else { path.replacen("http://", "https://", 1) };
+    let mut tags: Vec<String> = Vec::new();
+    for t in TAG.captures_iter(html) {
+        let raw = urlencoding::decode(&t[1].replace('+', " ")).map(|x| x.into_owned()).unwrap_or_else(|_| t[1].to_string());
+        let t = tag("", &unescape(&raw));
+        if !t.is_empty() && !tags.contains(&t) {
+            tags.push(t);
+        }
+    }
+    if let Some(r) = RATING.captures(html) {
+        tags.extend(b.rating(&r[1].to_ascii_lowercase()));
+    }
+    let (width, height) = WH
+        .captures(html)
+        .map(|c| (c[1].parse().ok(), c[2].parse().ok()))
+        .unwrap_or((None, None));
+    Some(BooruPost {
+        booru: b,
+        url: b.post_url(&id),
+        id,
+        preview_url: Some(format!("https://{}/_thumbs/{md5}/thumb.jpg", b.host())),
+        md5: Some(md5),
+        tags: ordered(tags),
+        sources: Vec::new(),
+        file_url: Some(file_url),
+        width,
+        height,
+        via_hydrus: false,
+        sample_url: None,
+        hidden: None,
+    })
+}
+
+/// A Shimmie2 post list (`/post/list/{tags}/{page}`): the thumbnails carry
+/// the post id, tags, size, type and MD5 (in the thumbnail's path); the
+/// file is at `/_images/{md5}/{id}.{ext}` (the name after the MD5 is free).
+fn parse_shimmie_list(b: Booru, html: &str) -> Vec<BooruPost> {
+    static THUMB: Lazy<regex::Regex> = Lazy::new(|| {
+        regex::Regex::new(r#"<a\s[^>]*class=['"][^'"]*shm-thumb[^'"]*['"][^>]*>\s*<img[^>]*src=['"][^'"]*/_thumbs/([0-9a-fA-F]{32})/"#).unwrap()
+    });
+    static ATTR: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"data-([a-z-]+)=['"]([^'"]*)['"]"#).unwrap());
+    let mut out = Vec::new();
+    for c in THUMB.captures_iter(html) {
+        let a: HashMap<&str, String> = ATTR
+            .captures_iter(c.get(0).map(|m| m.as_str()).unwrap_or(""))
+            .map(|x| (x.get(1).unwrap().as_str(), unescape(&x[2])))
+            .collect();
+        let Some(id) = a.get("post-id").filter(|i| i.chars().all(|c| c.is_ascii_digit()) && !i.is_empty()).cloned() else { continue };
+        if out.iter().any(|p: &BooruPost| p.id == id) {
+            continue;
+        }
+        let md5 = c[1].to_ascii_lowercase();
+        let ext = shimmie_ext(a.get("mime").map(String::as_str).unwrap_or(""));
+        let tags: Vec<String> = a
+            .get("tags")
+            .map(|t| t.split_whitespace().map(|t| tag("", t)).collect())
+            .unwrap_or_default();
+        out.push(BooruPost {
+            booru: b,
+            url: b.post_url(&id),
+            file_url: Some(format!("https://{}/_images/{md5}/{id}.{ext}", b.host())),
+            preview_url: Some(format!("https://{}/_thumbs/{md5}/thumb.jpg", b.host())),
+            id,
+            md5: Some(md5),
+            tags: ordered(tags),
+            sources: Vec::new(),
+            width: a.get("width").and_then(|w| w.parse().ok()),
+            height: a.get("height").and_then(|h| h.parse().ok()),
+            via_hydrus: false,
+            sample_url: None,
+            hidden: None,
+        });
+    }
+    out
+}
+
 /// When each booru may be asked next, and until when it's resting (rate
 /// limited or refusing the account).
 static NEXT: Lazy<Mutex<HashMap<Booru, Instant>>> = Lazy::new(Default::default);
@@ -628,7 +762,7 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
                 q.push(("api_key", acct.api_key.clone()));
             }
             Family::E621 => req = req.basic_auth(&acct.user, Some(&acct.api_key)),
-            Family::Moebooru => {}
+            Family::Moebooru | Family::Shimmie => {}
         }
     }
     let res = req
@@ -652,6 +786,8 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
     let body = res.text().await.unwrap_or_default();
     match status {
         200..=299 => {}
+        // Shimmie2 answers a search that finds nothing with "404".
+        404 if b.family() == Family::Shimmie => return Ok(Value::Null),
         429 | 503 => {
             rest(b, Duration::from_secs(10 * 60));
             return Err(Error::other(format!("{} is rate limiting: resting 10 minutes", b.host())));
@@ -761,6 +897,22 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
             } else {
                 parse_e621(b, &v, &kinds)
             }
+        }
+        Family::Shimmie => {
+            // One match goes to its post page; several stay a list.
+            let v = get(http, b, acct, &format!("{base}/post/list/md5={md5}/1"), &[]).await?;
+            let Some(html) = v.as_str() else { return Ok(None) };
+            match parse_shimmie_view(b, html) {
+                Some(p) => Some(p),
+                None => match parse_shimmie_list(b, html).into_iter().find(|p| p.md5.as_deref() == Some(md5.as_str())) {
+                    Some(p) => {
+                        let v = get(http, b, acct, &p.url, &[]).await?;
+                        v.as_str().and_then(|h| parse_shimmie_view(b, h)).or(Some(p))
+                    }
+                    None => None,
+                },
+            }
+            .filter(|p| p.md5.as_deref() == Some(md5.as_str()))
         }
         Family::Moebooru => {
             let v = get(http, b, acct, &format!("{base}/post.json"), &by_md5()).await?;
@@ -1013,6 +1165,8 @@ pub(crate) async fn post_count(http: &crate::http::Http, b: Booru, acct: &BooruA
             let q = [("tags", search.to_string()), ("limit", "1".to_string())];
             counted(&get(http, b, acct, &format!("{base}/post.xml"), &q).await?)
         }
+        // Shimmie2 shows no count.
+        Family::Shimmie => None,
         Family::Gelbooru => {
             let q = [
                 ("page", "dapi".to_string()),
@@ -1050,6 +1204,13 @@ pub(crate) async fn artist_tag(http: &crate::http::Http, b: Booru, acct: &BooruA
                 })
             };
             exact.or_else(alias).and_then(|a| text(a, "name"))
+        }
+        // No tag kinds on rule34hentai: a tag of that name with posts.
+        Family::Shimmie => {
+            let v = get(http, b, acct, &format!("{base}/post/list/{}/1", shimmie_tags(name)), &[]).await?;
+            v.as_str()
+                .filter(|h| parse_shimmie_view(b, h).is_some() || !parse_shimmie_list(b, h).is_empty())
+                .map(|_| name.to_string())
         }
         Family::Moebooru => {
             let q = [("name", name.to_string()), ("limit", "50".to_string())];
@@ -1109,6 +1270,23 @@ pub async fn search_posts(
     cursor: Option<&str>,
 ) -> Result<(Vec<BooruPost>, Option<String>)> {
     let base = b.api_base();
+    if b.family() == Family::Shimmie {
+        let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(1);
+        let path = if search.trim().is_empty() {
+            format!("{base}/post/list/{n}")
+        } else {
+            format!("{base}/post/list/{}/{n}", shimmie_tags(search))
+        };
+        let v = get(http, b, acct, &path, &[]).await?;
+        let Some(html) = v.as_str() else { return Ok((Vec::new(), None)) };
+        // A search with one match goes straight to its post.
+        if let Some(p) = parse_shimmie_view(b, html) {
+            return Ok((vec![p], None));
+        }
+        let posts = parse_shimmie_list(b, html);
+        let more = html.contains(&format!("/{}\">Next<", n + 1)) || html.contains(&format!("/{}'>Next<", n + 1));
+        return Ok((posts.clone(), (more && !posts.is_empty()).then(|| (n + 1).to_string())));
+    }
     let mut q = vec![("tags", search.to_string()), ("limit", PAGE.to_string())];
     // Danbooru and e621 page by post id ("b123": before post 123), which
     // goes deep; the others by page number.
@@ -1119,7 +1297,7 @@ pub async fn search_posts(
             }
             None
         }
-        Family::Moebooru => {
+        Family::Moebooru | Family::Shimmie => {
             let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(1);
             q.push(("page", n.to_string()));
             Some(n)
@@ -1138,7 +1316,7 @@ pub async fn search_posts(
     };
     let url = match b.family() {
         Family::Danbooru | Family::E621 => format!("{base}/posts.json"),
-        Family::Moebooru => format!("{base}/post.json"),
+        Family::Moebooru | Family::Shimmie => format!("{base}/post.json"),
         Family::Gelbooru => format!("{base}/index.php"),
     };
     let v = get(http, b, acct, &url, &q).await?;
@@ -1153,6 +1331,7 @@ pub async fn search_posts(
                 Family::Gelbooru => parse_gelbooru(b, &one, &none, &b.fam().tag_types),
                 Family::E621 => parse_e621(b, &one, &none),
                 Family::Moebooru => parse_moebooru(b, &one, &none),
+                Family::Shimmie => None,
             }
         })
         .collect();
@@ -2867,6 +3046,43 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn shimmie_pages() {
+        let r = b("rule34hentai");
+        let list = r#"<a href='/post/view/719698' class='thumb shm-thumb shm-thumb-link ' data-tags='3d animated the_witcher_3:_wild_hunt' data-height='720' data-width='1280' data-mime='video/mp4' data-post-id='719698'><img id='thumb_719698' title='x' height='118' width='210' src='/_thumbs/91698a0961a9dd80e82d03e9e1d570fe/thumb.jpg?rtv=1'></a>"#;
+        let posts = parse_shimmie_list(r, list);
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].id, "719698");
+        assert_eq!(posts[0].md5.as_deref(), Some("91698a0961a9dd80e82d03e9e1d570fe"));
+        assert_eq!(posts[0].file_url.as_deref(), Some("https://rule34hentai.net/_images/91698a0961a9dd80e82d03e9e1d570fe/719698.mp4"));
+        assert_eq!(posts[0].tags, vec!["3d", "animated", "the witcher 3: wild hunt"]);
+        assert_eq!(posts[0].width, Some(1280));
+        let view = r#"<title>Post 719699: 3D Ivy_Valentine</title><img alt='main image' class='shm-main-image' id='main_image' src='/_images/e219c6bea607c188ba09d3a9b6d4a123/719699%20-%203D.jpg' data-width='2550' data-height='3300'>
+            <a class="tag_name" href="/post/list/3D/1">3D</a><a class="tag_name" href="/post/list/Ivy_Valentine/1">Ivy Valentine</a>
+            <th>Rating</th>
+				<td>
+					Explicit"#;
+        let p = parse_shimmie_view(r, view).unwrap();
+        assert_eq!(p.id, "719699");
+        assert_eq!(p.url, "https://rule34hentai.net/post/view/719699");
+        assert_eq!(p.md5.as_deref(), Some("e219c6bea607c188ba09d3a9b6d4a123"));
+        assert_eq!(p.file_url.as_deref(), Some("https://rule34hentai.net/_images/e219c6bea607c188ba09d3a9b6d4a123/719699%20-%203D.jpg"));
+        assert_eq!(p.tags, vec!["3d", "ivy valentine", "rating:explicit"]);
+        assert_eq!((p.width, p.height), (Some(2550), Some(3300)));
+        assert!(parse_shimmie_view(r, list).is_none());
+        assert_eq!(r.search_url("a_b c"), "https://rule34hentai.net/post/list/a_b+c/1");
+        assert_eq!(Booru::from_post_url("https://rule34hentai.net/post/view/5"), Some((r, "5".into())));
+        assert_eq!(Booru::from_post_url("https://sakugabooru.com/post/show/7"), Some((b("sakugabooru"), "7".into())));
+    }
+
+    #[test]
+    fn gelbooru_links_without_file_url() {
+        let t = b("tbib");
+        let p = parse_gelbooru(t, &json!([{"id": 3, "hash": "ab", "directory": 6700, "image": "55a2.png", "tags": "x"}]), &HashMap::new(), &t.fam().tag_types).unwrap();
+        assert_eq!(p.file_url.as_deref(), Some("https://tbib.org/images/6700/55a2.png"));
+        assert_eq!(p.preview_url.as_deref(), Some("https://tbib.org/thumbnails/6700/thumbnail_55a2.jpg"));
+    }
+
     fn b(key: &str) -> Booru {
         Booru::parse(key).unwrap()
     }
@@ -2957,7 +3173,7 @@ mod tests {
             assert!(!x.fam().ratings.is_empty(), "{x:?}: no ratings");
             assert_eq!(Booru::from_post_url(&x.post_url("31")), Some((x, "31".into())), "{x:?}");
             assert_eq!(serde_json::to_string(&x).unwrap(), format!("\"{}\"", x.key()));
-            assert!(x.search_url("a b").contains("a%20b"), "{x:?}: searchUrl needs {{tags}}");
+            assert!(x.search_url("a b").contains("a%20b") || x.search_url("a b").contains("a+b"), "{x:?}: searchUrl needs {{tags}}");
             assert!(Booru::is_booru_host(&format!("https://img.{}/x.jpg", x.host())));
             assert_eq!(Booru::from_source(&x.source_key()), Some(x));
         }

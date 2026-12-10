@@ -17,7 +17,8 @@
       "gallery_dl/extractor/gelbooru.py",
       "gallery_dl/extractor/gelbooru_v02.py",
       "gallery_dl/extractor/e621.py",
-      "gallery_dl/extractor/moebooru.py"
+      "gallery_dl/extractor/moebooru.py",
+      "gallery_dl/extractor/shimmie2.py"
     ],
     "notes": "StashDDL's code is its own (Rust); these gallery-dl files were the reference for the API calls, auth, tag kinds and post pages. Compare against a newer gallery-dl when a booru breaks."
   },
@@ -34,14 +35,24 @@
         "tag_string_meta": "meta",
         "tag_string_general": ""
       },
-      "ratings": { "g": "general", "s": "sensitive", "q": "questionable", "e": "explicit" }
+      "ratings": {
+        "g": "general",
+        "s": "sensitive",
+        "q": "questionable",
+        "e": "explicit"
+      }
     },
     "gelbooru": {
       "about": "Gelbooru 0.2: index.php?page=dapi&s=post&q=index&json=1&tags=md5:X. Tag kinds from the tag API (s=tag&names=…), else the post page. Auth: user_id + api_key.",
       "searchUrl": "https://{host}/index.php?page=post&s=list&tags={tags}",
       "postUrl": "https://{host}/index.php?page=post&s=view&id={id}",
       "postPath": "^/index\\.php\\?(?:[^#]*&)?id=(\\d+)",
-      "tagTypes": { "1": "creator", "3": "series", "4": "character", "5": "meta" },
+      "tagTypes": {
+        "1": "creator",
+        "3": "series",
+        "4": "character",
+        "5": "meta"
+      },
       "pageTagTypes": {
         "artist": "creator",
         "copyright": "series",
@@ -77,8 +88,21 @@
         "contributor": null,
         "invalid": null
       },
-      "tagCategories": { "0": "", "1": "creator", "3": "series", "4": "character", "5": "species", "6": null, "7": "meta", "8": "lore" },
-      "ratings": { "s": "safe", "q": "questionable", "e": "explicit" }
+      "tagCategories": {
+        "0": "",
+        "1": "creator",
+        "3": "series",
+        "4": "character",
+        "5": "species",
+        "6": null,
+        "7": "meta",
+        "8": "lore"
+      },
+      "ratings": {
+        "s": "safe",
+        "q": "questionable",
+        "e": "explicit"
+      }
     },
     "moebooru": {
       "about": "Moebooru: /post.json?tags=md5:X. The API leaves out tag kinds: they come from the post page.",
@@ -94,24 +118,50 @@
         "faults": "meta",
         "general": ""
       },
-      "ratings": { "s": "safe", "q": "questionable", "e": "explicit" }
+      "ratings": {
+        "s": "safe",
+        "q": "questionable",
+        "e": "explicit"
+      }
+    },
+    "shimmie": {
+      "about": "Shimmie2: no API on rule34hentai.net. /post/list/md5=X/1 goes to the post page (404: none); the post page has the tags (no kinds), file and rating; post lists have the id, tags, size and MD5 per thumbnail.",
+      "searchUrl": "https://{host}/post/list/{tags}/1",
+      "postUrl": "https://{host}/post/view/{id}",
+      "postPath": "^/post/view/(\\d+)",
+      "ratings": {
+        "s": "safe",
+        "q": "questionable",
+        "e": "explicit",
+        "safe": "safe",
+        "questionable": "questionable",
+        "explicit": "explicit"
+      }
     }
   },
   "boorus": [
     {
       "key": "danbooru",
-      "mediaHosts": ["donmai.us"],
+      "mediaHosts": [
+        "donmai.us"
+      ],
       "label": "Danbooru",
       "family": "danbooru",
       "host": "danbooru.donmai.us",
-      "otherHosts": ["hijiribe.donmai.us", "sonohara.donmai.us", "donmai.moe"],
+      "otherHosts": [
+        "hijiribe.donmai.us",
+        "sonohara.donmai.us",
+        "donmai.moe"
+      ],
       "paceMs": 1000,
       "userLabel": "User name",
       "keyHelp": "My Account → API Key"
     },
     {
       "key": "safebooru",
-      "mediaHosts": ["donmai.us"],
+      "mediaHosts": [
+        "donmai.us"
+      ],
       "label": "Safebooru (Danbooru)",
       "family": "danbooru",
       "host": "safebooru.donmai.us",
@@ -160,7 +210,9 @@
     },
     {
       "key": "e926",
-      "mediaHosts": ["e621.net"],
+      "mediaHosts": [
+        "e621.net"
+      ],
       "label": "e926",
       "family": "e621",
       "host": "e926.net",
@@ -181,7 +233,54 @@
       "label": "Konachan",
       "family": "moebooru",
       "host": "konachan.com",
-      "otherHosts": ["konachan.net"],
+      "otherHosts": [
+        "konachan.net"
+      ],
+      "paceMs": 2000,
+      "noAccount": true
+    },
+    {
+      "key": "tbib",
+      "label": "TBIB",
+      "family": "gelbooru",
+      "host": "tbib.org",
+      "paceMs": 1500,
+      "userLabel": "User id",
+      "keyHelp": "My Account → Options → API Access Credentials"
+    },
+    {
+      "key": "xbooru",
+      "label": "Xbooru",
+      "family": "gelbooru",
+      "host": "xbooru.com",
+      "paceMs": 1500,
+      "userLabel": "User id",
+      "keyHelp": "My Account → Options → API Access Credentials"
+    },
+    {
+      "key": "lolibooru",
+      "label": "Lolibooru",
+      "family": "moebooru",
+      "host": "lolibooru.moe",
+      "paceMs": 2000,
+      "noAccount": true
+    },
+    {
+      "key": "sakugabooru",
+      "label": "Sakugabooru",
+      "family": "moebooru",
+      "host": "www.sakugabooru.com",
+      "otherHosts": [
+        "sakugabooru.com"
+      ],
+      "paceMs": 2000,
+      "noAccount": true
+    },
+    {
+      "key": "rule34hentai",
+      "label": "Rule34Hentai",
+      "family": "shimmie",
+      "host": "rule34hentai.net",
       "paceMs": 2000,
       "noAccount": true
     }
