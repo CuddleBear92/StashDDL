@@ -4,13 +4,14 @@ import { api, NEEDS_2FA, type AccountInfo, type HostAccountInfo, type SiteInfo }
 import { useSites } from "../lib/site";
 import { formatBytes, formatRelative } from "../lib/media";
 import { notify } from "../components/Toasts";
-import { BooruLogins } from "../components/Boorus";
+import { LoginStatusList, useLoginStatus } from "../components/LoginStatus";
 import { Link } from "react-router-dom";
 
 export function AccountsPage() {
   const sites = useSites();
   const accounts = useQuery({ queryKey: ["accounts"], queryFn: api.accounts });
   const hosts = useQuery({ queryKey: ["hostAccounts"], queryFn: api.hostAccounts });
+  const status = useLoginStatus();
   return (
     <div className="page">
       <header className="page-head">
@@ -20,20 +21,19 @@ export function AccountsPage() {
           session cookie is kept in the local database.
         </p>
       </header>
+      <section className="card login-status-card">
+        <h2>Login status</h2>
+        <LoginStatusList rows={status} />
+        <p className="muted small">
+          Booru keys and logins are set in <Link to="/settings#boorus">Settings → Boorus</Link>; the mirror sites and
+          file hosts below.
+        </p>
+      </section>
       <div className="cards">
         {sites.data
           ?.filter((s) => s.enabled && s.supportsLogin)
           .map((s) => <AccountCard key={s.id} site={s} account={accounts.data?.find((a) => a.site === s.id)} />)}
       </div>
-      <header className="page-head" style={{ marginTop: 28 }}>
-        <h2>Boorus</h2>
-        <p className="muted">
-          Login status only. Keys and logins are set in <Link to="/settings#boorus">Settings → Boorus</Link>.
-        </p>
-      </header>
-      <section className="card">
-        <BooruLogins />
-      </section>
       <header className="page-head" style={{ marginTop: 28 }}>
         <h2>File hosts</h2>
         <p className="muted">

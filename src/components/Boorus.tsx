@@ -12,7 +12,6 @@ import {
   type BooruCard,
   type BooruKey,
   type BooruListed,
-  type BooruSite,
   type BooruPage,
   type BooruQueued,
   type BooruPost,
@@ -241,65 +240,6 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
         </div>
       </section>
     </>
-  );
-}
-
-/** Accounts page: each booru's login at a glance (green: signed in or key
- * set; red: needs attention; grey: off or anonymous). */
-export function BooruLogins() {
-  const { sites } = useBoorus();
-  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
-  const b = settings.data?.boorus;
-  if (!b) return <div className="muted">Loading…</div>;
-  return (
-    <div className="booru-logins">
-      {sites.map((x) => (
-        <BooruLoginRow key={x.key} x={x} a={{ ...NO_ACCOUNT, ...b.sites[x.key] }} />
-      ))}
-    </div>
-  );
-}
-
-function BooruLoginRow({ x, a }: { x: BooruSite; a: BooruAccount }) {
-  const has = !!a.user && !!a.apiKey;
-  const checked = a.enabled && has && (x.family === "danbooru" || x.family === "shimmie");
-  const info = useQuery({
-    queryKey: ["booruAccount", x.key, a.user, a.apiKey],
-    queryFn: () => api.booruAccountInfo(x.key),
-    enabled: checked,
-    staleTime: 60 * 60_000,
-    retry: false,
-  });
-  let light: "ok" | "err" | "off" | "wait" = "off";
-  let text: string;
-  if (!a.enabled) text = "Off";
-  else if (x.noAccount) text = "No login needed";
-  else if (!has) {
-    light = x.needsAccount ? "err" : "off";
-    text = x.needsAccount ? "Needs the user id and API key" : x.family === "shimmie" ? "Not logged in" : "Anonymous (no key)";
-  } else if (!checked) {
-    light = "ok";
-    text = `Key set for ${a.user} (not checked)`;
-  } else if (info.isLoading) {
-    light = "wait";
-    text = "Checking…";
-  } else if (info.error) {
-    light = "err";
-    text = String(info.error);
-  } else {
-    light = "ok";
-    const i = info.data;
-    text = `Signed in as ${i?.name || a.user}${i?.levelName ? ` · ${i.levelName}` : ""}`;
-  }
-  return (
-    <div className="booru-login row gap">
-      <span className={`status-dot ${light}`} />
-      <img className="booru-login-icon" src={booruIcon(x.key, x.host)} alt="" />
-      <b>{x.label}</b>
-      <span className={`small ${light === "err" ? "warn-text" : "muted"} ellipsis`} title={text}>
-        {text}
-      </span>
-    </div>
   );
 }
 

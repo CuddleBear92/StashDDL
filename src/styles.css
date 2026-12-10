@@ -1039,11 +1039,34 @@ video.kept-version {
 .booru-mini img { width: 18px; height: 18px; border-radius: 50%; background: var(--bg); }
 .follow-row .site-chip .svc { font-size: 10px; margin-left: 2px; }
 
-/* Accounts page: booru logins. */
-.booru-logins { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 6px 18px; }
-.booru-login { align-items: center; min-width: 0; padding: 4px 0; }
-.booru-login-icon { width: 16px; height: 16px; }
+/* Login status (Accounts page, and the Accounts link's hover panel). */
 .status-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--line); }
 .status-dot.ok { background: #22c55e; }
-.status-dot.err { background: #ef4444; }
+.status-dot.err { background: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, .25); }
 .status-dot.wait { background: #eab308; }
+.login-status { display: grid; gap: 12px; }
+.login-status-head { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 4px; }
+.login-status-rows { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 2px 18px; }
+.login-status.compact .login-status-rows { grid-template-columns: 1fr; }
+.login-status-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 6px; border-radius: 6px; }
+.login-status-row.bad { background: rgba(239, 68, 68, .12); }
+.login-status-row b { flex: none; max-width: 45%; }
+.login-status-icon { width: 16px; height: 16px; flex: none; }
+.login-status-card { margin-bottom: 20px; }
+.accounts-nav { position: relative; }
+.accounts-pop {
+  position: fixed; z-index: 50; width: 380px; max-height: 70vh; overflow: auto;
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.45);
+}
+
+/* Creator header: the avatar column on the left; name, sources and details,
+ * then the buttons under them (left), wrapping on narrow windows. The source
+ * icons go under the name when they don't fit beside it, and scroll sideways
+ * only when even that row is too narrow. */
+.creator-hero .hero-body { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 16px; row-gap: 10px; }
+.creator-hero .hero-avatar { grid-row: span 2; }
+.creator-hero .hero-text { min-width: 0; }
+.creator-hero .hero-actions { grid-column: 2; align-self: start; justify-content: flex-start; }
+.creator-hero .hero-title { min-width: 0; row-gap: 6px; }
+.creator-hero .creator-sites { max-width: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; padding: 3px 3px 12px; scrollbar-width: thin; }
+.creator-hero .creator-sites > * { flex: none; }

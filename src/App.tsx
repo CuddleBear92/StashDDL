@@ -14,6 +14,7 @@ import { PostPage } from "./pages/PostPage";
 import { FollowingPage } from "./pages/FollowingPage";
 import { DownloadsPage } from "./pages/DownloadsPage";
 import { AccountsPage } from "./pages/AccountsPage";
+import { AccountsNav } from "./components/LoginStatus";
 import { SettingsPage } from "./pages/SettingsPage";
 import { BlacklistPage } from "./pages/BlacklistPage";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -278,7 +279,7 @@ function Sidebar() {
       </NavLink>
       <NavLink to="/blacklist">Blacklist</NavLink>
       <div className="nav-group">App</div>
-      <NavLink to="/accounts">Accounts</NavLink>
+      <AccountsNav />
       <NavLink to="/settings">Settings</NavLink>
       <div className="grow" />
       <HydrusLights />
