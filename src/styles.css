@@ -1066,7 +1066,7 @@ video.kept-version {
 .creator-hero .hero-body { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 16px; row-gap: 10px; }
 .creator-hero .hero-avatar { grid-row: span 2; }
 .creator-hero .hero-text { min-width: 0; }
-.creator-hero .hero-actions { grid-column: 2; align-self: start; justify-content: flex-start; }
+.creator-hero .hero-actions { grid-column: 2; align-self: end; justify-content: flex-end; }
 .creator-hero .hero-title { min-width: 0; row-gap: 6px; }
 .creator-hero .creator-sites { max-width: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; padding: 3px 3px 12px; scrollbar-width: thin; }
 .creator-hero .creator-sites > * { flex: none; }
