@@ -20,6 +20,10 @@ const HOST_ICONS: Record<string, string> = {
   "files.fm": "https://files.fm/favicon.ico",
   OneDrive: "https://onedrive.live.com/favicon.ico",
   "Catbox Cloud": "https://catbox.moe/favicon.ico",
+  webmshare: "https://webmshare.com/favicon.ico",
+  Pixhost: "https://pixhost.to/favicon.ico",
+  Pornhub: "https://www.pornhub.com/favicon.ico",
+  Patreon: "https://www.patreon.com/favicon.ico",
 };
 
 /** The icon of where a file comes from: its file host, else the site. */

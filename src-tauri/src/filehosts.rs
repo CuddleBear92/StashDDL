@@ -97,6 +97,17 @@ pub fn canonical(host: Host, url: &str) -> Option<String> {
             };
             ok.then(|| url.to_string())
         }
+        Host::Webmshare => Some(format!("{WEBMSHARE}{}", webmshare_id(url)?)),
+        Host::Pixhost => {
+            let (kind, rest) = pixhost_parts(url)?;
+            Some(format!("{PIXHOST}{kind}/{rest}"))
+        }
+        Host::Pornhub => Some(format!("{PORNHUB}view_video.php?viewkey={}", pornhub_key(url)?)),
+        // The whole link: its query is the signature that opens it.
+        Host::Patreon => {
+            let path = url.split("://").nth(1)?.split_once('/')?.1;
+            (path.contains('.') && url.contains("token-")).then(|| url.split('#').next().unwrap_or(url).to_string())
+        }
         Host::CatboxCloud => {
             let (base, aid, file) = catboxcloud_parts(url)?;
             Some(match file {
@@ -125,6 +136,10 @@ pub async fn list(
         Host::FilesFm => filesfm_list(http, link, passwords).await,
         Host::OneDrive => onedrive_list(http, link).await,
         Host::CatboxCloud => catboxcloud_list(http, link, passwords).await,
+        Host::Webmshare => webmshare_list(http, link).await,
+        Host::Pixhost => pixhost_list(http, link).await,
+        Host::Pornhub => pornhub_list(http, link).await,
+        Host::Patreon => patreon_list(link),
         _ => Err(Error::other("not a supported file host")),
     }
 }
@@ -139,6 +154,13 @@ pub async fn source(http: &Http, host: Host, link: &str) -> Result<Source> {
         Host::FilesFm => filesfm_source(http, link).await,
         Host::OneDrive => onedrive_source(http, link).await,
         Host::CatboxCloud => catboxcloud_source(http, link).await,
+        Host::Webmshare => webmshare_source(http, link).await,
+        Host::Pixhost => pixhost_source(http, link).await,
+        Host::Pornhub => pornhub_source(http, link).await,
+        Host::Patreon => {
+            patreon_list(link)?;
+            Ok(direct(link.to_string(), vec![("User-Agent", BROWSER_UA.to_string())]))
+        }
         _ => Err(Error::other("not a supported file host")),
     }
 }
@@ -293,6 +315,322 @@ async fn get_page(http: &Http, url: &str, host: Host) -> Result<String> {
         });
     }
     Ok(resp.text().await?)
+}
+
+fn one_file(url: &str, name: String, size: Option<i64>, host: Host) -> ExtFile {
+    ExtFile { url: url.to_string(), name, size, host, sha256: None, md5: None, uploaded: None }
+}
+
+/// A file name made safe from a title.
+fn title_name(title: &str, ext: &str) -> Option<String> {
+    let t: String = html_unescape(title)
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { ' ' } else { c })
+        .collect();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t: String = t.chars().take(150).collect();
+    (!t.is_empty()).then(|| format!("{t}.{ext}"))
+}
+
+// ---- webmshare -----------------------------------------------------------------
+
+const WEBMSHARE: &str = "https://webmshare.com/";
+
+/// `webmshare.com/AZj1d`, `webmshare.com/play/AZj1d`, `s1.webmshare.com/AZj1d.webm`.
+fn webmshare_id(url: &str) -> Option<String> {
+    static ID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)webmshare\.com/(?:play/|download(?:-webm)?/)?([A-Za-z0-9]{4,12})(?:\.webm)?(?:[/?#]|$)").unwrap()
+    });
+    let id = ID.captures(url)?[1].to_string();
+    (!matches!(id.to_ascii_lowercase().as_str(), "upload" | "login" | "register" | "about" | "terms" | "contact" | "privacy")).then_some(id)
+}
+
+fn webmshare_video(page: &str) -> Option<String> {
+    static OG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<meta\b[^>]*property\s*=\s*["']og:video(?::url|:secure_url)?["'][^>]*>"#).unwrap()
+    });
+    static SRC: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?is)<source\b[^>]*\bsrc\s*=\s*["']([^"']+\.webm[^"']*)["']"#).unwrap());
+    OG.find_iter(page)
+        .filter_map(|m| attr(m.as_str(), "content"))
+        .chain(SRC.captures_iter(page).map(|c| c[1].to_string()))
+        .map(|u| if u.starts_with("//") { format!("https:{u}") } else { u })
+        .find(|u| u.starts_with("http"))
+}
+
+async fn webmshare_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+    let id = webmshare_id(link).ok_or_else(|| Error::other("not a webmshare link"))?;
+    let page = get_page(http, &format!("{WEBMSHARE}{id}"), Host::Webmshare).await?;
+    if webmshare_video(&page).is_none() {
+        return Err(removed(Host::Webmshare));
+    }
+    let name = og_title(&page)
+        .filter(|t| !t.to_lowercase().contains("webmshare"))
+        .and_then(|t| title_name(&t, "webm"))
+        .unwrap_or_else(|| format!("{id}.webm"));
+    Ok(vec![one_file(&format!("{WEBMSHARE}{id}"), name, None, Host::Webmshare)])
+}
+
+async fn webmshare_source(http: &Http, link: &str) -> Result<Source> {
+    let id = webmshare_id(link).ok_or_else(|| Error::other("not a webmshare link"))?;
+    let page = get_page(http, &format!("{WEBMSHARE}{id}"), Host::Webmshare).await?;
+    let url = webmshare_video(&page).unwrap_or_else(|| format!("https://s1.webmshare.com/{id}.webm"));
+    Ok(direct(url, vec![("User-Agent", BROWSER_UA.to_string()), ("Referer", format!("{WEBMSHARE}{id}"))]))
+}
+
+// ---- Pixhost -------------------------------------------------------------------
+
+const PIXHOST: &str = "https://pixhost.to/";
+/// The cookies Pixhost's pages want before they show the picture.
+const PIXHOST_COOKIE: &str = "pixhostads=1; pixhosttest=1";
+
+/// ("gallery", id) or ("show", "{dir}/{file}"); picture and thumbnail
+/// links (`img12.pixhost.to/images/...`, `t12.pixhost.to/thumbs/...`) are
+/// their show page.
+fn pixhost_parts(url: &str) -> Option<(&'static str, String)> {
+    static P: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)pixhost\.to/(?:(gallery)/([A-Za-z0-9]+)|(?:show|images|thumbs)/(\d+/[^/?#\s]+))").unwrap()
+    });
+    let c = P.captures(url)?;
+    match (c.get(2), c.get(3)) {
+        (Some(g), _) => Some(("gallery", g.as_str().to_string())),
+        (_, Some(f)) => Some(("show", f.as_str().to_string())),
+        _ => None,
+    }
+}
+
+/// The picture's name: the file part after its number (`706379292_grace-1.png`).
+fn pixhost_name(show: &str) -> String {
+    let file = show.rsplit('/').next().unwrap_or(show);
+    let file = percent_decode(file);
+    match file.split_once('_') {
+        Some((n, rest)) if n.bytes().all(|b| b.is_ascii_digit()) && !rest.is_empty() => rest.to_string(),
+        _ => file,
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The pictures of a gallery page, as show links, in order.
+fn pixhost_gallery(page: &str) -> Vec<String> {
+    static SHOW: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)pixhost\.to/show/(\d+/[^"'\s<>?#]+)"#).unwrap());
+    let mut out: Vec<String> = Vec::new();
+    for c in SHOW.captures_iter(page) {
+        let s = c[1].to_string();
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// The full picture on a show page.
+fn pixhost_image(page: &str) -> Option<String> {
+    static IMG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)https?://img\d+\.pixhost\.to/images/[^"'\s<>]+"#).unwrap());
+    IMG.find(page).map(|m| html_unescape(m.as_str()))
+}
+
+async fn pixhost_page(http: &Http, url: &str) -> Result<String> {
+    let resp = http
+        .client()
+        .get(url)
+        .header(USER_AGENT, BROWSER_UA)
+        .header(reqwest::header::COOKIE, PIXHOST_COOKIE)
+        .send()
+        .await?;
+    match resp.status().as_u16() {
+        404 | 410 => Err(removed(Host::Pixhost)),
+        s if !(200..300).contains(&s) => Err(Error::Api { site: "Pixhost".into(), status: s, message: format!("HTTP {s}") }),
+        _ => Ok(resp.text().await?),
+    }
+}
+
+async fn pixhost_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+    let (kind, rest) = pixhost_parts(link).ok_or_else(|| Error::other("not a Pixhost link"))?;
+    if kind == "show" {
+        return Ok(vec![one_file(&format!("{PIXHOST}show/{rest}"), pixhost_name(&rest), None, Host::Pixhost)]);
+    }
+    let page = pixhost_page(http, &format!("{PIXHOST}gallery/{rest}")).await?;
+    let shows = pixhost_gallery(&page);
+    if shows.is_empty() {
+        return Err(removed(Host::Pixhost));
+    }
+    Ok(shows
+        .into_iter()
+        .take(MAX_FILES)
+        .map(|s| one_file(&format!("{PIXHOST}show/{s}"), pixhost_name(&s), None, Host::Pixhost))
+        .collect())
+}
+
+async fn pixhost_source(http: &Http, link: &str) -> Result<Source> {
+    let (_, rest) = pixhost_parts(link).ok_or_else(|| Error::other("not a Pixhost link"))?;
+    let show = format!("{PIXHOST}show/{rest}");
+    let page = pixhost_page(http, &show).await?;
+    let url = pixhost_image(&page).ok_or_else(|| removed(Host::Pixhost))?;
+    Ok(direct(url, vec![("User-Agent", BROWSER_UA.to_string()), ("Referer", show)]))
+}
+
+// ---- Pornhub -------------------------------------------------------------------
+
+const PORNHUB: &str = "https://www.pornhub.com/";
+/// What Pornhub's pages want to show a video: past the age notice, desktop.
+const PORNHUB_COOKIE: &str = "accessAgeDisclaimerPH=1; accessAgeDisclaimerUK=1; accessPH=1; age_verified=1; platform=pc";
+
+fn pornhub_key(url: &str) -> Option<String> {
+    static K: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)pornhub\.com/(?:view_video\.php\?(?:[^#]*&)?viewkey=|embed/)([A-Za-z0-9]+)").unwrap());
+    Some(K.captures(url)?[1].to_string())
+}
+
+async fn pornhub_page(http: &Http, url: &str) -> Result<String> {
+    let resp = http
+        .client()
+        .get(url)
+        .header(USER_AGENT, BROWSER_UA)
+        .header(reqwest::header::COOKIE, PORNHUB_COOKIE)
+        .send()
+        .await?;
+    match resp.status().as_u16() {
+        404 | 410 => Err(removed(Host::Pornhub)),
+        451 => Err(Error::other("Pornhub isn't available where you are")),
+        s if !(200..300).contains(&s) => Err(Error::Api { site: "Pornhub".into(), status: s, message: format!("HTTP {s}") }),
+        _ => Ok(resp.text().await?),
+    }
+}
+
+/// The video's title, and its media list (`mediaDefinitions`): links to
+/// MP4 lists (`get_media`) or files, with their format.
+fn pornhub_media(page: &str) -> (Option<String>, Vec<(String, String)>) {
+    static TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""video_title"\s*:\s*"((?:[^"\\]|\\.)*)""#).unwrap());
+    static DEF: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"\{[^{}]*?"format"\s*:\s*"(\w+)"[^{}]*?"videoUrl"\s*:\s*"((?:[^"\\]|\\.)*)"[^{}]*\}|\{[^{}]*?"videoUrl"\s*:\s*"((?:[^"\\]|\\.)*)"[^{}]*?"format"\s*:\s*"(\w+)"[^{}]*\}"#).unwrap()
+    });
+    let unjson = |s: &str| serde_json::from_str::<String>(&format!("\"{s}\"")).unwrap_or_else(|_| s.replace("\\/", "/"));
+    let title = TITLE.captures(page).map(|c| unjson(&c[1])).filter(|t| !t.trim().is_empty()).or_else(|| og_title(page));
+    let defs = DEF
+        .captures_iter(page)
+        .filter_map(|c| {
+            let (f, u) = match (c.get(1), c.get(2), c.get(3), c.get(4)) {
+                (Some(f), Some(u), _, _) => (f.as_str(), u.as_str()),
+                (_, _, Some(u), Some(f)) => (f.as_str(), u.as_str()),
+                _ => return None,
+            };
+            let u = unjson(u);
+            (!u.is_empty()).then(|| (f.to_lowercase(), u))
+        })
+        .collect();
+    (title, defs)
+}
+
+async fn pornhub_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+    let key = pornhub_key(link).ok_or_else(|| Error::other("not a Pornhub video link"))?;
+    let url = format!("{PORNHUB}view_video.php?viewkey={key}");
+    let page = pornhub_page(http, &url).await?;
+    let (title, defs) = pornhub_media(&page);
+    if defs.is_empty() {
+        return Err(if page.contains("video-unavailable") || page.to_lowercase().contains("has been removed") {
+            removed(Host::Pornhub)
+        } else {
+            Error::other("Pornhub didn't show the video (removed, private, or blocked where you are)")
+        });
+    }
+    let name = title.and_then(|t| title_name(&t, "mp4")).unwrap_or_else(|| format!("{key}.mp4"));
+    Ok(vec![one_file(&url, name, None, Host::Pornhub)])
+}
+
+/// The best MP4: from the `get_media` list (highest quality), else a plain
+/// MP4 in the media list.
+async fn pornhub_source(http: &Http, link: &str) -> Result<Source> {
+    let key = pornhub_key(link).ok_or_else(|| Error::other("not a Pornhub video link"))?;
+    let page_url = format!("{PORNHUB}view_video.php?viewkey={key}");
+    let page = pornhub_page(http, &page_url).await?;
+    let (_, defs) = pornhub_media(&page);
+    let headers = || {
+        vec![
+            ("User-Agent", BROWSER_UA.to_string()),
+            ("Referer", page_url.clone()),
+            ("Cookie", PORNHUB_COOKIE.to_string()),
+        ]
+    };
+    if let Some((_, list)) = defs.iter().find(|(f, u)| f == "mp4" && u.contains("get_media")) {
+        let v: Value = http
+            .client()
+            .get(list)
+            .header(USER_AGENT, BROWSER_UA)
+            .header(REFERER, &page_url)
+            .header(reqwest::header::COOKIE, PORNHUB_COOKIE)
+            .send()
+            .await?
+            .json()
+            .await?;
+        let best = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| {
+                let u = m["videoUrl"].as_str().filter(|u| u.starts_with("http"))?;
+                let q = match &m["quality"] {
+                    Value::String(s) => s.parse::<i64>().unwrap_or(0),
+                    Value::Number(n) => n.as_i64().unwrap_or(0),
+                    _ => 0,
+                };
+                Some((q, u.to_string()))
+            })
+            .max_by_key(|(q, _)| *q);
+        if let Some((_, u)) = best {
+            return Ok(direct(u, headers()));
+        }
+    }
+    if let Some((_, u)) = defs.iter().find(|(f, u)| f == "mp4" && !u.contains("get_media") && u.starts_with("http")) {
+        return Ok(direct(u.clone(), headers()));
+    }
+    Err(Error::other("Pornhub only offers this video as a stream, which StashDDL can't save yet"))
+}
+
+// ---- Patreon -------------------------------------------------------------------
+
+/// A Patreon file link: its name, or an error once its signature has run out.
+fn patreon_list(link: &str) -> Result<Vec<ExtFile>> {
+    static T: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"token-time=(\d+)").unwrap());
+    if let Some(t) = T.captures(link).and_then(|c| c[1].parse::<i64>().ok()) {
+        if t < crate::db::now() {
+            return Err(Error::other("the Patreon link has expired (Patreon's file links only work for a while)"));
+        }
+    }
+    Ok(vec![one_file(link, patreon_name(link), None, Host::Patreon)])
+}
+
+/// `.../p/post/{post}/{hash}/{params}/1.png` -> `{hash}.png`; a real file
+/// name (`.../Pack.zip`) is kept.
+fn patreon_name(link: &str) -> String {
+    let path = link.split(['?', '#']).next().unwrap_or(link);
+    let segs: Vec<&str> = path.split('/').collect();
+    let last = percent_decode(segs.last().copied().unwrap_or("file"));
+    let (stem, ext) = last.rsplit_once('.').unwrap_or((&last, "bin"));
+    if stem.bytes().all(|b| b.is_ascii_digit()) {
+        if let Some(h) = segs.iter().rev().find(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return format!("{h}.{ext}");
+        }
+    }
+    last.clone()
 }
 
 // ---- MediaFire ---------------------------------------------------------------
@@ -1813,5 +2151,75 @@ mod tests {
             onedrive_share("https://onedrive.live.com/?redeem=aHR0cHM6Ly8xZHJ2Lm1zL2Y&id=X#item1"),
             "u!aHR0cHM6Ly8xZHJ2Lm1zL2Y"
         );
+    }
+}
+
+#[cfg(test)]
+mod new_host_tests {
+    use super::*;
+    use crate::external::{canonical, detect, find_links};
+
+    #[test]
+    fn links_of_the_new_hosts() {
+        assert_eq!(canonical("https://webmshare.com/AZj1d").as_deref(), Some("https://webmshare.com/AZj1d"));
+        assert_eq!(canonical("https://s1.webmshare.com/AZj1d.webm").as_deref(), Some("https://webmshare.com/AZj1d"));
+        assert_eq!(canonical("https://webmshare.com/upload"), None);
+        assert_eq!(canonical("https://pixhost.to/gallery/hq65i").as_deref(), Some("https://pixhost.to/gallery/hq65i"));
+        assert_eq!(
+            canonical("https://pixhost.to/show/6575/706379292_grace-1.png").as_deref(),
+            Some("https://pixhost.to/show/6575/706379292_grace-1.png")
+        );
+        assert_eq!(
+            canonical("https://img100.pixhost.to/images/6575/706379292_grace-1.png").as_deref(),
+            Some("https://pixhost.to/show/6575/706379292_grace-1.png")
+        );
+        assert_eq!(pixhost_name("6575/706379292_grace-1.png"), "grace-1.png");
+        assert_eq!(
+            canonical("https://www.pornhub.com/view_video.php?viewkey=ph5f1234abcd&pkey=1").as_deref(),
+            Some("https://www.pornhub.com/view_video.php?viewkey=ph5f1234abcd")
+        );
+        assert_eq!(detect("https://www.pornhub.com/model/someone"), None);
+        assert_eq!(detect("https://www.pornhub.com/embed/ph5f1234abcd"), Some(Host::Pornhub));
+    }
+
+    #[test]
+    fn pixhost_gallery_and_picture() {
+        let page = r#"<a href="https://pixhost.to/show/6575/706379292_grace-1.png" class="link"><img src="https://t100.pixhost.to/thumbs/6575/706379292_grace-1.png"></a>
+            <a href="https://pixhost.to/show/6575/706379293_grace%202.jpg"><img src="x"></a>
+            <a href="https://pixhost.to/show/6575/706379292_grace-1.png">again</a>"#;
+        assert_eq!(pixhost_gallery(page), vec!["6575/706379292_grace-1.png", "6575/706379293_grace%202.jpg"]);
+        assert_eq!(pixhost_name("6575/706379293_grace%202.jpg"), "grace 2.jpg");
+        let show = r#"<img id="image" class="image-img" src="https://img100.pixhost.to/images/6575/706379292_grace-1.png" alt="grace-1.png">"#;
+        assert_eq!(pixhost_image(show).as_deref(), Some("https://img100.pixhost.to/images/6575/706379292_grace-1.png"));
+    }
+
+    #[test]
+    fn webmshare_and_pornhub_pages() {
+        let page = r#"<meta property="og:title" content="Funny clip"><meta property="og:video" content="https://s1.webmshare.com/AZj1d.webm">"#;
+        assert_eq!(webmshare_video(page).as_deref(), Some("https://s1.webmshare.com/AZj1d.webm"));
+        assert_eq!(title_name("A: b/c", "webm").as_deref(), Some("A b c.webm"));
+        let ph = r#"var flashvars_123 = {"video_title":"My \u00e9 video","mediaDefinitions":[{"defaultQuality":false,"format":"hls","videoUrl":"https:\/\/ev-h.phncdn.com\/hls\/x.m3u8","quality":"720"},{"defaultQuality":false,"format":"mp4","videoUrl":"https:\/\/www.pornhub.com\/video\/get_media?s=abc&v=ph1","quality":[],"remote":true}]};"#;
+        let (title, defs) = pornhub_media(ph);
+        assert_eq!(title.as_deref(), Some("My é video"));
+        assert_eq!(defs.len(), 2);
+        assert_eq!(defs[1], ("mp4".to_string(), "https://www.pornhub.com/video/get_media?s=abc&v=ph1".to_string()));
+    }
+
+    #[test]
+    fn patreon_links() {
+        let img = "https://c10.patreonusercontent.com/4/patreon-media/p/post/72066683/524bf24c954e4caeac90bb2883d695a6/eyJhIjoxLCJ3Ijo4MjB9/1.png?token-hash=3MX6&amp;token-time=1790121600";
+        let c = canonical(img).unwrap();
+        assert!(c.ends_with("token-time=1790121600") && !c.contains("&amp;"));
+        assert_eq!(patreon_name(&c), "524bf24c954e4caeac90bb2883d695a6.png");
+        // Expired.
+        assert!(patreon_list(&c).is_err());
+        let fresh = c.replace("1790121600", "4102444800");
+        assert_eq!(patreon_list(&fresh).unwrap().len(), 1);
+        // A picture shown in the text isn't taken (the site keeps it), a linked file is.
+        let html = format!(r#"<figure><img src="{img}"></figure><a href="https://c10.patreonusercontent.com/4/patreon-media/p/post/1/abc/x/Pack.zip?token-hash=z&token-time=4102444800">pack</a>"#);
+        let links = find_links(&html, "");
+        assert_eq!(links.len(), 1, "{links:?}");
+        assert!(links[0].contains("Pack.zip"));
+        assert_eq!(patreon_name(&links[0]), "Pack.zip");
     }
 }

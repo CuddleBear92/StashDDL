@@ -474,7 +474,11 @@ impl crate::core::Core {
                         seen_at: r.get(5)?,
                     })
                 })?
-                .collect::<std::result::Result<_, _>>()?;
+                .collect::<std::result::Result<Vec<HostExample>, _>>()?;
+            // Logged before the app learned the host: no longer unsupported.
+            if !examples.is_empty() && examples.iter().all(|e| crate::external::detect(&e.link).is_some()) {
+                continue;
+            }
             out.push(UnsupportedHost {
                 host,
                 posts,

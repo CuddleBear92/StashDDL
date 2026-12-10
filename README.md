@@ -323,6 +323,10 @@ a location you choose.
   which is handy for Stash scrapers. Each file in it says whether it's `saved` (and `savedAt`), and
   once downloaded, its `sha256`, `md5`, `size`, `width`, `height` and `durationMs` from the file
   itself where the site gave none (updated a few seconds after a post's files finish).
+- **Gofile** is treated gently, as it blocks addresses (for the browser too) that use it too hard: one
+  request at a time, two seconds apart, one guest account kept across restarts, downloads take their
+  link from the listing, and when Gofile asks to slow down it's left alone for 15 minutes (doubling up
+  to four hours while it keeps asking).
 - **Reporting broken posts** (off by default, Settings → Downloads): a post is reported to its site
   for re-import when a file can't be had from the site's own server (404), when another site's copy
   of the post has files it lacks (seen when downloading a merged post), or when a download link in
@@ -332,7 +336,10 @@ a location you choose.
 - **External file hosts**: files a post links to on MEGA (files and folders), Google Drive (files
   and folders), catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload,
   files.fm, OneDrive (files and folders where the host has them) and Catbox Cloud (an artist's own
-  `<name>.catbox.cloud` pages; each pack's files) are added to the post's files and downloaded with it,
+  `<name>.catbox.cloud` pages; each pack's files), webmshare, Pixhost (galleries and pictures), Pornhub
+  (video pages only; other Pornhub links stay in the unsupported list) and Patreon's own file links
+  (`*.patreonusercontent.com`, while their signed link hasn't expired; pictures shown in the post text
+  are left out, as the sites keep them as the post's files) are added to the post's files and downloaded with it,
   with resume (MEGA files are decrypted while downloading). A MEGA link posted without its key is
   joined up with the key written elsewhere in the post (when it's clear which key goes with which
   link), and passworded Gofile, Workupload, files.fm and Catbox Cloud links are opened with the post's passwords

@@ -39,10 +39,18 @@ pub enum Host {
     /// Catbox Spaces (`<name>.catbox.cloud`): an artist's own pages of
     /// packs, often with a password from the post.
     CatboxCloud,
+    Webmshare,
+    /// Pixhost galleries and images.
+    Pixhost,
+    /// Pornhub video pages (other Pornhub links stay unsupported).
+    Pornhub,
+    /// Patreon's own file links (`*.patreonusercontent.com`), signed and
+    /// working only until their `token-time`.
+    Patreon,
 }
 
 impl Host {
-    pub const ALL: [Host; 14] = [
+    pub const ALL: [Host; 18] = [
         Host::Mega,
         Host::GoogleDrive,
         Host::Pixeldrain,
@@ -57,6 +65,10 @@ impl Host {
         Host::FilesFm,
         Host::OneDrive,
         Host::CatboxCloud,
+        Host::Webmshare,
+        Host::Pixhost,
+        Host::Pornhub,
+        Host::Patreon,
     ];
 
     /// Stable id (as serialized), used for download sources in the settings.
@@ -76,6 +88,10 @@ impl Host {
             Host::FilesFm => "filesfm",
             Host::OneDrive => "onedrive",
             Host::CatboxCloud => "catboxcloud",
+            Host::Webmshare => "webmshare",
+            Host::Pixhost => "pixhost",
+            Host::Pornhub => "pornhub",
+            Host::Patreon => "patreon",
         }
     }
 
@@ -95,6 +111,10 @@ impl Host {
             Host::FilesFm => "files.fm",
             Host::OneDrive => "OneDrive",
             Host::CatboxCloud => "Catbox Cloud",
+            Host::Webmshare => "webmshare",
+            Host::Pixhost => "Pixhost",
+            Host::Pornhub => "Pornhub",
+            Host::Patreon => "Patreon",
         }
     }
 
@@ -110,6 +130,10 @@ impl Host {
     fn rank(self) -> u8 {
         match self {
             Host::Catbox => 0,
+            Host::Patreon => 1,
+            Host::Pixhost => 2,
+            Host::Webmshare => 2,
+            Host::Pornhub => 9,
             Host::Redgifs => 1,
             Host::Pixeldrain => 2,
             Host::Dropbox => 3,
@@ -203,6 +227,15 @@ pub fn detect(url: &str) -> Option<Host> {
         "files.fm" => Some(Host::FilesFm),
         "1drv.ms" | "onedrive.live.com" => Some(Host::OneDrive),
         h if h.ends_with(".catbox.cloud") => Some(Host::CatboxCloud),
+        "webmshare.com" | "s1.webmshare.com" => Some(Host::Webmshare),
+        h if h == "pixhost.to" || h.ends_with(".pixhost.to") => Some(Host::Pixhost),
+        h if h.ends_with("patreonusercontent.com") => Some(Host::Patreon),
+        // Video pages only; other Pornhub links stay unsupported.
+        h if (h == "pornhub.com" || h.ends_with(".pornhub.com"))
+            && (url.contains("viewkey=") || url.contains("/embed/")) =>
+        {
+            Some(Host::Pornhub)
+        }
         // bunkr.cr, bunkr.si, bunkrr.su, ...: the domain keeps changing.
         h if matches!(h.split_once('.'), Some(("bunkr" | "bunkrr", tld)) if !tld.contains('.')) => {
             Some(Host::Bunkr)
@@ -290,6 +323,15 @@ pub fn canonical(url: &str) -> Option<String> {
 
 /// Supported external links in a post body (HTML hrefs and bare URLs).
 pub fn find_links(html: &str, text: &str) -> Vec<String> {
+    static IMG_SRC: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?is)<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']"#).unwrap());
+    // Patreon pictures shown in the text: the sites keep them as the post's
+    // own files (Patreon's copy is a smaller version behind an expiring link).
+    let shown: Vec<String> = IMG_SRC
+        .captures_iter(html)
+        .filter_map(|c| canonical(&c[1]))
+        .filter(|u| detect(u) == Some(Host::Patreon))
+        .collect();
     let mut out: Vec<String> = Vec::new();
     let found = HREF
         .captures_iter(html)
@@ -299,7 +341,7 @@ pub fn find_links(html: &str, text: &str) -> Vec<String> {
     let mut keyless: Vec<(&'static str, String)> = Vec::new();
     for u in found {
         if let Some(c) = canonical(&u) {
-            if !out.contains(&c) {
+            if !out.contains(&c) && !shown.contains(&c) {
                 out.push(c);
             }
         } else if let Some(k) = mega_keyless(&u) {
@@ -484,7 +526,11 @@ async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec
         | Host::Workupload
         | Host::FilesFm
         | Host::OneDrive
-        | Host::CatboxCloud) => crate::filehosts::list(http, h, link, passwords).await?,
+        | Host::CatboxCloud
+        | Host::Webmshare
+        | Host::Pixhost
+        | Host::Pornhub
+        | Host::Patreon) => crate::filehosts::list(http, h, link, passwords).await?,
         Host::Redgifs => {
             let (media, _) = redgifs_gif(http, link).await?;
             let (_, size) = probe(http, link).await?;

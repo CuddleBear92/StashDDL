@@ -232,6 +232,10 @@ export function externalHost(url: string): string | null {
   if (host === "files.fm") return "files.fm";
   if (host === "1drv.ms" || host === "onedrive.live.com") return "OneDrive";
   if (host.endsWith(".catbox.cloud")) return "Catbox Cloud";
+  if (host === "webmshare.com" || host === "s1.webmshare.com") return "webmshare";
+  if (host === "pixhost.to" || host.endsWith(".pixhost.to")) return "Pixhost";
+  if ((host === "pornhub.com" || host.endsWith(".pornhub.com")) && /viewkey=|\/embed\//.test(url)) return "Pornhub";
+  if (host.endsWith("patreonusercontent.com")) return "Patreon";
   return null;
 }
 
@@ -337,7 +341,7 @@ export function isTextOnly(p: Post): boolean {
 
 /** Links of the file hosts that get downloaded with a post (as in external.rs). */
 const FILE_HOST_LINK =
-  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com|(?:v3\.|i\.|media\.)?redgifs\.com|gofile\.io|mediafire\.com|bunkrr?\.[a-z]+|krakenfiles\.com|(?:en\.)?workupload\.com|files\.fm|1drv\.ms|onedrive\.live\.com|(?:[a-z0-9-]+\.)+catbox\.cloud)\//i;
+  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com|(?:v3\.|i\.|media\.)?redgifs\.com|gofile\.io|mediafire\.com|bunkrr?\.[a-z]+|krakenfiles\.com|(?:en\.)?workupload\.com|files\.fm|1drv\.ms|onedrive\.live\.com|(?:[a-z0-9-]+\.)+catbox\.cloud|(?:s1\.)?webmshare\.com|(?:[a-z0-9-]+\.)?pixhost\.to|(?:[a-z0-9-]+\.)?pornhub\.com(?=\/(?:view_video\.php|embed\/))|[a-z0-9-]+\.patreonusercontent\.com)\//i;
 
 export interface Page<T> {
   items: T[];
@@ -445,7 +449,7 @@ export interface Settings {
   /** Put a stashddl:// link file in each post and creator folder. */
   writeLinkFiles: boolean;
   deleteArchivesAfterExtract: boolean;
-  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive and Catbox Cloud. */
+  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub and Patreon. */
   downloadExternalLinks: boolean;
   skipLowerResolutions: boolean;
   /** Download sources switched off: site ids (the site's own files) and external host keys. */

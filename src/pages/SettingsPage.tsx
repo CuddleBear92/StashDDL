@@ -281,7 +281,7 @@ export function SettingsPage() {
         </label>
         <label className="check">
           <input type="checkbox" checked={s.downloadExternalLinks} onChange={(e) => set("downloadExternalLinks", e.target.checked)} />
-          Also download files a post links to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive and Catbox Cloud
+          Also download files a post links to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub (videos) and Patreon file links
         </label>
         <label className="check" title="Only when the file names are the same apart from the resolution (1080p, 4K, 720p, 2160p, UHD...) and the videos are the same length">
           <input type="checkbox" checked={s.skipLowerResolutions} onChange={(e) => set("skipLowerResolutions", e.target.checked)} />
