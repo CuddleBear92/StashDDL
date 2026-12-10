@@ -910,7 +910,7 @@ video.kept-version {
 .settings-nav-item { display: flex; align-items: center; gap: 8px; text-align: left; font: inherit; font-size: 14px; color: var(--muted); background: transparent; border: none; border-left: 2px solid transparent; border-radius: 0 6px 6px 0; padding: 7px 12px; cursor: pointer; }
 .settings-nav-item:hover { color: var(--text); background: var(--bg-2); }
 .settings-nav-item.active { color: var(--text); background: var(--bg-3); border-left-color: var(--accent); font-weight: 600; }
-.settings-nav-icon { width: 16px; height: 16px; flex: none; filter: invert(1) brightness(.9); }
+.settings-nav-icon { width: 16px; height: 16px; flex: none; object-fit: contain; opacity: .9; }
 .settings-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 @media (max-width: 760px) {
   .settings-layout { flex-direction: column; }

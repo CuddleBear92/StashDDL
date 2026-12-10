@@ -20,7 +20,7 @@ import { HydrusTagRules } from "../components/HydrusTagRules";
 import { useTauriEvent } from "../lib/events";
 import { LibraryCheckRow } from "../components/LibraryCheckRow";
 import { useLocation } from "react-router-dom";
-import hydrusLogo from "../assets/hydrus.png";
+import hydrusLogo from "../assets/hydrus.svg";
 
 const TABS = [
   { id: "library", label: "Library & files" },
