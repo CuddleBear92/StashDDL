@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   api,
   type BooruAccount,
+  type BooruAccountInfo,
   type BooruKey,
   type BooruListed,
   type BooruPage,
@@ -119,6 +120,7 @@ export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
                     />
                   </div>
                 )}
+                {x.family === "danbooru" && <BooruAccountLine booru={x.key} a={a} />}
                 <div className="small muted">
                   {missing && <span className="warn-text">Needs the user id and API key ({x.keyHelp}). </span>}
                   {counts && `${counts[0]} asked, ${counts[1]} found`}
@@ -129,6 +131,37 @@ export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
         </div>
       </section>
     </>
+  );
+}
+
+/** Why a booru post shows no file. */
+function hiddenWhy(name: string, why: BooruPost["hidden"]) {
+  if (why === "banned") return `Taken down on ${name} (the artist's request or a DMCA notice): no account level shows it`;
+  if (why === "deleted") return `Deleted on ${name}`;
+  if (why === "level") return `${name} shows this file only to higher account levels (e.g. a censored tag: Gold and above)`;
+  return `${name} doesn't show this post's file without an account that may see it`;
+}
+
+/** Signed-in account and level (Danbooru-family boorus). */
+function BooruAccountLine({ booru, a }: { booru: BooruKey; a: BooruAccount }) {
+  const q = useQuery({
+    queryKey: ["booruAccount", booru, a.user, a.apiKey],
+    queryFn: () => api.booruAccountInfo(booru),
+    enabled: a.enabled && !!a.user && !!a.apiKey,
+    staleTime: 60 * 60_000,
+    retry: false,
+  });
+  if (!a.enabled || !a.user || !a.apiKey) return null;
+  if (q.isLoading) return <div className="small muted">Checking the account…</div>;
+  if (q.error) return <div className="small warn-text">Account check failed: {String(q.error)}</div>;
+  const i: BooruAccountInfo | null | undefined = q.data;
+  if (!i) return null;
+  return (
+    <div className="small muted" title={i.timeoutMs ? `Search timeout ${i.timeoutMs / 1000}s` : undefined}>
+      Signed in as {i.name} · {i.levelName || `level ${i.level}`} ·{" "}
+      {i.tagLimit == null || i.tagLimit <= 0 ? "no tag limit per search" : `${i.tagLimit} tags per search`}
+      {i.level < 30 && " · censored tags hidden (Gold and above)"}
+    </div>
   );
 }
 
@@ -536,7 +569,7 @@ export function BooruGallery({
               <button
                 type="button"
                 className="post-cover"
-                title={at >= 0 ? p.tags.slice(0, 30).join(", ") : `${name} doesn't show this post's file without an account that may see it`}
+                title={at >= 0 ? p.tags.slice(0, 30).join(", ") : hiddenWhy(name, p.hidden)}
                 onClick={() => (at >= 0 ? setViewing(at) : openUrl(p.url))}
               >
                 {p.libraryId != null && !video ? (
@@ -550,7 +583,11 @@ export function BooruGallery({
                   {!p.downloaded && p.queued && <span className="badge">Queued</span>}
                   {p.blocked && <span className="badge warn">Blacklisted</span>}
                   {video && <span className="badge">▶ Video</span>}
-                  {!p.fileUrl && <span className="badge">Hidden</span>}
+                  {!p.fileUrl && (
+                    <span className={`badge${p.hidden === "banned" ? " warn" : ""}`}>
+                      {p.hidden === "banned" ? "Taken down" : p.hidden === "deleted" ? "Deleted" : "Hidden"}
+                    </span>
+                  )}
                 </span>
               </button>
               <div className="post-meta small row gap">

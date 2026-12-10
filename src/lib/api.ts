@@ -103,6 +103,16 @@ export interface BooruSettings {
   sites: Partial<Record<BooruKey, BooruAccount>>;
 }
 
+/** A Danbooru account's level and what it allows. */
+export interface BooruAccountInfo {
+  name: string;
+  level: number;
+  levelName: string;
+  /** Tags one search may hold; null: no limit. */
+  tagLimit: number | null;
+  timeoutMs: number | null;
+}
+
 export interface BooruPost {
   booru: BooruKey;
   id: string;
@@ -118,6 +128,9 @@ export interface BooruPost {
   /** Search results: a thumbnail and a smaller copy. */
   previewUrl?: string | null;
   sampleUrl?: string | null;
+  /** Why there's no file (Danbooru): taken down (the artist's request or
+   * DMCA), deleted, or above the account's level (e.g. a censored tag). */
+  hidden?: "banned" | "deleted" | "level";
 }
 
 /** A creator on a booru: the search for their posts and how many it finds. */
@@ -1578,6 +1591,7 @@ export const api = {
   /** Look the post's files up on the boorus that are on now; the number found. */
   booruLookupPost: (r: Ref, postId: string) => invoke<number>("booru_lookup_post", { ...r, postId }),
   booruStats: () => invoke<BooruStats>("booru_stats"),
+  booruAccountInfo: (booru: BooruKey) => invoke<BooruAccountInfo | null>("booru_account_info", { booru }),
   booruSites: () => invoke<BooruSite[]>("booru_sites"),
   /** Forget the boorus' "not found" answers so those files are asked again. */
   booruForgetMisses: () => invoke<number>("booru_forget_misses"),

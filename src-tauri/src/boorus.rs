@@ -344,6 +344,11 @@ pub struct BooruPost {
     pub preview_url: Option<String>,
     #[serde(default)]
     pub sample_url: Option<String>,
+    /// Why the booru shows no file (Danbooru only): "banned" (taken down:
+    /// the artist's request or DMCA), "deleted", or "level" (the account's
+    /// level may not see it, e.g. a censored tag: Gold and above).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<String>,
 }
 
 /// Booru tag → Hydrus tag.
@@ -435,6 +440,17 @@ fn parse_danbooru(b: Booru, v: &Value) -> Option<BooruPost> {
             .and_then(|x| text(x, "url"))
             .or_else(|| text(p, "preview_file_url")),
         sample_url: text(p, "large_file_url"),
+        hidden: text(p, "file_url").is_none().then(|| {
+            let yes = |k: &str| p.get(k).and_then(Value::as_bool) == Some(true);
+            if yes("is_banned") {
+                "banned"
+            } else if yes("is_deleted") {
+                "deleted"
+            } else {
+                "level"
+            }
+            .to_string()
+        }),
     })
 }
 
@@ -460,6 +476,7 @@ fn parse_gelbooru(b: Booru, v: &Value, kinds: &Kinds, map: &NsMap) -> Option<Boo
         via_hydrus: false,
         preview_url: text(p, "preview_url"),
         sample_url: text(p, "sample_url"),
+        hidden: None,
     })
 }
 
@@ -521,6 +538,7 @@ fn parse_e621(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
             .get("sample")
             .and_then(|x| text(x, "url"))
             .or_else(|| files.and_then(|f| f.get("sample")).and_then(|x| text(x, "jpg"))),
+        hidden: None,
     })
 }
 
@@ -545,6 +563,7 @@ fn parse_moebooru(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
         via_hydrus: false,
         preview_url: text(p, "preview_url"),
         sample_url: text(p, "sample_url"),
+        hidden: None,
     })
 }
 
@@ -829,6 +848,19 @@ pub struct CreatorBooru {
 }
 
 /// A page of a booru's search.
+/// What a Danbooru account's level allows (from /profile.json).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooruAccountInfo {
+    pub name: String,
+    pub level: i64,
+    /// "Member", "Gold", "Platinum", "Builder", ...
+    pub level_name: String,
+    /// Tags one search may hold (None: no limit).
+    pub tag_limit: Option<i64>,
+    pub timeout_ms: Option<i64>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BooruPage {
@@ -1224,6 +1256,26 @@ impl Core {
     }
 
     /// A page of the creator's posts on a booru (their search there).
+    /// The signed-in account on a Danbooru-family booru: its level and what
+    /// that level allows. None for other boorus or without an account.
+    pub async fn booru_account_info(&self, b: Booru) -> Result<Option<BooruAccountInfo>> {
+        let acct = self.settings().boorus.account(b);
+        if b.family() != Family::Danbooru || acct.user.is_empty() || acct.api_key.is_empty() {
+            return Ok(None);
+        }
+        let v = get(&self.http, b, &BooruAccount { enabled: true, ..acct }, &format!("{}/profile.json", b.api_base()), &[]).await?;
+        // A key that works again: stop resting from an earlier refusal.
+        NEXT.lock().remove(&b);
+        let n = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite()).map(|x| x as i64);
+        Ok(Some(BooruAccountInfo {
+            name: v.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
+            level: n("level").unwrap_or(0),
+            level_name: v.get("level_string").and_then(Value::as_str).unwrap_or_default().to_string(),
+            tag_limit: n("tag_query_limit"),
+            timeout_ms: n("statement_timeout"),
+        }))
+    }
+
     pub async fn booru_creator_posts(&self, service: &str, creator_id: &str, b: Booru, cursor: Option<String>) -> Result<BooruPage> {
         let Some(search) = self.creator_booru_rows(service, creator_id)?.remove(&b).and_then(|r| r.search) else {
             return Ok(BooruPage { items: Vec::new(), next: None });
@@ -1683,6 +1735,7 @@ impl Core {
                         via_hydrus: true,
                         preview_url: None,
                         sample_url: None,
+                        hidden: None,
                     };
                     self.save_booru_post(&self.db.conn()?, &p)?;
                     self.save_check(&md5, b, Some(id), "hydrus")?;
@@ -1812,6 +1865,7 @@ impl Core {
                             via_hydrus: row.8.unwrap_or(false),
                             preview_url: None,
                             sample_url: None,
+                            hidden: None,
                         }),
                         None => not_found.push(b),
                     }

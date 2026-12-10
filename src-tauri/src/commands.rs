@@ -2022,6 +2022,12 @@ pub async fn booru_lookup_post(
     core.booru_lookup_post(site(&site_id)?, &service, &creator_id, &post_id).await
 }
 
+/// The signed-in account's level on a Danbooru-family booru.
+#[tauri::command]
+pub async fn booru_account_info(core: S<'_>, booru: String) -> Result<Option<crate::boorus::BooruAccountInfo>> {
+    core.booru_account_info(booru_key(&booru)?).await
+}
+
 #[tauri::command]
 pub async fn booru_stats(core: S<'_>) -> Result<crate::boorus::BooruStats> {
     let core = core.inner().clone();

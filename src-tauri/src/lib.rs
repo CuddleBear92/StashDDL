@@ -293,6 +293,7 @@ pub fn run() {
             commands::post_boorus,
             commands::booru_lookup_post,
             commands::booru_stats,
+            commands::booru_account_info,
             commands::booru_sites,
             commands::booru_forget_misses,
             commands::creator_boorus,

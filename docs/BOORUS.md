@@ -90,6 +90,18 @@ Danbooru and e621 get the app's own User-Agent (their Cloudflare turns away
 a browser one that doesn't act like a browser); the other boorus a browser
 one, as gallery-dl does.
 
+## Accounts and hidden posts
+
+- Danbooru-family boorus: Settings → Boorus reads the signed-in account from
+  `/profile.json` (`level_string`, `tag_query_limit`, `statement_timeout`) and
+  shows it. Nothing is set by hand. Gold and above see censored tags, have no
+  tag limit per search, and get 5000 pages and a 9s search timeout. The page
+  cap doesn't matter here: searches page by `b<id>` cursors.
+- A Danbooru post with no `file_url` carries `hidden`, which keeps three cases
+  apart: `banned` (taken down at the artist's request or by a DMCA notice; no
+  level shows it), `deleted`, and `level` (the account's level is too low, as
+  with censored tags). The gallery shows "Taken down", "Deleted" or "Hidden".
+
 ## Common changes
 
 * **Add a booru of a known family**, for example another Moebooru or Gelbooru
