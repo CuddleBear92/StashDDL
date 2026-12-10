@@ -2532,7 +2532,18 @@ impl Core {
         conn.execute(
             "UPDATE downloads SET status = 'done', error = ?2, total_bytes = COALESCE(?3, total_bytes),
                done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?4 WHERE id = ?1",
-            params![download_id, format!("Same file as “{shown}”, already in this post; not kept twice."), size, now()],
+            params![
+                download_id,
+                if crate::boorus::is_booru_post(
+                    &conn.query_row("SELECT post_id FROM downloads WHERE id = ?1", [download_id], |r| r.get::<_, String>(0))?,
+                ) {
+                    format!("Same file as “{shown}”, already downloaded; the booru post now points at it.")
+                } else {
+                    format!("Same file as “{shown}”, already in this post; not kept twice.")
+                },
+                size,
+                now()
+            ],
         )?;
         conn.execute(
             "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, md5, uploaded)

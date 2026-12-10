@@ -64,21 +64,31 @@ turns up there later), or with "Check again". Boorus without the creator's
 posts are hidden from the row; "+N" shows them, to type a search by hand.
 
 Pictures from the boorus (thumbnails, the viewer, downloads) are fetched by
-the app with a browser User-Agent and the booru as Referer
-(`Booru::file_request`): Gelbooru and Danbooru's file servers refuse them
-otherwise. The viewer always shows the original file (`file_url`), never a
+the app with the booru as Referer and the User-Agent it wants
+(`Booru::file_request`, see below); thumbnails four at a time per booru. The viewer always shows the original file (`file_url`), never a
 sample.
 
 ### Downloads
 
 "Download all" (or a post's ⬇) queues the posts' original files in the
 normal download queue, as files of the creator: post id
-`booru-<booru>-<post id>`, saved to `<creator folder>/Boorus/<booru>/<post
-id>.<ext>`, checked against the booru's MD5 so a smaller copy is never kept.
-Each booru is a download source of its own (`booru-<key>`, two files at a
-time). Posts already downloaded (same MD5 anywhere in the library) or on the
-blacklist (`booru_blocked`, ⛔ on a post) are left out; blacklisting a
-queued post takes it out of the queue.
+`booru-<booru>-<post id>`, checked against the booru's MD5 so a smaller copy
+is never kept. They download to `Boorus/incoming/` in the download folder and
+are then kept once, by SHA-256, Hydrus style:
+`Boorus/f<first two>/<sha256>.<ext>`. A file the library already has (from a
+site, or another booru post) isn't kept again; the booru post points at that
+file instead. Each booru is a download source of its own (`booru-<key>`, two
+files at a time). Posts already downloaded (same MD5 anywhere in the library)
+or on the blacklist (`booru_blocked`, ⛔ on a post) are left out;
+blacklisting a queued post takes it out of the queue.
+
+A downloaded post shows its file from disk (thumbnail and viewer); posts
+are matched to library files by MD5, so a file downloaded from a site shows
+as downloaded on the boorus too.
+
+Danbooru and e621 get the app's own User-Agent (their Cloudflare turns away
+a browser one that doesn't act like a browser); the other boorus a browser
+one, as gallery-dl does.
 
 ## Common changes
 

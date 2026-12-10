@@ -1779,6 +1779,9 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
         let _ = tokio::fs::remove_file(part).await;
         return Err(e);
     }
+    if crate::boorus::is_booru_post(&job.post_id) {
+        return finalize_booru(core, job, part, &sha, &md5).await;
+    }
     // Another site's copy is in its place: the larger one stays.
     if let Ok(old) = tokio::fs::metadata(&job.dest).await {
         if old.len() > 0 {
@@ -1817,6 +1820,55 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
     core.db.conn()?.execute(
         "UPDATE downloads SET md5 = ?2, sha256 = COALESCE(sha256, ?3) WHERE id = ?1",
         params![job.id, md5, sha],
+    )?;
+    Ok(())
+}
+
+/// A booru file: kept once, by its SHA-256, in the shared booru folder. A
+/// file the library already has (from a site, or another booru post) isn't
+/// kept again: the booru post points at that one instead.
+async fn finalize_booru(core: &Core, job: &Job, part: &Path, sha: &str, md5: &str) -> Result<()> {
+    let have: Option<String> = core
+        .db
+        .conn()?
+        .query_row(
+            "SELECT dest FROM library_files WHERE (sha256 = ?1 COLLATE NOCASE OR md5 = ?2 COLLATE NOCASE)
+               AND missing_at IS NULL AND extracted_to IS NULL ORDER BY id LIMIT 1",
+            params![sha, md5],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(existing) = have.filter(|d| Path::new(d).is_file()) {
+        let _ = tokio::fs::remove_file(part).await;
+        return Err(Error::Duplicate(existing));
+    }
+    let root = crate::storage::absolute_root(&core.dirs, &core.settings().download_root)
+        .to_string_lossy()
+        .into_owned();
+    let ext = job
+        .dest
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| "bin".into());
+    let dest = crate::boorus::booru_file_path(&root, sha, &ext);
+    let dest_s = dest.to_string_lossy().into_owned();
+    if dest.is_file() {
+        let _ = tokio::fs::remove_file(part).await;
+        return Err(Error::Duplicate(dest_s));
+    }
+    if let Some(dir) = dest.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    tokio::fs::rename(part, &dest).await?;
+    let conn = core.db.conn()?;
+    // An old finished entry for a file that's since gone holds the name.
+    conn.execute(
+        "DELETE FROM downloads WHERE dest = ?1 AND id != ?2 AND status = 'done'",
+        params![dest_s, job.id],
+    )?;
+    conn.execute(
+        "UPDATE downloads SET dest = ?2, md5 = ?3, sha256 = ?4 WHERE id = ?1",
+        params![job.id, dest_s, md5, sha],
     )?;
     Ok(())
 }

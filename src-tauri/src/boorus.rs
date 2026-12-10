@@ -1263,6 +1263,24 @@ impl Core {
     }
 }
 
+/// The shared folder of booru files, under the download folder.
+pub fn booru_root(download_root: &str) -> std::path::PathBuf {
+    std::path::Path::new(download_root).join("Boorus")
+}
+
+/// Where a downloaded booru file is kept: by its SHA-256, Hydrus style
+/// (`Boorus/f<first two>/<sha256>.<ext>`), so one file is kept once
+/// whichever booru posts and creators have it.
+pub fn booru_file_path(download_root: &str, sha256: &str, ext: &str) -> std::path::PathBuf {
+    let sha = sha256.to_ascii_lowercase();
+    booru_root(download_root).join(format!("f{}", &sha[..2])).join(format!("{sha}.{ext}"))
+}
+
+/// Whether a queued post id is a booru post's.
+pub fn is_booru_post(post_id: &str) -> bool {
+    post_id.starts_with("booru-")
+}
+
 /// The download queue's post id for a booru post's file.
 fn queue_post_id(p: &BooruPost) -> String {
     format!("booru-{}-{}", p.booru.key(), p.id)
@@ -1301,10 +1319,11 @@ impl Core {
         Ok(())
     }
 
-    /// Queue the original files of booru posts for a creator: into
-    /// `<creator folder>/Boorus/<booru>/<post id>.<ext>`, checked against
-    /// the booru's MD5 (so never a smaller copy). Downloaded, queued and
-    /// blacklisted posts are left out.
+    /// Queue the original files of booru posts for a creator, checked
+    /// against the booru's MD5 (so never a smaller copy). They download to
+    /// `Boorus/incoming/` and are then kept in the shared booru folder by
+    /// SHA-256 (see `booru_file_path`), unless the library already has the
+    /// same file. Downloaded, queued and blacklisted posts are left out.
     pub fn queue_booru_posts(
         &self,
         site: crate::sites::SiteId,
@@ -1318,7 +1337,7 @@ impl Core {
         s.download_root = crate::storage::absolute_root(&self.dirs, &s.download_root)
             .to_string_lossy()
             .into_owned();
-        let dir = crate::paths::creator_dir(&s, site.as_str(), service, creator_id, creator_name).join("Boorus");
+        let dir = booru_root(&s.download_root).join("incoming");
         let mut out = BooruQueued::default();
         let mut conn = self.db.conn()?;
         let tx = conn.transaction()?;
@@ -1359,7 +1378,7 @@ impl Core {
                     .filter(|e| !e.is_empty() && e.len() <= 5)
                     .unwrap_or_else(|| "bin".into());
                 let name = format!("{}.{ext}", p.id);
-                let dest = dir.join(crate::paths::sanitize(p.booru.label())).join(&name);
+                let dest = dir.join(format!("{}-{name}", p.booru.key()));
                 let dest_s = dest.to_string_lossy().into_owned();
                 let n = insert.execute(params![
                     site.as_str(),
@@ -1904,6 +1923,9 @@ mod tests {
         assert_eq!(Booru::for_url("https://kemono.cr/data/ab/cd/x.png"), None);
         assert_eq!(Booru::for_url("https://notdonmai.us/x.png"), None);
         assert_eq!(Booru::from_source("kemono"), None);
+        let p = booru_file_path("/dl", "ABcd0123", "png");
+        assert_eq!(p, std::path::Path::new("/dl/Boorus/fab/abcd0123.png"));
+        assert!(is_booru_post("booru-danbooru-5") && !is_booru_post("12345"));
         assert_eq!(crate::sources::source_of("https://cdn.donmai.us/x.jpg", "kemono"), "booru-danbooru");
     }
 
