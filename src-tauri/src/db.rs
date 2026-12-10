@@ -19,6 +19,7 @@ const PRAGMAS: &str = "
     PRAGMA temp_store = MEMORY;
     PRAGMA cache_size = -32000;
     PRAGMA mmap_size = 268435456;
+    PRAGMA journal_size_limit = 67108864;
 ";
 
 #[derive(Clone)]
@@ -37,6 +38,40 @@ impl Db {
 
     pub fn conn(&self) -> Result<Conn> {
         Ok(self.pool.get()?)
+    }
+
+    /// Copy the write-ahead log (`stashddl.db-wal`) into the database.
+    /// `truncate` also empties the log file, which needs a moment with no
+    /// one reading: it waits up to `wait_ms` for that, else copies what it
+    /// can. Returns (log pages, pages copied).
+    pub fn checkpoint(&self, truncate: bool, wait_ms: u32) -> Result<(i64, i64)> {
+        let c = self.conn()?;
+        c.execute_batch(&format!("PRAGMA busy_timeout = {wait_ms};"))?;
+        let mode = if truncate { "TRUNCATE" } else { "PASSIVE" };
+        let r = c.query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |r| {
+            Ok((r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        });
+        let _ = c.execute_batch("PRAGMA busy_timeout = 10000;");
+        Ok(r?)
+    }
+
+    /// Keep the log small while the app runs: what's in it is copied into
+    /// the database every few minutes, and the file is emptied every half
+    /// hour (when nothing's reading at that moment).
+    pub fn spawn_checkpoints(&self) {
+        let db = self.clone();
+        std::thread::spawn(move || {
+            let mut round = 0u64;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(300));
+                round += 1;
+                let truncate = round % 6 == 0;
+                match db.checkpoint(truncate, if truncate { 2000 } else { 0 }) {
+                    Ok((log, done)) => log::debug!("database checkpoint: {done}/{log} pages"),
+                    Err(e) => log::info!("database checkpoint: {e}"),
+                }
+            }
+        });
     }
 
     fn migrate(&self) -> Result<()> {
@@ -304,6 +339,27 @@ mod tests {
             .unwrap();
         assert_eq!((files, count, v), (1, 2, SCHEMA_VERSION));
         drop(c);
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    #[test]
+    fn checkpoint_empties_the_log() {
+        let path = std::env::temp_dir().join(format!("stashddl-wal-{}.db", std::process::id()));
+        let db = super::Db::open(&path).unwrap();
+        {
+            let c = db.conn().unwrap();
+            c.execute_batch("CREATE TABLE IF NOT EXISTS t (x BLOB)").unwrap();
+            for _ in 0..200 {
+                c.execute("INSERT INTO t VALUES (zeroblob(10000))", []).unwrap();
+            }
+        }
+        let wal = path.with_extension("db-wal");
+        assert!(std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0) > 0);
+        db.checkpoint(true, 2000).unwrap();
+        assert_eq!(std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0), 0);
         let _ = std::fs::remove_file(&path);
     }
 }

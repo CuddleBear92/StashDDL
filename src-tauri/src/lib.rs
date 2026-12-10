@@ -132,6 +132,11 @@ pub fn run() {
             core.load_blacklist()?;
             updates::cleanup_old_exe();
             app.manage(core.clone());
+            // Empty a log left full by an earlier run, then keep it small.
+            if let Err(e) = core.db.checkpoint(true, 2000) {
+                log::info!("database checkpoint at start: {e}");
+            }
+            core.db.spawn_checkpoints();
 
             let media_base = tauri::async_runtime::block_on(media::start(core.clone()))?;
             let _ = core.media_base.set(media_base);
@@ -400,8 +405,19 @@ pub fn run() {
             commands::cache_info,
             commands::clear_cache,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running StashDDL");
+        .build(tauri::generate_context!())
+        .expect("error while running StashDDL")
+        .run(|app, event| {
+            // A clean exit leaves the database whole and the log file empty.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(core) = app.try_state::<std::sync::Arc<core::Core>>() {
+                    match core.db.checkpoint(true, 5000) {
+                        Ok((log, done)) => log::info!("database checkpoint on exit: {done}/{log} pages"),
+                        Err(e) => log::warn!("database checkpoint on exit: {e}"),
+                    }
+                }
+            }
+        });
 }
 
 #[cfg(test)]
