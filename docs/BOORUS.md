@@ -122,6 +122,10 @@ is set (cleared when the search changes).
   posts are queued. With "Also download all existing posts", `since` is
   empty and everything is queued. The count is downloaded of downloadable
   across the boorus; taken-down posts aren't counted.
+- Downloaded has its own Boorus tab (`LibraryQuery.boorus = "only"`; Posts
+  uses `"no"`): one card per file, filtered by booru (`booru:<key>`), and one
+  viewer that goes through every listed file (loading the next page near the
+  end).
 - Downloaded lists each booru download as its own card, with the file from
   disk. A site post with the same file (by MD5 or SHA-256) gives the card its
   title and a link to that post; the booru gallery shows the same link.

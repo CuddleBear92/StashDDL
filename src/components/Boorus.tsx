@@ -584,7 +584,16 @@ export function BooruFollowButton({
 
 /** A booru download on the Downloaded page: its file from disk, the booru
  * post, and the site post with the same file (whose title it borrows). */
-export function BooruLibraryCard({ lp, showCreator }: { lp: LibraryPost & { booru: BooruCard }; showCreator?: boolean }) {
+export function BooruLibraryCard({
+  lp,
+  showCreator,
+  onView,
+}: {
+  lp: LibraryPost & { booru: BooruCard };
+  showCreator?: boolean;
+  /** Open the page's viewer at this file (else a viewer of this file alone). */
+  onView?: () => void;
+}) {
   const { label } = useBoorus();
   const b = lp.booru;
   const post = lp.post;
@@ -597,7 +606,7 @@ export function BooruLibraryCard({ lp, showCreator }: { lp: LibraryPost & { boor
         type="button"
         className="post-cover"
         title={post.tags.slice(0, 30).join(", ")}
-        onClick={() => b.libraryId != null && setViewing(true)}
+        onClick={() => b.libraryId != null && (onView ? onView() : setViewing(true))}
       >
         {b.libraryId != null && kind !== "video" ? (
           <Thumb url={thumbSrc(b.libraryId)} direct fallback={<span className="thumb-fallback">?</span>} />

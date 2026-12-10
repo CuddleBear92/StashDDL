@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { useUrlState } from "../lib/urlState";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type LibraryQuery, type SiteId } from "../lib/api";
+import { api, type BooruCard, type LibraryPost, type LibraryQuery, type SiteId } from "../lib/api";
+import { kindFromName, localSrc } from "../lib/media";
+import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { CreatorPicker, type Pick } from "../components/CreatorPicker";
 import { useTauriEvent } from "../lib/events";
 import { formatBytes, formatRelative } from "../lib/media";
@@ -11,7 +13,7 @@ import { BooruLibraryCard, useBoorus } from "../components/Boorus";
 import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 
-type Tab = "creators" | "posts";
+type Tab = "creators" | "posts" | "boorus";
 
 function useDebounced<T>(v: T, ms = 250): T {
   const [d, setD] = useState(v);
@@ -29,7 +31,9 @@ export function LibraryPage() {
   const [tab, setTab] = useState<Tab>(() => (localStorageGet("libraryTab") as Tab) || "creators");
   // Search and filters live in the URL, so coming back here restores them.
   const [siteParam, setSiteParam] = useUrlState("site", "all");
-  const site = siteParam as SiteId | "all";
+  // The Boorus tab picks among the boorus ("booru:<key>"); the others among sites.
+  const site = (siteParam.startsWith("booru:") ? "all" : siteParam) as SiteId | "all";
+  const [booruSite, setBooruSite] = useUrlState("booru", "all");
   const setSite = (s: SiteId | "all") => setSiteParam(s);
   const [urlQ, setUrlQ] = useUrlState("q");
   const [q, setQ] = useState(urlQ);
@@ -47,7 +51,7 @@ export function LibraryPage() {
   // A booru (posts only): "booru:<key>".
   const boorus = useBoorus();
   const libBoorus = useQuery({ queryKey: ["libraryBoorus"], queryFn: api.libraryBoorus, staleTime: 60_000 });
-  const creatorSite = site.startsWith("booru:") ? "all" : site;
+  const creatorSite = site;
   const creators = useQuery({
     queryKey: ["libraryCreators", creatorSite, dq, sort],
     queryFn: () => api.libraryCreators(creatorSite, dq, sort),
@@ -80,7 +84,9 @@ export function LibraryPage() {
     setKinds((kinds.includes(k) ? kinds.filter((x) => x !== k) : [...kinds, k]).join(","));
   const num = (v: string) => (v.trim() && !Number.isNaN(Number(v)) ? Math.max(0, Math.floor(Number(v))) : null);
   const query: LibraryQuery = {
-    site: site === "all" ? null : site,
+    // "booru:<key>" is taken as a site by the backend.
+    site: tab === "boorus" ? (booruSite === "all" ? null : (booruSite as SiteId)) : site === "all" ? null : site,
+    boorus: tab === "boorus" ? "only" : "no",
     q: dq,
     include: split(inc),
     exclude: split(exc),
@@ -95,16 +101,33 @@ export function LibraryPage() {
   const pickable = useQuery({
     queryKey: ["libraryCreators", site, "", "name"],
     queryFn: () => api.libraryCreators(creatorSite, "", "name"),
-    enabled: tab === "posts",
+    enabled: tab !== "creators",
   });
   const posts = useInfiniteQuery({
     queryKey: ["libraryPosts", query],
     queryFn: ({ pageParam }) => api.libraryPosts(query, pageParam),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
-    enabled: tab === "posts",
+    enabled: tab !== "creators",
   });
   const postItems = posts.data?.pages.flatMap((p) => p.items) ?? [];
+  // Boorus tab: one file per card; the viewer goes through all of them.
+  const booruItems = postItems.filter((lp): lp is LibraryPost & { booru: BooruCard } => !!lp.booru?.libraryId);
+  const viewerItems: ViewerItem[] = booruItems.map((lp) => {
+    const b = lp.booru;
+    return {
+      src: localSrc(b.libraryId!),
+      name: b.name ?? `${boorus.label(b.booru)} ${b.postId}`,
+      kind: b.name ? kindFromName(b.name) : "image",
+      hashes: { libraryId: b.libraryId },
+    };
+  });
+  const [viewing, setViewing] = useState<number | null>(null);
+  const viewAt = (i: number) => {
+    setViewing(i);
+    // Near the end: the next page, so the viewer can go on.
+    if (i >= viewerItems.length - 3 && posts.hasNextPage && !posts.isFetchingNextPage) void posts.fetchNextPage();
+  };
   const list = creators.data ?? [];
   const totals = list.reduce((a, c) => ({ bytes: a.bytes + c.bytes, files: a.files + c.files, posts: a.posts + c.posts }), {
     bytes: 0,
@@ -123,32 +146,45 @@ export function LibraryPage() {
           <button className={tab === "posts" ? "active" : ""} onClick={() => setTab("posts")}>
             Posts
           </button>
+          {!!libBoorus.data?.length && (
+            <button className={tab === "boorus" ? "active" : ""} onClick={() => setTab("boorus")}>
+              Boorus
+            </button>
+          )}
         </div>
         <div className="toolbar">
           <input
             className="search"
-            placeholder={tab === "creators" ? "Search downloaded creators…" : "Search titles, text, tags, creators…"}
+            placeholder={
+              tab === "creators"
+                ? "Search downloaded creators…"
+                : tab === "boorus"
+                  ? "Search booru files by tags or creator…"
+                  : "Search titles, text, tags, creators…"
+            }
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
-          <select value={site} onChange={(e) => setSite(e.target.value as SiteId | "all")}>
-            <option value="all">All sites</option>
-            {sites.data?.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.label}
-              </option>
-            ))}
-            {tab === "posts" && !!libBoorus.data?.length && (
-              <optgroup label="Boorus">
-                {libBoorus.data.map((k) => (
-                  <option key={k} value={`booru:${k}`}>
-                    {boorus.label(k)}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
-          {tab === "posts" && (
+          {tab === "boorus" ? (
+            <select value={booruSite} onChange={(e) => setBooruSite(e.target.value)}>
+              <option value="all">All boorus</option>
+              {libBoorus.data?.map((k) => (
+                <option key={k} value={`booru:${k}`}>
+                  {boorus.label(k)}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <select value={site} onChange={(e) => setSite(e.target.value as SiteId | "all")}>
+              <option value="all">All sites</option>
+              {sites.data?.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+          )}
+          {tab !== "creators" && (
             <>
               <CreatorPicker creators={pickable.data ?? []} picks={picks} onChange={setPicks} />
               <select value={psort} onChange={(e) => setPsort(e.target.value)} title="Order">
@@ -239,6 +275,11 @@ export function LibraryPage() {
             {(posts.data.pages[0]?.total ?? 0).toLocaleString()} {posts.data.pages[0]?.total === 1 ? "post" : "posts"} with files on disk
           </div>
         )}
+        {tab === "boorus" && posts.data && (
+          <div className="muted small">
+            {(posts.data.pages[0]?.total ?? 0).toLocaleString()} booru {posts.data.pages[0]?.total === 1 ? "file" : "files"} on disk
+          </div>
+        )}
       </header>
 
       {tab === "creators" && (
@@ -267,7 +308,7 @@ export function LibraryPage() {
         </>
       )}
 
-      {tab === "posts" && (
+      {tab !== "creators" && (
         <>
           {posts.isLoading && <div className="muted pad"><span className="spinner" /> Reading the library…</div>}
           {posts.isError && <div className="error">{String(posts.error)}</div>}
@@ -279,6 +320,10 @@ export function LibraryPage() {
                   key={`${lp.post.site}:${lp.post.service}:${lp.post.creatorId}:${lp.post.id}`}
                   lp={lp as typeof lp & { booru: NonNullable<typeof lp.booru> }}
                   showCreator
+                  onView={() => {
+                    const i = booruItems.indexOf(lp as (typeof booruItems)[number]);
+                    if (i >= 0) viewAt(i);
+                  }}
                 />
               ) : (
               <PostCard
@@ -294,6 +339,9 @@ export function LibraryPage() {
             onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage()}
             disabled={!posts.hasNextPage}
           />
+          {viewing != null && viewerItems[viewing] && (
+            <MediaViewer items={viewerItems} index={viewing} onIndex={viewAt} onClose={() => setViewing(null)} />
+          )}
         </>
       )}
     </div>

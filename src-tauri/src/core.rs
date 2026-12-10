@@ -367,6 +367,8 @@ pub struct LibraryQuery {
     /// "downloaded" | "published" | "size" | "files" | "duration"
     pub sort: String,
     pub asc: bool,
+    /// "" (all) | "no" (site posts only) | "only" (booru downloads only).
+    pub boorus: String,
 }
 
 /// A finished download that still exists on disk, playable via `media://`.
@@ -4814,6 +4816,7 @@ impl Core {
              LEFT JOIN downloads d ON d.dest = l.dest
              WHERE (?1 IS NULL OR (l.site = ?1 AND l.post_id NOT LIKE 'booru-%'))
                AND (?2 IS NULL OR l.post_id LIKE ?2)
+               AND (?3 = '' OR (?3 = 'no' AND l.post_id NOT LIKE 'booru-%') OR (?3 = 'only' AND l.post_id LIKE 'booru-%'))
              GROUP BY l.site, l.service, l.creator_id, l.post_id",
         )?;
         let rows: Vec<(
@@ -4825,7 +4828,7 @@ impl Core {
             Option<String>,
             Option<String>,
         )> = st
-            .query_map(params![site.map(|s| s.as_str()), booru], |r| {
+            .query_map(params![site.map(|s| s.as_str()), booru, q.boorus.as_str()], |r| {
                 Ok((
                     r.get(0)?,
                     r.get(1)?,

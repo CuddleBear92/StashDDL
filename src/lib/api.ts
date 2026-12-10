@@ -1050,6 +1050,8 @@ export interface LibraryQuery {
   maxFiles: number | null;
   sort: "downloaded" | "published" | "size" | "files" | "duration";
   asc: boolean;
+  /** "" (all) | "no" (site posts only) | "only" (booru downloads only). */
+  boorus?: "" | "no" | "only";
 }
 
 export interface CreatorStats {
