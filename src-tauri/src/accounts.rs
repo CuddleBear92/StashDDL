@@ -848,6 +848,7 @@ impl Core {
             tx.execute("DELETE FROM account_groups", [])?;
         }
         tx.commit()?;
+        drop(conn);
         self.ensure_account_groups()?;
         links_changed();
         Ok((added, read))

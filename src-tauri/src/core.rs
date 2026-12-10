@@ -1311,6 +1311,7 @@ impl Core {
             }
         }
         tx.commit()?;
+        drop(conn);
         // Every post that passes through is looked at for links to hosts
         // StashDDL can't download from (lists too, as far as they go).
         for p in posts {
@@ -1722,6 +1723,7 @@ impl Core {
             }
         }
         tx.commit()?;
+        drop(conn);
         Ok((self.post_cache_bytes()?.0, gone.len()))
     }
 
@@ -2756,13 +2758,24 @@ impl Core {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })?
                 .collect::<std::result::Result<_, _>>()?;
+            let mut found = Vec::new();
             for (id, post_id, url) in rows {
                 let Some(p) = Self::cached_post_on(&conn, site, service, creator_id, &post_id)?
                 else {
                     continue;
                 };
-                let p = self.with_cached_extras(&conn, p);
-                if self.redgifs_copies(&p).contains(&url) {
+                found.push((id, url, self.with_cached_extras(&conn, p)));
+            }
+            // redgifs_copies takes a connection of its own.
+            drop(conn);
+            let gone: Vec<i64> = found
+                .into_iter()
+                .filter(|(_, url, p)| self.redgifs_copies(p).contains(url))
+                .map(|(id, _, _)| id)
+                .collect();
+            if !gone.is_empty() {
+                let conn = self.db.conn()?;
+                for id in gone {
                     conn.execute("DELETE FROM downloads WHERE id = ?1", [id])?;
                 }
             }
@@ -4626,6 +4639,7 @@ impl Core {
         q: &str,
         sort: &str,
     ) -> Result<Vec<LibraryCreator>> {
+        let hydrus_clients = self.settings().hydrus.clients;
         let conn = self.db.conn()?;
         let mut st = conn.prepare(
             "SELECT site, service, creator_id, post_id, dest, size, quality IS NOT NULL, completed_at, sha256,
@@ -4662,7 +4676,7 @@ impl Core {
                 true => size.unwrap_or(0),
                 false if sha
                     .as_deref()
-                    .is_some_and(|h| crate::hydrus_store::known_in_hydrus(self, h)) =>
+                    .is_some_and(|h| crate::hydrus_store::known_in_hydrus_on(&conn, &hydrus_clients, h)) =>
                 {
                     size.unwrap_or(0)
                 }

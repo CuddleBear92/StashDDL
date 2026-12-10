@@ -470,8 +470,9 @@ impl Core {
     /// Choose (or with `None`, clear) the creator's preferred site, on each
     /// of its linked sites.
     pub fn set_preferred_site(&self, site: SiteId, service: &str, creator_id: &str, preferred: Option<SiteId>) -> Result<()> {
+        let group = self.creator_group(site, service, creator_id)?;
         let conn = self.db.conn()?;
-        for (s, id) in self.creator_group(site, service, creator_id)? {
+        for (s, id) in group {
             match preferred {
                 Some(p) => conn.execute(
                     "INSERT INTO creator_preferred_site (site, service, creator_id, preferred) VALUES (?1, ?2, ?3, ?4)

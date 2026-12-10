@@ -6,7 +6,40 @@ use r2d2_sqlite::SqliteConnectionManager;
 
 use crate::error::Result;
 
-pub type Conn = PooledConnection<SqliteConnectionManager>;
+/// A pooled connection that notes where it was taken: one kept for long
+/// (others may be waiting for it) is logged with that place when it's
+/// handed back.
+pub struct Conn {
+    inner: PooledConnection<SqliteConnectionManager>,
+    at: std::time::Instant,
+    caller: &'static std::panic::Location<'static>,
+}
+
+impl std::ops::Deref for Conn {
+    type Target = PooledConnection<SqliteConnectionManager>;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for Conn {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let held = self.at.elapsed();
+        if held > std::time::Duration::from_secs(3) {
+            log::warn!("database connection held {:.1} s by {}", held.as_secs_f64(), self.caller);
+        }
+    }
+}
+
+/// Connections in the pool. Background work (downloads, Hydrus, scans)
+/// can take many at once; the pages need some left over.
+const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
 const SCHEMA_VERSION: i64 = 17;
@@ -17,7 +50,7 @@ const PRAGMAS: &str = "
     PRAGMA foreign_keys = ON;
     PRAGMA busy_timeout = 10000;
     PRAGMA temp_store = MEMORY;
-    PRAGMA cache_size = -32000;
+    PRAGMA cache_size = -16000;
     PRAGMA mmap_size = 268435456;
     PRAGMA journal_size_limit = 67108864;
 ";
@@ -30,14 +63,30 @@ pub struct Db {
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let manager = SqliteConnectionManager::file(path).with_init(|c| c.execute_batch(PRAGMAS));
-        let pool = Pool::builder().max_size(16).build(manager)?;
+        let pool = Pool::builder()
+            .max_size(POOL_SIZE)
+            .min_idle(Some(4))
+            .connection_timeout(std::time::Duration::from_secs(60))
+            .build(manager)?;
         let db = Db { pool };
         db.migrate()?;
         Ok(db)
     }
 
+    #[track_caller]
     pub fn conn(&self) -> Result<Conn> {
-        Ok(self.pool.get()?)
+        let caller = std::panic::Location::caller();
+        let asked = std::time::Instant::now();
+        let inner = self.pool.get().map_err(|e| {
+            let s = self.pool.state();
+            log::warn!("no free database connection for {caller} ({} in use): {e}", s.connections - s.idle_connections);
+            e
+        })?;
+        let waited = asked.elapsed();
+        if waited > std::time::Duration::from_secs(2) {
+            log::warn!("waited {:.1} s for a database connection at {caller}", waited.as_secs_f64());
+        }
+        Ok(Conn { inner, at: std::time::Instant::now(), caller })
     }
 
     /// Copy the write-ahead log (`stashddl.db-wal`) into the database.

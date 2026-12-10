@@ -509,8 +509,9 @@ impl Core {
         service: &str,
         creator_id: &str,
     ) -> Result<Vec<FileRule>> {
+        let group = self.creator_group(site, service, creator_id)?;
         let conn = self.db.conn()?;
-        for (s, id) in self.creator_group(site, service, creator_id)? {
+        for (s, id) in group {
             let p: Option<String> = conn
                 .query_row(
                     "SELECT pattern FROM creator_filters WHERE site = ?1 AND service = ?2 AND creator_id = ?3",

@@ -33,7 +33,7 @@ pub fn get_settings(core: S<'_>) -> Settings {
 }
 
 #[tauri::command]
-pub fn save_settings(core: S<'_>, settings: Settings) -> Result<Settings> {
+pub async fn save_settings(core: S<'_>, settings: Settings) -> Result<Settings> {
     core.update_settings(settings)
 }
 
@@ -120,7 +120,7 @@ pub async fn get_merged_creator_posts(
 
 /// The creator's copies on the enabled sites, in the user's site order.
 #[tauri::command]
-pub fn creator_copies(
+pub async fn creator_copies(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -170,7 +170,7 @@ pub async fn get_post(
 }
 
 #[tauri::command]
-pub fn get_post_download_states(
+pub async fn get_post_download_states(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -181,7 +181,7 @@ pub fn get_post_download_states(
 }
 
 #[tauri::command]
-pub fn get_local_files(
+pub async fn get_local_files(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -193,7 +193,7 @@ pub fn get_local_files(
 
 /// Open a finished download in the system's default app.
 #[tauri::command]
-pub fn creator_filter(
+pub async fn creator_filter(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -225,24 +225,24 @@ pub async fn filter_preview(
 
 /// Broken posts reported to their sites, newest first.
 #[tauri::command]
-pub fn post_reports(core: S<'_>) -> Result<Vec<crate::reports::Report>> {
+pub async fn post_reports(core: S<'_>) -> Result<Vec<crate::reports::Report>> {
     core.reports(200)
 }
 
 /// Send failed reports again.
 #[tauri::command]
-pub fn retry_post_reports(core: S<'_>) -> Result<()> {
+pub async fn retry_post_reports(core: S<'_>) -> Result<()> {
     core.retry_reports()
 }
 
 /// The site a creator's files come from first (None: the site order).
 #[tauri::command]
-pub fn preferred_site(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<Option<SiteId>> {
+pub async fn preferred_site(core: S<'_>, site_id: String, service: String, creator_id: String) -> Result<Option<SiteId>> {
     Ok(core.preferred_site(site(&site_id)?, &service, &creator_id))
 }
 
 #[tauri::command]
-pub fn set_preferred_site(
+pub async fn set_preferred_site(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -255,7 +255,7 @@ pub fn set_preferred_site(
 
 /// Tag rules: the creator's lines, or with no creator the global ones.
 #[tauri::command]
-pub fn tag_lines(
+pub async fn tag_lines(
     core: S<'_>,
     site_id: Option<String>,
     service: Option<String>,
@@ -310,7 +310,7 @@ pub async fn tag_preview(
 }
 
 #[tauri::command]
-pub fn set_creator_filter(
+pub async fn set_creator_filter(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -354,7 +354,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub fn version_rule(
+pub async fn version_rule(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -446,7 +446,7 @@ pub async fn check_version_suggestions(core: S<'_>) -> Result<CheckResult> {
 }
 
 #[tauri::command]
-pub fn dismiss_version_suggestion(
+pub async fn dismiss_version_suggestion(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -456,12 +456,12 @@ pub fn dismiss_version_suggestion(
 }
 
 #[tauri::command]
-pub fn delete_library_file(core: S<'_>, id: i64) -> Result<String> {
+pub async fn delete_library_file(core: S<'_>, id: i64) -> Result<String> {
     core.delete_library_file(id)
 }
 
 #[tauri::command]
-pub fn undelete_file(
+pub async fn undelete_file(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -473,7 +473,7 @@ pub fn undelete_file(
 }
 
 #[tauri::command]
-pub fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: i64) -> Result<()> {
+pub async fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: i64) -> Result<()> {
     use tauri_plugin_opener::OpenerExt;
     let dest = crate::media::dest_for_id(&core, id).ok_or(crate::error::Error::NotFound)?;
     app.opener()
@@ -492,7 +492,7 @@ pub async fn list_extracted(core: S<'_>, id: i64) -> Result<crate::archives::Ext
 
 /// Open the folder an archive was extracted into.
 #[tauri::command]
-pub fn open_extracted_folder(
+pub async fn open_extracted_folder(
     app: tauri::AppHandle<crate::core::Rt>,
     core: S<'_>,
     id: i64,
@@ -505,7 +505,7 @@ pub fn open_extracted_folder(
 }
 
 #[tauri::command]
-pub fn creator_prefs(
+pub async fn creator_prefs(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -515,7 +515,7 @@ pub fn creator_prefs(
 }
 
 #[tauri::command]
-pub fn set_creator_prefs(
+pub async fn set_creator_prefs(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -549,7 +549,7 @@ pub async fn external_picture(core: S<'_>, url: String) -> Result<Option<String>
 
 /// Open the folder holding a downloaded file (its post's folder).
 #[tauri::command]
-pub fn open_local_folder(
+pub async fn open_local_folder(
     app: tauri::AppHandle<crate::core::Rt>,
     core: S<'_>,
     id: i64,
@@ -682,7 +682,7 @@ pub async fn hydrus_rebuild_folders(core: S<'_>, id: String) -> Result<(i64, i64
 /// Send everything to a Hydrus client again (files it lacks, and all tags,
 /// URLs and notes), e.g. after fixing something in Hydrus.
 #[tauri::command]
-pub fn hydrus_resend(core: S<'_>, id: String) -> Result<()> {
+pub async fn hydrus_resend(core: S<'_>, id: String) -> Result<()> {
     core.db
         .conn()?
         .execute("DELETE FROM hydrus_sync WHERE client_id = ?1", [&id])?;
@@ -692,7 +692,7 @@ pub fn hydrus_resend(core: S<'_>, id: String) -> Result<()> {
 
 /// Creators' and posts' own Hydrus clients.
 #[tauri::command]
-pub fn hydrus_picks(core: S<'_>) -> Result<Vec<crate::hydrus_push::TargetPick>> {
+pub async fn hydrus_picks(core: S<'_>) -> Result<Vec<crate::hydrus_push::TargetPick>> {
     crate::hydrus_push::picks(&core)
 }
 
@@ -700,7 +700,7 @@ pub fn hydrus_picks(core: S<'_>) -> Result<Vec<crate::hydrus_push::TargetPick>> 
 /// one `creator:` name) as a .txt for Hydrus's sibling import. Returns
 /// how many pairs.
 #[tauri::command]
-pub fn hydrus_export_siblings(core: S<'_>, path: String) -> Result<usize> {
+pub async fn hydrus_export_siblings(core: S<'_>, path: String) -> Result<usize> {
     let pairs = crate::hydrus_push::creator_siblings(&core)?;
     std::fs::write(&path, crate::hydrus_push::siblings_txt(&pairs))?;
     Ok(pairs.len())
@@ -708,7 +708,7 @@ pub fn hydrus_export_siblings(core: S<'_>, path: String) -> Result<usize> {
 
 /// The kinds of tag StashDDL sends to Hydrus.
 #[tauri::command]
-pub fn hydrus_tag_kinds() -> &'static [crate::hydrus::TagKind] {
+pub async fn hydrus_tag_kinds() -> &'static [crate::hydrus::TagKind] {
     crate::hydrus::TAG_KINDS
 }
 
@@ -725,7 +725,7 @@ pub fn hydrus_creator_tags(
 
 /// Save a creator's own tag options (on every linked site).
 #[tauri::command]
-pub fn hydrus_set_creator_tags(
+pub async fn hydrus_set_creator_tags(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -738,7 +738,7 @@ pub fn hydrus_set_creator_tags(
 /// Set a creator's own Hydrus clients (on every linked site); `None`
 /// goes back to the site's or the default.
 #[tauri::command]
-pub fn hydrus_set_creator_clients(
+pub async fn hydrus_set_creator_clients(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -750,7 +750,7 @@ pub fn hydrus_set_creator_clients(
 
 /// Set one post's own Hydrus clients; `None` goes back to the creator's.
 #[tauri::command]
-pub fn hydrus_set_post_clients(
+pub async fn hydrus_set_post_clients(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -803,7 +803,7 @@ pub async fn hydrus_cleanup_run(core: S<'_>) -> Result<crate::hydrus_cleanup::Cl
 /// Look up every file's state in a client again (deleted or imported in
 /// Hydrus since), a batch at a time.
 #[tauri::command]
-pub fn hydrus_recheck_files(core: S<'_>, id: String) -> Result<()> {
+pub async fn hydrus_recheck_files(core: S<'_>, id: String) -> Result<()> {
     core.db.conn()?.execute(
         "UPDATE hydrus_files SET checked_at = 0 WHERE client_id = ?1",
         [&id],
@@ -866,7 +866,7 @@ pub async fn test_proxy(core: S<'_>, proxy: crate::settings::ProxySettings) -> R
 
 /// Copy the database to the other storage mode and restart the app.
 #[tauri::command]
-pub fn set_portable(
+pub async fn set_portable(
     app: tauri::AppHandle<crate::core::Rt>,
     core: S<'_>,
     portable: bool,
@@ -892,7 +892,7 @@ pub fn media_base(core: S<'_>) -> Vec<String> {
 }
 
 #[tauri::command]
-pub fn get_index_status(core: S<'_>) -> Result<Vec<IndexStatus>> {
+pub async fn get_index_status(core: S<'_>) -> Result<Vec<IndexStatus>> {
     core.index_status()
 }
 
@@ -916,7 +916,7 @@ pub async fn download_post(
 }
 
 #[tauri::command]
-pub fn download_creator(
+pub async fn download_creator(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -927,7 +927,7 @@ pub fn download_creator(
 }
 
 #[tauri::command]
-pub fn list_downloads(
+pub async fn list_downloads(
     core: S<'_>,
     status: Option<String>,
     limit: Option<i64>,
@@ -942,33 +942,33 @@ pub fn list_downloads(
 }
 
 #[tauri::command]
-pub fn download_summary(core: S<'_>) -> Result<QueueSummary> {
+pub async fn download_summary(core: S<'_>) -> Result<QueueSummary> {
     download::summary(&core)
 }
 
 #[tauri::command]
-pub fn pause_download(core: S<'_>, id: i64) -> Result<()> {
+pub async fn pause_download(core: S<'_>, id: i64) -> Result<()> {
     download::pause(&core, id)
 }
 
 #[tauri::command]
-pub fn resume_download(core: S<'_>, id: i64) -> Result<()> {
+pub async fn resume_download(core: S<'_>, id: i64) -> Result<()> {
     download::resume(&core, id)
 }
 
 #[tauri::command]
-pub fn remove_download(core: S<'_>, id: i64, delete_file: bool) -> Result<()> {
+pub async fn remove_download(core: S<'_>, id: i64, delete_file: bool) -> Result<()> {
     download::remove(&core, id, delete_file)
 }
 
 #[tauri::command]
-pub fn retry_failed_downloads(core: S<'_>) -> Result<usize> {
+pub async fn retry_failed_downloads(core: S<'_>) -> Result<usize> {
     download::retry_failed(&core)
 }
 
 /// scope: "finished" | "failed" | "all"
 #[tauri::command]
-pub fn clear_downloads(core: S<'_>, scope: String) -> Result<usize> {
+pub async fn clear_downloads(core: S<'_>, scope: String) -> Result<usize> {
     match scope.as_str() {
         "finished" => download::clear_finished(&core),
         "failed" => download::clear_failed(&core),
@@ -978,12 +978,12 @@ pub fn clear_downloads(core: S<'_>, scope: String) -> Result<usize> {
 }
 
 #[tauri::command]
-pub fn clear_finished_downloads(core: S<'_>) -> Result<usize> {
+pub async fn clear_finished_downloads(core: S<'_>) -> Result<usize> {
     download::clear_finished(&core)
 }
 
 #[tauri::command]
-pub fn set_paused(core: S<'_>, paused: bool) -> Result<Settings> {
+pub async fn set_paused(core: S<'_>, paused: bool) -> Result<Settings> {
     let mut s = core.settings();
     s.paused = paused;
     core.update_settings(s)
@@ -992,12 +992,12 @@ pub fn set_paused(core: S<'_>, paused: bool) -> Result<Settings> {
 // ---- subscriptions ---------------------------------------------------------------
 
 #[tauri::command]
-pub fn list_subscriptions(core: S<'_>) -> Result<Vec<Subscription>> {
+pub async fn list_subscriptions(core: S<'_>) -> Result<Vec<Subscription>> {
     core.subscriptions()
 }
 
 #[tauri::command]
-pub fn is_subscribed(
+pub async fn is_subscribed(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -1027,7 +1027,7 @@ pub async fn subscribe(
 }
 
 #[tauri::command]
-pub fn unsubscribe(
+pub async fn unsubscribe(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -1037,7 +1037,7 @@ pub fn unsubscribe(
 }
 
 #[tauri::command]
-pub fn update_subscription(
+pub async fn update_subscription(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -1074,7 +1074,7 @@ pub fn sync_all(core: S<'_>) {
 // ---- accounts ----------------------------------------------------------------------
 
 #[tauri::command]
-pub fn get_accounts(core: S<'_>) -> Result<Vec<AccountInfo>> {
+pub async fn get_accounts(core: S<'_>) -> Result<Vec<AccountInfo>> {
     core.accounts()
 }
 
@@ -1106,7 +1106,7 @@ pub async fn host_logout(core: S<'_>, host: String) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn logout(core: S<'_>, site_id: String) -> Result<()> {
+pub async fn logout(core: S<'_>, site_id: String) -> Result<()> {
     core.logout(site(&site_id)?)
 }
 
@@ -1159,7 +1159,7 @@ pub fn cache_info(core: S<'_>) -> CacheInfo {
 }
 
 #[tauri::command]
-pub fn clear_cache(core: S<'_>) -> Result<()> {
+pub async fn clear_cache(core: S<'_>) -> Result<()> {
     let _ = std::fs::remove_dir_all(&core.thumbs_dir);
     std::fs::create_dir_all(&core.thumbs_dir)?;
     core.db.cache_prune(-1)?;
@@ -1169,7 +1169,7 @@ pub fn clear_cache(core: S<'_>) -> Result<()> {
 // ---- blacklist & creator folders -------------------------------------------------------
 
 #[tauri::command]
-pub fn is_blacklisted(
+pub async fn is_blacklisted(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -1190,7 +1190,7 @@ pub async fn blacklist_add(
 }
 
 #[tauri::command]
-pub fn blacklist_remove(
+pub async fn blacklist_remove(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -1200,13 +1200,13 @@ pub fn blacklist_remove(
 }
 
 #[tauri::command]
-pub fn list_blacklist(core: S<'_>) -> Result<Vec<BlacklistEntry>> {
+pub async fn list_blacklist(core: S<'_>) -> Result<Vec<BlacklistEntry>> {
     core.blacklist_list()
 }
 
 /// The creator's download folder, or null when nothing is downloaded yet.
 #[tauri::command]
-pub fn creator_folder(
+pub async fn creator_folder(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -1218,7 +1218,7 @@ pub fn creator_folder(
 }
 
 #[tauri::command]
-pub fn open_creator_folder(
+pub async fn open_creator_folder(
     app: tauri::AppHandle<crate::core::Rt>,
     core: S<'_>,
     site_id: String,
@@ -1301,7 +1301,7 @@ pub async fn subscription_stats(core: S<'_>) -> Result<Vec<CreatorStats>> {
 }
 
 #[tauri::command]
-pub fn creator_stats(
+pub async fn creator_stats(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -1311,7 +1311,7 @@ pub fn creator_stats(
 }
 
 #[tauri::command]
-pub fn refresh_creator_posts(
+pub async fn refresh_creator_posts(
     core: S<'_>,
     site_id: String,
     service: String,
@@ -1505,7 +1505,7 @@ pub async fn cross_follow_favorites(
 // ---- site favorites ------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn favorites_status(core: S<'_>) -> Result<Vec<FavoritesStatus>> {
+pub async fn favorites_status(core: S<'_>) -> Result<Vec<FavoritesStatus>> {
     core.favorites_status()
 }
 
@@ -1527,7 +1527,7 @@ pub async fn refresh_favorites(core: S<'_>, site_id: Option<String>) -> Result<(
 }
 
 #[tauri::command]
-pub fn favorite_creators_list(
+pub async fn favorite_creators_list(
     core: S<'_>,
     include_followed: Option<bool>,
 ) -> Result<Vec<FavoriteCreator>> {
@@ -1590,7 +1590,7 @@ pub async fn extract_archive(
 // ---- download sources ---------------------------------------------------------
 
 #[tauri::command]
-pub fn download_sources() -> Vec<crate::sources::SourceInfo> {
+pub async fn download_sources() -> Vec<crate::sources::SourceInfo> {
     crate::sources::all()
 }
 
@@ -1601,7 +1601,7 @@ pub fn download_holds(core: S<'_>) -> crate::sources::HoldState {
 
 /// Lift a hold by hand: a source's (`source`), or the full-drive hold (none).
 #[tauri::command]
-pub fn release_download_hold(core: S<'_>, source: Option<String>) -> Result<()> {
+pub async fn release_download_hold(core: S<'_>, source: Option<String>) -> Result<()> {
     match source {
         Some(src) => {
             core.holds.release(&src);
@@ -1630,18 +1630,18 @@ pub fn release_download_hold(core: S<'_>, source: Option<String>) -> Result<()> 
 }
 
 #[tauri::command]
-pub fn unsupported_hosts(core: S<'_>) -> Result<Vec<crate::sources::UnsupportedHost>> {
+pub async fn unsupported_hosts(core: S<'_>) -> Result<Vec<crate::sources::UnsupportedHost>> {
     core.unsupported_hosts(5)
 }
 
 #[tauri::command]
-pub fn forget_link_host(core: S<'_>, host: String) -> Result<()> {
+pub async fn forget_link_host(core: S<'_>, host: String) -> Result<()> {
     core.forget_link_host(&host)
 }
 
 /// Save the unsupported-host log as JSON at `path`.
 #[tauri::command]
-pub fn export_unsupported_hosts(core: S<'_>, path: String) -> Result<()> {
+pub async fn export_unsupported_hosts(core: S<'_>, path: String) -> Result<()> {
     std::fs::write(&path, core.export_unsupported_hosts()?)?;
     Ok(())
 }
@@ -1670,7 +1670,7 @@ pub async fn download_revision(
 /// What's known about each site's file servers (site checks and downloads).
 /// How far the background read of favorite and followed creators' posts is.
 #[tauri::command]
-pub fn link_scan_status() -> crate::linkscan::ScanStatus {
+pub async fn link_scan_status() -> crate::linkscan::ScanStatus {
     crate::linkscan::status()
 }
 
@@ -1687,12 +1687,12 @@ pub async fn check_library_files(core: S<'_>, hash: bool) -> Result<crate::filei
 }
 
 #[tauri::command]
-pub fn library_check_status() -> crate::fileinfo::LibraryCheck {
+pub async fn library_check_status() -> crate::fileinfo::LibraryCheck {
     crate::fileinfo::check_status()
 }
 
 #[tauri::command]
-pub fn cancel_library_check() {
+pub async fn cancel_library_check() {
     crate::fileinfo::cancel_check()
 }
 
@@ -1838,7 +1838,7 @@ fn account_id(core: &Core, site_id: Option<&str>, service: &str, creator_id: &st
 
 /// Take an account out of the creator's group (stays out when sites list it).
 #[tauri::command]
-pub fn remove_linked_account(
+pub async fn remove_linked_account(
     core: S<'_>,
     site_id: Option<String>,
     service: String,
@@ -1852,7 +1852,7 @@ pub fn remove_linked_account(
 
 /// Link an account to the creator by hand.
 #[tauri::command]
-pub fn add_linked_account(
+pub async fn add_linked_account(
     core: S<'_>,
     site_id: Option<String>,
     service: String,
@@ -1867,7 +1867,7 @@ pub fn add_linked_account(
 
 /// Accounts taken out of the creator's group.
 #[tauri::command]
-pub fn removed_linked_accounts(
+pub async fn removed_linked_accounts(
     core: S<'_>,
     site_id: Option<String>,
     service: String,
@@ -1896,7 +1896,7 @@ pub async fn account_suggestions(core: S<'_>) -> Result<Vec<crate::accounts::Acc
 }
 
 #[tauri::command]
-pub fn dismiss_suggestion(core: S<'_>, key: String) -> Result<()> {
+pub async fn dismiss_suggestion(core: S<'_>, key: String) -> Result<()> {
     core.dismiss_suggestion(&key)
 }
 
@@ -1918,20 +1918,20 @@ pub struct LinkMapStatus {
 }
 
 #[tauri::command]
-pub fn link_map_status(core: S<'_>) -> Result<LinkMapStatus> {
+pub async fn link_map_status(core: S<'_>) -> Result<LinkMapStatus> {
     let (done, total, grouped) = core.link_map_progress()?;
     Ok(LinkMapStatus { done, total, grouped })
 }
 
 /// Save the linked accounts found so far to a zip file; returns (links, creators read).
 #[tauri::command]
-pub fn export_linked_accounts(core: S<'_>, path: String) -> Result<(usize, usize)> {
+pub async fn export_linked_accounts(core: S<'_>, path: String) -> Result<(usize, usize)> {
     core.export_linked_accounts(std::path::Path::new(&path))
 }
 
 /// Add linked accounts from an export; returns (new links, creators read).
 #[tauri::command]
-pub fn import_linked_accounts(core: S<'_>, path: String) -> Result<(usize, usize)> {
+pub async fn import_linked_accounts(core: S<'_>, path: String) -> Result<(usize, usize)> {
     let bytes = std::fs::read(&path)?;
     core.import_linked_accounts(&bytes)
 }

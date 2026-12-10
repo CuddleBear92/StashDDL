@@ -211,8 +211,9 @@ impl Core {
 
     /// The creator's own lines (or those set on a linked site).
     pub fn creator_tag_lines(&self, site: SiteId, service: &str, creator_id: &str) -> Result<Vec<TagLine>> {
+        let group = self.creator_group(site, service, creator_id)?;
         let conn = self.db.conn()?;
-        for (s, id) in self.creator_group(site, service, creator_id)? {
+        for (s, id) in group {
             let lines = self.stored_lines(&conn, s.as_str(), service, &id)?;
             if !lines.is_empty() {
                 return Ok(lines);

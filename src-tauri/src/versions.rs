@@ -789,8 +789,9 @@ impl Core {
         service: &str,
         creator_id: &str,
     ) -> Result<Option<VersionRule>> {
+        let group = self.creator_group(site, service, creator_id)?;
         let conn = self.db.conn()?;
-        for (s, id) in self.creator_group(site, service, creator_id)? {
+        for (s, id) in group {
             let row: Option<(String, i64, Option<String>, i64)> = conn
                 .query_row(
                     "SELECT markers, window_hours, joined, in_text FROM version_rules
@@ -1740,8 +1741,9 @@ impl Core {
         service: &str,
         creator_id: &str,
     ) -> Result<()> {
+        let group = self.creator_group(site, service, creator_id)?;
         let conn = self.db.conn()?;
-        for (s, id) in self.creator_group(site, service, creator_id)? {
+        for (s, id) in group {
             conn.execute(
                 "UPDATE version_suggestions SET state = ?4 WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
                 params![s.as_str(), service, id, DISMISSED],
@@ -1755,13 +1757,16 @@ impl Core {
     /// downloaded), most posts skipped first.
     pub fn version_suggestions(&self) -> Result<Vec<Suggestion>> {
         let mine: HashSet<(SiteId, String, String)> = self.my_creator_keys()?.into_iter().collect();
-        let conn = self.db.conn()?;
-        let mut st = conn.prepare(
-            "SELECT data FROM version_suggestions WHERE state = 'new' AND data IS NOT NULL",
-        )?;
-        let mut out: Vec<Suggestion> = st
-            .query_map([], |r| r.get::<_, String>(0))?
-            .flatten()
+        let rows: Vec<String> = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare(
+                "SELECT data FROM version_suggestions WHERE state = 'new' AND data IS NOT NULL",
+            )?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?.flatten().collect();
+            rows
+        };
+        let mut out: Vec<Suggestion> = rows
+            .into_iter()
             .filter_map(|d| serde_json::from_str::<Suggestion>(&d).ok())
             .filter(|s| {
                 self.creator_group(s.site, &s.service, &s.creator_id)

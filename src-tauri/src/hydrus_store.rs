@@ -234,6 +234,18 @@ pub fn known_in_hydrus(core: &Core, sha256: &str) -> bool {
     let Ok(conn) = core.db.conn() else {
         return false;
     };
+    known_in_hydrus_on(&conn, &clients, sha256)
+}
+
+/// `known_in_hydrus` on a connection the caller already holds.
+pub fn known_in_hydrus_on(
+    conn: &r2d2_sqlite::rusqlite::Connection,
+    clients: &[crate::hydrus::HydrusClient],
+    sha256: &str,
+) -> bool {
+    if clients.is_empty() {
+        return false;
+    }
     let Ok(mut st) = conn.prepare_cached(
         "SELECT client_id FROM hydrus_files WHERE sha256 = ?1 AND state = 'present'",
     ) else {

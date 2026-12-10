@@ -238,8 +238,9 @@ impl Core {
         service: &str,
         creator_id: &str,
     ) -> Result<()> {
+        let group = self.creator_group(site, service, creator_id)?;
         let conn = self.db.conn()?;
-        for (s, id) in self.creator_group(site, service, creator_id)? {
+        for (s, id) in group {
             conn.execute(
                 "UPDATE gif_suggestions SET state = ?4 WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
                 params![s.as_str(), service, id, DISMISSED],

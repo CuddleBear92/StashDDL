@@ -120,15 +120,6 @@ type Target = (SiteId, String, String);
 /// by the same creator on the other sites (as matched so far), on enabled
 /// sites and not blacklisted.
 fn targets(core: &Core) -> Result<Vec<Target>> {
-    let conn = core.db.conn()?;
-    let mut st = conn.prepare(
-        "SELECT site, service, creator_id FROM subscriptions
-         UNION ALL SELECT site, service, creator_id FROM site_favorites WHERE kind = 'creator'",
-    )?;
-    let mut mirrors = conn.prepare_cached(
-        "SELECT other_site, other_id FROM creator_links
-         WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND other_id IS NOT NULL",
-    )?;
     let settings = core.settings();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -143,6 +134,15 @@ fn targets(core: &Core) -> Result<Vec<Target>> {
             }
         }
     }
+    let conn = core.db.conn()?;
+    let mut st = conn.prepare(
+        "SELECT site, service, creator_id FROM subscriptions
+         UNION ALL SELECT site, service, creator_id FROM site_favorites WHERE kind = 'creator'",
+    )?;
+    let mut mirrors = conn.prepare_cached(
+        "SELECT other_site, other_id FROM creator_links
+         WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND other_id IS NOT NULL",
+    )?;
     let own: Vec<(String, String, String)> = if settings.scan_creator_links {
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .filter_map(|r| r.ok())

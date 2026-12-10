@@ -261,12 +261,19 @@ fn save_pick(
 pub fn creator_siblings(core: &Core) -> Result<Vec<(String, String)>> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut seen = HashSet::new();
+    let managed: Vec<_> = core
+        .managed_creators()?
+        .into_iter()
+        .map(|c| {
+            let own = creator_tags(core, c.site.as_str(), &c.service, &c.creator_id);
+            (c, own)
+        })
+        .collect();
     let conn = core.db.conn()?;
     let mut names = conn.prepare_cached(
         "SELECT name, display_name FROM creators WHERE site = ?1 AND service = ?2 AND id = ?3",
     )?;
-    for c in core.managed_creators()? {
-        let own = creator_tags(core, c.site.as_str(), &c.service, &c.creator_id);
+    for (c, own) in managed {
         let target_name = own.hydrus_name.clone().unwrap_or_else(|| c.name.clone());
         let Some(good) = clean_tag(&format!("creator:{target_name}")) else {
             continue;
@@ -632,6 +639,7 @@ pub fn creator_overview(core: &Core) -> Result<Vec<CreatorHydrus>> {
                 .insert(c.id.clone(), (sent, not_sent, total));
         }
     }
+    drop(conn);
     let mut post_picks: HashMap<Key, i64> = HashMap::new();
     let mut keys: HashSet<Key> = per.keys().cloned().collect();
     for p in picks(core)? {
