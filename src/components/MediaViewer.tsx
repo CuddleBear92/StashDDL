@@ -11,6 +11,7 @@ import { remote } from "../lib/media";
 import { holdLoopVideos } from "./LoopVideo";
 import { FileDetailRows, detailsFor, useFileDetails, type DetailsFile, type PostKey } from "./FileDetails";
 import { usePersistent } from "../lib/usePersistent";
+import { inTextField, isKey, useShortcuts, wheelBinding } from "../lib/shortcuts";
 
 export interface ViewerItem {
   /** What the player loads: a media:// URL for local files, else the remote URL. */
@@ -90,6 +91,8 @@ async function setFullscreen(on: boolean) {
   }
 }
 
+const NO_ZOOM = { s: 1, x: 0, y: 0 };
+
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
 export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted, upcoming, onOtherVersion }: Props) {
   const f = items[index];
@@ -102,6 +105,77 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   };
   const [isFull, setIsFull] = useState(fullscreen);
   const [showInfo, setShowInfo] = usePersistent("viewer-details", false);
+  const keys = useShortcuts();
+  // Zoomed picture: scale and offset (px), reset for each file.
+  const [zoom, setZoom] = useState(NO_ZOOM);
+  const zoomRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const dragged = useRef(false);
+  useEffect(() => setZoom(NO_ZOOM), [f?.src]);
+  /** Zoom by `factor` keeping the point (cx, cy) on screen where it is
+   *  (the middle when not given). */
+  const zoomBy = (factor: number, cx?: number, cy?: number) => {
+    const el = zoomRef.current;
+    const stage = stageRef.current;
+    if (!el || !stage) return;
+    const box = stage.getBoundingClientRect();
+    const px = (cx ?? box.left + box.width / 2) - box.left - el.offsetLeft;
+    const py = (cy ?? box.top + box.height / 2) - box.top - el.offsetTop;
+    setZoom((z) => {
+      const s = Math.min(20, Math.max(1, z.s * factor));
+      if (s === 1) return NO_ZOOM;
+      const k = s / z.s;
+      return { s, x: px - (px - z.x) * k, y: py - (py - z.y) * k };
+    });
+  };
+  // The wheel: zoom pictures, or move between files. Not passive, so the
+  // window's own Ctrl+wheel zoom doesn't happen meanwhile.
+  const wheelState = useRef({ sum: 0, until: 0 });
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const onWheel = (e: WheelEvent) => {
+      const b = wheelBinding(e);
+      if (b === keys["viewer.zoom"] && f?.kind === "image") {
+        e.preventDefault();
+        zoomBy(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
+        return;
+      }
+      if (e.ctrlKey) e.preventDefault();
+      if (b !== keys["viewer.wheelNav"] || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+      e.preventDefault();
+      // One file per notch; a touchpad's many small steps add up first.
+      const w = wheelState.current;
+      const now = Date.now();
+      if (now < w.until) return;
+      w.sum += e.deltaY;
+      if (Math.abs(w.sum) < 40) return;
+      const down = w.sum > 0;
+      w.sum = 0;
+      w.until = now + 220;
+      if (down) next?.();
+      else prev?.();
+    };
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+  });
+  // Dragging a zoomed picture moves it.
+  const startDrag = (e: React.MouseEvent) => {
+    if (zoom.s === 1 || e.button !== 0) return;
+    e.preventDefault();
+    const start = { x: e.clientX, y: e.clientY, zx: zoom.x, zy: zoom.y };
+    dragged.current = false;
+    const move = (m: MouseEvent) => {
+      if (Math.abs(m.clientX - start.x) + Math.abs(m.clientY - start.y) > 3) dragged.current = true;
+      setZoom((z) => ({ ...z, x: start.zx + m.clientX - start.x, y: start.zy + m.clientY - start.y }));
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
   const toggleFull = () => {
     const on = !fullscreen;
     void setFullscreen(on).then(() => setIsFull(fullscreen));
@@ -236,57 +310,45 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   // before a focused video player can swallow it).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Backspace" || e.altKey || e.ctrlKey || e.metaKey) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      if (!isKey(e, keys["viewer.close2"]) || inTextField(e)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       close();
     };
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
-  }, [onClose]);
+  }, [onClose, keys["viewer.close2"]]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        // Esc leaves full screen first, then closes.
+      if (isKey(e, keys["viewer.close"])) {
+        // Leaves full screen first, then closes.
+        e.preventDefault();
         if (fullscreen) {
           void setFullscreen(false).then(() => setIsFull(false));
         } else onClose();
         return;
       }
-      if ((e.key === "v" || e.key === "V") && f?.version && onOtherVersion && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        const t = e.target as HTMLElement | null;
-        if (t && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
+      if (inTextField(e)) return;
+      const act = (fn: () => void) => {
         e.preventDefault();
-        flipVersion();
-        return;
+        fn();
+      };
+      if (isKey(e, keys["viewer.version"]) && f?.version && onOtherVersion) return act(flipVersion);
+      if (isKey(e, keys["viewer.details"]) && f?.details) return act(() => setShowInfo(!showInfo));
+      if (isKey(e, keys["viewer.fullscreen"])) return act(toggleFull);
+      if (isKey(e, keys["viewer.delete"]) && canDelete) return e.repeat ? undefined : act(() => void remove());
+      if (f?.kind === "image") {
+        if (isKey(e, keys["viewer.zoomIn"])) return act(() => zoomBy(1.25));
+        if (isKey(e, keys["viewer.zoomOut"])) return act(() => zoomBy(0.8));
+        if (isKey(e, keys["viewer.zoomReset"])) return act(() => setZoom(NO_ZOOM));
       }
-      if ((e.key === "i" || e.key === "I") && f?.details && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        const t = e.target as HTMLElement | null;
-        if (t && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
-        e.preventDefault();
-        setShowInfo(!showInfo);
-        return;
-      }
-      if ((e.key === "f" || e.key === "F") && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        const t = e.target as HTMLElement | null;
-        if (t && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
-        e.preventDefault();
-        toggleFull();
-        return;
-      }
-      if (e.key === "Delete" && canDelete && !e.repeat) {
-        e.preventDefault();
-        void remove();
-        return;
-      }
-      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-      // Holding an arrow doesn't run on into the next post.
-      if (e.repeat && (e.key === "ArrowLeft" ? atStart : atEnd)) return;
+      const back = isKey(e, keys["viewer.prev"]);
+      if (!back && !isKey(e, keys["viewer.next"])) return;
+      // Holding the key doesn't run on into the next post.
+      if (e.repeat && (back ? atStart : atEnd)) return;
       e.preventDefault();
-      if (e.key === "ArrowRight") next?.();
-      else prev?.();
+      if (back) prev?.();
+      else next?.();
     };
     // Capture phase: before a focused video player takes the arrows for seeking.
     window.addEventListener("keydown", onKey, { capture: true });
@@ -297,8 +359,14 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
     <div className={`viewer${isFull ? " full" : ""}`} onClick={close}>
       <div
         className="viewer-stage"
+        ref={stageRef}
         onClick={(e) => {
           e.stopPropagation();
+          // The end of dragging a zoomed picture, or a click on it while zoomed.
+          if (dragged.current || zoom.s > 1) {
+            dragged.current = false;
+            return;
+          }
           if (onEmptySpace(e)) close();
         }}
       >
@@ -336,7 +404,16 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         ) : f.kind === "audio" ? (
           <audio key={f.src} src={remote(f.src)} controls autoPlay />
         ) : f.kind === "image" ? (
-          <Thumb key={src ?? f.src} url={src} thumbhash={f.thumbhash} direct className="viewer-img" onError={() => fail(src)} />
+          <div
+            ref={zoomRef}
+            className={`viewer-zoom${zoom.s > 1 ? " zoomed" : ""}`}
+            style={zoom.s > 1 ? { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})` } : undefined}
+            onMouseDown={startDrag}
+            onDoubleClick={() => setZoom(NO_ZOOM)}
+            title={zoom.s > 1 ? `${Math.round(zoom.s * 100)}%: drag to move, double-click to fit` : undefined}
+          >
+            <Thumb key={src ?? f.src} url={src} thumbhash={f.thumbhash} direct className="viewer-img" onError={() => fail(src)} />
+          </div>
         ) : (
           <div className="muted">This file type can't be previewed. {f.localId != null && "Use “Open” to view it."}</div>
         )}

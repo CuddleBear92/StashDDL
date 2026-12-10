@@ -470,6 +470,8 @@ export interface Settings {
   writeMetadata: boolean;
   /** Report broken posts to their site for re-import. */
   reportBroken: boolean;
+  /** Shortcuts changed from their defaults (action id → binding; "" = off). */
+  shortcuts: Record<string, string>;
   dateFormat: DateFormat;
   maxConcurrentDownloads: number;
   paused: boolean;

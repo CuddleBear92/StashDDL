@@ -30,6 +30,7 @@ import { refreshLibrary } from "../components/CreatorMenu";
 import { SourceIcon } from "../components/SourceIcon";
 import { PostSites } from "../components/CreatorSites";
 import { PostFileDetails } from "../components/FileDetails";
+import { inTextField, isKey, useShortcuts } from "../lib/shortcuts";
 
 
 /** The skip reason the backend gives files the user deleted by hand. */
@@ -257,6 +258,7 @@ export function PostPage() {
   usePageLink(info ? siteUrl(info, postPath(site, service, creatorId, postId)) : null);
   const nav = useNavigate();
   const [viewing, setViewing] = useState<number | null>(null);
+  const keys = useShortcuts();
   const [showDetails, setShowDetails] = usePersistent("post-file-details", false);
   // An extracted archive's files, shown over the page.
   const [browsing, setBrowsing] = useState<{ id: number; name: string } | null>(null);
@@ -587,11 +589,9 @@ export function PostPage() {
   useEffect(() => {
     if (viewing != null) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
-      if (e.key === "ArrowLeft" && newerId) goPost(newerId, "newer");
-      else if (e.key === "ArrowRight" && olderId) goPost(olderId, "older");
+      if (e.defaultPrevented || inTextField(e)) return;
+      if (isKey(e, keys["post.newer"]) && newerId) goPost(newerId, "newer");
+      else if (isKey(e, keys["post.older"]) && olderId) goPost(olderId, "older");
       else return;
       e.preventDefault();
     };

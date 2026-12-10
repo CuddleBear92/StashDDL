@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { inTextField, isKey, useShortcuts } from "./shortcuts";
 
 // Handlers of the mounted pages, newest last: only the newest one runs, so a
 // post shown over a page (PostOverlay) takes Backspace from the page.
@@ -8,13 +9,13 @@ const stack: { current: () => void }[] = [];
 export function useBackspace(fn: () => void) {
   const ref = useRef(fn);
   ref.current = fn;
+  const binding = useRef("");
+  binding.current = useShortcuts()["app.back"];
   useEffect(() => {
     stack.push(ref);
     const onKey = (e: KeyboardEvent) => {
       if (stack[stack.length - 1] !== ref) return;
-      if (e.key !== "Backspace" || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      if (!isKey(e, binding.current) || e.defaultPrevented || inTextField(e)) return;
       e.preventDefault();
       ref.current();
     };

@@ -29,6 +29,10 @@ pub struct Settings {
     /// Report broken posts to their site for re-import: files its server
     /// won't give, files another site's copy has, dead download links.
     pub report_broken: bool,
+    /// Keyboard and mouse-wheel shortcuts changed from their defaults
+    /// (action id → binding such as "Ctrl+Wheel" or "F"; "" turns one off).
+    /// The defaults live in the frontend (lib/shortcuts.ts).
+    pub shortcuts: std::collections::BTreeMap<String, String>,
     /// How dates are shown in the app: system | iso | dmy-dot | dmy-slash |
     /// mdy | mon-d-y | d-mon-y. Display only: folder and file names keep
     /// `{date}` as YYYY-MM-DD.
@@ -218,6 +222,7 @@ impl Default for Settings {
             file_template: "{index} {filename}".into(),
             write_metadata: true,
             report_broken: false,
+            shortcuts: Default::default(),
             date_format: "system".into(),
             max_concurrent_downloads: 3,
             paused: false,

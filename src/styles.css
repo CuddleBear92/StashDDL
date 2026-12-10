@@ -951,3 +951,18 @@ video.kept-version {
 .settings-group-title { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 6px 0 8px; }
 .settings .search-miss { display: none !important; }
 .settings .search-hit { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent); border-radius: 4px; }
+
+/* Settings → Shortcuts */
+.viewer-zoom { width: 100%; height: 100%; transform-origin: 0 0; }
+.viewer-zoom.zoomed { cursor: grab; }
+.viewer-zoom.zoomed:active { cursor: grabbing; }
+.shortcut-group h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 12px 0 4px; }
+.shortcut-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.shortcut-table td { padding: 5px 6px; border-top: 1px solid var(--line); vertical-align: middle; }
+.shortcut-cell { width: 190px; }
+.shortcut-actions { width: 110px; white-space: nowrap; }
+.shortcut-actions .link + .link { margin-left: 10px; }
+.shortcut-key { font: inherit; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; min-width: 120px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); border-bottom-width: 2px; background: var(--bg-3); color: var(--text); cursor: pointer; }
+.shortcut-key:hover { border-color: var(--muted); }
+.shortcut-key.off { color: var(--muted); font-style: italic; }
+.shortcut-key.recording { border-color: var(--accent); color: var(--accent); }

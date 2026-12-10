@@ -16,6 +16,7 @@ import { UsageBar } from "../components/UsageBar";
 import { HydrusConfigs, HydrusPageOption } from "../components/HydrusConfigs";
 import { ReportsPanel } from "../components/ReportsPanel";
 import { LogOverlay } from "../components/LogOverlay";
+import { ShortcutsCard } from "../components/ShortcutsCard";
 import { HydrusTagRules } from "../components/HydrusTagRules";
 import { useTauriEvent } from "../lib/events";
 import { LibraryCheckRow } from "../components/LibraryCheckRow";
@@ -30,6 +31,7 @@ const TABS = [
   { id: "tags", label: "Tag rules" },
   { id: "hydrus", label: "Hydrus Network", icon: hydrusLogo },
   { id: "display", label: "Display" },
+  { id: "shortcuts", label: "Shortcuts" },
   { id: "storage", label: "Storage & cache" },
   { id: "updates", label: "Updates & log" },
 ] as const;
@@ -636,6 +638,11 @@ export function SettingsPage() {
                 previews on post pages.
               </p>
             </section>
+            </SettingsGroup>
+          )}
+          {show("shortcuts") && (
+            <SettingsGroup id="shortcuts" searching={searching}>
+              <ShortcutsCard s={s} set={set} />
             </SettingsGroup>
           )}
           {show("storage") && (
