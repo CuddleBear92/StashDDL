@@ -4787,7 +4787,12 @@ impl Core {
         limit: i64,
     ) -> Result<Page<LibraryPost>> {
         let conn = self.db.conn()?;
-        let site = q.site.as_deref().map(SiteId::parse).transpose()?;
+        // "booru:<key>": that booru's downloads (of any creator).
+        let booru = q.site.as_deref().and_then(|s| s.strip_prefix("booru:")).map(|k| format!("booru-{k}-%"));
+        let site = match booru {
+            Some(_) => None,
+            None => q.site.as_deref().map(SiteId::parse).transpose()?,
+        };
         let words: Vec<String> =
             q.q.split_whitespace()
                 .map(|w| w.to_lowercase())
@@ -4800,7 +4805,8 @@ impl Core {
                     MAX(d.post_title), MAX(d.creator_name)
              FROM library_files l
              LEFT JOIN downloads d ON d.dest = l.dest
-             WHERE (?1 IS NULL OR l.site = ?1)
+             WHERE (?1 IS NULL OR (l.site = ?1 AND l.post_id NOT LIKE 'booru-%'))
+               AND (?2 IS NULL OR l.post_id LIKE ?2)
              GROUP BY l.site, l.service, l.creator_id, l.post_id",
         )?;
         let rows: Vec<(
@@ -4812,7 +4818,7 @@ impl Core {
             Option<String>,
             Option<String>,
         )> = st
-            .query_map(params![site.map(|s| s.as_str())], |r| {
+            .query_map(params![site.map(|s| s.as_str()), booru], |r| {
                 Ok((
                     r.get(0)?,
                     r.get(1)?,

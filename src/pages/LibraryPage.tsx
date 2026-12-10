@@ -7,7 +7,7 @@ import { useTauriEvent } from "../lib/events";
 import { formatBytes, formatRelative } from "../lib/media";
 import { useSites } from "../lib/site";
 import { CreatorCard } from "../components/CreatorCard";
-import { BooruLibraryCard } from "../components/Boorus";
+import { BooruLibraryCard, useBoorus } from "../components/Boorus";
 import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 
@@ -44,9 +44,13 @@ export function LibraryPage() {
   };
   useTauriEvent("download-status", refresh);
 
+  // A booru (posts only): "booru:<key>".
+  const boorus = useBoorus();
+  const libBoorus = useQuery({ queryKey: ["libraryBoorus"], queryFn: api.libraryBoorus, staleTime: 60_000 });
+  const creatorSite = site.startsWith("booru:") ? "all" : site;
   const creators = useQuery({
-    queryKey: ["libraryCreators", site, dq, sort],
-    queryFn: () => api.libraryCreators(site, dq, sort),
+    queryKey: ["libraryCreators", creatorSite, dq, sort],
+    queryFn: () => api.libraryCreators(creatorSite, dq, sort),
     enabled: tab === "creators",
   });
   // Posts tab filters, all in the URL.
@@ -90,7 +94,7 @@ export function LibraryPage() {
   };
   const pickable = useQuery({
     queryKey: ["libraryCreators", site, "", "name"],
-    queryFn: () => api.libraryCreators(site, "", "name"),
+    queryFn: () => api.libraryCreators(creatorSite, "", "name"),
     enabled: tab === "posts",
   });
   const posts = useInfiniteQuery({
@@ -134,6 +138,15 @@ export function LibraryPage() {
                 {s.label}
               </option>
             ))}
+            {tab === "posts" && !!libBoorus.data?.length && (
+              <optgroup label="Boorus">
+                {libBoorus.data.map((k) => (
+                  <option key={k} value={`booru:${k}`}>
+                    {boorus.label(k)}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
           {tab === "posts" && (
             <>

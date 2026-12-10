@@ -2127,6 +2127,12 @@ pub async fn queue_booru_creator(
         .await
 }
 
+/// The boorus with downloaded files.
+#[tauri::command]
+pub async fn library_boorus(core: S<'_>) -> Result<Vec<crate::boorus::Booru>> {
+    core.library_boorus()
+}
+
 /// The booru posts (and tags) of one file, by library id or hashes.
 #[tauri::command]
 pub async fn file_booru_posts(

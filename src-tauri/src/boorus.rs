@@ -2444,6 +2444,20 @@ impl Core {
         posts_by_hash(&conn, md5.as_deref(), sha.as_deref())
     }
 
+    /// The boorus with downloaded files (Downloaded's site filter).
+    pub fn library_boorus(&self) -> Result<Vec<Booru>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare("SELECT DISTINCT post_id FROM library_files WHERE post_id LIKE 'booru-%' AND missing_at IS NULL")?;
+        let mut out: Vec<Booru> = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .flatten()
+            .filter_map(|p| parse_queue_post_id(&p).map(|(b, _)| b))
+            .collect();
+        out.sort_by_key(|b| Booru::all().iter().position(|x| x == b));
+        out.dedup();
+        Ok(out)
+    }
+
     /// What the boorus have of a post's downloaded files.
     pub fn post_boorus(&self, site: crate::sites::SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Vec<FileBoorus>> {
         let conn = self.db.conn()?;

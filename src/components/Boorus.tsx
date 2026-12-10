@@ -26,6 +26,18 @@ import { BooruPostTags } from "./BooruTags";
 import { InfiniteSentinel } from "./InfiniteSentinel";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 
+// Booru favicons shipped with the app (src/assets/boorus/<key>.ico); a
+// booru without one has its own fetched once and kept in the cache.
+const BUNDLED_ICONS: Record<string, string> = Object.fromEntries(
+  Object.entries(import.meta.glob("../assets/boorus/*.ico", { eager: true, query: "?url", import: "default" })).map(
+    ([path, url]) => [path.split("/").pop()!.replace(/\.ico$/, ""), url as string],
+  ),
+);
+
+/** A booru's favicon: bundled, else the booru's own (cached). */
+export const booruIcon = (key: BooruKey, host?: string) =>
+  BUNDLED_ICONS[key] ?? (host ? cached(`https://${host}/favicon.ico`) : undefined);
+
 /** The boorus StashDDL knows (src-tauri/data/boorus.json) and their names. */
 export function useBoorus() {
   const q = useQuery({ queryKey: ["booruSites"], queryFn: api.booruSites, staleTime: Infinity });
@@ -273,7 +285,7 @@ export function useCreatorBoorus(service: string, creatorId: string, names: stri
 }
 
 /** A booru's favicon in a round button. */
-function BooruCircle({ host, label, active, title, onClick }: { host?: string; label: string; active: boolean; title: string; onClick?: () => void }) {
+function BooruCircle({ icon, label, active, title, onClick }: { icon?: string; label: string; active: boolean; title: string; onClick?: () => void }) {
   const [failed, setFailed] = useState(false);
   return (
     <button
@@ -284,8 +296,8 @@ function BooruCircle({ host, label, active, title, onClick }: { host?: string; l
       aria-pressed={active}
       onClick={onClick}
     >
-      {host && !failed ? (
-        <img src={cached(`https://${host}/favicon.ico`)} alt="" draggable={false} onError={() => setFailed(true)} />
+      {icon && !failed ? (
+        <img src={icon} alt="" draggable={false} onError={() => setFailed(true)} />
       ) : (
         <span>{label.slice(0, 1).toUpperCase()}</span>
       )}
@@ -328,7 +340,7 @@ export function CreatorBooruCircles({
           <span key={r.booru} className={`booru-slot${r.search ? "" : " missing"}`}>
             {ring && <ProgressRing frac={ring.frac} synced={ring.synced} />}
             <BooruCircle
-              host={sites.find((x) => x.key === r.booru)?.host}
+              icon={booruIcon(r.booru, sites.find((x) => x.key === r.booru)?.host)}
               label={label(r.booru)}
               active={lit}
               title={title}
