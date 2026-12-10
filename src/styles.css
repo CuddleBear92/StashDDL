@@ -966,3 +966,4 @@ video.kept-version {
 .shortcut-key:hover { border-color: var(--muted); }
 .shortcut-key.off { color: var(--muted); font-style: italic; }
 .shortcut-key.recording { border-color: var(--accent); color: var(--accent); }
+.preview-only-bar { margin: 8px 0; padding: 8px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, transparent); }

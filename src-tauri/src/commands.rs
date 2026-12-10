@@ -1978,3 +1978,9 @@ pub async fn file_details(
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
+
+/// Posts flagged as having only previews of their files.
+#[tauri::command]
+pub async fn preview_posts(core: S<'_>) -> Result<Vec<crate::previews::PreviewPost>> {
+    core.preview_posts(300)
+}

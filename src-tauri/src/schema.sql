@@ -578,3 +578,24 @@ CREATE TABLE IF NOT EXISTS post_reports (
     sent_at INTEGER,
     PRIMARY KEY (site, service, creator_id, post_id)
 );
+
+-- Posts a site has only previews (low-resolution copies) of. origin 'site':
+-- the site says so (Pawchive: has_full false, with its preview_state);
+-- 'same-files': another site's copy has the same files (by hash) as a post a
+-- site said that of. hashes: the files' sha256 (JSON list). resolved_at: the
+-- site has the full files now (or the copy's files changed).
+CREATE TABLE IF NOT EXISTS preview_posts (
+    site        TEXT NOT NULL,
+    service     TEXT NOT NULL,
+    creator_id  TEXT NOT NULL,
+    post_id     TEXT NOT NULL,
+    origin      TEXT NOT NULL,
+    state       TEXT,
+    same_as     TEXT,
+    hashes      TEXT NOT NULL DEFAULT '[]',
+    first_seen  INTEGER NOT NULL,
+    checked_at  INTEGER NOT NULL,
+    resolved_at INTEGER,
+    PRIMARY KEY (site, service, creator_id, post_id)
+);
+CREATE INDEX IF NOT EXISTS preview_posts_post ON preview_posts (service, post_id);

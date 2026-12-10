@@ -320,6 +320,25 @@ pub struct Post {
     /// doesn't (files, links, passwords, text).
     #[serde(default)]
     pub revisions: Vec<crate::revisions::Revision>,
+    /// The site has only previews (low-resolution copies) of the files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<PreviewOnly>,
+}
+
+/// A post whose files are only previews (low-resolution copies).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewOnly {
+    /// What the site says about getting the full files (Pawchive's
+    /// `preview_state`, e.g. "pending").
+    pub state: Option<String>,
+    /// Set when this copy was found to have the same files as the post on
+    /// that site, which said its files are only previews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<SiteId>,
+    /// When it was first noticed (unix seconds).
+    #[serde(default)]
+    pub since: i64,
 }
 
 impl Post {

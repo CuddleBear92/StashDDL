@@ -374,6 +374,12 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
         auto_tags: None,
         embed: parse_embed(v),
         revisions: Vec::new(),
+        // Pawchive: the post has only previews of its files so far.
+        preview: (v.get("has_full").and_then(|h| h.as_bool()) == Some(false)).then(|| crate::sites::PreviewOnly {
+            state: s(v, "preview_state"),
+            same_as: None,
+            since: 0,
+        }),
     })
 }
 

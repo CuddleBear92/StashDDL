@@ -1312,6 +1312,7 @@ impl Core {
         }
         tx.commit()?;
         drop(conn);
+        self.note_previews(posts);
         // Every post that passes through is looked at for links to hosts
         // StashDDL can't download from (lists too, as far as they go).
         for p in posts {
@@ -1739,6 +1740,9 @@ impl Core {
                 .map(|c| c.name);
         }
         self.add_post_extras(&mut p).await;
+        if let Some(v) = self.preview_of(site, service, creator_id, post_id) {
+            p.preview = Some(v);
+        }
         p.skipped = self.skip_list(&p);
         p.versions = self.file_rules_of(&p).pairs;
         p.auto_tags = Some(self.auto_tags(&p)).filter(|t| !t.is_empty());
@@ -4881,6 +4885,7 @@ impl Core {
                     auto_tags: None,
                     embed: None,
                     revisions: Vec::new(),
+                    preview: None,
                 });
             if post.creator_name.is_none() {
                 post.creator_name = self
@@ -5043,6 +5048,7 @@ impl Core {
                     auto_tags: None,
                     embed: None,
                     revisions: Vec::new(),
+                    preview: None,
                 },
             };
             if post.creator_name.is_none() {
@@ -6530,7 +6536,66 @@ mod favorites_tests {
             auto_tags: None,
             embed: None,
             revisions: Vec::new(),
+            preview: None,
         }
+    }
+
+    #[test]
+    fn preview_only_posts_are_flagged_copied_and_lifted() {
+        use crate::sites::{MediaFile, MediaKind, PreviewOnly};
+        let tmp = std::env::temp_dir().join(format!("stashddl-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(&tmp));
+        let file = |sha: &str| MediaFile {
+            url: format!("https://x/{sha}.jpg"),
+            alternates: vec![],
+            name: "a.jpg".into(),
+            kind: MediaKind::Image,
+            thumb_url: None,
+            thumbhash: None,
+            sha256: Some(sha.into()),
+            md5: None,
+            uploaded: None,
+            size: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+        };
+        // Kemono's copy is stored first, then Pawchive says it has only previews.
+        let mut kemono = post("33827989", "t", 1);
+        kemono.site = SiteId::Kemono;
+        kemono.files = vec![file("aa11")];
+        core.store_posts(std::slice::from_ref(&kemono)).unwrap();
+        let mut paw = post("33827989", "t", 1);
+        paw.files = vec![file("aa11"), file("bb22")];
+        paw.is_detail = true;
+        paw.preview = Some(PreviewOnly { state: Some("pending".into()), same_as: None, since: 0 });
+        core.store_posts(std::slice::from_ref(&paw)).unwrap();
+        let (svc, cid) = ("patreon", "12116330");
+        assert_eq!(core.preview_of(SiteId::Pawchive, svc, cid, "33827989").unwrap().state.as_deref(), Some("pending"));
+        assert_eq!(core.preview_of(SiteId::Kemono, svc, cid, "33827989").unwrap().same_as, Some(SiteId::Pawchive));
+        // cum.st's copy, stored later with the same file, is flagged too;
+        // one with other files isn't.
+        let mut cumst = post("33827989", "t", 1);
+        cumst.site = SiteId::Cumst;
+        cumst.files = vec![file("bb22")];
+        core.store_posts(std::slice::from_ref(&cumst)).unwrap();
+        assert!(core.preview_of(SiteId::Cumst, svc, cid, "33827989").is_some());
+        // cum.st gets the real files: its flag goes.
+        cumst.files = vec![file("cc33")];
+        core.store_posts(std::slice::from_ref(&cumst)).unwrap();
+        assert!(core.preview_of(SiteId::Cumst, svc, cid, "33827989").is_none());
+        // Pawchive's full post without the flag lifts its own.
+        paw.preview = None;
+        paw.files = vec![file("dd44")];
+        core.store_posts(std::slice::from_ref(&paw)).unwrap();
+        assert!(core.preview_of(SiteId::Pawchive, svc, cid, "33827989").is_none());
+        assert_eq!(core.preview_posts(10).unwrap().len(), 3);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

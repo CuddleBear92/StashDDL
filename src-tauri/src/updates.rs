@@ -483,6 +483,7 @@ mod gate_tests {
             auto_tags: None,
             embed: None,
             revisions: Vec::new(),
+            preview: None,
         };
         core.enqueue_post(&post, "Tester", 0).unwrap();
         let status = |name: &str| {

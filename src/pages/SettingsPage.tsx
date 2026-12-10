@@ -15,6 +15,7 @@ import { SourcesCard, UnsupportedHostsCard } from "../components/SourcesCard";
 import { UsageBar } from "../components/UsageBar";
 import { HydrusConfigs, HydrusPageOption } from "../components/HydrusConfigs";
 import { ReportsPanel } from "../components/ReportsPanel";
+import { PreviewPostsPanel } from "../components/PreviewPostsPanel";
 import { LogOverlay } from "../components/LogOverlay";
 import { ShortcutsCard } from "../components/ShortcutsCard";
 import { HydrusTagRules } from "../components/HydrusTagRules";
@@ -589,6 +590,7 @@ export function SettingsPage() {
               </label>
               {s.reportBroken && <ReportsPanel />}
             </section>
+              <PreviewPostsPanel />
             </SettingsGroup>
           )}
           {show("tags") && (

@@ -2137,6 +2137,7 @@ mod flaky_server_tests {
             auto_tags: None,
             embed: None,
             revisions: Vec::new(),
+            preview: None,
         };
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
 
@@ -2223,6 +2224,7 @@ mod flaky_server_tests {
             auto_tags: None,
             embed: None,
             revisions: Vec::new(),
+            preview: None,
         };
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
 
@@ -2319,6 +2321,7 @@ mod flaky_server_tests {
             auto_tags: None,
             embed: None,
             revisions: Vec::new(),
+            preview: None,
         };
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
 
@@ -2447,6 +2450,7 @@ mod library_tests {
             auto_tags: None,
             embed: None,
             revisions: Vec::new(),
+            preview: None,
         }
     }
 
@@ -3188,6 +3192,7 @@ mod fallback_tests {
             auto_tags: None,
             embed: None,
             revisions: Vec::new(),
+            preview: None,
         };
         let ids = vec!["p1".to_string()];
         let state = |core: &Core| {

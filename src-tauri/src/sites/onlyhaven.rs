@@ -245,6 +245,7 @@ fn parse_post(
         auto_tags: None,
         embed: None,
         revisions: Vec::new(),
+        preview: None,
     })
 }
 

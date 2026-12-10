@@ -46,6 +46,9 @@ pub enum Problem {
     MissingFiles { other: SiteId, names: Vec<String> },
     /// A download link in the post that's gone.
     DeadLink { url: String, why: String },
+    /// The files are only low-resolution previews: the same files as
+    /// `other`'s copy, which that site says are previews.
+    PreviewOnly { other: SiteId },
 }
 
 impl Problem {
@@ -65,6 +68,10 @@ impl Problem {
                 )
             }
             Problem::DeadLink { url, why } => format!("The download link {url} is dead ({why})."),
+            Problem::PreviewOnly { other } => format!(
+                "Only low-resolution previews of this post's files were imported, not the full files ({} has the same files and marks them as previews).",
+                other.label()
+            ),
         }
     }
 }
@@ -131,6 +138,13 @@ impl Core {
     /// problem added to its text.
     pub fn report_problem(&self, site: SiteId, service: &str, creator_id: &str, post_id: &str, problem: Problem) {
         if !self.settings().report_broken {
+            return;
+        }
+        // A site that said itself it has only previews knows its files are
+        // missing.
+        if matches!(problem, Problem::DeadFile { .. })
+            && self.preview_of(site, service, creator_id, post_id).is_some_and(|p| p.same_as.is_none())
+        {
             return;
         }
         if let Err(e) = self.add_report(site, service, creator_id, post_id, &problem.text()) {

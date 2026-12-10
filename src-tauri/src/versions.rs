@@ -2151,6 +2151,7 @@ mod tests {
             auto_tags: None,
             embed: None,
             revisions: Vec::new(),
+            preview: None,
         };
         let posts = [
             post("197366", "1", "Beach day (HD)", 0),

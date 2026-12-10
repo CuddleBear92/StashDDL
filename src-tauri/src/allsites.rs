@@ -1204,6 +1204,7 @@ mod tests {
             auto_tags: None,
             embed: None,
             revisions: vec![],
+            preview: None,
         }
     }
 

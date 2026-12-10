@@ -3,6 +3,7 @@ mod allsites;
 mod archives;
 mod filedetails;
 mod logfile;
+mod previews;
 mod autotags;
 mod ci;
 mod commands;
@@ -162,6 +163,7 @@ pub fn run() {
             mirrors::spawn(core.clone());
             linkscan::spawn(core.clone());
             reports::spawn(core.clone());
+            previews::spawn(core.clone());
             sync::spawn_scheduler(core.clone());
             hydrus::spawn(core.clone());
             hydrus_push::spawn(core.clone());
@@ -285,6 +287,7 @@ pub fn run() {
             commands::changelog,
             commands::log_text,
             commands::file_details,
+            commands::preview_posts,
             commands::open_log_folder,
             commands::post_reports,
             commands::retry_post_reports,

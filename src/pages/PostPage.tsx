@@ -921,6 +921,15 @@ export function PostPage() {
             </div>
           </header>
 
+          {p.preview && (
+            <div className="preview-only-bar small" title="StashDDL keeps a list of these under Settings → Sites & network">
+              <b>Previews only.</b>{" "}
+              {p.preview.sameAs
+                ? `These are the same low-resolution preview files ${SITE_LABELS[p.preview.sameAs]} marks as previews only: the full-size files are missing here too.`
+                : `${SITE_LABELS[p.site]} has only low-resolution previews of these files${p.preview.state ? ` (${p.preview.state})` : ""}, so they may not download. StashDDL reads the post again daily and notes when the full files arrive.`}
+            </div>
+          )}
+
           {hasVersions && (
             <div className="versions-bar small">
               <span className="muted">

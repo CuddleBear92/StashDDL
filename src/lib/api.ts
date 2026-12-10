@@ -59,6 +59,31 @@ export interface MediaFile {
   alternates?: { url: string; label: string; size: number | null }[];
 }
 
+/** The site has only previews (low-resolution copies) of a post's files. */
+export interface PreviewOnly {
+  /** What the site says about getting the full files (e.g. "pending"). */
+  state: string | null;
+  /** This copy has the same files as that site's, which says they're previews. */
+  sameAs?: SiteId | null;
+  since: number;
+}
+
+export interface PreviewPost {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  title: string | null;
+  creatorName: string | null;
+  origin: "site" | "same-files";
+  state: string | null;
+  sameAs: SiteId | null;
+  files: number;
+  firstSeen: number;
+  checkedAt: number;
+  resolvedAt: number | null;
+}
+
 export interface Post {
   site: SiteId;
   service: string;
@@ -73,6 +98,8 @@ export interface Post {
   files: MediaFile[];
   tags: string[];
   isDetail: boolean;
+  /** Only previews of the files (see PreviewOnly). */
+  preview?: PreviewOnly | null;
   prevId: string | null;
   nextId: string | null;
   /** Card image when no file has a thumbnail. */
@@ -1431,6 +1458,7 @@ export const api = {
   /** The site a creator's files come from first (null: the sites' order). */
   changelog: (page: number) => invoke<Release[]>("changelog", { page }),
   fileDetails: (r: Ref, postId: string) => invoke<FileDetails[]>("file_details", { ...r, postId }),
+  previewPosts: () => invoke<PreviewPost[]>("preview_posts"),
   logText: (full: boolean) => invoke<LogText>("log_text", { full }),
   openLogFolder: () => invoke<void>("open_log_folder"),
   postReports: () => invoke<PostReport[]>("post_reports"),
