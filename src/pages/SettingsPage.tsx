@@ -19,6 +19,48 @@ import { LogOverlay } from "../components/LogOverlay";
 import { HydrusTagRules } from "../components/HydrusTagRules";
 import { useTauriEvent } from "../lib/events";
 import { LibraryCheckRow } from "../components/LibraryCheckRow";
+import { useLocation } from "react-router-dom";
+import hydrusLogo from "../assets/hydrus.png";
+
+const TABS = [
+  { id: "library", label: "Library & files" },
+  { id: "downloading", label: "Downloading" },
+  { id: "following", label: "Following" },
+  { id: "sites", label: "Sites & network" },
+  { id: "tags", label: "Tag rules" },
+  { id: "hydrus", label: "Hydrus Network", icon: hydrusLogo },
+  { id: "display", label: "Display" },
+  { id: "storage", label: "Storage & cache" },
+  { id: "updates", label: "Updates & log" },
+] as const;
+type Tab = (typeof TABS)[number]["id"];
+
+function tabFromHash(hash: string): Tab | null {
+  const h = hash.replace(/^#/, "");
+  return TABS.some((t) => t.id === h) ? (h as Tab) : null;
+}
+
+function storedTab(): Tab {
+  try {
+    return tabFromHash(localStorage.getItem("settings-tab") ?? "") ?? "library";
+  } catch {
+    return "library";
+  }
+}
+
+/** The groups of settings; one shows at a time. */
+function SettingsNav({ tab, onTab }: { tab: Tab; onTab: (t: Tab) => void }) {
+  return (
+    <nav className="settings-nav">
+      {TABS.map((t) => (
+        <button key={t.id} className={`settings-nav-item${tab === t.id ? " active" : ""}`} onClick={() => onTab(t.id)}>
+          {"icon" in t && <img src={t.icon} alt="" className="settings-nav-icon" />}
+          {t.label}
+        </button>
+      ))}
+    </nav>
+  );
+}
 
 export function SettingsPage() {
   const qc = useQueryClient();
@@ -33,6 +75,22 @@ export function SettingsPage() {
   });
   const [s, setS] = useState<Settings | null>(null);
   const [showLog, setShowLog] = useState(false);
+  const location = useLocation();
+  const [tab, setTab] = useState<Tab>(() => tabFromHash(location.hash) ?? storedTab());
+  // A link to a group (e.g. /settings#hydrus from the status lights).
+  useEffect(() => {
+    const t = tabFromHash(location.hash);
+    if (t) setTab(t);
+  }, [location.hash]);
+  const pickTab = (t: Tab) => {
+    setTab(t);
+    try {
+      localStorage.setItem("settings-tab", t);
+    } catch {
+      /* not kept */
+    }
+    document.querySelector("main.content")?.scrollTo({ top: 0 });
+  };
   useEffect(() => {
     if (saved.data && !s) setS(saved.data);
   }, [saved.data, s]);
@@ -189,402 +247,443 @@ export function SettingsPage() {
       </header>
       {showLog && <LogOverlay onClose={() => setShowLog(false)} />}
 
-      <section className="card">
-        <h2>Download location</h2>
-        <div className="row gap">
-          <input className="grow" value={s.downloadRoot} readOnly title="Use Change… to pick another folder" />
-          <button
-            className="btn"
-            disabled={!!moving}
-            onClick={async () => {
-              const dir = await open({ directory: true, defaultPath: disk.data?.root ?? s.downloadRoot });
-              if (typeof dir === "string") await changeRoot(dir);
-            }}
-          >
-            Change…
-          </button>
-        </div>
-        {moving ? (
-          <div className="move-progress">
-            <UsageBar
-              total={moving.postsTotal || moving.totalBytes}
-              parts={[{ label: "moved", bytes: moving.postsTotal ? moving.postsDone : moving.doneBytes, tone: "accent" }]}
-            />
-            <span className="muted small">
-              {moving.posts || moving.postsTotal
-                ? `Rearranging downloads… ${(moving.postsDone ?? 0).toLocaleString()} of ${(moving.postsTotal ?? 0).toLocaleString()} posts (${formatBytes(moving.doneBytes)} moved).`
-                : `Moving downloads… ${formatBytes(moving.doneBytes)} of ${formatBytes(moving.totalBytes)}.`}{" "}
-              Downloads carry on when it's done, and updates wait for it. If StashDDL closes, it carries on at the next start.
-            </span>
-          </div>
-        ) : (
-          disk.data && <DriveUsage d={disk.data} />
-        )}
-        <label>
-          Creator folder <span className="muted small">{"{site} {service} {creator} {creator_id}"}</span>
-          <input value={s.creatorTemplate} onChange={(e) => set("creatorTemplate", e.target.value)} />
-        </label>
-        <label>
-          Post folder <span className="muted small">{"{date} {year} {month} {title} {post_id}"}. Leave empty to put files directly in the creator folder.</span>
-          <input value={s.postTemplate} onChange={(e) => set("postTemplate", e.target.value)} />
-        </label>
-        <label>
-          File name <span className="muted small">{"{index} {filename} {stem} {ext} {post_id} {date} {title} {hash}"}</span>
-          <input value={s.fileTemplate} onChange={(e) => set("fileTemplate", e.target.value)} />
-        </label>
-        {storage.data && storage.data.downloadRoot !== s.downloadRoot && (
-          <div className="muted small">
-            Resolves to <code>{storage.data.downloadRoot}</code>
-          </div>
-        )}
-        <div className="preview">
-          <span className="muted small">Example:</span> <code>{preview}</code>
-        </div>
-        <div className="row gap">
-          <button
-            className="btn small"
-            disabled={!!moving || (saved.data != null && (saved.data.creatorTemplate !== s.creatorTemplate || saved.data.postTemplate !== s.postTemplate || saved.data.fileTemplate !== s.fileTemplate))}
-            title={
-              saved.data && (saved.data.creatorTemplate !== s.creatorTemplate || saved.data.postTemplate !== s.postTemplate || saved.data.fileTemplate !== s.fileTemplate)
-                ? "Save the new pattern first: saving offers to rearrange"
-                : "Move whatever isn't where the folder pattern puts it"
-            }
-            onClick={async () => {
-              if (
-                await ask(
-                  "Rearrange everything already downloaded into the current folder pattern?\n\nAnything not where the pattern puts it is moved there: files, post.json, link files, extracted archives, and post folders left behind by an earlier rearranging. Nothing is overwritten. Running downloads pause meanwhile.",
-                )
-              )
-                await runRearrange(true);
-            }}
-          >
-            Rearrange now
-          </button>
-          <span className="muted small">Tidies up downloads that aren't where the folder pattern puts them.</span>
-        </div>
-        <LibraryCheckRow />
-        <label className="check" title="Kemono, Coomer and Pawchive get the post flagged for re-import; cum.st gets a report with what's wrong. Each post once per site, and only while you're signed in there.">
-          <input type="checkbox" checked={s.reportBroken} onChange={(e) => set("reportBroken", e.target.checked)} />
-          Report broken posts to their site: files its server won't give, files another site's copy of the post has, and
-          dead download links (removed, taken down)
-        </label>
-        {s.reportBroken && <ReportsPanel />}
-        <label className="check">
-          <input type="checkbox" checked={s.writeMetadata} onChange={(e) => set("writeMetadata", e.target.checked)} />
-          Save post text and metadata as <code>post.json</code> next to the files
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={s.writeLinkFiles} onChange={(e) => set("writeLinkFiles", e.target.checked)} />
-          Put a link file in each post folder (named by the post ID) and creator folder (named after the creator) that opens it in StashDDL
-        </label>
-        <label className="check" title="The folder the archive went into keeps the post counted as downloaded, so it isn't downloaded again">
-          <input
-            type="checkbox"
-            checked={s.deleteArchivesAfterExtract}
-            onChange={(e) => set("deleteArchivesAfterExtract", e.target.checked)}
-          />
-          Delete archives (zip, 7z, rar) after extracting them, to save space
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={s.downloadExternalLinks} onChange={(e) => set("downloadExternalLinks", e.target.checked)} />
-          Also download files a post links to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub (videos) and Patreon file links
-        </label>
-        <label className="check" title="Only when the file names are the same apart from the resolution (1080p, 4K, 720p, 2160p, UHD...) and the videos are the same length">
-          <input type="checkbox" checked={s.skipLowerResolutions} onChange={(e) => set("skipLowerResolutions", e.target.checked)} />
-          Skip lower resolutions when a post has the same video in a higher one (e.g. 1080p next to 4K)
-        </label>
-        <label
-          className="check"
-          title="Earlier versions are always kept with the post and shown on its page. Off: their files are only downloaded when the current file can't be had (an old link may still work), or when you click Download on the post page."
-        >
-          <input
-            type="checkbox"
-            checked={s.downloadEarlierVersions}
-            onChange={(e) => set("downloadEarlierVersions", e.target.checked)}
-          />
-          Also download files only earlier versions of a post had (into the post folder's “Earlier versions”)
-        </label>
-      </section>
-
-      <TagRulesPanel />
-
-      <section className="card">
-        <h2>Downloads &amp; sync</h2>
-        <label title="Files downloading at once from each server (a site's file servers, or a file host like MEGA): a slow one never holds up the others. A site's own limit under Sites can be lower.">
-          Parallel downloads per server
-          <input type="number" min={1} max={16} value={s.maxConcurrentDownloads} onChange={(e) => set("maxConcurrentDownloads", +e.target.value)} />
-        </label>
-        <label title="For all downloads together. Running downloads slow down (or speed up) as soon as you save.">
-          Download speed limit
-          <span className="row gap">
-            <input
-              type="number"
-              min={0}
-              step="any"
-              style={{ width: 90 }}
-              value={s.speedLimit || ""}
-              placeholder="No limit"
-              onChange={(e) => set("speedLimit", Math.max(0, +e.target.value || 0))}
-            />
-            <select value={s.speedLimitUnit} onChange={(e) => set("speedLimitUnit", e.target.value as Settings["speedLimitUnit"])}>
-              <option value="MB/s">MB/s (megabytes)</option>
-              <option value="Mbit/s">Mbit/s (megabits)</option>
-            </select>
-            <span className="muted small">empty or 0 = no limit</span>
-          </span>
-        </label>
-        <label title="Each creator has its own last-checked time, so restarting or updating the app doesn't check them all again">
-          Check each followed creator for new posts every
-          <IntervalInput hours={s.checkIntervalHours} onChange={(h) => set("checkIntervalHours", h)} />
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={s.checkAllOnStartup} onChange={(e) => set("checkAllOnStartup", e.target.checked)} />
-          Also check all followed creators every time the app starts
-        </label>
-        <label
-          className="check"
-          title="Only for the same creator and the same post ID, file by file (a post can list fewer files on one site). Files match by hash, or by name when a site gives no hash; a hash is still checked after the download. Linked files (MEGA, ...) are matched by their link instead. Sites whose file servers fail their check aren't used until a check passes again."
-        >
-          <input type="checkbox" checked={s.shareDownloadLoad} onChange={(e) => set("shareDownloadLoad", e.target.checked)} />
-          Share the load: get each file from whichever site has the same post and room (e.g. Pawchive and cum.st at
-          once), each within its own request limits
-        </label>
-      </section>
-
-      <SourcesCard s={s} set={set} />
-
-      <SitesCard s={s} set={set} />
-
-      <section className="card">
-        <h2>Site favorites</h2>
-        <p className="muted small">
-          Favorites and bookmarks are read from every site you're logged in to (Accounts page) and listed under My
-          creators → ★ Site favorites.
-        </p>
-        <label>
-          Re-read favorites every (hours)
-          <input type="number" min={1} max={168} value={s.favoritesRefreshHours} onChange={(e) => set("favoritesRefreshHours", +e.target.value)} />
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={s.autoFollowFavorites} onChange={(e) => set("autoFollowFavorites", e.target.checked)} />
-          Automatically follow creators I favorite on a site
-        </label>
-        <label className="check" style={{ marginLeft: 24 }}>
-          <input
-            type="checkbox"
-            disabled={!s.autoFollowFavorites}
-            checked={s.autoFollowBackfill}
-            onChange={(e) => set("autoFollowBackfill", e.target.checked)}
-          />
-          …and download their existing posts too (can be very large)
-        </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={s.autoDownloadFavoritePosts}
-            onChange={(e) => set("autoDownloadFavoritePosts", e.target.checked)}
-          />
-          Automatically download posts I favorite on a site
-        </label>
-      </section>
-
-      <section className="card">
-        <h2>Site addresses</h2>
-        <p className="muted small">These sites change domains now and then. Override the address here if one moves.</p>
-        {sites.data?.map((site) => (
-          <label key={site.id}>
-            {site.label}
-            <input
-              placeholder={site.baseUrl}
-              value={s.baseUrls[site.id] ?? ""}
-              onChange={(e) => set("baseUrls", { ...s.baseUrls, [site.id]: e.target.value })}
-            />
-          </label>
-        ))}
-      </section>
-
-      <ProxyCard s={s} set={set} />
-
-      <HydrusCard s={s} set={set} />
-
-      <section className="card">
-        <h2>Display</h2>
-        <label>
-          Date format <span className="muted small">for every date shown in the app (folder names always use YYYY-MM-DD)</span>
-          <select value={s.dateFormat ?? "system"} onChange={(e) => set("dateFormat", e.target.value as DateFormat)}>
-            {DATE_FORMATS.map(([k, label]) => (
-              <option key={k} value={k}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={s.cardVideos} onChange={(e) => set("cardVideos", e.target.checked)} />
-          Play downloaded videos on post cards
-        </label>
-        <p className="muted small">
-          On creator pages and feeds, a post whose video is on disk shows the video playing muted instead of its
-          thumbnail. Only the cards on screen play, but each one is a full-size video, so this needs a capable computer.
-        </p>
-        <label>
-          Most videos playing at once
-          <input
-            type="number"
-            min={0}
-            value={s.cardVideosMax}
-            onChange={(e) => set("cardVideosMax", Math.max(0, Math.floor(+e.target.value || 0)))}
-          />
-        </label>
-        <p className="muted small">
-          0 plays every video on screen. If playback stutters with many videos visible, set a number here: the
-          first ones to come into view play and the rest wait until one scrolls away. Also applies to the large
-          previews on post pages.
-        </p>
-      </section>
-
-      <section className="card">
-        <h2>Updates</h2>
-        <p className="muted small">StashDDL {version.data ? `v${version.data}` : ""}</p>
-        <label className="check">
-          <input type="checkbox" checked={s.autoCheckUpdates} onChange={(e) => set("autoCheckUpdates", e.target.checked)} />
-          Check for new versions automatically, and show release builds in progress on GitHub
-        </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={s.autoInstallUpdates}
-            disabled={!s.autoCheckUpdates}
-            onChange={(e) => set("autoInstallUpdates", e.target.checked)}
-          />
-          Install new versions as soon as they're ready
-        </label>
-        <p className="muted small">
-          The app then updates by itself, also while you're away: it downloads the new version, lets running downloads
-          finish (no new ones start meanwhile), and restarts. Interrupted downloads resume after the restart. The same
-          switch is in the sidebar while a new version is being built.
-        </p>
-        <p className="muted small">
-          To check right away, click the version number at the bottom of the sidebar (middle-click it to open the
-          GitHub page).
-        </p>
-      </section>
-
-      <UnsupportedHostsCard s={s} set={set} />
-
-      <section className="card">
-        <h2>Storage</h2>
-        {storage.data && (
-          <>
-            <p>
-              {storage.data.portable ? (
-                <>
-                  <b>Portable mode.</b> The database, settings and caches are stored beside the app, so you can
-                  move or copy the whole folder. Relative download folders are resolved from there too.
-                </>
+      <div className="settings-layout">
+        <SettingsNav tab={tab} onTab={pickTab} />
+        <div className="settings-pane">
+          {tab === "library" && (
+            <>
+            <section className="card">
+              <h2>Download location</h2>
+              <div className="row gap">
+                <input className="grow" value={s.downloadRoot} readOnly title="Use Change… to pick another folder" />
+                <button
+                  className="btn"
+                  disabled={!!moving}
+                  onClick={async () => {
+                    const dir = await open({ directory: true, defaultPath: disk.data?.root ?? s.downloadRoot });
+                    if (typeof dir === "string") await changeRoot(dir);
+                  }}
+                >
+                  Change…
+                </button>
+              </div>
+              {moving ? (
+                <div className="move-progress">
+                  <UsageBar
+                    total={moving.postsTotal || moving.totalBytes}
+                    parts={[{ label: "moved", bytes: moving.postsTotal ? moving.postsDone : moving.doneBytes, tone: "accent" }]}
+                  />
+                  <span className="muted small">
+                    {moving.posts || moving.postsTotal
+                      ? `Rearranging downloads… ${(moving.postsDone ?? 0).toLocaleString()} of ${(moving.postsTotal ?? 0).toLocaleString()} posts (${formatBytes(moving.doneBytes)} moved).`
+                      : `Moving downloads… ${formatBytes(moving.doneBytes)} of ${formatBytes(moving.totalBytes)}.`}{" "}
+                    Downloads carry on when it's done, and updates wait for it. If StashDDL closes, it carries on at the next start.
+                  </span>
+                </div>
               ) : (
+                disk.data && <DriveUsage d={disk.data} />
+              )}
+              <label>
+                Creator folder <span className="muted small">{"{site} {service} {creator} {creator_id}"}</span>
+                <input value={s.creatorTemplate} onChange={(e) => set("creatorTemplate", e.target.value)} />
+              </label>
+              <label>
+                Post folder <span className="muted small">{"{date} {year} {month} {title} {post_id}"}. Leave empty to put files directly in the creator folder.</span>
+                <input value={s.postTemplate} onChange={(e) => set("postTemplate", e.target.value)} />
+              </label>
+              <label>
+                File name <span className="muted small">{"{index} {filename} {stem} {ext} {post_id} {date} {title} {hash}"}</span>
+                <input value={s.fileTemplate} onChange={(e) => set("fileTemplate", e.target.value)} />
+              </label>
+              {storage.data && storage.data.downloadRoot !== s.downloadRoot && (
+                <div className="muted small">
+                  Resolves to <code>{storage.data.downloadRoot}</code>
+                </div>
+              )}
+              <div className="preview">
+                <span className="muted small">Example:</span> <code>{preview}</code>
+              </div>
+              <div className="row gap">
+                <button
+                  className="btn small"
+                  disabled={!!moving || (saved.data != null && (saved.data.creatorTemplate !== s.creatorTemplate || saved.data.postTemplate !== s.postTemplate || saved.data.fileTemplate !== s.fileTemplate))}
+                  title={
+                    saved.data && (saved.data.creatorTemplate !== s.creatorTemplate || saved.data.postTemplate !== s.postTemplate || saved.data.fileTemplate !== s.fileTemplate)
+                      ? "Save the new pattern first: saving offers to rearrange"
+                      : "Move whatever isn't where the folder pattern puts it"
+                  }
+                  onClick={async () => {
+                    if (
+                      await ask(
+                        "Rearrange everything already downloaded into the current folder pattern?\n\nAnything not where the pattern puts it is moved there: files, post.json, link files, extracted archives, and post folders left behind by an earlier rearranging. Nothing is overwritten. Running downloads pause meanwhile.",
+                      )
+                    )
+                      await runRearrange(true);
+                  }}
+                >
+                  Rearrange now
+                </button>
+                <span className="muted small">Tidies up downloads that aren't where the folder pattern puts them.</span>
+              </div>
+              <LibraryCheckRow />
+              <label className="check">
+                <input type="checkbox" checked={s.writeMetadata} onChange={(e) => set("writeMetadata", e.target.checked)} />
+                Save post text and metadata as <code>post.json</code> next to the files
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={s.writeLinkFiles} onChange={(e) => set("writeLinkFiles", e.target.checked)} />
+                Put a link file in each post folder (named by the post ID) and creator folder (named after the creator) that opens it in StashDDL
+              </label>
+              <label className="check" title="The folder the archive went into keeps the post counted as downloaded, so it isn't downloaded again">
+                <input
+                  type="checkbox"
+                  checked={s.deleteArchivesAfterExtract}
+                  onChange={(e) => set("deleteArchivesAfterExtract", e.target.checked)}
+                />
+                Delete archives (zip, 7z, rar) after extracting them, to save space
+              </label>
+            </section>
+            </>
+          )}
+          {tab === "downloading" && (
+            <>
+            <section className="card">
+              <h2>Downloads</h2>
+              <label title="Files downloading at once from each server (a site's file servers, or a file host like MEGA): a slow one never holds up the others. A site's own limit under Sites can be lower.">
+                Parallel downloads per server
+                <input type="number" min={1} max={16} value={s.maxConcurrentDownloads} onChange={(e) => set("maxConcurrentDownloads", +e.target.value)} />
+              </label>
+              <label title="For all downloads together. Running downloads slow down (or speed up) as soon as you save.">
+                Download speed limit
+                <span className="row gap">
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    style={{ width: 90 }}
+                    value={s.speedLimit || ""}
+                    placeholder="No limit"
+                    onChange={(e) => set("speedLimit", Math.max(0, +e.target.value || 0))}
+                  />
+                  <select value={s.speedLimitUnit} onChange={(e) => set("speedLimitUnit", e.target.value as Settings["speedLimitUnit"])}>
+                    <option value="MB/s">MB/s (megabytes)</option>
+                    <option value="Mbit/s">Mbit/s (megabits)</option>
+                  </select>
+                  <span className="muted small">empty or 0 = no limit</span>
+                </span>
+              </label>
+              <label
+                className="check"
+                title="Only for the same creator and the same post ID, file by file (a post can list fewer files on one site). Files match by hash, or by name when a site gives no hash; a hash is still checked after the download. Linked files (MEGA, ...) are matched by their link instead. Sites whose file servers fail their check aren't used until a check passes again."
+              >
+                <input type="checkbox" checked={s.shareDownloadLoad} onChange={(e) => set("shareDownloadLoad", e.target.checked)} />
+                Share the load: get each file from whichever site has the same post and room (e.g. Pawchive and cum.st at
+                once), each within its own request limits
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={s.downloadExternalLinks} onChange={(e) => set("downloadExternalLinks", e.target.checked)} />
+                Also download files a post links to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub (videos) and Patreon file links
+              </label>
+              <label className="check" title="Only when the file names are the same apart from the resolution (1080p, 4K, 720p, 2160p, UHD...) and the videos are the same length">
+                <input type="checkbox" checked={s.skipLowerResolutions} onChange={(e) => set("skipLowerResolutions", e.target.checked)} />
+                Skip lower resolutions when a post has the same video in a higher one (e.g. 1080p next to 4K)
+              </label>
+              <label
+                className="check"
+                title="Earlier versions are always kept with the post and shown on its page. Off: their files are only downloaded when the current file can't be had (an old link may still work), or when you click Download on the post page."
+              >
+                <input
+                  type="checkbox"
+                  checked={s.downloadEarlierVersions}
+                  onChange={(e) => set("downloadEarlierVersions", e.target.checked)}
+                />
+                Also download files only earlier versions of a post had (into the post folder's “Earlier versions”)
+              </label>
+            </section>
+
+            <SourcesCard s={s} set={set} />
+
+            <UnsupportedHostsCard s={s} set={set} />
+            </>
+          )}
+          {tab === "following" && (
+            <>
+            <section className="card">
+              <h2>Checking for new posts</h2>
+              <label title="Each creator has its own last-checked time, so restarting or updating the app doesn't check them all again">
+                Check each followed creator for new posts every
+                <IntervalInput hours={s.checkIntervalHours} onChange={(h) => set("checkIntervalHours", h)} />
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={s.checkAllOnStartup} onChange={(e) => set("checkAllOnStartup", e.target.checked)} />
+                Also check all followed creators every time the app starts
+              </label>
+            </section>
+
+            <section className="card">
+              <h2>Site favorites</h2>
+              <p className="muted small">
+                Favorites and bookmarks are read from every site you're logged in to (Accounts page) and listed under My
+                creators → ★ Site favorites.
+              </p>
+              <label>
+                Re-read favorites every (hours)
+                <input type="number" min={1} max={168} value={s.favoritesRefreshHours} onChange={(e) => set("favoritesRefreshHours", +e.target.value)} />
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={s.autoFollowFavorites} onChange={(e) => set("autoFollowFavorites", e.target.checked)} />
+                Automatically follow creators I favorite on a site
+              </label>
+              <label className="check" style={{ marginLeft: 24 }}>
+                <input
+                  type="checkbox"
+                  disabled={!s.autoFollowFavorites}
+                  checked={s.autoFollowBackfill}
+                  onChange={(e) => set("autoFollowBackfill", e.target.checked)}
+                />
+                …and download their existing posts too (can be very large)
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={s.autoDownloadFavoritePosts}
+                  onChange={(e) => set("autoDownloadFavoritePosts", e.target.checked)}
+                />
+                Automatically download posts I favorite on a site
+              </label>
+            </section>
+
+            <LinkedAccountsCard
+              follow={s.followLinkedAccounts}
+              map={s.mapLinkedAccounts}
+              onFollow={(v) => set("followLinkedAccounts", v)}
+              onMap={(v) => set("mapLinkedAccounts", v)}
+            />
+            </>
+          )}
+          {tab === "sites" && (
+            <>
+            <SitesCard s={s} set={set} />
+
+            <section className="card">
+              <h2>Site addresses</h2>
+              <p className="muted small">These sites change domains now and then. Override the address here if one moves.</p>
+              {sites.data?.map((site) => (
+                <label key={site.id}>
+                  {site.label}
+                  <input
+                    placeholder={site.baseUrl}
+                    value={s.baseUrls[site.id] ?? ""}
+                    onChange={(e) => set("baseUrls", { ...s.baseUrls, [site.id]: e.target.value })}
+                  />
+                </label>
+              ))}
+            </section>
+
+            <ProxyCard s={s} set={set} />
+
+            <section className="card">
+              <h2>Broken posts</h2>
+              <label className="check" title="Kemono, Coomer and Pawchive get the post flagged for re-import; cum.st gets a report with what's wrong. Each post once per site, and only while you're signed in there.">
+                <input type="checkbox" checked={s.reportBroken} onChange={(e) => set("reportBroken", e.target.checked)} />
+                Report broken posts to their site: files its server won't give, files another site's copy of the post has, and
+                dead download links (removed, taken down)
+              </label>
+              {s.reportBroken && <ReportsPanel />}
+            </section>
+            </>
+          )}
+          {tab === "tags" && (
+            <>
+            <TagRulesPanel />
+            </>
+          )}
+          {tab === "hydrus" && (
+            <>
+            <HydrusCard s={s} set={set} />
+            </>
+          )}
+          {tab === "display" && (
+            <>
+            <section className="card">
+              <h2>Display</h2>
+              <label>
+                Date format <span className="muted small">for every date shown in the app (folder names always use YYYY-MM-DD)</span>
+                <select value={s.dateFormat ?? "system"} onChange={(e) => set("dateFormat", e.target.value as DateFormat)}>
+                  {DATE_FORMATS.map(([k, label]) => (
+                    <option key={k} value={k}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={s.cardVideos} onChange={(e) => set("cardVideos", e.target.checked)} />
+                Play downloaded videos on post cards
+              </label>
+              <p className="muted small">
+                On creator pages and feeds, a post whose video is on disk shows the video playing muted instead of its
+                thumbnail. Only the cards on screen play, but each one is a full-size video, so this needs a capable computer.
+              </p>
+              <label>
+                Most videos playing at once
+                <input
+                  type="number"
+                  min={0}
+                  value={s.cardVideosMax}
+                  onChange={(e) => set("cardVideosMax", Math.max(0, Math.floor(+e.target.value || 0)))}
+                />
+              </label>
+              <p className="muted small">
+                0 plays every video on screen. If playback stutters with many videos visible, set a number here: the
+                first ones to come into view play and the rest wait until one scrolls away. Also applies to the large
+                previews on post pages.
+              </p>
+            </section>
+            </>
+          )}
+          {tab === "storage" && (
+            <>
+            <section className="card">
+              <h2>Storage</h2>
+              {storage.data && (
                 <>
-                  <b>Installed mode.</b> The database, settings and caches are in your system's app-data folder.
+                  <p>
+                    {storage.data.portable ? (
+                      <>
+                        <b>Portable mode.</b> The database, settings and caches are stored beside the app, so you can
+                        move or copy the whole folder. Relative download folders are resolved from there too.
+                      </>
+                    ) : (
+                      <>
+                        <b>Installed mode.</b> The database, settings and caches are in your system's app-data folder.
+                      </>
+                    )}
+                  </p>
+                  <div className="muted small">
+                    Data folder: <code>{storage.data.data}</code>
+                  </div>
+                  <div className="muted small">
+                    App folder: <code>{storage.data.appDir}</code>
+                  </div>
+                  <div className="row gap">
+                    <button
+                      className="btn"
+                      disabled={switchMode.isPending}
+                      onClick={async () =>
+                        await ask(
+                          storage.data!.portable
+                            ? "Copy your library and settings to the system app-data folder and restart? The portable data folder is left in place."
+                            : "Copy your library and settings next to the app and restart in portable mode? This creates a 'portable' file and a 'StashDDL-data' folder beside the app.",
+                        ) && switchMode.mutate(!storage.data!.portable)
+                      }
+                    >
+                      {storage.data.portable ? "Switch to installed mode…" : "Switch to portable mode…"}
+                    </button>
+                  </div>
+                  <p className="muted small">
+                    Tip: putting an empty file named <code>portable</code> next to the app before the first start also
+                    makes it portable.
+                  </p>
                 </>
               )}
-            </p>
-            <div className="muted small">
-              Data folder: <code>{storage.data.data}</code>
-            </div>
-            <div className="muted small">
-              App folder: <code>{storage.data.appDir}</code>
-            </div>
-            <div className="row gap">
-              <button
-                className="btn"
-                disabled={switchMode.isPending}
-                onClick={async () =>
-                  await ask(
-                    storage.data!.portable
-                      ? "Copy your library and settings to the system app-data folder and restart? The portable data folder is left in place."
-                      : "Copy your library and settings next to the app and restart in portable mode? This creates a 'portable' file and a 'StashDDL-data' folder beside the app.",
-                  ) && switchMode.mutate(!storage.data!.portable)
-                }
-              >
-                {storage.data.portable ? "Switch to installed mode…" : "Switch to portable mode…"}
+            </section>
+
+            <section className="card">
+              <h2>Cache</h2>
+              {cache.data && (
+                <div className="usage">
+                  <UsageBar
+                    total={Math.max(s.thumbCacheMb * 1024 * 1024, cache.data.thumbBytes)}
+                    parts={[
+                      {
+                        label: "thumbnails",
+                        bytes: cache.data.thumbBytes,
+                        tone: cache.data.thumbBytes > s.thumbCacheMb * 1024 * 1024 * 0.9 ? "warn" : "accent",
+                      },
+                    ]}
+                  />
+                  <span className="muted small">
+                    Thumbnails: {formatBytes(cache.data.thumbBytes)} of {formatBytes(s.thumbCacheMb * 1024 * 1024)} (
+                    {Math.round((cache.data.thumbBytes / (s.thumbCacheMb * 1024 * 1024)) * 100)}% of the limit) in{" "}
+                    <code>{cache.data.thumbsDir}</code>
+                  </span>
+                  <UsageBar
+                    total={Math.max(s.postCacheMb * 1024 * 1024, cache.data.postBytes)}
+                    parts={[
+                      { label: "downloaded posts (always kept)", bytes: cache.data.postKeptBytes, tone: "other" },
+                      {
+                        label: "other posts",
+                        bytes: cache.data.postBytes - cache.data.postKeptBytes,
+                        tone: cache.data.postBytes > s.postCacheMb * 1024 * 1024 * 0.9 ? "warn" : "accent",
+                      },
+                    ]}
+                  />
+                  <span className="muted small">
+                    Post data (titles, text, file lists): {formatBytes(cache.data.postBytes)} of{" "}
+                    {formatBytes(s.postCacheMb * 1024 * 1024)}, {formatBytes(cache.data.postKeptBytes)} of it downloaded posts
+                  </span>
+                </div>
+              )}
+              <label>
+                Thumbnail cache limit (MB)
+                <input type="number" min={100} value={s.thumbCacheMb} onChange={(e) => set("thumbCacheMb", +e.target.value)} />
+              </label>
+              <label>
+                Post data limit (MB)
+                <input type="number" min={100} value={s.postCacheMb} onChange={(e) => set("postCacheMb", +e.target.value)} />
+              </label>
+              <p className="muted small">
+                Posts open from what's stored of them, without asking the site. A post is about 5 KB, so 10 GB holds around
+                two million. When the limit is reached, the posts read longest ago go first (checked at startup); downloaded
+                posts are always kept.
+              </p>
+              <label>
+                Check stored posts with their site every (days)
+                <input type="number" min={0} value={s.postRecheckDays} onChange={(e) => set("postRecheckDays", +e.target.value)} />
+              </label>
+              <p className="muted small">
+                A post opened after this many days is read again from the site in the background, so an edit shows the next
+                time it opens. 0: only when you press ↻ Refresh on the post page.
+              </p>
+              <button className="btn ghost" onClick={async () => await ask("Clear the thumbnail and API caches?") && clear.mutate()}>
+                Clear cache
               </button>
-            </div>
-            <p className="muted small">
-              Tip: putting an empty file named <code>portable</code> next to the app before the first start also
-              makes it portable.
-            </p>
-          </>
-        )}
-      </section>
-
-      <LinkedAccountsCard
-        follow={s.followLinkedAccounts}
-        map={s.mapLinkedAccounts}
-        onFollow={(v) => set("followLinkedAccounts", v)}
-        onMap={(v) => set("mapLinkedAccounts", v)}
-      />
-
-      <section className="card">
-        <h2>Cache</h2>
-        {cache.data && (
-          <div className="usage">
-            <UsageBar
-              total={Math.max(s.thumbCacheMb * 1024 * 1024, cache.data.thumbBytes)}
-              parts={[
-                {
-                  label: "thumbnails",
-                  bytes: cache.data.thumbBytes,
-                  tone: cache.data.thumbBytes > s.thumbCacheMb * 1024 * 1024 * 0.9 ? "warn" : "accent",
-                },
-              ]}
-            />
-            <span className="muted small">
-              Thumbnails: {formatBytes(cache.data.thumbBytes)} of {formatBytes(s.thumbCacheMb * 1024 * 1024)} (
-              {Math.round((cache.data.thumbBytes / (s.thumbCacheMb * 1024 * 1024)) * 100)}% of the limit) in{" "}
-              <code>{cache.data.thumbsDir}</code>
-            </span>
-            <UsageBar
-              total={Math.max(s.postCacheMb * 1024 * 1024, cache.data.postBytes)}
-              parts={[
-                { label: "downloaded posts (always kept)", bytes: cache.data.postKeptBytes, tone: "other" },
-                {
-                  label: "other posts",
-                  bytes: cache.data.postBytes - cache.data.postKeptBytes,
-                  tone: cache.data.postBytes > s.postCacheMb * 1024 * 1024 * 0.9 ? "warn" : "accent",
-                },
-              ]}
-            />
-            <span className="muted small">
-              Post data (titles, text, file lists): {formatBytes(cache.data.postBytes)} of{" "}
-              {formatBytes(s.postCacheMb * 1024 * 1024)}, {formatBytes(cache.data.postKeptBytes)} of it downloaded posts
-            </span>
-          </div>
-        )}
-        <label>
-          Thumbnail cache limit (MB)
-          <input type="number" min={100} value={s.thumbCacheMb} onChange={(e) => set("thumbCacheMb", +e.target.value)} />
-        </label>
-        <label>
-          Post data limit (MB)
-          <input type="number" min={100} value={s.postCacheMb} onChange={(e) => set("postCacheMb", +e.target.value)} />
-        </label>
-        <p className="muted small">
-          Posts open from what's stored of them, without asking the site. A post is about 5 KB, so 10 GB holds around
-          two million. When the limit is reached, the posts read longest ago go first (checked at startup); downloaded
-          posts are always kept.
-        </p>
-        <label>
-          Check stored posts with their site every (days)
-          <input type="number" min={0} value={s.postRecheckDays} onChange={(e) => set("postRecheckDays", +e.target.value)} />
-        </label>
-        <p className="muted small">
-          A post opened after this many days is read again from the site in the background, so an edit shows the next
-          time it opens. 0: only when you press ↻ Refresh on the post page.
-        </p>
-        <button className="btn ghost" onClick={async () => await ask("Clear the thumbnail and API caches?") && clear.mutate()}>
-          Clear cache
-        </button>
-      </section>
+            </section>
+            </>
+          )}
+          {tab === "updates" && (
+            <>
+            <section className="card">
+              <h2>Updates</h2>
+              <p className="muted small">StashDDL {version.data ? `v${version.data}` : ""}</p>
+              <label className="check">
+                <input type="checkbox" checked={s.autoCheckUpdates} onChange={(e) => set("autoCheckUpdates", e.target.checked)} />
+                Check for new versions automatically, and show release builds in progress on GitHub
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={s.autoInstallUpdates}
+                  disabled={!s.autoCheckUpdates}
+                  onChange={(e) => set("autoInstallUpdates", e.target.checked)}
+                />
+                Install new versions as soon as they're ready
+              </label>
+              <p className="muted small">
+                The app then updates by itself, also while you're away: it downloads the new version, lets running downloads
+                finish (no new ones start meanwhile), and restarts. Interrupted downloads resume after the restart. The same
+                switch is in the sidebar while a new version is being built.
+              </p>
+              <p className="muted small">
+                To check right away, click the version number at the bottom of the sidebar (middle-click it to open the
+                GitHub page).
+              </p>
+            </section>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

@@ -321,7 +321,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
 .card { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
 .settings .card label:not(.check) { display: flex; flex-direction: column; gap: 4px; }
-.settings { max-width: 900px; }
+.settings { max-width: 1120px; }
 .preview { background: var(--bg-3); padding: 10px; border-radius: 8px; }
 
 /* ---- toasts ---- */
@@ -903,3 +903,18 @@ video.kept-version {
 .log-level-toggle.lv-info.on { border-color: #22c55e; color: #4ade80; }
 .log-level-toggle.lv-debug.on, .log-level-toggle.lv-trace.on { color: var(--text, inherit); }
 .log-foot { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Settings: groups in a side panel, one shown at a time */
+.settings-layout { display: flex; gap: 20px; align-items: flex-start; }
+.settings-nav { position: sticky; top: 76px; flex: none; width: 180px; display: flex; flex-direction: column; gap: 2px; }
+.settings-nav-item { display: flex; align-items: center; gap: 8px; text-align: left; font: inherit; font-size: 14px; color: var(--muted); background: transparent; border: none; border-left: 2px solid transparent; border-radius: 0 6px 6px 0; padding: 7px 12px; cursor: pointer; }
+.settings-nav-item:hover { color: var(--text); background: var(--bg-2); }
+.settings-nav-item.active { color: var(--text); background: var(--bg-3); border-left-color: var(--accent); font-weight: 600; }
+.settings-nav-icon { width: 16px; height: 16px; flex: none; filter: invert(1) brightness(.9); }
+.settings-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+@media (max-width: 760px) {
+  .settings-layout { flex-direction: column; }
+  .settings-nav { position: static; width: 100%; flex-direction: row; flex-wrap: wrap; }
+  .settings-nav-item { border-left: none; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; }
+  .settings-nav-item.active { border-bottom-color: var(--accent); }
+}
