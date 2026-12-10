@@ -1,7 +1,9 @@
 //! Boorus (issue 22): find downloaded files on image boards by their MD5,
 //! keep the booru posts' links and tags, show them, and send them to Hydrus.
 //!
-//! Four API families, as gallery-dl and the Hydrus downloaders know them:
+//! The boorus themselves (hosts, pacing, accounts, post URLs, tag kinds,
+//! ratings) are data: `data/boorus.json`, which also notes the gallery-dl
+//! version this was checked against. This file has the code per API family:
 //! * Danbooru (danbooru.donmai.us, safebooru.donmai.us): `/posts.json`
 //! * Gelbooru 0.2 (gelbooru.com, rule34.xxx, safebooru.org): `index.php?page=dapi`
 //! * e621 (e621.net, e926.net): `/posts.json`, a descriptive User-Agent
@@ -25,22 +27,9 @@ use crate::core::Core;
 use crate::db::now;
 use crate::error::{Error, Result};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+/// The API a booru speaks; the code for each is below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Booru {
-    Danbooru,
-    Safebooru,
-    Gelbooru,
-    Rule34,
-    #[serde(rename = "safebooruorg")]
-    SafebooruOrg,
-    E621,
-    E926,
-    Yandere,
-    Konachan,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
     Danbooru,
     Gelbooru,
@@ -48,111 +37,188 @@ pub enum Family {
     Moebooru,
 }
 
-pub const ALL: [Booru; 9] = [
-    Booru::Danbooru,
-    Booru::Safebooru,
-    Booru::Gelbooru,
-    Booru::Rule34,
-    Booru::SafebooruOrg,
-    Booru::E621,
-    Booru::E926,
-    Booru::Yandere,
-    Booru::Konachan,
-];
+/// A booru kind → Hydrus namespace map: "" no namespace, null drops the tag.
+type NsMap = HashMap<String, Option<String>>;
+
+/// What `boorus.json` says about an API family.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FamilyDef {
+    /// `https://{host}/posts/{id}`
+    post_url: String,
+    /// Matched against a URL's path (and `?query`); group 1 is the post id.
+    post_path: String,
+    /// Danbooru: the post's tag fields.
+    #[serde(default)]
+    tag_fields: NsMap,
+    /// Gelbooru's tag API types.
+    #[serde(default)]
+    tag_types: NsMap,
+    /// `tag-type-…` classes on post pages.
+    #[serde(default)]
+    page_tag_types: NsMap,
+    /// e621's grouped tags.
+    #[serde(default)]
+    tag_groups: NsMap,
+    /// e621's tag API categories.
+    #[serde(default)]
+    tag_categories: NsMap,
+    #[serde(default)]
+    ratings: HashMap<String, String>,
+}
+
+/// One booru, from `boorus.json`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooruDef {
+    pub key: String,
+    pub label: String,
+    pub family: Family,
+    pub host: String,
+    #[serde(default)]
+    pub other_hosts: Vec<String>,
+    /// Where its API is, when not on `host`.
+    #[serde(default)]
+    pub api: Option<String>,
+    pub pace_ms: u64,
+    /// The API doesn't answer without an account.
+    #[serde(default)]
+    pub needs_account: bool,
+    /// No account fields (the API takes none).
+    #[serde(default)]
+    pub no_account: bool,
+    #[serde(default)]
+    pub user_label: Option<String>,
+    #[serde(default)]
+    pub key_help: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CatalogFile {
+    families: HashMap<Family, FamilyDef>,
+    boorus: Vec<BooruDef>,
+}
+
+struct Catalog {
+    families: HashMap<Family, (FamilyDef, regex::Regex)>,
+    boorus: Vec<Booru>,
+}
+
+static CATALOG: Lazy<Catalog> = Lazy::new(|| {
+    let f: CatalogFile = serde_json::from_str(include_str!("../data/boorus.json")).expect("data/boorus.json");
+    let families = f
+        .families
+        .into_iter()
+        .map(|(k, d)| {
+            let re = regex::Regex::new(&d.post_path).expect("boorus.json: postPath");
+            (k, (d, re))
+        })
+        .collect();
+    let boorus = f.boorus.into_iter().map(|d| Booru(Box::leak(Box::new(d)))).collect();
+    Catalog { families, boorus }
+});
+
+/// A booru: a handle on its definition in `boorus.json`. Stored by its key.
+#[derive(Clone, Copy)]
+pub struct Booru(&'static BooruDef);
+
+impl PartialEq for Booru {
+    fn eq(&self, o: &Self) -> bool {
+        self.0.key == o.0.key
+    }
+}
+impl Eq for Booru {}
+impl std::hash::Hash for Booru {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.0.key.hash(h)
+    }
+}
+impl std::fmt::Debug for Booru {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.key)
+    }
+}
+impl Serialize for Booru {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0.key)
+    }
+}
+impl<'de> Deserialize<'de> for Booru {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let k = String::deserialize(d)?;
+        Booru::parse(&k).ok_or_else(|| serde::de::Error::custom(format!("unknown booru {k}")))
+    }
+}
 
 impl Booru {
-    pub fn key(self) -> &'static str {
-        match self {
-            Booru::Danbooru => "danbooru",
-            Booru::Safebooru => "safebooru",
-            Booru::Gelbooru => "gelbooru",
-            Booru::Rule34 => "rule34",
-            Booru::SafebooruOrg => "safebooruorg",
-            Booru::E621 => "e621",
-            Booru::E926 => "e926",
-            Booru::Yandere => "yandere",
-            Booru::Konachan => "konachan",
-        }
+    /// Every booru, in `boorus.json`'s order.
+    pub fn all() -> &'static [Booru] {
+        &CATALOG.boorus
     }
 
-    pub fn parse(s: &str) -> Option<Booru> {
-        ALL.into_iter().find(|b| b.key() == s)
+    pub fn parse(key: &str) -> Option<Booru> {
+        Booru::all().iter().copied().find(|b| b.key() == key)
+    }
+
+    pub fn def(self) -> &'static BooruDef {
+        self.0
+    }
+
+    pub fn key(self) -> &'static str {
+        &self.0.key
     }
 
     pub fn family(self) -> Family {
-        match self {
-            Booru::Danbooru | Booru::Safebooru => Family::Danbooru,
-            Booru::Gelbooru | Booru::Rule34 | Booru::SafebooruOrg => Family::Gelbooru,
-            Booru::E621 | Booru::E926 => Family::E621,
-            Booru::Yandere | Booru::Konachan => Family::Moebooru,
-        }
+        self.0.family
+    }
+
+    fn fam(self) -> &'static FamilyDef {
+        &CATALOG.families.get(&self.0.family).expect("boorus.json: family").0
     }
 
     pub fn host(self) -> &'static str {
-        match self {
-            Booru::Danbooru => "danbooru.donmai.us",
-            Booru::Safebooru => "safebooru.donmai.us",
-            Booru::Gelbooru => "gelbooru.com",
-            Booru::Rule34 => "rule34.xxx",
-            Booru::SafebooruOrg => "safebooru.org",
-            Booru::E621 => "e621.net",
-            Booru::E926 => "e926.net",
-            Booru::Yandere => "yande.re",
-            Booru::Konachan => "konachan.com",
-        }
+        &self.0.host
     }
 
     fn api_base(self) -> String {
-        match self {
-            // rule34.xxx serves its API from its own host.
-            Booru::Rule34 => "https://api.rule34.xxx".into(),
-            b => format!("https://{}", b.host()),
-        }
+        self.0.api.clone().unwrap_or_else(|| format!("https://{}", self.host()))
     }
 
     /// The booru's page for one of its posts.
     pub fn post_url(self, id: &str) -> String {
-        match self.family() {
-            Family::Danbooru | Family::E621 => format!("https://{}/posts/{id}", self.host()),
-            Family::Gelbooru => format!("https://{}/index.php?page=post&s=view&id={id}", self.host()),
-            Family::Moebooru => format!("https://{}/post/show/{id}", self.host()),
-        }
+        self.fam().post_url.replace("{host}", self.host()).replace("{id}", id)
     }
 
-    /// Time between two requests (their published limits, with room).
+    /// Time between two requests.
     fn pace(self) -> Duration {
-        match self.family() {
-            Family::Danbooru => Duration::from_millis(1000),
-            Family::Gelbooru => Duration::from_millis(1500),
-            Family::E621 => Duration::from_millis(1100),
-            Family::Moebooru => Duration::from_millis(2000),
-        }
+        Duration::from_millis(self.0.pace_ms)
     }
 
     /// Whether the API answers at all without an account.
     pub fn needs_account(self) -> bool {
-        matches!(self, Booru::Gelbooru | Booru::Rule34)
+        self.0.needs_account
     }
 
     /// The booru post a URL points at, if it's one of these boorus'.
     pub fn from_post_url(url: &str) -> Option<(Booru, String)> {
         let u = url::Url::parse(url).ok()?;
         let host = u.host_str()?.trim_start_matches("www.");
-        let b = ALL.into_iter().find(|b| b.host() == host)?;
-        let id = match b.family() {
-            Family::Danbooru | Family::E621 => {
-                let mut seg = u.path_segments()?;
-                (seg.next()? == "posts").then_some(())?;
-                seg.next()?.to_string()
-            }
-            Family::Gelbooru => u.query_pairs().find(|(k, _)| k == "id")?.1.into_owned(),
-            Family::Moebooru => {
-                let mut seg = u.path_segments()?;
-                (seg.next()? == "post" && seg.next()? == "show").then_some(())?;
-                seg.next()?.to_string()
-            }
+        let b = Booru::all()
+            .iter()
+            .copied()
+            .find(|b| b.host() == host || b.0.other_hosts.iter().any(|h| h == host))?;
+        let re = &CATALOG.families.get(&b.family())?.1;
+        let path = match u.query() {
+            Some(q) => format!("{}?{q}", u.path()),
+            None => u.path().to_string(),
         };
+        let id = re.captures(&path)?.get(1)?.as_str().to_string();
         (!id.is_empty() && id.chars().all(|c| c.is_ascii_digit())).then_some((b, id))
+    }
+
+    /// Booru rating → Hydrus `rating:` tag.
+    fn rating(self, r: &str) -> Option<String> {
+        self.fam().ratings.get(r).map(|r| format!("rating:{r}"))
     }
 }
 
@@ -166,7 +232,7 @@ pub struct BooruAccount {
     pub api_key: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BooruSettings {
     /// Look up downloaded files on the boorus that are on, in the background.
@@ -177,16 +243,6 @@ pub struct BooruSettings {
     pub sites: BTreeMap<String, BooruAccount>,
 }
 
-impl Default for BooruSettings {
-    fn default() -> Self {
-        BooruSettings {
-            lookup: false,
-            send_to_hydrus: false,
-            sites: BTreeMap::new(),
-        }
-    }
-}
-
 impl BooruSettings {
     pub fn account(&self, b: Booru) -> BooruAccount {
         self.sites.get(b.key()).cloned().unwrap_or_default()
@@ -194,7 +250,9 @@ impl BooruSettings {
 
     /// The boorus that are on (and have the account they need).
     pub fn active(&self) -> Vec<Booru> {
-        ALL.into_iter()
+        Booru::all()
+            .iter()
+            .copied()
             .filter(|&b| {
                 let a = self.account(b);
                 a.enabled && (!b.needs_account() || (!a.user.is_empty() && !a.api_key.is_empty()))
@@ -233,21 +291,32 @@ fn tag(ns: &str, t: &str) -> String {
     }
 }
 
-fn words<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
-    v.get(key).and_then(Value::as_str).unwrap_or("").split_whitespace()
+/// A tag of a kind (looked up in `map`); None when the map drops that kind.
+/// Kinds the map doesn't know stay unnamespaced.
+fn tag_of(map: &NsMap, kind: Option<&str>, t: &str) -> Option<String> {
+    match kind.and_then(|k| map.get(k)) {
+        Some(None) => None,
+        Some(Some(ns)) => Some(tag(ns, t)),
+        None => Some(tag("", t)),
+    }
 }
 
-fn rating(r: &str) -> Option<String> {
-    let r = match r {
-        "g" | "general" => "general",
-        "s" if false => "",
-        "s" | "safe" => "safe",
-        "sensitive" => "sensitive",
-        "q" | "questionable" => "questionable",
-        "e" | "explicit" => "explicit",
-        _ => return None,
+/// Tags with a namespace first (creator, series, character, …), then the
+/// rest, then the rating; the booru's own order within each.
+fn ordered(mut tags: Vec<String>) -> Vec<String> {
+    const RANK: [&str; 6] = ["creator", "series", "character", "species", "meta", "lore"];
+    let rank = |t: &String| match t.split_once(':') {
+        Some(("rating", _)) => RANK.len() + 1,
+        Some((ns, _)) => RANK.iter().position(|r| *r == ns).unwrap_or(RANK.len()),
+        None => RANK.len(),
     };
-    Some(format!("rating:{r}"))
+    tags.sort_by_key(rank);
+    tags.dedup();
+    tags
+}
+
+fn words<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
+    v.get(key).and_then(Value::as_str).unwrap_or("").split_whitespace()
 }
 
 fn id_of(v: &Value) -> Option<String> {
@@ -270,27 +339,25 @@ fn sources_of(s: Option<String>) -> Vec<String> {
     s.map(|s| s.split_whitespace().map(str::to_string).collect()).unwrap_or_default()
 }
 
+/// Tag name → its kind, read from a tag API or a post page.
+type Kinds = HashMap<String, String>;
+
 /// Danbooru: `[{id, md5, tag_string_artist, …, rating, source, file_url}]`.
 fn parse_danbooru(b: Booru, v: &Value) -> Option<BooruPost> {
     let p = v.as_array().and_then(|a| a.first()).unwrap_or(v);
     let id = id_of(p)?;
     let mut tags: Vec<String> = Vec::new();
-    for (key, ns) in [
-        ("tag_string_artist", "creator"),
-        ("tag_string_copyright", "series"),
-        ("tag_string_character", "character"),
-        ("tag_string_meta", "meta"),
-        ("tag_string_general", ""),
-    ] {
-        tags.extend(words(p, key).map(|t| tag(ns, t)));
+    for (field, ns) in &b.fam().tag_fields {
+        let Some(ns) = ns else { continue };
+        tags.extend(words(p, field).map(|t| tag(ns, t)));
     }
-    tags.extend(text(p, "rating").and_then(|r| rating(&r)));
+    tags.extend(text(p, "rating").and_then(|r| b.rating(&r)));
     Some(BooruPost {
         booru: b,
         url: b.post_url(&id),
         id,
         md5: text(p, "md5"),
-        tags,
+        tags: ordered(tags),
         sources: sources_of(text(p, "source")),
         file_url: text(p, "file_url"),
         width: int(p, "image_width"),
@@ -300,21 +367,20 @@ fn parse_danbooru(b: Booru, v: &Value) -> Option<BooruPost> {
 }
 
 /// Gelbooru 0.2: `{"post": [...]}` (gelbooru.com) or `[...]` (rule34.xxx,
-/// safebooru.org); an empty answer when nothing matches.
-fn parse_gelbooru(b: Booru, v: &Value, kinds: &HashMap<String, i64>) -> Option<BooruPost> {
+/// safebooru.org); an empty answer when nothing matches. `kinds` from the
+/// tag API (`tagTypes`) or, failing that, the post page (`pageTagTypes`).
+fn parse_gelbooru(b: Booru, v: &Value, kinds: &Kinds, map: &NsMap) -> Option<BooruPost> {
     let list = v.get("post").unwrap_or(v);
     let p = list.as_array().and_then(|a| a.first()).or_else(|| list.is_object().then_some(list))?;
     let id = id_of(p)?;
-    let mut tags: Vec<String> = words(p, "tags")
-        .map(|t| tag(gelbooru_ns(kinds.get(t)), t))
-        .collect();
-    tags.extend(text(p, "rating").and_then(|r| rating(&r)));
+    let mut tags: Vec<String> = words(p, "tags").filter_map(|t| tag_of(map, kinds.get(t).map(String::as_str), t)).collect();
+    tags.extend(text(p, "rating").and_then(|r| b.rating(&r)));
     Some(BooruPost {
         booru: b,
         url: b.post_url(&id),
         id,
         md5: text(p, "md5").or_else(|| text(p, "hash")),
-        tags,
+        tags: ordered(tags),
         sources: sources_of(text(p, "source")),
         file_url: text(p, "file_url"),
         width: int(p, "width"),
@@ -324,9 +390,9 @@ fn parse_gelbooru(b: Booru, v: &Value, kinds: &HashMap<String, i64>) -> Option<B
 }
 
 /// e621: `{"posts": [{id, file: {md5, url, width, height}, tags: {artist: [], …}}]}`,
-/// or the newer `[{id, files: {meta: {md5}, original: {url, width, height}}, tags: [..]}]`
-/// whose flat tags get their kinds from the tag API.
-fn parse_e621(b: Booru, v: &Value, kinds: &HashMap<String, i64>) -> Option<BooruPost> {
+/// or the newer `[{id, files: {meta: {md5}, original: {url, width, height}}, tags}]`
+/// with tags grouped (`mode=extended`) or flat (kinds from the tag API).
+fn parse_e621(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
     let p = v
         .get("posts")
         .unwrap_or(v)
@@ -335,36 +401,23 @@ fn parse_e621(b: Booru, v: &Value, kinds: &HashMap<String, i64>) -> Option<Booru
         .or_else(|| v.get("post"))
         .or_else(|| v.is_object().then_some(v).filter(|o| o.get("id").is_some()))?;
     let id = id_of(p)?;
+    let fam = b.fam();
     let t = p.get("tags");
     let mut tags = Vec::new();
     if let Some(flat) = t.and_then(Value::as_array) {
-        tags.extend(flat.iter().filter_map(Value::as_str).map(|x| {
-            let ns = match kinds.get(x) {
-                Some(1) => "creator",
-                Some(3) => "series",
-                Some(4) => "character",
-                Some(5) => "species",
-                Some(7) => "meta",
-                Some(8) => "lore",
-                _ => "",
-            };
-            tag(ns, x)
-        }));
-    } else {
-        for (key, ns) in [
-            ("artist", "creator"),
-            ("copyright", "series"),
-            ("character", "character"),
-            ("species", "species"),
-            ("meta", "meta"),
-            ("lore", "lore"),
-            ("general", ""),
-        ] {
-            let list = t.and_then(|t| t.get(key)).and_then(Value::as_array);
-            tags.extend(list.into_iter().flatten().filter_map(Value::as_str).map(|x| tag(ns, x)));
+        tags.extend(
+            flat.iter()
+                .filter_map(Value::as_str)
+                .filter_map(|x| tag_of(&fam.tag_categories, kinds.get(x).map(String::as_str), x)),
+        );
+    } else if let Some(groups) = t.and_then(Value::as_object) {
+        for (group, list) in groups {
+            for x in list.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                tags.extend(tag_of(&fam.tag_groups, Some(group), x));
+            }
         }
     }
-    tags.extend(text(p, "rating").and_then(|r| rating(&r)));
+    tags.extend(text(p, "rating").and_then(|r| b.rating(&r)));
     let files = p.get("files");
     let file = p.get("file").or_else(|| files.and_then(|f| f.get("original")));
     let md5 = p
@@ -376,7 +429,7 @@ fn parse_e621(b: Booru, v: &Value, kinds: &HashMap<String, i64>) -> Option<Booru
         url: b.post_url(&id),
         id,
         md5,
-        tags,
+        tags: ordered(tags),
         sources: p
             .get("sources")
             .and_then(Value::as_array)
@@ -389,18 +442,20 @@ fn parse_e621(b: Booru, v: &Value, kinds: &HashMap<String, i64>) -> Option<Booru
     })
 }
 
-/// Moebooru: `[{id, md5, tags, rating, source, file_url, width, height}]`.
-fn parse_moebooru(b: Booru, v: &Value, kinds: &HashMap<String, i64>) -> Option<BooruPost> {
+/// Moebooru: `[{id, md5, tags, rating, source, file_url, width, height}]`;
+/// `kinds` from the post page.
+fn parse_moebooru(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
     let p = v.as_array().and_then(|a| a.first())?;
     let id = id_of(p)?;
-    let mut tags: Vec<String> = words(p, "tags").map(|t| tag(gelbooru_ns(kinds.get(t)), t)).collect();
-    tags.extend(text(p, "rating").and_then(|r| rating(&r)));
+    let map = &b.fam().page_tag_types;
+    let mut tags: Vec<String> = words(p, "tags").filter_map(|t| tag_of(map, kinds.get(t).map(String::as_str), t)).collect();
+    tags.extend(text(p, "rating").and_then(|r| b.rating(&r)));
     Some(BooruPost {
         booru: b,
         url: b.post_url(&id),
         id,
         md5: text(p, "md5"),
-        tags,
+        tags: ordered(tags),
         sources: sources_of(text(p, "source")),
         file_url: text(p, "file_url"),
         width: int(p, "width"),
@@ -515,38 +570,20 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
     serde_json::from_str(body).map_err(|_| Error::other(format!("{} didn't answer with JSON", b.host())))
 }
 
-/// Gelbooru's tag kinds: 1 artist, 3 copyright, 4 character, 5 meta.
-fn gelbooru_ns(kind: Option<&i64>) -> &'static str {
-    match kind {
-        Some(1) => "creator",
-        Some(3) => "series",
-        Some(4) => "character",
-        Some(5) => "meta",
-        _ => "",
-    }
-}
-
 /// The tags' kinds from a post page's tag list (`<li class="tag-type-artist">
-/// … <a href="…tags=name">`), as Gelbooru's numbers.
-fn html_tag_kinds(html: &str) -> HashMap<String, i64> {
+/// … <a href="…tags=name">`), the way gallery-dl reads them.
+fn html_tag_kinds(html: &str) -> Kinds {
     static LI: Lazy<regex::Regex> =
-        Lazy::new(|| regex::Regex::new(r#"class="tag-type-(\w+)[^"]*"[\s\S]*?[?&;]tags=([^"&]+)""#).unwrap());
+        Lazy::new(|| regex::Regex::new(r#"class="tag-type-([^"' ]+)[^"]*"[\s\S]*?[?&;]tags=([^"'&+]+)""#).unwrap());
     let mut out = HashMap::new();
     for c in LI.captures_iter(html) {
-        let kind = match &c[1] {
-            "artist" | "circle" => 1,
-            "copyright" => 3,
-            "character" => 4,
-            "metadata" | "meta" | "faults" => 5,
-            _ => 0,
-        };
-        let name = urlencoding::decode(&c[2].replace('+', " ")).map(|n| n.into_owned()).unwrap_or_else(|_| c[2].to_string());
-        out.insert(name.replace("&amp;", "&").replace("&#039;", "'").replace("&quot;", "\""), kind);
+        let name = urlencoding::decode(&c[2]).map(|n| n.into_owned()).unwrap_or_else(|_| c[2].to_string());
+        out.insert(name.replace("&amp;", "&").replace("&#039;", "'").replace("&quot;", "\""), c[1].to_string());
     }
     out
 }
 
-async fn page_tag_kinds(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str) -> HashMap<String, i64> {
+async fn page_tag_kinds(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str) -> Kinds {
     match get(http, b, acct, url, &[]).await {
         Ok(Value::String(html)) => html_tag_kinds(&html),
         _ => HashMap::new(),
@@ -554,7 +591,7 @@ async fn page_tag_kinds(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
 }
 
 /// `<tag type="1" name="x" …/>` from a Gelbooru tag API's XML answer.
-fn xml_tag_kinds(xml: &str) -> HashMap<String, i64> {
+fn xml_tag_kinds(xml: &str) -> Kinds {
     static TAG: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r"<tag\s[^>]*>").unwrap());
     static ATTR: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"(\w+)="([^"]*)""#).unwrap());
     let mut out = HashMap::new();
@@ -563,7 +600,7 @@ fn xml_tag_kinds(xml: &str) -> HashMap<String, i64> {
         for c in ATTR.captures_iter(t.as_str()) {
             match &c[1] {
                 "name" => name = Some(c[2].replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">")),
-                "type" => kind = c[2].parse().ok(),
+                "type" => kind = Some(c[2].to_string()),
                 _ => {}
             }
         }
@@ -578,30 +615,32 @@ fn xml_tag_kinds(xml: &str) -> HashMap<String, i64> {
 pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount, md5: &str) -> Result<Option<BooruPost>> {
     let md5 = md5.to_ascii_lowercase();
     let base = b.api_base();
+    let by_md5 = || vec![("tags", format!("md5:{md5}")), ("limit", "1".to_string())];
     Ok(match b.family() {
         Family::Danbooru => {
-            let v = get(http, b, acct, &format!("{base}/posts.json"), &[("tags", format!("md5:{md5}")), ("limit", "1".into())]).await?;
+            let v = get(http, b, acct, &format!("{base}/posts.json"), &by_md5()).await?;
             parse_danbooru(b, &v)
         }
         Family::E621 => {
-            let v = get(http, b, acct, &format!("{base}/posts.json"), &[("tags", format!("md5:{md5}")), ("limit", "1".into())]).await?;
+            let mut q = by_md5();
+            q.push(("mode", "extended".into()));
+            let v = get(http, b, acct, &format!("{base}/posts.json"), &q).await?;
             let Some(found) = parse_e621(b, &v, &HashMap::new()) else {
                 return Ok(None);
             };
-            // Newer answers list the tags flat; their kinds come from the tag API.
+            // Flat tags (no `mode=extended`): their kinds come from the tag API.
             let p = v.get("posts").unwrap_or(&v).as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::Null);
-            let flat: Vec<String> = p
-                .get("tags")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                .unwrap_or_default();
+            let Some(flat) = p.get("tags").and_then(Value::as_array) else {
+                return Ok(Some(found));
+            };
+            let flat: Vec<String> = flat.iter().filter_map(Value::as_str).map(str::to_string).collect();
             let mut kinds = HashMap::new();
             for chunk in flat.chunks(100) {
                 let q = [("search[name]", chunk.join(",")), ("limit", "320".to_string())];
                 let Ok(t) = get(http, b, acct, &format!("{base}/tags.json"), &q).await else { break };
                 for x in t.as_array().into_iter().flatten() {
                     if let (Some(n), Some(k)) = (text(x, "name"), int(x, "category")) {
-                        kinds.insert(n, k);
+                        kinds.insert(n, k.to_string());
                     }
                 }
             }
@@ -612,7 +651,7 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
             }
         }
         Family::Moebooru => {
-            let v = get(http, b, acct, &format!("{base}/post.json"), &[("tags", format!("md5:{md5}")), ("limit", "1".into())]).await?;
+            let v = get(http, b, acct, &format!("{base}/post.json"), &by_md5()).await?;
             let Some(found) = parse_moebooru(b, &v, &HashMap::new()) else {
                 return Ok(None);
             };
@@ -634,10 +673,10 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
                 ]
             };
             let mut q = dapi("post");
-            q.push(("tags", format!("md5:{md5}")));
-            q.push(("limit", "1".into()));
+            q.extend(by_md5());
             let v = get(http, b, acct, &format!("{base}/index.php"), &q).await?;
-            let Some(found) = parse_gelbooru(b, &v, &HashMap::new()) else {
+            let fam = b.fam();
+            let Some(found) = parse_gelbooru(b, &v, &HashMap::new(), &fam.tag_types) else {
                 return Ok(None);
             };
             // The tags' kinds (artist, character, …) come from the tag API.
@@ -647,31 +686,34 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
             )
             .map(str::to_string)
             .collect();
+            if names.is_empty() {
+                return Ok(Some(found));
+            }
             let mut kinds = HashMap::new();
-            if !names.is_empty() {
-                let mut q = dapi("tag");
-                q.push(("names", names.join(" ")));
-                q.push(("limit", names.len().to_string()));
-                if let Ok(t) = get(http, b, acct, &format!("{base}/index.php"), &q).await {
-                    for x in t.get("tag").and_then(Value::as_array).into_iter().flatten() {
-                        if let (Some(n), Some(k)) = (text(x, "name"), int(x, "type")) {
-                            kinds.insert(n, k);
-                        }
-                    }
-                    // Some (safebooru.org) answer the tag API in XML only.
-                    if let Some(xml) = t.as_str() {
-                        kinds.extend(xml_tag_kinds(xml));
+            let mut q = dapi("tag");
+            q.push(("names", names.join(" ")));
+            q.push(("limit", names.len().to_string()));
+            if let Ok(t) = get(http, b, acct, &format!("{base}/index.php"), &q).await {
+                for x in t.get("tag").and_then(Value::as_array).into_iter().flatten() {
+                    if let (Some(n), Some(k)) = (text(x, "name"), int(x, "type")) {
+                        kinds.insert(n, k.to_string());
                     }
                 }
+                // Some (safebooru.org) answer the tag API in XML only.
+                if let Some(xml) = t.as_str() {
+                    kinds.extend(xml_tag_kinds(xml));
+                }
             }
-            // safebooru.org ignores the names asked for: read the post page.
-            if !names.iter().any(|n| kinds.contains_key(n)) {
-                kinds = page_tag_kinds(http, b, acct, &found.url).await;
-            }
-            if kinds.is_empty() {
-                Some(found)
+            if names.iter().any(|n| kinds.contains_key(n)) {
+                parse_gelbooru(b, &v, &kinds, &fam.tag_types)
             } else {
-                parse_gelbooru(b, &v, &kinds)
+                // safebooru.org ignores the names asked for: read the post page.
+                let kinds = page_tag_kinds(http, b, acct, &found.url).await;
+                if kinds.is_empty() {
+                    Some(found)
+                } else {
+                    parse_gelbooru(b, &v, &kinds, &fam.page_tag_types)
+                }
             }
         }
     })
@@ -1033,7 +1075,7 @@ impl Core {
                     }
                 }
             }
-            posts.sort_by_key(|p| ALL.iter().position(|b| *b == p.booru));
+            posts.sort_by_key(|p| Booru::all().iter().position(|b| *b == p.booru));
             out.push(FileBoorus { library_id, url, md5, posts, not_found });
         }
         Ok(out)
@@ -1057,7 +1099,7 @@ impl Core {
             found,
             per_booru: per,
             waiting,
-            resting: ALL.into_iter().filter(|b| resting(*b)).collect(),
+            resting: Booru::all().iter().copied().filter(|b| resting(*b)).collect(),
         })
     }
 
@@ -1092,7 +1134,7 @@ pub fn spawn(core: Arc<Core>) {
                     Err(e) => log::warn!("boorus: {e}"),
                 }
             }
-            let wait = if more && !ALL.iter().all(|b| resting(*b)) { 5 } else { 30 * 60 };
+            let wait = if more && !Booru::all().iter().all(|b| resting(*b)) { 5 } else { 30 * 60 };
             let _ = tokio::time::timeout(Duration::from_secs(wait), WAKE.notified()).await;
         }
     });
@@ -1103,82 +1145,111 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn b(key: &str) -> Booru {
+        Booru::parse(key).unwrap()
+    }
+
+    fn kinds(pairs: &[(&str, &str)]) -> Kinds {
+        pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    /// data/boorus.json loads, every booru's family exists, keys are unique,
+    /// and each booru's post URLs are recognized as its own.
+    #[test]
+    fn catalog_is_sound() {
+        let all = Booru::all();
+        assert!(all.len() >= 9);
+        let mut keys: Vec<&str> = all.iter().map(|b| b.key()).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), all.len(), "duplicate booru keys");
+        for &x in all {
+            assert!(CATALOG.families.contains_key(&x.family()), "{x:?}: no such family");
+            assert!(x.def().pace_ms >= 500, "{x:?}: pace too fast");
+            assert!(!x.fam().ratings.is_empty(), "{x:?}: no ratings");
+            assert_eq!(Booru::from_post_url(&x.post_url("31")), Some((x, "31".into())), "{x:?}");
+            assert_eq!(serde_json::to_string(&x).unwrap(), format!("\"{}\"", x.key()));
+        }
+    }
+
     #[test]
     fn post_urls_are_recognized() {
-        assert_eq!(Booru::from_post_url("https://danbooru.donmai.us/posts/123?q=x"), Some((Booru::Danbooru, "123".into())));
-        assert_eq!(Booru::from_post_url("https://gelbooru.com/index.php?page=post&s=view&id=55"), Some((Booru::Gelbooru, "55".into())));
-        assert_eq!(Booru::from_post_url("https://rule34.xxx/index.php?page=post&s=view&id=9"), Some((Booru::Rule34, "9".into())));
-        assert_eq!(Booru::from_post_url("https://e621.net/posts/77"), Some((Booru::E621, "77".into())));
-        assert_eq!(Booru::from_post_url("https://yande.re/post/show/42"), Some((Booru::Yandere, "42".into())));
+        assert_eq!(Booru::from_post_url("https://danbooru.donmai.us/posts/123?q=x"), Some((b("danbooru"), "123".into())));
+        assert_eq!(Booru::from_post_url("https://gelbooru.com/index.php?page=post&s=view&id=55"), Some((b("gelbooru"), "55".into())));
+        assert_eq!(Booru::from_post_url("https://rule34.xxx/index.php?page=post&s=view&id=9"), Some((b("rule34"), "9".into())));
+        assert_eq!(Booru::from_post_url("https://e621.net/posts/77"), Some((b("e621"), "77".into())));
+        assert_eq!(Booru::from_post_url("https://yande.re/post/show/42"), Some((b("yandere"), "42".into())));
+        assert_eq!(Booru::from_post_url("https://konachan.net/post/show/4"), Some((b("konachan"), "4".into())));
         assert_eq!(Booru::from_post_url("https://danbooru.donmai.us/posts?tags=x"), None);
         assert_eq!(Booru::from_post_url("https://kemono.cr/patreon/user/1/post/2"), None);
-        for b in ALL {
-            assert_eq!(Booru::from_post_url(&b.post_url("31")), Some((b, "31".into())));
-        }
     }
 
     #[test]
     fn answers_become_posts() {
         let d = parse_danbooru(
-            Booru::Danbooru,
+            b("danbooru"),
             &json!([{"id": 5, "md5": "ab", "tag_string_artist": "some_artist", "tag_string_character": "a_b",
                      "tag_string_copyright": "series_x", "tag_string_general": "1girl long_hair", "tag_string_meta": "highres",
-                     "rating": "q", "source": "https://patreon.com/posts/1", "file_url": "https://cdn/x.png",
+                     "rating": "s", "source": "https://patreon.com/posts/1", "file_url": "https://cdn/x.png",
                      "image_width": 100, "image_height": 50}]),
         )
         .unwrap();
         assert_eq!(d.url, "https://danbooru.donmai.us/posts/5");
+        // Danbooru's "s" is sensitive, not safe.
         assert_eq!(
             d.tags,
-            vec!["creator:some artist", "series:series x", "character:a b", "meta:highres", "1girl", "long hair", "rating:questionable"]
+            vec!["creator:some artist", "series:series x", "character:a b", "meta:highres", "1girl", "long hair", "rating:sensitive"]
         );
-        assert!(parse_danbooru(Booru::Danbooru, &json!([])).is_none());
+        assert!(parse_danbooru(b("danbooru"), &json!([])).is_none());
 
-        let mut kinds = HashMap::new();
-        kinds.insert("the_artist".to_string(), 1);
-        let g = parse_gelbooru(
-            Booru::Gelbooru,
-            &json!({"@attributes": {"count": 1}, "post": [{"id": 9, "md5": "ab", "tags": "the_artist cat", "rating": "general", "source": ""}]}),
-            &kinds,
+        let g = b("gelbooru");
+        let k = kinds(&[("the_artist", "1"), ("odd", "6")]);
+        let p = parse_gelbooru(
+            g,
+            &json!({"@attributes": {"count": 1}, "post": [{"id": 9, "md5": "ab", "tags": "cat the_artist odd", "rating": "general", "source": ""}]}),
+            &k,
+            &g.fam().tag_types,
         )
         .unwrap();
-        assert_eq!(g.tags, vec!["creator:the artist", "cat", "rating:general"]);
-        assert!(parse_gelbooru(Booru::Gelbooru, &json!({"@attributes": {"count": 0}}), &kinds).is_none());
-        let r = parse_gelbooru(Booru::Rule34, &json!([{"id": "3", "hash": "cd", "tags": " x y ", "rating": "explicit"}]), &kinds).unwrap();
+        assert_eq!(p.tags, vec!["creator:the artist", "cat", "odd", "rating:general"]);
+        assert!(parse_gelbooru(g, &json!({"@attributes": {"count": 0}}), &k, &g.fam().tag_types).is_none());
+        let r34 = b("rule34");
+        let r = parse_gelbooru(r34, &json!([{"id": "3", "hash": "cd", "tags": " x y ", "rating": "explicit"}]), &k, &g.fam().tag_types).unwrap();
         assert_eq!((r.id.as_str(), r.md5.as_deref()), ("3", Some("cd")));
-        assert!(parse_gelbooru(Booru::Rule34, &Value::Null, &kinds).is_none());
+        assert!(parse_gelbooru(r34, &Value::Null, &k, &g.fam().tag_types).is_none());
+        let page = kinds(&[("z", "copyright")]);
+        let s = parse_gelbooru(b("safebooruorg"), &json!([{"id": 1, "tags": "a z"}]), &page, &g.fam().page_tag_types).unwrap();
+        assert_eq!(s.tags, vec!["series:z", "a"]);
 
+        let e6 = b("e621");
         let e = parse_e621(
-            Booru::E621,
-            &json!({"posts": [{"id": 1, "file": {"md5": "ef", "url": "https://u", "width": 1, "height": 2},
-                    "tags": {"artist": ["an_artist"], "species": ["fox"], "general": ["solo"]}, "rating": "s", "sources": ["https://x"]}]}),
+            e6,
+            &json!([{"id": 1, "files": {"meta": {"md5": "ef"}, "original": {"url": "https://u", "width": 1, "height": 2}},
+                    "tags": {"general": ["solo"], "artist": ["an_artist"], "contributor": ["helper"], "species": ["fox"]},
+                    "rating": "s", "sources": ["https://x"]}]),
             &HashMap::new(),
         )
         .unwrap();
         assert_eq!(e.tags, vec!["creator:an artist", "species:fox", "solo", "rating:safe"]);
-        assert!(parse_e621(Booru::E621, &json!({"posts": []}), &HashMap::new()).is_none());
-        let kinds = HashMap::from([("an_artist".to_string(), 1), ("fox".to_string(), 5)]);
-        let n = parse_e621(
-            Booru::E621,
-            &json!([{"id": 2, "files": {"meta": {"md5": "ab"}, "original": {"url": "https://o", "width": 3, "height": 4}},
-                    "tags": ["an_artist", "fox", "solo"], "rating": "e"}]),
-            &kinds,
-        )
-        .unwrap();
+        assert_eq!((e.md5.as_deref(), e.width), (Some("ef"), Some(1)));
+        assert!(parse_e621(e6, &json!({"posts": []}), &HashMap::new()).is_none());
+        let old = parse_e621(e6, &json!({"posts": [{"id": 3, "file": {"md5": "aa", "url": "https://o"}, "tags": {"artist": ["x"]}}]}), &HashMap::new()).unwrap();
+        assert_eq!((old.tags.as_slice(), old.md5.as_deref()), (&["creator:x".to_string()][..], Some("aa")));
+        let n = parse_e621(e6, &json!([{"id": 2, "tags": ["an_artist", "fox", "solo"], "rating": "e"}]), &kinds(&[("an_artist", "1"), ("fox", "5")])).unwrap();
         assert_eq!(n.tags, vec!["creator:an artist", "species:fox", "solo", "rating:explicit"]);
-        assert_eq!((n.md5.as_deref(), n.width), (Some("ab"), Some(3)));
 
         let x = xml_tag_kinds(r#"<tags><tag type="1" count="1" name="shin_inoh" id="437"/><tag type="4" name="a&amp;b"/></tags>"#);
-        assert_eq!((x["shin_inoh"], x["a&b"]), (1, 4));
+        assert_eq!((x["shin_inoh"].as_str(), x["a&b"].as_str()), ("1", "4"));
 
-        let m = parse_moebooru(Booru::Yandere, &json!([{"id": 8, "md5": "aa", "tags": "a b", "rating": "s"}]), &HashMap::new()).unwrap();
         let h = html_tag_kinds(
             r#"<li class="tag-type-artist"><a href="/artist/show?name=a">?</a> <a href="/post?tags=a_%28x%29">a (x)</a></li>
                <li class="tag-type-copyright tag"><a href="index.php?page=wiki&s=list&search=z">?</a>
                <a href="index.php?page=post&amp;s=list&amp;tags=z">z</a></li><li class="tag-type-general"><a href="/post?tags=b">b</a>"#,
         );
-        assert_eq!((h["a_(x)"], h["z"], h["b"]), (1, 3, 0));
+        assert_eq!((h["a_(x)"].as_str(), h["z"].as_str(), h["b"].as_str()), ("artist", "copyright", "general"));
+        let m = parse_moebooru(b("yandere"), &json!([{"id": 8, "md5": "aa", "tags": "b a_(x)", "rating": "s"}]), &h).unwrap();
         assert_eq!(m.url, "https://yande.re/post/show/8");
+        assert_eq!(m.tags, vec!["creator:a (x)", "b", "rating:safe"]);
     }
 
     #[test]

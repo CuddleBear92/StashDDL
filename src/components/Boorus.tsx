@@ -4,33 +4,13 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type BooruAccount, type BooruKey, type BooruPost, type Settings, type SiteId } from "../lib/api";
 import { notify } from "./Toasts";
 
-export const BOORUS: { key: BooruKey; label: string; host: string; needsAccount?: boolean; userLabel: string; keyHelp: string }[] = [
-  { key: "danbooru", label: "Danbooru", host: "danbooru.donmai.us", userLabel: "User name", keyHelp: "My Account → API Key" },
-  { key: "safebooru", label: "Safebooru (Danbooru)", host: "safebooru.donmai.us", userLabel: "User name", keyHelp: "My Account → API Key" },
-  {
-    key: "gelbooru",
-    label: "Gelbooru",
-    host: "gelbooru.com",
-    needsAccount: true,
-    userLabel: "User id",
-    keyHelp: "Account → Options → API Access Credentials",
-  },
-  {
-    key: "rule34",
-    label: "Rule34.xxx",
-    host: "rule34.xxx",
-    needsAccount: true,
-    userLabel: "User id",
-    keyHelp: "My Account → Options → API Access Credentials",
-  },
-  { key: "safebooruorg", label: "Safebooru.org", host: "safebooru.org", userLabel: "User id", keyHelp: "Options → API Access" },
-  { key: "e621", label: "e621", host: "e621.net", userLabel: "User name", keyHelp: "Account → Manage API Access" },
-  { key: "e926", label: "e926", host: "e926.net", userLabel: "User name", keyHelp: "Account → Manage API Access" },
-  { key: "yandere", label: "Yande.re", host: "yande.re", userLabel: "User name", keyHelp: "not used" },
-  { key: "konachan", label: "Konachan", host: "konachan.com", userLabel: "User name", keyHelp: "not used" },
-];
-
-export const BOORU_LABELS = Object.fromEntries(BOORUS.map((b) => [b.key, b.label])) as Record<BooruKey, string>;
+/** The boorus StashDDL knows (src-tauri/data/boorus.json) and their names. */
+export function useBoorus() {
+  const q = useQuery({ queryKey: ["booruSites"], queryFn: api.booruSites, staleTime: Infinity });
+  const sites = q.data ?? [];
+  const label = (k: BooruKey) => sites.find((b) => b.key === k)?.label ?? k;
+  return { sites, label };
+}
 
 const NO_ACCOUNT: BooruAccount = { enabled: false, user: "", apiKey: "" };
 
@@ -40,6 +20,7 @@ type Set = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
   const qc = useQueryClient();
   const b = s.boorus;
+  const { sites, label } = useBoorus();
   const stats = useQuery({ queryKey: ["booruStats"], queryFn: api.booruStats, refetchInterval: 15_000 });
   const setB = (v: Partial<Settings["boorus"]>) => set("boorus", { ...b, ...v });
   const setAcct = (k: BooruKey, v: Partial<BooruAccount>) =>
@@ -75,7 +56,7 @@ export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
           <div className="small muted">
             {st.checked} file{st.checked === 1 ? "" : "s"} looked up, {st.found} found
             {st.waiting > 0 && `, ${st.waiting} waiting`}
-            {st.resting.length > 0 && ` · resting: ${st.resting.map((k) => BOORU_LABELS[k]).join(", ")}`}
+            {st.resting.length > 0 && ` · resting: ${st.resting.map((k) => label(k)).join(", ")}`}
           </div>
         )}
         <div className="row gap">
@@ -96,7 +77,7 @@ export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
           allow more requests. The API key is not your password: get it from the booru's account page.
         </p>
         <div className="booru-list">
-          {BOORUS.map((x) => {
+          {sites.map((x) => {
             const a = { ...NO_ACCOUNT, ...b.sites[x.key] };
             const counts = st?.perBooru[x.key];
             const missing = x.needsAccount && a.enabled && (!a.user || !a.apiKey);
@@ -107,17 +88,17 @@ export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
                   {x.label}
                   <span className="muted small"> {x.host}</span>
                 </label>
-                {a.enabled && x.key !== "yandere" && x.key !== "konachan" && (
+                {a.enabled && !x.noAccount && (
                   <div className="row gap wrap">
                     <input
-                      placeholder={x.userLabel + (x.needsAccount ? "" : " (optional)")}
+                      placeholder={(x.userLabel ?? "User name") + (x.needsAccount ? "" : " (optional)")}
                       value={a.user}
                       onChange={(e) => setAcct(x.key, { user: e.target.value.trim() })}
                     />
                     <input
                       type="password"
                       placeholder={"API key" + (x.needsAccount ? "" : " (optional)")}
-                      title={x.keyHelp}
+                      title={x.keyHelp ?? undefined}
                       value={a.apiKey}
                       onChange={(e) => setAcct(x.key, { apiKey: e.target.value.trim() })}
                     />
@@ -174,6 +155,7 @@ export function PostBoorus({
   names: Map<number, string>;
 }) {
   const qc = useQueryClient();
+  const { label } = useBoorus();
   const r = { siteId: post.site, service: post.service, creatorId: post.creatorId };
   const key = ["postBoorus", post.site, post.service, post.creatorId, post.postId];
   const q = useQuery({ queryKey: key, queryFn: () => api.postBoorus(r, post.postId) });
@@ -209,7 +191,7 @@ export function PostBoorus({
           {f.posts.map((p) => (
             <div key={p.booru + p.id} className="post-boorus-post">
               <button className="link" onClick={() => openUrl(p.url)} title={p.url}>
-                {BOORU_LABELS[p.booru]} #{p.id}
+                {label(p.booru)} #{p.id}
               </button>
               {p.width && p.height && (
                 <span className="muted small">

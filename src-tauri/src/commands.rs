@@ -1245,6 +1245,12 @@ pub async fn build_status(
     Ok(crate::ci::status(&core.http, &current).await)
 }
 
+/// The boorus StashDDL knows (data/boorus.json), in its order.
+#[tauri::command]
+pub fn booru_sites() -> Vec<&'static crate::boorus::BooruDef> {
+    crate::boorus::Booru::all().iter().map(|b| b.def()).collect()
+}
+
 /// The test channel of this build (None for releases).
 #[tauri::command]
 pub fn build_channel() -> Option<&'static str> {

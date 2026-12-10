@@ -1,0 +1,181 @@
+{
+  "_about": [
+    "The boorus StashDDL looks files up on, read by src-tauri/src/boorus.rs and built into the app. How-to: docs/BOORUS.md.",
+    "A booru of a known API family (danbooru, gelbooru, e621, moebooru) is added with one entry under 'boorus'.",
+    "A new API family needs code in boorus.rs (lookup_md5 and a parser). After any change, run:",
+    "  cargo test --lib boorus            (this file is checked: families, patterns, keys)",
+    "  cargo test --lib booru_md5_lookups -- --ignored --nocapture   (asks the real boorus)",
+    "Keys are stored in the database and settings: never rename one, add a new one instead.",
+    "Tag namespaces map a booru's tag kind to a Hydrus namespace; '' keeps the tag unnamespaced, null drops it."
+  ],
+  "basedOn": {
+    "galleryDl": "1.32.22",
+    "checked": "2026-12-10",
+    "extractors": [
+      "gallery_dl/extractor/danbooru.py",
+      "gallery_dl/extractor/gelbooru.py",
+      "gallery_dl/extractor/gelbooru_v02.py",
+      "gallery_dl/extractor/e621.py",
+      "gallery_dl/extractor/moebooru.py"
+    ],
+    "notes": "StashDDL's code is its own (Rust); these gallery-dl files were the reference for the API calls, auth, tag kinds and post pages. Compare against a newer gallery-dl when a booru breaks."
+  },
+  "families": {
+    "danbooru": {
+      "about": "Danbooru 2: /posts.json?tags=md5:X; tags come grouped (tag_string_artist, …). Auth: login + api_key.",
+      "postUrl": "https://{host}/posts/{id}",
+      "postPath": "^/posts/(\\d+)",
+      "tagFields": {
+        "tag_string_artist": "creator",
+        "tag_string_copyright": "series",
+        "tag_string_character": "character",
+        "tag_string_meta": "meta",
+        "tag_string_general": ""
+      },
+      "ratings": { "g": "general", "s": "sensitive", "q": "questionable", "e": "explicit" }
+    },
+    "gelbooru": {
+      "about": "Gelbooru 0.2: index.php?page=dapi&s=post&q=index&json=1&tags=md5:X. Tag kinds from the tag API (s=tag&names=…), else the post page. Auth: user_id + api_key.",
+      "postUrl": "https://{host}/index.php?page=post&s=view&id={id}",
+      "postPath": "^/index\\.php\\?(?:[^#]*&)?id=(\\d+)",
+      "tagTypes": { "1": "creator", "3": "series", "4": "character", "5": "meta" },
+      "pageTagTypes": {
+        "artist": "creator",
+        "copyright": "series",
+        "character": "character",
+        "metadata": "meta",
+        "meta": "meta",
+        "general": ""
+      },
+      "ratings": {
+        "general": "general",
+        "safe": "safe",
+        "sensitive": "sensitive",
+        "questionable": "questionable",
+        "explicit": "explicit",
+        "s": "safe",
+        "q": "questionable",
+        "e": "explicit"
+      }
+    },
+    "e621": {
+      "about": "e621: /posts.json?tags=md5:X&mode=extended (tags grouped by kind, as gallery-dl asks). Needs a User-Agent naming the app and user. Auth: HTTP basic, user name + API key.",
+      "postUrl": "https://{host}/posts/{id}",
+      "postPath": "^/posts/(\\d+)",
+      "tagGroups": {
+        "artist": "creator",
+        "copyright": "series",
+        "character": "character",
+        "species": "species",
+        "meta": "meta",
+        "lore": "lore",
+        "general": "",
+        "contributor": null,
+        "invalid": null
+      },
+      "tagCategories": { "0": "", "1": "creator", "3": "series", "4": "character", "5": "species", "6": null, "7": "meta", "8": "lore" },
+      "ratings": { "s": "safe", "q": "questionable", "e": "explicit" }
+    },
+    "moebooru": {
+      "about": "Moebooru: /post.json?tags=md5:X. The API leaves out tag kinds: they come from the post page.",
+      "postUrl": "https://{host}/post/show/{id}",
+      "postPath": "^/post/show/(\\d+)",
+      "pageTagTypes": {
+        "artist": "creator",
+        "circle": "creator",
+        "copyright": "series",
+        "character": "character",
+        "style": "meta",
+        "faults": "meta",
+        "general": ""
+      },
+      "ratings": { "s": "safe", "q": "questionable", "e": "explicit" }
+    }
+  },
+  "boorus": [
+    {
+      "key": "danbooru",
+      "label": "Danbooru",
+      "family": "danbooru",
+      "host": "danbooru.donmai.us",
+      "otherHosts": ["hijiribe.donmai.us", "sonohara.donmai.us", "donmai.moe"],
+      "paceMs": 1000,
+      "userLabel": "User name",
+      "keyHelp": "My Account → API Key"
+    },
+    {
+      "key": "safebooru",
+      "label": "Safebooru (Danbooru)",
+      "family": "danbooru",
+      "host": "safebooru.donmai.us",
+      "paceMs": 1000,
+      "userLabel": "User name",
+      "keyHelp": "My Account → API Key"
+    },
+    {
+      "key": "gelbooru",
+      "label": "Gelbooru",
+      "family": "gelbooru",
+      "host": "gelbooru.com",
+      "paceMs": 1500,
+      "needsAccount": true,
+      "userLabel": "User id",
+      "keyHelp": "Account → Options → API Access Credentials"
+    },
+    {
+      "key": "rule34",
+      "label": "Rule34.xxx",
+      "family": "gelbooru",
+      "host": "rule34.xxx",
+      "api": "https://api.rule34.xxx",
+      "paceMs": 1500,
+      "needsAccount": true,
+      "userLabel": "User id",
+      "keyHelp": "My Account → Options → API Access Credentials"
+    },
+    {
+      "key": "safebooruorg",
+      "label": "Safebooru.org",
+      "family": "gelbooru",
+      "host": "safebooru.org",
+      "paceMs": 1500,
+      "userLabel": "User id",
+      "keyHelp": "Options → API Access"
+    },
+    {
+      "key": "e621",
+      "label": "e621",
+      "family": "e621",
+      "host": "e621.net",
+      "paceMs": 1100,
+      "userLabel": "User name",
+      "keyHelp": "Account → Manage API Access"
+    },
+    {
+      "key": "e926",
+      "label": "e926",
+      "family": "e621",
+      "host": "e926.net",
+      "paceMs": 1100,
+      "userLabel": "User name",
+      "keyHelp": "Account → Manage API Access"
+    },
+    {
+      "key": "yandere",
+      "label": "Yande.re",
+      "family": "moebooru",
+      "host": "yande.re",
+      "paceMs": 2000,
+      "noAccount": true
+    },
+    {
+      "key": "konachan",
+      "label": "Konachan",
+      "family": "moebooru",
+      "host": "konachan.com",
+      "otherHosts": ["konachan.net"],
+      "paceMs": 2000,
+      "noAccount": true
+    }
+  ]
+}

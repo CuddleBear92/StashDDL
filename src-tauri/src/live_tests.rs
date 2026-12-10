@@ -1671,14 +1671,14 @@ mod boorus {
     async fn booru_md5_lookups() {
         let http = super::api_http();
         for (b, md5) in [
-            (Booru::Danbooru, "c259c173a95ae3d28b280907810150be"),
-            (Booru::SafebooruOrg, "7e1c6fb33146e04492cb41f398bd48e6"),
-            (Booru::E621, "0be4a25b46cfce2680fad71e8284b78e"),
-            (Booru::Yandere, "6401b51be69bdd7e646e9d2ccb9f716d"),
-            (Booru::Konachan, "d925bafc29c507158a7634b6c3382c02"),
+            (Booru::parse("danbooru").unwrap(), "c259c173a95ae3d28b280907810150be"),
+            (Booru::parse("safebooruorg").unwrap(), "7e1c6fb33146e04492cb41f398bd48e6"),
+            (Booru::parse("e621").unwrap(), "0be4a25b46cfce2680fad71e8284b78e"),
+            (Booru::parse("yandere").unwrap(), "6401b51be69bdd7e646e9d2ccb9f716d"),
+            (Booru::parse("konachan").unwrap(), "d925bafc29c507158a7634b6c3382c02"),
         ] {
             let p = lookup_md5(&http, b, &BooruAccount::default(), md5).await.unwrap().expect("post");
-            println!("{b:?} {} {} {:?}", p.id, p.url, p.tags.iter().filter(|t| t.contains(':')).collect::<Vec<_>>());
+            println!("{b:?} {} {} {:?}", p.id, p.url, p.tags);
             assert_eq!(p.md5.as_deref(), Some(md5));
             assert!(!p.tags.is_empty());
             let none = lookup_md5(&http, b, &BooruAccount::default(), "00000000000000000000000000000000").await.unwrap();

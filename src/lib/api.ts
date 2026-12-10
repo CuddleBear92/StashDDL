@@ -68,16 +68,25 @@ export interface PreviewOnly {
   since: number;
 }
 
-export type BooruKey =
-  | "danbooru"
-  | "safebooru"
-  | "gelbooru"
-  | "rule34"
-  | "safebooruorg"
-  | "e621"
-  | "e926"
-  | "yandere"
-  | "konachan";
+/** A booru's key in src-tauri/data/boorus.json (e.g. "danbooru"). */
+export type BooruKey = string;
+
+/** A booru StashDDL knows (src-tauri/data/boorus.json). */
+export interface BooruSite {
+  key: BooruKey;
+  label: string;
+  family: "danbooru" | "gelbooru" | "e621" | "moebooru";
+  host: string;
+  otherHosts: string[];
+  api: string | null;
+  paceMs: number;
+  /** The API doesn't answer without an account. */
+  needsAccount: boolean;
+  /** No account fields (the API takes none). */
+  noAccount: boolean;
+  userLabel: string | null;
+  keyHelp: string | null;
+}
 
 export interface BooruAccount {
   enabled: boolean;
@@ -1525,6 +1534,7 @@ export const api = {
   /** Look the post's files up on the boorus that are on now; the number found. */
   booruLookupPost: (r: Ref, postId: string) => invoke<number>("booru_lookup_post", { ...r, postId }),
   booruStats: () => invoke<BooruStats>("booru_stats"),
+  booruSites: () => invoke<BooruSite[]>("booru_sites"),
   /** Forget the boorus' "not found" answers so those files are asked again. */
   booruForgetMisses: () => invoke<number>("booru_forget_misses"),
   logText: (full: boolean) => invoke<LogText>("log_text", { full }),
