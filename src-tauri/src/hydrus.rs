@@ -293,6 +293,9 @@ pub struct HydrusSettings {
     pub always_push: bool,
     /// A file the user deleted in Hydrus isn't downloaded again.
     pub skip_deleted: bool,
+    /// A file no client is set to receive is still looked for in every
+    /// enabled client, and not downloaded if one has it.
+    pub check_all_clients: bool,
     /// "Import then clean up": delete StashDDL's copy once every client it
     /// goes to has the file (only while sending is on).
     pub clean_up: bool,
@@ -315,6 +318,7 @@ impl Default for HydrusSettings {
             default_client: String::new(),
             always_push: false,
             skip_deleted: true,
+            check_all_clients: false,
             clean_up: false,
             site_clients: Default::default(),
             archive_other: "keep".into(),

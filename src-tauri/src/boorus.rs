@@ -2690,6 +2690,9 @@ struct Candidate {
 /// A booru's answer about a file is asked again after this long when it
 /// had nothing (it may have been uploaded since).
 const RECHECK_SECS: i64 = 60 * 86_400;
+/// Hydrus is asked again for a file's booru links after a week (it's local
+/// and cheap; its own downloaders may have added some).
+const HYDRUS_RECHECK_SECS: i64 = 7 * 86_400;
 
 impl Core {
     fn save_check(&self, md5: &str, b: Booru, found: Option<&str>, via: &str) -> Result<()> {
@@ -2783,13 +2786,20 @@ impl Core {
     /// The booru posts Hydrus already knows for files (by the URLs it has
     /// for them), per SHA-256.
     async fn boorus_in_hydrus(&self, sha256s: &[String]) -> HashMap<String, Vec<(Booru, String)>> {
+        self.hydrus_booru_links(sha256s).await.unwrap_or_default()
+    }
+
+    /// The same, or None when no enabled client answered.
+    async fn hydrus_booru_links(&self, sha256s: &[String]) -> Option<HashMap<String, Vec<(Booru, String)>>> {
         let mut out: HashMap<String, Vec<(Booru, String)>> = HashMap::new();
         if sha256s.is_empty() {
-            return out;
+            return Some(out);
         }
+        let mut answered = false;
         for client in self.settings().hydrus.clients.iter().filter(|c| c.enabled) {
             let Ok(api) = crate::hydrus::Api::new(client) else { continue };
             let Ok(urls) = api.known_urls(sha256s).await else { continue };
+            answered = true;
             for (sha, list) in urls {
                 let e = out.entry(sha).or_default();
                 for u in list {
@@ -2801,7 +2811,88 @@ impl Core {
                 }
             }
         }
-        out
+        answered.then_some(out)
+    }
+
+    /// Keep the booru posts that Hydrus has links to for a file (no tags:
+    /// those come from the booru if it's asked later).
+    fn save_hydrus_posts(&self, known: &[(Booru, String)], md5: Option<&str>, sha256: Option<&str>) -> Result<usize> {
+        for (b, id) in known {
+            let p = BooruPost {
+                booru: *b,
+                url: b.post_url(id),
+                id: id.clone(),
+                md5: md5.map(str::to_string),
+                tags: vec![],
+                sources: vec![],
+                file_url: None,
+                width: None,
+                height: None,
+                via_hydrus: true,
+                preview_url: None,
+                sample_url: None,
+                hidden: None,
+            };
+            save_post(&self.db.conn()?, &p, sha256)?;
+            if let Some(m) = md5 {
+                self.save_check(m, *b, Some(id), "hydrus")?;
+            }
+        }
+        Ok(known.len())
+    }
+
+    /// Ask Hydrus for the booru post links of library files it hasn't been
+    /// asked about lately, and keep them (every booru StashDDL knows, on or
+    /// not). Costs the boorus nothing. Returns (files asked, posts found),
+    /// or None when no Hydrus client answered.
+    pub(crate) async fn booru_hydrus_pass(self: &Arc<Self>, limit: usize) -> Result<Option<(usize, usize)>> {
+        if !self.settings().hydrus.clients.iter().any(|c| c.enabled && self.hydrus.is_online(&c.id)) {
+            return Ok(None);
+        }
+        let files: Vec<Candidate> = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare(
+                "SELECT l.id, l.dest, l.name, l.sha256, l.md5 FROM library_files l
+                 LEFT JOIN booru_hydrus_checks h ON h.sha256 = l.sha256
+                 WHERE l.sha256 IS NOT NULL AND (h.checked_at IS NULL OR h.checked_at < ?1)
+                 GROUP BY l.sha256 ORDER BY l.completed_at DESC LIMIT ?2",
+            )?;
+            let rows = st
+                .query_map(params![now() - HYDRUS_RECHECK_SECS, limit as i64], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?))
+                })?
+                .filter_map(|r| r.ok())
+                .map(|(id, dest, name, sha256, md5)| (is_media(&name), Candidate { id, dest, sha256: Some(sha256.to_ascii_lowercase()), md5 }))
+                .collect::<Vec<_>>();
+            // Files that aren't images or videos are only marked as asked.
+            for (_, c) in rows.iter().filter(|(m, _)| !m) {
+                conn.execute(
+                    "INSERT OR REPLACE INTO booru_hydrus_checks (sha256, checked_at) VALUES (?1, ?2)",
+                    params![c.sha256, now()],
+                )?;
+            }
+            rows.into_iter().filter(|(m, _)| *m).map(|(_, c)| c).collect()
+        };
+        if files.is_empty() {
+            return Ok(Some((0, 0)));
+        }
+        let shas: Vec<String> = files.iter().filter_map(|c| c.sha256.clone()).collect();
+        let Some(known) = self.hydrus_booru_links(&shas).await else {
+            return Ok(None);
+        };
+        let mut found = 0;
+        for c in &files {
+            let sha = c.sha256.as_deref().unwrap_or_default();
+            if let Some(list) = known.get(sha).filter(|l| !l.is_empty()) {
+                let md5 = self.md5_of(c).await;
+                found += self.save_hydrus_posts(list, md5.as_deref(), Some(sha))?;
+            }
+            self.db.conn()?.execute(
+                "INSERT OR REPLACE INTO booru_hydrus_checks (sha256, checked_at) VALUES (?1, ?2)",
+                params![sha, now()],
+            )?;
+        }
+        Ok(Some((files.len(), found)))
     }
 
     /// Look files up on the active boorus. Returns how many booru posts
@@ -2816,6 +2907,8 @@ impl Core {
                 continue;
             };
             let known = c.sha256.as_ref().and_then(|s| in_hydrus.get(s)).cloned().unwrap_or_default();
+            // Hydrus knows the booru posts already (any booru): no need to ask.
+            found += self.save_hydrus_posts(&known, Some(&md5), c.sha256.as_deref())?;
             let done: HashMap<String, Option<String>> = {
                 let conn = self.db.conn()?;
                 let mut st = conn.prepare_cached("SELECT booru, post_id, checked_at FROM booru_checks WHERE md5 = ?1")?;
@@ -2829,28 +2922,6 @@ impl Core {
             };
             for &b in active {
                 if done.contains_key(b.key()) {
-                    continue;
-                }
-                // Hydrus knows the booru post already: no need to ask.
-                if let Some((_, id)) = known.iter().find(|(k, _)| *k == b) {
-                    let p = BooruPost {
-                        booru: b,
-                        url: b.post_url(id),
-                        id: id.clone(),
-                        md5: Some(md5.clone()),
-                        tags: vec![],
-                        sources: vec![],
-                        file_url: None,
-                        width: None,
-                        height: None,
-                        via_hydrus: true,
-                        preview_url: None,
-                        sample_url: None,
-                        hidden: None,
-                    };
-                    save_post(&self.db.conn()?, &p, c.sha256.as_deref())?;
-                    self.save_check(&md5, b, Some(id), "hydrus")?;
-                    found += 1;
                     continue;
                 }
                 // Seen on the booru already (a creator's search, a download).
@@ -3030,6 +3101,18 @@ pub fn spawn(core: Arc<Core>) {
         loop {
             let s = core.settings().boorus;
             let mut more = false;
+            // Hydrus first, every round: the booru links it has cost the
+            // boorus nothing.
+            match core.booru_hydrus_pass(200).await {
+                Ok(Some((n, found))) => {
+                    more |= n == 200;
+                    if found > 0 {
+                        log::info!("boorus: Hydrus had {found} booru posts");
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => log::warn!("boorus via Hydrus: {e}"),
+            }
             if s.lookup {
                 let active = s.active();
                 match core.booru_candidates(&active, 25) {

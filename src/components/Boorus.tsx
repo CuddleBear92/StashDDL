@@ -129,15 +129,19 @@ export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
       <section className="card">
         <h2>Boorus</h2>
         <p className="muted small">
-          Finds your downloaded images and videos on image boards by their MD5 hash, and keeps the booru posts' links and tags
-          (shown on the post page). Hydrus is asked first: a file whose booru links Hydrus already has isn't looked up again.
-          Each booru is asked one request at a time, slowly, and left alone for a while when it rate limits or refuses the
-          account.
+          Keeps the booru posts' links and tags for your downloaded images and videos (shown on the post page). Hydrus is
+          always asked first, in the background: the booru links it already has are kept for every booru StashDDL knows, and
+          cost the boorus nothing.
         </p>
         <label className="check">
           <input type="checkbox" checked={b.lookup} onChange={(e) => setB({ lookup: e.target.checked })} />
-          Look up downloaded files in the background
+          Look up downloaded files on the boorus by MD5 in the background
         </label>
+        <p className="small warn-text">
+          Heavy and slow: every downloaded file is searched for on every booru that's on, one request at a time, so a large
+          library takes days and sends the boorus many thousands of requests. Boorus can block clients that ask too much.
+          Files Hydrus already has booru links for are skipped; "Look up on boorus" on a post page asks for just that post.
+        </p>
         <label className="check" title="Uses the Hydrus client and tag service set under Hydrus Network">
           <input type="checkbox" checked={b.sendToHydrus} onChange={(e) => setB({ sendToHydrus: e.target.checked })} />
           Send the booru posts' links and tags to Hydrus

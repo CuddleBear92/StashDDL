@@ -1083,6 +1083,18 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
             Don't download files I deleted in Hydrus{" "}
             <span className="muted small">— they're listed as deleted on the post page, where you can allow them again</span>
           </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={h.checkAllClients}
+              onChange={(e) => set("hydrus", { ...h, checkAllClients: e.target.checked })}
+            />
+            Skip downloads any Hydrus client already has{" "}
+            <span className="muted small">
+              — also for files no client is set to receive. Saves the sites a request; the file is then only in Hydrus, not
+              on disk
+            </span>
+          </label>
         </>
       )}
     </section>

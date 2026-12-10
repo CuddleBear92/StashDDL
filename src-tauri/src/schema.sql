@@ -612,6 +612,11 @@ CREATE TABLE IF NOT EXISTS booru_checks (
     via        TEXT NOT NULL DEFAULT 'api',
     PRIMARY KEY (md5, booru)
 ) WITHOUT ROWID;
+-- When Hydrus was last asked for a library file's booru post links.
+CREATE TABLE IF NOT EXISTS booru_hydrus_checks (
+    sha256     TEXT PRIMARY KEY,
+    checked_at INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS booru_posts (
     booru      TEXT NOT NULL,
     post_id    TEXT NOT NULL,

@@ -739,12 +739,18 @@ pub async fn precheck(
     if sha256.is_none() && md5.is_none() && url.is_none() {
         return None;
     }
-    let targets = targets_for(core, site, service, creator_id, post_id);
+    let mut targets = targets_for(core, site, service, creator_id, post_id);
+    // No client receives this file: with "check every client" on, any
+    // enabled client that has it is enough.
+    let any = targets.is_empty() && core.settings().hydrus.check_all_clients;
+    if any {
+        targets = core.settings().hydrus.clients.into_iter().filter(|c| c.enabled).collect();
+    }
     if targets.is_empty() {
         return None;
     }
     if sha256.is_none() && md5.is_none() {
-        return precheck_url(core, &targets, url?).await;
+        return precheck_url(core, &targets, url?, any).await;
     }
     // An archive whose images and videos Hydrus has (from another post).
     if let Some(h) = sha256.as_deref() {
@@ -765,7 +771,11 @@ pub async fn precheck(
                     (None, Some(m)) => api.file_states_md5(std::slice::from_ref(m)).await,
                     _ => return None,
                 };
-                let states = r.ok()?;
+                let states = match r {
+                    Ok(s) => s,
+                    Err(_) if any => continue,
+                    Err(_) => return None,
+                };
                 let _ = record_states(core, &c.id, &states);
                 states
                     .into_iter()
@@ -776,11 +786,23 @@ pub async fn precheck(
         };
         match state {
             Some((st, h)) if st != "absent" => found.push((st, h, c.name.clone())),
+            _ if any => {}
             // One target lacks it: it has to be downloaded.
             _ => return None,
         }
     }
-    let sha = found[0].1.clone();
+    verdict(core, found, any)
+}
+
+/// What the clients' answers mean: in Hydrus (every target has it, or with
+/// `any` one client does), deleted there, or to be downloaded.
+fn verdict(core: &Core, found: Vec<(&'static str, String, String)>, any: bool) -> Option<Error> {
+    if any {
+        if let Some(f) = found.iter().find(|f| f.0 == "present") {
+            return Some(Error::InHydrus(f.1.clone()));
+        }
+    }
+    let sha = found.first()?.1.clone();
     if found.iter().all(|f| f.0 == "present") {
         return Some(Error::InHydrus(sha));
     }
@@ -794,14 +816,22 @@ pub async fn precheck(
 
 /// No hash known (a file on another host): whether Hydrus has a file from
 /// this URL, as its own downloaders or StashDDL told it.
-async fn precheck_url(core: &Core, targets: &[HydrusClient], url: &str) -> Option<Error> {
+async fn precheck_url(core: &Core, targets: &[HydrusClient], url: &str, any: bool) -> Option<Error> {
     let mut found: Vec<(&'static str, String, String)> = Vec::new();
     for c in targets {
         if !core.hydrus.is_online(&c.id) {
+            if any {
+                continue;
+            }
             return None;
         }
         let api = Api::new(c).ok()?;
-        let files = api.url_files(url).await.ok()?;
+        let Ok(files) = api.url_files(url).await else {
+            if any {
+                continue;
+            }
+            return None;
+        };
         let hit = files
             .iter()
             .find(|(st, _)| *st == 1 || *st == 2)
@@ -825,19 +855,11 @@ async fn precheck_url(core: &Core, targets: &[HydrusClient], url: &str) -> Optio
                 );
                 found.push((st, h, c.name.clone()));
             }
+            None if any => {}
             None => return None,
         }
     }
-    let sha = found.first()?.1.clone();
-    if found.iter().all(|f| f.0 == "present") {
-        return Some(Error::InHydrus(sha));
-    }
-    if core.settings().hydrus.skip_deleted {
-        if let Some(f) = found.iter().find(|f| f.0 != "present") {
-            return Some(Error::DeletedInHydrus(sha, f.2.clone()));
-        }
-    }
-    None
+    verdict(core, found, any)
 }
 
 fn known_state(core: &Core, client_id: &str, sha: &str) -> Option<(&'static str, String)> {
@@ -3706,7 +3728,8 @@ mod tests {
                                     .map(|h| {
                                         if have.lock().contains(h) {
                                             serde_json::json!({"hash": h, "file_id": 1, "ext": ".png", "is_local": true, "is_trashed": false, "is_deleted": false,
-                                                "time_modified_details": {"patreon.com": 1_500_000_000, "local": 1_800_000_000}})
+                                                "time_modified_details": {"patreon.com": 1_500_000_000, "local": 1_800_000_000},
+                                                "known_urls": [format!("https://danbooru.donmai.us/posts/{}", u32::from_str_radix(&h[..6], 16).unwrap())]})
                                         } else if deleted.contains(h) {
                                             serde_json::json!({"hash": h, "file_id": 2, "ext": ".png", "is_local": false, "is_trashed": false, "is_deleted": true})
                                         } else {
@@ -4286,6 +4309,30 @@ mod tests {
             check(&gone).await.is_none(),
             "deleted files download again when asked"
         );
+        // The booru links Hydrus has are kept (the boorus aren't asked).
+        let (asked, found) = core.booru_hydrus_pass(200).await.unwrap().unwrap();
+        assert!(asked >= 1 && found >= 1);
+        let posts = core.file_booru_posts(None, None, Some(had.clone())).unwrap();
+        let id = u32::from_str_radix(&had[..6], 16).unwrap().to_string();
+        assert!(posts.iter().any(|p| p.id == id && p.via_hydrus));
+        assert_eq!(core.booru_hydrus_pass(200).await.unwrap(), Some((0, 0)), "asked once a week");
+        // Nothing goes to Hydrus: only "check every client" asks it.
+        let mut s = core.settings();
+        s.hydrus.always_push = false;
+        s.hydrus.default_client = String::new();
+        core.update_settings(s).unwrap();
+        assert!(check(&had).await.is_none(), "no client receives it");
+        let mut s = core.settings();
+        s.hydrus.check_all_clients = true;
+        core.update_settings(s).unwrap();
+        assert!(matches!(check(&had).await, Some(Error::InHydrus(h)) if h == had));
+        assert!(check(&"ab".repeat(32)).await.is_none());
+        assert!(matches!(by_url("https://example.org/had.png").await, Some(Error::InHydrus(_))));
+        let mut s = core.settings();
+        s.hydrus.check_all_clients = false;
+        s.hydrus.always_push = true;
+        s.hydrus.default_client = c.id.clone();
+        core.update_settings(s).unwrap();
 
         // Direct reading: with StashDDL's copy gone, the file is read from
         // Hydrus's storage folder (learnt from Hydrus).

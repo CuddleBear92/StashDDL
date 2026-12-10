@@ -914,6 +914,7 @@ export interface HydrusSettings {
   alwaysPush: boolean;
   /** A file deleted in Hydrus isn't downloaded again. */
   skipDeleted: boolean;
+  checkAllClients: boolean;
   /** "Import then clean up": delete StashDDL's copy once Hydrus has the file. */
   cleanUp: boolean;
   /** Per-site defaults: site id → client ids ([] = none). */
