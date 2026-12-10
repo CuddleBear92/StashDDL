@@ -13,8 +13,9 @@ on:
     branches: [main]
     # Documentation-only pushes don't make a release, nor does a new
     # linked-accounts mapping on its own: it ships with the next release
-    # (or run this workflow by hand).
-    paths-ignore: ["README.md", "docs/**", "src-tauri/data/linked_accounts.zip"]
+    # (or run this workflow by hand). Neither do the gallery-dl sync's
+    # records of the version reviewed (tools/gallery-dl-sync).
+    paths-ignore: ["README.md", "docs/**", "src-tauri/data/linked_accounts.zip", "tools/gallery-dl-sync/**"]
   pull_request:
   workflow_dispatch:
 
