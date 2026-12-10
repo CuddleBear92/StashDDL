@@ -42,7 +42,7 @@ impl Drop for Conn {
 const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -267,6 +267,16 @@ impl Db {
             "CREATE INDEX IF NOT EXISTS booru_blocked_md5 ON booru_blocked (md5);
              CREATE INDEX IF NOT EXISTS downloads_md5 ON downloads (md5);",
         )?;
+        if version < 18 {
+            // v18: booru tags and links go to Hydrus with the file's own
+            // metadata: send it again for the files that have booru posts.
+            conn.execute_batch(
+                "UPDATE hydrus_sync SET meta_version = 0 WHERE state = 'done' AND library_id IN
+                   (SELECT l.id FROM library_files l WHERE l.post_id LIKE 'booru-%'
+                      OR EXISTS (SELECT 1 FROM booru_posts b WHERE (l.md5 IS NOT NULL AND b.md5 = l.md5)
+                                                           OR (l.sha256 IS NOT NULL AND b.sha256 = l.sha256)))",
+            )?;
+        }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         }

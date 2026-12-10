@@ -202,6 +202,13 @@ pub const TAG_KINDS: &[TagKind] = &[
         example: "comic",
     },
     TagKind {
+        id: "booru tags",
+        label: "Booru tags (the boorus' posts of the file)",
+        namespace: "",
+        public: false,
+        example: "character:nami",
+    },
+    TagKind {
         id: "filename",
         label: "Original filename",
         namespace: "filename",

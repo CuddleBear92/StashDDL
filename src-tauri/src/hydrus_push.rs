@@ -1581,7 +1581,11 @@ async fn send_one(
         }
     }
     let site = SiteId::parse(&row.site).ok();
-    let post = match site {
+    // A booru post's file (queued for a creator, or from Browse): no post
+    // of the site's, so no site post, link or app link; its tags and link
+    // are the booru posts'.
+    let booru_file = crate::boorus::is_booru_post(&row.post_id);
+    let post = match site.filter(|_| !booru_file) {
         Some(s) => core
             .cached_post(s, &row.service, &row.creator_id, &row.post_id)
             .ok()
@@ -1599,6 +1603,25 @@ async fn send_one(
         post.as_ref(),
         file_name,
     );
+    if booru_file {
+        // Its name is the booru post id; a search under "booru" is no creator id.
+        tags.retain(|(k, _)| !matches!(*k, "filename" | "page") && !(*k == "creator id" && row.service == "booru"));
+    }
+    // The booru posts of this file (any booru, by its hashes): their tags
+    // and links. Always for a booru post's own file; for other files when
+    // Settings → Boorus says so.
+    let booru_posts = if booru_file || core.settings().boorus.send_to_hydrus {
+        booru_posts_of(core, row.id, sha)
+    } else {
+        Vec::new()
+    };
+    for bp in &booru_posts {
+        for t in &bp.tags {
+            if !tags.iter().any(|(_, x)| x == t) {
+                tags.push(("booru tags", t.clone()));
+            }
+        }
+    }
     tags.extend(extra.tags.iter().cloned());
     tags.extend(own.extra_tags.iter().map(|t| ("extra", t.clone())));
     // The post's own tags as the site gives them: what a file sent before
@@ -1688,18 +1711,25 @@ async fn send_one(
     }
 
     let mut urls: Vec<String> = Vec::new();
-    if let Some(s) = site {
-        urls.push(core.post_url(s, &row.service, &row.creator_id, &row.post_id));
+    if !booru_file {
+        if let Some(s) = site {
+            urls.push(core.post_url(s, &row.service, &row.creator_id, &row.post_id));
+        }
+        if let Some(u) = original_post_url(&row.service, &row.creator_id, &row.post_id) {
+            urls.push(u);
+        }
     }
-    if let Some(u) = original_post_url(&row.service, &row.creator_id, &row.post_id) {
-        urls.push(u);
+    for bp in &booru_posts {
+        if !urls.contains(&bp.url) {
+            urls.push(bp.url.clone());
+        }
     }
     if row.url.starts_with("http://") || row.url.starts_with("https://") {
         urls.push(row.url.clone());
     }
     urls.dedup();
     let app_link =
-        site.map(|s| crate::deeplink::post_link(s, &row.service, &row.creator_id, &row.post_id));
+        site.filter(|_| !booru_file).map(|s| crate::deeplink::post_link(s, &row.service, &row.creator_id, &row.post_id));
     match app_link {
         Some(link) if !session.no_app_links => {
             let mut all = urls.clone();
@@ -1762,6 +1792,32 @@ async fn send_one(
         }
     }
     Ok("done")
+}
+
+/// The booru posts known for a library file (by its MD5 and SHA-256).
+fn booru_posts_of(core: &Core, library_id: i64, sha: &str) -> Vec<crate::boorus::BooruPost> {
+    let Ok(conn) = core.db.conn() else { return Vec::new() };
+    let md5: Option<String> = conn
+        .query_row("SELECT md5 FROM library_files WHERE id = ?1", [library_id], |r| r.get(0))
+        .ok()
+        .flatten();
+    crate::boorus::posts_by_hash(&conn, md5.as_deref(), Some(sha))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| !p.via_hydrus)
+        .collect()
+}
+
+/// A file's booru posts changed (a lookup found one): its tags and links
+/// go to Hydrus again with the next round, for the files sent already.
+pub fn booru_posts_changed(core: &Core, md5: Option<&str>, sha256: Option<&str>) {
+    let Ok(conn) = core.db.conn() else { return };
+    let _ = conn.execute(
+        "UPDATE hydrus_sync SET meta_version = 0 WHERE state = 'done' AND library_id IN
+           (SELECT id FROM library_files WHERE (?1 IS NOT NULL AND md5 = ?1 COLLATE NOCASE)
+                                            OR (?2 IS NOT NULL AND sha256 = ?2 COLLATE NOCASE))",
+        params![md5, sha256],
+    );
 }
 
 /// The other versions of a downloaded file a file rule paired it with:

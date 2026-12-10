@@ -2682,6 +2682,9 @@ impl Core {
                         );
                     }
                     self.save_check(&md5, b, Some(&id), "index")?;
+                    if settings.send_to_hydrus {
+                        crate::hydrus_push::booru_posts_changed(self, Some(&md5), c.sha256.as_deref());
+                    }
                     found += 1;
                     continue;
                 }
@@ -2694,10 +2697,10 @@ impl Core {
                         self.save_check(&md5, b, Some(&p.id), "api")?;
                         log::info!("{} has {} as post {}", b.host(), c.dest, p.id);
                         found += 1;
+                        // Its tags and link go to Hydrus with the file's
+                        // next round (Settings → Boorus decides).
                         if settings.send_to_hydrus {
-                            if let Some(sha) = &c.sha256 {
-                                self.send_booru_to_hydrus(sha, &p).await;
-                            }
+                            crate::hydrus_push::booru_posts_changed(self, Some(&md5), c.sha256.as_deref());
                         }
                     }
                     Ok(None) => self.save_check(&md5, b, None, "api")?,
@@ -2706,31 +2709,6 @@ impl Core {
             }
         }
         Ok(found)
-    }
-
-    /// Give a file in Hydrus the booru post's link and tags.
-    async fn send_booru_to_hydrus(&self, sha256: &str, p: &BooruPost) {
-        for client in self.settings().hydrus.clients.iter().filter(|c| c.enabled) {
-            let Ok(api) = crate::hydrus::Api::new(client) else { continue };
-            let has = api
-                .file_states(&[sha256.to_string()])
-                .await
-                .map(|s| s.iter().any(|f| f.state == "present"))
-                .unwrap_or(false);
-            if !has {
-                continue;
-            }
-            if let Err(e) = api.associate_urls(sha256, &[p.url.clone()]).await {
-                log::info!("booru link to {}: {e}", client.name);
-            }
-            if !p.tags.is_empty() {
-                let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
-                by.insert(crate::hydrus_push::tag_service_of(self, client), p.tags.clone());
-                if let Err(e) = api.add_tags(sha256, &by).await {
-                    log::info!("booru tags to {}: {e}", client.name);
-                }
-            }
-        }
     }
 
     /// Look up a post's downloaded files now (the post page's button).
