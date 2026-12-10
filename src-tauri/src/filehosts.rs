@@ -16,7 +16,7 @@ use crate::external::{html_unescape, ExtFile, Host, Source};
 use crate::http::Http;
 
 /// Some hosts show their download page only to browsers.
-const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub(crate) const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// Most files listed from one link (folders can be huge).
 const MAX_FILES: usize = 1000;
 /// How deep subfolders are followed.

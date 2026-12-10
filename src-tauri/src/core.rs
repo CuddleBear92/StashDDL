@@ -2198,6 +2198,10 @@ impl Core {
             }
         }
         let result = crate::external::list(&self.http, link, passwords).await;
+        // A host asking to slow down says nothing about the link: not kept.
+        if matches!(result, Err(Error::SourceLimit { .. })) {
+            return result;
+        }
         let (files, error) = match &result {
             Ok(f) => (Some(serde_json::to_string(f)?), None),
             Err(e) => (None, Some(e.to_string())),

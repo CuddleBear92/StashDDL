@@ -23,6 +23,24 @@ mod api {
         assert!(items.windows(2).all(|w| w[0].updated >= w[1].updated - 3600));
     }
 
+    /// Gofile links from a Pawchive post (issue 24): listed, and a file's
+    /// download link comes from the listing without asking again.
+    #[tokio::test]
+    #[ignore]
+    async fn gofile_links() {
+        let http = http();
+        for link in ["https://gofile.io/d/0NzLirKB", "https://gofile.io/d/1Wnk9vmW"] {
+            let files = crate::external::list(&http, link, &[]).await;
+            println!("{link}: {files:?}");
+            let files = files.unwrap();
+            assert!(!files.is_empty());
+            let t = std::time::Instant::now();
+            let src = crate::external::source(&http, &files[0].url).await;
+            println!("source in {:?}: {}", t.elapsed(), src.is_ok());
+            assert!(src.is_ok(), "{:?}", src.err());
+        }
+    }
+
     /// A passworded Catbox Cloud pack: listed with the post's password, and
     /// a file's download link answers (from the same address).
     #[tokio::test]

@@ -193,6 +193,25 @@ impl Http {
 
     /// The password that opened a passworded external link (see the
     /// `link_passwords` table).
+    /// A small value kept across restarts (in the settings table, under
+    /// `state:{key}`).
+    pub fn stored(&self, key: &str) -> Option<String> {
+        self.db
+            .conn()
+            .ok()?
+            .query_row("SELECT value FROM settings WHERE key = ?1", [format!("state:{key}")], |r| r.get(0))
+            .ok()
+    }
+
+    pub fn store(&self, key: &str, value: &str) {
+        if let Ok(c) = self.db.conn() {
+            let _ = c.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                [format!("state:{key}"), value.to_string()],
+            );
+        }
+    }
+
     pub fn link_password(&self, link: &str) -> Option<String> {
         self.db
             .conn()

@@ -7,6 +7,8 @@
 //! into a fresh direct URL (`source`); MEGA files arrive encrypted and are
 //! decrypted while streaming (AES-128-CTR, so resuming at any byte works).
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::LazyLock;
 
 use aes::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
@@ -696,22 +698,86 @@ fn gofile_parts(url: &str) -> Option<(String, Option<String>)> {
 }
 
 /// A guest account's token. Gofile only lists folders for an account, and
-/// its file servers want the same account's cookie.
+/// its file servers want the same account's cookie. Kept across restarts:
+/// Gofile blocks addresses that make many accounts.
 static GOFILE_TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// When the last guest account was made (new ones at most every 10 minutes).
+static GOFILE_ACCOUNT_AT: AtomicI64 = AtomicI64::new(0);
+
+/// Gofile's API is called one request at a time, a couple of seconds apart,
+/// and not at all for a while after it asks to slow down (it blocks
+/// addresses that keep going, for the browser too).
+static GOFILE_GATE: tokio::sync::Mutex<Option<std::time::Instant>> = tokio::sync::Mutex::const_new(None);
+const GOFILE_SPACING: std::time::Duration = std::time::Duration::from_millis(2000);
+/// Until when (unix time) Gofile isn't asked anything; and how long the
+/// last such pause was, doubled each time it asks again.
+static GOFILE_COOLDOWN_UNTIL: AtomicI64 = AtomicI64::new(0);
+static GOFILE_COOLDOWN_LEN: AtomicI64 = AtomicI64::new(0);
+
+/// Wait for a turn to call Gofile's API; held until the guard drops.
+async fn gofile_turn() -> Result<tokio::sync::MutexGuard<'static, Option<std::time::Instant>>> {
+    let until = GOFILE_COOLDOWN_UNTIL.load(Ordering::Relaxed);
+    let now = crate::db::now();
+    if until > now {
+        return Err(Error::source_limit(
+            Some((until - now) as u64),
+            "Gofile asked StashDDL to slow down; it's left alone for a while",
+        ));
+    }
+    let mut g = GOFILE_GATE.lock().await;
+    if let Some(t) = *g {
+        let left = GOFILE_SPACING.saturating_sub(t.elapsed());
+        if !left.is_zero() {
+            tokio::time::sleep(left).await;
+        }
+    }
+    *g = Some(std::time::Instant::now());
+    Ok(g)
+}
+
+/// Gofile asked to slow down: leave it alone for 15 minutes, then 30, 60,
+/// up to 4 hours while it keeps asking.
+fn gofile_back_off() -> Error {
+    let len = (GOFILE_COOLDOWN_LEN.load(Ordering::Relaxed) * 2).clamp(900, 4 * 3600);
+    GOFILE_COOLDOWN_LEN.store(len, Ordering::Relaxed);
+    GOFILE_COOLDOWN_UNTIL.store(crate::db::now() + len, Ordering::Relaxed);
+    log::warn!("Gofile is limiting requests; pausing Gofile for {} minutes", len / 60);
+    gofile_err("error-rateLimit")
+}
+
+fn gofile_ok() {
+    GOFILE_COOLDOWN_LEN.store(0, Ordering::Relaxed);
+}
 
 async fn gofile_token(http: &Http, fresh: bool) -> Result<String> {
     if !fresh {
         if let Some(t) = GOFILE_TOKEN.lock().unwrap().clone() {
             return Ok(t);
         }
+        if let Some(t) = http.stored("gofile_token").filter(|t| !t.is_empty()) {
+            *GOFILE_TOKEN.lock().unwrap() = Some(t.clone());
+            return Ok(t);
+        }
     }
-    let v: Value = http
+    let last = GOFILE_ACCOUNT_AT.load(Ordering::Relaxed);
+    if fresh && crate::db::now() - last < 600 {
+        return Err(Error::source_limit(Some(600), "Gofile turned down its guest account; trying again later"));
+    }
+    let _turn = gofile_turn().await?;
+    GOFILE_ACCOUNT_AT.store(crate::db::now(), Ordering::Relaxed);
+    let resp = http
         .client()
         .post(format!("{GOFILE_API}/accounts"))
+        .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
         .send()
-        .await?
-        .json()
         .await?;
+    if resp.status().as_u16() == 429 {
+        return Err(gofile_back_off());
+    }
+    let v: Value = resp.json().await?;
+    if v["status"] == "error-rateLimit" {
+        return Err(gofile_back_off());
+    }
     if v["status"] != "ok" {
         return Err(gofile_err(v["status"].as_str().unwrap_or("no answer")));
     }
@@ -720,7 +786,29 @@ async fn gofile_token(http: &Http, fresh: bool) -> Result<String> {
         .ok_or_else(|| Error::other("Gofile gave no account token"))?
         .to_string();
     *GOFILE_TOKEN.lock().unwrap() = Some(t.clone());
+    http.store("gofile_token", &t);
     Ok(t)
+}
+
+/// Files seen in listings, by content id, with when: a download takes its
+/// link from here instead of asking Gofile again for each file.
+static GOFILE_SEEN: LazyLock<std::sync::Mutex<HashMap<String, (Value, i64)>>> =
+    LazyLock::new(Default::default);
+
+fn gofile_remember(files: &[Value]) {
+    let now = crate::db::now();
+    let mut m = GOFILE_SEEN.lock().unwrap();
+    m.retain(|_, (_, at)| now - *at < 3600);
+    for f in files {
+        if let (Some(id), Some(_)) = (f["id"].as_str(), f["link"].as_str()) {
+            m.insert(id.to_string(), (f.clone(), now));
+        }
+    }
+}
+
+fn gofile_seen(id: &str) -> Option<Value> {
+    let m = GOFILE_SEEN.lock().unwrap();
+    m.get(id).filter(|(_, at)| crate::db::now() - at < 1800).map(|(v, _)| v.clone())
 }
 
 /// The secret of Gofile's website token, read from its own script. Gofile
@@ -737,9 +825,11 @@ async fn gofile_secret(http: &Http, fresh: bool) -> Result<String> {
             }
         }
     }
+    let _turn = gofile_turn().await?;
     let js = http
         .client()
         .get("https://gofile.io/js/wt.obf.js")
+        .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
         .send()
         .await?
         .error_for_status()?
@@ -866,7 +956,7 @@ async fn gofile_content(
         let token = gofile_token(http, fresh).await?;
         let secret = gofile_secret(http, fresh).await?;
         let wt = gofile_wt(
-            crate::http::USER_AGENT,
+            crate::filehosts::BROWSER_UA,
             GOFILE_LANG,
             &token,
             crate::db::now(),
@@ -881,9 +971,11 @@ async fn gofile_content(
         if let Some(pw) = password {
             query.push(("password", pw.to_string()));
         }
+        let turn = gofile_turn().await?;
         let resp = http
             .client()
             .get(format!("{GOFILE_API}/contents/{id}"))
+            .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
             .query(&query)
             .bearer_auth(&token)
             .header("X-Website-Token", wt)
@@ -892,6 +984,7 @@ async fn gofile_content(
             .await?;
         let http_status = resp.status().as_u16();
         let v: Value = resp.json().await.unwrap_or(Value::Null);
+        drop(turn);
         let status = v["status"].as_str().unwrap_or("");
         let refused = matches!(http_status, 401 | 403)
             || matches!(
@@ -902,8 +995,8 @@ async fn gofile_content(
             fresh = true;
             continue;
         }
-        if http_status == 429 {
-            return Err(gofile_err("error-rateLimit"));
+        if http_status == 429 || status == "error-rateLimit" {
+            return Err(gofile_back_off());
         }
         if status != "ok" {
             return Err(gofile_err(if status.is_empty() {
@@ -921,6 +1014,12 @@ async fn gofile_content(
             } else {
                 "this Gofile link isn't public"
             }));
+        }
+        gofile_ok();
+        if data["type"] == "file" {
+            gofile_remember(std::slice::from_ref(&data));
+        } else {
+            gofile_remember(&gofile_kids(&data));
         }
         let pages = v["metadata"]["totalPages"].as_u64().unwrap_or(1) as u32;
         return Ok((data, pages));
@@ -1007,7 +1106,11 @@ async fn gofile_list(http: &Http, link: &str, passwords: &[String]) -> Result<Ve
 /// cookie (the listing's own account).
 async fn gofile_direct(http: &Http, link: &str) -> Result<(String, String)> {
     let (id, file) = gofile_parts(link).ok_or_else(|| Error::other("not a Gofile link"))?;
-    let (data, _) = gofile_open(http, &id, file.as_deref().unwrap_or(&id), 1, &[]).await?;
+    let seen = file.as_deref().and_then(gofile_seen);
+    let data = match seen {
+        Some(f) => f,
+        None => gofile_open(http, &id, file.as_deref().unwrap_or(&id), 1, &[]).await?.0,
+    };
     let f = if data["type"] == "file" {
         data
     } else {
@@ -1144,7 +1247,10 @@ async fn source_inner(http: &Http, link: &str) -> Result<Source> {
         Host::Gofile => {
             let (url, token) = gofile_direct(http, link).await?;
             Source {
-                headers: vec![("Cookie", format!("accountToken={token}"))],
+                headers: vec![
+                    ("Cookie", format!("accountToken={token}")),
+                    ("User-Agent", crate::filehosts::BROWSER_UA.to_string()),
+                ],
                 ..plain(url)
             }
         }
