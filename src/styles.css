@@ -400,7 +400,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .follow-list { display: flex; flex-direction: column; }
 .follow-row {
   display: grid; align-items: center; gap: 12px; padding: 10px 8px; border-bottom: 1px solid var(--line);
-  grid-template-columns: 52px 50px minmax(180px, 2fr) minmax(120px, 1.2fr) 100px 110px minmax(110px, 1.2fr) minmax(110px, 1fr) 46px 40px 100px;
+  grid-template-columns: 52px 50px minmax(180px, 2fr) minmax(120px, 1.2fr) 100px 110px minmax(110px, 1.2fr) minmax(90px, 1fr) minmax(110px, 1fr) 46px 40px 100px;
 }
 .follow-row:not(.follow-head):hover { background: var(--bg-2); }
 .follow-head { padding-top: 0; }
@@ -1025,3 +1025,12 @@ video.kept-version {
 .booru-tag-list textarea { width: 100%; font-family: var(--mono, monospace); resize: vertical; }
 
 .booru-also img { width: 14px; height: 14px; vertical-align: middle; border-radius: 3px; }
+
+.booru-minis { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.booru-mini {
+  display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+  background: conic-gradient(var(--muted) var(--pct, 0%), var(--line) 0);
+}
+.booru-mini.synced { background: var(--accent); }
+.booru-mini img { width: 18px; height: 18px; border-radius: 50%; background: var(--bg); }
+.follow-row .site-chip .svc { font-size: 10px; margin-left: 2px; }

@@ -813,6 +813,8 @@ export interface CrossImport {
 /** One site's copy of a creator in a merged row. */
 export interface CreatorSite {
   site: SiteId;
+  /** Set on a merged row's other accounts (another platform). */
+  service?: string;
   creatorId: string;
   followed: boolean;
   /** In the user's favorites on that site. */
@@ -1010,6 +1012,14 @@ export interface ManagedCreator {
   sites: CreatorSite[];
   /** Follows of this creator on any of its sites. */
   subscriptions: Subscription[];
+  /** The linked accounts' group: rows with the same one are one person. */
+  accountGroup: string | null;
+  /** The boorus with a search for the creator, with their progress. */
+  boorus: CreatorBooru[];
+  /** Followed on the boorus. */
+  booruFollowed: boolean;
+  /** My creators: the person's other accounts (linked), merged into this row. */
+  linked?: ManagedCreator[];
 }
 
 export interface LibraryPost {

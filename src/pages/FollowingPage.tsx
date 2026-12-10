@@ -5,7 +5,8 @@ import { Link, useNavigate } from "react-router-dom";
 import { SITE_LABELS } from "../lib/site";
 import { SourceIcon } from "../components/SourceIcon";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, ref, type ManagedCreator } from "../lib/api";
+import { api, ref, type BooruKey, type ManagedCreator } from "../lib/api";
+import { BooruMiniList } from "../components/Boorus";
 import { useTauriEvent } from "../lib/events";
 import { formatBytes, formatDate, formatRelative } from "../lib/media";
 import { Thumb } from "../components/Thumb";
@@ -16,16 +17,66 @@ import { FavoritesView } from "../components/FavoritesView";
 import { HydrusCreatorsView } from "../components/HydrusCreatorsView";
 import { SuggestionsView, useSuggestionCount } from "../components/VersionSuggestionsView";
 
-type Filter = "all" | "following" | "notFollowing" | "favorites" | "hydrus" | "suggested";
-type SortKey = "follow" | "name" | "posts" | "latest" | "downloaded" | "disk" | "total" | "checked" | "auto" | "on";
+type Filter = "all" | "following" | "notFollowing" | "booru" | "favorites" | "hydrus" | "suggested";
+type SortKey = "follow" | "name" | "posts" | "latest" | "downloaded" | "disk" | "total" | "boorus" | "checked" | "auto" | "on";
 
 const keyOf = (c: ManagedCreator) => `${c.site}:${c.service}:${c.creatorId}`;
 /** The row's follow: on its own site, else on another of its sites. */
 const subOf = (c: ManagedCreator) => c.subscription ?? c.subscriptions[0] ?? null;
 /** Every site's copy of the row's creator, as refs. */
-const refsOf = (c: ManagedCreator) => c.sites.map((m) => ref(m.site, c.service, m.creatorId));
+const refsOf = (c: ManagedCreator) => c.sites.map((m) => ref(m.site, m.service ?? c.service, m.creatorId));
 const subRefs = (c: ManagedCreator) => c.subscriptions.map((x) => ref(x.site, x.service, x.creatorId));
 const pctOf = (c: ManagedCreator) => (c.stats.postsWithFiles > 0 ? c.stats.completePosts / c.stats.postsWithFiles : 0);
+
+/**
+ * One row per person: rows whose accounts are linked (Patreon + Fanbox…,
+ * `accountGroup`) merge into the one followed (else with the most on disk).
+ * Stats add up; the other accounts' sites show after the row's own.
+ */
+function mergeLinked(all: ManagedCreator[]): ManagedCreator[] {
+  const groups = new Map<string, ManagedCreator[]>();
+  const out: (ManagedCreator | string)[] = [];
+  for (const c of all) {
+    if (!c.accountGroup) {
+      out.push(c);
+      continue;
+    }
+    const g = groups.get(c.accountGroup);
+    if (g) g.push(c);
+    else {
+      groups.set(c.accountGroup, [c]);
+      out.push(c.accountGroup);
+    }
+  }
+  return out.map((x) => {
+    if (typeof x !== "string") return x;
+    const g = groups.get(x)!;
+    if (g.length === 1) return g[0];
+    const [main, ...rest] = [...g].sort(
+      (a, b) => b.subscriptions.length - a.subscriptions.length || b.stats.diskBytes - a.stats.diskBytes,
+    );
+    const st = { ...main.stats };
+    for (const o of rest) {
+      const s = o.stats;
+      st.postCount = st.postCount != null && s.postCount != null ? st.postCount + s.postCount : null;
+      st.latestPost = Math.max(st.latestPost, s.latestPost);
+      for (const k of [
+        "postsKnown", "images", "videos", "otherFiles", "totalFiles", "totalBytes", "sizedFiles",
+        "postsWithFiles", "completePosts", "partialPosts", "diskBytes", "filesOnDisk", "lowqFiles",
+      ] as const)
+        st[k] += s[k];
+    }
+    return {
+      ...main,
+      stats: st,
+      sites: [...main.sites, ...rest.flatMap((o) => o.sites.map((m) => ({ ...m, service: o.service })))],
+      subscriptions: [...main.subscriptions, ...rest.flatMap((o) => o.subscriptions)],
+      boorus: [...main.boorus, ...rest.flatMap((o) => o.boorus).filter((r) => !main.boorus.some((m) => m.booru === r.booru))],
+      booruFollowed: g.some((o) => o.booruFollowed),
+      linked: rest,
+    };
+  });
+}
 
 /** Value each column sorts by. */
 const sortValue: Record<SortKey, (c: ManagedCreator) => number | string> = {
@@ -36,6 +87,7 @@ const sortValue: Record<SortKey, (c: ManagedCreator) => number | string> = {
   downloaded: (c) => pctOf(c) * 1e9 + c.stats.completePosts,
   disk: (c) => c.stats.diskBytes,
   total: (c) => c.stats.totalBytes,
+  boorus: (c) => (c.booruFollowed ? 1000 : 0) + c.boorus.length,
   checked: (c) => Math.max(-1, ...c.subscriptions.map((x) => x.lastChecked ?? -1)),
   auto: (c) => (c.subscriptions.length ? (c.subscriptions.some((x) => x.autoDownload) ? 2 : 1) : 0),
   on: (c) => (c.subscriptions.length ? (c.subscriptions.some((x) => x.enabled) ? 2 : 1) : 0),
@@ -90,12 +142,14 @@ export function FollowingPage() {
     onError: (e) => notify(String(e), "err"),
   });
 
-  const all = data.data ?? [];
+  const all = useMemo(() => mergeLinked(data.data ?? []), [data.data]);
+  const booruFollowedCount = all.filter((c) => c.booruFollowed).length;
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const list = all.filter(
       (c) =>
-        (filter === "all" || (filter === "following") === c.subscriptions.length > 0) &&
+        (filter === "all" ||
+          (filter === "booru" ? c.booruFollowed : (filter === "following") === c.subscriptions.length > 0)) &&
         (!needle || c.name.toLowerCase().includes(needle) || c.sites.some((m) => m.creatorId.toLowerCase() === needle)),
     );
     const f = sortValue[sort.key];
@@ -168,6 +222,7 @@ export function FollowingPage() {
                 ["all", `All (${all.length})`],
                 ["following", `Following (${followedCount})`],
                 ["notFollowing", `Not followed (${all.length - followedCount})`],
+                ...(booruFollowedCount ? [["booru", `Booru followed (${booruFollowedCount})`] as [Filter, string]] : []),
                 ["favorites", "★ Site favorites"],
                 ...((settings.data?.hydrus.clients.length ?? 0) > 0 ? [["hydrus", "Hydrus"] as [Filter, string]] : []),
                 ["suggested", `💡 Suggestions${suggestionCount ? ` (${suggestionCount})` : ""}`],
@@ -204,6 +259,7 @@ export function FollowingPage() {
             {header("latest", "Latest post")}
             {header("downloaded", "Downloaded", "Sort by % of posts downloaded")}
             {header("disk", "Storage", "Sort by size on disk")}
+            {header("boorus", "Boorus", "Sort by booru follow, then how many boorus have them")}
             {header("checked", "Last check")}
             {header("auto", "Auto", "Sort by auto-download")}
             {header("on", "On", "Sort by scheduled checks on/off")}
@@ -212,6 +268,7 @@ export function FollowingPage() {
           {rows.map((c) => (
             <Row
               key={keyOf(c)}
+              booruLink={(b) => `/c/${c.site}/${c.service}/${encodeURIComponent(c.creatorId)}?booru=${b}`}
               c={c}
               onFollow={(v) => toggleFollow(c, v)}
               onMenu={(e) => menu({ site: c.site, service: c.service, id: c.creatorId, name: c.name }, e)}
@@ -236,6 +293,7 @@ export function FollowingPage() {
 
 function Row({
   c,
+  booruLink,
   onFollow,
   onMenu,
   onDownload,
@@ -243,6 +301,7 @@ function Row({
   onPatch,
 }: {
   c: ManagedCreator;
+  booruLink: (b: BooruKey) => string;
   onFollow: (v: boolean) => void;
   onMenu: (e: React.MouseEvent) => void;
   onDownload: () => void;
@@ -284,20 +343,22 @@ function Row({
         <span className="ellipsis">
           {c.name}
           <div className="muted small row gap-xs">
-            {c.service} ·
+            {c.service}
+            {c.linked?.length ? ` + ${c.linked.map((o) => o.service).join(" + ")}` : ""} ·
             {c.sites.map((m) => (
               <span
-                key={m.site}
+                key={`${m.service ?? c.service}:${m.site}:${m.creatorId}`}
                 role="link"
                 className={`site-chip${m.followed ? " followed" : ""}`}
-                title={`${SITE_LABELS[m.site]}${m.followed ? " (followed)" : ""}: open this creator there`}
+                title={`${SITE_LABELS[m.site]}${m.service ? ` (${m.service})` : ""}${m.followed ? " (followed)" : ""}: open this creator there`}
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  nav(`/c/${m.site}/${c.service}/${encodeURIComponent(m.creatorId)}`);
+                  nav(`/c/${m.site}/${m.service ?? c.service}/${encodeURIComponent(m.creatorId)}`);
                 }}
               >
                 <SourceIcon site={m.site} url="" />
+                {m.service && <span className="svc">{m.service}</span>}
               </span>
             ))}
           </div>
@@ -340,6 +401,7 @@ function Row({
                 : "total size unknown"}
         </div>
       </span>
+      <BooruMiniList rows={c.boorus} followed={c.booruFollowed} link={booruLink} />
       <span>
         {s ? (
           <>

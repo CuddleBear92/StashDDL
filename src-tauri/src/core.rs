@@ -279,6 +279,13 @@ pub struct ManagedCreator {
     pub sites: Vec<CreatorSite>,
     /// Follows of this creator on any of `sites`.
     pub subscriptions: Vec<Subscription>,
+    /// The creator's linked accounts' group (`account_groups.grp`): rows
+    /// with the same group are one person.
+    pub account_group: Option<String>,
+    /// The boorus with a search for the creator, with their progress.
+    pub boorus: Vec<crate::boorus::CreatorBooru>,
+    /// Followed on the boorus ("Booru" under Follow).
+    pub booru_followed: bool,
 }
 
 /// One site's copy of a creator in a merged "My creators" row.
@@ -5152,7 +5159,30 @@ impl Core {
                     }
                 }
             }
+            // Followed on the boorus only.
+            let mut st = conn.prepare("SELECT site, service, creator_id FROM booru_follows ORDER BY followed_at")?;
+            for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+                let (site, service, id) = row?;
+                if let Ok(site) = SiteId::parse(&site) {
+                    let k = (site, service, id);
+                    if seen.insert(k.clone()) {
+                        keys.push(k);
+                    }
+                }
+            }
         }
+        let booru_followed: HashSet<(String, String)> = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare("SELECT service, creator_id FROM booru_follows")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+            rows
+        };
+        let with_boorus: HashSet<(String, String)> = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare("SELECT DISTINCT service, creator_id FROM booru_creators WHERE search IS NOT NULL")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+            rows
+        };
         // One row per creator: the same creator on other sites (as matched
         // in `creator_links`) joins the row of whichever comes first
         // (followed before downloaded-only).
@@ -5213,10 +5243,25 @@ impl Core {
                 .iter()
                 .find(|s| s.site == site && s.creator_id == id)
                 .cloned();
+            let booru_followed = members.iter().any(|(_, cid)| booru_followed.contains(&(service.clone(), cid.clone())));
             // Library-only creators must still have something on disk.
-            if subscriptions.is_empty() && stats.files_on_disk == 0 {
+            if subscriptions.is_empty() && stats.files_on_disk == 0 && !booru_followed {
                 continue;
             }
+            let boorus = if with_boorus.contains(&(service.clone(), id.clone())) {
+                self.creator_boorus(&service, &id)?.into_iter().filter(|r| r.search.is_some()).collect()
+            } else {
+                Vec::new()
+            };
+            let account_group: Option<String> = self
+                .db
+                .conn()?
+                .query_row(
+                    "SELECT grp FROM account_groups WHERE service = ?1 AND creator_id = ?2",
+                    params![service, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
             let sites = members
                 .iter()
                 .map(|(s, cid)| CreatorSite {
@@ -5264,6 +5309,9 @@ impl Core {
                 stats,
                 sites,
                 subscriptions,
+                account_group,
+                boorus,
+                booru_followed,
             });
         }
         Ok(out)

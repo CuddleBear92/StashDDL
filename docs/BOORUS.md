@@ -151,6 +151,15 @@ booru) is one of its tags, with or without the namespace; otherwise under
 service `booru` with the search as the creator id and name. Downloads links
 those back to `/boorus?q=…`.
 
+### My creators
+
+`managed_creators` also lists creators followed only on the boorus
+(`booru_follows`), and gives each row its `account_group`, its boorus with a
+search (with progress) and `booru_followed`. The page merges rows of the same
+account group (linked accounts: one person) into one, adding up the stats;
+the Boorus column shows each booru as a small ringed icon (pink: in sync)
+and "B" when followed there. "Booru followed" filters to those.
+
 ### Blacklists (by file)
 
 - ⛔ blacklists the file, not the booru post id: `booru_blocked.md5` holds

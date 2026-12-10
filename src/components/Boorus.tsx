@@ -407,6 +407,41 @@ export function CreatorBooruCircles({
   );
 }
 
+/**
+ * My creators' Boorus column: each booru with the creator's posts, as a small
+ * icon ringed by how much is downloaded (pink when in sync), and whether the
+ * creator is followed on the boorus. A click opens that booru's tab.
+ */
+export function BooruMiniList({ rows, followed, link }: { rows: CreatorBooru[]; followed: boolean; link: (k: BooruKey) => string }) {
+  const { sites, label } = useBoorus();
+  if (!rows.length) return <span className="muted">—</span>;
+  return (
+    <span className="booru-minis">
+      {followed && (
+        <span className="follow-badge booru-follow" title="Followed on the boorus: new posts download">
+          B
+        </span>
+      )}
+      {rows.map((r) => {
+        const ring = booruRing(r);
+        const pct = ring ? Math.round(Math.max(0, Math.min(1, ring.frac)) * 100) : 0;
+        return (
+          <Link
+            key={r.booru}
+            to={link(r.booru)}
+            className={`booru-mini${ring?.synced ? " synced" : ""}`}
+            style={{ "--pct": `${pct}%` } as React.CSSProperties}
+            title={`${label(r.booru)}: ${r.search}${r.count != null ? ` · ${r.count.toLocaleString()} posts` : ""}${ring ? `\n${ring.text}` : ""}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img src={booruIcon(r.booru, sites.find((x) => x.key === r.booru)?.host)} alt={label(r.booru)} />
+          </Link>
+        );
+      })}
+    </span>
+  );
+}
+
 /** How much of a creator's booru search is downloaded, for its ring. */
 function booruRing(r: CreatorBooru): { frac: number; synced: boolean; text: string } | null {
   const p = r.progress;
