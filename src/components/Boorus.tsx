@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { type InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type InfiniteData, type UseInfiniteQueryResult, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Link } from "react-router-dom";
 import { ask } from "../lib/ask";
@@ -294,7 +294,22 @@ export function useCreatorBoorus(service: string, creatorId: string, names: stri
 }
 
 /** A booru's favicon in a round button. */
-function BooruCircle({ icon, label, active, title, onClick }: { icon?: string; label: string; active: boolean; title: string; onClick?: () => void }) {
+function BooruCircle({
+  icon,
+  glyph,
+  label,
+  active,
+  title,
+  onClick,
+}: {
+  icon?: string;
+  /** Shown instead of an icon. */
+  glyph?: string;
+  label: string;
+  active: boolean;
+  title: string;
+  onClick?: () => void;
+}) {
   const [failed, setFailed] = useState(false);
   return (
     <button
@@ -308,7 +323,7 @@ function BooruCircle({ icon, label, active, title, onClick }: { icon?: string; l
       {icon && !failed ? (
         <img src={icon} alt="" draggable={false} onError={() => setFailed(true)} />
       ) : (
-        <span>{label.slice(0, 1).toUpperCase()}</span>
+        <span>{glyph ?? label.slice(0, 1).toUpperCase()}</span>
       )}
     </button>
   );
@@ -323,9 +338,10 @@ export function CreatorBooruCircles({
   onOpen,
 }: {
   rows: CreatorBooru[];
-  open: BooruKey | null;
+  /** The open booru, or "all" (the merged listing). */
+  open: BooruKey | "all" | null;
   checking: boolean;
-  onOpen: (k: BooruKey) => void;
+  onOpen: (k: BooruKey | "all") => void;
 }) {
   const { sites, label } = useBoorus();
   const [all, setAll] = useState(false);
@@ -337,6 +353,18 @@ export function CreatorBooruCircles({
   return (
     <>
       <span className="sites-divider" aria-hidden="true" />
+      {rows.filter((r) => r.search && r.count !== 0).length > 1 && (
+        <span className="booru-slot">
+          <BooruCircle
+            glyph="✱"
+            label="All boorus"
+            active={open === "all"}
+            title="All boorus: the creator's posts on every booru, each file once"
+            onClick={open === "all" ? undefined : () => onOpen("all")}
+          />
+          <span className="booru-count" />
+        </span>
+      )}
       {shown.map((r) => {
         const lit = open === r.booru;
         const ring = booruRing(r);
@@ -619,57 +647,13 @@ export function BooruGallery({
     onError: (e) => notify(String(e), "err"),
   });
   const postsKey = ["booruCreatorPosts", service, creatorId, row.booru, row.search];
-  // Change listed posts in place (after queueing or blacklisting).
-  const patch = (id: string, change: Partial<BooruListed>) =>
-    qc.setQueryData<InfiniteData<BooruPage>>(postsKey, (d) =>
-      d && {
-        ...d,
-        pages: d.pages.map((pg) => ({ ...pg, items: pg.items.map((p) => (p.id === id ? { ...p, ...change } : p)) })),
-      },
-    );
-  const told = (r: BooruQueued) => {
-    const parts = [
-      `${r.queued.toLocaleString()} file${r.queued === 1 ? "" : "s"} queued from ${name}`,
-      r.had ? `${r.had.toLocaleString()} already downloaded or queued` : "",
-      r.blocked ? `${r.blocked.toLocaleString()} blacklisted` : "",
-      r.tagBlocked ? `${r.tagBlocked.toLocaleString()} blocked by tag` : "",
-      r.noFile ? `${r.noFile.toLocaleString()} without a file ${name} shows` : "",
-    ].filter(Boolean);
-    notify(parts.join(" · "));
-  };
-  const queueOne = useMutation({
-    mutationFn: (p: BooruListed) => api.queueBooruPosts(site, service, creatorId, creatorName, [p]),
-    onSuccess: (r, p) => {
-      if (r.queued) patch(p.id, { queued: true });
-      told(r);
-    },
-    onError: (e) => notify(String(e), "err"),
-  });
+  const told = (r: BooruQueued) => toldQueued(r, name);
   const queueAll = useMutation({
     mutationFn: () => api.queueBooruCreator(site, service, creatorId, creatorName, row.booru),
     onSuccess: (r) => {
       told(r);
       qc.invalidateQueries({ queryKey: postsKey });
     },
-    onError: (e) => notify(String(e), "err"),
-  });
-  const block = useMutation({
-    mutationFn: ({ p, on }: { p: BooruListed; on: boolean }) => api.setBooruBlocked(row.booru, p.id, on),
-    // The blacklist is by file: every listed post with the same MD5 changes.
-    onSuccess: (_, { p, on }) =>
-      qc.setQueryData<InfiniteData<BooruPage>>(postsKey, (d) =>
-        d && {
-          ...d,
-          pages: d.pages.map((pg) => ({
-            ...pg,
-            items: pg.items.map((x) =>
-              x.id === p.id || (p.md5 && x.md5?.toLowerCase() === p.md5.toLowerCase())
-                ? { ...x, ...(on ? { blocked: true, queued: false } : { blocked: false }) }
-                : x,
-            ),
-          })),
-        },
-      ),
     onError: (e) => notify(String(e), "err"),
   });
   const posts = useInfiniteQuery({
@@ -687,26 +671,6 @@ export function BooruGallery({
     qc.invalidateQueries({ queryKey: ["creatorBoorus", service, creatorId] });
     qc.invalidateQueries({ queryKey: ["booruFollow", service, creatorId] });
   }, [pages, qc, service, creatorId]);
-  const seen = new Set<string>();
-  const items: BooruListed[] = [];
-  for (const p of posts.data?.pages.flatMap((pg) => pg.items) ?? [])
-    if (!seen.has(p.id)) {
-      seen.add(p.id);
-      items.push(p);
-    }
-  // The viewer shows the posts whose file is downloaded (from disk) or
-  // that the booru lets us see.
-  const viewable = items.filter((p) => p.libraryId != null || p.fileUrl);
-  const viewerItems: ViewerItem[] = viewable.map((p) => {
-    const file = p.fileUrl ? fileName(p.fileUrl) : "";
-    return {
-      src: p.libraryId != null ? localSrc(p.libraryId) : relayed(p.fileUrl!),
-      name: `${name} ${p.id}${file ? ` - ${file}` : ""}`,
-      kind: file ? kindFromName(file) : "image",
-      hashes: { libraryId: p.libraryId, md5: p.md5 },
-    };
-  });
-  const [viewing, setViewing] = useState<number | null>(null);
   const dirty = text.trim() !== (row.search ?? "");
   return (
     <>
@@ -783,6 +747,173 @@ export function BooruGallery({
           <span className="spinner" /> Loading {name}…
         </div>
       )}
+      {row.search && <BooruPostGrid site={site} service={service} creatorId={creatorId} creatorName={creatorName} postsKey={postsKey} posts={posts} />}
+    </>
+  );
+}
+
+/** The creator's posts on all of their boorus, merged: each file once. */
+export function MergedBooruGallery({
+  site,
+  service,
+  creatorId,
+  creatorName,
+  rows,
+}: {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  creatorName: string;
+  rows: CreatorBooru[];
+}) {
+  const qc = useQueryClient();
+  const { label } = useBoorus();
+  const found = rows.filter((r) => r.search && r.count !== 0);
+  const postsKey = ["booruCreatorPosts", service, creatorId, "all", found.map((r) => `${r.booru}=${r.search}`).join(" ")];
+  const posts = useInfiniteQuery({
+    queryKey: postsKey,
+    queryFn: ({ pageParam }) => api.booruCreatorMerged(service, creatorId, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next ?? undefined,
+    enabled: found.length > 0,
+    staleTime: 300_000,
+  });
+  const pages = posts.data?.pages.length ?? 0;
+  useEffect(() => {
+    if (!pages) return;
+    qc.invalidateQueries({ queryKey: ["creatorBoorus", service, creatorId] });
+    qc.invalidateQueries({ queryKey: ["booruFollow", service, creatorId] });
+  }, [pages, qc, service, creatorId]);
+  const queueAll = useMutation({
+    mutationFn: async () => {
+      const total: BooruQueued = { queued: 0, had: 0, blocked: 0, tagBlocked: 0, noFile: 0 };
+      // One booru after another. The same file from several boorus is fetched
+      // once: the other downloads wait for it and link to it.
+      for (const r of found) {
+        const q = await api.queueBooruCreator(site, service, creatorId, creatorName, r.booru);
+        total.queued += q.queued;
+        total.had += q.had;
+        total.blocked += q.blocked;
+        total.tagBlocked += q.tagBlocked;
+        total.noFile += q.noFile;
+      }
+      return total;
+    },
+    onSuccess: (r) => {
+      toldQueued(r, "the boorus");
+      qc.invalidateQueries({ queryKey: postsKey });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  return (
+    <>
+      <div className="toolbar booru-toolbar">
+        <span className="muted small">
+          {found.map((r) => `${label(r.booru)}: ${r.search}`).join(" · ")} · each file once (by MD5)
+        </span>
+        {found.length > 0 && (
+          <button
+            className="btn small"
+            onClick={() => queueAll.mutate()}
+            disabled={queueAll.isPending}
+            title="Download every post's original file from all of these boorus (each file once; not the blacklisted ones, nor ones already downloaded)"
+          >
+            {queueAll.isPending ? "Queuing…" : "⬇ Download all from every booru"}
+          </button>
+        )}
+      </div>
+      {posts.isError && <div className="error">{String(posts.error)}</div>}
+      {posts.isLoading && (
+        <div className="muted pad">
+          <span className="spinner" /> Loading the boorus…
+        </div>
+      )}
+      <BooruPostGrid site={site} service={service} creatorId={creatorId} creatorName={creatorName} postsKey={postsKey} posts={posts} />
+    </>
+  );
+}
+
+/** What queueing booru posts did, as a message. */
+function toldQueued(r: BooruQueued, name: string) {
+  const parts = [
+    `${r.queued.toLocaleString()} file${r.queued === 1 ? "" : "s"} queued from ${name}`,
+    r.had ? `${r.had.toLocaleString()} already downloaded or queued` : "",
+    r.blocked ? `${r.blocked.toLocaleString()} blacklisted` : "",
+    r.tagBlocked ? `${r.tagBlocked.toLocaleString()} blocked by tag` : "",
+    r.noFile ? `${r.noFile.toLocaleString()} without a file ${name} shows` : "",
+  ].filter(Boolean);
+  notify(parts.join(" · "));
+}
+
+/**
+ * Booru posts as cards (one booru's search, or all of the creator's boorus
+ * merged): view, download, blacklist.
+ */
+function BooruPostGrid({
+  site,
+  service,
+  creatorId,
+  creatorName,
+  postsKey,
+  posts,
+}: {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  creatorName: string;
+  postsKey: readonly unknown[];
+  posts: UseInfiniteQueryResult<InfiniteData<BooruPage>>;
+}) {
+  const qc = useQueryClient();
+  const { sites, label } = useBoorus();
+  const same = (a: BooruListed, b: BooruListed) =>
+    (a.booru === b.booru && a.id === b.id) || (!!a.md5 && a.md5.toLowerCase() === b.md5?.toLowerCase());
+  // Change listed posts in place (after queueing or blacklisting).
+  const patch = (p: BooruListed, change: Partial<BooruListed>) =>
+    qc.setQueryData<InfiniteData<BooruPage>>(postsKey, (d) =>
+      d && {
+        ...d,
+        pages: d.pages.map((pg) => ({ ...pg, items: pg.items.map((x) => (same(x, p) ? { ...x, ...change } : x)) })),
+      },
+    );
+  const queueOne = useMutation({
+    mutationFn: (p: BooruListed) => api.queueBooruPosts(site, service, creatorId, creatorName, [p]),
+    onSuccess: (r, p) => {
+      if (r.queued) patch(p, { queued: true });
+      toldQueued(r, label(p.booru));
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  // The blacklist is by file: every listed post with the same MD5 changes.
+  const block = useMutation({
+    mutationFn: ({ p, on }: { p: BooruListed; on: boolean }) => api.setBooruBlocked(p.booru, p.id, on),
+    onSuccess: (_, { p, on }) => patch(p, on ? { blocked: true, queued: false } : { blocked: false }),
+    onError: (e) => notify(String(e), "err"),
+  });
+  // Each file once (a later page can repeat a post, or the same file).
+  const seen = new Set<string>();
+  const items: BooruListed[] = [];
+  for (const p of posts.data?.pages.flatMap((pg) => pg.items) ?? []) {
+    const keys = [`${p.booru}:${p.id}`, ...(p.md5 ? [p.md5.toLowerCase()] : [])];
+    if (keys.some((k) => seen.has(k))) continue;
+    keys.forEach((k) => seen.add(k));
+    items.push(p);
+  }
+  // The viewer shows the posts whose file is downloaded (from disk) or
+  // that the booru lets us see.
+  const viewable = items.filter((p) => p.libraryId != null || p.fileUrl);
+  const viewerItems: ViewerItem[] = viewable.map((p) => {
+    const file = p.fileUrl ? fileName(p.fileUrl) : "";
+    return {
+      src: p.libraryId != null ? localSrc(p.libraryId) : relayed(p.fileUrl!),
+      name: `${label(p.booru)} ${p.id}${file ? ` - ${file}` : ""}`,
+      kind: file ? kindFromName(file) : "image",
+      hashes: { libraryId: p.libraryId, md5: p.md5 },
+    };
+  });
+  const [viewing, setViewing] = useState<number | null>(null);
+  return (
+    <>
       <div className="grid posts">
         {items.map((p) => {
           const at = viewable.indexOf(p);
@@ -795,7 +926,7 @@ export function BooruGallery({
               <button
                 type="button"
                 className="post-cover"
-                title={at >= 0 ? p.tags.slice(0, 30).join(", ") : hiddenWhy(name, p.hidden)}
+                title={at >= 0 ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
                 onClick={() => (at >= 0 ? setViewing(at) : openUrl(p.url))}
               >
                 {p.libraryId != null && !video ? (
@@ -822,14 +953,24 @@ export function BooruGallery({
                 </span>
               </button>
               <div className="post-meta small row gap">
-                <button className="link" onClick={() => openUrl(p.url)} title={`Open on ${name}`}>
-                  #{p.id}
+                <button className="link" onClick={() => openUrl(p.url)} title={`Open on ${label(p.booru)}`}>
+                  {p.also?.length ? `${label(p.booru)} ` : ""}#{p.id}
                 </button>
                 {p.width && p.height ? (
                   <span className="muted">
                     {p.width}×{p.height}
                   </span>
                 ) : null}
+                {p.also?.map((x) => (
+                  <button
+                    key={`${x.booru}:${x.id}`}
+                    className="link booru-also"
+                    onClick={() => openUrl(x.url)}
+                    title={`Also on ${label(x.booru)}: #${x.id}`}
+                  >
+                    <img src={booruIcon(x.booru, sites.find((y) => y.key === x.booru)?.host)} alt={label(x.booru)} />
+                  </button>
+                ))}
                 {p.sitePost && (
                   <Link
                     to={sitePostPath(p.sitePost)}
@@ -863,7 +1004,7 @@ export function BooruGallery({
           );
         })}
       </div>
-      {row.search && !posts.isLoading && !posts.isError && items.length === 0 && <div className="muted pad">No posts.</div>}
+      {posts.isSuccess && items.length === 0 && <div className="muted pad">No posts.</div>}
       <InfiniteSentinel
         onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage()}
         disabled={!posts.hasNextPage}

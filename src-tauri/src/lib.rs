@@ -300,6 +300,7 @@ pub fn run() {
             commands::creator_boorus_refresh,
             commands::set_creator_booru_search,
             commands::booru_creator_posts,
+            commands::booru_creator_merged,
             commands::queue_booru_posts,
             commands::queue_booru_creator,
             commands::set_booru_blocked,

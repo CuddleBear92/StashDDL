@@ -126,6 +126,19 @@ is set (cleared when the search changes).
   disk. A site post with the same file (by MD5 or SHA-256) gives the card its
   title and a link to that post; the booru gallery shows the same link.
 
+### All boorus (merged)
+
+The ✱ circle (shown when the creator is on two or more boorus) lists all of
+their boorus as one: `booru_creator_merged` asks each booru for a page side
+by side (the cursor is a JSON map of each booru's next page; `null`: ended),
+takes the posts in turn, and shows each file once by MD5 (`merge_pages`).
+The other boorus' posts of the same file are kept as `also` (small icons on
+the card). A booru that fails or rests is left out of that page and asked
+again with the next. "Download all from every booru" queues each booru's
+search; downloads of the same MD5 don't run side by side (the picker skips a
+queued download whose MD5 is being fetched), so the later ones link to the
+first file instead of fetching it.
+
 ### Blacklists (by file)
 
 - ⛔ blacklists the file, not the booru post id: `booru_blocked.md5` holds

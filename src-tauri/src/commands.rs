@@ -2081,6 +2081,18 @@ pub async fn set_creator_booru_search(
     core.set_creator_booru_search(&service, &creator_id, booru_key(&booru)?, search, &names).await
 }
 
+/// A page of the creator's posts on all of their boorus, each file once.
+#[tauri::command]
+pub async fn booru_creator_merged(
+    core: S<'_>,
+    service: String,
+    creator_id: String,
+    cursor: Option<String>,
+) -> Result<crate::boorus::BooruPage> {
+    let core = core.inner().clone();
+    core.booru_creator_merged(&service, &creator_id, cursor).await
+}
+
 /// A page of the creator's posts on a booru.
 #[tauri::command]
 pub async fn booru_creator_posts(

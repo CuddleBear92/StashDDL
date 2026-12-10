@@ -318,6 +318,10 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT d.id, d.url, d.site, d.service, d.creator_id, d.post_id, d.sha256, d.name FROM downloads d
              WHERE d.status = 'queued' AND d.next_attempt_at <= ?1{cond}
+               -- The same file (another booru's post) being fetched now: wait
+               -- for it, then link to it instead of fetching it again.
+               AND NOT (d.md5 IS NOT NULL AND EXISTS (SELECT 1 FROM downloads r
+                        WHERE r.status = 'active' AND r.md5 = d.md5 COLLATE NOCASE AND r.id != d.id))
              ORDER BY d.priority DESC, d.id LIMIT ?2 OFFSET ?3"
         ))?;
         type Cand = (

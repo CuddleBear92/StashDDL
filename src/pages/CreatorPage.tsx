@@ -16,7 +16,7 @@ import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { FollowButton } from "../components/FollowButton";
 import { CreatorSites } from "../components/CreatorSites";
 import { CreatorBooruTagsPanel } from "../components/BooruTags";
-import { BooruFollowButton, BooruGallery, BooruLibraryCard, CreatorBooruCircles, useCreatorBoorus } from "../components/Boorus";
+import { BooruFollowButton, BooruGallery, BooruLibraryCard, CreatorBooruCircles, MergedBooruGallery, useCreatorBoorus } from "../components/Boorus";
 import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
 import { usePostStates } from "./usePostStates";
@@ -84,6 +84,7 @@ export function CreatorPage() {
   );
   const boorus = useCreatorBoorus(service, creatorId, cr ? booruNames : []);
   const booruRow = boorus.rows.find((x) => x.booru === booruParam);
+  const booruAll = booruParam === "all";
   const [showFilter, setShowFilter] = useState(false);
   const [showTags, setShowTags] = useState(false);
   const [showBooruTags, setShowBooruTags] = useState(false);
@@ -314,9 +315,9 @@ export function CreatorPage() {
                 merged={multi ? merged : undefined}
                 onMerged={(on) => setOnly(on ? "" : "1")}
                 accounts={accounts.data}
-                away={!!booruRow}
+                away={!!booruRow || booruAll}
                 onBack={() => setBooru("")}
-                extra={<CreatorBooruCircles rows={boorus.rows} open={booruRow ? booruParam : null} checking={boorus.checking} onOpen={setBooru} />}
+                extra={<CreatorBooruCircles rows={boorus.rows} open={booruRow ? booruRow.booru : booruAll ? "all" : null} checking={boorus.checking} onOpen={setBooru} />}
               />
             </div>
             <div className="muted">
@@ -419,7 +420,9 @@ export function CreatorPage() {
       </div>
       {creator.isError && <div className="error">{String(creator.error)}</div>}
 
-      {booruRow ? (
+      {booruAll ? (
+        <MergedBooruGallery site={site} service={service} creatorId={creatorId} creatorName={c?.name || creatorId} rows={boorus.rows} />
+      ) : booruRow ? (
         <BooruGallery
           key={booruRow.booru}
           site={site}

@@ -210,6 +210,15 @@ export interface BooruListed extends BooruPost {
   tagBlocked?: string | null;
   /** A site's post has the same file. */
   sitePost?: SitePostRef;
+  /** Merged listing: the other boorus' posts with the same file (by MD5). */
+  also?: BooruRef[];
+}
+
+/** A booru post, by where it is. */
+export interface BooruRef {
+  booru: BooruKey;
+  id: string;
+  url: string;
 }
 
 /** What queueing booru posts did. */
@@ -1664,6 +1673,9 @@ export const api = {
   /** A page of the creator's posts on a booru. */
   booruCreatorPosts: (service: string, creatorId: string, booru: BooruKey, cursor: string | null) =>
     invoke<BooruPage>("booru_creator_posts", { service, creatorId, booru, cursor }),
+  /** A page of the creator's posts on all of their boorus, each file once. */
+  booruCreatorMerged: (service: string, creatorId: string, cursor: string | null) =>
+    invoke<BooruPage>("booru_creator_merged", { service, creatorId, cursor }),
   queueBooruPosts: (siteId: SiteId, service: string, creatorId: string, creatorName: string, posts: BooruPost[]) =>
     invoke<BooruQueued>("queue_booru_posts", { siteId, service, creatorId, creatorName, posts }),
   queueBooruCreator: (siteId: SiteId, service: string, creatorId: string, creatorName: string, booru: BooruKey) =>

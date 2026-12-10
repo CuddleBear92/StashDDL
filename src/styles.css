@@ -1023,3 +1023,5 @@ video.kept-version {
 
 .booru-tag-list { display: flex; flex-direction: column; gap: 6px; }
 .booru-tag-list textarea { width: 100%; font-family: var(--mono, monospace); resize: vertical; }
+
+.booru-also img { width: 14px; height: 14px; vertical-align: middle; border-radius: 3px; }

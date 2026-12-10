@@ -908,6 +908,71 @@ pub struct BooruListed {
     /// A blacklisted tag it has (never downloaded).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag_blocked: Option<String>,
+    /// Merged listing: the other boorus' posts with the same file (by MD5).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<BooruRef>,
+}
+
+/// A booru post, by where it is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooruRef {
+    pub booru: Booru,
+    pub id: String,
+    pub url: String,
+}
+
+/// Where each booru's next page starts in the merged listing; a booru that
+/// isn't in it hasn't been asked yet, `None`: its search has ended.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct MergedCursor(BTreeMap<String, Option<String>>);
+
+/// Several boorus' pages as one: taken in turn, one post from each booru at a
+/// time, and posts with the same file (by MD5) shown once.
+fn merge_pages(pages: Vec<Vec<BooruListed>>) -> Vec<BooruListed> {
+    let mut out: Vec<BooruListed> = Vec::new();
+    let mut by_md5: HashMap<String, usize> = HashMap::new();
+    let mut iters: Vec<_> = pages.into_iter().map(|v| v.into_iter()).collect();
+    loop {
+        let mut any = false;
+        for it in iters.iter_mut() {
+            let Some(p) = it.next() else { continue };
+            any = true;
+            let key = p.post.md5.as_ref().map(|m| m.to_ascii_lowercase());
+            match key.as_ref().and_then(|k| by_md5.get(k)) {
+                Some(&i) => {
+                    let first = &mut out[i];
+                    first.also.push(BooruRef { booru: p.post.booru, id: p.post.id.clone(), url: p.post.url.clone() });
+                    first.downloaded |= p.downloaded;
+                    first.library_id = first.library_id.or(p.library_id);
+                    first.queued |= p.queued;
+                    first.blocked |= p.blocked;
+                    if first.tag_blocked.is_none() {
+                        first.tag_blocked = p.tag_blocked;
+                    }
+                    if first.site_post.is_none() {
+                        first.site_post = p.site_post;
+                    }
+                    if first.post.file_url.is_none() && p.post.file_url.is_some() {
+                        // The one to show and download: a post with a file.
+                        let other = std::mem::replace(&mut first.post, p.post);
+                        let moved = BooruRef { booru: other.booru, id: other.id, url: other.url };
+                        let last = first.also.len() - 1;
+                        first.also[last] = moved;
+                    }
+                }
+                None => {
+                    if let Some(k) = key {
+                        by_md5.insert(k, out.len());
+                    }
+                    out.push(p);
+                }
+            }
+        }
+        if !any {
+            return out;
+        }
+    }
 }
 
 /// Posts per page of a booru's search.
@@ -1393,11 +1458,51 @@ impl Core {
                     blocked: blocked.exists(params![b.key(), p.id, md5_of_post(&p)]).unwrap_or(false),
                     site_post: site_post_for(&conn, p.md5.as_deref(), None),
                     tag_blocked: tags.hit_file(&conn, &p),
+                    also: Vec::new(),
                     post: p,
                 }
             })
             .collect();
         Ok(BooruPage { items, next })
+    }
+
+    /// A page of the creator's posts on all of their boorus at once: a page
+    /// from each booru (asked side by side), merged, each file once. A booru
+    /// that fails or is resting is left out of this page and asked again
+    /// with the next one.
+    pub async fn booru_creator_merged(&self, service: &str, creator_id: &str, cursor: Option<String>) -> Result<BooruPage> {
+        let mut cur: MergedCursor = cursor.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or_default();
+        let mut boorus: Vec<Booru> = self
+            .creator_booru_rows(service, creator_id)?
+            .into_iter()
+            .filter(|(_, r)| r.search.is_some() && r.count != Some(0))
+            .map(|(b, _)| b)
+            .filter(|b| !matches!(cur.0.get(b.key()), Some(None)))
+            .collect();
+        boorus.sort_by_key(|b| b.key());
+        let asks = boorus.iter().map(|&b| {
+            let at = cur.0.get(b.key()).cloned().flatten();
+            async move { (b, self.booru_creator_posts(service, creator_id, b, at).await) }
+        });
+        let mut pages = Vec::new();
+        let mut waiting = false;
+        for (b, r) in futures_util::future::join_all(asks).await {
+            match r {
+                Ok(page) => {
+                    cur.0.insert(b.key().to_string(), page.next);
+                    pages.push(page.items);
+                }
+                Err(e) => {
+                    log::warn!("{}: merged booru listing: {e}", b.host());
+                    waiting = true;
+                }
+            }
+        }
+        let more = cur.0.values().any(|v| v.is_some()) || (waiting && !pages.is_empty());
+        Ok(BooruPage {
+            items: merge_pages(pages),
+            next: more.then(|| serde_json::to_string(&cur).unwrap_or_default()),
+        })
     }
 }
 
@@ -2707,6 +2812,47 @@ mod tests {
         assert_eq!(parse_queue_post_id("12345"), None);
         assert_eq!(post_num("17"), 17);
         assert_eq!(post_num("x"), 0);
+    }
+
+    /// The merged listing takes the boorus in turn and shows each file once,
+    /// preferring a post with a file and keeping the others as `also`.
+    #[test]
+    fn merged_pages_show_each_file_once() {
+        let all = Booru::all();
+        let (a, b) = (all[0], all[1]);
+        let listed = |x: Booru, id: &str, md5: &str, file: bool| BooruListed {
+            post: BooruPost {
+                booru: x,
+                id: id.into(),
+                url: x.post_url(id),
+                md5: Some(md5.into()),
+                tags: vec![],
+                sources: vec![],
+                file_url: file.then(|| "https://x/f.png".into()),
+                width: None,
+                height: None,
+                via_hydrus: false,
+                preview_url: None,
+                sample_url: None,
+                hidden: None,
+            },
+            downloaded: false,
+            library_id: None,
+            queued: false,
+            blocked: id == "b2",
+            site_post: None,
+            tag_blocked: None,
+            also: vec![],
+        };
+        let out = merge_pages(vec![
+            vec![listed(a, "a1", "AA", false), listed(a, "a2", "bb", true)],
+            vec![listed(b, "b1", "aa", true), listed(b, "b2", "BB", true), listed(b, "b3", "cc", true)],
+        ]);
+        let ids: Vec<&str> = out.iter().map(|p| p.post.id.as_str()).collect();
+        assert_eq!(ids, ["b1", "a2", "b3"]);
+        assert_eq!(out[0].also[0].id, "a1");
+        assert_eq!(out[1].also[0].id, "b2");
+        assert!(out[1].blocked);
     }
 
     /// data/boorus.json loads, every booru's family exists, keys are unique,

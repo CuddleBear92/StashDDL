@@ -263,7 +263,10 @@ impl Db {
         )?;
         // A blacklisted booru post blocks its file (by MD5) on every booru.
         add_column_if_missing(&conn, "booru_blocked", "md5")?;
-        conn.execute_batch("CREATE INDEX IF NOT EXISTS booru_blocked_md5 ON booru_blocked (md5);")?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS booru_blocked_md5 ON booru_blocked (md5);
+             CREATE INDEX IF NOT EXISTS downloads_md5 ON downloads (md5);",
+        )?;
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         }
