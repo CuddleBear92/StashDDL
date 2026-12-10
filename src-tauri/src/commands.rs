@@ -1253,6 +1253,12 @@ pub async fn check_update(
     crate::updates::check(&app, core.dirs.portable).await
 }
 
+/// A page of the releases' notes (the changelog), newest first.
+#[tauri::command]
+pub async fn changelog(core: S<'_>, page: u32) -> Result<Vec<crate::updates::Release>> {
+    crate::updates::changelog(&core.http, page.max(1)).await
+}
+
 #[tauri::command]
 pub async fn install_update(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>) -> Result<()> {
     crate::updates::install(&app, core.inner()).await

@@ -572,6 +572,10 @@ app installs it the moment it's published. The app asks GitHub at most once a mi
 last answer's ETag so unchanged answers don't count against GitHub's 60-an-hour anonymous limit.
 It's switched off along with *Check for new versions automatically*.
 
+**What's new**: click the version at the bottom of the sidebar for each release's notes, newest
+first, with the installed version marked and newer ones shown as not installed yet (right-click it
+to check for updates, middle-click for the GitHub page).
+
 *Install new versions as soon as they're ready* (Settings → Updates, also in that sidebar box)
 makes the app update by itself, e.g. while you're away: when a new release is found it's
 downloaded, new downloads are held back, the running ones are allowed to finish, and then it

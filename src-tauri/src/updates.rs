@@ -572,3 +572,89 @@ impl WithProxy for tauri_plugin_updater::UpdaterBuilder {
         })
     }
 }
+
+// ---- changelog -------------------------------------------------------------------
+
+/// One release's notes, for the changelog in the app.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Release {
+    pub version: String,
+    /// Unix seconds.
+    pub published: i64,
+    pub notes: String,
+}
+
+static CHANGELOG: std::sync::Mutex<Vec<(u32, i64, Vec<Release>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Release notes without the commit trailers and the compare link.
+fn tidy_notes(body: &str) -> String {
+    let lines: Vec<&str> = body
+        .lines()
+        .filter(|l| {
+            let t = l.trim();
+            !(t.starts_with("Co-Authored-By:") || t.starts_with("Claude-Session:") || t.starts_with("**All changes:**"))
+        })
+        .collect();
+    let mut out = lines.join("\n");
+    while out.contains("\n\n\n") {
+        out = out.replace("\n\n\n", "\n\n");
+    }
+    out.trim().to_string()
+}
+
+/// A page (1-based, 50 each) of the releases' notes, newest first, from
+/// GitHub; kept for 10 minutes.
+pub async fn changelog(http: &crate::http::Http, page: u32) -> Result<Vec<Release>> {
+    let now = crate::db::now();
+    if let Some((_, _, r)) = CHANGELOG.lock().unwrap().iter().find(|(p, at, _)| *p == page && now - at < 600) {
+        return Ok(r.clone());
+    }
+    let resp = http
+        .client()
+        .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=50&page={page}"))
+        .header("User-Agent", "StashDDL")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await?;
+    let status = resp.status().as_u16();
+    if status == 403 || status == 429 {
+        return Err(Error::other("GitHub is limiting requests for now; try again in a while"));
+    }
+    if !(200..300).contains(&status) {
+        return Err(Error::other(format!("GitHub answered {status}")));
+    }
+    let v: serde_json::Value = resp.json().await?;
+    let out: Vec<Release> = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["draft"] != true)
+        .filter_map(|r| {
+            let tag = r["tag_name"].as_str()?;
+            let published = r["published_at"]
+                .as_str()
+                .and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok())
+                .map(|d| d.timestamp())
+                .unwrap_or(0);
+            Some(Release {
+                version: tag.trim_start_matches('v').to_string(),
+                published,
+                notes: tidy_notes(r["body"].as_str().unwrap_or("")),
+            })
+        })
+        .collect();
+    let mut cache = CHANGELOG.lock().unwrap();
+    cache.retain(|(p, _, _)| *p != page);
+    cache.push((page, now, out.clone()));
+    Ok(out)
+}
+
+#[cfg(test)]
+mod changelog_tests {
+    #[test]
+    fn notes_lose_trailers() {
+        let body = "Title line\n\nBody text.\n\nCo-Authored-By: X <x@y>\n\n\n**All changes:** https://x/compare/a...b\n";
+        assert_eq!(super::tidy_notes(body), "Title line\n\nBody text.");
+    }
+}

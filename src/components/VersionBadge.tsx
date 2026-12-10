@@ -4,14 +4,16 @@ import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../lib/api";
 import { notify } from "./Toasts";
+import { ChangelogOverlay } from "./ChangelogOverlay";
 
 const REPO_URL = "https://github.com/CuddleBear92/StashDDL";
 
-/** App version in the sidebar. Click: check for updates. Middle-click: GitHub page. */
+/** App version in the sidebar. Click: the changelog. Right-click: check for updates. Middle-click: GitHub page. */
 export function VersionBadge() {
   const qc = useQueryClient();
   const version = useQuery({ queryKey: ["appVersion"], queryFn: getVersion, staleTime: Infinity });
   const [checking, setChecking] = useState(false);
+  const [open, setOpen] = useState(false);
 
   const check = async () => {
     if (checking) return;
@@ -29,10 +31,16 @@ export function VersionBadge() {
   };
 
   return (
+    <>
+    {open && <ChangelogOverlay current={version.data} onClose={() => setOpen(false)} />}
     <button
       className="version-badge"
-      title="Click to check for updates · middle-click to open the GitHub page"
-      onClick={check}
+      title="Click: what's new in each version · right-click: check for updates · middle-click: the GitHub page"
+      onClick={() => setOpen(true)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        void check();
+      }}
       // Stop the middle-button autoscroll cursor; open the page on release.
       onMouseDown={(e) => e.button === 1 && e.preventDefault()}
       onAuxClick={(e) => {
@@ -44,5 +52,6 @@ export function VersionBadge() {
     >
       {checking ? <span className="spinner" /> : null} StashDDL v{version.data ?? "…"}
     </button>
+    </>
   );
 }

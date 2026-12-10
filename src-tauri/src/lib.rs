@@ -261,6 +261,7 @@ pub fn run() {
             commands::set_creator_filter,
             commands::tag_lines,
             commands::preferred_site,
+            commands::changelog,
             commands::post_reports,
             commands::retry_post_reports,
             commands::set_preferred_site,

@@ -870,3 +870,12 @@ video.kept-version {
 .link-row-text .link-name:hover:not(:disabled) { text-decoration: underline; }
 .link-row-text .link-name:disabled { cursor: default; }
 .link-row-actions { flex-shrink: 0; }
+
+/* Changelog (click the version in the sidebar). */
+.dialog.changelog { width: min(760px, 100%); max-height: calc(100vh - 96px); }
+.changelog-list { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 4px; min-height: 0; flex: 1; }
+.changelog-entry { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.changelog-entry.current { border-color: var(--accent); }
+.changelog-entry.newer { opacity: .75; border-style: dashed; }
+.changelog-title { font-weight: 600; }
+.changelog-notes { white-space: pre-wrap; color: var(--muted); }
