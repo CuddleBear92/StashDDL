@@ -10,19 +10,47 @@ function tagKind(t: string) {
   return i > 0 ? t.slice(0, i) : "";
 }
 
-export function BooruPostTags({ p }: { p: BooruPost }) {
-  const [all, setAll] = useState(false);
-  const named = p.tags.filter((t) => tagKind(t) && !t.startsWith("rating:"));
-  const rest = p.tags.filter((t) => !tagKind(t) || t.startsWith("rating:"));
-  const shown = all ? [...named, ...rest] : named;
-  if (p.viaHydrus && p.tags.length === 0) return <span className="muted small">Link from Hydrus</span>;
+/** The order namespaces are listed in; others follow, then rating, then plain tags. */
+const NS_ORDER = ["creator", "artist", "series", "copyright", "character", "species", "lore", "meta"];
+function nsRank(t: string) {
+  const k = tagKind(t);
+  if (!k) return 1000;
+  if (k === "rating") return 900;
+  const i = NS_ORDER.indexOf(k);
+  return i < 0 ? 500 : i;
+}
+/** Namespaced tags first (grouped by namespace), plain tags after; each group A–Z. */
+function sortTags(tags: string[]) {
+  return [...tags].sort((a, b) => nsRank(a) - nsRank(b) || a.localeCompare(b));
+}
+/** A tag without its namespace, for matching the same tag across boorus. */
+function bare(t: string) {
+  const k = tagKind(t);
+  const b = (k && k !== "rating" ? t.slice(k.length + 1) : t).toLowerCase().replace(/_/g, " ").trim();
+  return b;
+}
+
+function TagChips({ tags, title }: { tags: string[]; title?: (t: string) => string | undefined }) {
   return (
-    <div className="booru-tags">
-      {shown.map((t) => (
-        <span key={t} className={`booru-tag ns-${tagKind(t) || "none"}`}>
+    <>
+      {tags.map((t) => (
+        <span key={t} className={`booru-tag ns-${tagKind(t) || "none"}`} title={title?.(t)}>
           {t}
         </span>
       ))}
+    </>
+  );
+}
+
+export function BooruPostTags({ p, open = false }: { p: BooruPost; open?: boolean }) {
+  const [all, setAll] = useState(open);
+  const sorted = sortTags(p.tags);
+  const named = sorted.filter((t) => tagKind(t) && !t.startsWith("rating:"));
+  const rest = sorted.filter((t) => !tagKind(t) || t.startsWith("rating:"));
+  if (p.viaHydrus && p.tags.length === 0) return <span className="muted small">Link from Hydrus</span>;
+  return (
+    <div className="booru-tags">
+      <TagChips tags={all ? sorted : named} />
       {rest.length > 0 && (
         <button className="link small" onClick={() => setAll(!all)}>
           {all ? "fewer" : `+${rest.length} tags`}
@@ -32,10 +60,30 @@ export function BooruPostTags({ p }: { p: BooruPost }) {
   );
 }
 
+/** One list of the tags of several booru posts of the same file: a tag that
+ * more than one booru has is listed once (the namespaced form wins). */
+function mergeTags(posts: BooruPost[], label: (k: string) => string) {
+  const by = new Map<string, { tag: string; boorus: string[] }>();
+  for (const p of posts) {
+    for (const t of p.tags) {
+      const key = bare(t);
+      const cur = by.get(key);
+      if (!cur) by.set(key, { tag: t, boorus: [label(p.booru)] });
+      else {
+        if (!tagKind(cur.tag) && tagKind(t)) cur.tag = t;
+        if (!cur.boorus.includes(label(p.booru))) cur.boorus.push(label(p.booru));
+      }
+    }
+  }
+  const tags = sortTags([...by.values()].map((v) => v.tag));
+  const from = new Map([...by.values()].map((v) => [v.tag, v.boorus]));
+  return { tags, from };
+}
 
-/** The tags the boorus have for one file (by its hashes), per booru post:
- * for the viewer's details panel. */
+/** The tags the boorus have for one file (by its hashes): merged across the
+ * boorus by default, or per booru post: for the viewer's details panel. */
 export function FileBooruTags({ libraryId, md5, sha256 }: { libraryId?: number | null; md5?: string | null; sha256?: string | null }) {
+  const [perBooru, setPerBooru] = useState(false);
   const q = useQuery({
     queryKey: ["fileBooruPosts", libraryId ?? null, md5 ?? null, sha256 ?? null],
     queryFn: () => api.fileBooruPosts(libraryId ?? null, md5 ?? null, sha256 ?? null),
@@ -45,17 +93,44 @@ export function FileBooruTags({ libraryId, md5, sha256 }: { libraryId?: number |
   const labels = useQuery({ queryKey: ["booruSites"], queryFn: api.booruSites, staleTime: Infinity });
   const label = (k: string) => labels.data?.find((b) => b.key === k)?.label ?? k;
   if (!q.data?.length) return null;
+  const many = q.data.length > 1;
+  const links = (
+    <div className="viewer-booru-links">
+      {q.data.map((p) => (
+        <button key={`${p.booru}-${p.id}`} className="link small" onClick={() => openUrl(p.url)} title="Open the post on the booru">
+          {label(p.booru)} #{p.id} ↗
+        </button>
+      ))}
+    </div>
+  );
+  const merged = many && !perBooru ? mergeTags(q.data, label) : null;
   return (
     <div className="viewer-booru-tags">
-      <b className="small">Booru tags</b>
-      {q.data.map((p) => (
-        <div key={`${p.booru}-${p.id}`} className="viewer-booru-post">
-          <button className="link small" onClick={() => openUrl(p.url)} title="Open the post on the booru">
-            {label(p.booru)} #{p.id} ↗
+      <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+        <b className="small">Booru tags</b>
+        {many && (
+          <button className="link small" onClick={() => setPerBooru(!perBooru)}>
+            {perBooru ? "merged" : "per booru"}
           </button>
-          <BooruPostTags p={p} />
+        )}
+      </div>
+      {merged ? (
+        <div className="viewer-booru-post">
+          {links}
+          <div className="booru-tags">
+            <TagChips tags={merged.tags} title={(t) => merged.from.get(t)?.join(", ")} />
+          </div>
         </div>
-      ))}
+      ) : (
+        q.data.map((p) => (
+          <div key={`${p.booru}-${p.id}`} className="viewer-booru-post">
+            <button className="link small" onClick={() => openUrl(p.url)} title="Open the post on the booru">
+              {label(p.booru)} #{p.id} ↗
+            </button>
+            <BooruPostTags p={p} open={!many} />
+          </div>
+        ))
+      )}
     </div>
   );
 }
