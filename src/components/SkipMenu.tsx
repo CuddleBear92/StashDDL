@@ -18,6 +18,9 @@ export function SkipMenu({
   tags,
   tagsOpen,
   onTags,
+  booruTags,
+  booruTagsOpen,
+  onBooruTags,
   sites,
   preferred,
   onPreferred,
@@ -36,6 +39,10 @@ export function SkipMenu({
   tags: string | null;
   tagsOpen: boolean;
   onTags: () => void;
+  /** The creator's own blacklisted booru tags as text, if any. */
+  booruTags: string | null;
+  booruTagsOpen: boolean;
+  onBooruTags: () => void;
   /** The sites the creator is on (in order); the choice shows with two or more. */
   sites: SiteId[];
   preferred: SiteId | null;
@@ -54,7 +61,7 @@ export function SkipMenu({
       document.removeEventListener("keydown", esc);
     };
   }, [open]);
-  const count = builtIn + (filter ? 1 : 0) + (versions ? 1 : 0) + (tags ? 1 : 0) + (preferred ? 1 : 0);
+  const count = builtIn + (filter ? 1 : 0) + (versions ? 1 : 0) + (tags ? 1 : 0) + (booruTags ? 1 : 0) + (preferred ? 1 : 0);
   return (
     <div className="popover-anchor" ref={box}>
       <button
@@ -130,6 +137,21 @@ export function SkipMenu({
             </strong>
             <span className="muted small">
               {tags ?? "Tag posts and files by a word in their title, file names, description or tags (characters, series)"}
+            </span>
+          </button>
+          <button
+            className={`rule-choice${booruTagsOpen ? " open" : ""}`}
+            onClick={() => {
+              onBooruTags();
+              setOpen(false);
+            }}
+          >
+            <strong>
+              {booruTagsOpen ? "Hide booru tag blacklist" : "Booru tag blacklist"}
+              {booruTags ? " ✓" : ""}
+            </strong>
+            <span className="muted small">
+              {booruTags ?? "Don't download booru posts with these tags (on top of the list in Settings → Boorus)"}
             </span>
           </button>
         </div>

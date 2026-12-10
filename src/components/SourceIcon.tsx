@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, externalHost, type SiteId } from "../lib/api";
 import { cached } from "../lib/media";
 import { useSites } from "../lib/site";
+import { useBoorus } from "./Boorus";
 
 /** Icons of the external file hosts (the app's image cache allows these). */
 const HOST_ICONS: Record<string, string> = {
@@ -26,20 +27,25 @@ const HOST_ICONS: Record<string, string> = {
   Patreon: "https://www.patreon.com/favicon.ico",
 };
 
-/** The icon of where a file comes from: its file host, else the site. */
-export function SourceIcon({ site, url }: { site: SiteId; url: string }) {
+/** The icon of where a file comes from: its file host, the booru (a
+ * booru post queued for the creator: post id `booru-<key>-<id>`), else the
+ * site. */
+export function SourceIcon({ site, url, postId }: { site: SiteId; url: string; postId?: string }) {
   const sites = useSites();
+  const boorus = useBoorus();
   const [failed, setFailed] = useState(false);
-  const host = externalHost(url);
+  const booruKey = postId?.match(/^booru-([a-z0-9_]+)-/)?.[1];
+  const booru = booruKey ? boorus.sites.find((b) => b.key === booruKey) : undefined;
+  const host = booru ? booru.label : externalHost(url);
   const info = sites.data?.find((s) => s.id === site);
-  const label = host ? `${host} (linked from ${info?.label ?? site})` : (info?.label ?? site);
+  const label = host ? `${host} (${booru ? "for" : "linked from"} ${info?.label ?? site})` : (info?.label ?? site);
   const siteIcon = useQuery({
     queryKey: ["siteIcon", site],
     queryFn: () => api.siteIcon(site),
     enabled: !host,
     staleTime: Infinity,
   });
-  const icon = host ? HOST_ICONS[host] : (siteIcon.data ?? null);
+  const icon = booru ? `https://${booru.host}/favicon.ico` : host ? HOST_ICONS[host] : (siteIcon.data ?? null);
   if (!icon || failed) {
     return (
       <span className="src-icon src-icon-text" title={label}>

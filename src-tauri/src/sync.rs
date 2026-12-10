@@ -51,4 +51,6 @@ pub async fn run_due(core: &Arc<Core>, force: bool) {
             log::warn!("sync {}/{}/{}: {e}", site.as_str(), service, id);
         }
     }
+    // Followed creators' booru posts.
+    core.sync_booru_follows(force).await;
 }

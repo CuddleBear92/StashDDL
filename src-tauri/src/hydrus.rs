@@ -766,6 +766,55 @@ impl Api {
         self.file_states(&sha256s).await
     }
 
+    /// The URLs Hydrus has for each file (by SHA-256).
+    pub async fn known_urls(&self, hashes: &[String]) -> Result<HashMap<String, Vec<String>>> {
+        let v = self
+            .get(
+                "/get_files/file_metadata",
+                &[
+                    ("hashes", serde_json::to_string(hashes)?),
+                    ("include_services_object", "false".into()),
+                    ("include_notes", "false".into()),
+                ],
+                true,
+            )
+            .await?;
+        Ok(v.get("metadata")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|m| {
+                let hash = m.get("hash").and_then(Value::as_str)?.to_lowercase();
+                let urls = m
+                    .get("known_urls")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .unwrap_or_default();
+                Some((hash, urls))
+            })
+            .collect())
+    }
+
+    /// A file's MD5, if Hydrus has seen the file.
+    pub async fn md5_of(&self, sha256: &str) -> Result<Option<String>> {
+        let v = self
+            .get(
+                "/get_files/file_hashes",
+                &[
+                    ("hash", sha256.to_string()),
+                    ("source_hash_type", "sha256".into()),
+                    ("desired_hash_type", "md5".into()),
+                ],
+                true,
+            )
+            .await?;
+        Ok(v.get("hashes")
+            .and_then(Value::as_object)
+            .and_then(|o| o.values().filter_map(Value::as_str).next())
+            .map(str::to_lowercase))
+    }
+
     /// What Hydrus knows about a URL's files: `(status, sha256)`, status 2
     /// "already in db" (or 1), 3 "previously deleted".
     pub async fn url_files(&self, url: &str) -> Result<Vec<(i64, String)>> {

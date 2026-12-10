@@ -1,6 +1,7 @@
 mod accounts;
 mod allsites;
 mod archives;
+mod boorus;
 mod filedetails;
 mod logfile;
 mod previews;
@@ -164,6 +165,7 @@ pub fn run() {
             linkscan::spawn(core.clone());
             reports::spawn(core.clone());
             previews::spawn(core.clone());
+            boorus::spawn(core.clone());
             sync::spawn_scheduler(core.clone());
             hydrus::spawn(core.clone());
             hydrus_push::spawn(core.clone());
@@ -288,6 +290,29 @@ pub fn run() {
             commands::log_text,
             commands::file_details,
             commands::preview_posts,
+            commands::post_boorus,
+            commands::booru_lookup_post,
+            commands::booru_stats,
+            commands::booru_account_info,
+            commands::booru_sites,
+            commands::booru_forget_misses,
+            commands::creator_boorus,
+            commands::creator_boorus_refresh,
+            commands::set_creator_booru_search,
+            commands::booru_creator_posts,
+            commands::booru_creator_merged,
+            commands::booru_browse,
+            commands::queue_booru_browse,
+            commands::queue_booru_posts,
+            commands::queue_booru_creator,
+            commands::set_booru_blocked,
+            commands::booru_follow_info,
+            commands::file_booru_posts,
+            commands::library_boorus,
+            commands::creator_blocked_tags,
+            commands::set_creator_blocked_tags,
+            commands::booru_follow,
+            commands::booru_unfollow,
             commands::open_log_folder,
             commands::post_reports,
             commands::retry_post_reports,
@@ -352,6 +377,7 @@ pub fn run() {
             commands::creator_folder,
             commands::open_creator_folder,
             commands::check_update,
+            commands::build_channel,
             commands::build_status,
             commands::subscription_stats,
             commands::library_creators,

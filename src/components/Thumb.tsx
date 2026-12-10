@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { cached, remote, thumbhashUrl } from "../lib/media";
 
 interface Props {
@@ -13,19 +13,42 @@ interface Props {
   fallback?: React.ReactNode;
 }
 
+/** Waits before loading a failed picture again (a busy or rate limiting
+ * server); after the last it stays failed until shown again. */
+const RETRY_MS = [2_000, 6_000, 20_000];
+
 /** Lazy image with a ThumbHash/blank placeholder, served through the thumb cache. */
 export function Thumb({ url, thumbhash, alt = "", className = "", direct, fallback, onError }: Props) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [tries, setTries] = useState(0);
+  const [waiting, setWaiting] = useState(false);
+  useEffect(() => {
+    setTries(0);
+    setFailed(false);
+    setWaiting(false);
+  }, [url]);
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setTimeout(() => {
+      setWaiting(false);
+      setTries((n) => n + 1);
+    }, RETRY_MS[tries]);
+    return () => clearTimeout(t);
+  }, [waiting, tries]);
   const placeholder = thumbhashUrl(thumbhash);
-  const src = direct ? remote(url) : cached(url);
+  const base = direct ? remote(url) : cached(url);
+  // A new address for each try, so the webview doesn't answer with the
+  // failure it saw before (the app ignores the query).
+  const src = base && tries > 0 && !direct ? `${base}${base.includes("?") ? "&" : "?"}try=${tries}` : base;
   return (
     <div
       className={`thumb ${className}`}
       style={placeholder ? { backgroundImage: `url(${placeholder})` } : undefined}
     >
-      {src && !failed ? (
+      {src && !failed && !waiting ? (
         <img
+          key={tries}
           src={src}
           alt={alt}
           loading="lazy"
@@ -34,6 +57,10 @@ export function Thumb({ url, thumbhash, alt = "", className = "", direct, fallba
           className={loaded ? "loaded" : ""}
           onLoad={() => setLoaded(true)}
           onError={() => {
+            if (tries < RETRY_MS.length) {
+              setWaiting(true);
+              return;
+            }
             setFailed(true);
             onError?.();
           }}

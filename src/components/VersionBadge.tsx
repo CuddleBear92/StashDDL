@@ -12,6 +12,7 @@ const REPO_URL = "https://github.com/CuddleBear92/StashDDL";
 export function VersionBadge() {
   const qc = useQueryClient();
   const version = useQuery({ queryKey: ["appVersion"], queryFn: getVersion, staleTime: Infinity });
+  const channel = useQuery({ queryKey: ["buildChannel"], queryFn: api.buildChannel, staleTime: Infinity });
   const [checking, setChecking] = useState(false);
   const [open, setOpen] = useState(false);
 
@@ -22,6 +23,10 @@ export function VersionBadge() {
       const u = await api.checkUpdate();
       // The sidebar update banner reads this and offers the install.
       qc.setQueryData(["update"], u);
+      if (u.channel) {
+        notify(`This is a test build (${u.channel}): it doesn't update itself.`);
+        return;
+      }
       notify(u.available ? `Version ${u.version} is available. Install it from the sidebar.` : `You're on the latest version (v${u.currentVersion}).`);
     } catch (e) {
       notify(String(e), "err");
@@ -51,6 +56,7 @@ export function VersionBadge() {
       }}
     >
       {checking ? <span className="spinner" /> : null} StashDDL v{version.data ?? "…"}
+      {channel.data && <span className="version-channel" title="A test build: it never updates itself"> {channel.data} test</span>}
     </button>
     </>
   );

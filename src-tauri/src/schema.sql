@@ -599,3 +599,94 @@ CREATE TABLE IF NOT EXISTS preview_posts (
     PRIMARY KEY (site, service, creator_id, post_id)
 );
 CREATE INDEX IF NOT EXISTS preview_posts_post ON preview_posts (service, post_id);
+
+-- Boorus (issue 22). booru_checks: each file (by MD5) asked of each booru,
+-- with the post found (NULL: nothing there); via 'api' or 'hydrus' (a URL
+-- Hydrus had for the file). booru_posts: the posts found, tags in Hydrus
+-- style (JSON list).
+CREATE TABLE IF NOT EXISTS booru_checks (
+    md5        TEXT NOT NULL,
+    booru      TEXT NOT NULL,
+    checked_at INTEGER NOT NULL,
+    post_id    TEXT,
+    via        TEXT NOT NULL DEFAULT 'api',
+    PRIMARY KEY (md5, booru)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS booru_posts (
+    booru      TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    md5        TEXT,
+    url        TEXT NOT NULL,
+    tags       TEXT NOT NULL DEFAULT '[]',
+    sources    TEXT NOT NULL DEFAULT '[]',
+    file_url   TEXT,
+    width      INTEGER,
+    height     INTEGER,
+    via_hydrus INTEGER NOT NULL DEFAULT 0,
+    fetched_at INTEGER NOT NULL,
+    -- The file's SHA-256 once a copy is downloaded or matched (MD5 is the
+    -- booru's own); why the booru shows no file ("banned", "deleted",
+    -- "level"); its thumbnail and smaller copy.
+    sha256     TEXT,
+    hidden     TEXT,
+    preview_url TEXT,
+    sample_url TEXT,
+    PRIMARY KEY (booru, post_id)
+);
+CREATE INDEX IF NOT EXISTS booru_posts_md5 ON booru_posts (md5);
+-- A creator on each booru: the search for their posts (their artist tag, or
+-- set by hand), how it was found, and how many posts it finds.
+CREATE TABLE IF NOT EXISTS booru_creators (
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    booru      TEXT NOT NULL,
+    search     TEXT,
+    source     TEXT NOT NULL,
+    count      INTEGER,
+    checked_at INTEGER NOT NULL,
+    -- When every post of the search was last listed (booru_creator_posts).
+    indexed_at INTEGER,
+    PRIMARY KEY (service, creator_id, booru)
+) WITHOUT ROWID;
+-- The posts a creator's booru search finds (as listed so far).
+CREATE TABLE IF NOT EXISTS booru_creator_posts (
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    booru      TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    seen_at    INTEGER NOT NULL,
+    PRIMARY KEY (service, creator_id, booru, post_id)
+) WITHOUT ROWID;
+-- Creators whose booru posts are followed: new posts on any of their
+-- boorus download on their own.
+CREATE TABLE IF NOT EXISTS booru_follows (
+    service      TEXT NOT NULL,
+    creator_id   TEXT NOT NULL,
+    site         TEXT NOT NULL,
+    creator_name TEXT NOT NULL,
+    followed_at  INTEGER NOT NULL,
+    checked_at   INTEGER NOT NULL DEFAULT 0,
+    -- Per booru, the newest post id when followed: newer posts download
+    -- ({} when the existing posts were queued too).
+    since        TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (service, creator_id)
+) WITHOUT ROWID;
+
+-- A creator's own booru tags never to download (JSON list), on top of
+-- the global ones in Settings.
+CREATE TABLE IF NOT EXISTS booru_blocked_tags (
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    tags       TEXT NOT NULL,
+    PRIMARY KEY (service, creator_id)
+) WITHOUT ROWID;
+
+-- Booru posts never to download (the creator's booru gallery's blacklist).
+CREATE TABLE IF NOT EXISTS booru_blocked (
+    booru      TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    blocked_at INTEGER NOT NULL,
+    -- The file's MD5: the same file is blocked on every booru.
+    md5        TEXT,
+    PRIMARY KEY (booru, post_id)
+) WITHOUT ROWID;

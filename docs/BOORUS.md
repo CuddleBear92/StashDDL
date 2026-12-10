@@ -1,0 +1,227 @@
+# Boorus
+
+StashDDL looks downloaded images and videos up on boorus by their MD5 hash,
+then keeps the booru posts' links and tags. It also finds each creator on the
+boorus and shows their posts there on the creator page. This is issue 22.
+
+## Based on gallery-dl 1.32.22
+
+The booru support is StashDDL's own Rust code. It was written against
+**gallery-dl 1.32.22** (checked 2026-12-10), which was the reference for the
+API calls, auth, tag kinds and post-page reading. The version is also recorded
+in `src-tauri/data/boorus.json` under `basedOn`. The gallery-dl files used:
+
+| StashDDL family | gallery-dl extractor |
+| --- | --- |
+| `danbooru` | `gallery_dl/extractor/danbooru.py` |
+| `gelbooru` | `gallery_dl/extractor/gelbooru.py`, `gelbooru_v02.py` |
+| `e621` | `gallery_dl/extractor/e621.py` |
+| `moebooru` | `gallery_dl/extractor/moebooru.py` |
+
+When a booru breaks, compare these files between 1.32.22 and the newest
+gallery-dl, then bring the change over and update `basedOn`.
+
+## Where things are
+
+* **`src-tauri/data/boorus.json`** holds everything that is data. That means
+  the boorus themselves (key, name, host and other hosts, API host, pacing,
+  whether an account is needed, account hints, `mediaHosts` where its pictures
+  are when that isn't the booru's own host or a subdomain of it). Per API
+  family it also holds the post URL, the post-URL pattern, the search page
+  (`searchUrl`), how tag kinds map to Hydrus namespaces, and the ratings. It's built into the app, so a change ships with the next
+  build.
+* **`src-tauri/src/boorus.rs`** holds the code per API family:
+  * `lookup_md5` asks the booru for a file.
+  * `search_posts` lists a search's posts a page at a time; `post_count`
+    counts them; `artist_tag` checks that a name is an artist there.
+  * `parse_danbooru`, `parse_gelbooru`, `parse_e621` and `parse_moebooru`
+    read the answers.
+  * `html_tag_kinds` and `xml_tag_kinds` read tag kinds from post pages and
+    tag APIs.
+  * The rest handles pacing, the Hydrus check, storage and the background
+    lookup.
+* **`src/components/Boorus.tsx`** is the Settings group, the post page
+  section, and the creator page's booru circles and gallery. It takes the list of boorus from the backend, so a new booru shows
+  up there without any change.
+
+## Creators on the boorus
+
+On a creator page, each booru that's on gets a circle after the sites and
+services, with the number of the creator's posts there under it. Clicking it
+lists those posts in place of the site's, loaded from the booru page by page.
+The search used per creator and booru is kept in `booru_creators` and found
+in this order:
+
+1. A search set by hand on the creator page (kept until cleared).
+2. The artist tag of the creator's own files found on that booru.
+3. The artist tag their files have on another booru, if this booru has it as
+   an artist (Danbooru and e621 also match their artists' other names).
+4. The creator's names (`some name` becomes `some_name`, then `somename`), if
+   the booru has one as an artist.
+
+It's looked for again after 90 days (a creator missing from a booru rarely
+turns up there later), or with "Check again". Boorus without the creator's
+posts are hidden from the row; "+N" shows them, to type a search by hand.
+
+Pictures from the boorus (thumbnails, the viewer, downloads) are fetched by
+the app with the booru as Referer and the User-Agent it wants
+(`Booru::file_request`, see below); thumbnails four at a time per booru. The viewer always shows the original file (`file_url`), never a
+sample.
+
+### Downloads
+
+"Download all" (or a post's ⬇) queues the posts' original files in the
+normal download queue, as files of the creator: post id
+`booru-<booru>-<post id>`, checked against the booru's MD5 so a smaller copy
+is never kept. They download to `Boorus/incoming/` in the download folder and
+are then kept once, by SHA-256, Hydrus style:
+`Boorus/f<first two>/<sha256>.<ext>`. A file the library already has (from a
+site, or another booru post) isn't kept again; the booru post points at that
+file instead. Each booru is a download source of its own (`booru-<key>`, two
+files at a time). Before any download (booru or site), the hash the
+booru or site gave (MD5, SHA-256, or the SHA-256 in a Kemono-style path) is
+checked against the library: a file already on disk is linked to the post
+(`record_duplicate`) and never fetched again, so it shows in the post and on
+the Downloaded page with no second copy. Booru posts already downloaded
+themselves, or on the blacklist (`booru_blocked`, ⛔ on a post), are left out;
+blacklisting a queued post takes it out of the queue.
+
+A downloaded post shows its file from disk (thumbnail and viewer); posts
+are matched to library files by MD5, so a file downloaded from a site shows
+as downloaded on the boorus too.
+
+Danbooru and e621 get the app's own User-Agent (their Cloudflare turns away
+a browser one that doesn't act like a browser); the other boorus a browser
+one, as gallery-dl does.
+
+### The post index, by hash
+
+Every booru post the app sees (a creator's gallery page, "Download all", a
+follow check, the background lookup) is kept in `booru_posts`: tags,
+sources, links, `hidden`, preview and sample links, the booru's MD5, and the
+SHA-256 once a copy is downloaded or matched. That's the one place booru tags
+come from. The lookup of downloaded files (the post page's section) matches it
+by MD5 or SHA-256, and asks a booru only about files the index doesn't
+already place there (`booru_checks.via = 'index'`). Each post keeps its
+booru post id and URL, for opening and refreshing it.
+
+`booru_creator_posts` notes which posts came from a creator's saved search.
+When a search has been gone through to its end, `booru_creators.indexed_at`
+is set (cleared when the search changes).
+
+### Rings, Booru follow and the Downloaded page
+
+- Each booru circle has a ring: posts of the search downloaded (on disk, by
+  MD5 or SHA-256) out of the ones that can be (with a file, not blacklisted).
+  Until the search has been listed to its end, the booru's own count is the
+  total. The ring turns pink when everything is downloaded.
+- "Booru" under Follow follows the creator on all of their boorus with a
+  saved search. The followed creators are checked on the same schedule as
+  site follows (`sync_booru_follows` in the scheduler). The follow keeps, per
+  booru, the newest post id when followed (`booru_follows.since`); newer
+  posts are queued. With "Also download all existing posts", `since` is
+  empty and everything is queued. The count is downloaded of downloadable
+  across the boorus; taken-down posts aren't counted.
+- Downloaded has its own Boorus tab (`LibraryQuery.boorus = "only"`; Posts
+  uses `"no"`): one card per file, filtered by booru (`booru:<key>`), and one
+  viewer that goes through every listed file (loading the next page near the
+  end).
+- Downloaded lists each booru download as its own card, with the file from
+  disk. A site post with the same file (by MD5 or SHA-256) gives the card its
+  title and a link to that post; the booru gallery shows the same link.
+
+### All boorus (merged)
+
+The ✱ circle (shown when the creator is on two or more boorus) lists all of
+their boorus as one: `booru_creator_merged` asks each booru for a page side
+by side (the cursor is a JSON map of each booru's next page; `null`: ended),
+takes the posts in turn, and shows each file once by MD5 (`merge_pages`).
+The other boorus' posts of the same file are kept as `also` (small icons on
+the card). A booru that fails or rests is left out of that page and asked
+again with the next. "Download all from every booru" queues each booru's
+search; downloads of the same MD5 don't run side by side (the picker skips a
+queued download whose MD5 is being fetched), so the later ones link to the
+first file instead of fetching it.
+
+### Browse (sidebar → Boorus)
+
+`/boorus` searches the boorus by tags: every booru that is on
+(`booru_browse` with no booru: side by side, merged by `merge_pages`, each
+file once) or one picked in the dropdown. Results are kept in the post index
+(no creator link) and listed like a creator's gallery (`list_posts`); only
+the global tag blacklist counts. `queue_booru_browse` files each post under
+the creator whose saved booru search (`booru_creators.search`, on that
+booru) is one of its tags, with or without the namespace; otherwise under
+service `booru` with the search as the creator id and name. Downloads links
+those back to `/boorus?q=…`.
+
+### My creators
+
+`managed_creators` also lists creators followed only on the boorus
+(`booru_follows`), and gives each row its `account_group`, its boorus with a
+search (with progress) and `booru_followed`. The page merges rows of the same
+account group (linked accounts: one person) into one, adding up the stats;
+the Boorus column shows each booru as a small ringed icon (pink: in sync)
+and "B" when followed there. "Booru followed" filters to those.
+
+### Blacklists (by file)
+
+- ⛔ blacklists the file, not the booru post id: `booru_blocked.md5` holds
+  the post's MD5 (from the index), and every check matches
+  `(booru, post_id)` or that MD5, so the same file is blocked on every
+  booru. Blocking also takes queued downloads of that MD5 (from any booru)
+  out of the queue; unblocking anywhere unblocks it everywhere.
+- Tag blacklist: `BooruSettings.blocked_tags` (Settings → Boorus, for every
+  creator) plus `booru_blocked_tags` (per creator, from Rules → Booru tag
+  blacklist). `TagBlacklist::hit_file` checks the post's tags and the tags of
+  every indexed booru post with the same MD5 (`posts_by_hash`). Tags match
+  with or without their namespace, case-insensitively, spaces as `_`. Matching
+  posts aren't queued (`BooruQueued.tag_blocked`) and show "Blocked by tag".
+
+## Accounts and hidden posts
+
+- Danbooru-family boorus: Settings → Boorus reads the signed-in account from
+  `/profile.json` (`level_string`, `tag_query_limit`, `statement_timeout`) and
+  shows it. Nothing is set by hand. Gold and above see censored tags, have no
+  tag limit per search, and get 5000 pages and a 9s search timeout. The page
+  cap doesn't matter here: searches page by `b<id>` cursors.
+- A Danbooru post with no `file_url` carries `hidden`, which keeps three cases
+  apart: `banned` (taken down at the artist's request or by a DMCA notice; no
+  level shows it), `deleted`, and `level` (the account's level is too low, as
+  with censored tags). The gallery shows "Taken down", "Deleted" or "Hidden".
+
+## Common changes
+
+* **Add a booru of a known family**, for example another Moebooru or Gelbooru
+  0.2 site (gallery-dl lists them in each extractor's `update({...})` table):
+  add one entry under `boorus` in `boorus.json`, run the tests, and add its
+  host to `live_tests.rs` if it answers without an account.
+* **A booru's tags lose their kinds, or a new kind appears**: change the
+  family's map in `boorus.json`. In those maps:
+  * `""` keeps the tag without a namespace.
+  * `null` drops the tag.
+  * A kind the map doesn't list stays without a namespace.
+* **A booru changes its API answer**: fix that family's `parse_*` in
+  `boorus.rs`, and add the new answer shape to the `answers_become_posts`
+  test. When e621 moved to `files` and flat tags, both shapes were kept.
+* **Never rename a booru's `key`.** Keys are stored in the database
+  (`booru_checks`, `booru_posts`) and in users' settings. Add a new key
+  instead.
+
+## Checking
+
+```bash
+cd src-tauri && cargo test --lib boorus
+```
+
+This checks `boorus.json` itself: every family exists, keys are unique, and
+each booru's post URLs are recognized. It also runs the parsers on sample
+answers.
+
+```bash
+cd src-tauri && cargo test --lib booru_md5_lookups -- --ignored --nocapture
+```
+
+This asks the real boorus for known posts. Gelbooru and Rule34.xxx are left
+out because they need an account. It prints each post's tags, so missing
+namespaces show at a glance.

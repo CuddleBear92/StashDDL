@@ -1661,3 +1661,57 @@ mod kemono_inline {
         let _ = std::fs::remove_file(&path);
     }
 }
+
+mod boorus {
+    use crate::boorus::{lookup_md5, Booru, BooruAccount};
+
+    /// Known posts on the boorus that answer without an account.
+    #[tokio::test]
+    #[ignore]
+    async fn booru_md5_lookups() {
+        let http = super::api_http();
+        for (b, md5) in [
+            (Booru::parse("danbooru").unwrap(), "c259c173a95ae3d28b280907810150be"),
+            (Booru::parse("safebooruorg").unwrap(), "7e1c6fb33146e04492cb41f398bd48e6"),
+            (Booru::parse("e621").unwrap(), "0be4a25b46cfce2680fad71e8284b78e"),
+            (Booru::parse("yandere").unwrap(), "6401b51be69bdd7e646e9d2ccb9f716d"),
+            (Booru::parse("konachan").unwrap(), "d925bafc29c507158a7634b6c3382c02"),
+        ] {
+            let p = lookup_md5(&http, b, &BooruAccount::default(), md5).await.unwrap().expect("post");
+            println!("{b:?} {} {} {:?}", p.id, p.url, p.tags);
+            assert_eq!(p.md5.as_deref(), Some(md5));
+            assert!(!p.tags.is_empty());
+            let none = lookup_md5(&http, b, &BooruAccount::default(), "00000000000000000000000000000000").await.unwrap();
+            assert!(none.is_none(), "{b:?}");
+        }
+    }
+
+    /// A creator's artist tag, post count and first two pages on the boorus
+    /// that answer without an account.
+    #[tokio::test]
+    #[ignore]
+    async fn booru_creator_search() {
+        let http = super::api_http();
+        let acct = BooruAccount::default();
+        // (Danbooru hides a banned artist's files without an account.)
+        for (key, artist) in [("danbooru", "ixy"), ("safebooruorg", "sakimichan"), ("e621", "sakimichan"), ("yandere", "sakimichan"), ("konachan", "sakimichan")] {
+            let b = Booru::parse(key).unwrap();
+            let tag = crate::boorus::artist_tag(&http, b, &acct, artist).await.unwrap();
+            assert_eq!(tag.as_deref(), Some(artist), "{key}");
+            let count = crate::boorus::post_count(&http, b, &acct, artist).await.unwrap();
+            let (page, next) = crate::boorus::search_posts(&http, b, &acct, artist, None).await.unwrap();
+            let first = page.first().expect("posts");
+            println!("{key}: {count:?} posts; page 1: {} next {next:?}; {} {:?} {:?}", page.len(), first.url, first.preview_url, first.file_url);
+            assert!(count.unwrap_or(0) > 60, "{key}");
+            assert!(first.preview_url.is_some(), "{key}");
+            let (page2, _) = crate::boorus::search_posts(&http, b, &acct, artist, next.as_deref()).await.unwrap();
+            assert!(!page2.is_empty() && page2[0].id != first.id, "{key}");
+            assert!(crate::boorus::artist_tag(&http, b, &acct, "zzqqxx_no_such_artist").await.unwrap().is_none(), "{key}");
+        }
+    }
+}
+
+fn api_http() -> crate::http::Http {
+    let path = std::env::temp_dir().join(format!("stashddl-btest-{}.db", std::process::id()));
+    crate::http::Http::new(crate::db::Db::open(&path).unwrap()).unwrap()
+}

@@ -251,6 +251,22 @@ impl Db {
                 [],
             )?;
         }
+        // Boorus: whether a booru post's file is downloaded (by its MD5).
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS library_files_md5 ON library_files (md5)")?;
+        for column in ["sha256", "hidden", "preview_url", "sample_url"] {
+            add_column_if_missing(&conn, "booru_posts", column)?;
+        }
+        add_typed_column_if_missing(&conn, "booru_creators", "indexed_at", "INTEGER")?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS booru_posts_sha256 ON booru_posts (sha256);
+             CREATE INDEX IF NOT EXISTS booru_creator_posts_post ON booru_creator_posts (booru, post_id);",
+        )?;
+        // A blacklisted booru post blocks its file (by MD5) on every booru.
+        add_column_if_missing(&conn, "booru_blocked", "md5")?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS booru_blocked_md5 ON booru_blocked (md5);
+             CREATE INDEX IF NOT EXISTS downloads_md5 ON downloads (md5);",
+        )?;
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         }

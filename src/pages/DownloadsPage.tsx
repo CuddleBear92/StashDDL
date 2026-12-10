@@ -212,7 +212,7 @@ function Row({
     <>
       <div className="dl-main">
         <div className="ellipsis" title={r.dest}>
-          <span className={`status-dot ${r.status}`} /> <SourceIcon site={r.site} url={r.url} /> {r.name}
+          <span className={`status-dot ${r.status}`} /> <SourceIcon site={r.site} url={r.url} postId={r.postId} /> {r.name}
           {r.quality && (
             <span className="badge warn" title="The original couldn't be downloaded, so a lower-quality version is used">
               LQ {r.quality}
@@ -225,11 +225,26 @@ function Row({
           )}
         </div>
         <div className="muted small ellipsis">
-          <Link to={`/c/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}`} title="Open this creator's page">
-            {r.creatorName}
-          </Link>{" "}
+          {r.service === "booru" ? (
+            // Browsed on the boorus, not under a creator: the search.
+            <Link to={`/boorus?q=${encodeURIComponent(r.creatorId)}`} title="Search the boorus for this again">
+              {r.creatorName}
+            </Link>
+          ) : (
+            <Link to={`/c/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}`} title="Open this creator's page">
+              {r.creatorName}
+            </Link>
+          )}{" "}
           ·{" "}
-          <Link to={`/p/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}/${encodeURIComponent(r.postId)}`}>
+          <Link
+            to={
+              r.service === "booru"
+                ? `/boorus?q=${encodeURIComponent(r.creatorId)}&booru=${r.postId.split("-")[1]}`
+                : /^booru-[a-z0-9_]+-/.test(r.postId)
+                ? `/c/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}?booru=${r.postId.split("-")[1]}`
+                : `/p/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}/${encodeURIComponent(r.postId)}`
+            }
+          >
             {r.postTitle ?? r.postId}
           </Link>
           {r.error && r.status !== "done" && r.status !== "active" && <span className="err"> · {r.error}</span>}

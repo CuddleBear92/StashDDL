@@ -15,6 +15,8 @@ import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { FollowButton } from "../components/FollowButton";
 import { CreatorSites } from "../components/CreatorSites";
+import { CreatorBooruTagsPanel } from "../components/BooruTags";
+import { BooruFollowButton, BooruGallery, BooruLibraryCard, CreatorBooruCircles, MergedBooruGallery, useCreatorBoorus } from "../components/Boorus";
 import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
 import { usePostStates } from "./usePostStates";
@@ -73,8 +75,23 @@ export function CreatorPage() {
     queryFn: () => api.creatorCounterparts(r),
     staleTime: 3600_000,
   });
+  // The creator on the boorus that are on: a booru's circle opens its
+  // posts in place of the sites' ("?booru=key").
+  const [booruParam, setBooru] = useUrlState("booru");
+  const cr = creator.data;
+  const booruNames = [cr?.name, cr?.displayName, ...(accounts.data ?? []).map((a) => a.name)].filter(
+    (n, i, all): n is string => !!n && all.indexOf(n) === i,
+  );
+  const boorus = useCreatorBoorus(service, creatorId, cr ? booruNames : []);
+  const booruRow = boorus.rows.find((x) => x.booru === booruParam);
+  const booruAll = booruParam === "all";
   const [showFilter, setShowFilter] = useState(false);
   const [showTags, setShowTags] = useState(false);
+  const [showBooruTags, setShowBooruTags] = useState(false);
+  const booruTags = useQuery({
+    queryKey: ["creatorBlockedTags", service, creatorId],
+    queryFn: () => api.creatorBlockedTags(service, creatorId),
+  });
   const preferred = useQuery({ queryKey: ["preferredSite", site, service, creatorId], queryFn: () => api.preferredSite(r) });
   const tagLines = useQuery({ queryKey: ["tagLines", site, service, creatorId], queryFn: () => api.tagLines(r) });
   // The versions panel ("?versions=1" opens it, e.g. from a suggestion).
@@ -158,6 +175,8 @@ export function CreatorPage() {
   });
   useTauriEvent("download-status", () => downloadedOnly && qc.invalidateQueries({ queryKey: ["creatorLibraryPosts"] }));
   const libItems = libPosts.data?.pages.flatMap((p) => p.items) ?? [];
+  // Booru downloads: shown as their file and booru post.
+  const booruCards = new Map(libItems.filter((lp) => lp.booru).map((lp) => [lp.post.id, lp as typeof lp & { booru: NonNullable<typeof lp.booru> }]));
   const onlineItems: Post[] = merged
     ? uniquePages(mergedPosts.data?.pages.map((p) => ({ items: p.items as Post[], offset: 0, nextOffset: 0, total: null, hasMore: false }) as Page<Post>), (p) => p.id)
     : uniquePages(posts.data?.pages, (p) => p.id);
@@ -283,6 +302,9 @@ export function CreatorPage() {
               fallback={<span>{c?.name?.slice(0, 1).toUpperCase()}</span>}
             />
             {!blacklisted.data && <FollowButton site={site} service={service} creatorId={creatorId} />}
+            {!blacklisted.data && cr && boorus.rows.some((b) => b.search) && (
+              <BooruFollowButton site={site} service={service} creatorId={creatorId} creatorName={c?.displayName || c?.name || creatorId} />
+            )}
           </div>
           <div className="hero-text">
             <div className="hero-title">
@@ -293,6 +315,9 @@ export function CreatorPage() {
                 merged={multi ? merged : undefined}
                 onMerged={(on) => setOnly(on ? "" : "1")}
                 accounts={accounts.data}
+                away={!!booruRow || booruAll}
+                onBack={() => setBooru("")}
+                extra={<CreatorBooruCircles rows={boorus.rows} open={booruRow ? booruRow.booru : booruAll ? "all" : null} checking={boorus.checking} onOpen={setBooru} />}
               />
             </div>
             <div className="muted">
@@ -373,6 +398,9 @@ export function CreatorPage() {
               }
               tagsOpen={showTags}
               onTags={() => setShowTags(!showTags)}
+              booruTags={booruTags.data?.length ? booruTags.data.join(" ") : null}
+              booruTagsOpen={showBooruTags}
+              onBooruTags={() => setShowBooruTags(!showBooruTags)}
               sites={(copies.data ?? []).map(([s]) => s)}
               preferred={preferred.data ?? null}
               onPreferred={async (p) => {
@@ -392,6 +420,23 @@ export function CreatorPage() {
       </div>
       {creator.isError && <div className="error">{String(creator.error)}</div>}
 
+      {showBooruTags && (
+        <CreatorBooruTagsPanel service={service} creatorId={creatorId} onClose={() => setShowBooruTags(false)} />
+      )}
+      {booruAll ? (
+        <MergedBooruGallery site={site} service={service} creatorId={creatorId} creatorName={c?.name || creatorId} rows={boorus.rows} />
+      ) : booruRow ? (
+        <BooruGallery
+          key={booruRow.booru}
+          site={site}
+          service={service}
+          creatorId={creatorId}
+          creatorName={c?.name || creatorId}
+          row={booruRow}
+          names={booruNames}
+        />
+      ) : (
+      <>
       {info?.hasDms && (
         <div className="tabs">
           <button className={!dms ? "active" : ""} onClick={() => setKind("posts")}>
@@ -520,7 +565,9 @@ export function CreatorPage() {
         <div className="muted small pad-s">{(libPosts.data.pages[0]?.total ?? 0).toLocaleString()} posts with files on disk</div>
       )}
       <div className="grid posts">
-        {items.map((p) => (
+        {items.map((p) => {
+          const bc = downloadedOnly ? booruCards.get(p.id) : undefined;
+          return bc ? <BooruLibraryCard key={p.id} lp={bc} /> : (
           <PostCard
             key={p.id}
             post={p}
@@ -530,7 +577,8 @@ export function CreatorPage() {
             sites={merged ? sitesOf.get(p.id) : undefined}
             lower={!downloadedOnly && isSkippedLower(p) ? lowerMap.get(p.id) : undefined}
           />
-        ))}
+          );
+        })}
       </div>
       {!active.isLoading && items.length === 0 && (
         <div className="muted pad">
@@ -550,6 +598,8 @@ export function CreatorPage() {
         // the list keeps filling while the end of it is on screen.
         version={active.data?.pages.length}
       />
+      </>
+      )}
     </div>
   );
 }

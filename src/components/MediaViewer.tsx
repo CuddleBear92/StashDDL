@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { FileBooruTags } from "./BooruTags";
 import { useQuery } from "@tanstack/react-query";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -40,6 +42,9 @@ export interface ViewerItem {
   origin?: { site: SiteId; service: string; creatorId: string; postId: string; sha256?: string | null };
   /** For the details panel (I): the post and the file as the page knows it. */
   details?: { post: PostKey; file: DetailsFile };
+  /** The file's hashes (or library file), for its booru tags in the
+   * details panel. */
+  hashes?: { libraryId?: number | null; md5?: string | null; sha256?: string | null };
 }
 
 interface Props {
@@ -334,7 +339,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         fn();
       };
       if (isKey(e, keys["viewer.version"]) && f?.version && onOtherVersion) return act(flipVersion);
-      if (isKey(e, keys["viewer.details"]) && f?.details) return act(() => setShowInfo(!showInfo));
+      if (isKey(e, keys["viewer.details"]) && (f?.details || f?.hashes)) return act(() => setShowInfo(!showInfo));
       if (isKey(e, keys["viewer.fullscreen"])) return act(toggleFull);
       if (isKey(e, keys["viewer.delete"]) && canDelete) return e.repeat ? undefined : act(() => void remove());
       if (f?.kind === "image") {
@@ -355,7 +360,8 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   });
   if (!f) return null;
-  return (
+  // On the page's body: a card or panel it's opened from can't box it in.
+  return createPortal(
     <div className={`viewer${isFull ? " full" : ""}`} onClick={close}>
       <div
         className="viewer-stage"
@@ -436,7 +442,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           ),
         )}
       </div>
-      {showInfo && f.details && <ViewerDetails item={f.details} index={index} count={items.length} />}
+      {showInfo && (f.details || f.hashes) && <ViewerDetails item={f} index={index} count={items.length} />}
       <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
         <button disabled={!prev} onClick={() => prev?.()}>
           {atStart && onPrevPost ? "‹ Newer post" : "‹ Prev"}
@@ -486,7 +492,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
             Delete
           </button>
         )}
-        {f.details && (
+        {(f.details || f.hashes) && (
           <button className={showInfo ? "on" : undefined} onClick={() => setShowInfo(!showInfo)} title="File details: hashes, sizes, dates, paths (I)">
             ⓘ Details
           </button>
@@ -496,13 +502,20 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         </button>
         <button onClick={close}>Close</button>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
 /** The shown file's details, over the right side of the viewer. */
-function ViewerDetails({ item, index, count }: { item: NonNullable<ViewerItem["details"]>; index: number; count: number }) {
-  const q = useFileDetails(item.post);
+function ViewerDetails({ item: it, index, count }: { item: ViewerItem; index: number; count: number }) {
+  const item = it.details;
+  const q = useFileDetails(item?.post);
+  const d = item ? detailsFor(q.data, item.file) : undefined;
+  // The booru tags of this file: by its library file or hashes.
+  const libraryId = it.hashes?.libraryId ?? d?.library?.id ?? item?.file.local?.id ?? null;
+  const md5 = it.hashes?.md5 ?? d?.library?.md5 ?? item?.file.sources.map((s) => s.md5).find(Boolean) ?? null;
+  const sha256 = it.hashes?.sha256 ?? d?.library?.sha256 ?? item?.file.sources.map((s) => s.sha256).find(Boolean) ?? null;
   return (
     <aside className="viewer-details" onClick={(e) => e.stopPropagation()}>
       <div className="viewer-details-head">
@@ -510,7 +523,8 @@ function ViewerDetails({ item, index, count }: { item: NonNullable<ViewerItem["d
         <span className="muted small">← → for the others · I hides this</span>
       </div>
       {q.isError && <div className="err small">{String(q.error)}</div>}
-      <FileDetailRows f={item.file} d={detailsFor(q.data, item.file)} loading={q.isLoading} />
+      {item && <FileDetailRows f={item.file} d={d} loading={q.isLoading} />}
+      <FileBooruTags libraryId={libraryId} md5={md5} sha256={sha256} />
     </aside>
   );
 }

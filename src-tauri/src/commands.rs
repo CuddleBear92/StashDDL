@@ -1245,6 +1245,18 @@ pub async fn build_status(
     Ok(crate::ci::status(&core.http, &current).await)
 }
 
+/// The boorus StashDDL knows (data/boorus.json), in its order.
+#[tauri::command]
+pub fn booru_sites() -> Vec<&'static crate::boorus::BooruDef> {
+    crate::boorus::Booru::all().iter().map(|b| b.def()).collect()
+}
+
+/// The test channel of this build (None for releases).
+#[tauri::command]
+pub fn build_channel() -> Option<&'static str> {
+    crate::updates::channel()
+}
+
 #[tauri::command]
 pub async fn check_update(
     app: tauri::AppHandle<crate::core::Rt>,
@@ -1983,4 +1995,226 @@ pub async fn file_details(
 #[tauri::command]
 pub async fn preview_posts(core: S<'_>) -> Result<Vec<crate::previews::PreviewPost>> {
     core.preview_posts(300)
+}
+
+/// What the boorus have of a post's downloaded files.
+#[tauri::command]
+pub async fn post_boorus(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<Vec<crate::boorus::FileBoorus>> {
+    core.post_boorus(site(&site_id)?, &service, &creator_id, &post_id)
+}
+
+/// Look a post's downloaded files up on the boorus now.
+#[tauri::command]
+pub async fn booru_lookup_post(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<usize> {
+    let core = core.inner().clone();
+    core.booru_lookup_post(site(&site_id)?, &service, &creator_id, &post_id).await
+}
+
+/// The signed-in account's level on a Danbooru-family booru.
+#[tauri::command]
+pub async fn booru_account_info(core: S<'_>, booru: String) -> Result<Option<crate::boorus::BooruAccountInfo>> {
+    core.booru_account_info(booru_key(&booru)?).await
+}
+
+#[tauri::command]
+pub async fn booru_stats(core: S<'_>) -> Result<crate::boorus::BooruStats> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.booru_stats())
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+/// Ask the boorus again about files they had nothing for.
+#[tauri::command]
+pub async fn booru_forget_misses(core: S<'_>) -> Result<usize> {
+    let n = core.booru_forget_misses()?;
+    crate::boorus::WAKE.notify_one();
+    Ok(n)
+}
+
+fn booru_key(key: &str) -> Result<crate::boorus::Booru> {
+    crate::boorus::Booru::parse(key).ok_or_else(|| crate::error::Error::other(format!("unknown booru: {key}")))
+}
+
+/// The creator on each booru that's on, as last checked.
+#[tauri::command]
+pub async fn creator_boorus(core: S<'_>, service: String, creator_id: String) -> Result<Vec<crate::boorus::CreatorBooru>> {
+    core.creator_boorus(&service, &creator_id)
+}
+
+/// Find (or check again, when due or `force`) the creator on the boorus.
+#[tauri::command]
+pub async fn creator_boorus_refresh(
+    core: S<'_>,
+    service: String,
+    creator_id: String,
+    names: Vec<String>,
+    force: bool,
+) -> Result<Vec<crate::boorus::CreatorBooru>> {
+    let core = core.inner().clone();
+    core.creator_boorus_refresh(&service, &creator_id, &names, force).await
+}
+
+/// Set the creator's search on a booru by hand (empty: find it again).
+#[tauri::command]
+pub async fn set_creator_booru_search(
+    core: S<'_>,
+    service: String,
+    creator_id: String,
+    booru: String,
+    search: Option<String>,
+    names: Vec<String>,
+) -> Result<Vec<crate::boorus::CreatorBooru>> {
+    let core = core.inner().clone();
+    core.set_creator_booru_search(&service, &creator_id, booru_key(&booru)?, search, &names).await
+}
+
+/// Browse the boorus by tags: one booru, or every booru that is on, merged.
+#[tauri::command]
+pub async fn booru_browse(core: S<'_>, search: String, booru: Option<String>, cursor: Option<String>) -> Result<crate::boorus::BooruPage> {
+    let core = core.inner().clone();
+    let only = match booru.as_deref() {
+        Some(b) if !b.is_empty() => Some(booru_key(b)?),
+        _ => None,
+    };
+    core.booru_browse(&search, only, cursor).await
+}
+
+/// Queue booru posts found by browsing (under their creator, or the search).
+#[tauri::command]
+pub async fn queue_booru_browse(core: S<'_>, search: String, posts: Vec<crate::boorus::BooruPost>) -> Result<crate::boorus::BooruQueued> {
+    let posts: Vec<_> = posts
+        .into_iter()
+        .filter(|p| p.file_url.as_deref().is_some_and(crate::boorus::Booru::is_booru_host))
+        .collect();
+    core.queue_booru_browse(&search, &posts)
+}
+
+/// A page of the creator's posts on all of their boorus, each file once.
+#[tauri::command]
+pub async fn booru_creator_merged(
+    core: S<'_>,
+    service: String,
+    creator_id: String,
+    cursor: Option<String>,
+) -> Result<crate::boorus::BooruPage> {
+    let core = core.inner().clone();
+    core.booru_creator_merged(&service, &creator_id, cursor).await
+}
+
+/// A page of the creator's posts on a booru.
+#[tauri::command]
+pub async fn booru_creator_posts(
+    core: S<'_>,
+    service: String,
+    creator_id: String,
+    booru: String,
+    cursor: Option<String>,
+) -> Result<crate::boorus::BooruPage> {
+    let core = core.inner().clone();
+    core.booru_creator_posts(&service, &creator_id, booru_key(&booru)?, cursor).await
+}
+
+/// Queue booru posts' original files for the creator (the gallery's
+/// download buttons). Only files on the boorus' own hosts.
+#[tauri::command]
+pub async fn queue_booru_posts(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    creator_name: String,
+    posts: Vec<crate::boorus::BooruPost>,
+) -> Result<crate::boorus::BooruQueued> {
+    let posts: Vec<_> = posts
+        .into_iter()
+        .filter(|p| p.file_url.as_deref().is_some_and(crate::boorus::Booru::is_booru_host))
+        .collect();
+    core.queue_booru_posts(site(&site_id)?, &service, &creator_id, &creator_name, &posts, 1)
+}
+
+/// Queue every post of the creator's search on a booru.
+#[tauri::command]
+pub async fn queue_booru_creator(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    creator_name: String,
+    booru: String,
+) -> Result<crate::boorus::BooruQueued> {
+    let core = core.inner().clone();
+    core.queue_booru_creator(site(&site_id)?, &service, &creator_id, &creator_name, booru_key(&booru)?)
+        .await
+}
+
+/// The creator's own blacklisted booru tags.
+#[tauri::command]
+pub async fn creator_blocked_tags(core: S<'_>, service: String, creator_id: String) -> Result<Vec<String>> {
+    core.creator_blocked_tags(&service, &creator_id)
+}
+
+#[tauri::command]
+pub async fn set_creator_blocked_tags(core: S<'_>, service: String, creator_id: String, tags: Vec<String>) -> Result<()> {
+    core.set_creator_blocked_tags(&service, &creator_id, tags)
+}
+
+/// The boorus with downloaded files.
+#[tauri::command]
+pub async fn library_boorus(core: S<'_>) -> Result<Vec<crate::boorus::Booru>> {
+    core.library_boorus()
+}
+
+/// The booru posts (and tags) of one file, by library id or hashes.
+#[tauri::command]
+pub async fn file_booru_posts(
+    core: S<'_>,
+    library_id: Option<i64>,
+    md5: Option<String>,
+    sha256: Option<String>,
+) -> Result<Vec<crate::boorus::BooruPost>> {
+    core.file_booru_posts(library_id, md5, sha256)
+}
+
+/// Whether the creator's booru posts are followed, and the counts.
+#[tauri::command]
+pub async fn booru_follow_info(core: S<'_>, service: String, creator_id: String) -> Result<crate::boorus::BooruFollowInfo> {
+    core.booru_follow_info(&service, &creator_id)
+}
+
+/// Follow the creator's booru posts (`backfill`: queue the existing ones too).
+#[tauri::command]
+pub async fn booru_follow(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    creator_name: String,
+    backfill: bool,
+) -> Result<()> {
+    let core = core.inner().clone();
+    core.booru_follow(site(&site_id)?, &service, &creator_id, &creator_name, backfill).await
+}
+
+#[tauri::command]
+pub async fn booru_unfollow(core: S<'_>, service: String, creator_id: String) -> Result<()> {
+    core.booru_unfollow(&service, &creator_id)
+}
+
+/// Put a booru post on the download blacklist, or take it off.
+#[tauri::command]
+pub async fn set_booru_blocked(core: S<'_>, booru: String, post_id: String, blocked: bool) -> Result<()> {
+    core.set_booru_blocked(booru_key(&booru)?, &post_id, blocked)
 }

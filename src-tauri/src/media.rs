@@ -401,7 +401,8 @@ async fn relay(
     head: bool,
     w: &mut tokio::net::tcp::OwnedWriteHalf,
 ) -> std::io::Result<()> {
-    relay_request(core.http.dl_client().get(url), url, req, head, w).await
+    let r = crate::boorus::Booru::file_request(core.http.dl_client().get(url), url);
+    relay_request(r, url, req, head, w).await
 }
 
 /// Send a request (with the player's Range) and pass the answer on.

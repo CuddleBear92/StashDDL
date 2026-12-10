@@ -33,6 +33,8 @@ pub struct Settings {
     /// (action id → binding such as "Ctrl+Wheel" or "F"; "" turns one off).
     /// The defaults live in the frontend (lib/shortcuts.ts).
     pub shortcuts: std::collections::BTreeMap<String, String>,
+    /// Boorus: looking files up, accounts, sending to Hydrus.
+    pub boorus: crate::boorus::BooruSettings,
     /// How dates are shown in the app: system | iso | dmy-dot | dmy-slash |
     /// mdy | mon-d-y | d-mon-y. Display only: folder and file names keep
     /// `{date}` as YYYY-MM-DD.
@@ -223,6 +225,7 @@ impl Default for Settings {
             write_metadata: true,
             report_broken: false,
             shortcuts: Default::default(),
+            boorus: Default::default(),
             date_format: "system".into(),
             max_concurrent_downloads: 3,
             paused: false,

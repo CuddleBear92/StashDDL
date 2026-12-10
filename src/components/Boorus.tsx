@@ -1,0 +1,1071 @@
+import { useEffect, useState } from "react";
+import { type InfiniteData, type UseInfiniteQueryResult, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { Link } from "react-router-dom";
+import { ask } from "../lib/ask";
+import {
+  api,
+  type BooruAccount,
+  type BooruAccountInfo,
+  type BooruCard,
+  type BooruKey,
+  type BooruListed,
+  type BooruPage,
+  type BooruQueued,
+  type BooruPost,
+  type CreatorBooru,
+  type LibraryPost,
+  type Settings,
+  type SitePostRef,
+  type SiteId,
+} from "../lib/api";
+import { cached, kindFromName, localSrc, relayed, thumbSrc } from "../lib/media";
+import { notify } from "./Toasts";
+import { Thumb } from "./Thumb";
+import { BooruPostTags, BooruTagListEditor } from "./BooruTags";
+import { InfiniteSentinel } from "./InfiniteSentinel";
+import { MediaViewer, type ViewerItem } from "./MediaViewer";
+
+// Booru favicons shipped with the app (src/assets/boorus/<key>.ico); a
+// booru without one has its own fetched once and kept in the cache.
+const BUNDLED_ICONS: Record<string, string> = Object.fromEntries(
+  Object.entries(import.meta.glob("../assets/boorus/*.ico", { eager: true, query: "?url", import: "default" })).map(
+    ([path, url]) => [path.split("/").pop()!.replace(/\.ico$/, ""), url as string],
+  ),
+);
+
+/** A booru's favicon: bundled, else the booru's own (cached). */
+export const booruIcon = (key: BooruKey, host?: string) =>
+  BUNDLED_ICONS[key] ?? (host ? cached(`https://${host}/favicon.ico`) : undefined);
+
+/** The boorus StashDDL knows (src-tauri/data/boorus.json) and their names. */
+export function useBoorus() {
+  const q = useQuery({ queryKey: ["booruSites"], queryFn: api.booruSites, staleTime: Infinity });
+  const sites = q.data ?? [];
+  const label = (k: BooruKey) => sites.find((b) => b.key === k)?.label ?? k;
+  return { sites, label };
+}
+
+const NO_ACCOUNT: BooruAccount = { enabled: false, user: "", apiKey: "" };
+
+type Set = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
+
+/** Settings → Boorus. */
+export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
+  const qc = useQueryClient();
+  const b = s.boorus;
+  const { sites, label } = useBoorus();
+  const stats = useQuery({ queryKey: ["booruStats"], queryFn: api.booruStats, refetchInterval: 15_000 });
+  const setB = (v: Partial<Settings["boorus"]>) => set("boorus", { ...b, ...v });
+  const setAcct = (k: BooruKey, v: Partial<BooruAccount>) =>
+    setB({ sites: { ...b.sites, [k]: { ...NO_ACCOUNT, ...b.sites[k], ...v } } });
+  const forget = useMutation({
+    mutationFn: api.booruForgetMisses,
+    onSuccess: (n) => {
+      notify(n ? `${n} "not found" answer${n === 1 ? "" : "s"} forgotten: those files get asked again` : "Nothing to forget");
+      qc.invalidateQueries({ queryKey: ["booruStats"] });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const st = stats.data;
+  return (
+    <>
+      <section className="card">
+        <h2>Boorus</h2>
+        <p className="muted small">
+          Finds your downloaded images and videos on image boards by their MD5 hash, and keeps the booru posts' links and tags
+          (shown on the post page). Hydrus is asked first: a file whose booru links Hydrus already has isn't looked up again.
+          Each booru is asked one request at a time, slowly, and left alone for a while when it rate limits or refuses the
+          account.
+        </p>
+        <label className="check">
+          <input type="checkbox" checked={b.lookup} onChange={(e) => setB({ lookup: e.target.checked })} />
+          Look up downloaded files in the background
+        </label>
+        <label className="check" title="Uses the Hydrus client and tag service set under Hydrus Network">
+          <input type="checkbox" checked={b.sendToHydrus} onChange={(e) => setB({ sendToHydrus: e.target.checked })} />
+          Send the booru posts' links and tags to Hydrus
+        </label>
+        {st && (
+          <div className="small muted">
+            {st.checked} file{st.checked === 1 ? "" : "s"} looked up, {st.found} found
+            {st.waiting > 0 && `, ${st.waiting} waiting`}
+            {st.resting.length > 0 && ` · resting: ${st.resting.map((k) => label(k)).join(", ")}`}
+          </div>
+        )}
+        <div className="row gap">
+          <button
+            className="btn small"
+            onClick={() => forget.mutate()}
+            disabled={forget.isPending}
+            title="Boorus get new posts all the time. StashDDL asks again on its own after 60 days."
+          >
+            Ask again about files not found
+          </button>
+        </div>
+      </section>
+      <section className="card">
+        <h2>Booru tag blacklist</h2>
+        <p className="muted small">
+          Booru posts whose file has any of these tags are never downloaded, for every creator (each creator can add their
+          own under Rules). The tags of every booru post with the same file (by MD5) count. ⛔ on a booru post blacklists
+          that file on every booru.
+        </p>
+        <BooruTagListEditor tags={b.blockedTags ?? []} onSave={(t) => setB({ blockedTags: t })} />
+      </section>
+      <section className="card">
+        <h2>Boorus to ask</h2>
+        <p className="muted small">
+          An account is optional except on Gelbooru and Rule34.xxx, which answer only with one; with an account the others
+          allow more requests. The API key is not your password: get it from the booru's account page.
+        </p>
+        <div className="booru-list">
+          {sites.map((x) => {
+            const a = { ...NO_ACCOUNT, ...b.sites[x.key] };
+            const counts = st?.perBooru[x.key];
+            const missing = x.needsAccount && a.enabled && (!a.user || !a.apiKey);
+            return (
+              <div key={x.key} className="booru-row">
+                <label className="check">
+                  <input type="checkbox" checked={a.enabled} onChange={(e) => setAcct(x.key, { enabled: e.target.checked })} />
+                  {x.label}
+                  <span className="muted small"> {x.host}</span>
+                </label>
+                {a.enabled && !x.noAccount && (
+                  <div className="row gap wrap">
+                    <input
+                      placeholder={(x.userLabel ?? "User name") + (x.needsAccount ? "" : " (optional)")}
+                      value={a.user}
+                      onChange={(e) => setAcct(x.key, { user: e.target.value.trim() })}
+                    />
+                    <input
+                      type="password"
+                      placeholder={"API key" + (x.needsAccount ? "" : " (optional)")}
+                      title={x.keyHelp ?? undefined}
+                      value={a.apiKey}
+                      onChange={(e) => setAcct(x.key, { apiKey: e.target.value.trim() })}
+                    />
+                  </div>
+                )}
+                {x.family === "danbooru" && <BooruAccountLine booru={x.key} a={a} />}
+                <div className="small muted">
+                  {missing && <span className="warn-text">Needs the user id and API key ({x.keyHelp}). </span>}
+                  {counts && `${counts[0]} asked, ${counts[1]} found`}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </>
+  );
+}
+
+/** Why a booru post shows no file. */
+function hiddenWhy(name: string, why: BooruPost["hidden"]) {
+  if (why === "banned") return `Taken down on ${name} (the artist's request or a DMCA notice): no account level shows it`;
+  if (why === "deleted") return `Deleted on ${name}`;
+  if (why === "level") return `${name} shows this file only to higher account levels (e.g. a censored tag: Gold and above)`;
+  return `${name} doesn't show this post's file without an account that may see it`;
+}
+
+/** Signed-in account and level (Danbooru-family boorus). */
+function BooruAccountLine({ booru, a }: { booru: BooruKey; a: BooruAccount }) {
+  const q = useQuery({
+    queryKey: ["booruAccount", booru, a.user, a.apiKey],
+    queryFn: () => api.booruAccountInfo(booru),
+    enabled: a.enabled && !!a.user && !!a.apiKey,
+    staleTime: 60 * 60_000,
+    retry: false,
+  });
+  if (!a.enabled || !a.user || !a.apiKey) return null;
+  if (q.isLoading) return <div className="small muted">Checking the account…</div>;
+  if (q.error) return <div className="small warn-text">Account check failed: {String(q.error)}</div>;
+  const i: BooruAccountInfo | null | undefined = q.data;
+  if (!i) return null;
+  return (
+    <div className="small muted" title={i.timeoutMs ? `Search timeout ${i.timeoutMs / 1000}s` : undefined}>
+      Signed in as {i.name} · {i.levelName || `level ${i.level}`} ·{" "}
+      {i.tagLimit == null || i.tagLimit <= 0 ? "no tag limit per search" : `${i.tagLimit} tags per search`}
+      {i.level < 30 && " · censored tags hidden (Gold and above)"}
+    </div>
+  );
+}
+
+/** The booru posts of a post's downloaded files (post page). */
+export function PostBoorus({
+  post,
+  names,
+}: {
+  post: { site: SiteId; service: string; creatorId: string; postId: string };
+  /** Library file id → the file's name. */
+  names: Map<number, string>;
+}) {
+  const qc = useQueryClient();
+  const { label } = useBoorus();
+  const r = { siteId: post.site, service: post.service, creatorId: post.creatorId };
+  const key = ["postBoorus", post.site, post.service, post.creatorId, post.postId];
+  const q = useQuery({ queryKey: key, queryFn: () => api.postBoorus(r, post.postId) });
+  const lookup = useMutation({
+    mutationFn: () => api.booruLookupPost(r, post.postId),
+    onSuccess: (n) => {
+      notify(n ? `Found on the boorus: ${n}` : "Not found on the boorus that are on");
+      qc.invalidateQueries({ queryKey: key });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const files = q.data ?? [];
+  const found = files.filter((f) => f.posts.length > 0);
+  const asked = files.some((f) => f.posts.length > 0 || f.notFound.length > 0);
+  return (
+    <section className="post-boorus">
+      <div className="row gap">
+        <h3>Boorus</h3>
+        <span className="muted small">
+          {found.length > 0
+            ? `${found.length} of ${files.length} file${files.length === 1 ? "" : "s"} found`
+            : asked
+              ? "Not found on the boorus asked"
+              : "Not looked up yet"}
+        </span>
+        <button className="btn small" onClick={() => lookup.mutate()} disabled={lookup.isPending} title="Ask Hydrus, then the boorus that are on (Settings → Boorus)">
+          {lookup.isPending ? "Looking up…" : "Look up on boorus"}
+        </button>
+      </div>
+      {found.map((f) => (
+        <div key={f.libraryId} className="post-boorus-file">
+          <div className="small muted ellipsis">{names.get(f.libraryId) ?? f.md5}</div>
+          {f.posts.map((p) => (
+            <div key={p.booru + p.id} className="post-boorus-post">
+              <button className="link" onClick={() => openUrl(p.url)} title={p.url}>
+                {label(p.booru)} #{p.id}
+              </button>
+              {p.width && p.height && (
+                <span className="muted small">
+                  {p.width}×{p.height}
+                </span>
+              )}
+              <BooruPostTags p={p} />
+            </div>
+          ))}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+// ---- The creator on the boorus (creator page) -----------------------------
+
+/** 1234 → "1.2k". */
+function shortCount(n: number) {
+  if (n >= 10_000) return `${Math.round(n / 1000)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(n);
+}
+
+const FOUND_BY: Record<CreatorBooru["source"], string> = {
+  user: "set by hand",
+  files: "the artist tag of their files found there",
+  other: "their artist tag on another booru",
+  name: "their name is an artist there",
+  none: "not found there",
+  unchecked: "not looked for yet",
+};
+
+/** The creator on the boorus that are on: as kept, then looked for again
+ * (once per visit, when due). */
+export function useCreatorBoorus(service: string, creatorId: string, names: string[]) {
+  const qc = useQueryClient();
+  const key = ["creatorBoorus", service, creatorId];
+  // Refetched now and then: the rings follow downloads as they finish.
+  const q = useQuery({ queryKey: key, queryFn: () => api.creatorBoorus(service, creatorId), refetchInterval: 20_000 });
+  const refresh = useQuery({
+    queryKey: ["creatorBoorusRefresh", service, creatorId],
+    queryFn: async () => {
+      const rows = await api.creatorBoorusRefresh(service, creatorId, names);
+      qc.setQueryData(key, rows);
+      return rows.length;
+    },
+    enabled: names.length > 0 && !!q.data?.length,
+    staleTime: Infinity,
+    retry: false,
+  });
+  return { rows: q.data ?? [], checking: refresh.isFetching };
+}
+
+/** A booru's favicon in a round button. */
+function BooruCircle({
+  icon,
+  glyph,
+  label,
+  active,
+  title,
+  onClick,
+}: {
+  icon?: string;
+  /** Shown instead of an icon. */
+  glyph?: string;
+  label: string;
+  active: boolean;
+  title: string;
+  onClick?: () => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <button
+      type="button"
+      className={`site-circle booru-circle${active ? " active" : ""}`}
+      title={title}
+      aria-label={label}
+      aria-pressed={active}
+      onClick={onClick}
+    >
+      {icon && !failed ? (
+        <img src={icon} alt="" draggable={false} onError={() => setFailed(true)} />
+      ) : (
+        <span>{glyph ?? label.slice(0, 1).toUpperCase()}</span>
+      )}
+    </button>
+  );
+}
+
+/** The boorus in the creator's row (after a divider), each with how many
+ * posts it has of them; the open one lit. */
+export function CreatorBooruCircles({
+  rows,
+  open,
+  checking,
+  onOpen,
+}: {
+  rows: CreatorBooru[];
+  /** The open booru, or "all" (the merged listing). */
+  open: BooruKey | "all" | null;
+  checking: boolean;
+  onOpen: (k: BooruKey | "all") => void;
+}) {
+  const { sites, label } = useBoorus();
+  const [all, setAll] = useState(false);
+  // Only boorus that have the creator's posts (and the open one).
+  const found = (r: CreatorBooru) => r.booru === open || (!!r.search && r.count !== 0);
+  const shown = all ? rows : rows.filter(found);
+  const hidden = rows.length - rows.filter(found).length;
+  if (!shown.length && !hidden) return null;
+  return (
+    <>
+      <span className="sites-divider" aria-hidden="true" />
+      {rows.filter((r) => r.search && r.count !== 0).length > 1 && (
+        <span className="booru-slot">
+          <BooruCircle
+            glyph="✱"
+            label="All boorus"
+            active={open === "all"}
+            title="All boorus: the creator's posts on every booru, each file once"
+            onClick={open === "all" ? undefined : () => onOpen("all")}
+          />
+          <span className="booru-count" />
+        </span>
+      )}
+      {shown.map((r) => {
+        const lit = open === r.booru;
+        const ring = booruRing(r);
+        const count =
+          r.source === "unchecked" ? (checking ? "…" : "") : r.search == null ? "–" : r.count == null ? "?" : shortCount(r.count);
+        const title = `${label(r.booru)}${lit ? " (open)" : ""}: ${r.search ?? "not found"}${
+          r.count != null ? ` · ${r.count.toLocaleString()} post${r.count === 1 ? "" : "s"}` : ""
+        } (${FOUND_BY[r.source]})${ring ? `\n${ring.text}` : ""}`;
+        return (
+          <span key={r.booru} className={`booru-slot${r.search ? "" : " missing"}`}>
+            {ring && <ProgressRing frac={ring.frac} synced={ring.synced} />}
+            <BooruCircle
+              icon={booruIcon(r.booru, sites.find((x) => x.key === r.booru)?.host)}
+              label={label(r.booru)}
+              active={lit}
+              title={title}
+              onClick={lit ? undefined : () => onOpen(r.booru)}
+            />
+            <span className="booru-count">{count}</span>
+          </span>
+        );
+      })}
+      {hidden > 0 && (
+        <button
+          type="button"
+          className="booru-more"
+          onClick={() => setAll(!all)}
+          title={
+            all
+              ? "Hide the boorus without this creator's posts"
+              : `${hidden} booru${hidden === 1 ? "" : "s"} without this creator's posts${
+                  checking ? " (still looking)" : ""
+                }: show them, to type a search by hand`
+          }
+        >
+          {all ? "−" : `+${hidden}`}
+        </button>
+      )}
+    </>
+  );
+}
+
+/**
+ * My creators' Boorus column: each booru with the creator's posts, as a small
+ * icon ringed by how much is downloaded (pink when in sync), and whether the
+ * creator is followed on the boorus. A click opens that booru's tab.
+ */
+export function BooruMiniList({ rows, followed, link }: { rows: CreatorBooru[]; followed: boolean; link: (k: BooruKey) => string }) {
+  const { sites, label } = useBoorus();
+  if (!rows.length) return <span className="muted">—</span>;
+  return (
+    <span className="booru-minis">
+      {followed && (
+        <span className="follow-badge booru-follow" title="Followed on the boorus: new posts download">
+          B
+        </span>
+      )}
+      {rows.map((r) => {
+        const ring = booruRing(r);
+        const pct = ring ? Math.round(Math.max(0, Math.min(1, ring.frac)) * 100) : 0;
+        return (
+          <Link
+            key={r.booru}
+            to={link(r.booru)}
+            className={`booru-mini${ring?.synced ? " synced" : ""}`}
+            style={{ "--pct": `${pct}%` } as React.CSSProperties}
+            title={`${label(r.booru)}: ${r.search}${r.count != null ? ` · ${r.count.toLocaleString()} posts` : ""}${ring ? `\n${ring.text}` : ""}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img src={booruIcon(r.booru, sites.find((x) => x.key === r.booru)?.host)} alt={label(r.booru)} />
+          </Link>
+        );
+      })}
+    </span>
+  );
+}
+
+/** How much of a creator's booru search is downloaded, for its ring. */
+function booruRing(r: CreatorBooru): { frac: number; synced: boolean; text: string } | null {
+  const p = r.progress;
+  if (!r.search || !p) return null;
+  // Until the whole search has been listed, the booru's count is the total.
+  const total = p.indexed ? p.downloadable : Math.max(p.downloadable, r.count ?? 0);
+  if (total <= 0) return null;
+  const synced = p.indexed && p.have >= p.downloadable;
+  return {
+    frac: p.have / total,
+    synced,
+    text: synced
+      ? `In sync: all ${total.toLocaleString()} downloadable posts downloaded`
+      : `Downloaded ${p.have.toLocaleString()} of ${p.indexed ? "" : "about "}${total.toLocaleString()}${
+          p.indexed ? "" : " (open the booru to list them all)"
+        }`,
+  };
+}
+
+/** A thin ring around a booru's circle: how much is downloaded. Pink once
+ * every downloadable post is. */
+function ProgressRing({ frac, synced }: { frac: number; synced: boolean }) {
+  const size = 36;
+  const stroke = 2.5;
+  const r = size / 2 - stroke / 2;
+  const c = 2 * Math.PI * r;
+  const f = Math.max(0, Math.min(1, frac));
+  return (
+    <svg className={`booru-ring${synced ? " synced" : ""}`} width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden>
+      <circle className="booru-ring-track" cx={size / 2} cy={size / 2} r={r} strokeWidth={stroke} fill="none" />
+      {f > 0 && (
+        <circle
+          className="booru-ring-fill"
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          strokeWidth={stroke}
+          fill="none"
+          strokeLinecap="round"
+          strokeDasharray={`${c * f} ${c}`}
+          transform={`rotate(-90 ${size / 2} ${size / 2})`}
+        />
+      )}
+    </svg>
+  );
+}
+
+const sitePostPath = (s: SitePostRef) =>
+  `/p/${s.site}/${s.service}/${encodeURIComponent(s.creatorId)}/${encodeURIComponent(s.postId)}`;
+
+/** Follow the creator's posts on every booru they're on: new posts download
+ * on the follow schedule. Shows downloaded of downloadable across them. */
+export function BooruFollowButton({
+  site,
+  service,
+  creatorId,
+  creatorName,
+}: {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  creatorName: string;
+}) {
+  const qc = useQueryClient();
+  const key = ["booruFollow", service, creatorId];
+  const info = useQuery({ queryKey: key, queryFn: () => api.booruFollowInfo(service, creatorId), refetchInterval: 20_000 });
+  const [asking, setAsking] = useState(false);
+  const [backfill, setBackfill] = useState(true);
+  const follow = useMutation({
+    mutationFn: () => api.booruFollow(site, service, creatorId, creatorName, backfill),
+    onSuccess: () => {
+      setAsking(false);
+      notify(backfill ? "Following on the boorus. Their posts there are being queued." : "Following on the boorus. New posts will download.");
+      qc.invalidateQueries({ queryKey: key });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const unfollow = useMutation({
+    mutationFn: () => api.booruUnfollow(service, creatorId),
+    onSuccess: () => {
+      notify("Unfollowed on the boorus");
+      qc.invalidateQueries({ queryKey: key });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const i = info.data;
+  if (!i || i.boorus === 0) return null;
+  const counts = i.downloadable > 0 ? `${i.have.toLocaleString()}/${i.indexed ? "" : "~"}${i.downloadable.toLocaleString()}` : "";
+  const synced = i.indexed && i.downloadable > 0 && i.have >= i.downloadable;
+  const about = `${i.have.toLocaleString()} of ${i.indexed ? "" : "about "}${i.downloadable.toLocaleString()} posts downloaded across ${
+    i.boorus
+  } booru${i.boorus === 1 ? "" : "s"} (taken-down posts not counted)`;
+  if (i.followed)
+    return (
+      <button
+        className={`follow-badge following booru-follow${synced ? " complete" : ""}`}
+        title={`Following on the boorus. ${about}.${
+          i.checkedAt ? ` Last checked ${new Date(i.checkedAt * 1000).toLocaleString()}.` : ""
+        } Click to unfollow.`}
+        onClick={async () => (await ask("Stop following this creator on the boorus? Files already downloaded are kept.")) && unfollow.mutate()}
+        disabled={unfollow.isPending}
+      >
+        <span className="when-idle">
+          <span className="follow-check" aria-hidden>
+            ✓
+          </span>
+          <span className="follow-count">{counts ? `Booru ${counts}` : "Booru"}</span>
+        </span>
+        <span className="when-hover">Unfollow</span>
+      </button>
+    );
+  return (
+    <div className="popover-anchor">
+      <button className="follow-badge booru-follow" onClick={() => setAsking((a) => !a)} title={`Follow on the boorus. ${about}.`}>
+        Booru{counts ? ` ${counts}` : ""}
+      </button>
+      {asking && (
+        <div className="popover">
+          <p>
+            Follow this creator on the boorus ({i.boorus}): new posts of their saved booru searches download on the follow
+            schedule. Blacklisted, taken-down and already downloaded posts are skipped.
+          </p>
+          <label className="check">
+            <input type="checkbox" checked={backfill} onChange={(e) => setBackfill(e.target.checked)} />
+            Also download all existing posts
+          </label>
+          <div className="row gap">
+            <button className="btn primary" onClick={() => follow.mutate()} disabled={follow.isPending}>
+              {follow.isPending ? "Following…" : "Follow"}
+            </button>
+            <button className="btn" onClick={() => setAsking(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A booru download on the Downloaded page: its file from disk, the booru
+ * post, and the site post with the same file (whose title it borrows). */
+export function BooruLibraryCard({
+  lp,
+  showCreator,
+  onView,
+}: {
+  lp: LibraryPost & { booru: BooruCard };
+  showCreator?: boolean;
+  /** Open the page's viewer at this file (else a viewer of this file alone). */
+  onView?: () => void;
+}) {
+  const { label } = useBoorus();
+  const b = lp.booru;
+  const post = lp.post;
+  const [viewing, setViewing] = useState(false);
+  const kind = b.name ? kindFromName(b.name) : "image";
+  const creatorPath = `/c/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}`;
+  return (
+    <div className="post-card booru-card downloaded">
+      <button
+        type="button"
+        className="post-cover"
+        title={post.tags.slice(0, 30).join(", ")}
+        onClick={() => b.libraryId != null && (onView ? onView() : setViewing(true))}
+      >
+        {b.libraryId != null && kind !== "video" ? (
+          <Thumb url={thumbSrc(b.libraryId)} direct fallback={<span className="thumb-fallback">?</span>} />
+        ) : (
+          <span className="thumb-fallback">{kind === "video" ? "▶" : "?"}</span>
+        )}
+        <span className="booru-card-badges">
+          <span className="badge">{label(b.booru)}</span>
+          {kind === "video" && <span className="badge">▶ Video</span>}
+        </span>
+      </button>
+      <div className="post-meta">
+        {b.sitePost ? (
+          <Link to={sitePostPath(b.sitePost)} className="post-title" title={`${post.title} (the site's post with this file)`}>
+            {post.title}
+          </Link>
+        ) : (
+          <Link to={`${creatorPath}?booru=${b.booru}`} className="post-title" title={`${post.title} (the creator's ${label(b.booru)} posts)`}>
+            {post.title}
+          </Link>
+        )}
+        <div className="muted small row gap">
+          {showCreator && post.creatorName && <Link to={creatorPath}>{post.creatorName}</Link>}
+          <button className="link" onClick={() => openUrl(b.url)} title={`Open on ${label(b.booru)}`}>
+            {label(b.booru)} #{b.postId} ↗
+          </button>
+          {b.sitePost && (
+            <Link to={`${creatorPath}?booru=${b.booru}`} title={`The creator's ${label(b.booru)} posts`}>
+              Booru posts
+            </Link>
+          )}
+        </div>
+      </div>
+      {viewing && b.libraryId != null && (
+        <MediaViewer
+          items={[{ src: localSrc(b.libraryId), name: b.name ?? `${label(b.booru)} ${b.postId}`, kind, hashes: { libraryId: b.libraryId } }]}
+          index={0}
+          onIndex={() => {}}
+          onClose={() => setViewing(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+const fileName = (url: string) => decodeURIComponent(url.split(/[?#]/)[0].split("/").pop() ?? "");
+
+/** The creator's posts on a booru, loaded from it page by page: in place of
+ * the creator page's posts. */
+export function BooruGallery({
+  site,
+  service,
+  creatorId,
+  creatorName,
+  row,
+  names,
+}: {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  creatorName: string;
+  row: CreatorBooru;
+  names: string[];
+}) {
+  const qc = useQueryClient();
+  const { label } = useBoorus();
+  const name = label(row.booru);
+  const [text, setText] = useState(row.search ?? "");
+  useEffect(() => setText(row.search ?? ""), [row.search, row.booru]);
+  const saved = (rows: CreatorBooru[]) => qc.setQueryData(["creatorBoorus", service, creatorId], rows);
+  const setSearch = useMutation({
+    mutationFn: (q: string | null) => api.setCreatorBooruSearch(service, creatorId, row.booru, q, names),
+    onSuccess: saved,
+    onError: (e) => notify(String(e), "err"),
+  });
+  const recheck = useMutation({
+    mutationFn: () => api.creatorBoorusRefresh(service, creatorId, names, true),
+    onSuccess: (rows) => {
+      saved(rows);
+      qc.invalidateQueries({ queryKey: ["booruCreatorPosts", service, creatorId] });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const postsKey = ["booruCreatorPosts", service, creatorId, row.booru, row.search];
+  const told = (r: BooruQueued) => toldQueued(r, name);
+  const queueAll = useMutation({
+    mutationFn: () => api.queueBooruCreator(site, service, creatorId, creatorName, row.booru),
+    onSuccess: (r) => {
+      told(r);
+      qc.invalidateQueries({ queryKey: postsKey });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const posts = useInfiniteQuery({
+    queryKey: postsKey,
+    queryFn: ({ pageParam }) => api.booruCreatorPosts(service, creatorId, row.booru, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next ?? undefined,
+    enabled: !!row.search,
+    staleTime: 300_000,
+  });
+  // Each page listed is kept: the rings and the follow count move with it.
+  const pages = posts.data?.pages.length ?? 0;
+  useEffect(() => {
+    if (!pages) return;
+    qc.invalidateQueries({ queryKey: ["creatorBoorus", service, creatorId] });
+    qc.invalidateQueries({ queryKey: ["booruFollow", service, creatorId] });
+  }, [pages, qc, service, creatorId]);
+  const dirty = text.trim() !== (row.search ?? "");
+  return (
+    <>
+      <div className="toolbar booru-toolbar">
+        <form
+          className="row gap"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setSearch.mutate(text.trim() || null);
+          }}
+        >
+          <span className="search-wrap">
+            <input
+              className={`search${text ? " has-value" : ""}`}
+              placeholder={`Tags on ${name} (usually the artist tag)…`}
+              title={`What to search ${name} for to find this creator's posts: usually their artist tag (e.g. some_artist). Press Enter to save it for this creator.`}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+            />
+          </span>
+          {dirty && (
+            <button className="btn small" type="submit" disabled={setSearch.isPending}>
+              Save
+            </button>
+          )}
+        </form>
+        <span className="muted small">
+          {row.count != null && `${row.count.toLocaleString()} post${row.count === 1 ? "" : "s"} · `}
+          {FOUND_BY[row.source]}
+        </span>
+        {row.source === "user" && (
+          <button
+            className="btn ghost small"
+            onClick={() => setSearch.mutate(null)}
+            title="Forget the search set by hand and look for the creator again"
+          >
+            Find automatically
+          </button>
+        )}
+        <button
+          className="btn ghost small"
+          onClick={() => recheck.mutate()}
+          disabled={recheck.isPending}
+          title="Look for the creator on the boorus again, and count their posts"
+        >
+          {recheck.isPending ? "Checking…" : "↻ Check again"}
+        </button>
+        {row.search && (
+          <button
+            className="btn small"
+            onClick={() => queueAll.mutate()}
+            disabled={queueAll.isPending}
+            title={`Download the original file of every post of this search on ${name} (not the blacklisted ones, nor ones already downloaded)`}
+          >
+            {queueAll.isPending ? "Queuing…" : `⬇ Download all from ${name}`}
+          </button>
+        )}
+        {row.url && (
+          <button className="btn ghost small" onClick={() => openUrl(row.url!)}>
+            Open on {name} ↗
+          </button>
+        )}
+      </div>
+      {!row.search && (
+        <div className="muted pad">
+          {row.source === "unchecked"
+            ? `Looking for this creator on ${name}…`
+            : `Not found on ${name}. Type the tags they're under there (usually their artist tag) and press Enter.`}
+        </div>
+      )}
+      {posts.isError && <div className="error">{String(posts.error)}</div>}
+      {posts.isLoading && (
+        <div className="muted pad">
+          <span className="spinner" /> Loading {name}…
+        </div>
+      )}
+      {row.search && <BooruPostGrid site={site} service={service} creatorId={creatorId} creatorName={creatorName} postsKey={postsKey} posts={posts} />}
+    </>
+  );
+}
+
+/** The creator's posts on all of their boorus, merged: each file once. */
+export function MergedBooruGallery({
+  site,
+  service,
+  creatorId,
+  creatorName,
+  rows,
+}: {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  creatorName: string;
+  rows: CreatorBooru[];
+}) {
+  const qc = useQueryClient();
+  const { label } = useBoorus();
+  const found = rows.filter((r) => r.search && r.count !== 0);
+  const postsKey = ["booruCreatorPosts", service, creatorId, "all", found.map((r) => `${r.booru}=${r.search}`).join(" ")];
+  const posts = useInfiniteQuery({
+    queryKey: postsKey,
+    queryFn: ({ pageParam }) => api.booruCreatorMerged(service, creatorId, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next ?? undefined,
+    enabled: found.length > 0,
+    staleTime: 300_000,
+  });
+  const pages = posts.data?.pages.length ?? 0;
+  useEffect(() => {
+    if (!pages) return;
+    qc.invalidateQueries({ queryKey: ["creatorBoorus", service, creatorId] });
+    qc.invalidateQueries({ queryKey: ["booruFollow", service, creatorId] });
+  }, [pages, qc, service, creatorId]);
+  const queueAll = useMutation({
+    mutationFn: async () => {
+      const total: BooruQueued = { queued: 0, had: 0, blocked: 0, tagBlocked: 0, noFile: 0 };
+      // One booru after another. The same file from several boorus is fetched
+      // once: the other downloads wait for it and link to it.
+      for (const r of found) {
+        const q = await api.queueBooruCreator(site, service, creatorId, creatorName, r.booru);
+        total.queued += q.queued;
+        total.had += q.had;
+        total.blocked += q.blocked;
+        total.tagBlocked += q.tagBlocked;
+        total.noFile += q.noFile;
+      }
+      return total;
+    },
+    onSuccess: (r) => {
+      toldQueued(r, "the boorus");
+      qc.invalidateQueries({ queryKey: postsKey });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  return (
+    <>
+      <div className="toolbar booru-toolbar">
+        <span className="muted small">
+          {found.map((r) => `${label(r.booru)}: ${r.search}`).join(" · ")} · each file once (by MD5)
+        </span>
+        {found.length > 0 && (
+          <button
+            className="btn small"
+            onClick={() => queueAll.mutate()}
+            disabled={queueAll.isPending}
+            title="Download every post's original file from all of these boorus (each file once; not the blacklisted ones, nor ones already downloaded)"
+          >
+            {queueAll.isPending ? "Queuing…" : "⬇ Download all from every booru"}
+          </button>
+        )}
+      </div>
+      {posts.isError && <div className="error">{String(posts.error)}</div>}
+      {posts.isLoading && (
+        <div className="muted pad">
+          <span className="spinner" /> Loading the boorus…
+        </div>
+      )}
+      <BooruPostGrid site={site} service={service} creatorId={creatorId} creatorName={creatorName} postsKey={postsKey} posts={posts} />
+    </>
+  );
+}
+
+/** What queueing booru posts did, as a message. */
+export function toldQueued(r: BooruQueued, name: string) {
+  const parts = [
+    `${r.queued.toLocaleString()} file${r.queued === 1 ? "" : "s"} queued from ${name}`,
+    r.had ? `${r.had.toLocaleString()} already downloaded or queued` : "",
+    r.blocked ? `${r.blocked.toLocaleString()} blacklisted` : "",
+    r.tagBlocked ? `${r.tagBlocked.toLocaleString()} blocked by tag` : "",
+    r.noFile ? `${r.noFile.toLocaleString()} without a file ${name} shows` : "",
+  ].filter(Boolean);
+  notify(parts.join(" · "));
+}
+
+/**
+ * Booru posts as cards (one booru's search, or all of the creator's boorus
+ * merged): view, download, blacklist.
+ */
+export function BooruPostGrid({
+  site,
+  service,
+  creatorId,
+  creatorName,
+  queue,
+  postsKey,
+  posts,
+}: {
+  site?: SiteId;
+  service?: string;
+  creatorId?: string;
+  creatorName?: string;
+  /** How a post is queued (instead of under the creator above). */
+  queue?: (p: BooruListed) => Promise<BooruQueued>;
+  postsKey: readonly unknown[];
+  posts: UseInfiniteQueryResult<InfiniteData<BooruPage>>;
+}) {
+  const qc = useQueryClient();
+  const { sites, label } = useBoorus();
+  const same = (a: BooruListed, b: BooruListed) =>
+    (a.booru === b.booru && a.id === b.id) || (!!a.md5 && a.md5.toLowerCase() === b.md5?.toLowerCase());
+  // Change listed posts in place (after queueing or blacklisting).
+  const patch = (p: BooruListed, change: Partial<BooruListed>) =>
+    qc.setQueryData<InfiniteData<BooruPage>>(postsKey, (d) =>
+      d && {
+        ...d,
+        pages: d.pages.map((pg) => ({ ...pg, items: pg.items.map((x) => (same(x, p) ? { ...x, ...change } : x)) })),
+      },
+    );
+  const queueOne = useMutation({
+    mutationFn: (p: BooruListed) =>
+      queue ? queue(p) : api.queueBooruPosts(site!, service!, creatorId!, creatorName!, [p]),
+    onSuccess: (r, p) => {
+      if (r.queued) patch(p, { queued: true });
+      toldQueued(r, label(p.booru));
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  // The blacklist is by file: every listed post with the same MD5 changes.
+  const block = useMutation({
+    mutationFn: ({ p, on }: { p: BooruListed; on: boolean }) => api.setBooruBlocked(p.booru, p.id, on),
+    onSuccess: (_, { p, on }) => patch(p, on ? { blocked: true, queued: false } : { blocked: false }),
+    onError: (e) => notify(String(e), "err"),
+  });
+  // Each file once (a later page can repeat a post, or the same file).
+  const seen = new Set<string>();
+  const items: BooruListed[] = [];
+  for (const p of posts.data?.pages.flatMap((pg) => pg.items) ?? []) {
+    const keys = [`${p.booru}:${p.id}`, ...(p.md5 ? [p.md5.toLowerCase()] : [])];
+    if (keys.some((k) => seen.has(k))) continue;
+    keys.forEach((k) => seen.add(k));
+    items.push(p);
+  }
+  // The viewer shows the posts whose file is downloaded (from disk) or
+  // that the booru lets us see.
+  const viewable = items.filter((p) => p.libraryId != null || p.fileUrl);
+  const viewerItems: ViewerItem[] = viewable.map((p) => {
+    const file = p.fileUrl ? fileName(p.fileUrl) : "";
+    return {
+      src: p.libraryId != null ? localSrc(p.libraryId) : relayed(p.fileUrl!),
+      name: `${label(p.booru)} ${p.id}${file ? ` - ${file}` : ""}`,
+      kind: file ? kindFromName(file) : "image",
+      hashes: { libraryId: p.libraryId, md5: p.md5 },
+    };
+  });
+  const [viewing, setViewing] = useState<number | null>(null);
+  return (
+    <>
+      <div className="grid posts">
+        {items.map((p) => {
+          const at = viewable.indexOf(p);
+          const video = p.fileUrl ? kindFromName(fileName(p.fileUrl)) === "video" : false;
+          return (
+            <div
+              key={p.id}
+              className={`post-card booru-card${p.downloaded ? " downloaded" : ""}${p.blocked || p.tagBlocked ? " blocked" : ""}`}
+            >
+              <button
+                type="button"
+                className="post-cover"
+                title={at >= 0 ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
+                onClick={() => (at >= 0 ? setViewing(at) : openUrl(p.url))}
+              >
+                {p.libraryId != null && !video ? (
+                  // Downloaded: the file itself, from disk.
+                  <Thumb url={thumbSrc(p.libraryId)} direct fallback={<span className="thumb-fallback">?</span>} />
+                ) : (
+                  <Thumb url={p.previewUrl} fallback={<span className="thumb-fallback">?</span>} />
+                )}
+                <span className="booru-card-badges">
+                  {p.downloaded && <span className="badge ok">✓ Downloaded</span>}
+                  {!p.downloaded && p.queued && <span className="badge">Queued</span>}
+                  {p.blocked && <span className="badge warn">Blacklisted</span>}
+                  {!p.blocked && p.tagBlocked && (
+                    <span className="badge warn" title={`Has the blacklisted tag "${p.tagBlocked}"`}>
+                      Blocked by tag
+                    </span>
+                  )}
+                  {video && <span className="badge">▶ Video</span>}
+                  {!p.fileUrl && (
+                    <span className={`badge${p.hidden === "banned" ? " warn" : ""}`}>
+                      {p.hidden === "banned" ? "Taken down" : p.hidden === "deleted" ? "Deleted" : "Hidden"}
+                    </span>
+                  )}
+                </span>
+              </button>
+              <div className="post-meta small row gap">
+                <button className="link" onClick={() => openUrl(p.url)} title={`Open on ${label(p.booru)}`}>
+                  {p.also?.length ? `${label(p.booru)} ` : ""}#{p.id}
+                </button>
+                {p.width && p.height ? (
+                  <span className="muted">
+                    {p.width}×{p.height}
+                  </span>
+                ) : null}
+                {p.also?.map((x) => (
+                  <button
+                    key={`${x.booru}:${x.id}`}
+                    className="link booru-also"
+                    onClick={() => openUrl(x.url)}
+                    title={`Also on ${label(x.booru)}: #${x.id}`}
+                  >
+                    <img src={booruIcon(x.booru, sites.find((y) => y.key === x.booru)?.host)} alt={label(x.booru)} />
+                  </button>
+                ))}
+                {p.sitePost && (
+                  <Link
+                    to={sitePostPath(p.sitePost)}
+                    className="booru-site-post"
+                    title={`The same file is in this post: ${p.sitePost.title || p.sitePost.postId}`}
+                  >
+                    {p.sitePost.title || "Site post"}
+                  </Link>
+                )}
+                <span className="booru-card-actions">
+                  {at >= 0 && !p.downloaded && !p.queued && !p.blocked && !p.tagBlocked && (
+                    <button
+                      className="btn ghost small"
+                      onClick={() => queueOne.mutate(p)}
+                      disabled={queueOne.isPending}
+                      title="Download this post's original file"
+                    >
+                      ⬇
+                    </button>
+                  )}
+                  <button
+                    className="btn ghost small"
+                    onClick={() => block.mutate({ p, on: !p.blocked })}
+                    title={p.blocked ? "Take off the blacklist" : "Blacklist: never download this file (on any booru)"}
+                  >
+                    {p.blocked ? "Unblock" : "⛔"}
+                  </button>
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {posts.isSuccess && items.length === 0 && <div className="muted pad">No posts.</div>}
+      <InfiniteSentinel
+        onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage()}
+        disabled={!posts.hasNextPage}
+        version={posts.data?.pages.length}
+      />
+      {posts.isFetchingNextPage && (
+        <div className="muted pad">
+          <span className="spinner" /> Loading more…
+        </div>
+      )}
+      {viewing != null && viewerItems[viewing] && (
+        <MediaViewer items={viewerItems} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />
+      )}
+    </>
+  );
+}

@@ -68,6 +68,194 @@ export interface PreviewOnly {
   since: number;
 }
 
+/** A booru's key in src-tauri/data/boorus.json (e.g. "danbooru"). */
+export type BooruKey = string;
+
+/** A booru StashDDL knows (src-tauri/data/boorus.json). */
+export interface BooruSite {
+  key: BooruKey;
+  label: string;
+  family: "danbooru" | "gelbooru" | "e621" | "moebooru";
+  host: string;
+  otherHosts: string[];
+  api: string | null;
+  paceMs: number;
+  /** The API doesn't answer without an account. */
+  needsAccount: boolean;
+  /** No account fields (the API takes none). */
+  noAccount: boolean;
+  userLabel: string | null;
+  keyHelp: string | null;
+}
+
+export interface BooruAccount {
+  enabled: boolean;
+  /** Danbooru/e621/Moebooru: the user name; Gelbooru/rule34.xxx: the user id. */
+  user: string;
+  apiKey: string;
+}
+
+export interface BooruSettings {
+  /** Look up downloaded files on the boorus that are on, in the background. */
+  lookup: boolean;
+  /** Add the booru posts' links and tags to the files in Hydrus. */
+  sendToHydrus: boolean;
+  sites: Partial<Record<BooruKey, BooruAccount>>;
+  /** Booru posts with any of these tags are never downloaded (each creator can add their own). */
+  blockedTags: string[];
+}
+
+/** A Danbooru account's level and what it allows. */
+export interface BooruAccountInfo {
+  name: string;
+  level: number;
+  levelName: string;
+  /** Tags one search may hold; null: no limit. */
+  tagLimit: number | null;
+  timeoutMs: number | null;
+}
+
+export interface BooruPost {
+  booru: BooruKey;
+  id: string;
+  url: string;
+  md5: string | null;
+  tags: string[];
+  sources: string[];
+  fileUrl: string | null;
+  width: number | null;
+  height: number | null;
+  /** Found among the URLs Hydrus has for the file (no tags read). */
+  viaHydrus: boolean;
+  /** Search results: a thumbnail and a smaller copy. */
+  previewUrl?: string | null;
+  sampleUrl?: string | null;
+  /** Why there's no file (Danbooru): taken down (the artist's request or
+   * DMCA), deleted, or above the account's level (e.g. a censored tag). */
+  hidden?: "banned" | "deleted" | "level";
+}
+
+/** A creator on a booru: the search for their posts and how many it finds. */
+export interface CreatorBooru {
+  booru: BooruKey;
+  search: string | null;
+  /** user: set by hand; files: the artist tag of their files found there;
+   * other: that tag, found on another booru; name: their name is an artist
+   * there; none: not found; unchecked: not asked yet. */
+  source: "user" | "files" | "other" | "name" | "none" | "unchecked";
+  count: number | null;
+  /** The booru's search page. */
+  url: string | null;
+  checkedAt: number;
+  /** How much of the search is downloaded (when there is one). */
+  progress?: BooruProgress;
+}
+
+/** A creator's posts on a booru: downloaded of downloadable. */
+export interface BooruProgress {
+  /** Listed posts whose file is on disk (by MD5 or SHA-256). */
+  have: number;
+  /** Listed posts that can be downloaded (not taken down, deleted, above
+   * the account's level, or blacklisted). */
+  downloadable: number;
+  /** Every post of the search has been listed (else `count` is the better
+   * total). */
+  indexed: boolean;
+}
+
+/** A downloaded post of one of the sites with the same file. */
+export interface SitePostRef {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  title: string | null;
+}
+
+/** A booru download, as the Downloaded page shows it. */
+export interface BooruCard {
+  booru: BooruKey;
+  postId: string;
+  /** The post's page on the booru. */
+  url: string;
+  libraryId: number | null;
+  name: string | null;
+  sitePost?: SitePostRef;
+}
+
+/** The Booru follow button's numbers. */
+export interface BooruFollowInfo {
+  followed: boolean;
+  followedAt: number | null;
+  checkedAt: number | null;
+  /** Boorus with a search for the creator. */
+  boorus: number;
+  /** Downloaded and downloadable posts across them (not taken down). */
+  have: number;
+  downloadable: number;
+  /** Every listing has been gone through (the numbers are exact). */
+  indexed: boolean;
+}
+
+/** A post in a booru's search, and whether its file is downloaded. */
+export interface BooruListed extends BooruPost {
+  downloaded: boolean;
+  /** The downloaded file in the library (shown from disk). */
+  libraryId: number | null;
+  /** Its file is in the download queue. */
+  queued: boolean;
+  /** On the blacklist (this file, by MD5, on any booru): never downloaded. */
+  blocked: boolean;
+  /** The blacklisted tag the file has (on any booru), if any: never downloaded. */
+  tagBlocked?: string | null;
+  /** A site's post has the same file. */
+  sitePost?: SitePostRef;
+  /** Merged listing: the other boorus' posts with the same file (by MD5). */
+  also?: BooruRef[];
+}
+
+/** A booru post, by where it is. */
+export interface BooruRef {
+  booru: BooruKey;
+  id: string;
+  url: string;
+}
+
+/** What queueing booru posts did. */
+export interface BooruQueued {
+  queued: number;
+  /** Already downloaded or queued. */
+  had: number;
+  blocked: number;
+  /** Skipped for a blacklisted tag. */
+  tagBlocked: number;
+  /** No original file to get (hidden without an account, or removed). */
+  noFile: number;
+}
+
+export interface BooruPage {
+  items: BooruListed[];
+  /** Where the next page starts (null: the last page). */
+  next: string | null;
+}
+
+export interface FileBoorus {
+  libraryId: number;
+  url: string;
+  md5: string | null;
+  posts: BooruPost[];
+  notFound: BooruKey[];
+}
+
+export interface BooruStats {
+  checked: number;
+  found: number;
+  /** Per booru: [asked, found]. */
+  perBooru: Partial<Record<BooruKey, [number, number]>>;
+  waiting: number;
+  resting: BooruKey[];
+}
+
 export interface PreviewPost {
   site: SiteId;
   service: string;
@@ -499,6 +687,7 @@ export interface Settings {
   reportBroken: boolean;
   /** Shortcuts changed from their defaults (action id → binding; "" = off). */
   shortcuts: Record<string, string>;
+  boorus: BooruSettings;
   dateFormat: DateFormat;
   maxConcurrentDownloads: number;
   paused: boolean;
@@ -624,6 +813,8 @@ export interface CrossImport {
 /** One site's copy of a creator in a merged row. */
 export interface CreatorSite {
   site: SiteId;
+  /** Set on a merged row's other accounts (another platform). */
+  service?: string;
   creatorId: string;
   followed: boolean;
   /** In the user's favorites on that site. */
@@ -821,6 +1012,14 @@ export interface ManagedCreator {
   sites: CreatorSite[];
   /** Follows of this creator on any of its sites. */
   subscriptions: Subscription[];
+  /** The linked accounts' group: rows with the same one are one person. */
+  accountGroup: string | null;
+  /** The boorus with a search for the creator, with their progress. */
+  boorus: CreatorBooru[];
+  /** Followed on the boorus. */
+  booruFollowed: boolean;
+  /** My creators: the person's other accounts (linked), merged into this row. */
+  linked?: ManagedCreator[];
 }
 
 export interface LibraryPost {
@@ -829,6 +1028,8 @@ export interface LibraryPost {
   lastDownload: number;
   /** Size of the post's files on disk. */
   bytes: number;
+  /** A booru download. */
+  booru?: BooruCard;
 }
 
 /** Filters and order for Downloaded → Posts. */
@@ -849,6 +1050,8 @@ export interface LibraryQuery {
   maxFiles: number | null;
   sort: "downloaded" | "published" | "size" | "files" | "duration";
   asc: boolean;
+  /** "" (all) | "no" (site posts only) | "only" (booru downloads only). */
+  boorus?: "" | "no" | "only";
 }
 
 export interface CreatorStats {
@@ -1059,6 +1262,8 @@ export interface BuildStatus {
 
 export interface UpdateInfo {
   currentVersion: string;
+  /** Set on test builds (from a feature branch), which never update. */
+  channel: string | null;
   available: boolean;
   version: string | null;
   notes: string | null;
@@ -1431,6 +1636,8 @@ export const api = {
   dismissVersionSuggestion: (r: Ref) => invoke<void>("dismiss_version_suggestion", r),
   setCreatorPrefs: (r: Ref, prefs: CreatorPrefs) => invoke<void>("set_creator_prefs", { ...r, prefs }),
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
+  /** The test channel of this build (null for releases). */
+  buildChannel: () => invoke<string | null>("build_channel"),
   buildStatus: () => invoke<BuildStatus>("build_status"),
   installUpdate: () => invoke<void>("install_update"),
   updateInstallNow: () => invoke<void>("update_install_now"),
@@ -1459,6 +1666,53 @@ export const api = {
   changelog: (page: number) => invoke<Release[]>("changelog", { page }),
   fileDetails: (r: Ref, postId: string) => invoke<FileDetails[]>("file_details", { ...r, postId }),
   previewPosts: () => invoke<PreviewPost[]>("preview_posts"),
+  postBoorus: (r: Ref, postId: string) => invoke<FileBoorus[]>("post_boorus", { ...r, postId }),
+  /** Look the post's files up on the boorus that are on now; the number found. */
+  booruLookupPost: (r: Ref, postId: string) => invoke<number>("booru_lookup_post", { ...r, postId }),
+  booruStats: () => invoke<BooruStats>("booru_stats"),
+  booruAccountInfo: (booru: BooruKey) => invoke<BooruAccountInfo | null>("booru_account_info", { booru }),
+  booruSites: () => invoke<BooruSite[]>("booru_sites"),
+  /** Forget the boorus' "not found" answers so those files are asked again. */
+  booruForgetMisses: () => invoke<number>("booru_forget_misses"),
+  /** The creator on each booru that's on, as last checked. */
+  creatorBoorus: (service: string, creatorId: string) => invoke<CreatorBooru[]>("creator_boorus", { service, creatorId }),
+  /** Find (or check again, when due or forced) the creator on the boorus. */
+  creatorBoorusRefresh: (service: string, creatorId: string, names: string[], force = false) =>
+    invoke<CreatorBooru[]>("creator_boorus_refresh", { service, creatorId, names, force }),
+  /** Set the creator's search on a booru by hand (null: find it again). */
+  setCreatorBooruSearch: (service: string, creatorId: string, booru: BooruKey, search: string | null, names: string[]) =>
+    invoke<CreatorBooru[]>("set_creator_booru_search", { service, creatorId, booru, search, names }),
+  /** A page of the creator's posts on a booru. */
+  booruCreatorPosts: (service: string, creatorId: string, booru: BooruKey, cursor: string | null) =>
+    invoke<BooruPage>("booru_creator_posts", { service, creatorId, booru, cursor }),
+  /** Browse the boorus by tags: one booru, or every booru that is on (merged). */
+  booruBrowse: (search: string, booru: string | null, cursor: string | null) =>
+    invoke<BooruPage>("booru_browse", { search, booru, cursor }),
+  /** Queue browsed posts: under their creator (by booru search), or the search. */
+  queueBooruBrowse: (search: string, posts: BooruPost[]) =>
+    invoke<BooruQueued>("queue_booru_browse", { search, posts }),
+  /** A page of the creator's posts on all of their boorus, each file once. */
+  booruCreatorMerged: (service: string, creatorId: string, cursor: string | null) =>
+    invoke<BooruPage>("booru_creator_merged", { service, creatorId, cursor }),
+  queueBooruPosts: (siteId: SiteId, service: string, creatorId: string, creatorName: string, posts: BooruPost[]) =>
+    invoke<BooruQueued>("queue_booru_posts", { siteId, service, creatorId, creatorName, posts }),
+  queueBooruCreator: (siteId: SiteId, service: string, creatorId: string, creatorName: string, booru: BooruKey) =>
+    invoke<BooruQueued>("queue_booru_creator", { siteId, service, creatorId, creatorName, booru }),
+  setBooruBlocked: (booru: BooruKey, postId: string, blocked: boolean) =>
+    invoke<void>("set_booru_blocked", { booru, postId, blocked }),
+  libraryBoorus: () => invoke<BooruKey[]>("library_boorus"),
+  /** The creator's own blacklisted booru tags (on top of the global list). */
+  creatorBlockedTags: (service: string, creatorId: string) =>
+    invoke<string[]>("creator_blocked_tags", { service, creatorId }),
+  setCreatorBlockedTags: (service: string, creatorId: string, tags: string[]) =>
+    invoke<void>("set_creator_blocked_tags", { service, creatorId, tags }),
+  fileBooruPosts: (libraryId: number | null, md5: string | null, sha256: string | null) =>
+    invoke<BooruPost[]>("file_booru_posts", { libraryId, md5, sha256 }),
+  booruFollowInfo: (service: string, creatorId: string) =>
+    invoke<BooruFollowInfo>("booru_follow_info", { service, creatorId }),
+  booruFollow: (siteId: SiteId, service: string, creatorId: string, creatorName: string, backfill: boolean) =>
+    invoke<void>("booru_follow", { siteId, service, creatorId, creatorName, backfill }),
+  booruUnfollow: (service: string, creatorId: string) => invoke<void>("booru_unfollow", { service, creatorId }),
   logText: (full: boolean) => invoke<LogText>("log_text", { full }),
   openLogFolder: () => invoke<void>("open_log_folder"),
   postReports: () => invoke<PostReport[]>("post_reports"),

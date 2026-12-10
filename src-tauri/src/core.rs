@@ -279,6 +279,13 @@ pub struct ManagedCreator {
     pub sites: Vec<CreatorSite>,
     /// Follows of this creator on any of `sites`.
     pub subscriptions: Vec<Subscription>,
+    /// The creator's linked accounts' group (`account_groups.grp`): rows
+    /// with the same group are one person.
+    pub account_group: Option<String>,
+    /// The boorus with a search for the creator, with their progress.
+    pub boorus: Vec<crate::boorus::CreatorBooru>,
+    /// Followed on the boorus ("Booru" under Follow).
+    pub booru_followed: bool,
 }
 
 /// One site's copy of a creator in a merged "My creators" row.
@@ -330,6 +337,10 @@ pub struct LibraryPost {
     pub last_download: i64,
     /// Size of the post's files on disk.
     pub bytes: i64,
+    /// A booru download (its file, booru post and any site post with the
+    /// same file).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub booru: Option<crate::boorus::BooruCard>,
 }
 
 /// Filters and order for the Downloaded → Posts page.
@@ -356,6 +367,8 @@ pub struct LibraryQuery {
     /// "downloaded" | "published" | "size" | "files" | "duration"
     pub sort: String,
     pub asc: bool,
+    /// "" (all) | "no" (site posts only) | "only" (booru downloads only).
+    pub boorus: String,
 }
 
 /// A finished download that still exists on disk, playable via `media://`.
@@ -2532,7 +2545,18 @@ impl Core {
         conn.execute(
             "UPDATE downloads SET status = 'done', error = ?2, total_bytes = COALESCE(?3, total_bytes),
                done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?4 WHERE id = ?1",
-            params![download_id, format!("Same file as “{shown}”, already in this post; not kept twice."), size, now()],
+            params![
+                download_id,
+                if crate::boorus::is_booru_post(
+                    &conn.query_row("SELECT post_id FROM downloads WHERE id = ?1", [download_id], |r| r.get::<_, String>(0))?,
+                ) {
+                    format!("Same file as “{shown}”, already downloaded; the booru post now points at it.")
+                } else {
+                    format!("Same file as “{shown}”, already downloaded; linked to it, not kept twice.")
+                },
+                size,
+                now()
+            ],
         )?;
         conn.execute(
             "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, md5, uploaded)
@@ -4772,7 +4796,12 @@ impl Core {
         limit: i64,
     ) -> Result<Page<LibraryPost>> {
         let conn = self.db.conn()?;
-        let site = q.site.as_deref().map(SiteId::parse).transpose()?;
+        // "booru:<key>": that booru's downloads (of any creator).
+        let booru = q.site.as_deref().and_then(|s| s.strip_prefix("booru:")).map(|k| format!("booru-{k}-%"));
+        let site = match booru {
+            Some(_) => None,
+            None => q.site.as_deref().map(SiteId::parse).transpose()?,
+        };
         let words: Vec<String> =
             q.q.split_whitespace()
                 .map(|w| w.to_lowercase())
@@ -4785,7 +4814,9 @@ impl Core {
                     MAX(d.post_title), MAX(d.creator_name)
              FROM library_files l
              LEFT JOIN downloads d ON d.dest = l.dest
-             WHERE (?1 IS NULL OR l.site = ?1)
+             WHERE (?1 IS NULL OR (l.site = ?1 AND l.post_id NOT LIKE 'booru-%'))
+               AND (?2 IS NULL OR l.post_id LIKE ?2)
+               AND (?3 = '' OR (?3 = 'no' AND l.post_id NOT LIKE 'booru-%') OR (?3 = 'only' AND l.post_id LIKE 'booru-%'))
              GROUP BY l.site, l.service, l.creator_id, l.post_id",
         )?;
         let rows: Vec<(
@@ -4797,7 +4828,7 @@ impl Core {
             Option<String>,
             Option<String>,
         )> = st
-            .query_map(params![site.map(|s| s.as_str())], |r| {
+            .query_map(params![site.map(|s| s.as_str()), booru, q.boorus.as_str()], |r| {
                 Ok((
                     r.get(0)?,
                     r.get(1)?,
@@ -4893,6 +4924,11 @@ impl Core {
                     .map(|c| c.display_name.unwrap_or(c.name))
                     .or(cname);
             }
+            let booru = crate::boorus::booru_card(&conn, site, &service, &cid, &pid).map(|(card, title, tags)| {
+                post.title = title;
+                post.tags = tags;
+                card
+            });
             if !words.is_empty() {
                 let hay = format!(
                     "{}\n{}\n{}\n{}\n{}",
@@ -4921,6 +4957,7 @@ impl Core {
                     state: Some(state),
                     last_download: last,
                     bytes,
+                    booru,
                 },
                 done,
                 longest,
@@ -5057,6 +5094,11 @@ impl Core {
                     .map(|c| c.display_name.unwrap_or(c.name))
                     .or(cname.clone());
             }
+            let booru = crate::boorus::booru_card(&conn, site, &service, &cid, &pid).map(|(card, title, tags)| {
+                post.title = title;
+                post.tags = tags;
+                card
+            });
             if !q.is_empty()
                 && !post.title.to_lowercase().contains(&q)
                 && !post
@@ -5077,6 +5119,7 @@ impl Core {
                 state,
                 last_download: last,
                 bytes: 0,
+                booru,
             });
         }
         Ok(Page {
@@ -5119,7 +5162,30 @@ impl Core {
                     }
                 }
             }
+            // Followed on the boorus only.
+            let mut st = conn.prepare("SELECT site, service, creator_id FROM booru_follows ORDER BY followed_at")?;
+            for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+                let (site, service, id) = row?;
+                if let Ok(site) = SiteId::parse(&site) {
+                    let k = (site, service, id);
+                    if seen.insert(k.clone()) {
+                        keys.push(k);
+                    }
+                }
+            }
         }
+        let booru_followed: HashSet<(String, String)> = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare("SELECT service, creator_id FROM booru_follows")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+            rows
+        };
+        let with_boorus: HashSet<(String, String)> = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare("SELECT DISTINCT service, creator_id FROM booru_creators WHERE search IS NOT NULL")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+            rows
+        };
         // One row per creator: the same creator on other sites (as matched
         // in `creator_links`) joins the row of whichever comes first
         // (followed before downloaded-only).
@@ -5180,10 +5246,25 @@ impl Core {
                 .iter()
                 .find(|s| s.site == site && s.creator_id == id)
                 .cloned();
+            let booru_followed = members.iter().any(|(_, cid)| booru_followed.contains(&(service.clone(), cid.clone())));
             // Library-only creators must still have something on disk.
-            if subscriptions.is_empty() && stats.files_on_disk == 0 {
+            if subscriptions.is_empty() && stats.files_on_disk == 0 && !booru_followed {
                 continue;
             }
+            let boorus = if with_boorus.contains(&(service.clone(), id.clone())) {
+                self.creator_boorus(&service, &id)?.into_iter().filter(|r| r.search.is_some()).collect()
+            } else {
+                Vec::new()
+            };
+            let account_group: Option<String> = self
+                .db
+                .conn()?
+                .query_row(
+                    "SELECT grp FROM account_groups WHERE service = ?1 AND creator_id = ?2",
+                    params![service, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
             let sites = members
                 .iter()
                 .map(|(s, cid)| CreatorSite {
@@ -5231,6 +5312,9 @@ impl Core {
                 stats,
                 sites,
                 subscriptions,
+                account_group,
+                boorus,
+                booru_followed,
             });
         }
         Ok(out)
@@ -6389,6 +6473,7 @@ impl Core {
                 state,
                 last_download: 0,
                 bytes: 0,
+                booru: None,
             });
         }
         Ok(out)

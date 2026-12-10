@@ -163,6 +163,8 @@ fn source_limit(s: &crate::settings::Settings, source: &str) -> usize {
     let all = s.max_concurrent_downloads.max(1);
     match SiteId::parse(source) {
         Ok(site) => s.limits(site).max_files.min(all),
+        // Boorus are run by volunteers: two at a time is plenty.
+        Err(_) if crate::boorus::Booru::from_source(source).is_some() => all.min(2),
         Err(_) => all,
     }
 }
@@ -182,6 +184,7 @@ fn mark_slot(core: &Core, site: &str, start: bool) {
     let gap = SiteId::parse(site)
         .ok()
         .map(|s| Duration::from_millis(core.settings().limits(s).file_gap_ms))
+        .or_else(|| crate::boorus::Booru::from_source(site).map(|b| b.pace()))
         .unwrap_or_default();
     let now = Instant::now();
     let mut slots = core.site_slots.lock();
@@ -315,6 +318,10 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT d.id, d.url, d.site, d.service, d.creator_id, d.post_id, d.sha256, d.name FROM downloads d
              WHERE d.status = 'queued' AND d.next_attempt_at <= ?1{cond}
+               -- The same file (another booru's post) being fetched now: wait
+               -- for it, then link to it instead of fetching it again.
+               AND NOT (d.md5 IS NOT NULL AND EXISTS (SELECT 1 FROM downloads r
+                        WHERE r.status = 'active' AND r.md5 = d.md5 COLLATE NOCASE AND r.id != d.id))
              ORDER BY d.priority DESC, d.id LIMIT ?2 OFFSET ?3"
         ))?;
         type Cand = (
@@ -346,7 +353,7 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
                 continue;
             };
             // A linked file (MEGA, ...) is the same link whichever post has it.
-            if crate::external::detect(url).is_some() {
+            if crate::external::detect(url).is_some() || on_booru(url) {
                 if !skip.contains(&crate::sources::source_of(url, site)) {
                     break 'found (*id, None);
                 }
@@ -459,7 +466,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             // another can starve the pool when many files finish at once.
             drop(conn);
             core.holds.succeeded(&job.source());
-            if crate::external::detect(&job.url).is_none() {
+            if crate::external::detect(&job.url).is_none() && !on_booru(&job.url) {
                 if let Ok(site) = SiteId::parse(job.served_by()) {
                     if core.mirrors.is_bad(site) {
                         core.mirrors
@@ -599,7 +606,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                     | Error::Unauthorized(_)
             );
             let outage = matches!(e, Error::Unreachable(_));
-            if outage && crate::external::detect(&job.url).is_none() {
+            if outage && crate::external::detect(&job.url).is_none() && !on_booru(&job.url) {
                 if let Ok(site) = SiteId::parse(&job.site) {
                     core.mirrors.set_health(site, false, e.to_string(), false);
                     core.emit_health();
@@ -665,66 +672,70 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 )?;
                 // Hand this connection back first (queueing takes others).
                 drop(conn);
-                // A file or link that's gone: reported to the post's site.
-                if let (Ok(site), Some(p)) = (
-                    SiteId::parse(&job.site),
-                    crate::reports::problem_for_failed_download(&job.url, &job.name, &e),
-                ) {
-                    core.report_problem(site, &job.service, &job.creator_id, &job.post_id, p);
-                }
-                // What an earlier version of the post had in its place (not
-                // for files that are themselves from an earlier version).
-                if !is_revision_file(core, job.id) {
-                    if let Err(e) = core.queue_revision_backup(
+                // A booru file is no post of the site's: nothing to report
+                // or fall back to.
+                if !on_booru(&job.url) {
+                    // A file or link that's gone: reported to the post's site.
+                    if let (Ok(site), Some(p)) = (
+                        SiteId::parse(&job.site),
+                        crate::reports::problem_for_failed_download(&job.url, &job.name, &e),
+                    ) {
+                        core.report_problem(site, &job.service, &job.creator_id, &job.post_id, p);
+                    }
+                    // What an earlier version of the post had in its place (not
+                    // for files that are themselves from an earlier version).
+                    if !is_revision_file(core, job.id) {
+                        if let Err(e) = core.queue_revision_backup(
+                            &job.site,
+                            &job.service,
+                            &job.creator_id,
+                            &job.post_id,
+                            &job.url,
+                            &job.name,
+                        ) {
+                            log::warn!("could not queue earlier versions: {e}");
+                        }
+                    }
+                    // A creator's RedGifs copies, left out while this was wanted.
+                    if crate::external::detect(&job.url) != Some(crate::external::Host::Redgifs) {
+                        if let Err(e) = core.queue_redgifs_backup(
+                            &job.site,
+                            &job.service,
+                            &job.creator_id,
+                            &job.post_id,
+                        ) {
+                            log::warn!("could not queue RedGifs copies: {e}");
+                        }
+                    }
+                    // Other versions of it a file rule left out (twin lines).
+                    if let Err(e) = core.queue_twin_backup(
                         &job.site,
                         &job.service,
                         &job.creator_id,
                         &job.post_id,
                         &job.url,
-                        &job.name,
                     ) {
-                        log::warn!("could not queue earlier versions: {e}");
+                        log::warn!("could not queue other versions: {e}");
                     }
-                }
-                // A creator's RedGifs copies, left out while this was wanted.
-                if crate::external::detect(&job.url) != Some(crate::external::Host::Redgifs) {
-                    if let Err(e) = core.queue_redgifs_backup(
+                    // The post's preview GIFs, left out while this video was wanted.
+                    if let Err(e) = core.queue_gif_backup(
+                        &job.site,
+                        &job.service,
+                        &job.creator_id,
+                        &job.post_id,
+                        &job.url,
+                    ) {
+                        log::warn!("could not queue preview GIFs: {e}");
+                    }
+                    // Lower versions of the post, left out while this was wanted.
+                    if let Err(e) = core.queue_version_backup(
                         &job.site,
                         &job.service,
                         &job.creator_id,
                         &job.post_id,
                     ) {
-                        log::warn!("could not queue RedGifs copies: {e}");
+                        log::warn!("could not queue lower versions: {e}");
                     }
-                }
-                // Other versions of it a file rule left out (twin lines).
-                if let Err(e) = core.queue_twin_backup(
-                    &job.site,
-                    &job.service,
-                    &job.creator_id,
-                    &job.post_id,
-                    &job.url,
-                ) {
-                    log::warn!("could not queue other versions: {e}");
-                }
-                // The post's preview GIFs, left out while this video was wanted.
-                if let Err(e) = core.queue_gif_backup(
-                    &job.site,
-                    &job.service,
-                    &job.creator_id,
-                    &job.post_id,
-                    &job.url,
-                ) {
-                    log::warn!("could not queue preview GIFs: {e}");
-                }
-                // Lower versions of the post, left out while this was wanted.
-                if let Err(e) = core.queue_version_backup(
-                    &job.site,
-                    &job.service,
-                    &job.creator_id,
-                    &job.post_id,
-                ) {
-                    log::warn!("could not queue lower versions: {e}");
                 }
             } else {
                 let delay = 30 * 2i64.pow(attempts as u32 - 1); // 30s, 1m, 2m, 4m, 8m
@@ -926,7 +937,7 @@ async fn open_stream(core: &Core, url: &str, start: u64) -> Result<reqwest::Resp
     let mut last = String::new();
     let candidates = candidate_urls(core, url);
     for (i, u) in candidates.iter().enumerate() {
-        let mut req = core.http.dl_client().get(u);
+        let mut req = crate::boorus::Booru::file_request(core.http.dl_client().get(u), u);
         if start > 0 {
             req = req.header(RANGE, format!("bytes={start}-"));
         }
@@ -986,7 +997,13 @@ fn limit_error(resp: &reqwest::Response, who: &str) -> Option<Error> {
 fn host_label(url: &str) -> &'static str {
     crate::external::detect(url)
         .map(|h| h.label())
+        .or_else(|| crate::boorus::Booru::for_url(url).map(|b| b.label()))
         .unwrap_or("The file host")
+}
+
+/// A booru's file (a booru post queued for a creator), not the site's.
+fn on_booru(url: &str) -> bool {
+    crate::boorus::Booru::for_url(url).is_some()
 }
 
 fn host_of(url: &str) -> &str {
@@ -1035,7 +1052,7 @@ pub async fn probe_file(core: &Core, url: &str) -> Result<(String, u64, f64)> {
 /// For sites whose file links come from the post detail and can expire,
 /// fetch the post again and return the file's current link.
 async fn refresh_url(core: &Core, job: &Job) -> Option<String> {
-    if job.via.is_some() {
+    if job.via.is_some() || on_booru(&job.url) {
         return None; // another site's copy: tried elsewhere instead
     }
     let site = SiteId::parse(&job.site).ok()?;
@@ -1077,7 +1094,7 @@ async fn refresh_url(core: &Core, job: &Job) -> Option<String> {
 /// The job's file from the same post on another site, matched by SHA-256
 /// (the hash the site gave, or the one in a Kemono-style file path).
 async fn other_site_url(core: &Arc<Core>, job: &Job, slot: &Mutex<String>) -> Option<String> {
-    if job.via.is_some() {
+    if job.via.is_some() || on_booru(&job.url) {
         return None;
     }
     let site = SiteId::parse(&job.site).ok()?;
@@ -1118,6 +1135,32 @@ pub(crate) fn sha_in_path(url: &str) -> Option<String> {
         .then(|| stem.to_ascii_lowercase())
 }
 
+/// A file on disk in the library with the job's known SHA-256 or MD5 (from
+/// any post, site or booru), other than the job's own place.
+fn known_copy(core: &Core, job: &Job) -> Option<String> {
+    let sha = job.sha256.clone().or_else(|| sha_in_path(&job.url)).map(|h| h.to_ascii_lowercase());
+    let md5 = job.md5.as_ref().map(|h| h.to_ascii_lowercase());
+    if sha.is_none() && md5.is_none() {
+        return None;
+    }
+    let own = job.dest.to_string_lossy().into_owned();
+    let conn = core.db.conn().ok()?;
+    let mut st = conn
+        .prepare_cached(
+            "SELECT dest FROM library_files
+             WHERE ((?1 IS NOT NULL AND sha256 = ?1 COLLATE NOCASE) OR (?2 IS NOT NULL AND md5 = ?2 COLLATE NOCASE))
+               AND missing_at IS NULL AND extracted_to IS NULL AND dest != ?3
+             ORDER BY id LIMIT 5",
+        )
+        .ok()?;
+    let found: Vec<String> = st
+        .query_map(params![sha, md5, own], |r| r.get::<_, String>(0))
+        .ok()?
+        .filter_map(|r| r.ok())
+        .collect();
+    found.into_iter().find(|d| Path::new(d).is_file())
+}
+
 /// A file that gets less than `SLOW_BYTES` in `SLOW_WINDOW` (a server that
 /// trickles, or keeps dropping and reconnecting) gives its slot up.
 const SLOW_WINDOW: Duration = Duration::from_secs(180);
@@ -1151,6 +1194,11 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool, slot: &Mutex<Stri
         && !other_sites_copy(core, job).await
     {
         return Ok(()); // already there
+    }
+    // The library has this file already (by the hash the site or booru
+    // gave, or the one in its path): link it instead of fetching it again.
+    if let Some(existing) = known_copy(core, job) {
+        return Err(Error::Duplicate(existing));
     }
     // Hydrus has it already (or the user deleted it there): nothing to fetch.
     if let Some(e) = crate::hydrus_push::precheck(
@@ -1241,8 +1289,9 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool, slot: &Mutex<Stri
         let status = resp.status();
         if let Some(e) = limit_error(
             &resp,
-            &SiteId::parse(job.served_by())
-                .map(|s| s.label().to_string())
+            &crate::boorus::Booru::for_url(&url)
+                .map(|b| b.label().to_string())
+                .or_else(|| SiteId::parse(job.served_by()).ok().map(|s| s.label().to_string()))
                 .unwrap_or_default(),
         ) {
             return Err(e);
@@ -1765,6 +1814,9 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
         let _ = tokio::fs::remove_file(part).await;
         return Err(e);
     }
+    if crate::boorus::is_booru_post(&job.post_id) {
+        return finalize_booru(core, job, part, &sha, &md5).await;
+    }
     // Another site's copy is in its place: the larger one stays.
     if let Ok(old) = tokio::fs::metadata(&job.dest).await {
         if old.len() > 0 {
@@ -1803,6 +1855,62 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
     core.db.conn()?.execute(
         "UPDATE downloads SET md5 = ?2, sha256 = COALESCE(sha256, ?3) WHERE id = ?1",
         params![job.id, md5, sha],
+    )?;
+    Ok(())
+}
+
+/// A booru file: kept once, by its SHA-256, in the shared booru folder. A
+/// file the library already has (from a site, or another booru post) isn't
+/// kept again: the booru post points at that one instead.
+async fn finalize_booru(core: &Core, job: &Job, part: &Path, sha: &str, md5: &str) -> Result<()> {
+    // The booru post's file is known by its SHA-256 from now on.
+    if let Some((b, id)) = crate::boorus::parse_queue_post_id(&job.post_id) {
+        let _ = core.db.conn()?.execute(
+            "UPDATE booru_posts SET sha256 = ?3, md5 = COALESCE(md5, ?4) WHERE booru = ?1 AND post_id = ?2",
+            params![b.key(), id, sha.to_ascii_lowercase(), md5.to_ascii_lowercase()],
+        );
+    }
+    let have: Option<String> = core
+        .db
+        .conn()?
+        .query_row(
+            "SELECT dest FROM library_files WHERE (sha256 = ?1 COLLATE NOCASE OR md5 = ?2 COLLATE NOCASE)
+               AND missing_at IS NULL AND extracted_to IS NULL ORDER BY id LIMIT 1",
+            params![sha, md5],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(existing) = have.filter(|d| Path::new(d).is_file()) {
+        let _ = tokio::fs::remove_file(part).await;
+        return Err(Error::Duplicate(existing));
+    }
+    let root = crate::storage::absolute_root(&core.dirs, &core.settings().download_root)
+        .to_string_lossy()
+        .into_owned();
+    let ext = job
+        .dest
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| "bin".into());
+    let dest = crate::boorus::booru_file_path(&root, sha, &ext);
+    let dest_s = dest.to_string_lossy().into_owned();
+    if dest.is_file() {
+        let _ = tokio::fs::remove_file(part).await;
+        return Err(Error::Duplicate(dest_s));
+    }
+    if let Some(dir) = dest.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    tokio::fs::rename(part, &dest).await?;
+    let conn = core.db.conn()?;
+    // An old finished entry for a file that's since gone holds the name.
+    conn.execute(
+        "DELETE FROM downloads WHERE dest = ?1 AND id != ?2 AND status = 'done'",
+        params![dest_s, job.id],
+    )?;
+    conn.execute(
+        "UPDATE downloads SET dest = ?2, md5 = ?3, sha256 = ?4 WHERE id = ?1",
+        params![job.id, dest_s, md5, sha],
     )?;
     Ok(())
 }

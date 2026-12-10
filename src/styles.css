@@ -258,7 +258,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .tags .badge { margin: 0; background: var(--bg-3); }
 
 .viewer { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.92); display: flex; flex-direction: column; }
-.viewer-stage { flex: 1; display: grid; place-items: center; min-height: 0; padding: 20px; overflow: hidden; }
+.viewer-stage { flex: 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 0; padding: 20px; overflow: hidden; }
 /* Files loaded ahead: kept rendered (so videos buffer) but out of sight. */
 .viewer-preload { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
 .viewer-preload > * { width: 1px; height: 1px; }
@@ -400,7 +400,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .follow-list { display: flex; flex-direction: column; }
 .follow-row {
   display: grid; align-items: center; gap: 12px; padding: 10px 8px; border-bottom: 1px solid var(--line);
-  grid-template-columns: 52px 50px minmax(180px, 2fr) minmax(120px, 1.2fr) 100px 110px minmax(110px, 1.2fr) minmax(110px, 1fr) 46px 40px 100px;
+  grid-template-columns: 52px 50px minmax(180px, 2fr) minmax(120px, 1.2fr) 100px 110px minmax(110px, 1.2fr) minmax(90px, 1fr) minmax(110px, 1fr) 46px 40px 100px;
 }
 .follow-row:not(.follow-head):hover { background: var(--bg-2); }
 .follow-head { padding-top: 0; }
@@ -967,3 +967,70 @@ video.kept-version {
 .shortcut-key.off { color: var(--muted); font-style: italic; }
 .shortcut-key.recording { border-color: var(--accent); color: var(--accent); }
 .preview-only-bar { margin: 8px 0; padding: 8px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+
+/* Boorus (issue 22) */
+.booru-list { display: flex; flex-direction: column; gap: 10px; }
+.booru-row { display: flex; flex-direction: column; gap: 4px; }
+.booru-row input:not([type="checkbox"]) { width: 220px; }
+.post-boorus { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+.post-boorus h3 { margin: 0; }
+.post-boorus-file { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--panel-2, rgba(127,127,127,.08)); }
+.post-boorus-post { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.booru-tags { display: flex; flex-wrap: wrap; gap: 4px; flex-basis: 100%; }
+.booru-tag { font-size: 12px; padding: 1px 6px; border-radius: 4px; background: rgba(127,127,127,.15); }
+.booru-tag.ns-creator { color: #e06c75; }
+.booru-tag.ns-series { color: #c678dd; }
+.booru-tag.ns-character { color: #98c379; }
+.booru-tag.ns-species { color: #e5c07b; }
+.booru-tag.ns-meta, .booru-tag.ns-rating { color: #d19a66; }
+.booru-tag.ns-lore { color: #56b6c2; }
+.version-channel { color: var(--warn); font-size: 11px; }
+
+/* Boorus in the creator's row: each with its post count under it. */
+.creator-sites:has(.booru-slot) { padding-bottom: 12px; }
+.booru-slot { position: relative; display: inline-grid; }
+.booru-slot.missing .site-circle:not(.active) { opacity: .3; }
+.booru-count {
+  position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: 1px;
+  font-size: 10px; line-height: 1; color: var(--muted); white-space: nowrap; pointer-events: none;
+}
+.booru-slot:has(.active) .booru-count { color: var(--accent); }
+/* How much of the booru's posts are downloaded: pink once all are. */
+.booru-ring { position: absolute; left: -3px; top: -3px; pointer-events: none; }
+.booru-ring-track { stroke: color-mix(in srgb, var(--line) 70%, transparent); }
+.booru-ring-fill { stroke: var(--muted); transition: stroke-dasharray .4s, stroke .3s; }
+.booru-ring.synced .booru-ring-fill { stroke: var(--accent); }
+.booru-site-post { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 14em; }
+.follow-badge.booru-follow { margin-top: 6px; font-variant-numeric: tabular-nums; }
+.follow-badge.booru-follow:not(.following) { background: var(--bg-3); border-color: var(--accent); color: var(--text); }
+.follow-badge.booru-follow:not(.following):hover { background: var(--accent); color: #fff; }
+.booru-toolbar { flex-wrap: wrap; }
+.booru-card .post-cover { width: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
+.booru-card-badges { position: absolute; left: 4px; bottom: 6px; display: flex; gap: 4px; flex-wrap: wrap; }
+.booru-card.downloaded { border-color: color-mix(in srgb, var(--ok, #22c55e) 60%, var(--line)); }
+.booru-card.blocked .post-cover { opacity: .35; }
+.booru-card-actions { margin-left: auto; display: flex; gap: 2px; }
+.booru-card-actions .btn { padding: 0 6px; }
+.booru-more {
+  height: 30px; min-width: 30px; padding: 0 6px; border-radius: 15px; align-self: center;
+  background: var(--bg-3); border: 2px dashed var(--line); color: var(--muted); font-size: 11px; cursor: pointer;
+}
+.booru-more:hover { color: var(--text); }
+
+/* The booru tags of the shown file (viewer details). */
+.viewer-booru-tags { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.viewer-booru-post { display: grid; gap: 4px; }
+
+.booru-tag-list { display: flex; flex-direction: column; gap: 6px; }
+.booru-tag-list textarea { width: 100%; font-family: var(--mono, monospace); resize: vertical; }
+
+.booru-also img { width: 14px; height: 14px; vertical-align: middle; border-radius: 3px; }
+
+.booru-minis { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.booru-mini {
+  display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+  background: conic-gradient(var(--muted) var(--pct, 0%), var(--line) 0);
+}
+.booru-mini.synced { background: var(--accent); }
+.booru-mini img { width: 18px; height: 18px; border-radius: 50%; background: var(--bg); }
+.follow-row .site-chip .svc { font-size: 10px; margin-left: 2px; }

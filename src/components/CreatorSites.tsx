@@ -72,6 +72,9 @@ export function CreatorSites({
   merged,
   onMerged,
   accounts,
+  away,
+  onBack,
+  extra,
 }: {
   current: Creator | undefined;
   others: Creator[];
@@ -81,6 +84,11 @@ export function CreatorSites({
   /** The creator's linked accounts (other platforms): after a divider, the
    * open platform lit, the others opening their pages. */
   accounts?: LinkedAccount[];
+  /** Something else (a booru) is open instead of the sites' posts. */
+  away?: boolean;
+  onBack?: () => void;
+  /** More circles at the end (the boorus). */
+  extra?: React.ReactNode;
 }) {
   const nav = useNavigate();
   const sites = useSites();
@@ -93,17 +101,20 @@ export function CreatorSites({
       {merged !== undefined && (
         <button
           type="button"
-          className={`site-circle all-sites${merged ? " active" : ""}`}
+          className={`site-circle all-sites${merged && !away ? " active" : ""}`}
           title="All sites: the posts of every site this creator is on, each post once"
-          aria-pressed={merged}
-          onClick={() => onMerged?.(true)}
+          aria-pressed={merged && !away}
+          onClick={() => {
+            if (away) onBack?.();
+            onMerged?.(true);
+          }}
         >
           <AllSitesIcon />
         </button>
       )}
       {all.map((c) => {
         const here = c.site === current.site;
-        const lit = here && !merged;
+        const lit = here && !merged && !away;
         const name = c.displayName || c.name;
         return (
           <SiteCircle
@@ -115,7 +126,10 @@ export function CreatorSites({
               lit
                 ? undefined
                 : here
-                  ? () => onMerged?.(false)
+                  ? () => {
+                      if (away) onBack?.();
+                      if (merged) onMerged?.(false);
+                    }
                   : () => nav(`/c/${c.site}/${c.service}/${encodeURIComponent(c.id)}${merged !== undefined ? "?only=1" : ""}`)
             }
           />
@@ -124,7 +138,12 @@ export function CreatorSites({
       {!!accounts?.length && (
         <>
           <span className="sites-divider" aria-hidden="true" />
-          <ServiceCircle service={current.service} active title={`${current.service} (open): ${current.displayName || current.name}`} />
+          <ServiceCircle
+            service={current.service}
+            active={!away}
+            title={`${current.service}${away ? "" : " (open)"}: ${current.displayName || current.name}`}
+            onClick={away ? onBack : undefined}
+          />
           {accounts.map((a) => (
             <ServiceCircle
               key={`${a.service}:${a.id}`}
@@ -136,6 +155,7 @@ export function CreatorSites({
           ))}
         </>
       )}
+      {extra}
     </div>
   );
 }
