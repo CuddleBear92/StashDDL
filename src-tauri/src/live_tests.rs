@@ -1744,6 +1744,20 @@ mod boorus {
         assert!(crate::boorus::artist_tag(&http, b, &acct, "zzqqxx_no_such_artist").await.unwrap().is_none());
     }
 
+    /// Rule34Hentai and rule34.us counts (from the last list page).
+    #[tokio::test]
+    #[ignore]
+    async fn booru_page_counts() {
+        let http = super::api_http();
+        let acct = BooruAccount::default();
+        for (k, q) in [("rule34hentai", "dross"), ("rule34us", "dross")] {
+            let b = Booru::parse(k).unwrap();
+            let n = crate::boorus::post_count(&http, b, &acct, q).await.unwrap();
+            println!("{k} {q}: {n:?}");
+            assert!(n.is_some_and(|n| n > 0));
+        }
+    }
+
     /// rule34.us (pages: file read from the post page) and rule34.xyz (its
     /// JSON API, no hashes).
     #[tokio::test]

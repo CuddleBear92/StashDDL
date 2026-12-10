@@ -328,7 +328,12 @@ pub struct BooruSettings {
 
 impl BooruSettings {
     pub fn account(&self, b: Booru) -> BooruAccount {
-        self.sites.get(b.key()).cloned().unwrap_or_default()
+        let a = self.sites.get(b.key()).cloned().unwrap_or_default();
+        // A booru that takes no account: an id or key saved before is not sent.
+        if b.def().no_account {
+            return BooruAccount { enabled: a.enabled, ..Default::default() };
+        }
+        a
     }
 
     /// Every booru, in the user's order.
@@ -1384,6 +1389,14 @@ const NOT_ARTISTS: &[&str] = &[
     "unknown_artist",
 ];
 
+static SHIMMIE_LAST: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"href="/post/list/[^"]*?/(\d+)">Last</a>"#).unwrap());
+static R34US_LAST: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"[?&;]page=(\d+)"[^>]*alt="last page""#).unwrap());
+
+/// The page number a list's "Last" link goes to.
+fn last_page(re: &regex::Regex, html: &str) -> Option<i64> {
+    re.captures(html).and_then(|c| c[1].parse().ok())
+}
+
 static XML_COUNT: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"<posts\b[^>]*\bcount="(\d+)""#).unwrap());
 
 /// How many posts a search finds (None: the booru doesn't say).
@@ -1412,8 +1425,44 @@ pub(crate) async fn post_count(http: &crate::http::Http, b: Booru, acct: &BooruA
             let q = [("tags", search.to_string()), ("limit", "1".to_string())];
             counted(&get(http, b, acct, &format!("{base}/post.xml"), &q).await?)
         }
-        // These show no count.
-        Family::Shimmie | Family::Rule34us | Family::Rule34xyz => None,
+        // No count, but the list links its last page: the pages before it
+        // are full, so (last - 1) full pages and the last page's posts.
+        Family::Shimmie => {
+            let tags = shimmie_tags(search);
+            let v = get(http, b, acct, &format!("{base}/post/list/{tags}/1"), &[]).await?;
+            let Some(h) = v.as_str() else { return Ok(Some(0)) };
+            if parse_shimmie_view(b, h).is_some() {
+                // One post: the search goes straight to it.
+                Some(1)
+            } else {
+                let first = parse_shimmie_list(b, h).len() as i64;
+                match last_page(&SHIMMIE_LAST, h) {
+                    Some(n) if n > 1 => {
+                        let v = get(http, b, acct, &format!("{base}/post/list/{tags}/{n}"), &[]).await?;
+                        let last = v.as_str().map(|h| parse_shimmie_list(b, h).len() as i64).unwrap_or(0);
+                        Some((n - 1) * first + last)
+                    }
+                    _ => Some(first),
+                }
+            }
+        }
+        // Pages count from 0.
+        Family::Rule34us => {
+            let url = format!("{base}/index.php?r=posts/index&q={}", urlencoding::encode(search.trim()));
+            let v = get(http, b, acct, &url, &[]).await?;
+            let h = v.as_str().unwrap_or_default();
+            let first = parse_r34us_list(b, h).len() as i64;
+            match last_page(&R34US_LAST, h) {
+                Some(n) if n > 0 => {
+                    let v = get(http, b, acct, &format!("{url}&page={n}"), &[]).await?;
+                    let last = v.as_str().map(|h| parse_r34us_list(b, h).len() as i64).unwrap_or(0);
+                    Some(n * first + last)
+                }
+                _ => Some(first),
+            }
+        }
+        // Its API gives no total.
+        Family::Rule34xyz => None,
         Family::Gelbooru => {
             let q = [
                 ("page", "dapi".to_string()),
@@ -1644,7 +1693,14 @@ impl Core {
     fn creator_booru_rows(&self, service: &str, creator_id: &str) -> Result<HashMap<Booru, CreatorBooru>> {
         let conn = self.db.conn()?;
         let mut st = conn.prepare_cached(
-            "SELECT booru, search, source, count, checked_at FROM booru_creators WHERE service = ?1 AND creator_id = ?2",
+            // A booru that gives no count (rule34.xyz): the posts listed, once
+            // every page has been listed.
+            "SELECT c.booru, c.search, c.source,
+                    COALESCE(c.count, CASE WHEN c.indexed_at IS NOT NULL THEN
+                        (SELECT COUNT(*) FROM booru_creator_posts p
+                         WHERE p.service = c.service AND p.creator_id = c.creator_id AND p.booru = c.booru) END),
+                    c.checked_at
+             FROM booru_creators c WHERE c.service = ?1 AND c.creator_id = ?2",
         )?;
         let rows = st
             .query_map(params![service, creator_id], |r| {
@@ -1913,6 +1969,13 @@ impl Core {
         let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
         let conn = self.db.conn()?;
         index_posts(&conn, service, creator_id, b, &posts)?;
+        if next.is_none() {
+            // Paged through to the end: every post is listed (and counted).
+            conn.execute(
+                "UPDATE booru_creators SET indexed_at = ?4 WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
+                params![service, creator_id, b.key(), now()],
+            )?;
+        }
         let items = list_posts(&conn, posts, &self.tag_blacklist(service, creator_id))?;
         Ok(BooruPage { items, next })
     }

@@ -225,8 +225,7 @@
       "family": "gelbooru",
       "host": "safebooru.org",
       "paceMs": 1500,
-      "userLabel": "User id",
-      "keyHelp": "Options → API Access"
+      "noAccount": true
     },
     {
       "key": "e621",
@@ -274,8 +273,7 @@
       "family": "gelbooru",
       "host": "tbib.org",
       "paceMs": 1500,
-      "userLabel": "User id",
-      "keyHelp": "My Account → Options → API Access Credentials"
+      "noAccount": true
     },
     {
       "key": "xbooru",
@@ -283,8 +281,7 @@
       "family": "gelbooru",
       "host": "xbooru.com",
       "paceMs": 1500,
-      "userLabel": "User id",
-      "keyHelp": "My Account → Options → API Access Credentials"
+      "noAccount": true
     },
     {
       "key": "sakugabooru",
