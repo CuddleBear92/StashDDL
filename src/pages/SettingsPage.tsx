@@ -33,7 +33,7 @@ const TABS = [
   { id: "tags", label: "Tag rules" },
   { id: "hydrus", label: "Hydrus Network", icon: hydrusLogo },
   { id: "boorus", label: "Boorus" },
-  { id: "display", label: "Display" },
+  { id: "display", label: "User Interface" },
   { id: "shortcuts", label: "Shortcuts" },
   { id: "storage", label: "Storage & cache" },
   { id: "updates", label: "Updates & log" },
@@ -613,7 +613,7 @@ export function SettingsPage() {
           {show("display") && (
             <SettingsGroup id="display" searching={searching}>
             <section className="card">
-              <h2>Display</h2>
+              <h2>User Interface</h2>
               <label>
                 Date format <span className="muted small">for every date shown in the app (folder names always use YYYY-MM-DD)</span>
                 <select value={s.dateFormat ?? "system"} onChange={(e) => set("dateFormat", e.target.value as DateFormat)}>
@@ -1530,6 +1530,8 @@ function LinkedAccountsCard({
           </span>
         </div>
       )}
+      {!st && status.isLoading && <div className="muted small">Counting the creators mapped so far…</div>}
+      {status.isError && <div className="small warn-text">Couldn't read the mapping progress: {String(status.error)}</div>}
       <div className="row gap">
         <button className="btn ghost" onClick={exportIt}>
           Export…
