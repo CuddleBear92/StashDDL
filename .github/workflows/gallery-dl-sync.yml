@@ -1,0 +1,134 @@
+name: gallery-dl sync
+
+# Once a month: compare the newest gallery-dl with the version last reviewed
+# (tools/gallery-dl-sync/config.json). When an extractor StashDDL follows
+# changed, open a pull request with the facts that changed and the upstream
+# diff. Nothing is merged on its own. How it works: tools/gallery-dl-sync/README.md.
+
+on:
+  schedule:
+    - cron: "17 5 3 * *" # the 3rd of each month, 05:17 UTC
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Compare against this gallery-dl version (empty: the newest)"
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: gallery-dl-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-22.04
+    steps:
+      # This repository uses SHA-256 object IDs, which actions/checkout does
+      # not support yet, so check out with plain git.
+      - name: Checkout main (SHA-256 repository)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git config http.extraheader "AUTHORIZATION: basic $AUTH"
+          git fetch -q --no-tags --depth=1 origin "+refs/heads/main:refs/remotes/origin/main"
+          git checkout -q -B main refs/remotes/origin/main
+          git log -1 --oneline
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Versions
+        id: v
+        shell: bash
+        env:
+          WANTED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          old=$(python -c 'import json; print(json.load(open("tools/gallery-dl-sync/config.json"))["version"])')
+          new="${WANTED:-$(curl -fsS https://pypi.org/pypi/gallery-dl/json | python -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])')}"
+          echo "old=$old" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "branch=gallery-dl-sync/$new" >> "$GITHUB_OUTPUT"
+          if [ "$old" = "$new" ]; then
+            echo "Already reviewed: gallery-dl $old."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code --heads origin "gallery-dl-sync/$new" > /dev/null; then
+            echo "A pull request branch for gallery-dl $new exists already."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Comparing gallery-dl $old → $new."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Snapshot both versions and compare
+        id: cmp
+        if: steps.v.outputs.skip == 'false'
+        shell: bash
+        env:
+          OLD: ${{ steps.v.outputs.old }}
+          NEW: ${{ steps.v.outputs.new }}
+        run: |
+          set -euo pipefail
+          T=tools/gallery-dl-sync
+          W="$RUNNER_TEMP/gdl"
+          for v in "$OLD" "$NEW"; do
+            mkdir -p "$W/wheel-$v" "$W/pkg-$v"
+            pip download -q --no-deps --only-binary :all: -d "$W/wheel-$v" "gallery-dl==$v"
+            python -m zipfile -e "$W/wheel-$v"/gallery_dl-*.whl "$W/pkg-$v"
+            python -I "$T/snapshot.py" "$W/pkg-$v" "$T/config.json" "$W/snapshot-$v.json"
+          done
+          python -I "$T/report.py" "$T/config.json" "$W/snapshot-$OLD.json" "$W/snapshot-$NEW.json" \
+            "$W/pkg-$OLD" "$W/pkg-$NEW" "$W/report.md" "$W/gallery-dl-$OLD-$NEW.diff" | tee -a "$GITHUB_OUTPUT"
+          cp "$W/report.md" "$GITHUB_STEP_SUMMARY"
+          echo "dir=$W" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the full upstream diff
+        if: steps.cmp.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery-dl-diff
+          path: ${{ steps.cmp.outputs.dir }}/*.diff
+          retention-days: 90
+
+      - name: Open a pull request
+        if: steps.cmp.outputs.changed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD: ${{ steps.v.outputs.old }}
+          NEW: ${{ steps.v.outputs.new }}
+          BRANCH: ${{ steps.v.outputs.branch }}
+          W: ${{ steps.cmp.outputs.dir }}
+        run: |
+          set -euo pipefail
+          T=tools/gallery-dl-sync
+          python - "$T/config.json" "$NEW" <<'EOF'
+          import json, sys
+          path, version = sys.argv[1], sys.argv[2]
+          with open(path, encoding="utf-8") as f:
+              config = json.load(f)
+          config["version"] = version
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(config, f, indent=2, ensure_ascii=False)
+              f.write("\n")
+          EOF
+          cp "$W/snapshot-$NEW.json" "$T/snapshot.json"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -b "$BRANCH"
+          git add "$T/config.json" "$T/snapshot.json"
+          git commit -q -m "gallery-dl sync: review gallery-dl $NEW (from $OLD)"
+          git push -q origin "$BRANCH"
+          gh api "repos/$GITHUB_REPOSITORY/pulls" \
+            -f title="gallery-dl sync: $OLD → $NEW" \
+            -f head="$BRANCH" -f base=main \
+            -F body=@"$W/report.md" --jq .html_url

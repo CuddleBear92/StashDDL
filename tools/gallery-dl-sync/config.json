@@ -1,0 +1,24 @@
+{
+  "_about": [
+    "gallery-dl sync: which gallery-dl extractors StashDDL follows, and the version last reviewed.",
+    "A monthly GitHub Action (.github/workflows/gallery-dl-sync.yml) compares the newest gallery-dl with",
+    "'version' and opens a pull request when one of these extractors changed. Merging that pull request",
+    "marks the new version as reviewed. How it works: tools/gallery-dl-sync/README.md.",
+    "gallery-dl is GPL-2.0 and StashDDL is MIT: take facts from it (hosts, endpoints, parameters, headers,",
+    "pacing), never its code."
+  ],
+  "version": "1.32.22",
+  "modules": {
+    "kemono": ["src-tauri/src/sites/"],
+    "pawchive": ["src-tauri/src/sites/"],
+    "danbooru": ["src-tauri/src/boorus.rs", "src-tauri/data/boorus.json"],
+    "gelbooru": ["src-tauri/src/boorus.rs", "src-tauri/data/boorus.json"],
+    "gelbooru_v02": ["src-tauri/src/boorus.rs", "src-tauri/data/boorus.json"],
+    "e621": ["src-tauri/src/boorus.rs", "src-tauri/data/boorus.json"],
+    "moebooru": ["src-tauri/src/boorus.rs", "src-tauri/data/boorus.json"],
+    "bunkr": ["src-tauri/src/filehosts.rs"],
+    "catbox": ["src-tauri/src/filehosts.rs"],
+    "webmshare": ["src-tauri/src/filehosts.rs"]
+  },
+  "alsoDiff": ["gallery_dl/extractor/common.py"]
+}

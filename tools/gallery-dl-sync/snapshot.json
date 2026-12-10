@@ -1,0 +1,591 @@
+{
+ "modules": {
+  "bunkr": {
+   "BunkrAlbumExtractor": {
+    "basecategory": "lolisafe",
+    "browser": null,
+    "category": "bunkr",
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "pattern": "(?:bunkr:(?:https?://)?([^/?#]+)|(?:https?://)?(?:app\\.)?(bunkr+\\.(?:s[kiux]|c[irx]|fi|p[hks]|ru|l[av]|is|to|a[cx]|by|black|cat|media|red|site|ws|org)))/a/([^/?#]+)",
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "root": "https://bunkr.cr",
+    "subcategory": "album",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   },
+   "BunkrDirectLinkExtractor": {
+    "pattern": "https://cdn\\d*\\.bunkr\\.ru()()(/.+)",
+    "subcategory": "direct-link"
+   },
+   "BunkrMediaExtractor": {
+    "pattern": "(?:bunkr:(?:https?://)?([^/?#]+)|(?:https?://)?(?:app\\.)?(bunkr+\\.(?:s[kiux]|c[irx]|fi|p[hks]|ru|l[av]|is|to|a[cx]|by|black|cat|media|red|site|ws|org)))(/[fvid]/[^/?#]+)",
+    "subcategory": "media"
+   }
+  },
+  "catbox": {
+   "CatboxAlbumExtractor": {
+    "basecategory": "",
+    "browser": null,
+    "category": "catbox",
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "pattern": "(?:https?://)?(?:www\\.)?catbox\\.moe(/c/[^/?#]+)",
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "root": "https://catbox.moe",
+    "subcategory": "album",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   },
+   "CatboxFileExtractor": {
+    "basecategory": "",
+    "browser": null,
+    "category": "catbox",
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "pattern": "(?:https?://)?(?:files|litter|de)\\.catbox\\.moe/([^/?#]+)",
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "root": "",
+    "subcategory": "file",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   }
+  },
+  "danbooru": {
+   "DanbooruArtistExtractor": {
+    "pattern": "(?:Danbooru:(https?://[^/?#]+)|(?:https?://)?(?:(?:(?:danbooru|hijiribe|sonohara|safebooru)\\.donmai\\.us|donmai\\.moe)()|booru\\.allthefallen\\.moe()|(?:safe\\.|general\\.)?aibooru\\.(?:online|download)()|booru\\.borvar\\.art()))/artists/(\\d+)",
+    "subcategory": "artist"
+   },
+   "DanbooruArtistSearchExtractor": {
+    "pattern": "(?:Danbooru:(https?://[^/?#]+)|(?:https?://)?(?:(?:(?:danbooru|hijiribe|sonohara|safebooru)\\.donmai\\.us|donmai\\.moe)()|booru\\.allthefallen\\.moe()|(?:safe\\.|general\\.)?aibooru\\.(?:online|download)()|booru\\.borvar\\.art()))/artists/?\\?([^#]+)",
+    "subcategory": "artist-search"
+   },
+   "DanbooruExtractor": {
+    "basecategory": "Danbooru",
+    "browser": null,
+    "category": "",
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "instances": [
+     [
+      "danbooru",
+      null,
+      {
+       "cookies-domain": null,
+       "pattern": "(?:(?:danbooru|hijiribe|sonohara|safebooru)\\.donmai\\.us|donmai\\.moe)",
+       "root": null
+      }
+     ],
+     [
+      "atfbooru",
+      "https://booru.allthefallen.moe",
+      {
+       "cookies-domain": "booru.allthefallen.moe",
+       "pattern": "booru\\.allthefallen\\.moe",
+       "root": "https://booru.allthefallen.moe"
+      }
+     ],
+     [
+      "aibooru",
+      null,
+      {
+       "cookies-domain": ".aibooru.online",
+       "pattern": "(?:safe\\.|general\\.)?aibooru\\.(?:online|download)",
+       "root": null
+      }
+     ],
+     [
+      "booruvar",
+      "https://booru.borvar.art",
+      {
+       "cookies-domain": ".borvar.art",
+       "cookies-session": "_booruvar_session",
+       "pattern": "booru\\.borvar\\.art",
+       "root": "https://booru.borvar.art"
+      }
+     ]
+    ],
+    "pattern": null,
+    "referer": true,
+    "request_interval": [
+     0.5,
+     1.5
+    ],
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "root": "",
+    "subcategory": "",
+    "tls12": true,
+    "useragent": "USERAGENT_GALLERYDL"
+   },
+   "DanbooruFavgroupExtractor": {
+    "pattern": "(?:Danbooru:(https?://[^/?#]+)|(?:https?://)?(?:(?:(?:danbooru|hijiribe|sonohara|safebooru)\\.donmai\\.us|donmai\\.moe)()|booru\\.allthefallen\\.moe()|(?:safe\\.|general\\.)?aibooru\\.(?:online|download)()|booru\\.borvar\\.art()))/favorite_group(?:s|/show)/(\\d+)",
+    "subcategory": "favgroup"
+   },
+   "DanbooruMediaassetExtractor": {
+    "pattern": "(?:Danbooru:(https?://[^/?#]+)|(?:https?://)?(?:(?:(?:danbooru|hijiribe|sonohara|safebooru)\\.donmai\\.us|donmai\\.moe)()|booru\\.allthefallen\\.moe()|(?:safe\\.|general\\.)?aibooru\\.(?:online|download)()|booru\\.borvar\\.art()))/media_assets/(\\d+)",
+    "subcategory": "media-asset"
+   },
+   "DanbooruPoolExtractor": {
+    "pattern": "(?:Danbooru:(https?://[^/?#]+)|(?:https?://)?(?:(?:(?:danbooru|hijiribe|sonohara|safebooru)\\.donmai\\.us|donmai\\.moe)()|booru\\.allthefallen\\.moe()|(?:safe\\.|general\\.)?aibooru\\.(?:online|download)()|booru\\.borvar\\.art()))/pool(?:s|/show)/(\\d+)",
+    "subcategory": "pool"
+   },
+   "DanbooruPopularExtractor": {
+    "pattern": "(?:Danbooru:(https?://[^/?#]+)|(?:https?://)?(?:(?:(?:danbooru|hijiribe|sonohara|safebooru)\\.donmai\\.us|donmai\\.moe)()|booru\\.allthefallen\\.moe()|(?:safe\\.|general\\.)?aibooru\\.(?:online|download)()|booru\\.borvar\\.art()))/(?:explore/posts/)?popular(?:\\?([^#]*))?",
+    "subcategory": "popular"
+   },
+   "DanbooruPostExtractor": {
+    "pattern": "(?:Danbooru:(https?://[^/?#]+)|(?:https?://)?(?:(?:(?:danbooru|hijiribe|sonohara|safebooru)\\.donmai\\.us|donmai\\.moe)()|booru\\.allthefallen\\.moe()|(?:safe\\.|general\\.)?aibooru\\.(?:online|download)()|booru\\.borvar\\.art()))/post(?:s|/show)/(\\d+)",
+    "subcategory": "post"
+   },
+   "DanbooruRandomExtractor": {
+    "pattern": "(?:Danbooru:(https?://[^/?#]+)|(?:https?://)?(?:(?:(?:danbooru|hijiribe|sonohara|safebooru)\\.donmai\\.us|donmai\\.moe)()|booru\\.allthefallen\\.moe()|(?:safe\\.|general\\.)?aibooru\\.(?:online|download)()|booru\\.borvar\\.art()))/posts/random(?:\\?(?:[^&#]*&)*tags=([^&#]*))?",
+    "subcategory": "random"
+   },
+   "DanbooruTagExtractor": {
+    "pattern": "(?:Danbooru:(https?://[^/?#]+)|(?:https?://)?(?:(?:(?:danbooru|hijiribe|sonohara|safebooru)\\.donmai\\.us|donmai\\.moe)()|booru\\.allthefallen\\.moe()|(?:safe\\.|general\\.)?aibooru\\.(?:online|download)()|booru\\.borvar\\.art()))/posts\\?(?:[^&#]*&)*tags=([^&#]*)",
+    "subcategory": "tag"
+   }
+  },
+  "e621": {
+   "E621ArtistExtractor": {
+    "pattern": "(?:E621:(https?://[^/?#]+)|(?:https?://)?(?:e621\\.(?:net|cc)()|e926\\.net()|blep\\.art()|hmofa\\.gallery()|floofgens\\.net()))/artists/(\\d+)",
+    "subcategory": "artist"
+   },
+   "E621ArtistSearchExtractor": {
+    "pattern": "(?:E621:(https?://[^/?#]+)|(?:https?://)?(?:e621\\.(?:net|cc)()|e926\\.net()|blep\\.art()|hmofa\\.gallery()|floofgens\\.net()))/artists/?\\?([^#]+)",
+    "subcategory": "artist-search"
+   },
+   "E621Extractor": {
+    "basecategory": "E621",
+    "browser": null,
+    "category": "",
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "instances": [
+     [
+      "e621",
+      "https://e621.net",
+      {
+       "pattern": "e621\\.(?:net|cc)",
+       "root": "https://e621.net"
+      }
+     ],
+     [
+      "e926",
+      "https://e926.net",
+      {
+       "pattern": "e926\\.net",
+       "root": "https://e926.net"
+      }
+     ],
+     [
+      "blep",
+      "https://blep.art",
+      {
+       "pattern": "blep\\.art",
+       "root": "https://blep.art"
+      }
+     ],
+     [
+      "hmofa",
+      "https://hmofa.gallery",
+      {
+       "pattern": "hmofa\\.gallery",
+       "root": "https://hmofa.gallery"
+      }
+     ],
+     [
+      "floofgens",
+      "https://floofgens.net",
+      {
+       "pattern": "floofgens\\.net",
+       "root": "https://floofgens.net"
+      }
+     ]
+    ],
+    "pattern": null,
+    "referer": true,
+    "request_interval": [
+     0.5,
+     1.5
+    ],
+    "request_interval_429": 60.0,
+    "request_interval_min": 1.0,
+    "root": "",
+    "subcategory": "",
+    "tls12": true,
+    "useragent": "gallery-dl/{version} (by mikf)"
+   },
+   "E621FavoriteExtractor": {
+    "pattern": "(?:E621:(https?://[^/?#]+)|(?:https?://)?(?:e621\\.(?:net|cc)()|e926\\.net()|blep\\.art()|hmofa\\.gallery()|floofgens\\.net()))/favorites(?:\\?([^#]*))?",
+    "subcategory": "favorite"
+   },
+   "E621FrontendExtractor": {
+    "basecategory": "E621",
+    "browser": null,
+    "category": "e621",
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "pattern": "(?:https?://)?e621\\.(?:cc/\\?tags|anthro\\.fr/\\?q)=([^&#]*)",
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "root": "",
+    "subcategory": "frontend",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   },
+   "E621PoolExtractor": {
+    "pattern": "(?:E621:(https?://[^/?#]+)|(?:https?://)?(?:e621\\.(?:net|cc)()|e926\\.net()|blep\\.art()|hmofa\\.gallery()|floofgens\\.net()))/pool(?:s|/show)/(\\d+)",
+    "subcategory": "pool"
+   },
+   "E621PopularExtractor": {
+    "pattern": "(?:E621:(https?://[^/?#]+)|(?:https?://)?(?:e621\\.(?:net|cc)()|e926\\.net()|blep\\.art()|hmofa\\.gallery()|floofgens\\.net()))/(?:explore/posts/)?popular(?:\\?([^#]*))?",
+    "subcategory": "popular"
+   },
+   "E621PostExtractor": {
+    "pattern": "(?:E621:(https?://[^/?#]+)|(?:https?://)?(?:e621\\.(?:net|cc)()|e926\\.net()|blep\\.art()|hmofa\\.gallery()|floofgens\\.net()))/p(?:ost(?:s|/show)/(\\d+)|/(\\w+))",
+    "subcategory": "post"
+   },
+   "E621TagExtractor": {
+    "pattern": "(?:E621:(https?://[^/?#]+)|(?:https?://)?(?:e621\\.(?:net|cc)()|e926\\.net()|blep\\.art()|hmofa\\.gallery()|floofgens\\.net()))/posts?(?:\\?[^#]*?tags=|/index/\\d+/)([^&#]*)",
+    "subcategory": "tag"
+   }
+  },
+  "gelbooru": {
+   "GelbooruFavoriteExtractor": {
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "pattern": "(?:https?://)?(?:www\\.)?gelbooru\\.com/(?:index\\.php)?\\?page=favorites&s=view&id=(\\d+)",
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "subcategory": "favorite",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   },
+   "GelbooruPoolExtractor": {
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "pattern": "(?:https?://)?(?:www\\.)?gelbooru\\.com/(?:index\\.php)?\\?page=pool&s=show&id=(\\d+)",
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "subcategory": "pool",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   },
+   "GelbooruPostExtractor": {
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "pattern": "(?:https?://)?(?:www\\.)?gelbooru\\.com/(?:index\\.php)?\\?(?=(?:[^#]+&)?page=post(?:&|#|$))(?=(?:[^#]+&)?s=view(?:&|#|$))(?:[^#]+&)?id=(\\d+)",
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "subcategory": "post",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   },
+   "GelbooruRedirectExtractor": {
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "pattern": "(?:https?://)?(?:www\\.)?gelbooru\\.com/redirect\\.php\\?s=([^&#]+)",
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "subcategory": "redirect",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   },
+   "GelbooruTagExtractor": {
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "pattern": "(?:https?://)?(?:www\\.)?gelbooru\\.com/(?:index\\.php)?\\?page=post&s=list&tags=([^&#]*)",
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "subcategory": "tag",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   }
+  },
+  "gelbooru_v02": {
+   "GelbooruV02Extractor": {
+    "basecategory": "gelbooru_v02",
+    "browser": null,
+    "category": "",
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "instances": [
+     [
+      "rule34",
+      "https://rule34.xxx",
+      {
+       "pattern": "(?:www\\.)?rule34\\.xxx",
+       "request-interval": 1.0,
+       "root": "https://rule34.xxx",
+       "root-api": "https://api.rule34.xxx"
+      }
+     ],
+     [
+      "safebooru",
+      "https://safebooru.org",
+      {
+       "pattern": "safebooru\\.org",
+       "root": "https://safebooru.org"
+      }
+     ],
+     [
+      "tbib",
+      "https://tbib.org",
+      {
+       "pattern": "tbib\\.org",
+       "root": "https://tbib.org"
+      }
+     ],
+     [
+      "hypnohub",
+      "https://hypnohub.net",
+      {
+       "pattern": "hypnohub\\.net",
+       "root": "https://hypnohub.net"
+      }
+     ],
+     [
+      "xbooru",
+      "https://xbooru.com",
+      {
+       "pattern": "xbooru\\.com",
+       "root": "https://xbooru.com"
+      }
+     ]
+    ],
+    "pattern": null,
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "root": "",
+    "subcategory": "",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   },
+   "GelbooruV02FavoriteExtractor": {
+    "pattern": "(?:gelbooru_v02:(https?://[^/?#]+)|(?:https?://)?(?:(?:www\\.)?rule34\\.xxx()|safebooru\\.org()|tbib\\.org()|hypnohub\\.net()|xbooru\\.com()))/index\\.php\\?page=favorites&s=view&id=(\\d+)",
+    "subcategory": "favorite"
+   },
+   "GelbooruV02PoolExtractor": {
+    "pattern": "(?:gelbooru_v02:(https?://[^/?#]+)|(?:https?://)?(?:(?:www\\.)?rule34\\.xxx()|safebooru\\.org()|tbib\\.org()|hypnohub\\.net()|xbooru\\.com()))/index\\.php\\?page=pool&s=show&id=(\\d+)",
+    "subcategory": "pool"
+   },
+   "GelbooruV02PostExtractor": {
+    "pattern": "(?:gelbooru_v02:(https?://[^/?#]+)|(?:https?://)?(?:(?:www\\.)?rule34\\.xxx()|safebooru\\.org()|tbib\\.org()|hypnohub\\.net()|xbooru\\.com()))/index\\.php\\?page=post&s=view&id=(\\d+)",
+    "subcategory": "post"
+   },
+   "GelbooruV02TagExtractor": {
+    "pattern": "(?:gelbooru_v02:(https?://[^/?#]+)|(?:https?://)?(?:(?:www\\.)?rule34\\.xxx()|safebooru\\.org()|tbib\\.org()|hypnohub\\.net()|xbooru\\.com()))/index\\.php\\?page=post&s=list&tags=([^&#]*)",
+    "subcategory": "tag"
+   }
+  },
+  "kemono": {
+   "KemonoArtistsExtractor": {
+    "pattern": "(?:https?://)?(?:www\\.|beta\\.)?(kemono|coomer)\\.(cr|s[tu]|party)/artists(?:\\?([^#]+))?",
+    "subcategory": "artists"
+   },
+   "KemonoDiscordExtractor": {
+    "pattern": "(?:https?://)?(?:www\\.|beta\\.)?(kemono|coomer)\\.(cr|s[tu]|party)/discord/server/(\\d+)[/#](?:channel/)?(\\d+)",
+    "subcategory": "discord"
+   },
+   "KemonoDiscordServerExtractor": {
+    "pattern": "(?:https?://)?(?:www\\.|beta\\.)?(kemono|coomer)\\.(cr|s[tu]|party)/discord/server/(\\d+)",
+    "subcategory": "discord-server"
+   },
+   "KemonoExtractor": {
+    "basecategory": "",
+    "browser": null,
+    "category": "kemono",
+    "cookies_domain": ".kemono.cr",
+    "download_interval": 0.0,
+    "pattern": null,
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "root": "https://kemono.cr",
+    "subcategory": "",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   },
+   "KemonoFavoriteExtractor": {
+    "pattern": "(?:https?://)?(?:www\\.|beta\\.)?(kemono|coomer)\\.(cr|s[tu]|party)/(?:account/)?favorites()()(?:/?\\?([^#]+))?",
+    "subcategory": "favorite"
+   },
+   "KemonoPostExtractor": {
+    "pattern": "(?:https?://)?(?:www\\.|beta\\.)?(kemono|coomer)\\.(cr|s[tu]|party)/([^/?#]+)/user/([^/?#]+)/post/([^/?#]+)(/revisions?(?:/(\\d*))?)?",
+    "subcategory": "post"
+   },
+   "KemonoPostsExtractor": {
+    "pattern": "(?:https?://)?(?:www\\.|beta\\.)?(kemono|coomer)\\.(cr|s[tu]|party)/posts()()(?:/?\\?([^#]+))?",
+    "subcategory": "posts"
+   },
+   "KemonoUserExtractor": {
+    "pattern": "(?:https?://)?(?:www\\.|beta\\.)?(kemono|coomer)\\.(cr|s[tu]|party)/([^/?#]+)/user/([^/?#]+)/?(?:\\?([^#]+))?(?:$|\\?|#)",
+    "subcategory": "user"
+   }
+  },
+  "moebooru": {
+   "MoebooruExtractor": {
+    "basecategory": "moebooru",
+    "browser": null,
+    "category": "",
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "instances": [
+     [
+      "yandere",
+      "https://yande.re",
+      {
+       "pattern": "yande\\.re",
+       "root": "https://yande.re"
+      }
+     ],
+     [
+      "konachan",
+      "https://konachan.com",
+      {
+       "pattern": "konachan\\.(?:com|net)",
+       "root": "https://konachan.com"
+      }
+     ],
+     [
+      "sakugabooru",
+      "https://www.sakugabooru.com",
+      {
+       "pattern": "(?:www\\.)?sakugabooru\\.com",
+       "root": "https://www.sakugabooru.com"
+      }
+     ],
+     [
+      "lolibooru",
+      "https://lolibooru.moe",
+      {
+       "pattern": "lolibooru\\.moe",
+       "root": "https://lolibooru.moe"
+      }
+     ]
+    ],
+    "pattern": null,
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "root": "",
+    "subcategory": "",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   },
+   "MoebooruPoolExtractor": {
+    "pattern": "(?:moebooru:(https?://[^/?#]+)|(?:https?://)?(?:yande\\.re()|konachan\\.(?:com|net)()|(?:www\\.)?sakugabooru\\.com()|lolibooru\\.moe()))/pool/show/(\\d+)",
+    "subcategory": "pool"
+   },
+   "MoebooruPopularExtractor": {
+    "pattern": "(?:moebooru:(https?://[^/?#]+)|(?:https?://)?(?:yande\\.re()|konachan\\.(?:com|net)()|(?:www\\.)?sakugabooru\\.com()|lolibooru\\.moe()))/post/popular_(by_(?:day|week|month)|recent)(?:\\?([^#]*))?",
+    "subcategory": "popular"
+   },
+   "MoebooruPostExtractor": {
+    "pattern": "(?:moebooru:(https?://[^/?#]+)|(?:https?://)?(?:yande\\.re()|konachan\\.(?:com|net)()|(?:www\\.)?sakugabooru\\.com()|lolibooru\\.moe()))/post/show/(\\d+)",
+    "subcategory": "post"
+   },
+   "MoebooruTagExtractor": {
+    "pattern": "(?:moebooru:(https?://[^/?#]+)|(?:https?://)?(?:yande\\.re()|konachan\\.(?:com|net)()|(?:www\\.)?sakugabooru\\.com()|lolibooru\\.moe()))/post\\?(?:[^&#]*&)*tags=([^&#]*)",
+    "subcategory": "tag"
+   }
+  },
+  "pawchive": {
+   "PawchiveArtistsExtractor": {
+    "pattern": "(?:https?://)?(?:www\\.)?pawchive\\.(?:pw|st)/artists(?:\\?([^#]+))?",
+    "subcategory": "artists"
+   },
+   "PawchiveExtractor": {
+    "basecategory": "",
+    "browser": null,
+    "category": "pawchive",
+    "cookies_domain": ".pawchive.pw",
+    "download_interval": 0.0,
+    "pattern": null,
+    "referer": true,
+    "request_interval": 1.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "root": "https://pawchive.pw",
+    "subcategory": "",
+    "tls12": true,
+    "useragent": "USERAGENT_GALLERYDL"
+   },
+   "PawchiveFavoriteExtractor": {
+    "pattern": "(?:https?://)?(?:www\\.)?pawchive\\.(?:pw|st)/(?:account/)?favorites(?:/?\\?([^#]+))?",
+    "subcategory": "favorite"
+   },
+   "PawchivePostExtractor": {
+    "pattern": "(?:https?://)?(?:www\\.)?pawchive\\.(?:pw|st)/([^/?#]+)/user/([^/?#]+)/post/([^/?#]+)(/revisions?(?:/(\\d*))?)?",
+    "subcategory": "post"
+   },
+   "PawchivePostsExtractor": {
+    "pattern": "(?:https?://)?(?:www\\.)?pawchive\\.(?:pw|st)/posts(?:/?\\?([^#]+))?",
+    "subcategory": "posts"
+   },
+   "PawchiveUserExtractor": {
+    "pattern": "(?:https?://)?(?:www\\.)?pawchive\\.(?:pw|st)/([^/?#]+)/user/([^/?#]+)/?(?:\\?([^#]+))?(?:$|\\?|#)",
+    "subcategory": "user"
+   }
+  },
+  "webmshare": {
+   "WebmshareExtractor": {
+    "basecategory": "",
+    "browser": null,
+    "category": "webmshare",
+    "cookies_domain": "",
+    "download_interval": 0.0,
+    "pattern": null,
+    "referer": true,
+    "request_interval": 0.0,
+    "request_interval_429": 60.0,
+    "request_interval_min": 0.0,
+    "root": "https://webmshare.com",
+    "subcategory": "",
+    "tls12": true,
+    "useragent": "USERAGENT_FIREFOX"
+   },
+   "WebmshareSearchExtractor": {
+    "pattern": "(?:https?://)?webmshare\\.com/results\\?q=([^&#]+)",
+    "subcategory": "search"
+   },
+   "WebmshareVideoExtractor": {
+    "pattern": "(?:https?://)?(?:s\\d+\\.)?webmshare\\.com/(?:play/|download-webm/)?(\\w{3,})",
+    "subcategory": "video"
+   }
+  }
+ },
+ "userAgents": {
+  "USERAGENT_CHROME": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+  "USERAGENT_FIREFOX": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:158.0) Gecko/20100101 Firefox/158.0",
+  "USERAGENT_GALLERYDL": "gallery-dl/{version}"
+ },
+ "version": "1.32.22"
+}
