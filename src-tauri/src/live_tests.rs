@@ -1685,6 +1685,30 @@ mod boorus {
             assert!(none.is_none(), "{b:?}");
         }
     }
+
+    /// A creator's artist tag, post count and first two pages on the boorus
+    /// that answer without an account.
+    #[tokio::test]
+    #[ignore]
+    async fn booru_creator_search() {
+        let http = super::api_http();
+        let acct = BooruAccount::default();
+        // (Danbooru hides a banned artist's files without an account.)
+        for (key, artist) in [("danbooru", "ixy"), ("safebooruorg", "sakimichan"), ("e621", "sakimichan"), ("yandere", "sakimichan"), ("konachan", "sakimichan")] {
+            let b = Booru::parse(key).unwrap();
+            let tag = crate::boorus::artist_tag(&http, b, &acct, artist).await.unwrap();
+            assert_eq!(tag.as_deref(), Some(artist), "{key}");
+            let count = crate::boorus::post_count(&http, b, &acct, artist).await.unwrap();
+            let (page, next) = crate::boorus::search_posts(&http, b, &acct, artist, None).await.unwrap();
+            let first = page.first().expect("posts");
+            println!("{key}: {count:?} posts; page 1: {} next {next:?}; {} {:?} {:?}", page.len(), first.url, first.preview_url, first.file_url);
+            assert!(count.unwrap_or(0) > 60, "{key}");
+            assert!(first.preview_url.is_some(), "{key}");
+            let (page2, _) = crate::boorus::search_posts(&http, b, &acct, artist, next.as_deref()).await.unwrap();
+            assert!(!page2.is_empty() && page2[0].id != first.id, "{key}");
+            assert!(crate::boorus::artist_tag(&http, b, &acct, "zzqqxx_no_such_artist").await.unwrap().is_none(), "{key}");
+        }
+    }
 }
 
 fn api_http() -> crate::http::Http {

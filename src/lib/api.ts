@@ -115,6 +115,34 @@ export interface BooruPost {
   height: number | null;
   /** Found among the URLs Hydrus has for the file (no tags read). */
   viaHydrus: boolean;
+  /** Search results: a thumbnail and a smaller copy. */
+  previewUrl?: string | null;
+  sampleUrl?: string | null;
+}
+
+/** A creator on a booru: the search for their posts and how many it finds. */
+export interface CreatorBooru {
+  booru: BooruKey;
+  search: string | null;
+  /** user: set by hand; files: the artist tag of their files found there;
+   * other: that tag, found on another booru; name: their name is an artist
+   * there; none: not found; unchecked: not asked yet. */
+  source: "user" | "files" | "other" | "name" | "none" | "unchecked";
+  count: number | null;
+  /** The booru's search page. */
+  url: string | null;
+  checkedAt: number;
+}
+
+/** A post in a booru's search, and whether its file is downloaded. */
+export interface BooruListed extends BooruPost {
+  downloaded: boolean;
+}
+
+export interface BooruPage {
+  items: BooruListed[];
+  /** Where the next page starts (null: the last page). */
+  next: string | null;
 }
 
 export interface FileBoorus {
@@ -1537,6 +1565,17 @@ export const api = {
   booruSites: () => invoke<BooruSite[]>("booru_sites"),
   /** Forget the boorus' "not found" answers so those files are asked again. */
   booruForgetMisses: () => invoke<number>("booru_forget_misses"),
+  /** The creator on each booru that's on, as last checked. */
+  creatorBoorus: (service: string, creatorId: string) => invoke<CreatorBooru[]>("creator_boorus", { service, creatorId }),
+  /** Find (or check again, when due or forced) the creator on the boorus. */
+  creatorBoorusRefresh: (service: string, creatorId: string, names: string[], force = false) =>
+    invoke<CreatorBooru[]>("creator_boorus_refresh", { service, creatorId, names, force }),
+  /** Set the creator's search on a booru by hand (null: find it again). */
+  setCreatorBooruSearch: (service: string, creatorId: string, booru: BooruKey, search: string | null, names: string[]) =>
+    invoke<CreatorBooru[]>("set_creator_booru_search", { service, creatorId, booru, search, names }),
+  /** A page of the creator's posts on a booru. */
+  booruCreatorPosts: (service: string, creatorId: string, booru: BooruKey, cursor: string | null) =>
+    invoke<BooruPage>("booru_creator_posts", { service, creatorId, booru, cursor }),
   logText: (full: boolean) => invoke<LogText>("log_text", { full }),
   openLogFolder: () => invoke<void>("open_log_folder"),
   postReports: () => invoke<PostReport[]>("post_reports"),

@@ -2037,3 +2037,53 @@ pub async fn booru_forget_misses(core: S<'_>) -> Result<usize> {
     crate::boorus::WAKE.notify_one();
     Ok(n)
 }
+
+fn booru_key(key: &str) -> Result<crate::boorus::Booru> {
+    crate::boorus::Booru::parse(key).ok_or_else(|| crate::error::Error::other(format!("unknown booru: {key}")))
+}
+
+/// The creator on each booru that's on, as last checked.
+#[tauri::command]
+pub async fn creator_boorus(core: S<'_>, service: String, creator_id: String) -> Result<Vec<crate::boorus::CreatorBooru>> {
+    core.creator_boorus(&service, &creator_id)
+}
+
+/// Find (or check again, when due or `force`) the creator on the boorus.
+#[tauri::command]
+pub async fn creator_boorus_refresh(
+    core: S<'_>,
+    service: String,
+    creator_id: String,
+    names: Vec<String>,
+    force: bool,
+) -> Result<Vec<crate::boorus::CreatorBooru>> {
+    let core = core.inner().clone();
+    core.creator_boorus_refresh(&service, &creator_id, &names, force).await
+}
+
+/// Set the creator's search on a booru by hand (empty: find it again).
+#[tauri::command]
+pub async fn set_creator_booru_search(
+    core: S<'_>,
+    service: String,
+    creator_id: String,
+    booru: String,
+    search: Option<String>,
+    names: Vec<String>,
+) -> Result<Vec<crate::boorus::CreatorBooru>> {
+    let core = core.inner().clone();
+    core.set_creator_booru_search(&service, &creator_id, booru_key(&booru)?, search, &names).await
+}
+
+/// A page of the creator's posts on a booru.
+#[tauri::command]
+pub async fn booru_creator_posts(
+    core: S<'_>,
+    service: String,
+    creator_id: String,
+    booru: String,
+    cursor: Option<String>,
+) -> Result<crate::boorus::BooruPage> {
+    let core = core.inner().clone();
+    core.booru_creator_posts(&service, &creator_id, booru_key(&booru)?, cursor).await
+}

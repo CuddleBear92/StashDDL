@@ -15,6 +15,7 @@ import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { FollowButton } from "../components/FollowButton";
 import { CreatorSites } from "../components/CreatorSites";
+import { BooruGallery, CreatorBooruCircles, useCreatorBoorus } from "../components/Boorus";
 import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
 import { usePostStates } from "./usePostStates";
@@ -73,6 +74,15 @@ export function CreatorPage() {
     queryFn: () => api.creatorCounterparts(r),
     staleTime: 3600_000,
   });
+  // The creator on the boorus that are on: a booru's circle opens its
+  // posts in place of the sites' ("?booru=key").
+  const [booruParam, setBooru] = useUrlState("booru");
+  const cr = creator.data;
+  const booruNames = [cr?.name, cr?.displayName, ...(accounts.data ?? []).map((a) => a.name)].filter(
+    (n, i, all): n is string => !!n && all.indexOf(n) === i,
+  );
+  const boorus = useCreatorBoorus(service, creatorId, cr ? booruNames : []);
+  const booruRow = boorus.rows.find((x) => x.booru === booruParam);
   const [showFilter, setShowFilter] = useState(false);
   const [showTags, setShowTags] = useState(false);
   const preferred = useQuery({ queryKey: ["preferredSite", site, service, creatorId], queryFn: () => api.preferredSite(r) });
@@ -293,6 +303,9 @@ export function CreatorPage() {
                 merged={multi ? merged : undefined}
                 onMerged={(on) => setOnly(on ? "" : "1")}
                 accounts={accounts.data}
+                away={!!booruRow}
+                onBack={() => setBooru("")}
+                extra={<CreatorBooruCircles rows={boorus.rows} open={booruRow ? booruParam : null} checking={boorus.checking} onOpen={setBooru} />}
               />
             </div>
             <div className="muted">
@@ -392,6 +405,10 @@ export function CreatorPage() {
       </div>
       {creator.isError && <div className="error">{String(creator.error)}</div>}
 
+      {booruRow ? (
+        <BooruGallery key={booruRow.booru} service={service} creatorId={creatorId} row={booruRow} names={booruNames} />
+      ) : (
+      <>
       {info?.hasDms && (
         <div className="tabs">
           <button className={!dms ? "active" : ""} onClick={() => setKind("posts")}>
@@ -550,6 +567,8 @@ export function CreatorPage() {
         // the list keeps filling while the end of it is on screen.
         version={active.data?.pages.length}
       />
+      </>
+      )}
     </div>
   );
 }

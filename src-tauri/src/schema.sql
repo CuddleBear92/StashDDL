@@ -627,3 +627,15 @@ CREATE TABLE IF NOT EXISTS booru_posts (
     PRIMARY KEY (booru, post_id)
 );
 CREATE INDEX IF NOT EXISTS booru_posts_md5 ON booru_posts (md5);
+-- A creator on each booru: the search for their posts (their artist tag, or
+-- set by hand), how it was found, and how many posts it finds.
+CREATE TABLE IF NOT EXISTS booru_creators (
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    booru      TEXT NOT NULL,
+    search     TEXT,
+    source     TEXT NOT NULL,
+    count      INTEGER,
+    checked_at INTEGER NOT NULL,
+    PRIMARY KEY (service, creator_id, booru)
+) WITHOUT ROWID;

@@ -46,6 +46,8 @@ type NsMap = HashMap<String, Option<String>>;
 struct FamilyDef {
     /// `https://{host}/posts/{id}`
     post_url: String,
+    /// The booru's search page: `https://{host}/posts?tags={tags}`
+    search_url: String,
     /// Matched against a URL's path (and `?query`); group 1 is the post id.
     post_path: String,
     /// Danbooru: the post's tag fields.
@@ -77,6 +79,9 @@ pub struct BooruDef {
     pub host: String,
     #[serde(default)]
     pub other_hosts: Vec<String>,
+    /// Where its pictures are, besides its hosts (and their subdomains).
+    #[serde(default)]
+    pub media_hosts: Vec<String>,
     /// Where its API is, when not on `host`.
     #[serde(default)]
     pub api: Option<String>,
@@ -189,6 +194,24 @@ impl Booru {
         self.fam().post_url.replace("{host}", self.host()).replace("{id}", id)
     }
 
+    /// Whether a URL is on a booru's hosts (or their subdomains): its
+    /// thumbnails and files may be fetched.
+    pub fn is_booru_host(url: &str) -> bool {
+        let host = url.split("://").nth(1).and_then(|r| r.split(['/', '?', ':']).next()).unwrap_or("");
+        Booru::all().iter().any(|b| {
+            let d = b.def();
+            std::iter::once(&d.host)
+                .chain(&d.other_hosts)
+                .chain(&d.media_hosts)
+                .any(|h| host == h || host.ends_with(&format!(".{h}")))
+        })
+    }
+
+    /// The booru's search page for these tags.
+    pub fn search_url(self, tags: &str) -> String {
+        self.fam().search_url.replace("{host}", self.host()).replace("{tags}", &urlencoding::encode(tags))
+    }
+
     /// Time between two requests.
     fn pace(self) -> Duration {
         Duration::from_millis(self.0.pace_ms)
@@ -279,6 +302,11 @@ pub struct BooruPost {
     /// Found among the URLs Hydrus has for the file (no tags read).
     #[serde(default)]
     pub via_hydrus: bool,
+    /// A thumbnail and a smaller copy (search results; not stored).
+    #[serde(default)]
+    pub preview_url: Option<String>,
+    #[serde(default)]
+    pub sample_url: Option<String>,
 }
 
 /// Booru tag → Hydrus tag.
@@ -363,6 +391,13 @@ fn parse_danbooru(b: Booru, v: &Value) -> Option<BooruPost> {
         width: int(p, "image_width"),
         height: int(p, "image_height"),
         via_hydrus: false,
+        preview_url: p
+            .pointer("/media_asset/variants")
+            .and_then(Value::as_array)
+            .and_then(|vs| vs.iter().find(|x| text(x, "type").as_deref() == Some("360x360")))
+            .and_then(|x| text(x, "url"))
+            .or_else(|| text(p, "preview_file_url")),
+        sample_url: text(p, "large_file_url"),
     })
 }
 
@@ -386,6 +421,8 @@ fn parse_gelbooru(b: Booru, v: &Value, kinds: &Kinds, map: &NsMap) -> Option<Boo
         width: int(p, "width"),
         height: int(p, "height"),
         via_hydrus: false,
+        preview_url: text(p, "preview_url"),
+        sample_url: text(p, "sample_url"),
     })
 }
 
@@ -439,6 +476,14 @@ fn parse_e621(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
         width: file.and_then(|f| int(f, "width")),
         height: file.and_then(|f| int(f, "height")),
         via_hydrus: false,
+        preview_url: p
+            .get("preview")
+            .and_then(|x| text(x, "url"))
+            .or_else(|| files.and_then(|f| f.get("preview")).and_then(|x| text(x, "jpg"))),
+        sample_url: p
+            .get("sample")
+            .and_then(|x| text(x, "url"))
+            .or_else(|| files.and_then(|f| f.get("sample")).and_then(|x| text(x, "jpg"))),
     })
 }
 
@@ -461,6 +506,8 @@ fn parse_moebooru(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
         width: int(p, "width"),
         height: int(p, "height"),
         via_hydrus: false,
+        preview_url: text(p, "preview_url"),
+        sample_url: text(p, "sample_url"),
     })
 }
 
@@ -530,7 +577,13 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
         .header(reqwest::header::USER_AGENT, user_agent(b, acct))
         .header(
             reqwest::header::ACCEPT,
-            if url.contains(".json") || url.ends_with("index.php") { "application/json" } else { "text/html" },
+            if url.contains(".json") || url.ends_with("index.php") {
+                "application/json"
+            } else if url.contains(".xml") {
+                "application/xml, text/xml"
+            } else {
+                "text/html"
+            },
         )
         .timeout(Duration::from_secs(30))
         .send()
@@ -717,6 +770,440 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
             }
         }
     })
+}
+
+// ---- Creators on the boorus ----------------------------------------------
+
+/// A creator on a booru: the search for their posts (their artist tag, or
+/// what was set by hand) and how many posts it finds.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatorBooru {
+    pub booru: Booru,
+    pub search: Option<String>,
+    /// "user": set by hand; "files": the artist tag of the creator's files
+    /// found there; "other": that tag, found on another booru; "name": the
+    /// creator's name is an artist there; "none": not found; "unchecked".
+    pub source: String,
+    pub count: Option<i64>,
+    /// The booru's search page.
+    pub url: Option<String>,
+    pub checked_at: i64,
+}
+
+/// A page of a booru's search.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooruPage {
+    pub items: Vec<BooruListed>,
+    /// Where the next page starts (None: the last page).
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooruListed {
+    #[serde(flatten)]
+    pub post: BooruPost,
+    /// A downloaded file is this post's file (same MD5).
+    pub downloaded: bool,
+}
+
+/// Posts per page of a booru's search.
+const PAGE: usize = 60;
+/// How long a creator's search and post count are kept before asking again.
+const CREATOR_RECHECK_SECS: i64 = 3 * 86_400;
+/// Artist-kind tags that aren't artists.
+const NOT_ARTISTS: &[&str] = &[
+    "anonymous", "unknown artist", "artist request", "third-party edit", "conditional dnp", "sound warning", "avoid posting",
+    "unknown_artist",
+];
+
+static XML_COUNT: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"<posts\b[^>]*\bcount="(\d+)""#).unwrap());
+
+/// How many posts a search finds (None: the booru doesn't say).
+pub(crate) async fn post_count(http: &crate::http::Http, b: Booru, acct: &BooruAccount, search: &str) -> Result<Option<i64>> {
+    let base = b.api_base();
+    let counted = |v: &Value| {
+        v.as_str()
+            .and_then(|x| XML_COUNT.captures(x))
+            .and_then(|c| c[1].parse().ok())
+            .or_else(|| v.pointer("/@attributes/count").and_then(|c| c.as_i64().or_else(|| c.as_str()?.parse().ok())))
+    };
+    Ok(match b.family() {
+        Family::Danbooru => get(http, b, acct, &format!("{base}/counts/posts.json"), &[("tags", search.to_string())])
+            .await?
+            .pointer("/counts/posts")
+            .and_then(Value::as_i64),
+        Family::E621 => {
+            // e621 counts single tags only (its tag API).
+            if search.split_whitespace().count() != 1 {
+                return Ok(None);
+            }
+            let v = get(http, b, acct, &format!("{base}/tags.json"), &[("search[name]", search.trim().to_string())]).await?;
+            Some(v.as_array().and_then(|a| a.first()).and_then(|t| int(t, "post_count")).unwrap_or(0))
+        }
+        Family::Moebooru => {
+            let q = [("tags", search.to_string()), ("limit", "1".to_string())];
+            counted(&get(http, b, acct, &format!("{base}/post.xml"), &q).await?)
+        }
+        Family::Gelbooru => {
+            let q = [
+                ("page", "dapi".to_string()),
+                ("s", "post".to_string()),
+                ("q", "index".to_string()),
+                ("limit", "0".to_string()),
+                ("tags", search.to_string()),
+            ];
+            counted(&get(http, b, acct, &format!("{base}/index.php"), &q).await?)
+        }
+    })
+}
+
+/// The booru's artist tag for a name, or for an artist it lists the name as
+/// an alias of. (All four APIs number the artist kind 1.)
+pub(crate) async fn artist_tag(http: &crate::http::Http, b: Booru, acct: &BooruAccount, name: &str) -> Result<Option<String>> {
+    let base = b.api_base();
+    Ok(match b.family() {
+        Family::Danbooru | Family::E621 => {
+            let q = [("search[any_name_matches]", name.to_string()), ("limit", "20".to_string())];
+            let v = get(http, b, acct, &format!("{base}/artists.json"), &q).await?;
+            let list: Vec<&Value> = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|a| !a.get("is_deleted").and_then(Value::as_bool).unwrap_or(false))
+                .filter(|a| a.get("is_active").and_then(Value::as_bool).unwrap_or(true))
+                .collect();
+            let exact = list.iter().find(|a| text(a, "name").is_some_and(|n| n.eq_ignore_ascii_case(name)));
+            let alias = || {
+                list.iter().find(|a| {
+                    a.get("other_names")
+                        .and_then(Value::as_array)
+                        .is_some_and(|o| o.iter().filter_map(Value::as_str).any(|n| n.eq_ignore_ascii_case(name)))
+                })
+            };
+            exact.or_else(alias).and_then(|a| text(a, "name"))
+        }
+        Family::Moebooru => {
+            let q = [("name", name.to_string()), ("limit", "50".to_string())];
+            let v = get(http, b, acct, &format!("{base}/tag.json"), &q).await?;
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .find(|t| text(t, "name").as_deref() == Some(name) && int(t, "type") == Some(1) && int(t, "count").unwrap_or(0) > 0)
+                .map(|_| name.to_string())
+        }
+        Family::Gelbooru => {
+            let q = [
+                ("page", "dapi".to_string()),
+                ("s", "tag".to_string()),
+                ("q", "index".to_string()),
+                ("json", "1".to_string()),
+                ("name", name.to_string()),
+            ];
+            let v = get(http, b, acct, &format!("{base}/index.php"), &q).await?;
+            let mut kinds: Kinds = HashMap::new();
+            for x in v.get("tag").and_then(Value::as_array).into_iter().flatten() {
+                if let (Some(n), Some(k)) = (text(x, "name"), int(x, "type")) {
+                    kinds.insert(n, k.to_string());
+                }
+            }
+            if let Some(xml) = v.as_str() {
+                kinds.extend(xml_tag_kinds(xml));
+            }
+            (kinds.get(name).map(String::as_str) == Some("1")).then(|| name.to_string())
+        }
+    })
+}
+
+/// Booru tag spellings of a creator's names: `some_name`, `somename`.
+fn name_guesses(names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        let n = n.trim().to_lowercase();
+        let under = n.split_whitespace().collect::<Vec<_>>().join("_");
+        let bare: String = n.chars().filter(|c| c.is_alphanumeric()).collect();
+        for g in [under, bare] {
+            if g.chars().count() >= 3 && !out.contains(&g) {
+                out.push(g);
+            }
+        }
+    }
+    out.truncate(4);
+    out
+}
+
+/// A page of a booru's search, and where the next one starts.
+pub async fn search_posts(
+    http: &crate::http::Http,
+    b: Booru,
+    acct: &BooruAccount,
+    search: &str,
+    cursor: Option<&str>,
+) -> Result<(Vec<BooruPost>, Option<String>)> {
+    let base = b.api_base();
+    let mut q = vec![("tags", search.to_string()), ("limit", PAGE.to_string())];
+    // Danbooru and e621 page by post id ("b123": before post 123), which
+    // goes deep; the others by page number.
+    let numbered = match b.family() {
+        Family::Danbooru | Family::E621 => {
+            if let Some(c) = cursor {
+                q.push(("page", c.to_string()));
+            }
+            None
+        }
+        Family::Moebooru => {
+            let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(1);
+            q.push(("page", n.to_string()));
+            Some(n)
+        }
+        Family::Gelbooru => {
+            let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(0);
+            q.extend([
+                ("page", "dapi".to_string()),
+                ("s", "post".to_string()),
+                ("q", "index".to_string()),
+                ("json", "1".to_string()),
+                ("pid", n.to_string()),
+            ]);
+            Some(n)
+        }
+    };
+    let url = match b.family() {
+        Family::Danbooru | Family::E621 => format!("{base}/posts.json"),
+        Family::Moebooru => format!("{base}/post.json"),
+        Family::Gelbooru => format!("{base}/index.php"),
+    };
+    let v = get(http, b, acct, &url, &q).await?;
+    let list = v.get("posts").or_else(|| v.get("post")).unwrap_or(&v).as_array().cloned().unwrap_or_default();
+    let none = HashMap::new();
+    let posts: Vec<BooruPost> = list
+        .iter()
+        .filter_map(|p| {
+            let one = Value::Array(vec![p.clone()]);
+            match b.family() {
+                Family::Danbooru => parse_danbooru(b, &one),
+                Family::Gelbooru => parse_gelbooru(b, &one, &none, &b.fam().tag_types),
+                Family::E621 => parse_e621(b, &one, &none),
+                Family::Moebooru => parse_moebooru(b, &one, &none),
+            }
+        })
+        .collect();
+    let next = if list.len() < PAGE {
+        None
+    } else {
+        match numbered {
+            Some(n) => Some((n + 1).to_string()),
+            None => list.iter().filter_map(id_of).filter_map(|i| i.parse::<i64>().ok()).min().map(|i| format!("b{i}")),
+        }
+    };
+    Ok((posts, next))
+}
+
+impl Core {
+    fn creator_booru_rows(&self, service: &str, creator_id: &str) -> Result<HashMap<Booru, CreatorBooru>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT booru, search, source, count, checked_at FROM booru_creators WHERE service = ?1 AND creator_id = ?2",
+        )?;
+        let rows = st
+            .query_map(params![service, creator_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, i64>(4)?))
+            })?
+            .flatten()
+            .filter_map(|(k, search, source, count, checked_at)| {
+                let b = Booru::parse(&k)?;
+                Some((b, CreatorBooru { booru: b, url: search.as_deref().map(|q| b.search_url(q)), search, source, count, checked_at }))
+            })
+            .collect();
+        Ok(rows)
+    }
+
+    fn save_creator_booru(&self, service: &str, creator_id: &str, r: &CreatorBooru) -> Result<()> {
+        self.db.conn()?.execute(
+            "INSERT OR REPLACE INTO booru_creators (service, creator_id, booru, search, source, count, checked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![service, creator_id, r.booru.key(), r.search, r.source, r.count, r.checked_at],
+        )?;
+        Ok(())
+    }
+
+    /// The creator on each booru that's on, as last checked.
+    pub fn creator_boorus(&self, service: &str, creator_id: &str) -> Result<Vec<CreatorBooru>> {
+        let mut rows = self.creator_booru_rows(service, creator_id)?;
+        Ok(self
+            .settings()
+            .boorus
+            .active()
+            .into_iter()
+            .map(|b| {
+                rows.remove(&b).unwrap_or(CreatorBooru {
+                    booru: b,
+                    search: None,
+                    source: "unchecked".into(),
+                    count: None,
+                    url: None,
+                    checked_at: 0,
+                })
+            })
+            .collect())
+    }
+
+    /// The artist tags of the creator's files found on the boorus: per
+    /// booru, the most used first.
+    fn creator_file_tags(&self, service: &str, creator_id: &str) -> Result<HashMap<Booru, Vec<(String, usize)>>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT DISTINCT p.booru, p.post_id, p.tags FROM library_files l
+             JOIN booru_checks c ON c.md5 = lower(l.md5) AND c.post_id IS NOT NULL
+             JOIN booru_posts p ON p.booru = c.booru AND p.post_id = c.post_id
+             WHERE l.service = ?1 AND l.creator_id = ?2 AND l.md5 IS NOT NULL",
+        )?;
+        let mut per: HashMap<Booru, HashMap<String, usize>> = HashMap::new();
+        for (k, _, tags) in st
+            .query_map(params![service, creator_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+            .flatten()
+        {
+            let Some(b) = Booru::parse(&k) else { continue };
+            let tags: Vec<String> = serde_json::from_str(&tags).unwrap_or_default();
+            for t in tags {
+                let Some(name) = t.strip_prefix("creator:") else { continue };
+                if NOT_ARTISTS.contains(&name) {
+                    continue;
+                }
+                *per.entry(b).or_default().entry(name.replace(' ', "_")).or_default() += 1;
+            }
+        }
+        Ok(per
+            .into_iter()
+            .map(|(b, m)| {
+                let mut v: Vec<(String, usize)> = m.into_iter().collect();
+                v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                (b, v)
+            })
+            .collect())
+    }
+
+    /// Find (or check again) the creator on the boorus that are on: their
+    /// artist tag among their files found there, else one found on another
+    /// booru, else their name, when the booru has it as an artist; and how
+    /// many posts it finds. Kept a few days; a search set by hand stays.
+    pub async fn creator_boorus_refresh(&self, service: &str, creator_id: &str, names: &[String], force: bool) -> Result<Vec<CreatorBooru>> {
+        let s = self.settings().boorus;
+        let stored = self.creator_booru_rows(service, creator_id)?;
+        let file_tags = self.creator_file_tags(service, creator_id)?;
+        let mut all: HashMap<String, usize> = HashMap::new();
+        for list in file_tags.values() {
+            for (t, n) in list {
+                *all.entry(t.clone()).or_default() += n;
+            }
+        }
+        let mut others: Vec<(String, usize)> = all.into_iter().collect();
+        others.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        others.truncate(3);
+        let others: Vec<String> = others.into_iter().map(|x| x.0).collect();
+        let guesses = name_guesses(names);
+        let jobs = s.active().into_iter().map(|b| {
+            let old = stored.get(&b).cloned();
+            let acct = s.account(b);
+            let own = file_tags.get(&b).and_then(|l| l.first()).map(|x| x.0.clone());
+            let (others, guesses) = (&others, &guesses);
+            async move {
+                let kept = old.as_ref().map(|o| o.source.as_str());
+                let fresh = old.as_ref().is_some_and(|o| o.checked_at > now() - CREATOR_RECHECK_SECS);
+                // Their files found there say better than a guess.
+                let better = own.is_some() && !matches!(kept, Some("user" | "files"));
+                if (fresh && !force && !better) || resting(b) {
+                    return Ok(());
+                }
+                let (search, source) = match (&old, own) {
+                    (Some(o), _) if o.source == "user" => (o.search.clone(), "user"),
+                    (_, Some(t)) => (Some(t), "files"),
+                    _ => {
+                        let mut found = (None, "none");
+                        for t in others.iter().chain(guesses.iter()) {
+                            if let Some(a) = artist_tag(&self.http, b, &acct, t).await? {
+                                found = (Some(a), if others.contains(t) { "other" } else { "name" });
+                                break;
+                            }
+                        }
+                        found
+                    }
+                };
+                let count = match &search {
+                    Some(q) => post_count(&self.http, b, &acct, q).await?,
+                    None => None,
+                };
+                let row = CreatorBooru {
+                    booru: b,
+                    url: search.as_deref().map(|q| b.search_url(q)),
+                    search,
+                    source: source.into(),
+                    count,
+                    checked_at: now(),
+                };
+                self.save_creator_booru(service, creator_id, &row)
+            }
+        });
+        for r in futures_util::future::join_all(jobs).await {
+            if let Err(e) = r {
+                log::warn!("boorus: {e}");
+            }
+        }
+        self.creator_boorus(service, creator_id)
+    }
+
+    /// Set the creator's search on a booru by hand; empty: find it again.
+    pub async fn set_creator_booru_search(
+        &self,
+        service: &str,
+        creator_id: &str,
+        b: Booru,
+        search: Option<String>,
+        names: &[String],
+    ) -> Result<Vec<CreatorBooru>> {
+        let search = search.map(|q| q.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|q| !q.is_empty());
+        match search {
+            Some(q) => self.save_creator_booru(
+                service,
+                creator_id,
+                &CreatorBooru { booru: b, url: None, search: Some(q), source: "user".into(), count: None, checked_at: 0 },
+            )?,
+            None => {
+                self.db.conn()?.execute(
+                    "DELETE FROM booru_creators WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
+                    params![service, creator_id, b.key()],
+                )?;
+            }
+        }
+        self.creator_boorus_refresh(service, creator_id, names, false).await
+    }
+
+    /// A page of the creator's posts on a booru (their search there).
+    pub async fn booru_creator_posts(&self, service: &str, creator_id: &str, b: Booru, cursor: Option<String>) -> Result<BooruPage> {
+        let Some(search) = self.creator_booru_rows(service, creator_id)?.remove(&b).and_then(|r| r.search) else {
+            return Ok(BooruPage { items: Vec::new(), next: None });
+        };
+        if resting(b) {
+            return Err(Error::other(format!(
+                "{} is resting (rate limited, or it refused the account): try again later",
+                b.host()
+            )));
+        }
+        let acct = self.settings().boorus.account(b);
+        let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached("SELECT 1 FROM library_files WHERE md5 = ?1 AND missing_at IS NULL LIMIT 1")?;
+        let items = posts
+            .into_iter()
+            .map(|p| {
+                let downloaded = p.md5.as_ref().is_some_and(|m| st.exists([m.to_ascii_lowercase()]).unwrap_or(false));
+                BooruListed { post: p, downloaded }
+            })
+            .collect();
+        Ok(BooruPage { items, next })
+    }
 }
 
 /// What the boorus have of a post's files, per library file.
@@ -943,6 +1430,8 @@ impl Core {
                         width: None,
                         height: None,
                         via_hydrus: true,
+                        preview_url: None,
+                        sample_url: None,
                     };
                     self.save_booru_post(&self.db.conn()?, &p)?;
                     self.save_check(&md5, b, Some(id), "hydrus")?;
@@ -1070,6 +1559,8 @@ impl Core {
                             width: row.6,
                             height: row.7,
                             via_hydrus: row.8.unwrap_or(false),
+                            preview_url: None,
+                            sample_url: None,
                         }),
                         None => not_found.push(b),
                     }
@@ -1169,6 +1660,8 @@ mod tests {
             assert!(!x.fam().ratings.is_empty(), "{x:?}: no ratings");
             assert_eq!(Booru::from_post_url(&x.post_url("31")), Some((x, "31".into())), "{x:?}");
             assert_eq!(serde_json::to_string(&x).unwrap(), format!("\"{}\"", x.key()));
+            assert!(x.search_url("a b").contains("a%20b"), "{x:?}: searchUrl needs {{tags}}");
+            assert!(Booru::is_booru_host(&format!("https://img.{}/x.jpg", x.host())));
         }
     }
 

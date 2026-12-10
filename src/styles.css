@@ -985,3 +985,17 @@ video.kept-version {
 .booru-tag.ns-meta, .booru-tag.ns-rating { color: #d19a66; }
 .booru-tag.ns-lore { color: #56b6c2; }
 .version-channel { color: var(--warn); font-size: 11px; }
+
+/* Boorus in the creator's row: each with its post count under it. */
+.creator-sites:has(.booru-slot) { padding-bottom: 12px; }
+.booru-slot { position: relative; display: inline-grid; }
+.booru-slot.missing .site-circle:not(.active) { opacity: .3; }
+.booru-count {
+  position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: 1px;
+  font-size: 10px; line-height: 1; color: var(--muted); white-space: nowrap; pointer-events: none;
+}
+.booru-slot:has(.active) .booru-count { color: var(--accent); }
+.booru-toolbar { flex-wrap: wrap; }
+.booru-card .post-cover { width: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
+.booru-card-badges { position: absolute; left: 4px; bottom: 6px; display: flex; gap: 4px; flex-wrap: wrap; }
+.booru-card.downloaded { border-color: color-mix(in srgb, var(--ok, #22c55e) 60%, var(--line)); }

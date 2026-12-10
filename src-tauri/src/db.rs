@@ -251,6 +251,8 @@ impl Db {
                 [],
             )?;
         }
+        // Boorus: whether a booru post's file is downloaded (by its MD5).
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS library_files_md5 ON library_files (md5)")?;
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         }

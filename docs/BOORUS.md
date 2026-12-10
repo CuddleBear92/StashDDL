@@ -1,7 +1,8 @@
 # Boorus
 
 StashDDL looks downloaded images and videos up on boorus by their MD5 hash,
-then keeps the booru posts' links and tags. This is issue 22.
+then keeps the booru posts' links and tags. It also finds each creator on the
+boorus and shows their posts there on the creator page. This is issue 22.
 
 ## Based on gallery-dl 1.32.22
 
@@ -24,21 +25,41 @@ gallery-dl, then bring the change over and update `basedOn`.
 
 * **`src-tauri/data/boorus.json`** holds everything that is data. That means
   the boorus themselves (key, name, host and other hosts, API host, pacing,
-  whether an account is needed, account hints). Per API family it also holds
-  the post URL, the post-URL pattern, how tag kinds map to Hydrus namespaces,
-  and the ratings. It's built into the app, so a change ships with the next
+  whether an account is needed, account hints, `mediaHosts` where its pictures
+  are when that isn't the booru's own host or a subdomain of it). Per API
+  family it also holds the post URL, the post-URL pattern, the search page
+  (`searchUrl`), how tag kinds map to Hydrus namespaces, and the ratings. It's built into the app, so a change ships with the next
   build.
 * **`src-tauri/src/boorus.rs`** holds the code per API family:
-  * `lookup_md5` asks the booru.
+  * `lookup_md5` asks the booru for a file.
+  * `search_posts` lists a search's posts a page at a time; `post_count`
+    counts them; `artist_tag` checks that a name is an artist there.
   * `parse_danbooru`, `parse_gelbooru`, `parse_e621` and `parse_moebooru`
     read the answers.
   * `html_tag_kinds` and `xml_tag_kinds` read tag kinds from post pages and
     tag APIs.
   * The rest handles pacing, the Hydrus check, storage and the background
     lookup.
-* **`src/components/Boorus.tsx`** is the Settings group and the post page
-  section. It takes the list of boorus from the backend, so a new booru shows
+* **`src/components/Boorus.tsx`** is the Settings group, the post page
+  section, and the creator page's booru circles and gallery. It takes the list of boorus from the backend, so a new booru shows
   up there without any change.
+
+## Creators on the boorus
+
+On a creator page, each booru that's on gets a circle after the sites and
+services, with the number of the creator's posts there under it. Clicking it
+lists those posts in place of the site's, loaded from the booru page by page.
+The search used per creator and booru is kept in `booru_creators` and found
+in this order:
+
+1. A search set by hand on the creator page (kept until cleared).
+2. The artist tag of the creator's own files found on that booru.
+3. The artist tag their files have on another booru, if this booru has it as
+   an artist (Danbooru and e621 also match their artists' other names).
+4. The creator's names (`some name` becomes `some_name`, then `somename`), if
+   the booru has one as an artist.
+
+It's looked for again after three days, or with "Check again".
 
 ## Common changes
 

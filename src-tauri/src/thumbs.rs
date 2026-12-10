@@ -73,7 +73,7 @@ pub async fn handle(core: Arc<Core>, req: Request<Vec<u8>>) -> Response<Vec<u8>>
         Err(_) => return respond(StatusCode::BAD_REQUEST, b"bad url".to_vec()),
     };
     if !url.starts_with("https://")
-        || !(core.http.is_known_host(&url) || HOST_ICONS.contains(&url.as_str()))
+        || !(core.http.is_known_host(&url) || HOST_ICONS.contains(&url.as_str()) || crate::boorus::Booru::is_booru_host(&url))
     {
         return respond(StatusCode::FORBIDDEN, b"host not allowed".to_vec());
     }
