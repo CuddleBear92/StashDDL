@@ -1,5 +1,7 @@
+import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { type InfiniteData, type UseInfiniteQueryResult, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Link } from "react-router-dom";
 import { ask } from "../lib/ask";
@@ -10,6 +12,7 @@ import {
   type BooruCard,
   type BooruKey,
   type BooruListed,
+  type BooruSite,
   type BooruPage,
   type BooruQueued,
   type BooruPost,
@@ -62,10 +65,10 @@ export function useBoorus() {
 
 const NO_ACCOUNT: BooruAccount = { enabled: false, user: "", apiKey: "" };
 
-type Set = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
+type SetSetting = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 
 /** Settings → Boorus. */
-export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
+export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
   const qc = useQueryClient();
   const b = s.boorus;
   const { sites: raw, label } = useBoorus();
@@ -238,6 +241,65 @@ export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
         </div>
       </section>
     </>
+  );
+}
+
+/** Accounts page: each booru's login at a glance (green: signed in or key
+ * set; red: needs attention; grey: off or anonymous). */
+export function BooruLogins() {
+  const { sites } = useBoorus();
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
+  const b = settings.data?.boorus;
+  if (!b) return <div className="muted">Loading…</div>;
+  return (
+    <div className="booru-logins">
+      {sites.map((x) => (
+        <BooruLoginRow key={x.key} x={x} a={{ ...NO_ACCOUNT, ...b.sites[x.key] }} />
+      ))}
+    </div>
+  );
+}
+
+function BooruLoginRow({ x, a }: { x: BooruSite; a: BooruAccount }) {
+  const has = !!a.user && !!a.apiKey;
+  const checked = a.enabled && has && (x.family === "danbooru" || x.family === "shimmie");
+  const info = useQuery({
+    queryKey: ["booruAccount", x.key, a.user, a.apiKey],
+    queryFn: () => api.booruAccountInfo(x.key),
+    enabled: checked,
+    staleTime: 60 * 60_000,
+    retry: false,
+  });
+  let light: "ok" | "err" | "off" | "wait" = "off";
+  let text: string;
+  if (!a.enabled) text = "Off";
+  else if (x.noAccount) text = "No login needed";
+  else if (!has) {
+    light = x.needsAccount ? "err" : "off";
+    text = x.needsAccount ? "Needs the user id and API key" : x.family === "shimmie" ? "Not logged in" : "Anonymous (no key)";
+  } else if (!checked) {
+    light = "ok";
+    text = `Key set for ${a.user} (not checked)`;
+  } else if (info.isLoading) {
+    light = "wait";
+    text = "Checking…";
+  } else if (info.error) {
+    light = "err";
+    text = String(info.error);
+  } else {
+    light = "ok";
+    const i = info.data;
+    text = `Signed in as ${i?.name || a.user}${i?.levelName ? ` · ${i.levelName}` : ""}`;
+  }
+  return (
+    <div className="booru-login row gap">
+      <span className={`status-dot ${light}`} />
+      <img className="booru-login-icon" src={booruIcon(x.key, x.host)} alt="" />
+      <b>{x.label}</b>
+      <span className={`small ${light === "err" ? "warn-text" : "muted"} ellipsis`} title={text}>
+        {text}
+      </span>
+    </div>
   );
 }
 
@@ -1027,6 +1089,15 @@ export function MergedBooruGallery({
   );
 }
 
+/** Boorus whose search results have no file link: the file is read from the
+ * post page when it downloads. */
+const PAGE_FILE_BOORUS = new Set<string>(["rule34us"]);
+
+/** Whether a listed booru post can be queued for download. */
+export function canQueueBooru(p: BooruListed) {
+  return !p.downloaded && !p.queued && !p.blocked && !p.tagBlocked && (!!p.fileUrl || (!p.hidden && PAGE_FILE_BOORUS.has(p.booru)));
+}
+
 /** What queueing booru posts did, as a message. */
 export function toldQueued(r: BooruQueued, name: string) {
   const parts = [
@@ -1056,8 +1127,8 @@ export function BooruPostGrid({
   service?: string;
   creatorId?: string;
   creatorName?: string;
-  /** How a post is queued (instead of under the creator above). */
-  queue?: (p: BooruListed) => Promise<BooruQueued>;
+  /** How posts are queued (instead of under the creator above). */
+  queue?: (ps: BooruListed[]) => Promise<BooruQueued>;
   postsKey: readonly unknown[];
   posts: UseInfiniteQueryResult<InfiniteData<BooruPage>>;
 }) {
@@ -1073,15 +1144,22 @@ export function BooruPostGrid({
         pages: d.pages.map((pg) => ({ ...pg, items: pg.items.map((x) => (same(x, p) ? { ...x, ...change } : x)) })),
       },
     );
-  const queueOne = useMutation({
-    mutationFn: (p: BooruListed) =>
-      queue ? queue(p) : api.queueBooruPosts(site!, service!, creatorId!, creatorName!, [p]),
-    onSuccess: (r, p) => {
-      if (r.queued) patch(p, { queued: true });
-      toldQueued(r, label(p.booru));
+  const queueSome = useMutation({
+    mutationFn: (ps: BooruListed[]) =>
+      queue ? queue(ps) : api.queueBooruPosts(site!, service!, creatorId!, creatorName!, ps),
+    onSuccess: (r, ps) => {
+      if (r.queued) ps.forEach((p) => patch(p, { queued: true }));
+      const boorus = new Set(ps.map((p) => p.booru));
+      toldQueued(r, boorus.size === 1 ? label(ps[0].booru) : "the boorus");
+      setSelected(new Set());
     },
     onError: (e) => notify(String(e), "err"),
   });
+  const download = (ps: BooruListed[]) => {
+    const ok = ps.filter(canQueueBooru);
+    if (ok.length) queueSome.mutate(ok);
+    else notify("Nothing to download: already downloaded, queued, blacklisted or without a file");
+  };
   // The blacklist is by file: every listed post with the same MD5 changes.
   const block = useMutation({
     mutationFn: ({ p, on }: { p: BooruListed; on: boolean }) => api.setBooruBlocked(p.booru, p.id, on),
@@ -1110,22 +1188,77 @@ export function BooruPostGrid({
     };
   });
   const [viewing, setViewing] = useState<number | null>(null);
+  // Ctrl-click picks posts, Shift-click picks a run of them.
+  const keyOf = (p: BooruListed) => `${p.booru}:${p.id}`;
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const anchor = useRef<number | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; posts: BooruListed[] } | null>(null);
+  const picked = items.filter((p) => selected.has(keyOf(p)));
+  useEffect(() => {
+    if (!selected.size) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && viewing == null && setSelected(new Set());
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selected.size, viewing]);
+  const pick = (e: React.MouseEvent, i: number) => {
+    const k = keyOf(items[i]);
+    if (e.shiftKey && anchor.current != null) {
+      const [a, b] = anchor.current < i ? [anchor.current, i] : [i, anchor.current];
+      const next = new Set(e.ctrlKey || e.metaKey ? selected : []);
+      items.slice(a, b + 1).forEach((p) => next.add(keyOf(p)));
+      setSelected(next);
+    } else {
+      const next = new Set(selected);
+      if (next.has(k)) next.delete(k);
+      else next.add(k);
+      setSelected(next);
+      anchor.current = i;
+    }
+  };
+  const viewerPost = (i: number) => viewable[i];
   return (
     <>
+      {picked.length > 0 && (
+        <div className="toolbar booru-selection">
+          <b>{picked.length.toLocaleString()} selected</b>
+          <button className="btn small primary" disabled={queueSome.isPending} onClick={() => download(picked)}>
+            ⬇ Download {picked.filter(canQueueBooru).length.toLocaleString()}
+          </button>
+          <button className="btn small ghost" onClick={() => setSelected(new Set(items.map(keyOf)))}>
+            Select all listed
+          </button>
+          <button className="btn small ghost" onClick={() => setSelected(new Set())}>
+            Clear (Esc)
+          </button>
+          <span className="muted small">Ctrl-click picks posts · Shift-click picks a run · right-click for more</span>
+        </div>
+      )}
       <div className="grid posts">
-        {items.map((p) => {
+        {items.map((p, i) => {
           const at = viewable.indexOf(p);
           const video = p.fileUrl ? kindFromName(fileName(p.fileUrl)) === "video" : false;
           return (
             <div
               key={p.id}
-              className={`post-card booru-card${p.downloaded ? " downloaded" : ""}${p.blocked || p.tagBlocked ? " blocked" : ""}`}
+              className={`post-card booru-card${p.downloaded ? " downloaded" : ""}${p.blocked || p.tagBlocked ? " blocked" : ""}${selected.has(keyOf(p)) ? " selected" : ""}`}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                const inSel = selected.has(keyOf(p)) && picked.length > 1;
+                setMenu({ x: e.clientX, y: e.clientY, posts: inSel ? picked : [p] });
+              }}
             >
               <button
                 type="button"
                 className="post-cover"
                 title={at >= 0 ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
-                onClick={() => (at >= 0 ? setViewing(at) : openUrl(p.url))}
+                onClick={(e) => {
+                  if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                    e.preventDefault();
+                    pick(e, i);
+                  } else if (selected.size) pick(e, i);
+                  else if (at >= 0) setViewing(at);
+                  else void openUrl(p.url);
+                }}
               >
                 {p.libraryId != null && !video ? (
                   // Downloaded: the file itself, from disk.
@@ -1179,11 +1312,11 @@ export function BooruPostGrid({
                   </Link>
                 )}
                 <span className="booru-card-actions">
-                  {at >= 0 && !p.downloaded && !p.queued && !p.blocked && !p.tagBlocked && (
+                  {canQueueBooru(p) && (
                     <button
                       className="btn ghost small"
-                      onClick={() => queueOne.mutate(p)}
-                      disabled={queueOne.isPending}
+                      onClick={() => download([p])}
+                      disabled={queueSome.isPending}
                       title="Download this post's original file"
                     >
                       ⬇
@@ -1214,8 +1347,108 @@ export function BooruPostGrid({
         </div>
       )}
       {viewing != null && viewerItems[viewing] && (
-        <MediaViewer items={viewerItems} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />
+        <MediaViewer
+          items={viewerItems}
+          index={viewing}
+          onIndex={setViewing}
+          onClose={() => setViewing(null)}
+          onDownload={(i) => {
+            const p = viewerPost(i);
+            const fresh = p && (items.find((x) => same(x, p)) ?? p);
+            if (fresh && canQueueBooru(fresh) && !queueSome.isPending) download([fresh]);
+          }}
+          actions={(i) => {
+            const p = viewerPost(i);
+            if (!p) return null;
+            const fresh = items.find((x) => same(x, p)) ?? p;
+            if (fresh.downloaded) return null;
+            if (fresh.queued) return <span className="badge">Queued</span>;
+            return (
+              canQueueBooru(fresh) && (
+                <button disabled={queueSome.isPending} onClick={() => download([fresh])} title="Download this post's original file (Enter)">
+                  ⬇ Download
+                </button>
+              )
+            );
+          }}
+        />
+      )}
+      {menu && (
+        <BooruMenu
+          at={menu}
+          posts={menu.posts}
+          label={label}
+          onClose={() => setMenu(null)}
+          onDownload={() => download(menu.posts)}
+          onBlock={(on) => menu.posts.forEach((p) => block.mutate({ p, on }))}
+          onSelect={() => setSelected(new Set([...selected, ...menu.posts.map(keyOf)]))}
+        />
       )}
     </>
+  );
+}
+
+/** Right-click menu for booru cards (one post, or the selected ones). */
+function BooruMenu({
+  at,
+  posts,
+  label,
+  onClose,
+  onDownload,
+  onBlock,
+  onSelect,
+}: {
+  at: { x: number; y: number };
+  posts: BooruListed[];
+  label: (k: BooruKey) => string;
+  onClose: () => void;
+  onDownload: () => void;
+  onBlock: (on: boolean) => void;
+  onSelect: () => void;
+}) {
+  useEffect(() => {
+    const close = () => onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("click", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("scroll", close, true);
+    };
+  }, [onClose]);
+  const run = (f: () => void) => () => {
+    onClose();
+    f();
+  };
+  const one = posts.length === 1 ? posts[0] : null;
+  const n = posts.filter(canQueueBooru).length;
+  const allBlocked = posts.every((p) => p.blocked);
+  return createPortal(
+    <div
+      className="context-menu"
+      style={{ left: Math.min(at.x, window.innerWidth - 250), top: Math.min(at.y, window.innerHeight - 200) }}
+      onClick={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <div className="context-title ellipsis">{one ? `${label(one.booru)} #${one.id}` : `${posts.length} posts`}</div>
+      <button disabled={!n} onClick={run(onDownload)}>
+        ⬇ Download{one ? "" : ` ${n}`}
+        {one && !n ? (one.downloaded ? " (downloaded)" : one.queued ? " (queued)" : "") : ""}
+      </button>
+      {one && <button onClick={run(() => void openUrl(one.url))}>Open on {label(one.booru)} ↗</button>}
+      {one && <button onClick={run(() => void navigator.clipboard.writeText(one.url))}>Copy link</button>}
+      {one && <button onClick={run(onSelect)}>Select</button>}
+      <hr />
+      <button className={allBlocked ? undefined : "danger"} onClick={run(() => onBlock(!allBlocked))}>
+        {allBlocked ? "Take off the blacklist" : "⛔ Blacklist (never download)"}
+      </button>
+    </div>,
+    document.body,
   );
 }

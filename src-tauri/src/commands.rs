@@ -2104,7 +2104,11 @@ pub async fn booru_browse(core: S<'_>, search: String, booru: Option<String>, cu
 pub async fn queue_booru_browse(core: S<'_>, search: String, posts: Vec<crate::boorus::BooruPost>) -> Result<crate::boorus::BooruQueued> {
     let posts: Vec<_> = posts
         .into_iter()
-        .filter(|p| p.file_url.as_deref().is_some_and(crate::boorus::Booru::is_booru_host))
+        .filter(|p| match p.file_url.as_deref() {
+            Some(u) => crate::boorus::Booru::is_booru_host(u),
+            // Rule34.us: the file is read from the post page when it downloads.
+            None => crate::boorus::fetch_before_download(p.booru),
+        })
         .collect();
     core.queue_booru_browse(&search, &posts)
 }
@@ -2147,7 +2151,11 @@ pub async fn queue_booru_posts(
 ) -> Result<crate::boorus::BooruQueued> {
     let posts: Vec<_> = posts
         .into_iter()
-        .filter(|p| p.file_url.as_deref().is_some_and(crate::boorus::Booru::is_booru_host))
+        .filter(|p| match p.file_url.as_deref() {
+            Some(u) => crate::boorus::Booru::is_booru_host(u),
+            // Rule34.us: the file is read from the post page when it downloads.
+            None => crate::boorus::fetch_before_download(p.booru),
+        })
         .collect();
     core.queue_booru_posts(site(&site_id)?, &service, &creator_id, &creator_name, &posts, 1)
 }

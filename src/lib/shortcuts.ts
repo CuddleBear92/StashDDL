@@ -36,6 +36,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "viewer.details", group: "Media viewer", label: "File details", default: "I", input: "key" },
   { id: "viewer.version", group: "Media viewer", label: "Other version of the file", default: "V", input: "key" },
   { id: "viewer.delete", group: "Media viewer", label: "Delete the file from disk", default: "Delete", input: "key" },
+  { id: "viewer.download", group: "Media viewer", label: "Download the file (booru posts)", default: "Enter", input: "key" },
   { id: "viewer.close", group: "Media viewer", label: "Close (leaves full screen first)", default: "Escape", input: "key" },
   { id: "viewer.close2", group: "Media viewer", label: "Close", default: "Backspace", input: "key" },
 ];

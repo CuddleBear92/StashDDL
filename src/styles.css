@@ -1011,6 +1011,8 @@ video.kept-version {
 .booru-card.downloaded { border-color: color-mix(in srgb, var(--ok, #22c55e) 60%, var(--line)); }
 .booru-card.blocked .post-cover { opacity: .35; }
 .booru-card-actions { margin-left: auto; display: flex; gap: 2px; }
+.booru-card.selected { outline: 3px solid var(--accent); outline-offset: 1px; }
+.booru-selection { position: sticky; top: 0; z-index: 5; background: var(--bg); gap: 8px; align-items: center; padding: 6px 0; }
 .booru-card-actions .btn { padding: 0 6px; }
 .booru-more {
   height: 30px; min-width: 30px; padding: 0 6px; border-radius: 15px; align-self: center;
@@ -1036,3 +1038,12 @@ video.kept-version {
 .booru-mini.synced { background: var(--accent); }
 .booru-mini img { width: 18px; height: 18px; border-radius: 50%; background: var(--bg); }
 .follow-row .site-chip .svc { font-size: 10px; margin-left: 2px; }
+
+/* Accounts page: booru logins. */
+.booru-logins { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 6px 18px; }
+.booru-login { align-items: center; min-width: 0; padding: 4px 0; }
+.booru-login-icon { width: 16px; height: 16px; }
+.status-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--line); }
+.status-dot.ok { background: #22c55e; }
+.status-dot.err { background: #ef4444; }
+.status-dot.wait { background: #eab308; }

@@ -1,3 +1,4 @@
+import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FileBooruTags } from "./BooruTags";
@@ -62,6 +63,10 @@ interface Props {
   upcoming?: ViewerItem[];
   /** Show the other version of the file at this index (V). */
   onOtherVersion?: (index: number) => void;
+  /** More buttons for the file shown (e.g. download a booru post). */
+  actions?: (index: number) => React.ReactNode;
+  /** Download the file at this index (the download shortcut, Enter). */
+  onDownload?: (index: number) => void;
 }
 
 /** Files loaded ahead of the one shown: pictures and videos. */
@@ -99,7 +104,7 @@ async function setFullscreen(on: boolean) {
 const NO_ZOOM = { s: 1, x: 0, y: 0 };
 
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
-export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted, upcoming, onOtherVersion }: Props) {
+export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted, upcoming, onOtherVersion, actions, onDownload }: Props) {
   const f = items[index];
   const open = !!f;
   // Card videos behind the viewer pause so the open file plays smoothly.
@@ -341,6 +346,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
       if (isKey(e, keys["viewer.version"]) && f?.version && onOtherVersion) return act(flipVersion);
       if (isKey(e, keys["viewer.details"]) && (f?.details || f?.hashes)) return act(() => setShowInfo(!showInfo));
       if (isKey(e, keys["viewer.fullscreen"])) return act(toggleFull);
+      if (isKey(e, keys["viewer.download"]) && onDownload) return e.repeat ? undefined : act(() => onDownload(index));
       if (isKey(e, keys["viewer.delete"]) && canDelete) return e.repeat ? undefined : act(() => void remove());
       if (f?.kind === "image") {
         if (isKey(e, keys["viewer.zoomIn"])) return act(() => zoomBy(1.25));
@@ -485,6 +491,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         <button disabled={!next} onClick={() => next?.()}>
           {atEnd && onNextPost ? "Older post ›" : "Next ›"}
         </button>
+        {actions?.(index)}
         {f.localId != null && <button onClick={() => api.openLocalFile(f.localId!)}>Open</button>}
         {f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
         {canDelete && (

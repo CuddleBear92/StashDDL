@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, type BooruKey, type BooruListed } from "../lib/api";
 import { useUrlState } from "../lib/urlState";
-import { BooruPostGrid, toldQueued, useBoorus } from "../components/Boorus";
+import { BooruPostGrid, canQueueBooru, toldQueued, useBoorus } from "../components/Boorus";
 import { notify } from "../components/Toasts";
 
 /**
@@ -31,7 +31,7 @@ export function BoorusPage() {
     mutationFn: () =>
       api.queueBooruBrowse(
         q,
-        listed.filter((p) => !p.downloaded && !p.queued && !p.blocked && !p.tagBlocked && p.fileUrl),
+        listed.filter(canQueueBooru),
       ),
     onSuccess: (r) => {
       toldQueued(r, only ? label(only as BooruKey) : "the boorus");
@@ -97,7 +97,7 @@ export function BoorusPage() {
         </div>
       )}
       {q.trim() && (
-        <BooruPostGrid postsKey={postsKey} posts={posts} queue={(p) => api.queueBooruBrowse(q, [p])} />
+        <BooruPostGrid postsKey={postsKey} posts={posts} queue={(ps) => api.queueBooruBrowse(q, ps)} />
       )}
     </div>
   );
