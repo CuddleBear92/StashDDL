@@ -420,6 +420,9 @@ export function CreatorPage() {
       </div>
       {creator.isError && <div className="error">{String(creator.error)}</div>}
 
+      {showBooruTags && (
+        <CreatorBooruTagsPanel service={service} creatorId={creatorId} onClose={() => setShowBooruTags(false)} />
+      )}
       {booruAll ? (
         <MergedBooruGallery site={site} service={service} creatorId={creatorId} creatorName={c?.name || creatorId} rows={boorus.rows} />
       ) : booruRow ? (
@@ -536,9 +539,6 @@ export function CreatorPage() {
       </div>
 
       {showFilter && <FileFilterPanel site={site} service={service} creatorId={creatorId} onClose={() => setShowFilter(false)} />}
-      {showBooruTags && (
-        <CreatorBooruTagsPanel service={service} creatorId={creatorId} onClose={() => setShowBooruTags(false)} />
-      )}
       {showTags && <TagRulesPanel site={site} service={service} creatorId={creatorId} onClose={() => setShowTags(false)} />}
       {showVersions && (
         <VersionsPanel
