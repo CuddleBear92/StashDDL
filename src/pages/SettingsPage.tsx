@@ -1,5 +1,5 @@
 import { TagRulesPanel } from "../components/TagRulesPanel";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -48,18 +48,99 @@ function storedTab(): Tab {
   }
 }
 
-/** The groups of settings; one shows at a time. */
-function SettingsNav({ tab, onTab }: { tab: Tab; onTab: (t: Tab) => void }) {
+/** The groups of settings; one shows at a time, or every group's matches
+ *  while searching. */
+function SettingsNav({
+  tab,
+  onTab,
+  query,
+  onQuery,
+  hits,
+}: {
+  tab: Tab;
+  onTab: (t: Tab) => void;
+  query: string;
+  onQuery: (q: string) => void;
+  hits: Partial<Record<Tab, number>> | null;
+}) {
+  const searching = !!query.trim();
   return (
     <nav className="settings-nav">
-      {TABS.map((t) => (
-        <button key={t.id} className={`settings-nav-item${tab === t.id ? " active" : ""}`} onClick={() => onTab(t.id)}>
-          {"icon" in t && <img src={t.icon} alt="" className="settings-nav-icon" />}
-          {t.label}
-        </button>
-      ))}
+      <input
+        className="settings-search"
+        type="search"
+        placeholder="Search settings…"
+        value={query}
+        onChange={(e) => onQuery(e.target.value)}
+        onKeyDown={(e) => e.key === "Escape" && query && (e.stopPropagation(), onQuery(""))}
+      />
+      {TABS.map((t) => {
+        const n = searching ? (hits?.[t.id] ?? 0) : null;
+        return (
+          <button
+            key={t.id}
+            className={`settings-nav-item${!searching && tab === t.id ? " active" : ""}${n === 0 ? " no-hits" : ""}`}
+            onClick={() => {
+              onQuery("");
+              onTab(t.id);
+            }}
+            title={searching ? "Show this whole group (clears the search)" : undefined}
+          >
+            {"icon" in t && <img src={t.icon} alt="" className="settings-nav-icon" />}
+            <span className="grow">{t.label}</span>
+            {n != null && n > 0 && <span className="settings-nav-hits">{n}</span>}
+          </button>
+        );
+      })}
     </nav>
   );
+}
+
+/** One group of settings; while searching, under its name. */
+function SettingsGroup({ id, searching, children }: { id: Tab; searching: boolean; children: React.ReactNode }) {
+  return (
+    <div className="settings-group" data-group={id}>
+      {searching && <div className="settings-group-title">{TABS.find((t) => t.id === id)?.label}</div>}
+      {children}
+    </div>
+  );
+}
+
+/** Hide the cards in `pane` that don't mention every word of `query`, and
+ *  mark the rows that do. Returns the matching cards per group. */
+function filterSettings(pane: HTMLElement, query: string): Partial<Record<Tab, number>> {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const has = (text: string) => words.every((w) => text.includes(w));
+  const textOf = (el: Element) => {
+    let t = el.textContent ?? "";
+    el.querySelectorAll("input, textarea").forEach((i) => {
+      t += " " + ((i as HTMLInputElement).placeholder ?? "") + " " + (i.getAttribute("title") ?? "");
+    });
+    el.querySelectorAll("[title]").forEach((i) => (t += " " + i.getAttribute("title")));
+    return t.toLowerCase();
+  };
+  const hits: Partial<Record<Tab, number>> = {};
+  pane.querySelectorAll<HTMLElement>(".settings-group").forEach((g) => {
+    let n = 0;
+    g.querySelectorAll<HTMLElement>(":scope > .card, :scope > section").forEach((card) => {
+      card.querySelectorAll(".search-hit").forEach((el) => el.classList.remove("search-hit"));
+      const show = !words.length || has(textOf(card));
+      card.classList.toggle("search-miss", !show);
+      if (!show || !words.length) return;
+      n++;
+      // The rows that match, unless the card's own title does.
+      const title = card.querySelector("h2");
+      if (title && has(textOf(title))) return;
+      card.querySelectorAll("label, p, .row, tr, li").forEach((el) => {
+        if (el.querySelector(".search-hit")) return;
+        if (has(textOf(el)) && !Array.from(el.querySelectorAll("label, p, .row, tr, li")).some((c) => has(textOf(c))))
+          el.classList.add("search-hit");
+      });
+    });
+    g.classList.toggle("search-miss", !!words.length && n === 0);
+    hits[g.dataset.group as Tab] = n;
+  });
+  return hits;
 }
 
 export function SettingsPage() {
@@ -82,6 +163,18 @@ export function SettingsPage() {
     const t = tabFromHash(location.hash);
     if (t) setTab(t);
   }, [location.hash]);
+  const [query, setQuery] = useState("");
+  const searching = !!query.trim();
+  const show = (t: Tab) => searching || tab === t;
+  const paneRef = useRef<HTMLDivElement>(null);
+  const [hits, setHits] = useState<Partial<Record<Tab, number>> | null>(null);
+  // After every render: cards load their data, so match again.
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
+    if (!pane) return;
+    const h = searching ? filterSettings(pane, query) : (filterSettings(pane, ""), null);
+    setHits((old) => (JSON.stringify(old) === JSON.stringify(h) ? old : h));
+  });
   const pickTab = (t: Tab) => {
     setTab(t);
     try {
@@ -248,10 +341,13 @@ export function SettingsPage() {
       {showLog && <LogOverlay onClose={() => setShowLog(false)} />}
 
       <div className="settings-layout">
-        <SettingsNav tab={tab} onTab={pickTab} />
-        <div className="settings-pane">
-          {tab === "library" && (
-            <>
+        <SettingsNav tab={tab} onTab={pickTab} query={query} onQuery={setQuery} hits={hits} />
+        <div className="settings-pane" ref={paneRef}>
+          {searching && hits && !Object.values(hits).some(Boolean) && (
+            <div className="card muted">No setting matches “{query.trim()}”.</div>
+          )}
+          {show("library") && (
+            <SettingsGroup id="library" searching={searching}>
             <section className="card">
               <h2>Download location</h2>
               <div className="row gap">
@@ -343,10 +439,10 @@ export function SettingsPage() {
                 Delete archives (zip, 7z, rar) after extracting them, to save space
               </label>
             </section>
-            </>
+            </SettingsGroup>
           )}
-          {tab === "downloading" && (
-            <>
+          {show("downloading") && (
+            <SettingsGroup id="downloading" searching={searching}>
             <section className="card">
               <h2>Downloads</h2>
               <label title="Files downloading at once from each server (a site's file servers, or a file host like MEGA): a slow one never holds up the others. A site's own limit under Sites can be lower.">
@@ -404,10 +500,10 @@ export function SettingsPage() {
             <SourcesCard s={s} set={set} />
 
             <UnsupportedHostsCard s={s} set={set} />
-            </>
+            </SettingsGroup>
           )}
-          {tab === "following" && (
-            <>
+          {show("following") && (
+            <SettingsGroup id="following" searching={searching}>
             <section className="card">
               <h2>Checking for new posts</h2>
               <label title="Each creator has its own last-checked time, so restarting or updating the app doesn't check them all again">
@@ -459,10 +555,10 @@ export function SettingsPage() {
               onFollow={(v) => set("followLinkedAccounts", v)}
               onMap={(v) => set("mapLinkedAccounts", v)}
             />
-            </>
+            </SettingsGroup>
           )}
-          {tab === "sites" && (
-            <>
+          {show("sites") && (
+            <SettingsGroup id="sites" searching={searching}>
             <SitesCard s={s} set={set} />
 
             <section className="card">
@@ -491,20 +587,20 @@ export function SettingsPage() {
               </label>
               {s.reportBroken && <ReportsPanel />}
             </section>
-            </>
+            </SettingsGroup>
           )}
-          {tab === "tags" && (
-            <>
+          {show("tags") && (
+            <SettingsGroup id="tags" searching={searching}>
             <TagRulesPanel />
-            </>
+            </SettingsGroup>
           )}
-          {tab === "hydrus" && (
-            <>
+          {show("hydrus") && (
+            <SettingsGroup id="hydrus" searching={searching}>
             <HydrusCard s={s} set={set} />
-            </>
+            </SettingsGroup>
           )}
-          {tab === "display" && (
-            <>
+          {show("display") && (
+            <SettingsGroup id="display" searching={searching}>
             <section className="card">
               <h2>Display</h2>
               <label>
@@ -540,10 +636,10 @@ export function SettingsPage() {
                 previews on post pages.
               </p>
             </section>
-            </>
+            </SettingsGroup>
           )}
-          {tab === "storage" && (
-            <>
+          {show("storage") && (
+            <SettingsGroup id="storage" searching={searching}>
             <section className="card">
               <h2>Storage</h2>
               {storage.data && (
@@ -650,10 +746,10 @@ export function SettingsPage() {
                 Clear cache
               </button>
             </section>
-            </>
+            </SettingsGroup>
           )}
-          {tab === "updates" && (
-            <>
+          {show("updates") && (
+            <SettingsGroup id="updates" searching={searching}>
             <section className="card">
               <h2>Updates</h2>
               <p className="muted small">StashDDL {version.data ? `v${version.data}` : ""}</p>
@@ -680,7 +776,7 @@ export function SettingsPage() {
                 GitHub page).
               </p>
             </section>
-            </>
+            </SettingsGroup>
           )}
         </div>
       </div>

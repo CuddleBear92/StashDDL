@@ -29,6 +29,7 @@ import { deletePostFiles } from "../components/PostMenu";
 import { refreshLibrary } from "../components/CreatorMenu";
 import { SourceIcon } from "../components/SourceIcon";
 import { PostSites } from "../components/CreatorSites";
+import { PostFileDetails } from "../components/FileDetails";
 
 
 /** The skip reason the backend gives files the user deleted by hand. */
@@ -256,6 +257,7 @@ export function PostPage() {
   usePageLink(info ? siteUrl(info, postPath(site, service, creatorId, postId)) : null);
   const nav = useNavigate();
   const [viewing, setViewing] = useState<number | null>(null);
+  const [showDetails, setShowDetails] = usePersistent("post-file-details", false);
   // An extracted archive's files, shown over the page.
   const [browsing, setBrowsing] = useState<{ id: number; name: string } | null>(null);
   // Shapes of large previews learned from the pictures themselves (when the
@@ -442,7 +444,7 @@ export function PostPage() {
   // Archives and other files the viewer can't show are passed over too
   // (clicking one opens it with its own app instead).
   const items: ViewerItem[] = ordered.map((g) => {
-    const it = viewerItem(g);
+    const it = { ...viewerItem(g), details: { post: { site, service, creatorId, postId }, file: g } };
     return g.version
       ? {
           ...it,
@@ -906,6 +908,15 @@ export function PostPage() {
                   Allow deleted files again ({deletedFiles})
                 </button>
               )}
+              {p.files.length > 0 && (
+                <button
+                  className={`btn ghost${showDetails ? " on" : ""}`}
+                  onClick={() => setShowDetails(!showDetails)}
+                  title="Hashes, sizes, dates, paths and download records of every file (I in the viewer)"
+                >
+                  {showDetails ? "Hide file details" : "File details"}
+                </button>
+              )}
               <PostHydrusPicker site={site} service={service} creatorId={creatorId} postId={postId} />
             </div>
           </header>
@@ -970,6 +981,21 @@ export function PostPage() {
                 {skippedGroups.map((g, i) => tile(g, wanted.length + i))}
               </div>
             </>
+          )}
+
+          {showDetails && ordered.length > 0 && (
+            <PostFileDetails
+              post={{ site, service, creatorId, postId }}
+              files={ordered}
+              onOpen={(i) => setViewing(i)}
+              thumb={(g) => (
+                <FileThumb
+                  f={thumbFile(g as FileGroup)}
+                  src={previewSrc(g as FileGroup)}
+                  still={g.local && !g.local.unreachable ? thumbSrc(g.local.id) : null}
+                />
+              )}
+            />
           )}
 
           {(p.passwords?.length ?? 0) > 0 && (

@@ -1962,3 +1962,19 @@ pub async fn open_log_folder(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>
         .open_path(dir.to_string_lossy(), None::<&str>)
         .map_err(|e| crate::error::Error::other(e.to_string()))
 }
+
+/// What StashDDL keeps about a post's files (library, download, disk, Hydrus).
+#[tauri::command]
+pub async fn file_details(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<Vec<crate::filedetails::FileDetails>> {
+    let core = core.inner().clone();
+    let site = site(&site_id)?;
+    tauri::async_runtime::spawn_blocking(move || core.file_details(site, &service, &creator_id, &post_id))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}

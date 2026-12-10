@@ -1,6 +1,7 @@
 mod accounts;
 mod allsites;
 mod archives;
+mod filedetails;
 mod logfile;
 mod autotags;
 mod ci;
@@ -283,6 +284,7 @@ pub fn run() {
             commands::preferred_site,
             commands::changelog,
             commands::log_text,
+            commands::file_details,
             commands::open_log_folder,
             commands::post_reports,
             commands::retry_post_reports,

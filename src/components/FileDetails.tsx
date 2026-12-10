@@ -1,0 +1,233 @@
+import type { ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { api, externalHost, type FileDetails, type LocalFile, type MediaFile, type SiteId } from "../lib/api";
+import { formatBytes, formatDateTime, formatDuration } from "../lib/media";
+import { notify } from "./Toasts";
+
+export interface PostKey {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+}
+
+/** One file as the post page knows it. */
+export interface DetailsFile {
+  file: MediaFile;
+  /** Every source of the file (site, file hosts), `file` first. */
+  sources: MediaFile[];
+  local?: LocalFile;
+  skipReason?: string;
+}
+
+/** The post's file details, read when asked for (and kept a while). */
+export function useFileDetails(post: PostKey | null | undefined, enabled = true) {
+  return useQuery({
+    queryKey: ["fileDetails", post?.site, post?.service, post?.creatorId, post?.postId],
+    queryFn: () => api.fileDetails({ siteId: post!.site, service: post!.service, creatorId: post!.creatorId }, post!.postId),
+    enabled: enabled && !!post,
+    staleTime: 30_000,
+  });
+}
+
+/** The details record for a file: by its own URL, any of its sources', or
+ *  (for a lower-quality stand-in) the original's. */
+export function detailsFor(list: FileDetails[] | undefined, f: DetailsFile): FileDetails | undefined {
+  if (!list) return undefined;
+  const urls = new Set(f.sources.map((s) => s.url).concat(f.file.url));
+  return (
+    list.find((d) => f.local && d.library?.id === f.local.id) ??
+    list.find((d) => urls.has(d.url)) ??
+    list.find((d) => d.library?.originalUrl && urls.has(d.library.originalUrl))
+  );
+}
+
+const copy = (v: string, what: string) =>
+  navigator.clipboard.writeText(v).then(
+    () => notify(`${what} copied`),
+    (e) => notify(String(e), "err"),
+  );
+
+/** A value that copies itself when clicked. */
+function Copyable({ value, what, mono = true }: { value: string; what: string; mono?: boolean }) {
+  return (
+    <span className={`fd-copy${mono ? " mono" : ""}`} title={`Click to copy the ${what.toLowerCase()}`} onClick={() => void copy(value, what)}>
+      {value}
+    </span>
+  );
+}
+
+const time = (ts: number | null | undefined) => (ts ? formatDateTime(ts) : null);
+const dims = (w?: number | null, h?: number | null) => (w && h ? `${w}×${h}` : null);
+
+function statusOf(f: DetailsFile, d?: FileDetails): { text: string; tone: "ok" | "warn" | "err" | "" } {
+  if (d?.library) {
+    if (d.library.missingAt) return { text: `Gone from disk (noticed ${formatDateTime(d.library.missingAt)})`, tone: "err" };
+    if (f.local?.hydrusOnly) return { text: "Only in Hydrus", tone: "ok" };
+    return { text: d.library.quality ? `Downloaded (lower quality: ${d.library.quality})` : "Downloaded", tone: d.library.quality ? "warn" : "ok" };
+  }
+  const dl = d?.download;
+  if (dl) {
+    if (dl.status === "failed") return { text: `Failed after ${dl.attempts} tr${dl.attempts === 1 ? "y" : "ies"}`, tone: "err" };
+    if (dl.status === "active")
+      return { text: `Downloading${dl.totalBytes ? ` (${Math.round((dl.doneBytes / dl.totalBytes) * 100)}%)` : ""}`, tone: "" };
+    return { text: dl.status[0].toUpperCase() + dl.status.slice(1), tone: "" };
+  }
+  if (f.skipReason) return { text: `Skipped: ${f.skipReason}`, tone: "warn" };
+  return { text: "Not downloaded", tone: "" };
+}
+
+/** Label and value rows for one file. Rows without a value are left out. */
+export function FileDetailRows({ f, d, loading }: { f: DetailsFile; d?: FileDetails; loading?: boolean }) {
+  const site = f.file;
+  const lib = d?.library ?? null;
+  const dl = d?.download ?? null;
+  const disk = d?.disk ?? null;
+  const st = statusOf(f, d);
+  const siteSha = f.sources.map((s) => s.sha256).find(Boolean) ?? null;
+  const localSha = lib?.sha256 ?? f.local?.sha256 ?? null;
+  const shaMatch = siteSha && localSha ? siteSha.toLowerCase() === localSha.toLowerCase() : null;
+  const md5 = lib?.md5 ?? f.sources.map((s) => s.md5).find(Boolean) ?? null;
+  const uploaded = lib?.uploaded ?? f.sources.map((s) => s.uploaded).find(Boolean) ?? null;
+  const siteSize = f.sources.map((s) => s.size).find((n) => n != null) ?? null;
+  const fileSize = disk?.size ?? lib?.size ?? null;
+
+  const rows: [string, ReactNode][] = [];
+  const add = (label: string, v: ReactNode) => {
+    if (v != null && v !== false && v !== "") rows.push([label, v]);
+  };
+  add("Status", <span className={st.tone ? `fd-${st.tone}` : undefined}>{st.text}</span>);
+  add("Name", <Copyable value={site.name} what="Name" mono={false} />);
+  if (lib && lib.name !== site.name) add("Saved as", <Copyable value={lib.name} what="File name" mono={false} />);
+  add("Kind", site.kind);
+  add(
+    "Size",
+    siteSize != null || fileSize != null ? (
+      <>
+        {siteSize != null && <span title="What the site says">{formatBytes(siteSize)}</span>}
+        {fileSize != null && (siteSize == null || fileSize !== siteSize) && (
+          <span className={siteSize != null && lib && !lib.quality ? "fd-warn" : undefined} title="The file on disk">
+            {siteSize != null ? " · on disk " : ""}
+            {formatBytes(fileSize)}
+          </span>
+        )}
+        <span className="muted"> ({(fileSize ?? siteSize)!.toLocaleString()} bytes)</span>
+      </>
+    ) : null,
+  );
+  const siteDims = dims(site.width, site.height);
+  const fileDims = dims(lib?.width, lib?.height);
+  add("Dimensions", siteDims || fileDims ? [siteDims, fileDims && fileDims !== siteDims ? `file ${fileDims}` : null].filter(Boolean).join(" · ") : null);
+  add("Duration", formatDuration(lib?.durationMs ?? site.durationMs));
+  add(
+    "SHA-256",
+    siteSha || localSha ? (
+      <span className="fd-hashes">
+        {localSha && <Copyable value={localSha} what="SHA-256" />}
+        {siteSha && (!localSha || shaMatch === false) && (
+          <span>
+            <span className="muted">site: </span>
+            <Copyable value={siteSha} what="Site's SHA-256" />
+          </span>
+        )}
+        {shaMatch === true && <span className="fd-ok small">matches the site's</span>}
+        {shaMatch === false && <span className="fd-err small">differs from the site's</span>}
+        {!localSha && <span className="muted small">(the site's)</span>}
+      </span>
+    ) : null,
+  );
+  add("MD5", md5 && <Copyable value={md5} what="MD5" />);
+  add("Uploaded", time(uploaded));
+  add("Downloaded", time(lib?.completedAt));
+  add("File modified", time(disk?.exists ? disk.modified : null));
+  add("File created", time(disk?.exists ? disk.created : null));
+  add("Last checked", time(lib?.checkedAt));
+  add(
+    f.sources.length > 1 ? "Sources" : "Source",
+    <span className="fd-list">
+      {f.sources.map((s) => (
+        <span key={s.url} className="fd-url">
+          <span className="badge">{externalHost(s.url) ?? "site"}</span>
+          <Copyable value={s.url} what="URL" />
+          <button className="link small" onClick={() => void openUrl(s.url)} title="Open in the browser">
+            ↗
+          </button>
+        </span>
+      ))}
+    </span>,
+  );
+  if (lib?.originalUrl) add("Original", <Copyable value={lib.originalUrl} what="Original's URL" />);
+  const path = disk?.path ?? lib?.dest ?? f.local?.dest;
+  add(
+    "Path",
+    path ? (
+      <span className="fd-url">
+        <Copyable value={path} what="Path" />
+        {disk?.exists === false ? (
+          <span className="fd-err small">not on disk</span>
+        ) : (
+          <button className="link small" onClick={() => void revealItemInDir(path)} title="Show in its folder">
+            📂
+          </button>
+        )}
+      </span>
+    ) : null,
+  );
+  add("Extracted to", lib?.extractedTo && lib.extractedTo !== lib.dest && <Copyable value={lib.extractedTo} what="Folder" />);
+  add("Earlier version", lib?.revision && <span className="mono">{lib.revision}</span>);
+  add("Hydrus", d?.hydrus.length ? d.hydrus.join(", ") : f.local?.inHydrus ? "yes" : null);
+  add("Hydrus note", f.local?.hydrusNote);
+  if (dl) {
+    add(
+      "Download",
+      <span>
+        {dl.status} · {dl.attempts} attempt{dl.attempts === 1 ? "" : "s"} · queued {formatDateTime(dl.createdAt)} · last change{" "}
+        {formatDateTime(dl.updatedAt)}
+        {dl.status !== "done" && dl.nextAttemptAt * 1000 > Date.now() ? ` · next try ${formatDateTime(dl.nextAttemptAt)}` : ""}
+      </span>,
+    );
+    add("Error", dl.error && <span className="fd-err">{dl.error}</span>);
+  }
+
+  return (
+    <dl className="fd-rows">
+      {rows.map(([k, v]) => (
+        <div key={k} className="fd-row">
+          <dt>{k}</dt>
+          <dd>{v}</dd>
+        </div>
+      ))}
+      {loading && <div className="muted small">Reading what's stored…</div>}
+    </dl>
+  );
+}
+
+/** Every file of a post with its details, in the post's order. */
+export function PostFileDetails({
+  post,
+  files,
+  thumb,
+  onOpen,
+}: {
+  post: PostKey;
+  files: DetailsFile[];
+  thumb: (f: DetailsFile) => ReactNode;
+  onOpen?: (i: number) => void;
+}) {
+  const q = useFileDetails(post);
+  return (
+    <div className="card fd-post">
+      {q.isError && <div className="err small">{String(q.error)}</div>}
+      {files.map((f, i) => (
+        <div key={f.file.url} className="fd-file">
+          <button className="fd-thumb" onClick={() => onOpen?.(i)} title="Open in the viewer">
+            {thumb(f)}
+            <span className="fd-index">{i + 1}</span>
+          </button>
+          <FileDetailRows f={f} d={detailsFor(q.data, f)} loading={q.isLoading} />
+        </div>
+      ))}
+    </div>
+  );
+}

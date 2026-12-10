@@ -9,6 +9,8 @@ import { notify } from "./Toasts";
 import { ask } from "../lib/ask";
 import { remote } from "../lib/media";
 import { holdLoopVideos } from "./LoopVideo";
+import { FileDetailRows, detailsFor, useFileDetails, type DetailsFile, type PostKey } from "./FileDetails";
+import { usePersistent } from "../lib/usePersistent";
 
 export interface ViewerItem {
   /** What the player loads: a media:// URL for local files, else the remote URL. */
@@ -35,6 +37,8 @@ export interface ViewerItem {
   version?: { labels: [string, string]; showingOther: boolean };
   /** The post it's in (a remote file): another site's copy is used if it won't load. */
   origin?: { site: SiteId; service: string; creatorId: string; postId: string; sha256?: string | null };
+  /** For the details panel (I): the post and the file as the page knows it. */
+  details?: { post: PostKey; file: DetailsFile };
 }
 
 interface Props {
@@ -97,6 +101,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
     onClose();
   };
   const [isFull, setIsFull] = useState(fullscreen);
+  const [showInfo, setShowInfo] = usePersistent("viewer-details", false);
   const toggleFull = () => {
     const on = !fullscreen;
     void setFullscreen(on).then(() => setIsFull(fullscreen));
@@ -257,6 +262,13 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         flipVersion();
         return;
       }
+      if ((e.key === "i" || e.key === "I") && f?.details && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const t = e.target as HTMLElement | null;
+        if (t && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
+        e.preventDefault();
+        setShowInfo(!showInfo);
+        return;
+      }
       if ((e.key === "f" || e.key === "F") && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const t = e.target as HTMLElement | null;
         if (t && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
@@ -347,6 +359,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           ),
         )}
       </div>
+      {showInfo && f.details && <ViewerDetails item={f.details} index={index} count={items.length} />}
       <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
         <button disabled={!prev} onClick={() => prev?.()}>
           {atStart && onPrevPost ? "‹ Newer post" : "‹ Prev"}
@@ -396,12 +409,32 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
             Delete
           </button>
         )}
+        {f.details && (
+          <button className={showInfo ? "on" : undefined} onClick={() => setShowInfo(!showInfo)} title="File details: hashes, sizes, dates, paths (I)">
+            ⓘ Details
+          </button>
+        )}
         <button onClick={toggleFull} title="Full screen (F); ← → keep moving between files and posts">
           {isFull ? "Exit full screen" : "Full screen"}
         </button>
         <button onClick={close}>Close</button>
       </div>
     </div>
+  );
+}
+
+/** The shown file's details, over the right side of the viewer. */
+function ViewerDetails({ item, index, count }: { item: NonNullable<ViewerItem["details"]>; index: number; count: number }) {
+  const q = useFileDetails(item.post);
+  return (
+    <aside className="viewer-details" onClick={(e) => e.stopPropagation()}>
+      <div className="viewer-details-head">
+        <b>File {index + 1} of {count}</b>
+        <span className="muted small">← → for the others · I hides this</span>
+      </div>
+      {q.isError && <div className="err small">{String(q.error)}</div>}
+      <FileDetailRows f={item.file} d={detailsFor(q.data, item.file)} loading={q.isLoading} />
+    </aside>
   );
 }
 

@@ -51,6 +51,10 @@ export interface MediaFile {
   width: number | null;
   height: number | null;
   durationMs: number | null;
+  /** The file's MD5, when the host gives one. */
+  md5?: string | null;
+  /** When a file host says it was uploaded (unix seconds). */
+  uploaded?: number | null;
   /** Lower-quality versions, best first (cum.st video variants). */
   alternates?: { url: string; label: string; size: number | null }[];
 }
@@ -120,6 +124,44 @@ export interface TagPreviewPost {
   published: number;
   tags: AutoTags;
   fileNames: Record<string, string>;
+}
+
+/** What StashDDL keeps about one of a post's files (File details). */
+export interface FileDetails {
+  url: string;
+  library: {
+    id: number;
+    dest: string;
+    name: string;
+    sha256: string | null;
+    md5: string | null;
+    size: number | null;
+    completedAt: number;
+    uploaded: number | null;
+    quality: string | null;
+    originalUrl: string | null;
+    extractedTo: string | null;
+    revision: string | null;
+    missingAt: number | null;
+    width: number | null;
+    height: number | null;
+    durationMs: number | null;
+    checkedAt: number | null;
+  } | null;
+  download: {
+    id: number;
+    status: string;
+    error: string | null;
+    attempts: number;
+    totalBytes: number | null;
+    doneBytes: number;
+    createdAt: number;
+    updatedAt: number;
+    nextAttemptAt: number;
+  } | null;
+  disk: { path: string; exists: boolean; size: number | null; modified: number | null; created: number | null } | null;
+  /** Hydrus clients that have it. */
+  hydrus: string[];
 }
 
 /** Today's log file (or its last 2 MB). */
@@ -1386,6 +1428,7 @@ export const api = {
   creatorCopies: (r: Ref) => invoke<[SiteId, string][]>("creator_copies", r),
   /** The site a creator's files come from first (null: the sites' order). */
   changelog: (page: number) => invoke<Release[]>("changelog", { page }),
+  fileDetails: (r: Ref, postId: string) => invoke<FileDetails[]>("file_details", { ...r, postId }),
   logText: (full: boolean) => invoke<LogText>("log_text", { full }),
   openLogFolder: () => invoke<void>("open_log_folder"),
   postReports: () => invoke<PostReport[]>("post_reports"),
