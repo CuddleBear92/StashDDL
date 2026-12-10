@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use std::sync::LazyLock as Lazy;
 use parking_lot::Mutex;
-use r2d2_sqlite::rusqlite::params;
+use r2d2_sqlite::rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -845,6 +845,23 @@ pub struct CreatorBooru {
     /// The booru's search page.
     pub url: Option<String>,
     pub checked_at: i64,
+    /// How much of the search is downloaded (from the posts listed so far).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<BooruProgress>,
+}
+
+/// How much of a creator's booru search is downloaded.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooruProgress {
+    /// Listed posts whose file is on disk (by MD5 or SHA-256).
+    pub have: i64,
+    /// Listed posts that can be downloaded: with a file (not taken down,
+    /// deleted or above the account's level) and not blacklisted.
+    pub downloadable: i64,
+    /// Every post of the search has been listed (else the counts are of the
+    /// posts seen so far, and `count` is the better total).
+    pub indexed: bool,
 }
 
 /// A page of a booru's search.
@@ -882,6 +899,9 @@ pub struct BooruListed {
     pub queued: bool,
     /// On the blacklist: never downloaded.
     pub blocked: bool,
+    /// A site's post has the same file (its title and a way to open it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_post: Option<SitePostRef>,
 }
 
 /// Posts per page of a booru's search.
@@ -1089,24 +1109,77 @@ impl Core {
             .flatten()
             .filter_map(|(k, search, source, count, checked_at)| {
                 let b = Booru::parse(&k)?;
-                Some((b, CreatorBooru { booru: b, url: search.as_deref().map(|q| b.search_url(q)), search, source, count, checked_at }))
+                Some((b, CreatorBooru { booru: b, url: search.as_deref().map(|q| b.search_url(q)), search, source, count, checked_at, progress: None }))
             })
             .collect();
         Ok(rows)
     }
 
     fn save_creator_booru(&self, service: &str, creator_id: &str, r: &CreatorBooru) -> Result<()> {
-        self.db.conn()?.execute(
-            "INSERT OR REPLACE INTO booru_creators (service, creator_id, booru, search, source, count, checked_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![service, creator_id, r.booru.key(), r.search, r.source, r.count, r.checked_at],
+        let conn = self.db.conn()?;
+        let old: Option<(Option<String>, Option<i64>)> = conn
+            .query_row(
+                "SELECT search, indexed_at FROM booru_creators WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
+                params![service, creator_id, r.booru.key()],
+                |x| Ok((x.get(0)?, x.get(1)?)),
+            )
+            .optional()?;
+        // Another search finds other posts: list them again.
+        let indexed_at = match old {
+            Some((search, at)) if search == r.search => at,
+            Some(_) => {
+                conn.execute(
+                    "DELETE FROM booru_creator_posts WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
+                    params![service, creator_id, r.booru.key()],
+                )?;
+                None
+            }
+            None => None,
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO booru_creators (service, creator_id, booru, search, source, count, checked_at, indexed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![service, creator_id, r.booru.key(), r.search, r.source, r.count, r.checked_at, indexed_at],
         )?;
         Ok(())
+    }
+
+    /// Per booru, how much of the creator's listed posts is downloaded.
+    fn creator_booru_progress(&self, service: &str, creator_id: &str) -> Result<HashMap<Booru, BooruProgress>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT c.booru, c.indexed_at IS NOT NULL,
+               (SELECT COUNT(*) FROM booru_creator_posts cp JOIN booru_posts p ON p.booru = cp.booru AND p.post_id = cp.post_id
+                WHERE cp.service = c.service AND cp.creator_id = c.creator_id AND cp.booru = c.booru
+                  AND p.file_url IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM booru_blocked x WHERE x.booru = p.booru AND x.post_id = p.post_id)),
+               (SELECT COUNT(*) FROM booru_creator_posts cp JOIN booru_posts p ON p.booru = cp.booru AND p.post_id = cp.post_id
+                WHERE cp.service = c.service AND cp.creator_id = c.creator_id AND cp.booru = c.booru
+                  AND EXISTS (SELECT 1 FROM library_files l WHERE l.missing_at IS NULL
+                              AND (l.md5 = p.md5 OR (p.sha256 IS NOT NULL AND l.sha256 = p.sha256))))
+             FROM booru_creators c WHERE c.service = ?1 AND c.creator_id = ?2",
+        )?;
+        let rows = st
+            .query_map(params![service, creator_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+            })?
+            .flatten()
+            .filter_map(|(k, indexed, downloadable, have)| {
+                Some((Booru::parse(&k)?, BooruProgress { have, downloadable: downloadable.max(have), indexed }))
+            })
+            .collect();
+        Ok(rows)
     }
 
     /// The creator on each booru that's on, as last checked.
     pub fn creator_boorus(&self, service: &str, creator_id: &str) -> Result<Vec<CreatorBooru>> {
         let mut rows = self.creator_booru_rows(service, creator_id)?;
+        let mut progress = self.creator_booru_progress(service, creator_id)?;
+        for (b, r) in rows.iter_mut() {
+            if r.search.is_some() {
+                r.progress = progress.remove(b);
+            }
+        }
         Ok(self
             .settings()
             .boorus
@@ -1120,6 +1193,7 @@ impl Core {
                     count: None,
                     url: None,
                     checked_at: 0,
+                    progress: None,
                 })
             })
             .collect())
@@ -1217,6 +1291,7 @@ impl Core {
                     source: source.into(),
                     count,
                     checked_at: now(),
+                    progress: None,
                 };
                 self.save_creator_booru(service, creator_id, &row)
             }
@@ -1243,7 +1318,7 @@ impl Core {
             Some(q) => self.save_creator_booru(
                 service,
                 creator_id,
-                &CreatorBooru { booru: b, url: None, search: Some(q), source: "user".into(), count: None, checked_at: 0 },
+                &CreatorBooru { booru: b, url: None, search: Some(q), source: "user".into(), count: None, checked_at: 0, progress: None },
             )?,
             None => {
                 self.db.conn()?.execute(
@@ -1289,6 +1364,7 @@ impl Core {
         let acct = self.settings().boorus.account(b);
         let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
         let conn = self.db.conn()?;
+        index_posts(&conn, service, creator_id, b, &posts)?;
         let mut have = conn.prepare_cached(
             "SELECT id FROM library_files WHERE md5 = ?1 AND missing_at IS NULL AND extracted_to IS NULL
              ORDER BY id LIMIT 1",
@@ -1303,16 +1379,200 @@ impl Core {
                     .as_ref()
                     .and_then(|m| have.query_row([m.to_ascii_lowercase()], |r| r.get(0)).ok());
                 BooruListed {
-                downloaded: library_id.is_some(),
-                library_id,
-                queued: queued.exists([queue_post_id(&p)]).unwrap_or(false),
-                blocked: blocked.exists(params![b.key(), p.id]).unwrap_or(false),
-                post: p,
+                    downloaded: library_id.is_some(),
+                    library_id,
+                    queued: queued.exists([queue_post_id(&p)]).unwrap_or(false),
+                    blocked: blocked.exists(params![b.key(), p.id]).unwrap_or(false),
+                    site_post: site_post_for(&conn, p.md5.as_deref(), None),
+                    post: p,
                 }
             })
             .collect();
         Ok(BooruPage { items, next })
     }
+}
+
+// ---- The booru post index -------------------------------------------------
+
+/// Keep a booru post: its tags, links and file, keyed by the booru's post id
+/// and found by the file's MD5 (the booru's) or SHA-256 (once a copy is
+/// downloaded or matched). A post known only from Hydrus keeps the tags
+/// read from the booru.
+pub(crate) fn save_post(conn: &crate::db::Conn, p: &BooruPost, sha256: Option<&str>) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO booru_posts (booru, post_id, md5, url, tags, sources, file_url, width, height, via_hydrus, fetched_at,
+                                  sha256, hidden, preview_url, sample_url)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         ON CONFLICT(booru, post_id) DO UPDATE SET
+           md5 = COALESCE(excluded.md5, md5), url = excluded.url,
+           tags = CASE WHEN excluded.via_hydrus THEN tags ELSE excluded.tags END,
+           sources = CASE WHEN excluded.via_hydrus THEN sources ELSE excluded.sources END,
+           file_url = CASE WHEN excluded.via_hydrus THEN file_url ELSE excluded.file_url END,
+           width = COALESCE(excluded.width, width), height = COALESCE(excluded.height, height),
+           via_hydrus = via_hydrus AND excluded.via_hydrus, fetched_at = excluded.fetched_at,
+           sha256 = COALESCE(excluded.sha256, sha256),
+           hidden = CASE WHEN excluded.via_hydrus THEN hidden ELSE excluded.hidden END,
+           preview_url = COALESCE(excluded.preview_url, preview_url),
+           sample_url = COALESCE(excluded.sample_url, sample_url)",
+    )?
+    .execute(params![
+        p.booru.key(),
+        p.id,
+        p.md5.as_ref().map(|m| m.to_ascii_lowercase()),
+        p.url,
+        serde_json::to_string(&p.tags)?,
+        serde_json::to_string(&p.sources)?,
+        p.file_url,
+        p.width,
+        p.height,
+        p.via_hydrus,
+        now(),
+        sha256.map(|x| x.to_ascii_lowercase()),
+        p.hidden,
+        p.preview_url,
+        p.sample_url,
+    ])?;
+    Ok(())
+}
+
+/// Keep a page of a creator's booru search and note the posts as theirs.
+/// Returns the ids not noted before.
+fn index_posts(conn: &crate::db::Conn, service: &str, creator_id: &str, b: Booru, posts: &[BooruPost]) -> Result<Vec<String>> {
+    let mut link = conn.prepare_cached(
+        "INSERT OR IGNORE INTO booru_creator_posts (service, creator_id, booru, post_id, seen_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    let mut new = Vec::new();
+    for p in posts {
+        save_post(conn, p, None)?;
+        if link.execute(params![service, creator_id, b.key(), p.id, now()])? > 0 {
+            new.push(p.id.clone());
+        }
+    }
+    Ok(new)
+}
+
+/// A downloaded post of one of the sites (not a booru's) with the same file.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SitePostRef {
+    pub site: crate::sites::SiteId,
+    pub service: String,
+    pub creator_id: String,
+    pub post_id: String,
+    pub title: Option<String>,
+}
+
+/// The site post whose downloaded file is this one (by MD5 or SHA-256).
+fn site_post_for(conn: &crate::db::Conn, md5: Option<&str>, sha256: Option<&str>) -> Option<SitePostRef> {
+    if md5.is_none() && sha256.is_none() {
+        return None;
+    }
+    let mut st = conn
+        .prepare_cached(
+            "SELECT l.site, l.service, l.creator_id, l.post_id,
+                    COALESCE(NULLIF(p.title, ''), (SELECT d.post_title FROM downloads d WHERE d.dest = l.dest AND d.post_id = l.post_id LIMIT 1))
+             FROM library_files l
+             LEFT JOIN posts p ON p.site = l.site AND p.service = l.service AND p.creator_id = l.creator_id AND p.id = l.post_id
+             WHERE l.missing_at IS NULL AND l.post_id NOT LIKE 'booru-%'
+               AND ((?1 IS NOT NULL AND l.md5 = ?1) OR (?2 IS NOT NULL AND l.sha256 = ?2))
+             ORDER BY l.id LIMIT 1",
+        )
+        .ok()?;
+    st.query_row(
+        params![md5.map(|m| m.to_ascii_lowercase()), sha256.map(|m| m.to_ascii_lowercase())],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+            ))
+        },
+    )
+    .ok()
+    .and_then(|(site, service, creator_id, post_id, title)| {
+        Some(SitePostRef { site: crate::sites::SiteId::parse(&site).ok()?, service, creator_id, post_id, title })
+    })
+}
+
+/// A booru download as the Downloaded page shows it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooruCard {
+    pub booru: Booru,
+    pub post_id: String,
+    /// The post's page on the booru.
+    pub url: String,
+    /// The downloaded file (its thumbnail and the file itself).
+    pub library_id: Option<i64>,
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_post: Option<SitePostRef>,
+}
+
+/// The booru download behind a library post id ("booru-<booru>-<id>"), with
+/// the title and tags to show: a site post with the same file lends its
+/// title.
+pub fn booru_card(
+    conn: &crate::db::Conn,
+    site: crate::sites::SiteId,
+    service: &str,
+    creator_id: &str,
+    post_id: &str,
+) -> Option<(BooruCard, String, Vec<String>)> {
+    let (b, id) = parse_queue_post_id(post_id)?;
+    let file: Option<(i64, String, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT id, name, md5, sha256 FROM library_files
+             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND missing_at IS NULL
+             ORDER BY id LIMIT 1",
+            params![site.as_str(), service, creator_id, post_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let indexed: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT url, tags, md5, sha256 FROM booru_posts WHERE booru = ?1 AND post_id = ?2",
+            params![b.key(), id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let md5 = file.as_ref().and_then(|f| f.2.clone()).or_else(|| indexed.as_ref().and_then(|i| i.2.clone()));
+    let sha = file.as_ref().and_then(|f| f.3.clone()).or_else(|| indexed.as_ref().and_then(|i| i.3.clone()));
+    let site_post = site_post_for(conn, md5.as_deref(), sha.as_deref());
+    let tags: Vec<String> = indexed
+        .as_ref()
+        .and_then(|i| i.1.as_deref())
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or_default();
+    let title = site_post
+        .as_ref()
+        .and_then(|s| s.title.clone())
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| format!("{} #{id}", b.label()));
+    Some((
+        BooruCard {
+            booru: b,
+            url: indexed.and_then(|i| i.0).unwrap_or_else(|| b.post_url(&id)),
+            post_id: id,
+            library_id: file.as_ref().map(|f| f.0),
+            name: file.map(|f| f.1),
+            site_post,
+        },
+        title,
+        tags,
+    ))
+}
+
+/// A booru download's queue post id → (booru, post id).
+pub fn parse_queue_post_id(post_id: &str) -> Option<(Booru, String)> {
+    let (key, id) = post_id.strip_prefix("booru-")?.rsplit_once('-')?;
+    Some((Booru::parse(key)?, id.to_string()))
 }
 
 /// The shared folder of booru files, under the download folder.
@@ -1471,32 +1731,7 @@ impl Core {
         creator_name: &str,
         b: Booru,
     ) -> Result<BooruQueued> {
-        let Some(search) = self.creator_booru_rows(service, creator_id)?.remove(&b).and_then(|r| r.search) else {
-            return Ok(BooruQueued::default());
-        };
-        let acct = self.settings().boorus.account(b);
-        let mut total = BooruQueued::default();
-        let mut cursor: Option<String> = None;
-        // A guard against a booru that never stops paging.
-        for _ in 0..2_000 {
-            if resting(b) {
-                return Err(Error::other(format!(
-                    "{} is resting (rate limited, or it refused the account): {} queued so far, try again later",
-                    b.host(),
-                    total.queued
-                )));
-            }
-            let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
-            let r = self.queue_booru_posts(site, service, creator_id, creator_name, &posts, 0)?;
-            total.queued += r.queued;
-            total.had += r.had;
-            total.blocked += r.blocked;
-            total.no_file += r.no_file;
-            match next {
-                Some(n) if !posts.is_empty() => cursor = Some(n),
-                _ => break,
-            }
-        }
+        let total = self.walk_booru(site, service, creator_id, creator_name, b, Walk::QueueAll).await?;
         log::info!(
             "{}: queued {} of {creator_id}'s posts ({} had, {} blacklisted, {} without a file)",
             b.label(),
@@ -1507,6 +1742,326 @@ impl Core {
         );
         Ok(total)
     }
+
+    /// Go through the creator's search on a booru, newest first, keeping
+    /// the posts in the index and queueing what `how` says. A listing gone
+    /// through to its end marks the creator's posts there as all known.
+    async fn walk_booru(
+        &self,
+        site: crate::sites::SiteId,
+        service: &str,
+        creator_id: &str,
+        creator_name: &str,
+        b: Booru,
+        how: Walk,
+    ) -> Result<BooruQueued> {
+        let Some(row) = self.creator_booru_rows(service, creator_id)?.remove(&b) else {
+            return Ok(BooruQueued::default());
+        };
+        let Some(search) = row.search.clone() else {
+            return Ok(BooruQueued::default());
+        };
+        let indexed = self.booru_indexed(service, creator_id, b)?;
+        let acct = self.settings().boorus.account(b);
+        let mut total = BooruQueued::default();
+        let mut cursor: Option<String> = None;
+        let mut ended = false;
+        // A guard against a booru that never stops paging.
+        for _ in 0..2_000 {
+            if resting(b) {
+                return Err(Error::other(format!(
+                    "{} is resting (rate limited, or it refused the account): {} queued so far, try again later",
+                    b.host(),
+                    total.queued
+                )));
+            }
+            let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
+            let new = index_posts(&self.db.conn()?, service, creator_id, b, &posts)?;
+            let take: Vec<BooruPost> = match how {
+                Walk::QueueAll => posts.clone(),
+                Walk::After(since) => posts.iter().filter(|p| post_num(&p.id) > since).cloned().collect(),
+            };
+            if !take.is_empty() {
+                let r = self.queue_booru_posts(site, service, creator_id, creator_name, &take, 0)?;
+                total.queued += r.queued;
+                total.had += r.had;
+                total.blocked += r.blocked;
+                total.no_file += r.no_file;
+            }
+            // Known posts from here on: nothing more to find.
+            let older = match how {
+                Walk::After(since) => posts.iter().all(|p| post_num(&p.id) <= since),
+                _ => true,
+            };
+            if indexed && new.is_empty() && older && matches!(how, Walk::After(_)) {
+                break;
+            }
+            match next {
+                Some(n) if !posts.is_empty() => cursor = Some(n),
+                _ => {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        if ended {
+            self.db.conn()?.execute(
+                "UPDATE booru_creators SET indexed_at = ?4 WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
+                params![service, creator_id, b.key(), now()],
+            )?;
+        }
+        Ok(total)
+    }
+
+    fn booru_indexed(&self, service: &str, creator_id: &str, b: Booru) -> Result<bool> {
+        Ok(self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT indexed_at FROM booru_creators WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
+                params![service, creator_id, b.key()],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten()
+            .is_some())
+    }
+
+    /// The newest post id of the creator's search on a booru (its first page).
+    async fn newest_booru_post(&self, service: &str, creator_id: &str, b: Booru) -> Result<Option<i64>> {
+        let Some(search) = self.creator_booru_rows(service, creator_id)?.remove(&b).and_then(|r| r.search) else {
+            return Ok(None);
+        };
+        let (posts, _) = search_posts(&self.http, b, &self.settings().boorus.account(b), &search, None).await?;
+        index_posts(&self.db.conn()?, service, creator_id, b, &posts)?;
+        Ok(Some(posts.iter().map(|p| post_num(&p.id)).max().unwrap_or(0)))
+    }
+
+    // ---- Booru follows ------------------------------------------------------
+
+    /// Whether the creator's booru posts are followed, and how many of them
+    /// are downloaded.
+    pub fn booru_follow_info(&self, service: &str, creator_id: &str) -> Result<BooruFollowInfo> {
+        let row: Option<(i64, i64)> = self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT followed_at, checked_at FROM booru_follows WHERE service = ?1 AND creator_id = ?2",
+                params![service, creator_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let rows = self.creator_booru_rows(service, creator_id)?;
+        let progress = self.creator_booru_progress(service, creator_id)?;
+        let mut info = BooruFollowInfo {
+            followed: row.is_some(),
+            followed_at: row.map(|r| r.0),
+            checked_at: row.map(|r| r.1).filter(|c| *c > 0),
+            boorus: 0,
+            have: 0,
+            downloadable: 0,
+            indexed: true,
+        };
+        for (b, r) in rows {
+            if r.search.is_none() {
+                continue;
+            }
+            info.boorus += 1;
+            let p = progress.get(&b).cloned().unwrap_or_default();
+            info.have += p.have;
+            if p.indexed {
+                info.downloadable += p.downloadable;
+            } else {
+                info.indexed = false;
+                info.downloadable += p.downloadable.max(r.count.unwrap_or(0));
+            }
+        }
+        Ok(info)
+    }
+
+    /// Follow the creator's booru posts. With `backfill` the posts already
+    /// there are queued too; otherwise only posts newer than now.
+    pub async fn booru_follow(
+        self: &Arc<Self>,
+        site: crate::sites::SiteId,
+        service: &str,
+        creator_id: &str,
+        creator_name: &str,
+        backfill: bool,
+    ) -> Result<()> {
+        let mut since: BTreeMap<String, i64> = BTreeMap::new();
+        if !backfill {
+            for (b, r) in self.creator_booru_rows(service, creator_id)? {
+                if r.search.is_none() || resting(b) {
+                    continue;
+                }
+                match self.newest_booru_post(service, creator_id, b).await {
+                    Ok(Some(n)) => {
+                        since.insert(b.key().to_string(), n);
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::info!("booru follow: newest post on {}: {e}", b.host()),
+                }
+            }
+        }
+        self.db.conn()?.execute(
+            "INSERT INTO booru_follows (service, creator_id, site, creator_name, followed_at, checked_at, since)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)
+             ON CONFLICT(service, creator_id) DO UPDATE SET site = excluded.site, creator_name = excluded.creator_name,
+               since = excluded.since, checked_at = 0",
+            params![service, creator_id, site.as_str(), creator_name, now(), serde_json::to_string(&since)?],
+        )?;
+        let core = self.clone();
+        let (service, creator_id) = (service.to_string(), creator_id.to_string());
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = core.sync_booru_follow(&service, &creator_id).await {
+                log::warn!("booru follow {service}/{creator_id}: {e}");
+            }
+        });
+        Ok(())
+    }
+
+    pub fn booru_unfollow(&self, service: &str, creator_id: &str) -> Result<()> {
+        self.db.conn()?.execute(
+            "DELETE FROM booru_follows WHERE service = ?1 AND creator_id = ?2",
+            params![service, creator_id],
+        )?;
+        Ok(())
+    }
+
+    /// Check one followed creator's boorus: queue the posts newer than the
+    /// follow (all of them on a backfill), and finish knowing the listing.
+    pub async fn sync_booru_follow(&self, service: &str, creator_id: &str) -> Result<BooruQueued> {
+        let Some((site, name, since)) = self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT site, creator_name, since FROM booru_follows WHERE service = ?1 AND creator_id = ?2",
+                params![service, creator_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            )
+            .optional()?
+        else {
+            return Ok(BooruQueued::default());
+        };
+        let site = crate::sites::SiteId::parse(&site)?;
+        let mut since: BTreeMap<String, i64> = serde_json::from_str(&since).unwrap_or_default();
+        let backfill = since.is_empty();
+        let mut total = BooruQueued::default();
+        let mut complete = true;
+        let mut since_changed = false;
+        for (b, r) in self.creator_booru_rows(service, creator_id)? {
+            if r.search.is_none() || !self.settings().boorus.active().contains(&b) {
+                continue;
+            }
+            if resting(b) {
+                complete = false;
+                continue;
+            }
+            // A booru found after the follow (no starting point): its posts
+            // so far count as old, unless the follow was a backfill.
+            let how = match since.get(b.key()) {
+                Some(n) => Walk::After(*n),
+                None if backfill => Walk::After(0),
+                None => match self.newest_booru_post(service, creator_id, b).await {
+                    Ok(Some(n)) => {
+                        since.insert(b.key().to_string(), n);
+                        since_changed = true;
+                        Walk::After(n)
+                    }
+                    Ok(None) => continue,
+                    Err(e) => {
+                        log::info!("booru follow on {}: {e}", b.host());
+                        complete = false;
+                        continue;
+                    }
+                },
+            };
+            match self.walk_booru(site, service, creator_id, &name, b, how).await {
+                Ok(q) => {
+                    total.queued += q.queued;
+                    total.had += q.had;
+                    total.blocked += q.blocked;
+                    total.no_file += q.no_file;
+                }
+                Err(e) => {
+                    log::info!("booru follow on {}: {e}", b.host());
+                    complete = false;
+                }
+            }
+        }
+        let conn = self.db.conn()?;
+        if since_changed && !backfill {
+            conn.execute(
+                "UPDATE booru_follows SET since = ?3 WHERE service = ?1 AND creator_id = ?2",
+                params![service, creator_id, serde_json::to_string(&since)?],
+            )?;
+        }
+        if complete {
+            conn.execute(
+                "UPDATE booru_follows SET checked_at = ?3 WHERE service = ?1 AND creator_id = ?2",
+                params![service, creator_id, now()],
+            )?;
+        }
+        if total.queued > 0 {
+            log::info!("booru follow: queued {} new posts of {name}", total.queued);
+        }
+        Ok(total)
+    }
+
+    /// Check the followed creators' boorus that are due (as often as site
+    /// follows are checked).
+    pub async fn sync_booru_follows(&self, force: bool) {
+        let hours = self.settings().check_interval_hours.max(1) as i64;
+        let due: Vec<(String, String)> = match self.db.conn().and_then(|conn| {
+            let mut st = conn.prepare("SELECT service, creator_id FROM booru_follows WHERE ?1 OR checked_at < ?2 ORDER BY checked_at")?;
+            let rows = st
+                .query_map(params![force, now() - hours * 3600], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        }) {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("booru follows: {e}");
+                return;
+            }
+        };
+        for (service, creator_id) in due {
+            if let Err(e) = self.sync_booru_follow(&service, &creator_id).await {
+                log::warn!("booru follow {service}/{creator_id}: {e}");
+            }
+        }
+    }
+}
+
+/// How a walk through a creator's booru search treats its posts.
+#[derive(Clone, Copy)]
+enum Walk {
+    QueueAll,
+    /// Queue posts with a higher id than this.
+    After(i64),
+}
+
+/// A post id as a number (0 when it isn't one).
+fn post_num(id: &str) -> i64 {
+    id.parse().unwrap_or(0)
+}
+
+/// The Booru follow button's numbers.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooruFollowInfo {
+    pub followed: bool,
+    pub followed_at: Option<i64>,
+    pub checked_at: Option<i64>,
+    /// Boorus with a search for the creator.
+    pub boorus: usize,
+    /// Downloaded and downloadable posts across them (not taken down).
+    pub have: i64,
+    pub downloadable: i64,
+    /// Every listing has been gone through (the numbers are exact).
+    pub indexed: bool,
 }
 
 /// What the boorus have of a post's files, per library file.
@@ -1553,34 +2108,6 @@ struct Candidate {
 const RECHECK_SECS: i64 = 60 * 86_400;
 
 impl Core {
-    fn save_booru_post(&self, conn: &crate::db::Conn, p: &BooruPost) -> Result<()> {
-        conn.execute(
-            "INSERT INTO booru_posts (booru, post_id, md5, url, tags, sources, file_url, width, height, via_hydrus, fetched_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT(booru, post_id) DO UPDATE SET
-               md5 = COALESCE(excluded.md5, md5), url = excluded.url,
-               tags = CASE WHEN excluded.via_hydrus THEN tags ELSE excluded.tags END,
-               sources = CASE WHEN excluded.via_hydrus THEN sources ELSE excluded.sources END,
-               file_url = COALESCE(excluded.file_url, file_url), width = COALESCE(excluded.width, width),
-               height = COALESCE(excluded.height, height),
-               via_hydrus = via_hydrus AND excluded.via_hydrus, fetched_at = excluded.fetched_at",
-            params![
-                p.booru.key(),
-                p.id,
-                p.md5,
-                p.url,
-                serde_json::to_string(&p.tags)?,
-                serde_json::to_string(&p.sources)?,
-                p.file_url,
-                p.width,
-                p.height,
-                p.via_hydrus,
-                now()
-            ],
-        )?;
-        Ok(())
-    }
-
     fn save_check(&self, md5: &str, b: Booru, found: Option<&str>, via: &str) -> Result<()> {
         self.db.conn()?.execute(
             "INSERT INTO booru_checks (md5, booru, checked_at, post_id, via) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -1737,8 +2264,29 @@ impl Core {
                         sample_url: None,
                         hidden: None,
                     };
-                    self.save_booru_post(&self.db.conn()?, &p)?;
+                    save_post(&self.db.conn()?, &p, c.sha256.as_deref())?;
                     self.save_check(&md5, b, Some(id), "hydrus")?;
+                    found += 1;
+                    continue;
+                }
+                // Seen on the booru already (a creator's search, a download).
+                let indexed: Option<String> = self
+                    .db
+                    .conn()?
+                    .query_row(
+                        "SELECT post_id FROM booru_posts WHERE booru = ?1 AND (md5 = ?2 OR (?3 IS NOT NULL AND sha256 = ?3)) LIMIT 1",
+                        params![b.key(), md5, c.sha256.as_ref().map(|s| s.to_ascii_lowercase())],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(id) = indexed {
+                    if let Some(sha) = &c.sha256 {
+                        let _ = self.db.conn()?.execute(
+                            "UPDATE booru_posts SET sha256 = COALESCE(sha256, ?3) WHERE booru = ?1 AND post_id = ?2",
+                            params![b.key(), id, sha.to_ascii_lowercase()],
+                        );
+                    }
+                    self.save_check(&md5, b, Some(&id), "index")?;
                     found += 1;
                     continue;
                 }
@@ -1747,7 +2295,7 @@ impl Core {
                 }
                 match lookup_md5(&self.http, b, &settings.account(b), &md5).await {
                     Ok(Some(p)) => {
-                        self.save_booru_post(&self.db.conn()?, &p)?;
+                        save_post(&self.db.conn()?, &p, c.sha256.as_deref())?;
                         self.save_check(&md5, b, Some(&p.id), "api")?;
                         log::info!("{} has {} as post {}", b.host(), c.dest, p.id);
                         found += 1;
@@ -1819,27 +2367,31 @@ impl Core {
     /// What the boorus have of a post's downloaded files.
     pub fn post_boorus(&self, site: crate::sites::SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<Vec<FileBoorus>> {
         let conn = self.db.conn()?;
-        let files: Vec<(i64, String, Option<String>)> = conn
+        let files: Vec<(i64, String, Option<String>, Option<String>)> = conn
             .prepare(
-                "SELECT id, url, md5 FROM library_files
+                "SELECT id, url, md5, sha256 FROM library_files
                  WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
             )?
-            .query_map(params![site.as_str(), service, creator_id, post_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map(params![site.as_str(), service, creator_id, post_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<std::result::Result<_, _>>()?;
-        let mut checks = conn.prepare_cached(
-            "SELECT c.booru, c.post_id, p.url, p.tags, p.sources, p.file_url, p.width, p.height, p.via_hydrus
-             FROM booru_checks c LEFT JOIN booru_posts p ON p.booru = c.booru AND p.post_id = c.post_id
-             WHERE c.md5 = ?1",
+        // The booru posts with this file, by either hash.
+        let mut known = conn.prepare_cached(
+            "SELECT booru, post_id, url, tags, sources, file_url, width, height, via_hydrus, hidden, preview_url, sample_url
+             FROM booru_posts WHERE (?1 IS NOT NULL AND md5 = ?1) OR (?2 IS NOT NULL AND sha256 = ?2)",
         )?;
+        // The boorus asked that had nothing.
+        let mut misses = conn.prepare_cached("SELECT booru FROM booru_checks WHERE md5 = ?1 AND post_id IS NULL")?;
         let mut out = Vec::new();
-        for (library_id, url, md5) in files {
-            let mut posts = Vec::new();
+        for (library_id, url, md5, sha256) in files {
+            let md5 = md5.map(|m| m.to_ascii_lowercase());
+            let sha = sha256.map(|m| m.to_ascii_lowercase());
+            let mut posts: Vec<BooruPost> = Vec::new();
             let mut not_found = Vec::new();
-            if let Some(m) = &md5 {
-                let rows = checks.query_map([m.to_ascii_lowercase()], |r| {
+            if md5.is_some() || sha.is_some() {
+                let rows = known.query_map(params![md5, sha], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
-                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, String>(1)?,
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, Option<String>>(3)?,
                         r.get::<_, Option<String>>(4)?,
@@ -1847,27 +2399,40 @@ impl Core {
                         r.get::<_, Option<i64>>(6)?,
                         r.get::<_, Option<i64>>(7)?,
                         r.get::<_, Option<bool>>(8)?,
+                        r.get::<_, Option<String>>(9)?,
+                        r.get::<_, Option<String>>(10)?,
+                        r.get::<_, Option<String>>(11)?,
                     ))
                 })?;
                 for row in rows.flatten() {
                     let Some(b) = Booru::parse(&row.0) else { continue };
-                    match row.1 {
-                        Some(id) => posts.push(BooruPost {
-                            booru: b,
-                            url: row.2.unwrap_or_else(|| b.post_url(&id)),
-                            id,
-                            md5: md5.clone(),
-                            tags: row.3.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
-                            sources: row.4.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
-                            file_url: row.5,
-                            width: row.6,
-                            height: row.7,
-                            via_hydrus: row.8.unwrap_or(false),
-                            preview_url: None,
-                            sample_url: None,
-                            hidden: None,
-                        }),
-                        None => not_found.push(b),
+                    if posts.iter().any(|p| p.booru == b && p.id == row.1) {
+                        continue;
+                    }
+                    let id = row.1;
+                    posts.push(BooruPost {
+                        booru: b,
+                        url: row.2.unwrap_or_else(|| b.post_url(&id)),
+                        id,
+                        md5: md5.clone(),
+                        tags: row.3.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
+                        sources: row.4.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
+                        file_url: row.5,
+                        width: row.6,
+                        height: row.7,
+                        via_hydrus: row.8.unwrap_or(false),
+                        hidden: row.9,
+                        preview_url: row.10,
+                        sample_url: row.11,
+                    });
+                }
+            }
+            if let Some(m) = &md5 {
+                for b in misses.query_map([m], |r| r.get::<_, String>(0))?.flatten() {
+                    if let Some(b) = Booru::parse(&b) {
+                        if !posts.iter().any(|p| p.booru == b) {
+                            not_found.push(b);
+                        }
                     }
                 }
             }
@@ -1947,6 +2512,31 @@ mod tests {
 
     fn kinds(pairs: &[(&str, &str)]) -> Kinds {
         pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    /// A booru download's queue post id reads back as its booru and post.
+    #[test]
+    fn queue_post_ids_read_back() {
+        let x = Booru::all()[0];
+        let p = BooruPost {
+            booru: x,
+            id: "4242".into(),
+            url: x.post_url("4242"),
+            md5: None,
+            tags: vec![],
+            sources: vec![],
+            file_url: None,
+            width: None,
+            height: None,
+            via_hydrus: false,
+            preview_url: None,
+            sample_url: None,
+            hidden: None,
+        };
+        assert_eq!(parse_queue_post_id(&queue_post_id(&p)), Some((x, "4242".to_string())));
+        assert_eq!(parse_queue_post_id("12345"), None);
+        assert_eq!(post_num("17"), 17);
+        assert_eq!(post_num("x"), 0);
     }
 
     /// data/boorus.json loads, every booru's family exists, keys are unique,

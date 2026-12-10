@@ -1,17 +1,22 @@
 import { useEffect, useState } from "react";
 import { type InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { Link } from "react-router-dom";
+import { ask } from "../lib/ask";
 import {
   api,
   type BooruAccount,
   type BooruAccountInfo,
+  type BooruCard,
   type BooruKey,
   type BooruListed,
   type BooruPage,
   type BooruQueued,
   type BooruPost,
   type CreatorBooru,
+  type LibraryPost,
   type Settings,
+  type SitePostRef,
   type SiteId,
 } from "../lib/api";
 import { cached, kindFromName, localSrc, relayed, thumbSrc } from "../lib/media";
@@ -278,7 +283,8 @@ const FOUND_BY: Record<CreatorBooru["source"], string> = {
 export function useCreatorBoorus(service: string, creatorId: string, names: string[]) {
   const qc = useQueryClient();
   const key = ["creatorBoorus", service, creatorId];
-  const q = useQuery({ queryKey: key, queryFn: () => api.creatorBoorus(service, creatorId) });
+  // Refetched now and then: the rings follow downloads as they finish.
+  const q = useQuery({ queryKey: key, queryFn: () => api.creatorBoorus(service, creatorId), refetchInterval: 20_000 });
   const refresh = useQuery({
     queryKey: ["creatorBoorusRefresh", service, creatorId],
     queryFn: async () => {
@@ -339,13 +345,15 @@ export function CreatorBooruCircles({
       <span className="sites-divider" aria-hidden="true" />
       {shown.map((r) => {
         const lit = open === r.booru;
+        const ring = booruRing(r);
         const count =
           r.source === "unchecked" ? (checking ? "…" : "") : r.search == null ? "–" : r.count == null ? "?" : shortCount(r.count);
         const title = `${label(r.booru)}${lit ? " (open)" : ""}: ${r.search ?? "not found"}${
           r.count != null ? ` · ${r.count.toLocaleString()} post${r.count === 1 ? "" : "s"}` : ""
-        } (${FOUND_BY[r.source]})`;
+        } (${FOUND_BY[r.source]})${ring ? `\n${ring.text}` : ""}`;
         return (
           <span key={r.booru} className={`booru-slot${r.search ? "" : " missing"}`}>
+            {ring && <ProgressRing frac={ring.frac} synced={ring.synced} />}
             <BooruCircle
               host={sites.find((x) => x.key === r.booru)?.host}
               label={label(r.booru)}
@@ -374,6 +382,207 @@ export function CreatorBooruCircles({
         </button>
       )}
     </>
+  );
+}
+
+/** How much of a creator's booru search is downloaded, for its ring. */
+function booruRing(r: CreatorBooru): { frac: number; synced: boolean; text: string } | null {
+  const p = r.progress;
+  if (!r.search || !p) return null;
+  // Until the whole search has been listed, the booru's count is the total.
+  const total = p.indexed ? p.downloadable : Math.max(p.downloadable, r.count ?? 0);
+  if (total <= 0) return null;
+  const synced = p.indexed && p.have >= p.downloadable;
+  return {
+    frac: p.have / total,
+    synced,
+    text: synced
+      ? `In sync: all ${total.toLocaleString()} downloadable posts downloaded`
+      : `Downloaded ${p.have.toLocaleString()} of ${p.indexed ? "" : "about "}${total.toLocaleString()}${
+          p.indexed ? "" : " (open the booru to list them all)"
+        }`,
+  };
+}
+
+/** A thin ring around a booru's circle: how much is downloaded. Pink once
+ * every downloadable post is. */
+function ProgressRing({ frac, synced }: { frac: number; synced: boolean }) {
+  const size = 36;
+  const stroke = 2.5;
+  const r = size / 2 - stroke / 2;
+  const c = 2 * Math.PI * r;
+  const f = Math.max(0, Math.min(1, frac));
+  return (
+    <svg className={`booru-ring${synced ? " synced" : ""}`} width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden>
+      <circle className="booru-ring-track" cx={size / 2} cy={size / 2} r={r} strokeWidth={stroke} fill="none" />
+      {f > 0 && (
+        <circle
+          className="booru-ring-fill"
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          strokeWidth={stroke}
+          fill="none"
+          strokeLinecap="round"
+          strokeDasharray={`${c * f} ${c}`}
+          transform={`rotate(-90 ${size / 2} ${size / 2})`}
+        />
+      )}
+    </svg>
+  );
+}
+
+const sitePostPath = (s: SitePostRef) =>
+  `/p/${s.site}/${s.service}/${encodeURIComponent(s.creatorId)}/${encodeURIComponent(s.postId)}`;
+
+/** Follow the creator's posts on every booru they're on: new posts download
+ * on the follow schedule. Shows downloaded of downloadable across them. */
+export function BooruFollowButton({
+  site,
+  service,
+  creatorId,
+  creatorName,
+}: {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  creatorName: string;
+}) {
+  const qc = useQueryClient();
+  const key = ["booruFollow", service, creatorId];
+  const info = useQuery({ queryKey: key, queryFn: () => api.booruFollowInfo(service, creatorId), refetchInterval: 20_000 });
+  const [asking, setAsking] = useState(false);
+  const [backfill, setBackfill] = useState(true);
+  const follow = useMutation({
+    mutationFn: () => api.booruFollow(site, service, creatorId, creatorName, backfill),
+    onSuccess: () => {
+      setAsking(false);
+      notify(backfill ? "Following on the boorus. Their posts there are being queued." : "Following on the boorus. New posts will download.");
+      qc.invalidateQueries({ queryKey: key });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const unfollow = useMutation({
+    mutationFn: () => api.booruUnfollow(service, creatorId),
+    onSuccess: () => {
+      notify("Unfollowed on the boorus");
+      qc.invalidateQueries({ queryKey: key });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const i = info.data;
+  if (!i || i.boorus === 0) return null;
+  const counts = i.downloadable > 0 ? `${i.have.toLocaleString()}/${i.indexed ? "" : "~"}${i.downloadable.toLocaleString()}` : "";
+  const synced = i.indexed && i.downloadable > 0 && i.have >= i.downloadable;
+  const about = `${i.have.toLocaleString()} of ${i.indexed ? "" : "about "}${i.downloadable.toLocaleString()} posts downloaded across ${
+    i.boorus
+  } booru${i.boorus === 1 ? "" : "s"} (taken-down posts not counted)`;
+  if (i.followed)
+    return (
+      <button
+        className={`follow-badge following booru-follow${synced ? " complete" : ""}`}
+        title={`Following on the boorus. ${about}.${
+          i.checkedAt ? ` Last checked ${new Date(i.checkedAt * 1000).toLocaleString()}.` : ""
+        } Click to unfollow.`}
+        onClick={async () => (await ask("Stop following this creator on the boorus? Files already downloaded are kept.")) && unfollow.mutate()}
+        disabled={unfollow.isPending}
+      >
+        <span className="when-idle">
+          <span className="follow-check" aria-hidden>
+            ✓
+          </span>
+          <span className="follow-count">{counts ? `Booru ${counts}` : "Booru"}</span>
+        </span>
+        <span className="when-hover">Unfollow</span>
+      </button>
+    );
+  return (
+    <div className="popover-anchor">
+      <button className="follow-badge booru-follow" onClick={() => setAsking((a) => !a)} title={`Follow on the boorus. ${about}.`}>
+        Booru{counts ? ` ${counts}` : ""}
+      </button>
+      {asking && (
+        <div className="popover">
+          <p>
+            Follow this creator on the boorus ({i.boorus}): new posts of their saved booru searches download on the follow
+            schedule. Blacklisted, taken-down and already downloaded posts are skipped.
+          </p>
+          <label className="check">
+            <input type="checkbox" checked={backfill} onChange={(e) => setBackfill(e.target.checked)} />
+            Also download all existing posts
+          </label>
+          <div className="row gap">
+            <button className="btn primary" onClick={() => follow.mutate()} disabled={follow.isPending}>
+              {follow.isPending ? "Following…" : "Follow"}
+            </button>
+            <button className="btn" onClick={() => setAsking(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A booru download on the Downloaded page: its file from disk, the booru
+ * post, and the site post with the same file (whose title it borrows). */
+export function BooruLibraryCard({ lp, showCreator }: { lp: LibraryPost & { booru: BooruCard }; showCreator?: boolean }) {
+  const { label } = useBoorus();
+  const b = lp.booru;
+  const post = lp.post;
+  const [viewing, setViewing] = useState(false);
+  const kind = b.name ? kindFromName(b.name) : "image";
+  const creatorPath = `/c/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}`;
+  return (
+    <div className="post-card booru-card downloaded">
+      <button
+        type="button"
+        className="post-cover"
+        title={post.tags.slice(0, 30).join(", ")}
+        onClick={() => b.libraryId != null && setViewing(true)}
+      >
+        {b.libraryId != null && kind !== "video" ? (
+          <Thumb url={thumbSrc(b.libraryId)} direct fallback={<span className="thumb-fallback">?</span>} />
+        ) : (
+          <span className="thumb-fallback">{kind === "video" ? "▶" : "?"}</span>
+        )}
+        <span className="booru-card-badges">
+          <span className="badge">{label(b.booru)}</span>
+          {kind === "video" && <span className="badge">▶ Video</span>}
+        </span>
+      </button>
+      <div className="post-meta">
+        {b.sitePost ? (
+          <Link to={sitePostPath(b.sitePost)} className="post-title" title={`${post.title} (the site's post with this file)`}>
+            {post.title}
+          </Link>
+        ) : (
+          <Link to={`${creatorPath}?booru=${b.booru}`} className="post-title" title={`${post.title} (the creator's ${label(b.booru)} posts)`}>
+            {post.title}
+          </Link>
+        )}
+        <div className="muted small row gap">
+          {showCreator && post.creatorName && <Link to={creatorPath}>{post.creatorName}</Link>}
+          <button className="link" onClick={() => openUrl(b.url)} title={`Open on ${label(b.booru)}`}>
+            {label(b.booru)} #{b.postId} ↗
+          </button>
+          {b.sitePost && (
+            <Link to={`${creatorPath}?booru=${b.booru}`} title={`The creator's ${label(b.booru)} posts`}>
+              Booru posts
+            </Link>
+          )}
+        </div>
+      </div>
+      {viewing && b.libraryId != null && (
+        <MediaViewer
+          items={[{ src: localSrc(b.libraryId), name: b.name ?? `${label(b.booru)} ${b.postId}`, kind }]}
+          index={0}
+          onIndex={() => {}}
+          onClose={() => setViewing(false)}
+        />
+      )}
+    </div>
   );
 }
 
@@ -462,6 +671,13 @@ export function BooruGallery({
     enabled: !!row.search,
     staleTime: 300_000,
   });
+  // Each page listed is kept: the rings and the follow count move with it.
+  const pages = posts.data?.pages.length ?? 0;
+  useEffect(() => {
+    if (!pages) return;
+    qc.invalidateQueries({ queryKey: ["creatorBoorus", service, creatorId] });
+    qc.invalidateQueries({ queryKey: ["booruFollow", service, creatorId] });
+  }, [pages, qc, service, creatorId]);
   const seen = new Set<string>();
   const items: BooruListed[] = [];
   for (const p of posts.data?.pages.flatMap((pg) => pg.items) ?? [])
@@ -599,6 +815,15 @@ export function BooruGallery({
                     {p.width}×{p.height}
                   </span>
                 ) : null}
+                {p.sitePost && (
+                  <Link
+                    to={sitePostPath(p.sitePost)}
+                    className="booru-site-post"
+                    title={`The same file is in this post: ${p.sitePost.title || p.sitePost.postId}`}
+                  >
+                    {p.sitePost.title || "Site post"}
+                  </Link>
+                )}
                 <span className="booru-card-actions">
                   {at >= 0 && !p.downloaded && !p.queued && !p.blocked && (
                     <button

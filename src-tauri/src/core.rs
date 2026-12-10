@@ -330,6 +330,10 @@ pub struct LibraryPost {
     pub last_download: i64,
     /// Size of the post's files on disk.
     pub bytes: i64,
+    /// A booru download (its file, booru post and any site post with the
+    /// same file).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub booru: Option<crate::boorus::BooruCard>,
 }
 
 /// Filters and order for the Downloaded → Posts page.
@@ -4904,6 +4908,11 @@ impl Core {
                     .map(|c| c.display_name.unwrap_or(c.name))
                     .or(cname);
             }
+            let booru = crate::boorus::booru_card(&conn, site, &service, &cid, &pid).map(|(card, title, tags)| {
+                post.title = title;
+                post.tags = tags;
+                card
+            });
             if !words.is_empty() {
                 let hay = format!(
                     "{}\n{}\n{}\n{}\n{}",
@@ -4932,6 +4941,7 @@ impl Core {
                     state: Some(state),
                     last_download: last,
                     bytes,
+                    booru,
                 },
                 done,
                 longest,
@@ -5068,6 +5078,11 @@ impl Core {
                     .map(|c| c.display_name.unwrap_or(c.name))
                     .or(cname.clone());
             }
+            let booru = crate::boorus::booru_card(&conn, site, &service, &cid, &pid).map(|(card, title, tags)| {
+                post.title = title;
+                post.tags = tags;
+                card
+            });
             if !q.is_empty()
                 && !post.title.to_lowercase().contains(&q)
                 && !post
@@ -5088,6 +5103,7 @@ impl Core {
                 state,
                 last_download: last,
                 bytes: 0,
+                booru,
             });
         }
         Ok(Page {
@@ -6400,6 +6416,7 @@ impl Core {
                 state,
                 last_download: 0,
                 bytes: 0,
+                booru: None,
             });
         }
         Ok(out)

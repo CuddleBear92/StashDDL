@@ -624,6 +624,13 @@ CREATE TABLE IF NOT EXISTS booru_posts (
     height     INTEGER,
     via_hydrus INTEGER NOT NULL DEFAULT 0,
     fetched_at INTEGER NOT NULL,
+    -- The file's SHA-256 once a copy is downloaded or matched (MD5 is the
+    -- booru's own); why the booru shows no file ("banned", "deleted",
+    -- "level"); its thumbnail and smaller copy.
+    sha256     TEXT,
+    hidden     TEXT,
+    preview_url TEXT,
+    sample_url TEXT,
     PRIMARY KEY (booru, post_id)
 );
 CREATE INDEX IF NOT EXISTS booru_posts_md5 ON booru_posts (md5);
@@ -637,7 +644,32 @@ CREATE TABLE IF NOT EXISTS booru_creators (
     source     TEXT NOT NULL,
     count      INTEGER,
     checked_at INTEGER NOT NULL,
+    -- When every post of the search was last listed (booru_creator_posts).
+    indexed_at INTEGER,
     PRIMARY KEY (service, creator_id, booru)
+) WITHOUT ROWID;
+-- The posts a creator's booru search finds (as listed so far).
+CREATE TABLE IF NOT EXISTS booru_creator_posts (
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    booru      TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    seen_at    INTEGER NOT NULL,
+    PRIMARY KEY (service, creator_id, booru, post_id)
+) WITHOUT ROWID;
+-- Creators whose booru posts are followed: new posts on any of their
+-- boorus download on their own.
+CREATE TABLE IF NOT EXISTS booru_follows (
+    service      TEXT NOT NULL,
+    creator_id   TEXT NOT NULL,
+    site         TEXT NOT NULL,
+    creator_name TEXT NOT NULL,
+    followed_at  INTEGER NOT NULL,
+    checked_at   INTEGER NOT NULL DEFAULT 0,
+    -- Per booru, the newest post id when followed: newer posts download
+    -- ({} when the existing posts were queued too).
+    since        TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (service, creator_id)
 ) WITHOUT ROWID;
 
 -- Booru posts never to download (the creator's booru gallery's blacklist).

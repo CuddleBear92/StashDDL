@@ -90,6 +90,38 @@ Danbooru and e621 get the app's own User-Agent (their Cloudflare turns away
 a browser one that doesn't act like a browser); the other boorus a browser
 one, as gallery-dl does.
 
+### The post index, by hash
+
+Every booru post the app sees (a creator's gallery page, "Download all", a
+follow check, the background lookup) is kept in `booru_posts`: tags,
+sources, links, `hidden`, preview and sample links, the booru's MD5, and the
+SHA-256 once a copy is downloaded or matched. That's the one place booru tags
+come from. The lookup of downloaded files (the post page's section) matches it
+by MD5 or SHA-256, and asks a booru only about files the index doesn't
+already place there (`booru_checks.via = 'index'`). Each post keeps its
+booru post id and URL, for opening and refreshing it.
+
+`booru_creator_posts` notes which posts came from a creator's saved search.
+When a search has been gone through to its end, `booru_creators.indexed_at`
+is set (cleared when the search changes).
+
+### Rings, Booru follow and the Downloaded page
+
+- Each booru circle has a ring: posts of the search downloaded (on disk, by
+  MD5 or SHA-256) out of the ones that can be (with a file, not blacklisted).
+  Until the search has been listed to its end, the booru's own count is the
+  total. The ring turns pink when everything is downloaded.
+- "Booru" under Follow follows the creator on all of their boorus with a
+  saved search. The followed creators are checked on the same schedule as
+  site follows (`sync_booru_follows` in the scheduler). The follow keeps, per
+  booru, the newest post id when followed (`booru_follows.since`); newer
+  posts are queued. With "Also download all existing posts", `since` is
+  empty and everything is queued. The count is downloaded of downloadable
+  across the boorus; taken-down posts aren't counted.
+- Downloaded lists each booru download as its own card, with the file from
+  disk. A site post with the same file (by MD5 or SHA-256) gives the card its
+  title and a link to that post; the booru gallery shows the same link.
+
 ## Accounts and hidden posts
 
 - Danbooru-family boorus: Settings → Boorus reads the signed-in account from

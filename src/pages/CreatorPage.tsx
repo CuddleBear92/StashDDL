@@ -15,7 +15,7 @@ import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { FollowButton } from "../components/FollowButton";
 import { CreatorSites } from "../components/CreatorSites";
-import { BooruGallery, CreatorBooruCircles, useCreatorBoorus } from "../components/Boorus";
+import { BooruFollowButton, BooruGallery, BooruLibraryCard, CreatorBooruCircles, useCreatorBoorus } from "../components/Boorus";
 import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
 import { usePostStates } from "./usePostStates";
@@ -168,6 +168,8 @@ export function CreatorPage() {
   });
   useTauriEvent("download-status", () => downloadedOnly && qc.invalidateQueries({ queryKey: ["creatorLibraryPosts"] }));
   const libItems = libPosts.data?.pages.flatMap((p) => p.items) ?? [];
+  // Booru downloads: shown as their file and booru post.
+  const booruCards = new Map(libItems.filter((lp) => lp.booru).map((lp) => [lp.post.id, lp as typeof lp & { booru: NonNullable<typeof lp.booru> }]));
   const onlineItems: Post[] = merged
     ? uniquePages(mergedPosts.data?.pages.map((p) => ({ items: p.items as Post[], offset: 0, nextOffset: 0, total: null, hasMore: false }) as Page<Post>), (p) => p.id)
     : uniquePages(posts.data?.pages, (p) => p.id);
@@ -293,6 +295,9 @@ export function CreatorPage() {
               fallback={<span>{c?.name?.slice(0, 1).toUpperCase()}</span>}
             />
             {!blacklisted.data && <FollowButton site={site} service={service} creatorId={creatorId} />}
+            {!blacklisted.data && cr && boorus.rows.some((b) => b.search) && (
+              <BooruFollowButton site={site} service={service} creatorId={creatorId} creatorName={c?.displayName || c?.name || creatorId} />
+            )}
           </div>
           <div className="hero-text">
             <div className="hero-title">
@@ -545,7 +550,9 @@ export function CreatorPage() {
         <div className="muted small pad-s">{(libPosts.data.pages[0]?.total ?? 0).toLocaleString()} posts with files on disk</div>
       )}
       <div className="grid posts">
-        {items.map((p) => (
+        {items.map((p) => {
+          const bc = downloadedOnly ? booruCards.get(p.id) : undefined;
+          return bc ? <BooruLibraryCard key={p.id} lp={bc} /> : (
           <PostCard
             key={p.id}
             post={p}
@@ -555,7 +562,8 @@ export function CreatorPage() {
             sites={merged ? sitesOf.get(p.id) : undefined}
             lower={!downloadedOnly && isSkippedLower(p) ? lowerMap.get(p.id) : undefined}
           />
-        ))}
+          );
+        })}
       </div>
       {!active.isLoading && items.length === 0 && (
         <div className="muted pad">

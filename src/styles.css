@@ -995,6 +995,15 @@ video.kept-version {
   font-size: 10px; line-height: 1; color: var(--muted); white-space: nowrap; pointer-events: none;
 }
 .booru-slot:has(.active) .booru-count { color: var(--accent); }
+/* How much of the booru's posts are downloaded: pink once all are. */
+.booru-ring { position: absolute; left: -3px; top: -3px; pointer-events: none; }
+.booru-ring-track { stroke: color-mix(in srgb, var(--line) 70%, transparent); }
+.booru-ring-fill { stroke: var(--muted); transition: stroke-dasharray .4s, stroke .3s; }
+.booru-ring.synced .booru-ring-fill { stroke: var(--accent); }
+.booru-site-post { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 14em; }
+.follow-badge.booru-follow { margin-top: 6px; font-variant-numeric: tabular-nums; }
+.follow-badge.booru-follow:not(.following) { background: var(--bg-3); border-color: var(--accent); color: var(--text); }
+.follow-badge.booru-follow:not(.following):hover { background: var(--accent); color: #fff; }
 .booru-toolbar { flex-wrap: wrap; }
 .booru-card .post-cover { width: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
 .booru-card-badges { position: absolute; left: 4px; bottom: 6px; display: flex; gap: 4px; flex-wrap: wrap; }

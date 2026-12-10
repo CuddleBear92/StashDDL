@@ -145,6 +145,54 @@ export interface CreatorBooru {
   /** The booru's search page. */
   url: string | null;
   checkedAt: number;
+  /** How much of the search is downloaded (when there is one). */
+  progress?: BooruProgress;
+}
+
+/** A creator's posts on a booru: downloaded of downloadable. */
+export interface BooruProgress {
+  /** Listed posts whose file is on disk (by MD5 or SHA-256). */
+  have: number;
+  /** Listed posts that can be downloaded (not taken down, deleted, above
+   * the account's level, or blacklisted). */
+  downloadable: number;
+  /** Every post of the search has been listed (else `count` is the better
+   * total). */
+  indexed: boolean;
+}
+
+/** A downloaded post of one of the sites with the same file. */
+export interface SitePostRef {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  title: string | null;
+}
+
+/** A booru download, as the Downloaded page shows it. */
+export interface BooruCard {
+  booru: BooruKey;
+  postId: string;
+  /** The post's page on the booru. */
+  url: string;
+  libraryId: number | null;
+  name: string | null;
+  sitePost?: SitePostRef;
+}
+
+/** The Booru follow button's numbers. */
+export interface BooruFollowInfo {
+  followed: boolean;
+  followedAt: number | null;
+  checkedAt: number | null;
+  /** Boorus with a search for the creator. */
+  boorus: number;
+  /** Downloaded and downloadable posts across them (not taken down). */
+  have: number;
+  downloadable: number;
+  /** Every listing has been gone through (the numbers are exact). */
+  indexed: boolean;
 }
 
 /** A post in a booru's search, and whether its file is downloaded. */
@@ -156,6 +204,8 @@ export interface BooruListed extends BooruPost {
   queued: boolean;
   /** On the blacklist: never downloaded. */
   blocked: boolean;
+  /** A site's post has the same file. */
+  sitePost?: SitePostRef;
 }
 
 /** What queueing booru posts did. */
@@ -953,6 +1003,8 @@ export interface LibraryPost {
   lastDownload: number;
   /** Size of the post's files on disk. */
   bytes: number;
+  /** A booru download. */
+  booru?: BooruCard;
 }
 
 /** Filters and order for Downloaded → Posts. */
@@ -1612,6 +1664,11 @@ export const api = {
     invoke<BooruQueued>("queue_booru_creator", { siteId, service, creatorId, creatorName, booru }),
   setBooruBlocked: (booru: BooruKey, postId: string, blocked: boolean) =>
     invoke<void>("set_booru_blocked", { booru, postId, blocked }),
+  booruFollowInfo: (service: string, creatorId: string) =>
+    invoke<BooruFollowInfo>("booru_follow_info", { service, creatorId }),
+  booruFollow: (siteId: SiteId, service: string, creatorId: string, creatorName: string, backfill: boolean) =>
+    invoke<void>("booru_follow", { siteId, service, creatorId, creatorName, backfill }),
+  booruUnfollow: (service: string, creatorId: string) => invoke<void>("booru_unfollow", { service, creatorId }),
   logText: (full: boolean) => invoke<LogText>("log_text", { full }),
   openLogFolder: () => invoke<void>("open_log_folder"),
   postReports: () => invoke<PostReport[]>("post_reports"),

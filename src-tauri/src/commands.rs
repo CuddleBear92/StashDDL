@@ -2127,6 +2127,31 @@ pub async fn queue_booru_creator(
         .await
 }
 
+/// Whether the creator's booru posts are followed, and the counts.
+#[tauri::command]
+pub async fn booru_follow_info(core: S<'_>, service: String, creator_id: String) -> Result<crate::boorus::BooruFollowInfo> {
+    core.booru_follow_info(&service, &creator_id)
+}
+
+/// Follow the creator's booru posts (`backfill`: queue the existing ones too).
+#[tauri::command]
+pub async fn booru_follow(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    creator_name: String,
+    backfill: bool,
+) -> Result<()> {
+    let core = core.inner().clone();
+    core.booru_follow(site(&site_id)?, &service, &creator_id, &creator_name, backfill).await
+}
+
+#[tauri::command]
+pub async fn booru_unfollow(core: S<'_>, service: String, creator_id: String) -> Result<()> {
+    core.booru_unfollow(&service, &creator_id)
+}
+
 /// Put a booru post on the download blacklist, or take it off.
 #[tauri::command]
 pub async fn set_booru_blocked(core: S<'_>, booru: String, post_id: String, blocked: bool) -> Result<()> {

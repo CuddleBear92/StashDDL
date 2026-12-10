@@ -1828,6 +1828,13 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
 /// file the library already has (from a site, or another booru post) isn't
 /// kept again: the booru post points at that one instead.
 async fn finalize_booru(core: &Core, job: &Job, part: &Path, sha: &str, md5: &str) -> Result<()> {
+    // The booru post's file is known by its SHA-256 from now on.
+    if let Some((b, id)) = crate::boorus::parse_queue_post_id(&job.post_id) {
+        let _ = core.db.conn()?.execute(
+            "UPDATE booru_posts SET sha256 = ?3, md5 = COALESCE(md5, ?4) WHERE booru = ?1 AND post_id = ?2",
+            params![b.key(), id, sha.to_ascii_lowercase(), md5.to_ascii_lowercase()],
+        );
+    }
     let have: Option<String> = core
         .db
         .conn()?

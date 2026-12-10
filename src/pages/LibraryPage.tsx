@@ -7,6 +7,7 @@ import { useTauriEvent } from "../lib/events";
 import { formatBytes, formatRelative } from "../lib/media";
 import { useSites } from "../lib/site";
 import { CreatorCard } from "../components/CreatorCard";
+import { BooruLibraryCard } from "../components/Boorus";
 import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 
@@ -259,14 +260,22 @@ export function LibraryPage() {
           {posts.isError && <div className="error">{String(posts.error)}</div>}
           {posts.data && postItems.length === 0 && <div className="empty">Nothing downloaded yet{q ? " matches that search" : ""}.</div>}
           <div className="grid posts">
-            {postItems.map((lp) => (
+            {postItems.map((lp) =>
+              lp.booru ? (
+                <BooruLibraryCard
+                  key={`${lp.post.site}:${lp.post.service}:${lp.post.creatorId}:${lp.post.id}`}
+                  lp={lp as typeof lp & { booru: NonNullable<typeof lp.booru> }}
+                  showCreator
+                />
+              ) : (
               <PostCard
                 key={`${lp.post.site}:${lp.post.service}:${lp.post.creatorId}:${lp.post.id}`}
                 post={lp.post}
                 state={lp.state ?? undefined}
                 showCreator
               />
-            ))}
+              ),
+            )}
           </div>
           <InfiniteSentinel
             onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage()}
