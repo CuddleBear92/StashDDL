@@ -11,8 +11,10 @@ name: Build
 on:
   push:
     branches: [main]
-    # Documentation-only pushes don't make a release.
-    paths-ignore: ["README.md", "docs/**"]
+    # Documentation-only pushes don't make a release, nor does a new
+    # linked-accounts mapping on its own: it ships with the next release
+    # (or run this workflow by hand).
+    paths-ignore: ["README.md", "docs/**", "src-tauri/data/linked_accounts.zip"]
   pull_request:
   workflow_dispatch:
 
