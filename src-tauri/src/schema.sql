@@ -599,3 +599,31 @@ CREATE TABLE IF NOT EXISTS preview_posts (
     PRIMARY KEY (site, service, creator_id, post_id)
 );
 CREATE INDEX IF NOT EXISTS preview_posts_post ON preview_posts (service, post_id);
+
+-- Boorus (issue 22). booru_checks: each file (by MD5) asked of each booru,
+-- with the post found (NULL: nothing there); via 'api' or 'hydrus' (a URL
+-- Hydrus had for the file). booru_posts: the posts found, tags in Hydrus
+-- style (JSON list).
+CREATE TABLE IF NOT EXISTS booru_checks (
+    md5        TEXT NOT NULL,
+    booru      TEXT NOT NULL,
+    checked_at INTEGER NOT NULL,
+    post_id    TEXT,
+    via        TEXT NOT NULL DEFAULT 'api',
+    PRIMARY KEY (md5, booru)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS booru_posts (
+    booru      TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    md5        TEXT,
+    url        TEXT NOT NULL,
+    tags       TEXT NOT NULL DEFAULT '[]',
+    sources    TEXT NOT NULL DEFAULT '[]',
+    file_url   TEXT,
+    width      INTEGER,
+    height     INTEGER,
+    via_hydrus INTEGER NOT NULL DEFAULT 0,
+    fetched_at INTEGER NOT NULL,
+    PRIMARY KEY (booru, post_id)
+);
+CREATE INDEX IF NOT EXISTS booru_posts_md5 ON booru_posts (md5);

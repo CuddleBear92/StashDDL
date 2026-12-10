@@ -1661,3 +1661,33 @@ mod kemono_inline {
         let _ = std::fs::remove_file(&path);
     }
 }
+
+mod boorus {
+    use crate::boorus::{lookup_md5, Booru, BooruAccount};
+
+    /// Known posts on the boorus that answer without an account.
+    #[tokio::test]
+    #[ignore]
+    async fn booru_md5_lookups() {
+        let http = super::api_http();
+        for (b, md5) in [
+            (Booru::Danbooru, "c259c173a95ae3d28b280907810150be"),
+            (Booru::SafebooruOrg, "7e1c6fb33146e04492cb41f398bd48e6"),
+            (Booru::E621, "0be4a25b46cfce2680fad71e8284b78e"),
+            (Booru::Yandere, "6401b51be69bdd7e646e9d2ccb9f716d"),
+            (Booru::Konachan, "d925bafc29c507158a7634b6c3382c02"),
+        ] {
+            let p = lookup_md5(&http, b, &BooruAccount::default(), md5).await.unwrap().expect("post");
+            println!("{b:?} {} {} {:?}", p.id, p.url, p.tags.iter().filter(|t| t.contains(':')).collect::<Vec<_>>());
+            assert_eq!(p.md5.as_deref(), Some(md5));
+            assert!(!p.tags.is_empty());
+            let none = lookup_md5(&http, b, &BooruAccount::default(), "00000000000000000000000000000000").await.unwrap();
+            assert!(none.is_none(), "{b:?}");
+        }
+    }
+}
+
+fn api_http() -> crate::http::Http {
+    let path = std::env::temp_dir().join(format!("stashddl-btest-{}.db", std::process::id()));
+    crate::http::Http::new(crate::db::Db::open(&path).unwrap()).unwrap()
+}

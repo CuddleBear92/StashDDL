@@ -1916,7 +1916,7 @@ fn dates_for(
 
 /// The tag service to use: the client's choice, else "my tags", else its
 /// first local tag service.
-fn tag_service_of(core: &Core, c: &HydrusClient) -> String {
+pub(crate) fn tag_service_of(core: &Core, c: &HydrusClient) -> String {
     if !c.tag_service.is_empty() {
         return c.tag_service.clone();
     }

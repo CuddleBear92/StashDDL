@@ -1,6 +1,7 @@
 mod accounts;
 mod allsites;
 mod archives;
+mod boorus;
 mod filedetails;
 mod logfile;
 mod previews;
@@ -164,6 +165,7 @@ pub fn run() {
             linkscan::spawn(core.clone());
             reports::spawn(core.clone());
             previews::spawn(core.clone());
+            boorus::spawn(core.clone());
             sync::spawn_scheduler(core.clone());
             hydrus::spawn(core.clone());
             hydrus_push::spawn(core.clone());
@@ -288,6 +290,10 @@ pub fn run() {
             commands::log_text,
             commands::file_details,
             commands::preview_posts,
+            commands::post_boorus,
+            commands::booru_lookup_post,
+            commands::booru_stats,
+            commands::booru_forget_misses,
             commands::open_log_folder,
             commands::post_reports,
             commands::retry_post_reports,

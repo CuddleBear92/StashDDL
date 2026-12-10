@@ -1984,3 +1984,44 @@ pub async fn file_details(
 pub async fn preview_posts(core: S<'_>) -> Result<Vec<crate::previews::PreviewPost>> {
     core.preview_posts(300)
 }
+
+/// What the boorus have of a post's downloaded files.
+#[tauri::command]
+pub async fn post_boorus(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<Vec<crate::boorus::FileBoorus>> {
+    core.post_boorus(site(&site_id)?, &service, &creator_id, &post_id)
+}
+
+/// Look a post's downloaded files up on the boorus now.
+#[tauri::command]
+pub async fn booru_lookup_post(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<usize> {
+    let core = core.inner().clone();
+    core.booru_lookup_post(site(&site_id)?, &service, &creator_id, &post_id).await
+}
+
+#[tauri::command]
+pub async fn booru_stats(core: S<'_>) -> Result<crate::boorus::BooruStats> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.booru_stats())
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+/// Ask the boorus again about files they had nothing for.
+#[tauri::command]
+pub async fn booru_forget_misses(core: S<'_>) -> Result<usize> {
+    let n = core.booru_forget_misses()?;
+    crate::boorus::WAKE.notify_one();
+    Ok(n)
+}
