@@ -1,6 +1,7 @@
 mod accounts;
 mod allsites;
 mod archives;
+mod logfile;
 mod autotags;
 mod ci;
 mod commands;
@@ -59,6 +60,19 @@ pub fn run() {
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,stashddl_lib=debug"),
     )
+    // Local time, so the lines match the day the file is named after.
+    .format(|buf, r| {
+        use std::io::Write;
+        writeln!(
+            buf,
+            "[{} {:<5} {}] {}",
+            chrono::Local::now().format("%Y-%m-%dT%H:%M:%S"),
+            r.level(),
+            r.target(),
+            r.args()
+        )
+    })
+    .target(env_logger::Target::Pipe(Box::new(logfile::Sink)))
     .init();
 
     tauri::Builder::<core::Rt>::new()
@@ -115,6 +129,7 @@ pub fn run() {
                 }
             }
             let dirs = storage::resolve(app)?;
+            logfile::start(&dirs.data);
             log::info!(
                 "data folder: {} ({})",
                 dirs.data.display(),
@@ -267,6 +282,8 @@ pub fn run() {
             commands::tag_lines,
             commands::preferred_site,
             commands::changelog,
+            commands::log_text,
+            commands::open_log_folder,
             commands::post_reports,
             commands::retry_post_reports,
             commands::set_preferred_site,

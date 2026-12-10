@@ -659,6 +659,9 @@ src-tauri/src/
 
 Data lives in the OS app-data directory (`stashddl.db`) and thumbnails in the app cache directory,
 or both in `StashDDL-data/` next to the app in portable mode.
+A log is kept in `logs/` beside the database, one file a day (`stashddl-YYYY-MM-DD.log`);
+earlier days are zipped. Settings → **Log** shows today's, with errors and warnings marked,
+and copies the whole file for a bug report.
 
 ## Known gaps
 

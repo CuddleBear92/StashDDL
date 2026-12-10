@@ -879,3 +879,27 @@ video.kept-version {
 .changelog-entry.newer { opacity: .75; border-style: dashed; }
 .changelog-title { font-weight: 600; }
 .changelog-notes { white-space: pre-wrap; color: var(--muted); }
+
+/* Log viewer */
+.dialog.log-view { width: min(1100px, 100%); height: calc(100vh - 96px); }
+.log-lines { flex: 1; min-height: 0; overflow: auto; background: var(--bg-2, rgba(0,0,0,.25)); border: 1px solid var(--line); border-radius: 6px; padding: 6px 0; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; line-height: 1.45; }
+.log-line { display: flex; gap: 8px; padding: 0 10px; white-space: pre-wrap; word-break: break-word; border-left: 3px solid transparent; }
+.log-line:hover { background: rgba(255,255,255,.04); }
+.log-line.more { padding-left: 24px; }
+.log-time { color: var(--muted); flex: none; }
+.log-level { flex: none; width: 5ch; font-weight: 600; }
+.log-target { color: #8ab4f8; flex: none; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-msg { flex: 1; min-width: 0; }
+.log-line.lv-error { background: rgba(239, 68, 68, .10); border-left-color: #ef4444; }
+.log-line.lv-error .log-level, .log-line.lv-error .log-msg { color: #f87171; }
+.log-line.lv-warn { background: rgba(234, 179, 8, .08); border-left-color: #eab308; }
+.log-line.lv-warn .log-level, .log-line.lv-warn .log-msg { color: #facc15; }
+.log-line.lv-info .log-level { color: #4ade80; }
+.log-line.lv-debug .log-level, .log-line.lv-debug .log-msg, .log-line.lv-trace .log-level, .log-line.lv-trace .log-msg { color: var(--muted); }
+.log-level-toggle { font: inherit; font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; opacity: .55; }
+.log-level-toggle.on { opacity: 1; }
+.log-level-toggle.lv-error.on { border-color: #ef4444; color: #f87171; }
+.log-level-toggle.lv-warn.on { border-color: #eab308; color: #facc15; }
+.log-level-toggle.lv-info.on { border-color: #22c55e; color: #4ade80; }
+.log-level-toggle.lv-debug.on, .log-level-toggle.lv-trace.on { color: var(--text, inherit); }
+.log-foot { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

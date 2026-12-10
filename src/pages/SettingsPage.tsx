@@ -15,6 +15,7 @@ import { SourcesCard, UnsupportedHostsCard } from "../components/SourcesCard";
 import { UsageBar } from "../components/UsageBar";
 import { HydrusConfigs, HydrusPageOption } from "../components/HydrusConfigs";
 import { ReportsPanel } from "../components/ReportsPanel";
+import { LogOverlay } from "../components/LogOverlay";
 import { HydrusTagRules } from "../components/HydrusTagRules";
 import { useTauriEvent } from "../lib/events";
 import { LibraryCheckRow } from "../components/LibraryCheckRow";
@@ -31,6 +32,7 @@ export function SettingsPage() {
     onError: (e) => notify(String(e), "err"),
   });
   const [s, setS] = useState<Settings | null>(null);
+  const [showLog, setShowLog] = useState(false);
   useEffect(() => {
     if (saved.data && !s) setS(saved.data);
   }, [saved.data, s]);
@@ -172,6 +174,9 @@ export function SettingsPage() {
         <h1>Settings</h1>
         <div className="row gap save-bar">
           {dirty && <span className="unsaved-note">Unsaved changes</span>}
+          <button className="btn" onClick={() => setShowLog(true)} title="Today's log: what StashDDL has been doing, with errors and warnings marked">
+            Log
+          </button>
           <button
             className={`btn primary${dirty ? " pulse" : ""}`}
             onClick={() => void saveAll()}
@@ -182,6 +187,7 @@ export function SettingsPage() {
           </button>
         </div>
       </header>
+      {showLog && <LogOverlay onClose={() => setShowLog(false)} />}
 
       <section className="card">
         <h2>Download location</h2>

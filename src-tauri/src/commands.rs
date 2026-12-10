@@ -1942,3 +1942,23 @@ pub fn service_icon(core: S<'_>, service: String) -> String {
     let svc: String = service.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     format!("{}/static/small_icons/{svc}.png", core.http.base(crate::sites::SiteId::Kemono))
 }
+
+/// Today's log for the viewer (its last 2 MB), or all of it with `full`.
+#[tauri::command]
+pub async fn log_text(core: S<'_>, full: bool) -> Result<crate::logfile::LogText> {
+    let data = core.dirs.data.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::logfile::latest(&data, full))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+        .map_err(|e| crate::error::Error::other(format!("could not read the log: {e}")))
+}
+
+#[tauri::command]
+pub async fn open_log_folder(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>) -> Result<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = core.dirs.data.join(crate::logfile::DIR);
+    let _ = std::fs::create_dir_all(&dir);
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| crate::error::Error::other(e.to_string()))
+}

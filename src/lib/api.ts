@@ -122,6 +122,16 @@ export interface TagPreviewPost {
   fileNames: Record<string, string>;
 }
 
+/** Today's log file (or its last 2 MB). */
+export interface LogText {
+  path: string;
+  folder: string;
+  text: string;
+  /** Bytes left off the start. */
+  cut: number;
+  size: number;
+}
+
 /** One release's notes (the changelog). */
 export interface Release {
   version: string;
@@ -1376,6 +1386,8 @@ export const api = {
   creatorCopies: (r: Ref) => invoke<[SiteId, string][]>("creator_copies", r),
   /** The site a creator's files come from first (null: the sites' order). */
   changelog: (page: number) => invoke<Release[]>("changelog", { page }),
+  logText: (full: boolean) => invoke<LogText>("log_text", { full }),
+  openLogFolder: () => invoke<void>("open_log_folder"),
   postReports: () => invoke<PostReport[]>("post_reports"),
   retryPostReports: () => invoke<void>("retry_post_reports"),
   preferredSite: (r: Ref) => invoke<SiteId | null>("preferred_site", r),
