@@ -78,8 +78,12 @@ are then kept once, by SHA-256, Hydrus style:
 `Boorus/f<first two>/<sha256>.<ext>`. A file the library already has (from a
 site, or another booru post) isn't kept again; the booru post points at that
 file instead. Each booru is a download source of its own (`booru-<key>`, two
-files at a time). Posts already downloaded (same MD5 anywhere in the library)
-or on the blacklist (`booru_blocked`, ⛔ on a post) are left out;
+files at a time). Before any download (booru or site), the hash the
+booru or site gave (MD5, SHA-256, or the SHA-256 in a Kemono-style path) is
+checked against the library: a file already on disk is linked to the post
+(`record_duplicate`) and never fetched again, so it shows in the post and on
+the Downloaded page with no second copy. Booru posts already downloaded
+themselves, or on the blacklist (`booru_blocked`, ⛔ on a post), are left out;
 blacklisting a queued post takes it out of the queue.
 
 A downloaded post shows its file from disk (thumbnail and viewer); posts

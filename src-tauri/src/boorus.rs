@@ -1654,7 +1654,12 @@ impl Core {
         let mut conn = self.db.conn()?;
         let tx = conn.transaction()?;
         {
-            let mut have = tx.prepare_cached("SELECT 1 FROM library_files WHERE md5 = ?1 AND missing_at IS NULL LIMIT 1")?;
+            // This booru post's file is downloaded already. (The same file
+            // under another post is queued all the same: the download sees
+            // it's there and links it without fetching it.)
+            let mut have = tx.prepare_cached(
+                "SELECT 1 FROM library_files WHERE post_id = ?1 AND missing_at IS NULL LIMIT 1",
+            )?;
             let mut blocked = tx.prepare_cached("SELECT 1 FROM booru_blocked WHERE booru = ?1 AND post_id = ?2")?;
             let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO downloads
@@ -1677,7 +1682,7 @@ impl Core {
                     continue;
                 };
                 let md5 = p.md5.as_ref().map(|m| m.to_ascii_lowercase());
-                if md5.as_ref().is_some_and(|m| have.exists([m]).unwrap_or(false)) {
+                if have.exists([queue_post_id(p)]).unwrap_or(false) {
                     out.had += 1;
                     continue;
                 }

@@ -2543,7 +2543,7 @@ impl Core {
                 ) {
                     format!("Same file as “{shown}”, already downloaded; the booru post now points at it.")
                 } else {
-                    format!("Same file as “{shown}”, already in this post; not kept twice.")
+                    format!("Same file as “{shown}”, already downloaded; linked to it, not kept twice.")
                 },
                 size,
                 now()

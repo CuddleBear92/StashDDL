@@ -1131,6 +1131,32 @@ pub(crate) fn sha_in_path(url: &str) -> Option<String> {
         .then(|| stem.to_ascii_lowercase())
 }
 
+/// A file on disk in the library with the job's known SHA-256 or MD5 (from
+/// any post, site or booru), other than the job's own place.
+fn known_copy(core: &Core, job: &Job) -> Option<String> {
+    let sha = job.sha256.clone().or_else(|| sha_in_path(&job.url)).map(|h| h.to_ascii_lowercase());
+    let md5 = job.md5.as_ref().map(|h| h.to_ascii_lowercase());
+    if sha.is_none() && md5.is_none() {
+        return None;
+    }
+    let own = job.dest.to_string_lossy().into_owned();
+    let conn = core.db.conn().ok()?;
+    let mut st = conn
+        .prepare_cached(
+            "SELECT dest FROM library_files
+             WHERE ((?1 IS NOT NULL AND sha256 = ?1 COLLATE NOCASE) OR (?2 IS NOT NULL AND md5 = ?2 COLLATE NOCASE))
+               AND missing_at IS NULL AND extracted_to IS NULL AND dest != ?3
+             ORDER BY id LIMIT 5",
+        )
+        .ok()?;
+    let found: Vec<String> = st
+        .query_map(params![sha, md5, own], |r| r.get::<_, String>(0))
+        .ok()?
+        .filter_map(|r| r.ok())
+        .collect();
+    found.into_iter().find(|d| Path::new(d).is_file())
+}
+
 /// A file that gets less than `SLOW_BYTES` in `SLOW_WINDOW` (a server that
 /// trickles, or keeps dropping and reconnecting) gives its slot up.
 const SLOW_WINDOW: Duration = Duration::from_secs(180);
@@ -1164,6 +1190,11 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool, slot: &Mutex<Stri
         && !other_sites_copy(core, job).await
     {
         return Ok(()); // already there
+    }
+    // The library has this file already (by the hash the site or booru
+    // gave, or the one in its path): link it instead of fetching it again.
+    if let Some(existing) = known_copy(core, job) {
+        return Err(Error::Duplicate(existing));
     }
     // Hydrus has it already (or the user deleted it there): nothing to fetch.
     if let Some(e) = crate::hydrus_push::precheck(
