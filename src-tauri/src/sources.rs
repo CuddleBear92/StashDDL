@@ -26,7 +26,10 @@ use crate::sites::SiteId;
 pub fn source_of(url: &str, site: &str) -> String {
     match crate::external::detect(url) {
         Some(h) => h.key().to_string(),
-        None => site.to_string(),
+        None => match crate::boorus::Booru::for_url(url) {
+            Some(b) => b.source_key(),
+            None => site.to_string(),
+        },
     }
 }
 
@@ -51,7 +54,12 @@ pub fn all() -> Vec<SourceInfo> {
         label: h.label().into(),
         external: true,
     });
-    sites.chain(hosts).collect()
+    let boorus = crate::boorus::Booru::all().iter().map(|b| SourceInfo {
+        key: b.source_key(),
+        label: b.label().into(),
+        external: true,
+    });
+    sites.chain(hosts).chain(boorus).collect()
 }
 
 pub fn label(key: &str) -> String {

@@ -2087,3 +2087,42 @@ pub async fn booru_creator_posts(
     let core = core.inner().clone();
     core.booru_creator_posts(&service, &creator_id, booru_key(&booru)?, cursor).await
 }
+
+/// Queue booru posts' original files for the creator (the gallery's
+/// download buttons). Only files on the boorus' own hosts.
+#[tauri::command]
+pub async fn queue_booru_posts(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    creator_name: String,
+    posts: Vec<crate::boorus::BooruPost>,
+) -> Result<crate::boorus::BooruQueued> {
+    let posts: Vec<_> = posts
+        .into_iter()
+        .filter(|p| p.file_url.as_deref().is_some_and(crate::boorus::Booru::is_booru_host))
+        .collect();
+    core.queue_booru_posts(site(&site_id)?, &service, &creator_id, &creator_name, &posts, 1)
+}
+
+/// Queue every post of the creator's search on a booru.
+#[tauri::command]
+pub async fn queue_booru_creator(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    creator_name: String,
+    booru: String,
+) -> Result<crate::boorus::BooruQueued> {
+    let core = core.inner().clone();
+    core.queue_booru_creator(site(&site_id)?, &service, &creator_id, &creator_name, booru_key(&booru)?)
+        .await
+}
+
+/// Put a booru post on the download blacklist, or take it off.
+#[tauri::command]
+pub async fn set_booru_blocked(core: S<'_>, booru: String, post_id: String, blocked: bool) -> Result<()> {
+    core.set_booru_blocked(booru_key(&booru)?, &post_id, blocked)
+}

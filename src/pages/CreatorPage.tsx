@@ -406,7 +406,15 @@ export function CreatorPage() {
       {creator.isError && <div className="error">{String(creator.error)}</div>}
 
       {booruRow ? (
-        <BooruGallery key={booruRow.booru} service={service} creatorId={creatorId} row={booruRow} names={booruNames} />
+        <BooruGallery
+          key={booruRow.booru}
+          site={site}
+          service={service}
+          creatorId={creatorId}
+          creatorName={c?.name || creatorId}
+          row={booruRow}
+          names={booruNames}
+        />
       ) : (
       <>
       {info?.hasDms && (

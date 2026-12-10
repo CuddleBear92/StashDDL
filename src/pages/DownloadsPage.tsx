@@ -229,7 +229,13 @@ function Row({
             {r.creatorName}
           </Link>{" "}
           ·{" "}
-          <Link to={`/p/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}/${encodeURIComponent(r.postId)}`}>
+          <Link
+            to={
+              /^booru-[a-z0-9_]+-/.test(r.postId)
+                ? `/c/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}?booru=${r.postId.split("-")[1]}`
+                : `/p/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}/${encodeURIComponent(r.postId)}`
+            }
+          >
             {r.postTitle ?? r.postId}
           </Link>
           {r.error && r.status !== "done" && r.status !== "active" && <span className="err"> · {r.error}</span>}

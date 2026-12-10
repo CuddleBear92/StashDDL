@@ -197,8 +197,13 @@ impl Booru {
     /// Whether a URL is on a booru's hosts (or their subdomains): its
     /// thumbnails and files may be fetched.
     pub fn is_booru_host(url: &str) -> bool {
+        Booru::for_url(url).is_some()
+    }
+
+    /// The booru whose host (or file host) serves this URL.
+    pub fn for_url(url: &str) -> Option<Booru> {
         let host = url.split("://").nth(1).and_then(|r| r.split(['/', '?', ':']).next()).unwrap_or("");
-        Booru::all().iter().any(|b| {
+        Booru::all().iter().copied().find(|b| {
             let d = b.def();
             std::iter::once(&d.host)
                 .chain(&d.other_hosts)
@@ -207,13 +212,41 @@ impl Booru {
         })
     }
 
+    /// Add what the booru's file servers expect, as a browser on the
+    /// booru's own pages would send it: a browser User-Agent and the
+    /// booru as Referer. Some refuse pictures without these (Gelbooru,
+    /// Danbooru's CDN). Other URLs go out unchanged.
+    pub fn file_request(req: reqwest::RequestBuilder, url: &str) -> reqwest::RequestBuilder {
+        match Booru::for_url(url) {
+            Some(b) => req
+                .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
+                .header(reqwest::header::REFERER, format!("https://{}/", b.host())),
+            None => req,
+        }
+    }
+
     /// The booru's search page for these tags.
     pub fn search_url(self, tags: &str) -> String {
         self.fam().search_url.replace("{host}", self.host()).replace("{tags}", &urlencoding::encode(tags))
     }
 
+    pub fn label(self) -> &'static str {
+        &self.0.label
+    }
+
+    /// Its key as a download source.
+    pub fn source_key(self) -> String {
+        format!("booru-{}", self.key())
+    }
+
+    /// The booru a download source key names.
+    pub fn from_source(source: &str) -> Option<Booru> {
+        let key = source.strip_prefix("booru-")?;
+        Booru::all().iter().copied().find(|b| b.key() == key)
+    }
+
     /// Time between two requests.
-    fn pace(self) -> Duration {
+    pub(crate) fn pace(self) -> Duration {
         Duration::from_millis(self.0.pace_ms)
     }
 
@@ -807,12 +840,16 @@ pub struct BooruListed {
     pub post: BooruPost,
     /// A downloaded file is this post's file (same MD5).
     pub downloaded: bool,
+    /// Its file is in the download queue (waiting, running or failed).
+    pub queued: bool,
+    /// On the blacklist: never downloaded.
+    pub blocked: bool,
 }
 
 /// Posts per page of a booru's search.
 const PAGE: usize = 60;
 /// How long a creator's search and post count are kept before asking again.
-const CREATOR_RECHECK_SECS: i64 = 3 * 86_400;
+const CREATOR_RECHECK_SECS: i64 = 90 * 86_400;
 /// Artist-kind tags that aren't artists.
 const NOT_ARTISTS: &[&str] = &[
     "anonymous", "unknown artist", "artist request", "third-party edit", "conditional dnp", "sound warning", "avoid posting",
@@ -1194,15 +1231,194 @@ impl Core {
         let acct = self.settings().boorus.account(b);
         let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
         let conn = self.db.conn()?;
-        let mut st = conn.prepare_cached("SELECT 1 FROM library_files WHERE md5 = ?1 AND missing_at IS NULL LIMIT 1")?;
+        let mut have = conn.prepare_cached("SELECT 1 FROM library_files WHERE md5 = ?1 AND missing_at IS NULL LIMIT 1")?;
+        let mut queued = conn.prepare_cached("SELECT 1 FROM downloads WHERE post_id = ?1 AND status != 'done' LIMIT 1")?;
+        let mut blocked = conn.prepare_cached("SELECT 1 FROM booru_blocked WHERE booru = ?1 AND post_id = ?2")?;
         let items = posts
             .into_iter()
-            .map(|p| {
-                let downloaded = p.md5.as_ref().is_some_and(|m| st.exists([m.to_ascii_lowercase()]).unwrap_or(false));
-                BooruListed { post: p, downloaded }
+            .map(|p| BooruListed {
+                downloaded: p.md5.as_ref().is_some_and(|m| have.exists([m.to_ascii_lowercase()]).unwrap_or(false)),
+                queued: queued.exists([queue_post_id(&p)]).unwrap_or(false),
+                blocked: blocked.exists(params![b.key(), p.id]).unwrap_or(false),
+                post: p,
             })
             .collect();
         Ok(BooruPage { items, next })
+    }
+}
+
+/// The download queue's post id for a booru post's file.
+fn queue_post_id(p: &BooruPost) -> String {
+    format!("booru-{}-{}", p.booru.key(), p.id)
+}
+
+/// What queueing booru posts did.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooruQueued {
+    pub queued: usize,
+    /// Already downloaded, or already in the queue.
+    pub had: usize,
+    pub blocked: usize,
+    /// No original file to get (hidden without an account, or removed).
+    pub no_file: usize,
+}
+
+impl Core {
+    /// Put or take a booru post on the blacklist.
+    pub fn set_booru_blocked(&self, b: Booru, post_id: &str, blocked: bool) -> Result<()> {
+        let conn = self.db.conn()?;
+        if blocked {
+            conn.execute(
+                "INSERT OR IGNORE INTO booru_blocked (booru, post_id, blocked_at) VALUES (?1, ?2, ?3)",
+                params![b.key(), post_id, now()],
+            )?;
+            // Waiting in the queue: taken out.
+            conn.execute(
+                "DELETE FROM downloads WHERE post_id = ?1 AND status IN ('queued', 'failed', 'paused')",
+                [format!("booru-{}-{}", b.key(), post_id)],
+            )?;
+            let _ = tauri::Emitter::emit(&self.app, "downloads-changed", ());
+        } else {
+            conn.execute("DELETE FROM booru_blocked WHERE booru = ?1 AND post_id = ?2", params![b.key(), post_id])?;
+        }
+        Ok(())
+    }
+
+    /// Queue the original files of booru posts for a creator: into
+    /// `<creator folder>/Boorus/<booru>/<post id>.<ext>`, checked against
+    /// the booru's MD5 (so never a smaller copy). Downloaded, queued and
+    /// blacklisted posts are left out.
+    pub fn queue_booru_posts(
+        &self,
+        site: crate::sites::SiteId,
+        service: &str,
+        creator_id: &str,
+        creator_name: &str,
+        posts: &[BooruPost],
+        priority: i64,
+    ) -> Result<BooruQueued> {
+        let mut s = self.settings();
+        s.download_root = crate::storage::absolute_root(&self.dirs, &s.download_root)
+            .to_string_lossy()
+            .into_owned();
+        let dir = crate::paths::creator_dir(&s, site.as_str(), service, creator_id, creator_name).join("Boorus");
+        let mut out = BooruQueued::default();
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        {
+            let mut have = tx.prepare_cached("SELECT 1 FROM library_files WHERE md5 = ?1 AND missing_at IS NULL LIMIT 1")?;
+            let mut blocked = tx.prepare_cached("SELECT 1 FROM booru_blocked WHERE booru = ?1 AND post_id = ?2")?;
+            let mut insert = tx.prepare_cached(
+                "INSERT OR IGNORE INTO downloads
+                   (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, md5,
+                    status, priority, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', ?11, ?12, ?12)",
+            )?;
+            let mut requeue = tx.prepare_cached(
+                "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0, error = NULL,
+                   priority = MAX(priority, ?2), updated_at = ?3
+                 WHERE dest = ?1 AND status IN ('failed', 'paused')",
+            )?;
+            for p in posts {
+                if blocked.exists(params![p.booru.key(), p.id])? {
+                    out.blocked += 1;
+                    continue;
+                }
+                let Some(url) = p.file_url.as_deref().filter(|u| u.starts_with("http")) else {
+                    out.no_file += 1;
+                    continue;
+                };
+                let md5 = p.md5.as_ref().map(|m| m.to_ascii_lowercase());
+                if md5.as_ref().is_some_and(|m| have.exists([m]).unwrap_or(false)) {
+                    out.had += 1;
+                    continue;
+                }
+                let ext = url
+                    .split(['?', '#'])
+                    .next()
+                    .and_then(|u| u.rsplit('/').next())
+                    .and_then(|n| n.rsplit_once('.'))
+                    .map(|(_, e)| e.to_ascii_lowercase())
+                    .filter(|e| !e.is_empty() && e.len() <= 5)
+                    .unwrap_or_else(|| "bin".into());
+                let name = format!("{}.{ext}", p.id);
+                let dest = dir.join(crate::paths::sanitize(p.booru.label())).join(&name);
+                let dest_s = dest.to_string_lossy().into_owned();
+                let n = insert.execute(params![
+                    site.as_str(),
+                    service,
+                    creator_id,
+                    creator_name,
+                    queue_post_id(p),
+                    format!("{} #{}", p.booru.label(), p.id),
+                    url,
+                    dest_s,
+                    name,
+                    md5,
+                    priority,
+                    now(),
+                ])?;
+                if n > 0 || requeue.execute(params![dest_s, priority, now()])? > 0 {
+                    out.queued += 1;
+                } else {
+                    out.had += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        if out.queued > 0 {
+            let _ = tauri::Emitter::emit(&self.app, "downloads-changed", ());
+            self.dl_wake.notify_one();
+        }
+        Ok(out)
+    }
+
+    /// Queue every post of the creator's search on a booru, a page at a
+    /// time (paced like any other request to it).
+    pub async fn queue_booru_creator(
+        &self,
+        site: crate::sites::SiteId,
+        service: &str,
+        creator_id: &str,
+        creator_name: &str,
+        b: Booru,
+    ) -> Result<BooruQueued> {
+        let Some(search) = self.creator_booru_rows(service, creator_id)?.remove(&b).and_then(|r| r.search) else {
+            return Ok(BooruQueued::default());
+        };
+        let acct = self.settings().boorus.account(b);
+        let mut total = BooruQueued::default();
+        let mut cursor: Option<String> = None;
+        // A guard against a booru that never stops paging.
+        for _ in 0..2_000 {
+            if resting(b) {
+                return Err(Error::other(format!(
+                    "{} is resting (rate limited, or it refused the account): {} queued so far, try again later",
+                    b.host(),
+                    total.queued
+                )));
+            }
+            let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
+            let r = self.queue_booru_posts(site, service, creator_id, creator_name, &posts, 0)?;
+            total.queued += r.queued;
+            total.had += r.had;
+            total.blocked += r.blocked;
+            total.no_file += r.no_file;
+            match next {
+                Some(n) if !posts.is_empty() => cursor = Some(n),
+                _ => break,
+            }
+        }
+        log::info!(
+            "{}: queued {} of {creator_id}'s posts ({} had, {} blacklisted, {} without a file)",
+            b.label(),
+            total.queued,
+            total.had,
+            total.blocked,
+            total.no_file
+        );
+        Ok(total)
     }
 }
 
@@ -1662,7 +1878,17 @@ mod tests {
             assert_eq!(serde_json::to_string(&x).unwrap(), format!("\"{}\"", x.key()));
             assert!(x.search_url("a b").contains("a%20b"), "{x:?}: searchUrl needs {{tags}}");
             assert!(Booru::is_booru_host(&format!("https://img.{}/x.jpg", x.host())));
+            assert_eq!(Booru::from_source(&x.source_key()), Some(x));
         }
+        // File servers on other hosts belong to their booru (the first
+        // listed that has them, for boorus sharing servers).
+        assert_eq!(Booru::for_url("https://cdn.donmai.us/original/ab/cd/x.jpg"), Some(b("danbooru")));
+        assert_eq!(Booru::for_url("https://img3.gelbooru.com/images/ab/cd/x.jpg"), Some(b("gelbooru")));
+        assert_eq!(Booru::for_url("https://static1.e621.net/data/ab/cd/x.png"), Some(b("e621")));
+        assert_eq!(Booru::for_url("https://kemono.cr/data/ab/cd/x.png"), None);
+        assert_eq!(Booru::for_url("https://notdonmai.us/x.png"), None);
+        assert_eq!(Booru::from_source("kemono"), None);
+        assert_eq!(crate::sources::source_of("https://cdn.donmai.us/x.jpg", "kemono"), "booru-danbooru");
     }
 
     #[test]

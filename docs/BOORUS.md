@@ -59,7 +59,26 @@ in this order:
 4. The creator's names (`some name` becomes `some_name`, then `somename`), if
    the booru has one as an artist.
 
-It's looked for again after three days, or with "Check again".
+It's looked for again after 90 days (a creator missing from a booru rarely
+turns up there later), or with "Check again". Boorus without the creator's
+posts are hidden from the row; "+N" shows them, to type a search by hand.
+
+Pictures from the boorus (thumbnails, the viewer, downloads) are fetched by
+the app with a browser User-Agent and the booru as Referer
+(`Booru::file_request`): Gelbooru and Danbooru's file servers refuse them
+otherwise. The viewer always shows the original file (`file_url`), never a
+sample.
+
+### Downloads
+
+"Download all" (or a post's ⬇) queues the posts' original files in the
+normal download queue, as files of the creator: post id
+`booru-<booru>-<post id>`, saved to `<creator folder>/Boorus/<booru>/<post
+id>.<ext>`, checked against the booru's MD5 so a smaller copy is never kept.
+Each booru is a download source of its own (`booru-<key>`, two files at a
+time). Posts already downloaded (same MD5 anywhere in the library) or on the
+blacklist (`booru_blocked`, ⛔ on a post) are left out; blacklisting a
+queued post takes it out of the queue.
 
 ## Common changes
 

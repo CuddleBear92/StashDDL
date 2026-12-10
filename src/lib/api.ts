@@ -137,6 +137,20 @@ export interface CreatorBooru {
 /** A post in a booru's search, and whether its file is downloaded. */
 export interface BooruListed extends BooruPost {
   downloaded: boolean;
+  /** Its file is in the download queue. */
+  queued: boolean;
+  /** On the blacklist: never downloaded. */
+  blocked: boolean;
+}
+
+/** What queueing booru posts did. */
+export interface BooruQueued {
+  queued: number;
+  /** Already downloaded or queued. */
+  had: number;
+  blocked: number;
+  /** No original file to get (hidden without an account, or removed). */
+  noFile: number;
 }
 
 export interface BooruPage {
@@ -1576,6 +1590,12 @@ export const api = {
   /** A page of the creator's posts on a booru. */
   booruCreatorPosts: (service: string, creatorId: string, booru: BooruKey, cursor: string | null) =>
     invoke<BooruPage>("booru_creator_posts", { service, creatorId, booru, cursor }),
+  queueBooruPosts: (siteId: SiteId, service: string, creatorId: string, creatorName: string, posts: BooruPost[]) =>
+    invoke<BooruQueued>("queue_booru_posts", { siteId, service, creatorId, creatorName, posts }),
+  queueBooruCreator: (siteId: SiteId, service: string, creatorId: string, creatorName: string, booru: BooruKey) =>
+    invoke<BooruQueued>("queue_booru_creator", { siteId, service, creatorId, creatorName, booru }),
+  setBooruBlocked: (booru: BooruKey, postId: string, blocked: boolean) =>
+    invoke<void>("set_booru_blocked", { booru, postId, blocked }),
   logText: (full: boolean) => invoke<LogText>("log_text", { full }),
   openLogFolder: () => invoke<void>("open_log_folder"),
   postReports: () => invoke<PostReport[]>("post_reports"),

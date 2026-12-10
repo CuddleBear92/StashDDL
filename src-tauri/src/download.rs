@@ -163,6 +163,8 @@ fn source_limit(s: &crate::settings::Settings, source: &str) -> usize {
     let all = s.max_concurrent_downloads.max(1);
     match SiteId::parse(source) {
         Ok(site) => s.limits(site).max_files.min(all),
+        // Boorus are run by volunteers: two at a time is plenty.
+        Err(_) if crate::boorus::Booru::from_source(source).is_some() => all.min(2),
         Err(_) => all,
     }
 }
@@ -182,6 +184,7 @@ fn mark_slot(core: &Core, site: &str, start: bool) {
     let gap = SiteId::parse(site)
         .ok()
         .map(|s| Duration::from_millis(core.settings().limits(s).file_gap_ms))
+        .or_else(|| crate::boorus::Booru::from_source(site).map(|b| b.pace()))
         .unwrap_or_default();
     let now = Instant::now();
     let mut slots = core.site_slots.lock();
@@ -346,7 +349,7 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
                 continue;
             };
             // A linked file (MEGA, ...) is the same link whichever post has it.
-            if crate::external::detect(url).is_some() {
+            if crate::external::detect(url).is_some() || on_booru(url) {
                 if !skip.contains(&crate::sources::source_of(url, site)) {
                     break 'found (*id, None);
                 }
@@ -459,7 +462,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             // another can starve the pool when many files finish at once.
             drop(conn);
             core.holds.succeeded(&job.source());
-            if crate::external::detect(&job.url).is_none() {
+            if crate::external::detect(&job.url).is_none() && !on_booru(&job.url) {
                 if let Ok(site) = SiteId::parse(job.served_by()) {
                     if core.mirrors.is_bad(site) {
                         core.mirrors
@@ -599,7 +602,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                     | Error::Unauthorized(_)
             );
             let outage = matches!(e, Error::Unreachable(_));
-            if outage && crate::external::detect(&job.url).is_none() {
+            if outage && crate::external::detect(&job.url).is_none() && !on_booru(&job.url) {
                 if let Ok(site) = SiteId::parse(&job.site) {
                     core.mirrors.set_health(site, false, e.to_string(), false);
                     core.emit_health();
@@ -665,66 +668,70 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 )?;
                 // Hand this connection back first (queueing takes others).
                 drop(conn);
-                // A file or link that's gone: reported to the post's site.
-                if let (Ok(site), Some(p)) = (
-                    SiteId::parse(&job.site),
-                    crate::reports::problem_for_failed_download(&job.url, &job.name, &e),
-                ) {
-                    core.report_problem(site, &job.service, &job.creator_id, &job.post_id, p);
-                }
-                // What an earlier version of the post had in its place (not
-                // for files that are themselves from an earlier version).
-                if !is_revision_file(core, job.id) {
-                    if let Err(e) = core.queue_revision_backup(
+                // A booru file is no post of the site's: nothing to report
+                // or fall back to.
+                if !on_booru(&job.url) {
+                    // A file or link that's gone: reported to the post's site.
+                    if let (Ok(site), Some(p)) = (
+                        SiteId::parse(&job.site),
+                        crate::reports::problem_for_failed_download(&job.url, &job.name, &e),
+                    ) {
+                        core.report_problem(site, &job.service, &job.creator_id, &job.post_id, p);
+                    }
+                    // What an earlier version of the post had in its place (not
+                    // for files that are themselves from an earlier version).
+                    if !is_revision_file(core, job.id) {
+                        if let Err(e) = core.queue_revision_backup(
+                            &job.site,
+                            &job.service,
+                            &job.creator_id,
+                            &job.post_id,
+                            &job.url,
+                            &job.name,
+                        ) {
+                            log::warn!("could not queue earlier versions: {e}");
+                        }
+                    }
+                    // A creator's RedGifs copies, left out while this was wanted.
+                    if crate::external::detect(&job.url) != Some(crate::external::Host::Redgifs) {
+                        if let Err(e) = core.queue_redgifs_backup(
+                            &job.site,
+                            &job.service,
+                            &job.creator_id,
+                            &job.post_id,
+                        ) {
+                            log::warn!("could not queue RedGifs copies: {e}");
+                        }
+                    }
+                    // Other versions of it a file rule left out (twin lines).
+                    if let Err(e) = core.queue_twin_backup(
                         &job.site,
                         &job.service,
                         &job.creator_id,
                         &job.post_id,
                         &job.url,
-                        &job.name,
                     ) {
-                        log::warn!("could not queue earlier versions: {e}");
+                        log::warn!("could not queue other versions: {e}");
                     }
-                }
-                // A creator's RedGifs copies, left out while this was wanted.
-                if crate::external::detect(&job.url) != Some(crate::external::Host::Redgifs) {
-                    if let Err(e) = core.queue_redgifs_backup(
+                    // The post's preview GIFs, left out while this video was wanted.
+                    if let Err(e) = core.queue_gif_backup(
+                        &job.site,
+                        &job.service,
+                        &job.creator_id,
+                        &job.post_id,
+                        &job.url,
+                    ) {
+                        log::warn!("could not queue preview GIFs: {e}");
+                    }
+                    // Lower versions of the post, left out while this was wanted.
+                    if let Err(e) = core.queue_version_backup(
                         &job.site,
                         &job.service,
                         &job.creator_id,
                         &job.post_id,
                     ) {
-                        log::warn!("could not queue RedGifs copies: {e}");
+                        log::warn!("could not queue lower versions: {e}");
                     }
-                }
-                // Other versions of it a file rule left out (twin lines).
-                if let Err(e) = core.queue_twin_backup(
-                    &job.site,
-                    &job.service,
-                    &job.creator_id,
-                    &job.post_id,
-                    &job.url,
-                ) {
-                    log::warn!("could not queue other versions: {e}");
-                }
-                // The post's preview GIFs, left out while this video was wanted.
-                if let Err(e) = core.queue_gif_backup(
-                    &job.site,
-                    &job.service,
-                    &job.creator_id,
-                    &job.post_id,
-                    &job.url,
-                ) {
-                    log::warn!("could not queue preview GIFs: {e}");
-                }
-                // Lower versions of the post, left out while this was wanted.
-                if let Err(e) = core.queue_version_backup(
-                    &job.site,
-                    &job.service,
-                    &job.creator_id,
-                    &job.post_id,
-                ) {
-                    log::warn!("could not queue lower versions: {e}");
                 }
             } else {
                 let delay = 30 * 2i64.pow(attempts as u32 - 1); // 30s, 1m, 2m, 4m, 8m
@@ -926,7 +933,7 @@ async fn open_stream(core: &Core, url: &str, start: u64) -> Result<reqwest::Resp
     let mut last = String::new();
     let candidates = candidate_urls(core, url);
     for (i, u) in candidates.iter().enumerate() {
-        let mut req = core.http.dl_client().get(u);
+        let mut req = crate::boorus::Booru::file_request(core.http.dl_client().get(u), u);
         if start > 0 {
             req = req.header(RANGE, format!("bytes={start}-"));
         }
@@ -986,7 +993,13 @@ fn limit_error(resp: &reqwest::Response, who: &str) -> Option<Error> {
 fn host_label(url: &str) -> &'static str {
     crate::external::detect(url)
         .map(|h| h.label())
+        .or_else(|| crate::boorus::Booru::for_url(url).map(|b| b.label()))
         .unwrap_or("The file host")
+}
+
+/// A booru's file (a booru post queued for a creator), not the site's.
+fn on_booru(url: &str) -> bool {
+    crate::boorus::Booru::for_url(url).is_some()
 }
 
 fn host_of(url: &str) -> &str {
@@ -1035,7 +1048,7 @@ pub async fn probe_file(core: &Core, url: &str) -> Result<(String, u64, f64)> {
 /// For sites whose file links come from the post detail and can expire,
 /// fetch the post again and return the file's current link.
 async fn refresh_url(core: &Core, job: &Job) -> Option<String> {
-    if job.via.is_some() {
+    if job.via.is_some() || on_booru(&job.url) {
         return None; // another site's copy: tried elsewhere instead
     }
     let site = SiteId::parse(&job.site).ok()?;
@@ -1077,7 +1090,7 @@ async fn refresh_url(core: &Core, job: &Job) -> Option<String> {
 /// The job's file from the same post on another site, matched by SHA-256
 /// (the hash the site gave, or the one in a Kemono-style file path).
 async fn other_site_url(core: &Arc<Core>, job: &Job, slot: &Mutex<String>) -> Option<String> {
-    if job.via.is_some() {
+    if job.via.is_some() || on_booru(&job.url) {
         return None;
     }
     let site = SiteId::parse(&job.site).ok()?;
@@ -1241,8 +1254,9 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool, slot: &Mutex<Stri
         let status = resp.status();
         if let Some(e) = limit_error(
             &resp,
-            &SiteId::parse(job.served_by())
-                .map(|s| s.label().to_string())
+            &crate::boorus::Booru::for_url(&url)
+                .map(|b| b.label().to_string())
+                .or_else(|| SiteId::parse(job.served_by()).ok().map(|s| s.label().to_string()))
                 .unwrap_or_default(),
         ) {
             return Err(e);

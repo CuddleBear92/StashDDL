@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   api,
   type BooruAccount,
   type BooruKey,
   type BooruListed,
+  type BooruPage,
+  type BooruQueued,
   type BooruPost,
   type CreatorBooru,
   type Settings,
   type SiteId,
 } from "../lib/api";
-import { cached, kindFromName, remote } from "../lib/media";
+import { cached, kindFromName, relayed } from "../lib/media";
 import { notify } from "./Toasts";
 import { Thumb } from "./Thumb";
 import { InfiniteSentinel } from "./InfiniteSentinel";
@@ -293,11 +295,16 @@ export function CreatorBooruCircles({
   onOpen: (k: BooruKey) => void;
 }) {
   const { sites, label } = useBoorus();
-  if (!rows.length) return null;
+  const [all, setAll] = useState(false);
+  // Only boorus that have the creator's posts (and the open one).
+  const found = (r: CreatorBooru) => r.booru === open || (!!r.search && r.count !== 0);
+  const shown = all ? rows : rows.filter(found);
+  const hidden = rows.length - rows.filter(found).length;
+  if (!shown.length && !hidden) return null;
   return (
     <>
       <span className="sites-divider" aria-hidden="true" />
-      {rows.map((r) => {
+      {shown.map((r) => {
         const lit = open === r.booru;
         const count =
           r.source === "unchecked" ? (checking ? "…" : "") : r.search == null ? "–" : r.count == null ? "?" : shortCount(r.count);
@@ -317,6 +324,22 @@ export function CreatorBooruCircles({
           </span>
         );
       })}
+      {hidden > 0 && (
+        <button
+          type="button"
+          className="booru-more"
+          onClick={() => setAll(!all)}
+          title={
+            all
+              ? "Hide the boorus without this creator's posts"
+              : `${hidden} booru${hidden === 1 ? "" : "s"} without this creator's posts${
+                  checking ? " (still looking)" : ""
+                }: show them, to type a search by hand`
+          }
+        >
+          {all ? "−" : `+${hidden}`}
+        </button>
+      )}
     </>
   );
 }
@@ -325,7 +348,21 @@ const fileName = (url: string) => decodeURIComponent(url.split(/[?#]/)[0].split(
 
 /** The creator's posts on a booru, loaded from it page by page: in place of
  * the creator page's posts. */
-export function BooruGallery({ service, creatorId, row, names }: { service: string; creatorId: string; row: CreatorBooru; names: string[] }) {
+export function BooruGallery({
+  site,
+  service,
+  creatorId,
+  creatorName,
+  row,
+  names,
+}: {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  creatorName: string;
+  row: CreatorBooru;
+  names: string[];
+}) {
   const qc = useQueryClient();
   const { label } = useBoorus();
   const name = label(row.booru);
@@ -345,8 +382,47 @@ export function BooruGallery({ service, creatorId, row, names }: { service: stri
     },
     onError: (e) => notify(String(e), "err"),
   });
+  const postsKey = ["booruCreatorPosts", service, creatorId, row.booru, row.search];
+  // Change listed posts in place (after queueing or blacklisting).
+  const patch = (id: string, change: Partial<BooruListed>) =>
+    qc.setQueryData<InfiniteData<BooruPage>>(postsKey, (d) =>
+      d && {
+        ...d,
+        pages: d.pages.map((pg) => ({ ...pg, items: pg.items.map((p) => (p.id === id ? { ...p, ...change } : p)) })),
+      },
+    );
+  const told = (r: BooruQueued) => {
+    const parts = [
+      `${r.queued.toLocaleString()} file${r.queued === 1 ? "" : "s"} queued from ${name}`,
+      r.had ? `${r.had.toLocaleString()} already downloaded or queued` : "",
+      r.blocked ? `${r.blocked.toLocaleString()} blacklisted` : "",
+      r.noFile ? `${r.noFile.toLocaleString()} without a file ${name} shows` : "",
+    ].filter(Boolean);
+    notify(parts.join(" · "));
+  };
+  const queueOne = useMutation({
+    mutationFn: (p: BooruListed) => api.queueBooruPosts(site, service, creatorId, creatorName, [p]),
+    onSuccess: (r, p) => {
+      if (r.queued) patch(p.id, { queued: true });
+      told(r);
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const queueAll = useMutation({
+    mutationFn: () => api.queueBooruCreator(site, service, creatorId, creatorName, row.booru),
+    onSuccess: (r) => {
+      told(r);
+      qc.invalidateQueries({ queryKey: postsKey });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const block = useMutation({
+    mutationFn: ({ p, on }: { p: BooruListed; on: boolean }) => api.setBooruBlocked(row.booru, p.id, on),
+    onSuccess: (_, { p, on }) => patch(p.id, on ? { blocked: true, queued: false } : { blocked: false }),
+    onError: (e) => notify(String(e), "err"),
+  });
   const posts = useInfiniteQuery({
-    queryKey: ["booruCreatorPosts", service, creatorId, row.booru, row.search],
+    queryKey: postsKey,
     queryFn: ({ pageParam }) => api.booruCreatorPosts(service, creatorId, row.booru, pageParam),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next ?? undefined,
@@ -363,7 +439,7 @@ export function BooruGallery({ service, creatorId, row, names }: { service: stri
   // The viewer shows the posts that have a file the booru lets us see.
   const viewable = items.filter((p) => p.fileUrl);
   const viewerItems: ViewerItem[] = viewable.map((p) => ({
-    src: remote(p.fileUrl!),
+    src: relayed(p.fileUrl!),
     name: `${name} ${p.id} - ${fileName(p.fileUrl!)}`,
     kind: kindFromName(fileName(p.fileUrl!)),
   }));
@@ -415,6 +491,16 @@ export function BooruGallery({ service, creatorId, row, names }: { service: stri
         >
           {recheck.isPending ? "Checking…" : "↻ Check again"}
         </button>
+        {row.search && (
+          <button
+            className="btn small"
+            onClick={() => queueAll.mutate()}
+            disabled={queueAll.isPending}
+            title={`Download the original file of every post of this search on ${name} (not the blacklisted ones, nor ones already downloaded)`}
+          >
+            {queueAll.isPending ? "Queuing…" : `⬇ Download all from ${name}`}
+          </button>
+        )}
         {row.url && (
           <button className="btn ghost small" onClick={() => openUrl(row.url!)}>
             Open on {name} ↗
@@ -439,7 +525,10 @@ export function BooruGallery({ service, creatorId, row, names }: { service: stri
           const at = p.fileUrl ? viewable.indexOf(p) : -1;
           const video = p.fileUrl ? kindFromName(fileName(p.fileUrl)) === "video" : false;
           return (
-            <div key={p.id} className={`post-card booru-card${p.downloaded ? " downloaded" : ""}`}>
+            <div
+              key={p.id}
+              className={`post-card booru-card${p.downloaded ? " downloaded" : ""}${p.blocked ? " blocked" : ""}`}
+            >
               <button
                 type="button"
                 className="post-cover"
@@ -449,6 +538,8 @@ export function BooruGallery({ service, creatorId, row, names }: { service: stri
                 <Thumb url={p.previewUrl} fallback={<span className="thumb-fallback">?</span>} />
                 <span className="booru-card-badges">
                   {p.downloaded && <span className="badge ok">✓ Downloaded</span>}
+                  {!p.downloaded && p.queued && <span className="badge">Queued</span>}
+                  {p.blocked && <span className="badge warn">Blacklisted</span>}
                   {video && <span className="badge">▶ Video</span>}
                   {at < 0 && <span className="badge">Hidden</span>}
                 </span>
@@ -462,6 +553,25 @@ export function BooruGallery({ service, creatorId, row, names }: { service: stri
                     {p.width}×{p.height}
                   </span>
                 ) : null}
+                <span className="booru-card-actions">
+                  {at >= 0 && !p.downloaded && !p.queued && !p.blocked && (
+                    <button
+                      className="btn ghost small"
+                      onClick={() => queueOne.mutate(p)}
+                      disabled={queueOne.isPending}
+                      title="Download this post's original file"
+                    >
+                      ⬇
+                    </button>
+                  )}
+                  <button
+                    className="btn ghost small"
+                    onClick={() => block.mutate({ p, on: !p.blocked })}
+                    title={p.blocked ? "Take off the blacklist" : "Blacklist: never download this post"}
+                  >
+                    {p.blocked ? "Unblock" : "⛔"}
+                  </button>
+                </span>
               </div>
             </div>
           );

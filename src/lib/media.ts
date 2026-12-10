@@ -26,6 +26,12 @@ export function remote(url: string | null | undefined): string | undefined {
   return `${mediaBases[0]}/r/${encodeURIComponent(url)}`;
 }
 
+/** A remote file always streamed through the app, which adds the
+ * headers some file servers want (booru files: their own Referer). */
+export function relayed(url: string): string {
+  return `${mediaBases[0]}/r/${encodeURIComponent(url)}`;
+}
+
 /** Fetch the local playback server's addresses; call once before rendering. */
 export async function initMediaBase(): Promise<void> {
   try {

@@ -639,3 +639,11 @@ CREATE TABLE IF NOT EXISTS booru_creators (
     checked_at INTEGER NOT NULL,
     PRIMARY KEY (service, creator_id, booru)
 ) WITHOUT ROWID;
+
+-- Booru posts never to download (the creator's booru gallery's blacklist).
+CREATE TABLE IF NOT EXISTS booru_blocked (
+    booru      TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    blocked_at INTEGER NOT NULL,
+    PRIMARY KEY (booru, post_id)
+) WITHOUT ROWID;

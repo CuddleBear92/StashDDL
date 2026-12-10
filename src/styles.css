@@ -999,3 +999,11 @@ video.kept-version {
 .booru-card .post-cover { width: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
 .booru-card-badges { position: absolute; left: 4px; bottom: 6px; display: flex; gap: 4px; flex-wrap: wrap; }
 .booru-card.downloaded { border-color: color-mix(in srgb, var(--ok, #22c55e) 60%, var(--line)); }
+.booru-card.blocked .post-cover { opacity: .35; }
+.booru-card-actions { margin-left: auto; display: flex; gap: 2px; }
+.booru-card-actions .btn { padding: 0 6px; }
+.booru-more {
+  height: 30px; min-width: 30px; padding: 0 6px; border-radius: 15px; align-self: center;
+  background: var(--bg-3); border: 2px dashed var(--line); color: var(--muted); font-size: 11px; cursor: pointer;
+}
+.booru-more:hover { color: var(--text); }

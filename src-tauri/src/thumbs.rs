@@ -97,10 +97,7 @@ pub async fn handle(core: Arc<Core>, req: Request<Vec<u8>>) -> Response<Vec<u8>>
 }
 
 async fn fetch(core: &Core, url: &str) -> Result<Vec<u8>, StatusCode> {
-    let r = core
-        .http
-        .client()
-        .get(url)
+    let r = crate::boorus::Booru::file_request(core.http.client().get(url), url)
         .send()
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
