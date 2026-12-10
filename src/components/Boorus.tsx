@@ -22,7 +22,7 @@ import {
 import { cached, kindFromName, localSrc, relayed, thumbSrc } from "../lib/media";
 import { notify } from "./Toasts";
 import { Thumb } from "./Thumb";
-import { BooruPostTags } from "./BooruTags";
+import { BooruPostTags, BooruTagListEditor } from "./BooruTags";
 import { InfiniteSentinel } from "./InfiniteSentinel";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 
@@ -103,6 +103,15 @@ export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
             Ask again about files not found
           </button>
         </div>
+      </section>
+      <section className="card">
+        <h2>Booru tag blacklist</h2>
+        <p className="muted small">
+          Booru posts whose file has any of these tags are never downloaded, for every creator (each creator can add their
+          own under Rules). The tags of every booru post with the same file (by MD5) count. ⛔ on a booru post blacklists
+          that file on every booru.
+        </p>
+        <BooruTagListEditor tags={b.blockedTags ?? []} onSave={(t) => setB({ blockedTags: t })} />
       </section>
       <section className="card">
         <h2>Boorus to ask</h2>
@@ -623,6 +632,7 @@ export function BooruGallery({
       `${r.queued.toLocaleString()} file${r.queued === 1 ? "" : "s"} queued from ${name}`,
       r.had ? `${r.had.toLocaleString()} already downloaded or queued` : "",
       r.blocked ? `${r.blocked.toLocaleString()} blacklisted` : "",
+      r.tagBlocked ? `${r.tagBlocked.toLocaleString()} blocked by tag` : "",
       r.noFile ? `${r.noFile.toLocaleString()} without a file ${name} shows` : "",
     ].filter(Boolean);
     notify(parts.join(" · "));
@@ -645,7 +655,21 @@ export function BooruGallery({
   });
   const block = useMutation({
     mutationFn: ({ p, on }: { p: BooruListed; on: boolean }) => api.setBooruBlocked(row.booru, p.id, on),
-    onSuccess: (_, { p, on }) => patch(p.id, on ? { blocked: true, queued: false } : { blocked: false }),
+    // The blacklist is by file: every listed post with the same MD5 changes.
+    onSuccess: (_, { p, on }) =>
+      qc.setQueryData<InfiniteData<BooruPage>>(postsKey, (d) =>
+        d && {
+          ...d,
+          pages: d.pages.map((pg) => ({
+            ...pg,
+            items: pg.items.map((x) =>
+              x.id === p.id || (p.md5 && x.md5?.toLowerCase() === p.md5.toLowerCase())
+                ? { ...x, ...(on ? { blocked: true, queued: false } : { blocked: false }) }
+                : x,
+            ),
+          })),
+        },
+      ),
     onError: (e) => notify(String(e), "err"),
   });
   const posts = useInfiniteQuery({
@@ -766,7 +790,7 @@ export function BooruGallery({
           return (
             <div
               key={p.id}
-              className={`post-card booru-card${p.downloaded ? " downloaded" : ""}${p.blocked ? " blocked" : ""}`}
+              className={`post-card booru-card${p.downloaded ? " downloaded" : ""}${p.blocked || p.tagBlocked ? " blocked" : ""}`}
             >
               <button
                 type="button"
@@ -784,6 +808,11 @@ export function BooruGallery({
                   {p.downloaded && <span className="badge ok">✓ Downloaded</span>}
                   {!p.downloaded && p.queued && <span className="badge">Queued</span>}
                   {p.blocked && <span className="badge warn">Blacklisted</span>}
+                  {!p.blocked && p.tagBlocked && (
+                    <span className="badge warn" title={`Has the blacklisted tag "${p.tagBlocked}"`}>
+                      Blocked by tag
+                    </span>
+                  )}
                   {video && <span className="badge">▶ Video</span>}
                   {!p.fileUrl && (
                     <span className={`badge${p.hidden === "banned" ? " warn" : ""}`}>
@@ -811,7 +840,7 @@ export function BooruGallery({
                   </Link>
                 )}
                 <span className="booru-card-actions">
-                  {at >= 0 && !p.downloaded && !p.queued && !p.blocked && (
+                  {at >= 0 && !p.downloaded && !p.queued && !p.blocked && !p.tagBlocked && (
                     <button
                       className="btn ghost small"
                       onClick={() => queueOne.mutate(p)}
@@ -824,7 +853,7 @@ export function BooruGallery({
                   <button
                     className="btn ghost small"
                     onClick={() => block.mutate({ p, on: !p.blocked })}
-                    title={p.blocked ? "Take off the blacklist" : "Blacklist: never download this post"}
+                    title={p.blocked ? "Take off the blacklist" : "Blacklist: never download this file (on any booru)"}
                   >
                     {p.blocked ? "Unblock" : "⛔"}
                   </button>

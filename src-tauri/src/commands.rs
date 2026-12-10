@@ -2127,6 +2127,17 @@ pub async fn queue_booru_creator(
         .await
 }
 
+/// The creator's own blacklisted booru tags.
+#[tauri::command]
+pub async fn creator_blocked_tags(core: S<'_>, service: String, creator_id: String) -> Result<Vec<String>> {
+    core.creator_blocked_tags(&service, &creator_id)
+}
+
+#[tauri::command]
+pub async fn set_creator_blocked_tags(core: S<'_>, service: String, creator_id: String, tags: Vec<String>) -> Result<()> {
+    core.set_creator_blocked_tags(&service, &creator_id, tags)
+}
+
 /// The boorus with downloaded files.
 #[tauri::command]
 pub async fn library_boorus(core: S<'_>) -> Result<Vec<crate::boorus::Booru>> {

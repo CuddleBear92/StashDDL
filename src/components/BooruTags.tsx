@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type BooruPost } from "../lib/api";
+import { notify } from "./Toasts";
 
 /** A tag's namespace for its colour. */
 function tagKind(t: string) {
@@ -56,5 +57,111 @@ export function FileBooruTags({ libraryId, md5, sha256 }: { libraryId?: number |
         </div>
       ))}
     </div>
+  );
+}
+
+/** Booru tags as typed: spaces and newlines split them, as on the boorus. */
+export function parseTagList(text: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const t of text.split(/[\s,]+/)) {
+    const k = t.trim().toLowerCase();
+    if (k && !seen.has(k)) {
+      seen.add(k);
+      out.push(k);
+    }
+  }
+  return out;
+}
+
+/**
+ * A booru tag blacklist: posts whose file has any of these tags (on any
+ * booru that has the file) are never downloaded.
+ */
+export function BooruTagListEditor({
+  tags,
+  onSave,
+  saving,
+  placeholder,
+}: {
+  tags: string[];
+  onSave: (tags: string[]) => void;
+  saving?: boolean;
+  placeholder?: string;
+}) {
+  const [text, setText] = useState(tags.join(" "));
+  const saved = tags.join(" ");
+  const [base, setBase] = useState(saved);
+  // Follow the saved list when it changes elsewhere and nothing is typed.
+  if (saved !== base) {
+    setBase(saved);
+    if (parseTagList(text).join(" ") === base) setText(saved);
+  }
+  const next = parseTagList(text);
+  const dirty = next.join(" ") !== saved;
+  return (
+    <div className="booru-tag-list">
+      <textarea
+        rows={3}
+        spellCheck={false}
+        value={text}
+        placeholder={placeholder ?? "e.g. scat gore loli (spaces between tags; a namespace like artist:name is optional)"}
+        onChange={(e) => setText(e.target.value)}
+      />
+      <div className="row gap">
+        <button className="btn small primary" disabled={!dirty || saving} onClick={() => onSave(next)}>
+          Save
+        </button>
+        {dirty && (
+          <button className="btn small ghost" onClick={() => setText(saved)}>
+            Undo
+          </button>
+        )}
+        <span className="muted small">
+          {next.length} tag{next.length === 1 ? "" : "s"}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** The creator's own booru tag blacklist (on top of the global one). */
+export function CreatorBooruTagsPanel({
+  service,
+  creatorId,
+  onClose,
+}: {
+  service: string;
+  creatorId: string;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const tags = useQuery({
+    queryKey: ["creatorBlockedTags", service, creatorId],
+    queryFn: () => api.creatorBlockedTags(service, creatorId),
+  });
+  const save = useMutation({
+    mutationFn: (t: string[]) => api.setCreatorBlockedTags(service, creatorId, t),
+    onSuccess: () => {
+      notify("Booru tag blacklist saved");
+      for (const k of ["creatorBlockedTags", "booruCreatorPosts", "creatorBoorus"])
+        qc.invalidateQueries({ queryKey: [k, service, creatorId] });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  return (
+    <section className="card filter-panel">
+      <div className="row between gap wrap">
+        <h3>Booru tag blacklist</h3>
+        <span className="muted small">
+          Booru posts whose file has any of these tags (on any booru) aren't downloaded. The list in Settings → Boorus counts
+          for every creator too.
+        </span>
+        <button className="icon-btn" title="Close" onClick={onClose}>
+          ✕
+        </button>
+      </div>
+      {tags.data && <BooruTagListEditor tags={tags.data} saving={save.isPending} onSave={(t) => save.mutate(t)} />}
+    </section>
   );
 }

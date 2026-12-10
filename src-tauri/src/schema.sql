@@ -672,10 +672,21 @@ CREATE TABLE IF NOT EXISTS booru_follows (
     PRIMARY KEY (service, creator_id)
 ) WITHOUT ROWID;
 
+-- A creator's own booru tags never to download (JSON list), on top of
+-- the global ones in Settings.
+CREATE TABLE IF NOT EXISTS booru_blocked_tags (
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    tags       TEXT NOT NULL,
+    PRIMARY KEY (service, creator_id)
+) WITHOUT ROWID;
+
 -- Booru posts never to download (the creator's booru gallery's blacklist).
 CREATE TABLE IF NOT EXISTS booru_blocked (
     booru      TEXT NOT NULL,
     post_id    TEXT NOT NULL,
     blocked_at INTEGER NOT NULL,
+    -- The file's MD5: the same file is blocked on every booru.
+    md5        TEXT,
     PRIMARY KEY (booru, post_id)
 ) WITHOUT ROWID;

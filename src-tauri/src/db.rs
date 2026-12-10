@@ -261,6 +261,9 @@ impl Db {
             "CREATE INDEX IF NOT EXISTS booru_posts_sha256 ON booru_posts (sha256);
              CREATE INDEX IF NOT EXISTS booru_creator_posts_post ON booru_creator_posts (booru, post_id);",
         )?;
+        // A blacklisted booru post blocks its file (by MD5) on every booru.
+        add_column_if_missing(&conn, "booru_blocked", "md5")?;
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS booru_blocked_md5 ON booru_blocked (md5);")?;
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         }

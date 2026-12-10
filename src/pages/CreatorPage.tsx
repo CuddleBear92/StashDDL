@@ -15,6 +15,7 @@ import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { FollowButton } from "../components/FollowButton";
 import { CreatorSites } from "../components/CreatorSites";
+import { CreatorBooruTagsPanel } from "../components/BooruTags";
 import { BooruFollowButton, BooruGallery, BooruLibraryCard, CreatorBooruCircles, useCreatorBoorus } from "../components/Boorus";
 import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
@@ -85,6 +86,11 @@ export function CreatorPage() {
   const booruRow = boorus.rows.find((x) => x.booru === booruParam);
   const [showFilter, setShowFilter] = useState(false);
   const [showTags, setShowTags] = useState(false);
+  const [showBooruTags, setShowBooruTags] = useState(false);
+  const booruTags = useQuery({
+    queryKey: ["creatorBlockedTags", service, creatorId],
+    queryFn: () => api.creatorBlockedTags(service, creatorId),
+  });
   const preferred = useQuery({ queryKey: ["preferredSite", site, service, creatorId], queryFn: () => api.preferredSite(r) });
   const tagLines = useQuery({ queryKey: ["tagLines", site, service, creatorId], queryFn: () => api.tagLines(r) });
   // The versions panel ("?versions=1" opens it, e.g. from a suggestion).
@@ -391,6 +397,9 @@ export function CreatorPage() {
               }
               tagsOpen={showTags}
               onTags={() => setShowTags(!showTags)}
+              booruTags={booruTags.data?.length ? booruTags.data.join(" ") : null}
+              booruTagsOpen={showBooruTags}
+              onBooruTags={() => setShowBooruTags(!showBooruTags)}
               sites={(copies.data ?? []).map(([s]) => s)}
               preferred={preferred.data ?? null}
               onPreferred={async (p) => {
@@ -524,6 +533,9 @@ export function CreatorPage() {
       </div>
 
       {showFilter && <FileFilterPanel site={site} service={service} creatorId={creatorId} onClose={() => setShowFilter(false)} />}
+      {showBooruTags && (
+        <CreatorBooruTagsPanel service={service} creatorId={creatorId} onClose={() => setShowBooruTags(false)} />
+      )}
       {showTags && <TagRulesPanel site={site} service={service} creatorId={creatorId} onClose={() => setShowTags(false)} />}
       {showVersions && (
         <VersionsPanel

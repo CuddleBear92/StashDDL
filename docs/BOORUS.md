@@ -126,6 +126,20 @@ is set (cleared when the search changes).
   disk. A site post with the same file (by MD5 or SHA-256) gives the card its
   title and a link to that post; the booru gallery shows the same link.
 
+### Blacklists (by file)
+
+- ⛔ blacklists the file, not the booru post id: `booru_blocked.md5` holds
+  the post's MD5 (from the index), and every check matches
+  `(booru, post_id)` or that MD5, so the same file is blocked on every
+  booru. Blocking also takes queued downloads of that MD5 (from any booru)
+  out of the queue; unblocking anywhere unblocks it everywhere.
+- Tag blacklist: `BooruSettings.blocked_tags` (Settings → Boorus, for every
+  creator) plus `booru_blocked_tags` (per creator, from Rules → Booru tag
+  blacklist). `TagBlacklist::hit_file` checks the post's tags and the tags of
+  every indexed booru post with the same MD5 (`posts_by_hash`). Tags match
+  with or without their namespace, case-insensitively, spaces as `_`. Matching
+  posts aren't queued (`BooruQueued.tag_blocked`) and show "Blocked by tag".
+
 ## Accounts and hidden posts
 
 - Danbooru-family boorus: Settings → Boorus reads the signed-in account from

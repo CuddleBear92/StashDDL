@@ -13,7 +13,7 @@
 //! looked for among the URLs Hydrus knows for it: a booru post found there
 //! isn't asked for again.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -301,6 +301,9 @@ pub struct BooruSettings {
     pub send_to_hydrus: bool,
     /// Per booru (by key): on/off and the account.
     pub sites: BTreeMap<String, BooruAccount>,
+    /// Booru posts with any of these tags are never downloaded (for every
+    /// creator; each creator can add their own).
+    pub blocked_tags: Vec<String>,
 }
 
 impl BooruSettings {
@@ -902,6 +905,9 @@ pub struct BooruListed {
     /// A site's post has the same file (its title and a way to open it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site_post: Option<SitePostRef>,
+    /// A blacklisted tag it has (never downloaded).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag_blocked: Option<String>,
 }
 
 /// Posts per page of a booru's search.
@@ -1152,7 +1158,8 @@ impl Core {
                (SELECT COUNT(*) FROM booru_creator_posts cp JOIN booru_posts p ON p.booru = cp.booru AND p.post_id = cp.post_id
                 WHERE cp.service = c.service AND cp.creator_id = c.creator_id AND cp.booru = c.booru
                   AND p.file_url IS NOT NULL
-                  AND NOT EXISTS (SELECT 1 FROM booru_blocked x WHERE x.booru = p.booru AND x.post_id = p.post_id)),
+                  AND NOT EXISTS (SELECT 1 FROM booru_blocked x WHERE (x.booru = p.booru AND x.post_id = p.post_id)
+                                  OR (p.md5 IS NOT NULL AND x.md5 = p.md5))),
                (SELECT COUNT(*) FROM booru_creator_posts cp JOIN booru_posts p ON p.booru = cp.booru AND p.post_id = cp.post_id
                 WHERE cp.service = c.service AND cp.creator_id = c.creator_id AND cp.booru = c.booru
                   AND EXISTS (SELECT 1 FROM library_files l WHERE l.missing_at IS NULL
@@ -1370,7 +1377,8 @@ impl Core {
              ORDER BY id LIMIT 1",
         )?;
         let mut queued = conn.prepare_cached("SELECT 1 FROM downloads WHERE post_id = ?1 AND status != 'done' LIMIT 1")?;
-        let mut blocked = conn.prepare_cached("SELECT 1 FROM booru_blocked WHERE booru = ?1 AND post_id = ?2")?;
+        let mut blocked = conn.prepare_cached("SELECT 1 FROM booru_blocked WHERE (booru = ?1 AND post_id = ?2) OR (?3 IS NOT NULL AND md5 = ?3) LIMIT 1")?;
+        let tags = self.tag_blacklist(service, creator_id);
         let items = posts
             .into_iter()
             .map(|p| {
@@ -1382,8 +1390,9 @@ impl Core {
                     downloaded: library_id.is_some(),
                     library_id,
                     queued: queued.exists([queue_post_id(&p)]).unwrap_or(false),
-                    blocked: blocked.exists(params![b.key(), p.id]).unwrap_or(false),
+                    blocked: blocked.exists(params![b.key(), p.id, md5_of_post(&p)]).unwrap_or(false),
                     site_post: site_post_for(&conn, p.md5.as_deref(), None),
+                    tag_blocked: tags.hit_file(&conn, &p),
                     post: p,
                 }
             })
@@ -1498,7 +1507,7 @@ fn site_post_for(conn: &crate::db::Conn, md5: Option<&str>, sha256: Option<&str>
 
 /// The booru posts with a file, by its MD5 or SHA-256: tags from every
 /// booru that has it.
-pub(crate) fn posts_by_hash(conn: &crate::db::Conn, md5: Option<&str>, sha256: Option<&str>) -> Result<Vec<BooruPost>> {
+pub(crate) fn posts_by_hash(conn: &r2d2_sqlite::rusqlite::Connection, md5: Option<&str>, sha256: Option<&str>) -> Result<Vec<BooruPost>> {
     let md5 = md5.map(|m| m.to_ascii_lowercase());
     let sha = sha256.map(|m| m.to_ascii_lowercase());
     let mut posts: Vec<BooruPost> = Vec::new();
@@ -1625,6 +1634,10 @@ pub fn booru_card(
     ))
 }
 
+fn md5_of_post(p: &BooruPost) -> Option<String> {
+    p.md5.as_ref().map(|m| m.to_ascii_lowercase())
+}
+
 /// A booru download's queue post id → (booru, post id).
 pub fn parse_queue_post_id(post_id: &str) -> Option<(Booru, String)> {
     let (key, id) = post_id.strip_prefix("booru-")?.rsplit_once('-')?;
@@ -1662,27 +1675,128 @@ pub struct BooruQueued {
     /// Already downloaded, or already in the queue.
     pub had: usize,
     pub blocked: usize,
+    /// Left out for a blacklisted tag.
+    pub tag_blocked: usize,
     /// No original file to get (hidden without an account, or removed).
     pub no_file: usize,
 }
 
+/// Tags that keep booru posts from downloading: the global ones and a
+/// creator's own. A tag matches with or without its namespace
+/// (`character:x` and `x`), ignoring case and spaces vs underscores.
+#[derive(Debug, Default, Clone)]
+pub struct TagBlacklist(HashSet<String>);
+
+fn norm_tag(t: &str) -> String {
+    t.trim().to_lowercase().replace(' ', "_")
+}
+
+impl TagBlacklist {
+    pub fn new<'a>(tags: impl IntoIterator<Item = &'a String>) -> Self {
+        TagBlacklist(tags.into_iter().map(|t| norm_tag(t)).filter(|t| !t.is_empty()).collect())
+    }
+
+    /// The first blacklisted tag the file has: on this post, or on any
+    /// booru post with the same file (by MD5).
+    pub fn hit_file(&self, conn: &r2d2_sqlite::rusqlite::Connection, p: &BooruPost) -> Option<String> {
+        if self.0.is_empty() {
+            return None;
+        }
+        self.hit(p).or_else(|| {
+            posts_by_hash(conn, p.md5.as_deref(), None)
+                .ok()?
+                .iter()
+                .filter(|o| !(o.booru == p.booru && o.id == p.id))
+                .find_map(|o| self.hit(o))
+        })
+    }
+
+    /// The first blacklisted tag the post has.
+    pub fn hit(&self, p: &BooruPost) -> Option<String> {
+        if self.0.is_empty() {
+            return None;
+        }
+        p.tags.iter().find_map(|t| {
+            let n = norm_tag(t);
+            let bare = n.split_once(':').map(|(_, b)| b.to_string());
+            (self.0.contains(&n) || bare.as_ref().is_some_and(|b| self.0.contains(b))).then(|| t.clone())
+        })
+    }
+}
+
 impl Core {
+    /// The creator's own blacklisted booru tags.
+    pub fn creator_blocked_tags(&self, service: &str, creator_id: &str) -> Result<Vec<String>> {
+        let tags: Option<String> = self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT tags FROM booru_blocked_tags WHERE service = ?1 AND creator_id = ?2",
+                params![service, creator_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(tags.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default())
+    }
+
+    pub fn set_creator_blocked_tags(&self, service: &str, creator_id: &str, tags: Vec<String>) -> Result<()> {
+        let mut tags: Vec<String> = tags.iter().map(|t| norm_tag(t)).filter(|t| !t.is_empty()).collect();
+        tags.sort();
+        tags.dedup();
+        let conn = self.db.conn()?;
+        if tags.is_empty() {
+            conn.execute(
+                "DELETE FROM booru_blocked_tags WHERE service = ?1 AND creator_id = ?2",
+                params![service, creator_id],
+            )?;
+        } else {
+            conn.execute(
+                "INSERT INTO booru_blocked_tags (service, creator_id, tags) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(service, creator_id) DO UPDATE SET tags = excluded.tags",
+                params![service, creator_id, serde_json::to_string(&tags)?],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The global blacklisted tags and the creator's.
+    pub fn tag_blacklist(&self, service: &str, creator_id: &str) -> TagBlacklist {
+        let mine = self.creator_blocked_tags(service, creator_id).unwrap_or_default();
+        let global = self.settings().boorus.blocked_tags;
+        TagBlacklist::new(global.iter().chain(mine.iter()))
+    }
+
     /// Put or take a booru post on the blacklist.
+    /// The file is blocked by its MD5 (from the index), so the same file is
+    /// blocked on every booru; unblocking it anywhere unblocks it everywhere.
     pub fn set_booru_blocked(&self, b: Booru, post_id: &str, blocked: bool) -> Result<()> {
         let conn = self.db.conn()?;
+        let md5: Option<String> = conn
+            .query_row(
+                "SELECT md5 FROM booru_posts WHERE booru = ?1 AND post_id = ?2",
+                params![b.key(), post_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
         if blocked {
             conn.execute(
-                "INSERT OR IGNORE INTO booru_blocked (booru, post_id, blocked_at) VALUES (?1, ?2, ?3)",
-                params![b.key(), post_id, now()],
+                "INSERT INTO booru_blocked (booru, post_id, blocked_at, md5) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(booru, post_id) DO UPDATE SET md5 = COALESCE(excluded.md5, md5)",
+                params![b.key(), post_id, now(), md5],
             )?;
-            // Waiting in the queue: taken out.
+            // Waiting in the queue (from any booru): taken out.
             conn.execute(
-                "DELETE FROM downloads WHERE post_id = ?1 AND status IN ('queued', 'failed', 'paused')",
-                [format!("booru-{}-{}", b.key(), post_id)],
+                "DELETE FROM downloads WHERE status IN ('queued', 'failed', 'paused')
+                   AND (post_id = ?1 OR (?2 IS NOT NULL AND post_id LIKE 'booru-%' AND md5 = ?2))",
+                params![format!("booru-{}-{}", b.key(), post_id), md5],
             )?;
             let _ = tauri::Emitter::emit(&self.app, "downloads-changed", ());
         } else {
-            conn.execute("DELETE FROM booru_blocked WHERE booru = ?1 AND post_id = ?2", params![b.key(), post_id])?;
+            conn.execute(
+                "DELETE FROM booru_blocked WHERE (booru = ?1 AND post_id = ?2) OR (?3 IS NOT NULL AND md5 = ?3)",
+                params![b.key(), post_id, md5],
+            )?;
         }
         Ok(())
     }
@@ -1706,6 +1820,7 @@ impl Core {
             .to_string_lossy()
             .into_owned();
         let dir = booru_root(&s.download_root).join("incoming");
+        let tags = self.tag_blacklist(service, creator_id);
         let mut out = BooruQueued::default();
         let mut conn = self.db.conn()?;
         let tx = conn.transaction()?;
@@ -1716,7 +1831,7 @@ impl Core {
             let mut have = tx.prepare_cached(
                 "SELECT 1 FROM library_files WHERE post_id = ?1 AND missing_at IS NULL LIMIT 1",
             )?;
-            let mut blocked = tx.prepare_cached("SELECT 1 FROM booru_blocked WHERE booru = ?1 AND post_id = ?2")?;
+            let mut blocked = tx.prepare_cached("SELECT 1 FROM booru_blocked WHERE (booru = ?1 AND post_id = ?2) OR (?3 IS NOT NULL AND md5 = ?3) LIMIT 1")?;
             let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO downloads
                    (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, md5,
@@ -1729,8 +1844,12 @@ impl Core {
                  WHERE dest = ?1 AND status IN ('failed', 'paused')",
             )?;
             for p in posts {
-                if blocked.exists(params![p.booru.key(), p.id])? {
+                if blocked.exists(params![p.booru.key(), p.id, md5_of_post(p)])? {
                     out.blocked += 1;
+                    continue;
+                }
+                if tags.hit_file(&tx, p).is_some() {
+                    out.tag_blocked += 1;
                     continue;
                 }
                 let Some(url) = p.file_url.as_deref().filter(|u| u.starts_with("http")) else {
@@ -1847,6 +1966,7 @@ impl Core {
                 total.queued += r.queued;
                 total.had += r.had;
                 total.blocked += r.blocked;
+                total.tag_blocked += r.tag_blocked;
                 total.no_file += r.no_file;
             }
             // Known posts from here on: nothing more to find.
@@ -2043,6 +2163,7 @@ impl Core {
                     total.queued += q.queued;
                     total.had += q.had;
                     total.blocked += q.blocked;
+                    total.tag_blocked += q.tag_blocked;
                     total.no_file += q.no_file;
                 }
                 Err(e) => {

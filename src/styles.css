@@ -1020,3 +1020,6 @@ video.kept-version {
 /* The booru tags of the shown file (viewer details). */
 .viewer-booru-tags { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
 .viewer-booru-post { display: grid; gap: 4px; }
+
+.booru-tag-list { display: flex; flex-direction: column; gap: 6px; }
+.booru-tag-list textarea { width: 100%; font-family: var(--mono, monospace); resize: vertical; }

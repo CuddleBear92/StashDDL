@@ -306,6 +306,8 @@ pub fn run() {
             commands::booru_follow_info,
             commands::file_booru_posts,
             commands::library_boorus,
+            commands::creator_blocked_tags,
+            commands::set_creator_blocked_tags,
             commands::booru_follow,
             commands::booru_unfollow,
             commands::open_log_folder,

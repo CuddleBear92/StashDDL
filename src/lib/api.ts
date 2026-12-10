@@ -101,6 +101,8 @@ export interface BooruSettings {
   /** Add the booru posts' links and tags to the files in Hydrus. */
   sendToHydrus: boolean;
   sites: Partial<Record<BooruKey, BooruAccount>>;
+  /** Booru posts with any of these tags are never downloaded (each creator can add their own). */
+  blockedTags: string[];
 }
 
 /** A Danbooru account's level and what it allows. */
@@ -202,8 +204,10 @@ export interface BooruListed extends BooruPost {
   libraryId: number | null;
   /** Its file is in the download queue. */
   queued: boolean;
-  /** On the blacklist: never downloaded. */
+  /** On the blacklist (this file, by MD5, on any booru): never downloaded. */
   blocked: boolean;
+  /** The blacklisted tag the file has (on any booru), if any: never downloaded. */
+  tagBlocked?: string | null;
   /** A site's post has the same file. */
   sitePost?: SitePostRef;
 }
@@ -214,6 +218,8 @@ export interface BooruQueued {
   /** Already downloaded or queued. */
   had: number;
   blocked: number;
+  /** Skipped for a blacklisted tag. */
+  tagBlocked: number;
   /** No original file to get (hidden without an account, or removed). */
   noFile: number;
 }
@@ -1665,6 +1671,11 @@ export const api = {
   setBooruBlocked: (booru: BooruKey, postId: string, blocked: boolean) =>
     invoke<void>("set_booru_blocked", { booru, postId, blocked }),
   libraryBoorus: () => invoke<BooruKey[]>("library_boorus"),
+  /** The creator's own blacklisted booru tags (on top of the global list). */
+  creatorBlockedTags: (service: string, creatorId: string) =>
+    invoke<string[]>("creator_blocked_tags", { service, creatorId }),
+  setCreatorBlockedTags: (service: string, creatorId: string, tags: string[]) =>
+    invoke<void>("set_creator_blocked_tags", { service, creatorId, tags }),
   fileBooruPosts: (libraryId: number | null, md5: string | null, sha256: string | null) =>
     invoke<BooruPost[]>("file_booru_posts", { libraryId, md5, sha256 }),
   booruFollowInfo: (service: string, creatorId: string) =>
