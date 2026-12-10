@@ -910,6 +910,52 @@ pub fn fetch_before_download(b: Booru) -> bool {
 }
 
 
+/// Shimmie2: log in once with the user name and password and return the
+/// session cookies ("shm_user=…; shm_session=…"). The password isn't kept.
+/// The session is tied to the address the login came from, so a new address
+/// can need a new login.
+pub async fn shimmie_login(http: &crate::http::Http, b: Booru, user: &str, pass: &str) -> Result<String> {
+    if b.family() != Family::Shimmie {
+        return Err(Error::other(format!("{} has no login", b.host())));
+    }
+    turn(b).await;
+    let client = http.builder()?.redirect(reqwest::redirect::Policy::none()).build()?;
+    let r = client
+        .post(format!("https://{}/user_admin/login", b.host()))
+        .header(reqwest::header::USER_AGENT, user_agent(b, &BooruAccount::default()))
+        .form(&[("user", user), ("pass", pass), ("gobu", "Log In")])
+        .send()
+        .await?;
+    let mut user_c = None;
+    let mut session_c = None;
+    for v in r.headers().get_all(reqwest::header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()) {
+        let kv = v.split(';').next().unwrap_or_default().trim();
+        let Some((k, val)) = kv.split_once('=') else { continue };
+        if val.is_empty() || val == "deleted" {
+            continue;
+        }
+        if k.ends_with("_user") {
+            user_c = Some(kv.to_string());
+        } else if k.ends_with("_session") {
+            session_c = Some(kv.to_string());
+        }
+    }
+    match (user_c, session_c) {
+        (Some(u), Some(s)) => Ok(format!("{u}; {s}")),
+        _ => Err(Error::other(format!("{} didn't log in: check the user name and password", b.host()))),
+    }
+}
+
+/// Shimmie2: whether the session cookies still log in (the page has a log-out link).
+async fn shimmie_account(http: &crate::http::Http, b: Booru, acct: &BooruAccount) -> Result<BooruAccountInfo> {
+    let v = get(http, b, acct, &format!("https://{}/post/list/1", b.host()), &[]).await?;
+    let page = v.as_str().unwrap_or_default();
+    if !page.contains("user_admin/logout") {
+        return Err(Error::other("not logged in any more: log in again"));
+    }
+    Ok(BooruAccountInfo { name: acct.user.clone(), level: 0, level_name: String::new(), tag_limit: None, timeout_ms: None })
+}
+
 fn user_agent(b: Booru, acct: &BooruAccount) -> String {
     let v = env!("CARGO_PKG_VERSION");
     if b.family() == Family::E621 && !acct.user.is_empty() {
@@ -934,7 +980,9 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
                 q.push(("api_key", acct.api_key.clone()));
             }
             Family::E621 => req = req.basic_auth(&acct.user, Some(&acct.api_key)),
-            Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz => {}
+            // The session cookies from `shimmie_login` (never the password).
+            Family::Shimmie => req = req.header(reqwest::header::COOKIE, &acct.api_key),
+            Family::Moebooru | Family::Rule34us | Family::Rule34xyz => {}
         }
     }
     let req = req
@@ -1832,6 +1880,9 @@ impl Core {
     /// that level allows. None for other boorus or without an account.
     pub async fn booru_account_info(&self, b: Booru) -> Result<Option<BooruAccountInfo>> {
         let acct = self.settings().boorus.account(b);
+        if b.family() == Family::Shimmie && !acct.user.is_empty() && !acct.api_key.is_empty() {
+            return shimmie_account(&self.http, b, &BooruAccount { enabled: true, ..acct }).await.map(Some);
+        }
         if b.family() != Family::Danbooru || acct.user.is_empty() || acct.api_key.is_empty() {
             return Ok(None);
         }

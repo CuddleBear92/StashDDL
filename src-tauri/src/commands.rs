@@ -2022,6 +2022,13 @@ pub async fn booru_lookup_post(
     core.booru_lookup_post(site(&site_id)?, &service, &creator_id, &post_id).await
 }
 
+/// Log in to a Shimmie2 booru: returns the session cookies to keep as the
+/// account's key. The password is only sent to the booru, never stored.
+#[tauri::command]
+pub async fn booru_login(core: S<'_>, booru: String, user: String, pass: String) -> Result<String> {
+    crate::boorus::shimmie_login(&core.http, booru_key(&booru)?, &user, &pass).await
+}
+
 /// The signed-in account's level on a Danbooru-family booru.
 #[tauri::command]
 pub async fn booru_account_info(core: S<'_>, booru: String) -> Result<Option<crate::boorus::BooruAccountInfo>> {

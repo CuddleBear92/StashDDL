@@ -205,7 +205,8 @@ export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
                   <span className="muted small"> {x.host}</span>
                 </label>
                 </div>
-                {a.enabled && !x.noAccount && (
+                {a.enabled && !x.noAccount && x.family === "shimmie" && <ShimmieLogin booru={x.key} host={x.host} help={x.keyHelp} a={a} set={(v) => setAcct(x.key, v)} />}
+                {a.enabled && !x.noAccount && x.family !== "shimmie" && (
                   <div className="row gap wrap">
                     <input
                       placeholder={(x.userLabel ?? "User name") + (x.needsAccount ? "" : " (optional)")}
@@ -219,6 +220,11 @@ export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
                       value={a.apiKey}
                       onChange={(e) => setAcct(x.key, { apiKey: e.target.value.trim() })}
                     />
+                    {(!a.user || !a.apiKey) && (
+                      <a href="#" className="small" title="Your user id and API key are on this page once you're logged in" onClick={(e) => { e.preventDefault(); void openUrl(accountPage(x.family, x.host)); }}>
+                        Get them on {x.host} ↗
+                      </a>
+                    )}
                   </div>
                 )}
                 {x.family === "danbooru" && <BooruAccountLine booru={x.key} a={a} />}
@@ -231,6 +237,74 @@ export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
           })}
         </div>
       </section>
+    </>
+  );
+}
+
+/** Where a booru shows the user's id and API key (or its login). */
+function accountPage(family: string, host: string) {
+  if (family === "danbooru") return `https://${host}/profile`;
+  if (family === "gelbooru") return `https://${host}/index.php?page=account&s=options`;
+  if (family === "e621") return `https://${host}/users/home`;
+  if (family === "moebooru") return `https://${host}/user/home`;
+  if (family === "shimmie") return `https://${host}/user_admin/login`;
+  return `https://${host}/`;
+}
+
+/** Shimmie2 (Rule34Hentai): log in with the password once; only the session is kept. */
+function ShimmieLogin({ booru, host, help, a, set }: { booru: BooruKey; host: string; help: string | null; a: BooruAccount; set: (v: Partial<BooruAccount>) => void }) {
+  const [user, setUser] = useState(a.user);
+  const [pass, setPass] = useState("");
+  const login = useMutation({
+    mutationFn: () => api.booruLogin(booru, user.trim(), pass),
+    onSuccess: (cookies) => {
+      setPass("");
+      set({ user: user.trim(), apiKey: cookies });
+    },
+  });
+  const info = useQuery({
+    queryKey: ["booruAccount", booru, a.user, a.apiKey],
+    queryFn: () => api.booruAccountInfo(booru),
+    enabled: !!a.user && !!a.apiKey,
+    staleTime: 60 * 60_000,
+    retry: false,
+  });
+  if (a.user && a.apiKey) {
+    return (
+      <div className="row gap wrap small">
+        {info.isLoading ? (
+          <span className="muted">Checking the login…</span>
+        ) : info.error ? (
+          <span className="warn-text">{String(info.error)}</span>
+        ) : (
+          <span className="muted">Logged in as {a.user}</span>
+        )}
+        <button className="btn small" onClick={() => set({ apiKey: "" })}>
+          Log out
+        </button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <form
+        className="row gap wrap"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (user.trim() && pass) login.mutate();
+        }}
+      >
+        <input placeholder="User name" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="username" />
+        <input type="password" placeholder="Password" value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="current-password" />
+        <button className="btn small" type="submit" disabled={!user.trim() || !pass || login.isPending}>
+          {login.isPending ? "Logging in…" : "Log in"}
+        </button>
+        <a href="#" className="small" onClick={(e) => { e.preventDefault(); void openUrl(`https://${host}/`); }}>
+          {host} ↗
+        </a>
+      </form>
+      <div className="small muted">{help}</div>
+      {login.error && <div className="small warn-text">{String(login.error)}</div>}
     </>
   );
 }

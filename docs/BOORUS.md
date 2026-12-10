@@ -39,6 +39,10 @@ The boorus by family:
     The file is at `/_images/<md5>/<id>.<ext>`.
   * There is no post count. The artist search is a tag of that name that has
     posts.
+  * Logging in (Settings) posts the user name and password once to
+    `/user_admin/login` and keeps only the `shm_user`/`shm_session` cookies.
+    Without a login, `rating:explicit` finds nothing. The session is tied to
+    the address the login came from, so it can need a new login.
 * `rule34us`: Rule34.us. It has no API either:
   * A list page (`index.php?r=posts/index&q=...`) has each post's id, MD5,
     tags (no kinds) and thumbnail, but not the file. Pages are 42 posts, and

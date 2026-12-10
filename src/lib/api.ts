@@ -1674,6 +1674,8 @@ export const api = {
   booruLookupPost: (r: Ref, postId: string) => invoke<number>("booru_lookup_post", { ...r, postId }),
   booruStats: () => invoke<BooruStats>("booru_stats"),
   booruAccountInfo: (booru: BooruKey) => invoke<BooruAccountInfo | null>("booru_account_info", { booru }),
+  /** Shimmie2 login: the session cookies (the password isn't kept). */
+  booruLogin: (booru: BooruKey, user: string, pass: string) => invoke<string>("booru_login", { booru, user, pass }),
   booruSites: () => invoke<BooruSite[]>("booru_sites"),
   /** Forget the boorus' "not found" answers so those files are asked again. */
   booruForgetMisses: () => invoke<number>("booru_forget_misses"),

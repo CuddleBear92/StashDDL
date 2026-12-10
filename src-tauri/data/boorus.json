@@ -303,7 +303,7 @@
       "family": "shimmie",
       "host": "rule34hentai.net",
       "paceMs": 2000,
-      "noAccount": true
+      "keyHelp": "Log in to see posts that need an account, such as rating:explicit. Only the session is kept, not the password."
     },
     {
       "key": "rule34us",
