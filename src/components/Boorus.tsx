@@ -26,11 +26,11 @@ import { BooruPostTags, BooruTagListEditor } from "./BooruTags";
 import { InfiniteSentinel } from "./InfiniteSentinel";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 
-// Booru favicons shipped with the app (src/assets/boorus/<key>.ico); a
+// Booru favicons shipped with the app (src/assets/boorus/<key>.ico or .png); a
 // booru without one has its own fetched once and kept in the cache.
 const BUNDLED_ICONS: Record<string, string> = Object.fromEntries(
-  Object.entries(import.meta.glob("../assets/boorus/*.ico", { eager: true, query: "?url", import: "default" })).map(
-    ([path, url]) => [path.split("/").pop()!.replace(/\.ico$/, ""), url as string],
+  Object.entries(import.meta.glob("../assets/boorus/*.{ico,png}", { eager: true, query: "?url", import: "default" })).map(
+    ([path, url]) => [path.split("/").pop()!.replace(/\.(ico|png)$/, ""), url as string],
   ),
 );
 

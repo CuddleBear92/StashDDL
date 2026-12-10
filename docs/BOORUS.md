@@ -18,6 +18,8 @@ in `src-tauri/data/boorus.json` under `basedOn`. The gallery-dl files used:
 | `e621` | `gallery_dl/extractor/e621.py` |
 | `moebooru` | `gallery_dl/extractor/moebooru.py` |
 | `shimmie` | `gallery_dl/extractor/shimmie2.py` |
+| `rule34us` | `gallery_dl/extractor/rule34us.py` |
+| `rule34xyz` | `gallery_dl/extractor/rule34xyz.py` |
 
 The boorus by family:
 
@@ -26,7 +28,9 @@ The boorus by family:
   leaves out the file and thumbnail links, so they are built from `directory`
   and `image`.
 * `e621`: e621, e926
-* `moebooru`: Yande.re, Konachan, Lolibooru, Sakugabooru
+* `moebooru`: Yande.re, Konachan, Sakugabooru. Lolibooru was removed on
+  2026-12-10: lolibooru.moe resets every TLS connection and doesn't load in a
+  browser either. Add it back here and in `boorus.json` if it returns.
 * `shimmie`: Rule34Hentai. It has no API, so its pages are read instead:
   * `/post/list/md5=X/1` goes to the post page, or answers 404 when there is
     no match.
@@ -35,6 +39,18 @@ The boorus by family:
     The file is at `/_images/<md5>/<id>.<ext>`.
   * There is no post count. The artist search is a tag of that name that has
     posts.
+* `rule34us`: Rule34.us. It has no API either:
+  * A list page (`index.php?r=posts/index&q=...`) has each post's id, MD5,
+    tags (no kinds) and thumbnail, but not the file. Pages are 42 posts, and
+    the next page searches `id:<lowest id`. An MD5 lookup searches `md5:X`.
+  * The post page (`index.php?r=posts/view&id=N`) has the file, the size and
+    the tags with kinds. A download reads it first, then fetches the file, so
+    search results show only the thumbnail until they're downloaded.
+* `rule34xyz`: Rule34.xyz. Search is a POST to `/api/v2/post/search/root`
+  (60 a page, with a cursor), and `/api/v2/post/<id>` has the tags with kinds.
+  Files are `posts/<id/1000>/<id>/<id>.<format>` on its CDN. It gives no MD5 or
+  SHA-256, so there's no MD5 lookup; the hashes are filled in after a
+  download. A download reads the post first to save its tags.
 
 When a booru breaks, compare these files between 1.32.22 and the newest
 gallery-dl, then bring the change over and update `basedOn`.

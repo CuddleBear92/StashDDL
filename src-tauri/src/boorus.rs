@@ -7,7 +7,7 @@
 //! * Danbooru (danbooru.donmai.us, safebooru.donmai.us): `/posts.json`
 //! * Gelbooru 0.2 (gelbooru.com, rule34.xxx, safebooru.org, tbib.org, xbooru.com): `index.php?page=dapi`
 //! * e621 (e621.net, e926.net): `/posts.json`, a descriptive User-Agent
-//! * Moebooru (yande.re, konachan.com, lolibooru.moe, sakugabooru.com): `/post.json`
+//! * Moebooru (yande.re, konachan.com, sakugabooru.com): `/post.json`
 //! * Shimmie2 (rule34hentai.net): no API; its post lists and post pages
 //!
 //! Every lookup is paced per booru, and a file Hydrus already has is first
@@ -37,6 +37,10 @@ pub enum Family {
     E621,
     Moebooru,
     Shimmie,
+    /// rule34.us: HTML pages, no API.
+    Rule34us,
+    /// rule34.xyz: its own JSON API; no hashes, re-encoded files.
+    Rule34xyz,
 }
 
 /// A booru kind → Hydrus namespace map: "" no namespace, null drops the tag.
@@ -67,6 +71,9 @@ struct FamilyDef {
     /// e621's tag API categories.
     #[serde(default)]
     tag_categories: NsMap,
+    /// rule34.xyz's numbered tag types.
+    #[serde(default)]
+    type_numbers: NsMap,
     #[serde(default)]
     ratings: HashMap<String, String>,
 }
@@ -225,7 +232,9 @@ impl Booru {
         };
         let ua = match b.family() {
             Family::Danbooru | Family::E621 => crate::http::USER_AGENT,
-            Family::Gelbooru | Family::Moebooru | Family::Shimmie => crate::filehosts::BROWSER_UA,
+            Family::Gelbooru | Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz => {
+                crate::filehosts::BROWSER_UA
+            }
         };
         req.header(reqwest::header::USER_AGENT, ua)
             .header(reqwest::header::REFERER, format!("https://{}/", b.host()))
@@ -235,6 +244,8 @@ impl Booru {
     pub fn search_url(self, tags: &str) -> String {
         let tags = match self.family() {
             Family::Shimmie => shimmie_tags(tags),
+            // rule34.xyz/tag_one|tag_two
+            Family::Rule34xyz => tags.split_whitespace().map(|t| urlencoding::encode(t).into_owned()).collect::<Vec<_>>().join("|"),
             _ => urlencoding::encode(tags).into_owned(),
         };
         self.fam().search_url.replace("{host}", self.host()).replace("{tags}", &tags)
@@ -748,6 +759,157 @@ fn resting(b: Booru) -> bool {
     NEXT.lock().get(&b).is_some_and(|at| *at > Instant::now() + Duration::from_secs(5))
 }
 
+/// rule34.us post lists (`index.php?r=posts/index&q=…`): per thumbnail
+/// the post id, the MD5 (in the thumbnail's path) and the tags (no kinds);
+/// a blue border marks a video. The file's type is only on the post page,
+/// so the file is read from there when it's downloaded.
+fn parse_r34us_list(b: Booru, html: &str) -> Vec<BooruPost> {
+    static THUMB: Lazy<regex::Regex> = Lazy::new(|| {
+        regex::Regex::new(r#"<a id="(\d+)"[^>]*>\s*<img\s+src="([^"]*/thumbnails/[0-9a-f]{2}/[0-9a-f]{2}/thumbnail_([0-9a-fA-F]{32})\.\w+)"[^>]*?title="([^"]*)""#).unwrap()
+    });
+    THUMB
+        .captures_iter(html)
+        .map(|c| {
+            let id = c[1].to_string();
+            let tags = unescape(&c[4]).split(", ").map(|t| tag("", t)).filter(|t| !t.is_empty()).collect();
+            BooruPost {
+                booru: b,
+                url: b.post_url(&id),
+                id,
+                md5: Some(c[3].to_ascii_lowercase()),
+                tags: ordered(tags),
+                sources: Vec::new(),
+                file_url: None,
+                width: None,
+                height: None,
+                via_hydrus: false,
+                preview_url: Some(c[2].to_string()),
+                sample_url: None,
+                hidden: None,
+            }
+        })
+        .collect()
+}
+
+/// A rule34.us post page: the file (a video's MP4 first), its size and the
+/// tags with their kinds.
+fn parse_r34us_view(b: Booru, id: &str, html: &str) -> Option<BooruPost> {
+    static FILE: Lazy<regex::Regex> = Lazy::new(|| {
+        regex::Regex::new(r#"https://[a-z0-9.-]*rule34\.us/images/([0-9a-f]{2})/([0-9a-f]{2})/([0-9a-fA-F]{32})\.(\w+)"#).unwrap()
+    });
+    static TAG: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"<li class="([^-"]+)-tag"[^>]*><a href="[^"]*[;&]q=([^"&]+)""#).unwrap());
+    static SIZE: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r"Size: (\d+)w x (\d+)h").unwrap());
+    let f = FILE.captures(html)?;
+    let md5 = f[3].to_ascii_lowercase();
+    let file_url = f[0].replace("//video-cdn1.", "//video.");
+    let map = &b.fam().page_tag_types;
+    let mut tags: Vec<String> = Vec::new();
+    for t in TAG.captures_iter(html) {
+        let name = urlencoding::decode(&t[2]).map(|n| n.into_owned()).unwrap_or_else(|_| t[2].to_string());
+        if let Some(t) = tag_of(map, Some(&t[1]), &unescape(&name)) {
+            if !t.is_empty() && !tags.contains(&t) {
+                tags.push(t);
+            }
+        }
+    }
+    let (width, height) = SIZE.captures(html).map(|c| (c[1].parse().ok(), c[2].parse().ok())).unwrap_or((None, None));
+    Some(BooruPost {
+        booru: b,
+        url: b.post_url(id),
+        id: id.to_string(),
+        preview_url: Some(format!("https://img2.rule34.us/thumbnails/{}/{}/thumbnail_{md5}.jpg", &f[1], &f[2])),
+        md5: Some(md5),
+        tags: ordered(tags),
+        sources: Vec::new(),
+        file_url: Some(file_url),
+        width,
+        height,
+        via_hydrus: false,
+        sample_url: None,
+        hidden: None,
+    })
+}
+
+/// rule34.xyz's files: `{cdn}/posts/{id/1000}/{id}/{id}.{format}`. A post
+/// lists the formats it has ("100" the MP4, "10" the picture) and whether
+/// each is on the CDN.
+const R34XYZ_PAGE: i64 = 60;
+const R34US_PAGE: usize = 42;
+const R34XYZ_CDN: &str = "https://rule34xyz.b-cdn.net";
+
+fn r34xyz_file(b: Booru, p: &Value) -> Option<String> {
+    let id = int(p, "id")?;
+    let files = p.get("files")?.as_object()?;
+    let (fmt, name) = [("100", "mov.mp4"), ("101", "mov720.mp4"), ("102", "mov480.mp4"), ("10", "pic.jpg")]
+        .into_iter()
+        .find(|(f, _)| files.contains_key(*f))?;
+    let on_cdn = files[fmt].as_array().and_then(|a| a.first()).is_some_and(|x| x.as_i64().unwrap_or(0) != 0);
+    let root = if on_cdn { R34XYZ_CDN.to_string() } else { format!("https://{}", b.host()) };
+    Some(format!("{root}/posts/{}/{id}/{id}.{name}", id / 1000))
+}
+
+/// A rule34.xyz post (a search item, or `/api/v2/post/{id}` with its tags).
+fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
+    let id = int(p, "id")?;
+    let map = &b.fam().type_numbers;
+    let mut tags: Vec<String> = Vec::new();
+    for t in p.get("tags").and_then(Value::as_array).into_iter().flatten() {
+        let Some(name) = text(t, "value") else { continue };
+        let kind = int(t, "type").map(|k| k.to_string());
+        if let Some(t) = tag_of(map, kind.as_deref(), &name) {
+            if !t.is_empty() && !tags.contains(&t) {
+                tags.push(t);
+            }
+        }
+    }
+    let sources = p
+        .pointer("/data/sources")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    let thumb = format!("{R34XYZ_CDN}/posts/{}/{id}/{id}.pic256.jpg", id / 1000);
+    Some(BooruPost {
+        booru: b,
+        url: b.post_url(&id.to_string()),
+        id: id.to_string(),
+        md5: None,
+        tags: ordered(tags),
+        sources,
+        file_url: r34xyz_file(b, p),
+        width: int(p, "width"),
+        height: int(p, "height"),
+        via_hydrus: false,
+        preview_url: Some(thumb.clone()),
+        sample_url: Some(thumb),
+        hidden: None,
+    })
+}
+
+/// A post with its file and tags, from its own page, for the boorus whose
+/// lists leave them out (rule34.us: the file's type; rule34.xyz: the tags).
+/// Asked when the file is downloaded.
+pub async fn full_post(http: &crate::http::Http, b: Booru, id: &str) -> Result<Option<BooruPost>> {
+    let base = b.api_base();
+    Ok(match b.family() {
+        Family::Rule34us => {
+            let v = get(http, b, &BooruAccount::default(), &format!("{base}/index.php?r=posts/view&id={id}"), &[]).await?;
+            v.as_str().and_then(|h| parse_r34us_view(b, id, h))
+        }
+        Family::Rule34xyz => {
+            let v = get(http, b, &BooruAccount::default(), &format!("{base}/api/v2/post/{id}"), &[]).await?;
+            parse_r34xyz(b, &v)
+        }
+        _ => None,
+    })
+}
+
+/// Whether a booru's file downloads look the post up first.
+pub fn fetch_before_download(b: Booru) -> bool {
+    matches!(b.family(), Family::Rule34us | Family::Rule34xyz)
+}
+
+
 fn user_agent(b: Booru, acct: &BooruAccount) -> String {
     let v = env!("CARGO_PKG_VERSION");
     if b.family() == Family::E621 && !acct.user.is_empty() {
@@ -772,10 +934,10 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
                 q.push(("api_key", acct.api_key.clone()));
             }
             Family::E621 => req = req.basic_auth(&acct.user, Some(&acct.api_key)),
-            Family::Moebooru | Family::Shimmie => {}
+            Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz => {}
         }
     }
-    let res = req
+    let req = req
         .query(&q)
         .header(reqwest::header::USER_AGENT, user_agent(b, acct))
         .header(
@@ -788,16 +950,33 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
                 "text/html"
             },
         )
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|e| Error::Unreachable(format!("{}: {e}", b.host())))?;
+        .timeout(Duration::from_secs(30));
+    send(b, req).await
+}
+
+/// rule34.xyz's API: a JSON body POSTed.
+async fn post_json(http: &crate::http::Http, b: Booru, url: &str, body: &Value) -> Result<Value> {
+    turn(b).await;
+    let req = http
+        .client()
+        .post(url)
+        .json(body)
+        .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .timeout(Duration::from_secs(30));
+    send(b, req).await
+}
+
+/// Send a request to a booru and read its answer: JSON, or a page's HTML
+/// as a string.
+async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
+    let res = req.send().await.map_err(|e| Error::Unreachable(format!("{}: {e}", b.host())))?;
     let status = res.status().as_u16();
     let body = res.text().await.unwrap_or_default();
     match status {
         200..=299 => {}
         // Shimmie2 answers a search that finds nothing with "404".
-        404 if b.family() == Family::Shimmie => return Ok(Value::Null),
+        404 if matches!(b.family(), Family::Shimmie | Family::Rule34xyz) => return Ok(Value::Null),
         429 | 503 => {
             rest(b, Duration::from_secs(10 * 60));
             return Err(Error::other(format!("{} is rate limiting: resting 10 minutes", b.host())));
@@ -924,6 +1103,16 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
             }
             .filter(|p| p.md5.as_deref() == Some(md5.as_str()))
         }
+        Family::Rule34us => {
+            let v = get(http, b, acct, &format!("{base}/index.php?r=posts/index&q=md5:{md5}"), &[]).await?;
+            let Some(found) = v.as_str().and_then(|h| parse_r34us_list(b, h).into_iter().find(|p| p.md5.as_deref() == Some(md5.as_str()))) else {
+                return Ok(None);
+            };
+            // The post page has the file and the tags' kinds.
+            Some(full_post(http, b, &found.id).await.ok().flatten().unwrap_or(found))
+        }
+        // rule34.xyz gives no hashes (and re-encodes its files).
+        Family::Rule34xyz => None,
         Family::Moebooru => {
             let v = get(http, b, acct, &format!("{base}/post.json"), &by_md5()).await?;
             let Some(found) = parse_moebooru(b, &v, &HashMap::new()) else {
@@ -1175,8 +1364,8 @@ pub(crate) async fn post_count(http: &crate::http::Http, b: Booru, acct: &BooruA
             let q = [("tags", search.to_string()), ("limit", "1".to_string())];
             counted(&get(http, b, acct, &format!("{base}/post.xml"), &q).await?)
         }
-        // Shimmie2 shows no count.
-        Family::Shimmie => None,
+        // These show no count.
+        Family::Shimmie | Family::Rule34us | Family::Rule34xyz => None,
         Family::Gelbooru => {
             let q = [
                 ("page", "dapi".to_string()),
@@ -1221,6 +1410,19 @@ pub(crate) async fn artist_tag(http: &crate::http::Http, b: Booru, acct: &BooruA
             v.as_str()
                 .filter(|h| parse_shimmie_view(b, h).is_some() || !parse_shimmie_list(b, h).is_empty())
                 .map(|_| name.to_string())
+        }
+        // Lists have no tag kinds: a post found by the name has it as its
+        // artist (on its page).
+        Family::Rule34us | Family::Rule34xyz => {
+            let (posts, _) = search_posts(http, b, acct, name, None).await?;
+            let want = tag("creator", name);
+            let mut hit = None;
+            if let Some(first) = posts.first() {
+                if let Some(full) = full_post(http, b, &first.id).await? {
+                    hit = full.tags.contains(&want).then(|| name.to_string());
+                }
+            }
+            hit
         }
         Family::Moebooru => {
             let q = [("name", name.to_string()), ("limit", "50".to_string())];
@@ -1280,6 +1482,40 @@ pub async fn search_posts(
     cursor: Option<&str>,
 ) -> Result<(Vec<BooruPost>, Option<String>)> {
     let base = b.api_base();
+    if b.family() == Family::Rule34us {
+        // Deep pages by post id ("id:<N" after the search), as gallery-dl.
+        let q = match cursor {
+            Some(c) => format!("{search} id:<{c}").trim().to_string(),
+            None => search.trim().to_string(),
+        };
+        let v = get(http, b, acct, &format!("{base}/index.php?r=posts/index&q={}", urlencoding::encode(&q)), &[]).await?;
+        let posts = v.as_str().map(|h| parse_r34us_list(b, h)).unwrap_or_default();
+        let next = (posts.len() >= R34US_PAGE).then(|| posts.iter().filter_map(|p| p.id.parse::<i64>().ok()).min()).flatten();
+        return Ok((posts, next.map(|n| n.to_string())));
+    }
+    if b.family() == Family::Rule34xyz {
+        // The cursor: "{skip}:{the API's cursor}".
+        let (skip, api_cursor) = match cursor.and_then(|c| c.split_once(':')) {
+            Some((s, c)) => (s.parse::<i64>().unwrap_or(0), Some(c.to_string())),
+            None => (0, None),
+        };
+        let tags: Vec<String> = search.split_whitespace().map(|t| t.replace('_', " ")).collect();
+        let mut body = serde_json::json!({
+            "includeTags": tags, "Skip": skip, "take": R34XYZ_PAGE, "CountTotal": false, "IncludeLinks": true, "OrderBy": 0,
+        });
+        if let Some(c) = api_cursor.filter(|c| !c.is_empty()) {
+            body["cursor"] = Value::String(c);
+        }
+        let v = post_json(http, b, &format!("{base}/api/v2/post/search/root"), &body).await?;
+        let items = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        let posts: Vec<BooruPost> = items.iter().filter_map(|p| parse_r34xyz(b, p)).collect();
+        let next_cursor = v.get("cursor").map(|c| match c {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        });
+        let next = (items.len() as i64 >= R34XYZ_PAGE).then(|| format!("{}:{}", skip + R34XYZ_PAGE, next_cursor.unwrap_or_default()));
+        return Ok((posts, next));
+    }
     if b.family() == Family::Shimmie {
         let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(1);
         let path = if search.trim().is_empty() {
@@ -1307,7 +1543,7 @@ pub async fn search_posts(
             }
             None
         }
-        Family::Moebooru | Family::Shimmie => {
+        Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz => {
             let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(1);
             q.push(("page", n.to_string()));
             Some(n)
@@ -1326,7 +1562,7 @@ pub async fn search_posts(
     };
     let url = match b.family() {
         Family::Danbooru | Family::E621 => format!("{base}/posts.json"),
-        Family::Moebooru | Family::Shimmie => format!("{base}/post.json"),
+        Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz => format!("{base}/post.json"),
         Family::Gelbooru => format!("{base}/index.php"),
     };
     let v = get(http, b, acct, &url, &q).await?;
@@ -1341,7 +1577,7 @@ pub async fn search_posts(
                 Family::Gelbooru => parse_gelbooru(b, &one, &none, &b.fam().tag_types),
                 Family::E621 => parse_e621(b, &one, &none),
                 Family::Moebooru => parse_moebooru(b, &one, &none),
-                Family::Shimmie => None,
+                Family::Shimmie | Family::Rule34us | Family::Rule34xyz => None,
             }
         })
         .collect();
@@ -2254,7 +2490,10 @@ impl Core {
                     out.tag_blocked += 1;
                     continue;
                 }
-                let Some(url) = p.file_url.as_deref().filter(|u| u.starts_with("http")) else {
+                // rule34.us lists leave out the file: the download reads it
+                // from the post page.
+                let page = (p.file_url.is_none() && fetch_before_download(p.booru)).then(|| p.url.clone());
+                let Some(url) = p.file_url.as_deref().filter(|u| u.starts_with("http")).or(page.as_deref()) else {
                     out.no_file += 1;
                     continue;
                 };
@@ -2269,7 +2508,7 @@ impl Core {
                     .and_then(|u| u.rsplit('/').next())
                     .and_then(|n| n.rsplit_once('.'))
                     .map(|(_, e)| e.to_ascii_lowercase())
-                    .filter(|e| !e.is_empty() && e.len() <= 5)
+                    .filter(|e| !e.is_empty() && e.len() <= 5 && page.is_none())
                     .unwrap_or_else(|| "bin".into());
                 let name = format!("{}.{ext}", p.id);
                 let dest = dir.join(format!("{}-{name}", p.booru.key()));
@@ -3263,10 +3502,12 @@ mod tests {
         for &x in all {
             assert!(CATALOG.families.contains_key(&x.family()), "{x:?}: no such family");
             assert!(x.def().pace_ms >= 500, "{x:?}: pace too fast");
-            assert!(!x.fam().ratings.is_empty(), "{x:?}: no ratings");
+            // rule34.us and rule34.xyz show no rating per post.
+            let unrated = matches!(x.family(), Family::Rule34us | Family::Rule34xyz);
+            assert!(unrated || !x.fam().ratings.is_empty(), "{x:?}: no ratings");
             assert_eq!(Booru::from_post_url(&x.post_url("31")), Some((x, "31".into())), "{x:?}");
             assert_eq!(serde_json::to_string(&x).unwrap(), format!("\"{}\"", x.key()));
-            assert!(x.search_url("a b").contains("a%20b") || x.search_url("a b").contains("a+b"), "{x:?}: searchUrl needs {{tags}}");
+            assert!(x.search_url("a b").contains("a%20b") || x.search_url("a b").contains("a+b") || x.search_url("a b").ends_with("/a|b"), "{x:?}: searchUrl needs {{tags}}");
             assert!(Booru::is_booru_host(&format!("https://img.{}/x.jpg", x.host())));
             assert_eq!(Booru::from_source(&x.source_key()), Some(x));
         }

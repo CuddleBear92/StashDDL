@@ -240,7 +240,8 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
         let core = core.clone();
         tauri::async_runtime::spawn(async move {
             let id = job.id;
-            let result = run(&core, &job, &cancel, &slot).await;
+            let mut job = job;
+            let result = run(&core, &mut job, &cancel, &slot).await;
             core.active.lock().remove(&id);
             mark_slot(&core, &slot.lock(), false);
             if let Err(e) = finish(&core, &job, result, cancel.load(Ordering::Relaxed)) {
@@ -1180,11 +1181,54 @@ fn too_slow(mark: &mut (Instant, i64), bytes: i64) -> bool {
     false
 }
 
+/// Read a booru post that its list didn't give in full, keep its tags, and
+/// point the download at its file (with the file's extension).
+async fn booru_post_first(core: &Arc<Core>, job: &mut Job) -> Result<()> {
+    let Some((b, id)) = crate::boorus::parse_queue_post_id(&job.post_id) else {
+        return Ok(());
+    };
+    if !crate::boorus::fetch_before_download(b) {
+        return Ok(());
+    }
+    let is_page = crate::boorus::Booru::from_post_url(&job.url).is_some();
+    let full = match crate::boorus::full_post(&core.http, b, &id).await {
+        Ok(Some(p)) => p,
+        // The file's own URL is known: download it all the same.
+        _ if !is_page => return Ok(()),
+        Ok(None) => return Err(Error::NotFound),
+        Err(e) => return Err(e),
+    };
+    crate::boorus::save_post(&core.db.conn()?, &full, None)?;
+    let Some(file) = full.file_url.clone().filter(|u| *u != job.url) else {
+        return Ok(());
+    };
+    let ext = file
+        .rsplit('/')
+        .next()
+        .and_then(|n| n.rsplit_once('.'))
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .filter(|e| !e.is_empty() && e.len() <= 5);
+    if let Some(ext) = ext {
+        let stem = job.dest.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        job.dest = job.dest.with_file_name(format!("{stem}.{ext}"));
+        job.name = format!("{id}.{ext}");
+    }
+    if job.md5.is_none() {
+        job.md5 = full.md5.clone();
+    }
+    job.url = file;
+    core.db.conn()?.execute(
+        "UPDATE downloads SET url = ?2, dest = ?3, name = ?4, md5 = COALESCE(md5, ?5) WHERE id = ?1",
+        params![job.id, job.url, job.dest.to_string_lossy(), job.name, job.md5],
+    )?;
+    Ok(())
+}
+
 /// Reconnects in a row without receiving any new bytes before giving up on
 /// this attempt (progress resets the count).
 const RECONNECTS: u32 = 5;
 
-async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool, slot: &Mutex<String>) -> Result<()> {
+async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<String>) -> Result<()> {
     if let Some(dir) = job.dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
@@ -1215,6 +1259,10 @@ async fn run(core: &Arc<Core>, job: &Job, cancel: &AtomicBool, slot: &Mutex<Stri
     {
         return Err(e);
     }
+    // rule34.us and rule34.xyz: the post page gives the file (rule34.us
+    // lists leave its type out) and the tags (rule34.xyz lists leave them
+    // out). Asked only now, once Hydrus and the library haven't got it.
+    booru_post_first(core, job).await?;
     if crate::external::detect(&job.url).is_some() {
         return run_external(core, job, cancel).await;
     }

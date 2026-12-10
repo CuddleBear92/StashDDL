@@ -1743,6 +1743,48 @@ mod boorus {
         assert!(crate::boorus::artist_tag(&http, b, &acct, "Ivy_Valentine").await.unwrap().is_some());
         assert!(crate::boorus::artist_tag(&http, b, &acct, "zzqqxx_no_such_artist").await.unwrap().is_none());
     }
+
+    /// rule34.us (pages: file read from the post page) and rule34.xyz (its
+    /// JSON API, no hashes).
+    #[tokio::test]
+    #[ignore]
+    async fn booru_rule34_us_xyz() {
+        let http = super::api_http();
+        let acct = BooruAccount::default();
+        let us = Booru::parse("rule34us").unwrap();
+        let md5 = "40647d2e5403ee4837c5eb271f950cb0";
+        let p = lookup_md5(&http, us, &acct, md5).await.unwrap().expect("post");
+        println!("rule34us {} {:?} {:?}", p.id, p.file_url, p.tags);
+        assert_eq!(p.id, "13854353");
+        assert!(p.file_url.as_deref().is_some_and(|f| f.ends_with(&format!("{md5}.png"))));
+        assert!(p.tags.iter().any(|t| t.starts_with("series:")) && p.tags.iter().any(|t| t == "1girls"));
+        assert!(lookup_md5(&http, us, &acct, "00000000000000000000000000000000").await.unwrap().is_none());
+        let (page, next) = crate::boorus::search_posts(&http, us, &acct, "arknights", None).await.unwrap();
+        println!("rule34us page 1: {} next {next:?}", page.len());
+        assert!(page.len() >= 40 && page[0].md5.is_some() && page[0].preview_url.is_some());
+        let (page2, _) = crate::boorus::search_posts(&http, us, &acct, "arknights", next.as_deref()).await.unwrap();
+        assert!(!page2.is_empty() && page2[0].id.parse::<i64>().unwrap() < page.last().unwrap().id.parse::<i64>().unwrap());
+        let full = crate::boorus::full_post(&http, us, &page[0].id).await.unwrap().expect("full");
+        let file = full.file_url.unwrap();
+        let res = Booru::file_request(http.client().get(&file), &file).header(reqwest::header::RANGE, "bytes=0-99").send().await.unwrap();
+        assert!(res.status().is_success(), "{file} {}", res.status());
+
+        let xyz = Booru::parse("rule34xyz").unwrap();
+        let (page, next) = crate::boorus::search_posts(&http, xyz, &acct, "pokemon", None).await.unwrap();
+        let first = page.first().expect("posts").clone();
+        println!("rule34xyz page 1: {} next {next:?}; {} {:?} {:?}", page.len(), first.url, first.preview_url, first.file_url);
+        assert!(page.len() >= 60 && first.file_url.is_some() && first.preview_url.is_some());
+        let (page2, _) = crate::boorus::search_posts(&http, xyz, &acct, "pokemon", next.as_deref()).await.unwrap();
+        assert!(!page2.is_empty() && page2[0].id != first.id);
+        let full = crate::boorus::full_post(&http, xyz, &first.id).await.unwrap().expect("full");
+        println!("rule34xyz tags {:?}", full.tags);
+        assert!(full.tags.iter().any(|t| t == "series:pokemon"));
+        for url in [first.file_url.unwrap(), first.preview_url.unwrap()] {
+            let res = Booru::file_request(http.client().get(&url), &url).header(reqwest::header::RANGE, "bytes=0-99").send().await.unwrap();
+            assert!(res.status().is_success(), "{url} {}", res.status());
+        }
+        assert_eq!(crate::boorus::artist_tag(&http, xyz, &acct, "christian2005am").await.unwrap().as_deref(), Some("christian2005am"));
+    }
 }
 
 fn api_http() -> crate::http::Http {

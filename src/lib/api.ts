@@ -75,7 +75,7 @@ export type BooruKey = string;
 export interface BooruSite {
   key: BooruKey;
   label: string;
-  family: "danbooru" | "gelbooru" | "e621" | "moebooru";
+  family: "danbooru" | "gelbooru" | "e621" | "moebooru" | "shimmie" | "rule34us" | "rule34xyz";
   host: string;
   otherHosts: string[];
   api: string | null;

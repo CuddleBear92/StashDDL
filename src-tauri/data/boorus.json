@@ -18,7 +18,9 @@
       "gallery_dl/extractor/gelbooru_v02.py",
       "gallery_dl/extractor/e621.py",
       "gallery_dl/extractor/moebooru.py",
-      "gallery_dl/extractor/shimmie2.py"
+      "gallery_dl/extractor/shimmie2.py",
+      "gallery_dl/extractor/rule34us.py",
+      "gallery_dl/extractor/rule34xyz.py"
     ],
     "notes": "StashDDL's code is its own (Rust); these gallery-dl files were the reference for the API calls, auth, tag kinds and post pages. Compare against a newer gallery-dl when a booru breaks."
   },
@@ -136,6 +138,33 @@
         "safe": "safe",
         "questionable": "questionable",
         "explicit": "explicit"
+      }
+    },
+    "rule34us": {
+      "about": "rule34.us: no API. index.php?r=posts/index&q=md5:X lists the post; lists give the id, MD5 (thumbnail path) and tags without kinds, not the file's type; the post page (r=posts/view&id=N) has the file (img2/video.rule34.us/images/aa/bb/{md5}.{ext}), size and <li class=\"KIND-tag\"> tags. Deep pages: q=… id:<N.",
+      "searchUrl": "https://{host}/index.php?r=posts/index&q={tags}",
+      "postUrl": "https://{host}/index.php?r=posts/view&id={id}",
+      "postPath": "^/index\\.php\\?(?:[^#]*&)?id=(\\d+)",
+      "pageTagTypes": {
+        "artist": "creator",
+        "copyright": "series",
+        "character": "character",
+        "metadata": "meta",
+        "general": ""
+      }
+    },
+    "rule34xyz": {
+      "about": "rule34.xyz: POST /api/v2/post/search/root {includeTags, Skip, take, cursor}; GET /api/v2/post/{id} has the tags ({value, type}) and sources. No hashes, and the files are its own encodes ({cdn}/posts/{id/1000}/{id}/{id}.mov.mp4 or .pic.jpg), so files are never found by MD5.",
+      "searchUrl": "https://{host}/{tags}",
+      "postUrl": "https://{host}/post/{id}",
+      "postPath": "^/post/(\\d+)",
+      "typeNumbers": {
+        "1": "",
+        "2": "series",
+        "4": "character",
+        "8": "creator",
+        "16": "meta",
+        "32": "meta"
       }
     }
   },
@@ -258,14 +287,6 @@
       "keyHelp": "My Account → Options → API Access Credentials"
     },
     {
-      "key": "lolibooru",
-      "label": "Lolibooru",
-      "family": "moebooru",
-      "host": "lolibooru.moe",
-      "paceMs": 2000,
-      "noAccount": true
-    },
-    {
       "key": "sakugabooru",
       "label": "Sakugabooru",
       "family": "moebooru",
@@ -281,6 +302,25 @@
       "label": "Rule34Hentai",
       "family": "shimmie",
       "host": "rule34hentai.net",
+      "paceMs": 2000,
+      "noAccount": true
+    },
+    {
+      "key": "rule34us",
+      "label": "Rule34.us",
+      "family": "rule34us",
+      "host": "rule34.us",
+      "paceMs": 2000,
+      "noAccount": true
+    },
+    {
+      "key": "rule34xyz",
+      "label": "Rule34.xyz",
+      "family": "rule34xyz",
+      "host": "rule34.xyz",
+      "mediaHosts": [
+        "rule34xyz.b-cdn.net"
+      ],
       "paceMs": 2000,
       "noAccount": true
     }
