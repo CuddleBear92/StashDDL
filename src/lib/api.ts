@@ -103,6 +103,8 @@ export interface BooruSettings {
   sites: Partial<Record<BooruKey, BooruAccount>>;
   /** Booru posts with any of these tags are never downloaded (each creator can add their own). */
   blockedTags: string[];
+  /** The boorus' order in the app (keys; the rest follow). */
+  order?: string[];
 }
 
 /** A Danbooru account's level and what it allows. */

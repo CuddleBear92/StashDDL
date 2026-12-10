@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type InfiniteData, type UseInfiniteQueryResult, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Link } from "react-router-dom";
@@ -38,12 +38,26 @@ const BUNDLED_ICONS: Record<string, string> = Object.fromEntries(
 export const booruIcon = (key: BooruKey, host?: string) =>
   BUNDLED_ICONS[key] ?? (host ? cached(`https://${host}/favicon.ico`) : undefined);
 
-/** The boorus StashDDL knows (src-tauri/data/boorus.json) and their names. */
+/** A sort key for boorus: the order set in Settings → Boorus, then the
+ * built-in order. */
+export function booruRanker(order: string[] | undefined, all: { key: BooruKey }[]) {
+  return (k: BooruKey) => {
+    const i = order?.indexOf(k) ?? -1;
+    return i < 0 ? 1000 + all.findIndex((b) => b.key === k) : i;
+  };
+}
+
+/** The boorus StashDDL knows (src-tauri/data/boorus.json), in the user's
+ * order, and their names; `byOrder` sorts anything keyed by booru. */
 export function useBoorus() {
   const q = useQuery({ queryKey: ["booruSites"], queryFn: api.booruSites, staleTime: Infinity });
-  const sites = q.data ?? [];
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
+  const raw = q.data ?? [];
+  const rank = booruRanker(settings.data?.boorus.order, raw);
+  const sites = [...raw].sort((a, b) => rank(a.key) - rank(b.key));
   const label = (k: BooruKey) => sites.find((b) => b.key === k)?.label ?? k;
-  return { sites, label };
+  const byOrder = <T,>(list: T[], key: (x: T) => BooruKey) => [...list].sort((a, b) => rank(key(a)) - rank(key(b)));
+  return { sites, label, byOrder };
 }
 
 const NO_ACCOUNT: BooruAccount = { enabled: false, user: "", apiKey: "" };
@@ -54,9 +68,51 @@ type Set = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
   const qc = useQueryClient();
   const b = s.boorus;
-  const { sites, label } = useBoorus();
+  const { sites: raw, label } = useBoorus();
   const stats = useQuery({ queryKey: ["booruStats"], queryFn: api.booruStats, refetchInterval: 15_000 });
   const setB = (v: Partial<Settings["boorus"]>) => set("boorus", { ...b, ...v });
+  // The draft's order (the saved one may lag behind while dragging).
+  const rank = booruRanker(b.order, raw);
+  const sites = [...raw].sort((x, y) => rank(x.key) - rank(y.key));
+  const listRef = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState<BooruKey | null>(null);
+  // Pointer events: HTML5 drag-and-drop is unreliable in the Windows webview.
+  const startDrag = (key: BooruKey, e: React.PointerEvent) => {
+    e.preventDefault();
+    setDragging(key);
+    let current = sites.map((x) => x.key);
+    const move = (ev: PointerEvent) => {
+      const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>("[data-booru-row]") ?? []);
+      let target = rows.length - 1;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i].getBoundingClientRect();
+        if (ev.clientY < r.top + r.height / 2) {
+          target = i;
+          break;
+        }
+      }
+      if (current.indexOf(key) === target) return;
+      const next = current.filter((x) => x !== key);
+      next.splice(target, 0, key);
+      current = next;
+      setB({ order: next });
+    };
+    const up = () => {
+      setDragging(null);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  const nudge = (key: BooruKey, dir: -1 | 1) => {
+    const keys = sites.map((x) => x.key);
+    const i = keys.indexOf(key);
+    const j = i + dir;
+    if (j < 0 || j >= keys.length) return;
+    [keys[i], keys[j]] = [keys[j], keys[i]];
+    setB({ order: keys });
+  };
   const setAcct = (k: BooruKey, v: Partial<BooruAccount>) =>
     setB({ sites: { ...b.sites, [k]: { ...NO_ACCOUNT, ...b.sites[k], ...v } } });
   const forget = useMutation({
@@ -117,20 +173,34 @@ export function BoorusCard({ s, set }: { s: Settings; set: Set }) {
         <h2>Boorus to ask</h2>
         <p className="muted small">
           An account is optional except on Gelbooru and Rule34.xxx, which answer only with one; with an account the others
-          allow more requests. The API key is not your password: get it from the booru's account page.
+          allow more requests. The API key is not your password: get it from the booru's account page. Drag <b>⠿</b> to
+          change the boorus' order on creator pages, in My creators and in the Downloaded page's filter.
         </p>
-        <div className="booru-list">
-          {sites.map((x) => {
+        <div className="booru-list" ref={listRef}>
+          {sites.map((x, idx) => {
             const a = { ...NO_ACCOUNT, ...b.sites[x.key] };
             const counts = st?.perBooru[x.key];
             const missing = x.needsAccount && a.enabled && (!a.user || !a.apiKey);
             return (
-              <div key={x.key} className="booru-row">
+              <div key={x.key} data-booru-row className={`booru-row${dragging === x.key ? " dragging" : ""}`}>
+                <div className="row gap">
+                <span className="drag-handle" title="Drag to reorder" onPointerDown={(e) => startDrag(x.key, e)}>
+                  ⠿
+                </span>
+                <span className="order-buttons">
+                  <button className="icon-btn" title="Move up" disabled={idx === 0} onClick={() => nudge(x.key, -1)}>
+                    ▲
+                  </button>
+                  <button className="icon-btn" title="Move down" disabled={idx === sites.length - 1} onClick={() => nudge(x.key, 1)}>
+                    ▼
+                  </button>
+                </span>
                 <label className="check">
                   <input type="checkbox" checked={a.enabled} onChange={(e) => setAcct(x.key, { enabled: e.target.checked })} />
                   {x.label}
                   <span className="muted small"> {x.host}</span>
                 </label>
+                </div>
                 {a.enabled && !x.noAccount && (
                   <div className="row gap wrap">
                     <input
@@ -343,7 +413,8 @@ export function CreatorBooruCircles({
   checking: boolean;
   onOpen: (k: BooruKey | "all") => void;
 }) {
-  const { sites, label } = useBoorus();
+  const { sites, label, byOrder } = useBoorus();
+  rows = byOrder(rows, (r) => r.booru);
   const [all, setAll] = useState(false);
   // Only boorus that have the creator's posts (and the open one).
   const found = (r: CreatorBooru) => r.booru === open || (!!r.search && r.count !== 0);
@@ -413,7 +484,8 @@ export function CreatorBooruCircles({
  * creator is followed on the boorus. A click opens that booru's tab.
  */
 export function BooruMiniList({ rows, followed, link }: { rows: CreatorBooru[]; followed: boolean; link: (k: BooruKey) => string }) {
-  const { sites, label } = useBoorus();
+  const { sites, label, byOrder } = useBoorus();
+  rows = byOrder(rows, (r) => r.booru);
   if (!rows.length) return <span className="muted">—</span>;
   return (
     <span className="booru-minis">

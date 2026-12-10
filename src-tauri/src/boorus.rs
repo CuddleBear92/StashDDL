@@ -310,6 +310,9 @@ pub struct BooruSettings {
     /// Booru posts with any of these tags are never downloaded (for every
     /// creator; each creator can add their own).
     pub blocked_tags: Vec<String>,
+    /// The boorus' order in the app (keys; the rest follow in
+    /// `boorus.json`'s order).
+    pub order: Vec<String>,
 }
 
 impl BooruSettings {
@@ -317,11 +320,18 @@ impl BooruSettings {
         self.sites.get(b.key()).cloned().unwrap_or_default()
     }
 
+    /// Every booru, in the user's order.
+    pub fn ordered(&self) -> Vec<Booru> {
+        let rank = |b: &Booru| self.order.iter().position(|k| k == b.key()).unwrap_or(usize::MAX);
+        let mut all = Booru::all().to_vec();
+        all.sort_by_key(rank);
+        all
+    }
+
     /// The boorus that are on (and have the account they need).
     pub fn active(&self) -> Vec<Booru> {
-        Booru::all()
-            .iter()
-            .copied()
+        self.ordered()
+            .into_iter()
             .filter(|&b| {
                 let a = self.account(b);
                 a.enabled && (!b.needs_account() || (!a.user.is_empty() && !a.api_key.is_empty()))

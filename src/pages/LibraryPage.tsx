@@ -168,7 +168,7 @@ export function LibraryPage() {
           {tab === "boorus" ? (
             <select value={booruSite} onChange={(e) => setBooruSite(e.target.value)}>
               <option value="all">All boorus</option>
-              {libBoorus.data?.map((k) => (
+              {boorus.byOrder(libBoorus.data ?? [], (k) => k).map((k) => (
                 <option key={k} value={`booru:${k}`}>
                   {boorus.label(k)}
                 </option>

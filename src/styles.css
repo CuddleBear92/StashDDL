@@ -971,6 +971,7 @@ video.kept-version {
 /* Boorus (issue 22) */
 .booru-list { display: flex; flex-direction: column; gap: 10px; }
 .booru-row { display: flex; flex-direction: column; gap: 4px; }
+.booru-row.dragging { background: var(--bg-3); border-radius: 8px; outline: 1px dashed var(--accent); }
 .booru-row input:not([type="checkbox"]) { width: 220px; }
 .post-boorus { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
 .post-boorus h3 { margin: 0; }
