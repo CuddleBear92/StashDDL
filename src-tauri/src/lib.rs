@@ -145,6 +145,7 @@ pub fn run() {
             );
             let db = db::Db::open(&dirs.db_path())?;
             let settings = settings::Settings::load(&db, &storage::default_download_root(&dirs))?;
+            boorus::register_boards(&settings.boorus.booru_org);
             let http = Arc::new(http::Http::new(db.clone())?);
             let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, dirs));
             core.restore_sessions()?;
@@ -301,6 +302,8 @@ pub fn run() {
             commands::booru_account_info,
             commands::booru_login,
             commands::booru_sites,
+            commands::booru_org_directory,
+            commands::booru_org_name,
             commands::booru_forget_misses,
             commands::creator_boorus,
             commands::creator_boorus_refresh,

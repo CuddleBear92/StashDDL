@@ -27,6 +27,7 @@ import { notify } from "./Toasts";
 import { Thumb } from "./Thumb";
 import { BooruPostTags, BooruTagListEditor } from "./BooruTags";
 import { InfiniteSentinel } from "./InfiniteSentinel";
+import { BooruOrgDialog } from "./BooruOrgDialog";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 
 // Booru favicons shipped with the app (src/assets/boorus/<key>.ico or .png); a
@@ -76,7 +77,10 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
   const setB = (v: Partial<Settings["boorus"]>) => set("boorus", { ...b, ...v });
   // The draft's order (the saved one may lag behind while dragging).
   const rank = booruRanker(b.order, raw);
-  const sites = [...raw].sort((x, y) => rank(x.key) - rank(y.key));
+  // booru.org boards: those added (Manage booru.org boards).
+  const boards = new Set((b.booruOrg ?? []).map((n) => `borg-${n}`));
+  const sites = [...raw].filter((x) => !x.group || boards.has(x.key)).sort((x, y) => rank(x.key) - rank(y.key));
+  const [borgOpen, setBorgOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<BooruKey | null>(null);
   // Pointer events: HTML5 drag-and-drop is unreliable in the Windows webview.
@@ -183,6 +187,12 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
           allow more requests. The API key is not your password: get it from the booru's account page. Drag <b>⠿</b> to
           change the boorus' order on creator pages, in My creators and in the Downloaded page's filter.
         </p>
+        <div className="row gap">
+          <button className="btn small" onClick={() => setBorgOpen(true)} title="booru.org hosts thousands of small boorus: pick the ones to add">
+            Manage booru.org boards{(b.booruOrg?.length ?? 0) > 0 ? ` (${b.booruOrg!.length})` : ""}
+          </button>
+        </div>
+        {borgOpen && <BooruOrgDialog b={b} setB={setB} onClose={() => setBorgOpen(false)} />}
         <div className="booru-list" ref={listRef}>
           {sites.map((x, idx) => {
             const a = { ...NO_ACCOUNT, ...b.sites[x.key] };
@@ -1040,7 +1050,7 @@ export function MergedBooruGallery({
 
 /** Boorus whose search results have no file link: the file is read from the
  * post page when it downloads. */
-const PAGE_FILE_BOORUS = new Set<string>(["rule34us"]);
+const PAGE_FILE_BOORUS = { has: (k: string) => k === "rule34us" || k.startsWith("borg-") };
 
 /** Whether a listed booru post can be queued for download. */
 export function canQueueBooru(p: BooruListed) {

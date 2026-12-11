@@ -21,6 +21,7 @@ in `src-tauri/data/boorus.json` under `basedOn`. The gallery-dl files used:
 | `rule34us` | `gallery_dl/extractor/rule34us.py` |
 | `rule34xyz` | `gallery_dl/extractor/rule34xyz.py` |
 | `sankaku` | `gallery_dl/extractor/sankaku.py`, `idolcomplex.py` |
+| `gelbooru01` | `gallery_dl/extractor/gelbooru_v01.py` |
 
 The boorus by family:
 
@@ -248,6 +249,33 @@ and "B" when followed there. "Booru followed" filters to those.
   apart: `banned` (taken down at the artist's request or by a DMCA notice; no
   level shows it), `deleted`, and `level` (the account's level is too low, as
   with censored tags). The gallery shows "Taken down", "Deleted" or "Hidden".
+
+### booru.org boards (`gelbooru01`)
+
+booru.org hosts thousands of small boorus on Gelbooru Beta 0.1, each at
+`booru.org/{name}/` (also `{name}.booru.org`). They aren't in `boorus.json`.
+`src-tauri/data/booru_org.json` lists the boards from booru.org/top as
+`[name, title ("" when it's the name), images, nsfw]`. It was scraped on
+2026-12-11: 2962 boards, with the empty ones left out. Settings → Boorus →
+"Manage booru.org boards" turns boards on, and boards that aren't listed can
+be typed in. The names are kept in `boorus.booruOrg`.
+
+* `register_boards` adds a booru keyed `borg-{name}` for each board, at start
+  and when settings are saved. `Booru::all()` reads a registry that starts
+  with the catalog and grows; it never shrinks while running.
+  `Booru::parse("borg-x")` registers the board when it isn't there, so saved
+  posts of a board that was taken out still read.
+* There's no API. Lists are `index.php?page=post&s=list&tags=…&pid={offset}`,
+  20 to a page, and `tags=all` when nothing is searched. Each thumbnail's
+  title holds the post's tags and its `rating:`. The file, size, source and
+  rating are on the post page, which is read before downloading, as for
+  rule34.us. Counts use the last page's `pid` plus that page's posts.
+* Files are named by SHA-1, and there is no MD5 search, so the boards take no
+  part in looking up downloaded files. Tags have no kinds, so a creator's
+  name counts as their tag when a search for it finds posts.
+* To refresh the directory, read the 16 pages of
+  `https://booru.org/top?top_boorus[page]=N` (200 boards each) and keep each
+  board's name, title, image count and NSFW mark.
 
 ## Common changes
 

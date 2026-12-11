@@ -201,6 +201,7 @@ export function SettingsPage() {
       qc.invalidateQueries({ queryKey: ["hydrusStatus"] });
       qc.invalidateQueries({ queryKey: ["storageInfo"] });
       qc.invalidateQueries({ queryKey: ["sites"] });
+      qc.invalidateQueries({ queryKey: ["booruSites"] });
       setS(v);
       notify("Settings saved");
     },
