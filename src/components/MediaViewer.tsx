@@ -5,7 +5,8 @@ import { FileBooruTags } from "./BooruTags";
 import { useQuery } from "@tanstack/react-query";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, externalHost, type MediaKind, type SiteId } from "../lib/api";
+import { api, BLOCKED_FILE, externalHost, type MediaKind, type SiteId } from "../lib/api";
+import { FileBlockMenu, type FileBlockMenuState } from "./FileBlockMenu";
 import { SITE_LABELS } from "../lib/site";
 import { Thumb } from "./Thumb";
 import { notify } from "./Toasts";
@@ -67,6 +68,8 @@ interface Props {
   actions?: (index: number) => React.ReactNode;
   /** Download the file at this index (the download shortcut, Enter). */
   onDownload?: (index: number) => void;
+  /** After a file was blocked or allowed again from the right-click menu. */
+  onBlocked?: () => void;
 }
 
 /** Files loaded ahead of the one shown: pictures and videos. */
@@ -104,8 +107,9 @@ async function setFullscreen(on: boolean) {
 const NO_ZOOM = { s: 1, x: 0, y: 0 };
 
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
-export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted, upcoming, onOtherVersion, actions, onDownload }: Props) {
+export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked }: Props) {
   const f = items[index];
+  const [blockMenu, setBlockMenu] = useState<FileBlockMenuState | null>(null);
   const open = !!f;
   // Card videos behind the viewer pause so the open file plays smoothly.
   useEffect(() => (open ? holdLoopVideos() : undefined), [open]);
@@ -369,9 +373,45 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   // On the page's body: a card or panel it's opened from can't box it in.
   return createPortal(
     <div className={`viewer${isFull ? " full" : ""}`} onClick={close}>
+      {blockMenu && f.details && (
+        <FileBlockMenu
+          at={blockMenu}
+          post={{ ...f.details.post, id: f.details.post.postId }}
+          onClose={() => setBlockMenu(null)}
+          onChanged={() => {
+            if (blockMenu.localId != null) onDeleted?.(f);
+            onBlocked?.();
+          }}
+          onAllow={(url, name) =>
+            void api
+              .undeleteFile(f.details!.post.site, f.details!.post.service, f.details!.post.creatorId, f.details!.post.postId, url)
+              .then(() => {
+                notify(`${name} can be downloaded again`);
+                onBlocked?.();
+              })
+              .catch((e) => notify(String(e), "err"))
+          }
+        />
+      )}
       <div
         className="viewer-stage"
         ref={stageRef}
+        onContextMenu={(e) => {
+          // Block the file (and delete it, if downloaded) from here.
+          const d = f.details;
+          if (!d || f.hydrusOnly) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const skip = d.file.skipReason;
+          setBlockMenu({
+            x: e.clientX,
+            y: e.clientY,
+            files: d.file.sources,
+            blocked: !d.file.local && (skip === BLOCKED_FILE || skip === "deleted by you"),
+            localId: f.localId,
+            sha256: d.file.local?.sha256,
+          });
+        }}
         onClick={(e) => {
           e.stopPropagation();
           // The end of dragging a zoomed picture, or a click on it while zoomed.

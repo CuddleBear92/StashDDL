@@ -706,9 +706,16 @@ export function PostPage() {
         onClick={() => openTile(g, i)}
         onContextMenu={(e) => {
           // Files not downloaded: block (or allow again) from here.
-          if (g.local || g.skipReason === BLOCKED_POST) return;
+          if (g.local?.hydrusOnly || g.skipReason === BLOCKED_POST) return;
           e.preventDefault();
-          setFileMenu({ x: e.clientX, y: e.clientY, files: g.sources, blocked: isDeleted(g) });
+          setFileMenu({
+            x: e.clientX,
+            y: e.clientY,
+            files: g.sources,
+            blocked: !g.local && isDeleted(g),
+            localId: g.local?.id,
+            sha256: g.local?.sha256,
+          });
         }}
         title={g.skipReason}
       >
@@ -1029,7 +1036,10 @@ export function PostPage() {
               at={fileMenu}
               post={{ site, service, creatorId, id: postId }}
               onClose={() => setFileMenu(null)}
-              onChanged={refreshFiles}
+              onChanged={() => {
+                refreshFiles();
+                refreshLibrary(qc);
+              }}
               onAllow={(url, name) => void restore(url, name)}
             />
           )}
@@ -1130,6 +1140,7 @@ export function PostPage() {
           onPrevPost={newerId ? () => goPost(newerId, "newer", true) : undefined}
           onNextPost={olderId ? () => goPost(olderId, "older", true) : undefined}
           onDeleted={refreshFiles}
+          onBlocked={refreshFiles}
           upcoming={upcoming}
           onOtherVersion={(i) => {
             const t = ordered[i]?.version;

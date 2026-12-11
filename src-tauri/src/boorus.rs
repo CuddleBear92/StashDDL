@@ -770,8 +770,31 @@ async fn turn(b: Booru) {
     }
 }
 
-fn rest(b: Booru, d: Duration) {
+/// Why each booru is resting (the answer that made it rest).
+static WHY: Lazy<Mutex<HashMap<Booru, String>>> = Lazy::new(Default::default);
+
+fn rest(b: Booru, d: Duration, why: &str) {
     NEXT.lock().insert(b, Instant::now() + d);
+    WHY.lock().insert(b, why.to_string());
+}
+
+/// "{host} is resting (N more minutes): {why}".
+fn resting_text(b: Booru) -> String {
+    let left = NEXT
+        .lock()
+        .get(&b)
+        .map(|at| at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60))
+        .unwrap_or(0);
+    let why = WHY
+        .lock()
+        .get(&b)
+        .cloned()
+        .unwrap_or_else(|| "rate limited, or it refused the account".into());
+    format!(
+        "{} is resting for {left} more minute{}. Its last answer: {why}",
+        b.host(),
+        if left == 1 { "" } else { "s" }
+    )
 }
 
 /// Whether a booru is resting longer than its pace.
@@ -1176,26 +1199,34 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
     let status = res.status().as_u16();
     let body = res.text().await.unwrap_or_default();
     if bot_check(&body) {
-        rest(b, Duration::from_secs(60 * 60));
-        return Err(Error::other(format!(
+        let msg = format!(
             "{} answered with a browser check (bot protection) instead of its API: try again later, or turn it off in Settings → Boorus",
             b.host()
-        )));
+        );
+        rest(b, Duration::from_secs(60 * 60), &msg);
+        return Err(Error::other(msg));
     }
     match status {
         200..=299 => {}
         // Shimmie2 answers a search that finds nothing with "404".
         404 if matches!(b.family(), Family::Shimmie | Family::Rule34xyz) => return Ok(Value::Null),
         429 | 503 => {
-            rest(b, Duration::from_secs(10 * 60));
-            return Err(Error::other(format!("{} is rate limiting: resting 10 minutes", b.host())));
+            let msg = format!("{} is rate limiting ({status}): resting 10 minutes", b.host());
+            rest(b, Duration::from_secs(10 * 60), &msg);
+            return Err(Error::other(msg));
         }
         401 | 403 => {
-            rest(b, Duration::from_secs(60 * 60));
-            return Err(Error::Unauthorized(format!(
-                "{} refused the request ({status}): check the account in Settings → Boorus",
-                b.host()
-            )));
+            let msg = format!(
+                "{} refused the request ({status}): check the account in Settings → Boorus{}",
+                b.host(),
+                // Danbooru's own words (e.g. a wrong API key).
+                serde_json::from_str::<Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("message").and_then(Value::as_str).map(|m| format!(" ({m})")))
+                    .unwrap_or_default()
+            );
+            rest(b, Duration::from_secs(60 * 60), &msg);
+            return Err(Error::Unauthorized(msg));
         }
         _ => {
             return Err(Error::other(format!(
@@ -2115,6 +2146,15 @@ impl Core {
     /// that level allows. None for other boorus or without an account.
     pub async fn booru_account_info(&self, b: Booru) -> Result<Option<BooruAccountInfo>> {
         let acct = self.settings().boorus.account(b);
+        if resting(b) {
+            // Refused before: the key may be fixed now, so ask once.
+            // Rate limits and bot checks wait their time out.
+            if WHY.lock().get(&b).is_some_and(|w| w.contains("refused")) {
+                NEXT.lock().remove(&b);
+            } else {
+                return Err(Error::other(resting_text(b)));
+            }
+        }
         if b.family() == Family::Shimmie && !acct.user.is_empty() && !acct.api_key.is_empty() {
             return shimmie_account(&self.http, b, &BooruAccount { enabled: true, ..acct }).await.map(Some);
         }
@@ -2127,6 +2167,7 @@ impl Core {
         let v = get(&self.http, b, &BooruAccount { enabled: true, ..acct }, &format!("{}/profile.json", b.api_base()), &[]).await?;
         // A key that works again: stop resting from an earlier refusal.
         NEXT.lock().remove(&b);
+        WHY.lock().remove(&b);
         let n = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite()).map(|x| x as i64);
         Ok(Some(BooruAccountInfo {
             name: v.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
@@ -2142,10 +2183,7 @@ impl Core {
             return Ok(BooruPage { items: Vec::new(), next: None });
         };
         if resting(b) {
-            return Err(Error::other(format!(
-                "{} is resting (rate limited, or it refused the account): try again later",
-                b.host()
-            )));
+            return Err(Error::other(resting_text(b)));
         }
         let acct = self.settings().boorus.account(b);
         let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
@@ -2177,7 +2215,7 @@ impl Core {
             let acct = settings.account(b);
             async move {
                 if resting(b) {
-                    return Err(Error::other(format!("{} is resting (rate limited, or it refused the account): try again later", b.host())));
+                    return Err(Error::other(resting_text(b)));
                 }
                 let (posts, next) = search_posts(&self.http, b, &acct, search, at.as_deref()).await?;
                 let conn = self.db.conn()?;
@@ -2888,8 +2926,8 @@ impl Core {
         for _ in 0..2_000 {
             if resting(b) {
                 return Err(Error::other(format!(
-                    "{} is resting (rate limited, or it refused the account): {} queued so far, try again later",
-                    b.host(),
+                    "{} ({} queued so far)",
+                    resting_text(b),
                     total.queued
                 )));
             }

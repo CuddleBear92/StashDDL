@@ -11,6 +11,9 @@ export interface FileBlockMenuState {
   files: MediaFile[];
   /** Blocked or deleted by you already: offers allowing it again. */
   blocked: boolean;
+  /** The file is downloaded: blocking deletes it from disk too. */
+  localId?: number;
+  sha256?: string | null;
 }
 
 /** Right-click menu for a file of a post that isn't downloaded. */
@@ -48,12 +51,14 @@ export function FileBlockMenu({
     onClose();
     if (
       !(await ask(
-        `Never download “${f.name}”?\n\nIt's blocked by its hash, so it isn't downloaded from this or any other post, creator or site. The Blacklist page lists it, where you can remove it.`,
+        `Never download “${f.name}”?\n\n${at.localId != null ? "It's deleted from disk and blocked" : "It's blocked"} by its hash, so it isn't downloaded from this or any other post, creator or site. The Blacklist page lists it, where you can remove it.`,
       ))
     )
       return;
     try {
-      for (const s of at.files) await api.blockFile(post.site, post.service, post.creatorId, post.id, s.url, s.name, s.sha256);
+      for (const s of at.files)
+        await api.blockFile(post.site, post.service, post.creatorId, post.id, s.url, s.name, s.sha256 ?? at.sha256);
+      if (at.localId != null) await api.deleteLibraryFile(at.localId);
       notify(`“${f.name}” won't be downloaded`);
       onChanged();
     } catch (e) {
@@ -79,7 +84,7 @@ export function FileBlockMenu({
         </button>
       ) : (
         <button className="danger" onClick={() => void block()}>
-          Never download this file…
+          {at.localId != null ? "Delete and never download this file…" : "Never download this file…"}
         </button>
       )}
     </div>,
