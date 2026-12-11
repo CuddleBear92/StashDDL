@@ -1230,7 +1230,7 @@ export function BooruPostGrid({
           return (
             <div
               key={p.id}
-              className={`post-card booru-card${p.downloaded ? " downloaded" : ""}${p.blocked || p.tagBlocked ? " blocked" : ""}${selected.has(keyOf(p)) ? " selected" : ""}`}
+              className={`post-card booru-card${p.downloaded ? " downloaded" : ""}${p.blocked || p.tagBlocked ? " blocked" : ""}${!p.fileUrl && (p.hidden === "deleted" || p.hidden === "banned") ? " gone" : ""}${!p.fileUrl && p.hidden === "pending" ? " pending" : ""}${selected.has(keyOf(p)) ? " selected" : ""}`}
               onContextMenu={(e) => {
                 e.preventDefault();
                 const inSel = selected.has(keyOf(p)) && picked.length > 1;
@@ -1270,7 +1270,7 @@ export function BooruPostGrid({
                   {video && <span className="badge">▶ Video</span>}
                   {/* rule34.us lists leave the file out (it's read from the post page): not hidden. */}
                   {!p.fileUrl && (p.hidden || !PAGE_FILE_BOORUS.has(p.booru)) && (
-                    <span className={`badge${p.hidden === "banned" ? " warn" : ""}`}>
+                    <span className={`badge${p.hidden === "banned" || p.hidden === "deleted" ? " gone" : p.hidden === "pending" ? " pending" : ""}`}>
                       {p.hidden === "banned" ? "Taken down" : p.hidden === "deleted" ? "Deleted" : p.hidden === "pending" ? "Pending" : "Hidden"}
                     </span>
                   )}

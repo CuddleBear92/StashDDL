@@ -1096,3 +1096,9 @@ video.kept-version {
 .search-wrap.tag-input > .search { width: 100%; min-width: 0; max-width: none; }
 .booru-card-video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
 .viewer-bar .viewer-link { margin-left: 8px; }
+/* Booru posts without their file: deleted or taken down (red), waiting
+   for approval (amber). Downloaded ones are green. */
+.booru-card.gone { border-color: color-mix(in srgb, #ef4444 60%, var(--line)); }
+.booru-card.pending { border-color: color-mix(in srgb, #f59e0b 60%, var(--line)); }
+.badge.gone { background: #991b1b; }
+.badge.pending { background: #92400e; }
