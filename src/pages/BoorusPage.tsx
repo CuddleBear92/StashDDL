@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BooruError } from "../components/BooruError";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, type BooruKey, type BooruListed } from "../lib/api";
 import { useUrlState } from "../lib/urlState";
@@ -89,7 +90,7 @@ export function BoorusPage() {
           the other boorus' posts as small icons.
         </div>
       )}
-      {posts.isError && <div className="error">{String(posts.error)}</div>}
+      {posts.isError && <BooruError error={posts.error} onRetry={() => void posts.refetch()} />}
       {posts.isLoading && (
         <div className="muted pad">
           <span className="spinner" /> Searching…

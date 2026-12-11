@@ -810,6 +810,12 @@ fn resting_text(b: Booru) -> String {
     )
 }
 
+/// The user passed the booru's browser check: ask it again at once.
+pub(crate) fn stop_resting(b: Booru) {
+    NEXT.lock().remove(&b);
+    WHY.lock().remove(&b);
+}
+
 /// Whether a booru is resting longer than its pace.
 fn resting(b: Booru) -> bool {
     NEXT.lock().get(&b).is_some_and(|at| *at > Instant::now() + Duration::from_secs(5))
@@ -1165,9 +1171,20 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
     if b.family() == Family::Sankaku {
         req = req.header(reqwest::header::ORIGIN, format!("https://{}", b.host()));
     }
+    // Passed its browser check in a window: that window's cookies and
+    // User-Agent (the check's clearance is tied to both).
+    let mut ua = user_agent(b, acct);
+    if let Some((cookies, window_ua)) = crate::booru_check::session(b) {
+        let own = (b.family() == Family::Shimmie && acct.enabled && !acct.api_key.is_empty()).then(|| acct.api_key.clone());
+        req = req.header(
+            reqwest::header::COOKIE,
+            own.map_or(cookies.clone(), |o| format!("{o}; {cookies}")),
+        );
+        ua = window_ua;
+    }
     let req = req
         .query(&q)
-        .header(reqwest::header::USER_AGENT, user_agent(b, acct))
+        .header(reqwest::header::USER_AGENT, ua)
         .header(
             reqwest::header::ACCEPT,
             if b.family() == Family::Sankaku {
@@ -1212,9 +1229,12 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
     let status = res.status().as_u16();
     let body = res.text().await.unwrap_or_default();
     if bot_check(&body) {
+        let had = crate::booru_check::session(b).is_some();
+        crate::booru_check::forget(b);
         let msg = format!(
-            "{} answered with a browser check (bot protection) instead of its API: try again later, or turn it off in Settings → Boorus",
-            b.host()
+            "{} answered with a browser check (bot protection) instead of its API{}: pass it with Open browser check, try again later, or turn it off in Settings → Boorus",
+            b.host(),
+            if had { ", again" } else { "" }
         );
         rest(b, Duration::from_secs(60 * 60), &msg);
         return Err(Error::other(msg));

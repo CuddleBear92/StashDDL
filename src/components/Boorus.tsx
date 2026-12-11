@@ -1,4 +1,5 @@
 import type React from "react";
+import { BooruError } from "./BooruError";
 import { TagInput } from "./TagInput";
 import { useEffect, useRef, useState } from "react";
 import { type InfiniteData, type UseInfiniteQueryResult, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -946,7 +947,7 @@ export function BooruGallery({
             : `Not found on ${name}. Type the tags they're under there (usually their artist tag) and press Enter.`}
         </div>
       )}
-      {posts.isError && <div className="error">{String(posts.error)}</div>}
+      {posts.isError && <BooruError error={posts.error} onRetry={() => void posts.refetch()} />}
       {posts.isLoading && (
         <div className="muted pad">
           <span className="spinner" /> Loading {name}…
@@ -1027,7 +1028,7 @@ export function MergedBooruGallery({
           </button>
         )}
       </div>
-      {posts.isError && <div className="error">{String(posts.error)}</div>}
+      {posts.isError && <BooruError error={posts.error} onRetry={() => void posts.refetch()} />}
       {posts.isLoading && (
         <div className="muted pad">
           <span className="spinner" /> Loading the boorus…

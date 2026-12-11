@@ -2142,6 +2142,15 @@ pub async fn booru_browse(core: S<'_>, search: String, booru: Option<String>, cu
 }
 
 /// Queue booru posts found by browsing (under their creator, or the search).
+/// Open the booru's page in a window to pass its browser check.
+#[tauri::command]
+pub async fn open_booru_check(app: tauri::AppHandle<crate::core::Rt>, host: String) -> Result<()> {
+    let b = crate::boorus::Booru::for_url(&format!("https://{host}/"))
+        .or_else(|| crate::boorus::Booru::parse(&host))
+        .ok_or(crate::error::Error::NotFound)?;
+    crate::booru_check::open(&app, b)
+}
+
 #[tauri::command]
 pub async fn booru_tag_suggestions(core: S<'_>, word: String, booru: Option<String>) -> Result<Vec<crate::boorus::TagSuggestion>> {
     let only = booru.filter(|k| !k.is_empty()).and_then(|k| crate::boorus::Booru::parse(&k));
