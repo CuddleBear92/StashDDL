@@ -736,6 +736,7 @@ export interface Settings {
   /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub and Patreon. */
   downloadExternalLinks: boolean;
   skipLowerResolutions: boolean;
+  smallThumbOverMb: number;
   /** Download sources switched off: site ids (the site's own files) and external host keys. */
   disabledSources: string[];
   /** Hosts left out of the unsupported link host log. */

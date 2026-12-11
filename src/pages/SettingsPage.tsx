@@ -742,6 +742,21 @@ export function SettingsPage() {
                 <input type="number" min={100} value={s.thumbCacheMb} onChange={(e) => set("thumbCacheMb", +e.target.value)} />
               </label>
               <label>
+                Small thumbnails for downloaded pictures over (MB)
+                <input
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  value={s.smallThumbOverMb}
+                  onChange={(e) => set("smallThumbOverMb", +e.target.value)}
+                />
+              </label>
+              <p className="muted small">
+                Downloaded pictures show as their own thumbnails. Larger ones than this get a small copy (640 pixels, made
+                once and kept in the thumbnail cache), so grids load fast on slow drives and use less memory. 0: always the
+                file itself. GIFs stay as they are.
+              </p>
+              <label>
                 Post data limit (MB)
                 <input type="number" min={100} value={s.postCacheMb} onChange={(e) => set("postCacheMb", +e.target.value)} />
               </label>

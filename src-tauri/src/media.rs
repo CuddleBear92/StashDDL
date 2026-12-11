@@ -298,7 +298,12 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                         continue;
                     }
                 }
-                found
+                // A large picture: a small copy of it (made once, kept
+                // with the thumbnails).
+                match (id, found) {
+                    (Some(id), Some(path)) => Some(small_thumb(&core, id, path).await),
+                    (_, found) => found,
+                }
             }
             // A library file: StashDDL's copy, else the one in Hydrus's
             // storage, else streamed from Hydrus through its API.
@@ -549,5 +554,123 @@ mod tests {
             .unwrap();
         assert_eq!(r.status().as_u16(), 404);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+/// Longest side of the small copies made of large pictures.
+const SMALL_THUMB_PX: u32 = 640;
+
+/// Pictures being made small at once (decoding a large one takes a lot of
+/// memory and CPU).
+static SHRINKING: std::sync::LazyLock<tokio::sync::Semaphore> =
+    std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(2));
+
+/// The thumbnail to serve for a library file on disk: the file itself, or
+/// for a picture over the size setting a small copy of it (made once, kept
+/// in the thumbnail cache, made again when the file changes).
+async fn small_thumb(core: &Core, id: i64, path: String) -> String {
+    let over = core.settings().small_thumb_over_mb;
+    if over <= 0.0 {
+        return path;
+    }
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return path;
+    };
+    if (meta.len() as f64) < over * 1_048_576.0 {
+        return path;
+    }
+    let ext = Path::new(&path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    // GIFs stay as they are (they move).
+    if !matches!(ext.as_str(), "jpg" | "jpeg" | "jfif" | "png" | "webp" | "bmp") {
+        return path;
+    }
+    let stamp = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let dir = core.thumbs_dir.join("local");
+    let base = format!("{id}-{}-{stamp}", meta.len());
+    let existing = |dir: &Path| {
+        ["jpg", "png"]
+            .iter()
+            .map(|e| dir.join(format!("{base}.{e}")))
+            .find(|p| p.is_file())
+    };
+    if let Some(p) = existing(&dir) {
+        return p.to_string_lossy().into_owned();
+    }
+    let Ok(_turn) = SHRINKING.acquire().await else {
+        return path;
+    };
+    if let Some(p) = existing(&dir) {
+        return p.to_string_lossy().into_owned();
+    }
+    let (src, out_dir) = (path.clone(), dir.clone());
+    let made = tokio::task::spawn_blocking(move || shrink(Path::new(&src), &out_dir, &base)).await;
+    match made {
+        Ok(Ok(p)) => p.to_string_lossy().into_owned(),
+        Ok(Err(e)) => {
+            log::info!("thumbnail of {path}: {e}; showing the file");
+            path
+        }
+        Err(_) => path,
+    }
+}
+
+/// A copy of the picture at most `SMALL_THUMB_PX` on its longest side: a
+/// JPEG, or a PNG when it has transparency.
+fn shrink(src: &Path, dir: &Path, base: &str) -> std::result::Result<std::path::PathBuf, String> {
+    let mut r = image::ImageReader::open(src)
+        .map_err(|e| e.to_string())?
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(2 << 30);
+    r.limits(limits);
+    let img = r.decode().map_err(|e| e.to_string())?;
+    let small = img.thumbnail(SMALL_THUMB_PX, SMALL_THUMB_PX);
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let alpha = small.color().has_alpha();
+    let out = dir.join(format!("{base}.{}", if alpha { "png" } else { "jpg" }));
+    let tmp = out.with_extension("part");
+    let res = if alpha {
+        small.to_rgba8().save_with_format(&tmp, image::ImageFormat::Png)
+    } else {
+        let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut w = std::io::BufWriter::new(f);
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut w, 85)
+            .encode_image(&small.to_rgb8())
+    };
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod shrink_tests {
+    #[test]
+    fn large_pictures_get_a_small_copy() {
+        let dir = std::env::temp_dir().join(format!("stashddl-shrink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("big.png");
+        image::RgbImage::from_pixel(3000, 1500, image::Rgb([200, 30, 30])).save(&src).unwrap();
+        let out = super::shrink(&src, &dir.join("local"), "1-2-3").unwrap();
+        assert_eq!(out.extension().unwrap(), "jpg");
+        let small = image::open(&out).unwrap();
+        assert_eq!((small.width(), small.height()), (640, 320));
+        let src = dir.join("alpha.png");
+        image::RgbaImage::from_pixel(1000, 2000, image::Rgba([0, 0, 0, 0])).save(&src).unwrap();
+        let out = super::shrink(&src, &dir.join("local"), "4-5-6").unwrap();
+        assert_eq!(out.extension().unwrap(), "png");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
