@@ -75,7 +75,7 @@ export type BooruKey = string;
 export interface BooruSite {
   key: BooruKey;
   label: string;
-  family: "danbooru" | "gelbooru" | "e621" | "moebooru" | "shimmie" | "rule34us" | "rule34xyz" | "sankaku";
+  family: "danbooru" | "gelbooru" | "e621" | "moebooru" | "shimmie" | "rule34us" | "rule34xyz" | "sankaku" | "gelbooru01";
   host: string;
   otherHosts: string[];
   api: string | null;
@@ -88,7 +88,13 @@ export interface BooruSite {
   smallThumbs?: boolean;
   userLabel: string | null;
   keyHelp: string | null;
+  /** "booru.org" for its boards (added in Settings). */
+  group?: string;
 }
+
+/** A booru.org board in the bundled directory: name, title ("" when the
+ * same), images, NSFW (1). */
+export type BooruOrgBoard = [string, string, number, number];
 
 export interface BooruAccount {
   enabled: boolean;
@@ -109,6 +115,8 @@ export interface BooruSettings {
   blockedTags: string[];
   /** The boorus' order in the app (keys; the rest follow). */
   order?: string[];
+  /** booru.org boards added (names); each is the booru "borg-{name}". */
+  booruOrg?: string[];
 }
 
 /** A Danbooru account's level and what it allows. */
@@ -1727,6 +1735,10 @@ export const api = {
   /** Shimmie2 and Sankaku login: the session cookies or token (the password isn't kept). */
   booruLogin: (booru: BooruKey, user: string, pass: string) => invoke<string>("booru_login", { booru, user, pass }),
   booruSites: () => invoke<BooruSite[]>("booru_sites"),
+  /** booru.org's boards (bundled from its Top list), most images first. */
+  booruOrgDirectory: () => invoke<BooruOrgBoard[]>("booru_org_directory"),
+  /** A booru.org board name as typed (a name or a link), or null. */
+  booruOrgName: (input: string) => invoke<string | null>("booru_org_name", { input }),
   /** Forget the boorus' "not found" answers so those files are asked again. */
   booruForgetMisses: () => invoke<number>("booru_forget_misses"),
   /** The creator on each booru that's on, as last checked. */

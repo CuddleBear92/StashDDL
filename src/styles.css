@@ -1082,3 +1082,10 @@ video.kept-version {
 .tag-kind-series { color: #c48ef0; }
 .tag-kind-species { color: #e57a9a; }
 .tag-kind-meta { color: #e0c46a; }
+
+/* Settings → Boorus → booru.org boards. */
+.borg-list { display: flex; flex-direction: column; max-height: calc(100vh - 340px); overflow-y: auto; border-top: 1px solid var(--line); margin-top: 6px; padding-top: 4px; }
+.borg-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+.borg-row .borg-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.borg-nsfw { color: var(--warn, #e0a040); }
+.borg-row .borg-count { margin-left: auto; flex-shrink: 0; }

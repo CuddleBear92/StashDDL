@@ -44,6 +44,9 @@ pub enum Family {
     /// Sankaku Channel and Idol Complex: one JSON API; post ids are
     /// letters and digits, file links expire.
     Sankaku,
+    /// Gelbooru Beta 0.1 (the booru.org boards): HTML pages, no API, no
+    /// MD5s (files are named by SHA-1), tags without kinds.
+    Gelbooru01,
 }
 
 /// A booru kind → Hydrus namespace map: "" no namespace, null drops the tag.
@@ -112,6 +115,9 @@ pub struct BooruDef {
     pub user_label: Option<String>,
     #[serde(default)]
     pub key_help: Option<String>,
+    /// "booru.org" for its boards (added in Settings, not in boorus.json).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +144,80 @@ static CATALOG: Lazy<Catalog> = Lazy::new(|| {
     let boorus = f.boorus.into_iter().map(|d| Booru(Box::leak(Box::new(d)))).collect();
     Catalog { families, boorus }
 });
+
+/// Every booru: the catalog's, then the booru.org boards added in
+/// Settings (`register_boards`). Replaced as a whole when boards are added
+/// (a few hundred bytes each, never removed while running).
+static REGISTRY: Lazy<parking_lot::RwLock<&'static [Booru]>> =
+    Lazy::new(|| parking_lot::RwLock::new(Box::leak(CATALOG.boorus.clone().into_boxed_slice())));
+
+/// booru.org's directory of boards (data/booru_org.json, from its Top list):
+/// `[name, title, images, nsfw]`, most images first.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoardInfo(pub String, pub String, pub i64, pub u8);
+
+pub static BOARD_DIRECTORY: Lazy<Vec<BoardInfo>> =
+    Lazy::new(|| serde_json::from_str(include_str!("../data/booru_org.json")).expect("data/booru_org.json"));
+
+/// A board's key: "borg-{name}".
+pub const BOARD_PREFIX: &str = "borg-";
+
+/// A booru.org board name as typed ("name", "name.booru.org", or a link to
+/// it): lower case letters, digits, `-` and `_`.
+pub fn board_name(input: &str) -> Option<String> {
+    let s = input.trim().to_lowercase();
+    let s = s.split("://").last().unwrap_or(&s);
+    let name = match s.split_once('/') {
+        // booru.org/name/…
+        Some(("booru.org" | "www.booru.org", rest)) => rest.split(['/', '?']).next().unwrap_or(""),
+        Some((host, _)) => host.strip_suffix(".booru.org").unwrap_or(host),
+        None => s.strip_suffix(".booru.org").unwrap_or(s),
+    };
+    (!name.is_empty()
+        && !matches!(name, "www" | "img" | "thumbs" | "forum" | "blog")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    .then(|| name.to_string())
+}
+
+/// Add these booru.org boards (names) to the boorus, if not there yet.
+pub fn register_boards(names: &[String]) {
+    let have = Booru::all();
+    let mut add: Vec<Booru> = Vec::new();
+    for n in names.iter().filter_map(|n| board_name(n)) {
+        let key = format!("{BOARD_PREFIX}{n}");
+        if have.iter().chain(&add).any(|b| b.key() == key) {
+            continue;
+        }
+        let title = BOARD_DIRECTORY
+            .iter()
+            .find(|d| d.0 == n)
+            .map(|d| d.1.clone())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| n.clone());
+        add.push(Booru(Box::leak(Box::new(BooruDef {
+            key,
+            label: title,
+            family: Family::Gelbooru01,
+            host: "booru.org".into(),
+            other_hosts: Vec::new(),
+            media_hosts: Vec::new(),
+            api: Some(format!("https://booru.org/{n}")),
+            pace_ms: 2000,
+            needs_account: false,
+            no_account: true,
+            small_thumbs: false,
+            user_label: None,
+            key_help: None,
+            group: Some("booru.org".into()),
+        }))));
+    }
+    if add.is_empty() {
+        return;
+    }
+    let mut all = have.to_vec();
+    all.extend(add);
+    *REGISTRY.write() = Box::leak(all.into_boxed_slice());
+}
 
 /// A booru: a handle on its definition in `boorus.json`. Stored by its key.
 #[derive(Clone, Copy)]
@@ -174,11 +254,17 @@ impl<'de> Deserialize<'de> for Booru {
 impl Booru {
     /// Every booru, in `boorus.json`'s order.
     pub fn all() -> &'static [Booru] {
-        &CATALOG.boorus
+        *REGISTRY.read()
     }
 
     pub fn parse(key: &str) -> Option<Booru> {
-        Booru::all().iter().copied().find(|b| b.key() == key)
+        let find = || Booru::all().iter().copied().find(|b| b.key() == key);
+        // A booru.org board taken out of Settings: its saved posts still read.
+        find().or_else(|| {
+            let name = key.strip_prefix(BOARD_PREFIX)?;
+            register_boards(&[name.to_string()]);
+            find()
+        })
     }
 
     pub fn def(self) -> &'static BooruDef {
@@ -207,7 +293,7 @@ impl Booru {
 
     /// The booru's page for one of its posts.
     pub fn post_url(self, id: &str) -> String {
-        self.fam().post_url.replace("{host}", self.host()).replace("{id}", id)
+        self.fam().post_url.replace("{base}", &self.api_base()).replace("{host}", self.host()).replace("{id}", id)
     }
 
     /// Whether a URL is on a booru's hosts (or their subdomains): its
@@ -219,12 +305,25 @@ impl Booru {
     /// The booru whose host (or file host) serves this URL.
     pub fn for_url(url: &str) -> Option<Booru> {
         let host = url.split("://").nth(1).and_then(|r| r.split(['/', '?', ':']).next()).unwrap_or("");
+        // booru.org boards: booru.org/{name}/, {name}.booru.org, and their
+        // pictures at img.booru.org/{name}/ and thumbs.booru.org/{name}/.
+        if host == "booru.org" || host.ends_with(".booru.org") {
+            let sub = host.strip_suffix(".booru.org").unwrap_or("");
+            let name = if sub.is_empty() || matches!(sub, "www" | "img" | "thumbs") {
+                url.split("://").nth(1).and_then(|r| r.split('/').nth(1)).unwrap_or("")
+            } else {
+                sub
+            };
+            let key = format!("{BOARD_PREFIX}{}", name.to_lowercase());
+            return Booru::all().iter().copied().find(|b| b.key() == key);
+        }
         Booru::all().iter().copied().find(|b| {
             let d = b.def();
-            std::iter::once(&d.host)
-                .chain(&d.other_hosts)
-                .chain(&d.media_hosts)
-                .any(|h| host == h || host.ends_with(&format!(".{h}")))
+            d.group.is_none()
+                && std::iter::once(&d.host)
+                    .chain(&d.other_hosts)
+                    .chain(&d.media_hosts)
+                    .any(|h| host == h || host.ends_with(&format!(".{h}")))
         })
     }
 
@@ -239,7 +338,7 @@ impl Booru {
         };
         let ua = match b.family() {
             Family::Danbooru | Family::E621 => crate::http::USER_AGENT,
-            Family::Gelbooru | Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku => {
+            Family::Gelbooru | Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku | Family::Gelbooru01 => {
                 crate::filehosts::BROWSER_UA
             }
         };
@@ -255,7 +354,7 @@ impl Booru {
             Family::Rule34xyz => tags.split_whitespace().map(|t| urlencoding::encode(t).into_owned()).collect::<Vec<_>>().join("|"),
             _ => urlencoding::encode(tags).into_owned(),
         };
-        self.fam().search_url.replace("{host}", self.host()).replace("{tags}", &tags)
+        self.fam().search_url.replace("{base}", &self.api_base()).replace("{host}", self.host()).replace("{tags}", &tags)
     }
 
     pub fn label(self) -> &'static str {
@@ -287,10 +386,14 @@ impl Booru {
     pub fn from_post_url(url: &str) -> Option<(Booru, String)> {
         let u = url::Url::parse(url).ok()?;
         let host = u.host_str()?.trim_start_matches("www.");
-        let b = Booru::all()
-            .iter()
-            .copied()
-            .find(|b| b.host() == host || b.0.other_hosts.iter().any(|h| h == host))?;
+        let b = if host == "booru.org" || host.ends_with(".booru.org") {
+            Booru::for_url(url)?
+        } else {
+            Booru::all()
+                .iter()
+                .copied()
+                .find(|b| b.0.group.is_none() && (b.host() == host || b.0.other_hosts.iter().any(|h| h == host)))?
+        };
         let re = &CATALOG.families.get(&b.family())?.1;
         let path = match u.query() {
             Some(q) => format!("{}?{q}", u.path()),
@@ -336,6 +439,9 @@ pub struct BooruSettings {
     /// The boorus' order in the app (keys; the rest follow in
     /// `boorus.json`'s order).
     pub order: Vec<String>,
+    /// The booru.org boards added (their names: booru.org/{name}/); each is
+    /// a booru keyed "borg-{name}".
+    pub booru_org: Vec<String>,
 }
 
 impl BooruSettings {
@@ -895,6 +1001,100 @@ fn parse_r34us_view(b: Booru, id: &str, html: &str) -> Option<BooruPost> {
     })
 }
 
+/// A booru.org (Gelbooru 0.1) list page: ids, thumbnails, and the tags and
+/// rating in the thumbnails' titles. The file is on the post page.
+fn parse_g01_list(b: Booru, html: &str) -> Vec<BooruPost> {
+    static THUMB: Lazy<regex::Regex> = Lazy::new(|| {
+        regex::Regex::new(r#"<span class="thumb"><a id="p(\d+)"[^>]*>\s*<img src="([^"]+)"[^>]*?title="([^"]*)""#).unwrap()
+    });
+    THUMB
+        .captures_iter(html)
+        .map(|c| {
+            let id = c[1].to_string();
+            let mut tags: Vec<String> = Vec::new();
+            for t in unescape(&c[3]).split_whitespace() {
+                if let Some(r) = t.strip_prefix("rating:") {
+                    tags.extend(b.rating(&r.to_lowercase()));
+                } else if !t.starts_with("score:") {
+                    let t = tag("", t);
+                    if !t.is_empty() && !tags.contains(&t) {
+                        tags.push(t);
+                    }
+                }
+            }
+            BooruPost {
+                booru: b,
+                url: b.post_url(&id),
+                id,
+                md5: None,
+                tags: ordered(tags),
+                sources: Vec::new(),
+                file_url: None,
+                width: None,
+                height: None,
+                via_hydrus: false,
+                preview_url: Some(unescape(&c[2])),
+                sample_url: None,
+                hidden: None,
+                created: None,
+            }
+        })
+        .collect()
+}
+
+/// A booru.org (Gelbooru 0.1) post page: the file, tags, rating, size and
+/// source.
+fn parse_g01_view(b: Booru, id: &str, html: &str) -> Option<BooruPost> {
+    static FILE: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"<img alt="img" src="([^"]+)""#).unwrap());
+    static TAGS: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"<textarea id="tags"[^>]*>([^<]*)<"#).unwrap());
+    static FIELD: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r"(?m)^\s*(Size|Source|Rating): *([^<\n]*?) *<").unwrap());
+    let file_url = unescape(&FILE.captures(html)?[1]);
+    let mut tags: Vec<String> = Vec::new();
+    for t in TAGS.captures(html).map(|c| unescape(&c[1])).unwrap_or_default().split_whitespace() {
+        let t = tag("", t);
+        if !t.is_empty() && !tags.contains(&t) {
+            tags.push(t);
+        }
+    }
+    let (mut width, mut height, mut sources) = (None, None, Vec::new());
+    for c in FIELD.captures_iter(html) {
+        let v = c[2].trim();
+        match &c[1] {
+            "Size" => {
+                if let Some((w, h)) = v.split_once('x') {
+                    width = w.trim().parse().ok();
+                    height = h.trim().parse().ok();
+                }
+            }
+            "Source" if !v.is_empty() => sources.push(unescape(v)),
+            "Rating" => tags.extend(b.rating(&v.to_lowercase())),
+            _ => {}
+        }
+    }
+    // Thumbnails: thumbs.booru.org/{name}/thumbnails//{dir}/thumbnail_{sha1}.jpg
+    let preview_url = file_url.rsplit_once('/').map(|(head, file)| {
+        let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+        let head = head.replacen("://img.booru.org/", "://thumbs.booru.org/", 1).replacen("//images/", "/thumbnails//", 1);
+        format!("{head}/thumbnail_{stem}.jpg")
+    });
+    Some(BooruPost {
+        booru: b,
+        url: b.post_url(id),
+        id: id.to_string(),
+        md5: None,
+        tags: ordered(tags),
+        sources,
+        file_url: Some(file_url),
+        width,
+        height,
+        via_hydrus: false,
+        preview_url,
+        sample_url: None,
+        hidden: None,
+        created: None,
+    })
+}
+
 /// rule34.xyz's files: `{cdn}/posts/{id/1000}/{id}/{id}.{format}`. A post
 /// lists the formats it has ("100" the MP4, "10" the picture) and whether
 /// each is on the CDN.
@@ -1029,13 +1229,17 @@ pub async fn full_post(http: &crate::http::Http, b: Booru, acct: &BooruAccount, 
         // Again for fresh file links (they expire), signed in when there's
         // a login (guests get no file for some posts).
         Family::Sankaku => sankaku_one(http, b, acct, format!("id_range:{id}")).await?,
+        Family::Gelbooru01 => {
+            let v = get(http, b, acct, &format!("{base}/index.php?page=post&s=view&id={id}"), &[]).await?;
+            v.as_str().and_then(|h| parse_g01_view(b, id, h))
+        }
         _ => None,
     })
 }
 
 /// Whether a booru's file downloads look the post up first.
 pub fn fetch_before_download(b: Booru) -> bool {
-    matches!(b.family(), Family::Rule34us | Family::Rule34xyz | Family::Sankaku)
+    matches!(b.family(), Family::Rule34us | Family::Rule34xyz | Family::Sankaku | Family::Gelbooru01)
 }
 
 
@@ -1165,7 +1369,7 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
             Family::Shimmie => req = req.header(reqwest::header::COOKIE, &acct.api_key),
             // The token from `sankaku_login` (never the password).
             Family::Sankaku => req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {}", acct.api_key)),
-            Family::Moebooru | Family::Rule34us | Family::Rule34xyz => {}
+            Family::Moebooru | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01 => {}
         }
     }
     if b.family() == Family::Sankaku {
@@ -1384,8 +1588,9 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
             // The post page has the file and the tags' kinds.
             Some(full_post(http, b, acct, &found.id).await.ok().flatten().unwrap_or(found))
         }
-        // rule34.xyz gives no hashes (and re-encodes its files).
-        Family::Rule34xyz => None,
+        // rule34.xyz gives no hashes (and re-encodes its files); booru.org
+        // names its files by SHA-1 and has no md5: search.
+        Family::Rule34xyz | Family::Gelbooru01 => None,
         Family::Sankaku => sankaku_one(http, b, acct, format!("md5:{md5}")).await?,
         Family::Moebooru => {
             let v = get(http, b, acct, &format!("{base}/post.json"), &by_md5()).await?;
@@ -1612,6 +1817,16 @@ const NOT_ARTISTS: &[&str] = &[
 
 static SHIMMIE_LAST: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"href="/post/list/[^"]*?/(\d+)">Last</a>"#).unwrap());
 static R34US_LAST: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"[?&;]page=(\d+)"[^>]*alt="last page""#).unwrap());
+static G01_LAST: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"[?&;]pid=(\d+)"[^>]*alt="last page""#).unwrap());
+/// booru.org's list pages: 20 posts.
+const G01_PAGE: usize = 20;
+
+/// A booru.org board's list page for a search ("all" when empty), from a
+/// post offset.
+fn g01_list_url(b: Booru, search: &str, pid: i64) -> String {
+    let tags = if search.trim().is_empty() { "all".to_string() } else { urlencoding::encode(search.trim()).into_owned() };
+    format!("{}/index.php?page=post&s=list&tags={tags}&pid={pid}", b.api_base())
+}
 
 /// The page number a list's "Last" link goes to.
 fn last_page(re: &regex::Regex, html: &str) -> Option<i64> {
@@ -1665,6 +1880,19 @@ pub(crate) async fn post_count(http: &crate::http::Http, b: Booru, acct: &BooruA
                     }
                     _ => Some(first),
                 }
+            }
+        }
+        // The last page's offset, and its posts.
+        Family::Gelbooru01 => {
+            let v = get(http, b, acct, &g01_list_url(b, search, 0), &[]).await?;
+            let h = v.as_str().unwrap_or_default();
+            let first = parse_g01_list(b, h).len() as i64;
+            match last_page(&G01_LAST, h) {
+                Some(pid) if pid > 0 => {
+                    let v = get(http, b, acct, &g01_list_url(b, search, pid), &[]).await?;
+                    Some(pid + v.as_str().map(|h| parse_g01_list(b, h).len() as i64).unwrap_or(0))
+                }
+                _ => Some(first),
             }
         }
         // Pages count from 0.
@@ -1750,6 +1978,11 @@ pub(crate) async fn artist_tag(http: &crate::http::Http, b: Booru, acct: &BooruA
             }
             hit
         }
+        // No tag kinds anywhere: a tag of that name with posts.
+        Family::Gelbooru01 => {
+            let v = get(http, b, acct, &g01_list_url(b, name, 0), &[]).await?;
+            v.as_str().filter(|h| !parse_g01_list(b, h).is_empty()).map(|_| name.to_string())
+        }
         Family::Sankaku => sankaku_tag(http, b, acct, name)
             .await?
             .filter(|t| int(t, "type") == Some(1) && int(t, "post_count").unwrap_or(0) > 0)
@@ -1823,6 +2056,13 @@ pub async fn search_posts(
         let next = (posts.len() >= R34US_PAGE).then(|| posts.iter().filter_map(|p| p.id.parse::<i64>().ok()).min()).flatten();
         return Ok((posts, next.map(|n| n.to_string())));
     }
+    if b.family() == Family::Gelbooru01 {
+        let pid: i64 = cursor.and_then(|c| c.parse().ok()).unwrap_or(0);
+        let v = get(http, b, acct, &g01_list_url(b, search, pid), &[]).await?;
+        let posts = v.as_str().map(|h| parse_g01_list(b, h)).unwrap_or_default();
+        let next = (posts.len() >= G01_PAGE).then(|| (pid + G01_PAGE as i64).to_string());
+        return Ok((posts, next));
+    }
     if b.family() == Family::Rule34xyz {
         // The cursor: "{skip}:{the API's cursor}".
         let (skip, api_cursor) = match cursor.and_then(|c| c.split_once(':')) {
@@ -1883,7 +2123,7 @@ pub async fn search_posts(
             }
             None
         }
-        Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku => {
+        Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku | Family::Gelbooru01 => {
             let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(1);
             q.push(("page", n.to_string()));
             Some(n)
@@ -1902,7 +2142,7 @@ pub async fn search_posts(
     };
     let url = match b.family() {
         Family::Danbooru | Family::E621 => format!("{base}/posts.json"),
-        Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku => format!("{base}/post.json"),
+        Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku | Family::Gelbooru01 => format!("{base}/post.json"),
         Family::Gelbooru => format!("{base}/index.php"),
     };
     let v = get(http, b, acct, &url, &q).await?;
@@ -1917,7 +2157,7 @@ pub async fn search_posts(
                 Family::Gelbooru => parse_gelbooru(b, &one, &none, &b.fam().tag_types),
                 Family::E621 => parse_e621(b, &one, &none),
                 Family::Moebooru => parse_moebooru(b, &one, &none),
-                Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku => None,
+                Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku | Family::Gelbooru01 => None,
             }
         })
         .collect();
@@ -4015,7 +4255,7 @@ mod tests {
             assert_eq!(Booru::from_post_url(&x.post_url("31")), Some((x, "31".into())), "{x:?}");
             assert_eq!(serde_json::to_string(&x).unwrap(), format!("\"{}\"", x.key()));
             assert!(x.search_url("a b").contains("a%20b") || x.search_url("a b").contains("a+b") || x.search_url("a b").ends_with("/a|b"), "{x:?}: searchUrl needs {{tags}}");
-            assert!(Booru::is_booru_host(&format!("https://img.{}/x.jpg", x.host())));
+            assert!(x.def().group.is_some() || Booru::is_booru_host(&format!("https://img.{}/x.jpg", x.host())));
             assert_eq!(Booru::from_source(&x.source_key()), Some(x));
         }
         // File servers on other hosts belong to their booru (the first
@@ -4030,6 +4270,45 @@ mod tests {
         assert_eq!(p, std::path::Path::new("/dl/Boorus/fab/abcd0123.png"));
         assert!(is_booru_post("booru-danbooru-5") && !is_booru_post("12345"));
         assert_eq!(crate::sources::source_of("https://cdn.donmai.us/x.jpg", "kemono"), "booru-danbooru");
+    }
+
+    #[test]
+    fn booru_org_boards() {
+        assert_eq!(board_name("Tab"), Some("tab".into()));
+        assert_eq!(board_name("https://booru.org/tab/index.php?page=post"), Some("tab".into()));
+        assert_eq!(board_name("tab.booru.org"), Some("tab".into()));
+        assert_eq!(board_name("https://img.booru.org/x"), None);
+        assert_eq!(board_name("a b"), None);
+        assert!(BOARD_DIRECTORY.len() > 2000);
+        register_boards(&["tab".into()]);
+        let b = Booru::parse("borg-tab").unwrap();
+        assert_eq!(b.family(), Family::Gelbooru01);
+        // A board's posts read back even when it isn't added.
+        assert!(Booru::parse("borg-zzunlisted").is_some());
+        assert_eq!(Booru::for_url("https://img.booru.org/tab//images/176/f30c.jpg"), Some(b));
+        assert_eq!(Booru::for_url("https://tab.booru.org/index.php"), Some(b));
+        assert_eq!(b.post_url("9"), "https://booru.org/tab/index.php?page=post&s=view&id=9");
+        assert_eq!(Booru::from_post_url(&b.post_url("9")), Some((b, "9".into())));
+        assert!(b.search_url("cat").starts_with("https://booru.org/tab/index.php?page=post&s=list&tags=cat"));
+
+        let list = r#"<span class="thumb"><a id="p175161" href="index.php?page=post&amp;s=view&amp;id=175161"><img src="https://thumbs.booru.org/tab/thumbnails//176/thumbnail_f30c2e3be8362db0c09b84f7a28bef2471996d8a.jpg" alt="post" border="0" title=" /an/ an animal cat_kitty  score:4 rating:Safe"/></a>
+<a href="?page=post&amp;s=list&amp;tags=all&amp;pid=175080" alt="last page">"#;
+        let posts = parse_g01_list(b, list);
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].id, "175161");
+        assert!(posts[0].tags.contains(&"cat kitty".to_string()) && posts[0].tags.contains(&"rating:safe".to_string()));
+        assert!(!posts[0].tags.iter().any(|t| t.starts_with("score")));
+        assert_eq!(last_page(&G01_LAST, list), Some(175080));
+
+        let view = "          Size: 1250x1445 <br />\n          Source: https://x.com/a <br />\n          Rating: Questionable <br />\n\
+<img alt=\"img\" src=\"https://img.booru.org/tab//images/176/f30c2e3be8362db0c09b84f7a28bef2471996d8a.jpg\" id=\"image\"/>\n\
+<textarea id=\"tags\" name=\"tags\" cols=\"40\" rows=\"5\">/an/ an animal cat</textarea>";
+        let p = parse_g01_view(b, "175161", view).unwrap();
+        assert_eq!(p.file_url.as_deref(), Some("https://img.booru.org/tab//images/176/f30c2e3be8362db0c09b84f7a28bef2471996d8a.jpg"));
+        assert_eq!(p.preview_url.as_deref(), Some("https://thumbs.booru.org/tab/thumbnails//176/thumbnail_f30c2e3be8362db0c09b84f7a28bef2471996d8a.jpg"));
+        assert_eq!((p.width, p.height), (Some(1250), Some(1445)));
+        assert_eq!(p.sources, vec!["https://x.com/a".to_string()]);
+        assert!(p.tags.contains(&"rating:questionable".to_string()) && p.tags.contains(&"cat".to_string()));
     }
 
     #[test]
@@ -4302,7 +4581,7 @@ pub(crate) async fn remote_tag_suggestions(
             v.sort_by(|a, b| b.count.cmp(&a.count));
             v
         }
-        Family::Sankaku | Family::Rule34us | Family::Rule34xyz => return Ok(None),
+        Family::Sankaku | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01 => return Ok(None),
     };
     Ok(Some(list))
 }
@@ -4331,7 +4610,7 @@ impl Core {
             settings
                 .active()
                 .into_iter()
-                .find(|b| !matches!(b.family(), Family::Sankaku | Family::Rule34us | Family::Rule34xyz))
+                .find(|b| !matches!(b.family(), Family::Sankaku | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01))
         });
         let mut remote = Vec::new();
         if let Some(b) = b.filter(|b| !resting(*b)) {

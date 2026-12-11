@@ -1293,6 +1293,19 @@ pub fn booru_sites() -> Vec<&'static crate::boorus::BooruDef> {
     crate::boorus::Booru::all().iter().map(|b| b.def()).collect()
 }
 
+/// booru.org's boards (bundled list from its Top page): name, title,
+/// images, NSFW.
+#[tauri::command]
+pub fn booru_org_directory() -> &'static [crate::boorus::BoardInfo] {
+    &crate::boorus::BOARD_DIRECTORY
+}
+
+/// A booru.org board name as typed (a name or a link), if it is one.
+#[tauri::command]
+pub fn booru_org_name(input: String) -> Option<String> {
+    crate::boorus::board_name(&input)
+}
+
 /// The test channel of this build (None for releases).
 #[tauri::command]
 pub fn build_channel() -> Option<&'static str> {

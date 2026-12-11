@@ -660,6 +660,16 @@ impl Core {
             crate::proxy::apply(reqwest::Client::builder(), &s.proxy)?.build()?;
         }
         s.hydrus.normalize();
+        s.boorus.booru_org = {
+            let mut names: Vec<String> = Vec::new();
+            for n in s.boorus.booru_org.iter().filter_map(|n| crate::boorus::board_name(n)) {
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+            names
+        };
+        crate::boorus::register_boards(&s.boorus.booru_org);
         let old_hydrus = self.settings().hydrus;
         let hydrus_changed = s.hydrus != old_hydrus;
         s.download_root = storage::portable_relative(&self.dirs, s.download_root.trim());

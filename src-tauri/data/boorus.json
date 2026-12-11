@@ -191,6 +191,20 @@
         "q": "questionable",
         "e": "explicit"
       }
+    },
+    "gelbooru01": {
+      "about": "Gelbooru Beta 0.1 (the booru.org boards, booru.org/{name}/): HTML only. List pages index.php?page=post&s=list&tags=…&pid=offset (20 a page), tags in the thumbnails' titles; the file and tags on the post page. Files are named by SHA-1, no MD5. Tags have no kinds.",
+      "searchUrl": "{base}/index.php?page=post&s=list&tags={tags}",
+      "postUrl": "{base}/index.php?page=post&s=view&id={id}",
+      "postPath": "^/(?:[\\w-]+/)?index\\.php\\?(?:[^#]*&)?id=(\\d+)",
+      "ratings": {
+        "safe": "safe",
+        "questionable": "questionable",
+        "explicit": "explicit",
+        "s": "safe",
+        "q": "questionable",
+        "e": "explicit"
+      }
     }
   },
   "boorus": [
