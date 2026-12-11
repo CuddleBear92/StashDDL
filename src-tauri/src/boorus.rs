@@ -1161,12 +1161,27 @@ async fn post_json(http: &crate::http::Http, b: Booru, url: &str, body: &Value) 
     send(b, req).await
 }
 
+/// A bot check page (Cloudflare's "Just a moment…", or a site's own
+/// verification page) in place of the API's answer.
+fn bot_check(body: &str) -> bool {
+    let head: String = body.chars().take(2000).collect();
+    head.trim_start().starts_with('<')
+        && (head.contains("<title>Just a moment...</title>") || head.contains("challenge-platform") || head.contains("| Verification</title>"))
+}
+
 /// Send a request to a booru and read its answer: JSON, or a page's HTML
 /// as a string.
 async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
     let res = req.send().await.map_err(|e| Error::Unreachable(format!("{}: {e}", b.host())))?;
     let status = res.status().as_u16();
     let body = res.text().await.unwrap_or_default();
+    if bot_check(&body) {
+        rest(b, Duration::from_secs(60 * 60));
+        return Err(Error::other(format!(
+            "{} answered with a browser check (bot protection) instead of its API: try again later, or turn it off in Settings → Boorus",
+            b.host()
+        )));
+    }
     match status {
         200..=299 => {}
         // Shimmie2 answers a search that finds nothing with "404".
@@ -3753,6 +3768,14 @@ mod tests {
             ]
         });
         parse_sankaku(b("sankaku"), &v).unwrap()
+    }
+
+    #[test]
+    fn bot_checks() {
+        assert!(bot_check("<!DOCTYPE html><html><head><title>Just a moment...</title>"));
+        assert!(bot_check("<!DOCTYPE html>\n<html>\n<head>\n<title>booru.allthefallen.moe | Verification</title>"));
+        assert!(!bot_check("<posts count=\"3\">"));
+        assert!(!bot_check("[{\"id\": 1}]"));
     }
 
     #[test]

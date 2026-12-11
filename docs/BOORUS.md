@@ -24,7 +24,11 @@ in `src-tauri/data/boorus.json` under `basedOn`. The gallery-dl files used:
 
 The boorus by family:
 
-* `danbooru`: Danbooru, Safebooru (Danbooru)
+* `danbooru`: Danbooru, Safebooru (Danbooru), Bleachbooru, ATFBooru
+  (booru.allthefallen.moe). Bleachbooru sits behind Cloudflare's browser
+  check and ATFBooru behind its own verification page. Both turned away
+  requests from a server on 2026-12-11 and were added untested; whether they
+  answer the app depends on the address it asks from.
 * `gelbooru`: Gelbooru, Rule34.xxx, Safebooru.org, TBIB, Xbooru. TBIB's API
   leaves out the file and thumbnail links, so they are built from `directory`
   and `image`.

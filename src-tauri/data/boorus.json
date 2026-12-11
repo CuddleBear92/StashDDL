@@ -224,6 +224,27 @@
       "keyHelp": "My Account → API Key"
     },
     {
+      "key": "bleachbooru",
+      "label": "Bleachbooru",
+      "family": "danbooru",
+      "host": "bleachbooru.org",
+      "otherHosts": [
+        "www.bleachbooru.org"
+      ],
+      "paceMs": 2000,
+      "userLabel": "User name",
+      "keyHelp": "My Account → API Key"
+    },
+    {
+      "key": "atfbooru",
+      "label": "ATFBooru",
+      "family": "danbooru",
+      "host": "booru.allthefallen.moe",
+      "paceMs": 2000,
+      "userLabel": "User name",
+      "keyHelp": "My Account → API Key"
+    },
+    {
       "key": "gelbooru",
       "label": "Gelbooru",
       "family": "gelbooru",
