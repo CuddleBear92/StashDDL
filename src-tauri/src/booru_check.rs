@@ -5,12 +5,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use parking_lot::Mutex;
+use tauri::webview::PageLoadEvent;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::boorus::Booru;
@@ -73,6 +75,15 @@ fn save(s: &HashMap<Booru, (String, String)>) {
 pub fn session(b: Booru) -> Option<(String, String)> {
     SESSIONS.lock().get(&b).cloned()
 }
+
+/// A booru the user has passed a browser check for (this run or a kept
+/// session), or one known to have one.
+pub fn behind_check(b: Booru) -> bool {
+    b.def().browser_check || SESSIONS.lock().contains_key(&b) || EVER.lock().contains(&b)
+}
+
+/// Boorus passed a check for while the app runs (kept after `forget`).
+static EVER: LazyLock<Mutex<std::collections::HashSet<Booru>>> = LazyLock::new(Default::default);
 
 /// The booru asked for its browser check again: the cookies no longer do.
 pub fn forget(b: Booru) {
@@ -162,47 +173,112 @@ pub fn open(app: &tauri::AppHandle<Rt>, b: Booru) -> Result<()> {
     let url: tauri::Url = format!("https://{}/", b.host())
         .parse()
         .map_err(|_| Error::other("bad booru address"))?;
+    // Set once the window's cookies are kept and it is going.
+    let finished = Arc::new(AtomicBool::new(false));
+    // A test request is running (pages can finish loading in a row).
+    let probing = Arc::new(AtomicBool::new(false));
+    let (app2, url2, fin2) = (app.clone(), url.clone(), finished.clone());
     let w = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.clone()))
-        .title(format!("{} — pass the browser check, then close this window", b.def().label))
+        .title(format!("{} — pass the browser check; this window closes when it's done", b.def().label))
         .inner_size(1000.0, 760.0)
         .user_agent(&window_user_agent())
+        // Each page that finishes loading: does the booru answer with these
+        // cookies now? Then the check is passed: keep them and close.
+        .on_page_load(move |win, payload| {
+            if payload.event() != PageLoadEvent::Finished || fin2.load(Ordering::SeqCst) || probing.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let (app, url, fin, probing) = (app2.clone(), url2.clone(), fin2.clone(), probing.clone());
+            std::thread::spawn(move || {
+                let header = cookie_header(&win, &url);
+                let passed = header.as_deref().is_some_and(|h| tauri::async_runtime::block_on(passes(&app, b, h)));
+                probing.store(false, Ordering::SeqCst);
+                if passed && !fin.swap(true, Ordering::SeqCst) {
+                    log::info!("{}: browser check passed; closing its window", b.host());
+                    finish(&app, &win, &url, b);
+                }
+            });
+        })
         .build()
         .map_err(|e| Error::other(format!("could not open the window: {e}")))?;
     let win = w.clone();
     let app = app.clone();
     w.on_window_event(move |e| {
         if let WindowEvent::CloseRequested { api, .. } = e {
+            if finished.load(Ordering::SeqCst) {
+                return;
+            }
             // Read the cookies before the window goes (off this thread:
             // reading them here can deadlock on Windows).
             api.prevent_close();
-            let (win, app, url) = (win.clone(), app.clone(), url.clone());
+            let (win, app, url, fin) = (win.clone(), app.clone(), url.clone(), finished.clone());
             std::thread::spawn(move || {
-                match win.cookies_for_url(url) {
-                    Ok(list) if !list.is_empty() => {
-                        let header = list
-                            .iter()
-                            .map(|c| format!("{}={}", c.name(), c.value()))
-                            .collect::<Vec<_>>()
-                            .join("; ");
-                        log::info!(
-                            "{}: browser check window closed with {} cookies ({})",
-                            b.host(),
-                            list.len(),
-                            list.iter().map(|c| c.name().to_string()).collect::<Vec<_>>().join(", ")
-                        );
-                        let mut s = SESSIONS.lock();
-                        s.insert(b, (header, window_user_agent()));
-                        save(&s);
-                        drop(s);
-                        crate::boorus::stop_resting(b);
-                    }
-                    Ok(_) => log::info!("{}: browser check window closed without cookies", b.host()),
-                    Err(e) => log::warn!("{}: reading the check window's cookies: {e}", b.host()),
+                if !fin.swap(true, Ordering::SeqCst) {
+                    finish(&app, &win, &url, b);
                 }
-                let _ = app.emit("booru-check-done", b.key());
-                let _ = win.destroy();
             });
         }
     });
     Ok(())
+}
+
+/// The window's cookies for the booru, as a Cookie header.
+fn cookie_header(win: &tauri::WebviewWindow<Rt>, url: &tauri::Url) -> Option<String> {
+    match win.cookies_for_url(url.clone()) {
+        Ok(list) if !list.is_empty() => {
+            Some(list.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; "))
+        }
+        Ok(_) => None,
+        Err(e) => {
+            log::warn!("{}: reading the check window's cookies: {e}", url.host_str().unwrap_or_default());
+            None
+        }
+    }
+}
+
+/// Whether the booru answers with these cookies (no bot check): one
+/// request, to its API where it has one.
+async fn passes(app: &tauri::AppHandle<Rt>, b: Booru, cookies: &str) -> bool {
+    let core = app.state::<Arc<crate::core::Core>>();
+    let url = match b.family() {
+        crate::boorus::Family::Danbooru => format!("https://{}/posts.json?limit=1", b.host()),
+        _ => format!("https://{}/", b.host()),
+    };
+    let Ok(res) = core
+        .http
+        .client()
+        .get(&url)
+        .header(reqwest::header::USER_AGENT, window_user_agent())
+        .header(reqwest::header::COOKIE, cookies)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    let status = res.status().as_u16();
+    let body = res.text().await.unwrap_or_default();
+    !matches!(status, 403 | 429 | 503) && !crate::boorus::bot_check(&body)
+}
+
+/// Keep the window's cookies for the booru, tell the app, close the window.
+fn finish(app: &tauri::AppHandle<Rt>, win: &tauri::WebviewWindow<Rt>, url: &tauri::Url, b: Booru) {
+    match cookie_header(win, url) {
+        Some(header) => {
+            log::info!(
+                "{}: browser check window done, cookies kept ({})",
+                b.host(),
+                header.split("; ").filter_map(|c| c.split('=').next()).collect::<Vec<_>>().join(", ")
+            );
+            EVER.lock().insert(b);
+            let mut s = SESSIONS.lock();
+            s.insert(b, (header, window_user_agent()));
+            save(&s);
+            drop(s);
+            crate::boorus::stop_resting(b);
+        }
+        None => log::info!("{}: browser check window closed without cookies", b.host()),
+    }
+    let _ = app.emit("booru-check-done", b.key());
+    let _ = win.destroy();
 }

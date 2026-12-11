@@ -247,7 +247,8 @@
       ],
       "paceMs": 2000,
       "userLabel": "User name",
-      "keyHelp": "My Account → API Key"
+      "keyHelp": "My Account → API Key",
+      "browserCheck": true
     },
     {
       "key": "atfbooru",
@@ -256,7 +257,8 @@
       "host": "booru.allthefallen.moe",
       "paceMs": 2000,
       "userLabel": "User name",
-      "keyHelp": "My Account → API Key"
+      "keyHelp": "My Account → API Key",
+      "browserCheck": true
     },
     {
       "key": "gelbooru",

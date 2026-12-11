@@ -115,6 +115,9 @@ pub struct BooruDef {
     pub user_label: Option<String>,
     #[serde(default)]
     pub key_help: Option<String>,
+    /// Behind a browser check (bot protection) the user passes in a window.
+    #[serde(default)]
+    pub browser_check: bool,
     /// "booru.org" for its boards (added in Settings, not in boorus.json).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
@@ -208,6 +211,7 @@ pub fn register_boards(names: &[String]) {
             small_thumbs: false,
             user_label: None,
             key_help: None,
+            browser_check: false,
             group: Some("booru.org".into()),
         }))));
     }
@@ -1515,7 +1519,7 @@ async fn post_json(http: &crate::http::Http, b: Booru, url: &str, body: &Value) 
 
 /// A bot check page (Cloudflare's "Just a moment…", or a site's own
 /// verification page) in place of the API's answer.
-fn bot_check(body: &str) -> bool {
+pub(crate) fn bot_check(body: &str) -> bool {
     let head: String = body.chars().take(2000).collect();
     head.trim_start().starts_with('<')
         && (head.contains("<title>Just a moment...</title>") || head.contains("challenge-platform") || head.contains("| Verification</title>"))
@@ -1563,6 +1567,11 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
                     .unwrap_or_default()
             );
             rest(b, Duration::from_secs(60 * 60), &msg);
+            // Behind a browser check: the refusal may be the check's
+            // clearance running out; its window opens again.
+            if crate::booru_check::behind_check(b) {
+                crate::booru_check::reopen(b);
+            }
             return Err(Error::Unauthorized(msg));
         }
         _ => {
@@ -4743,7 +4752,9 @@ impl Core {
                 .find(|b| !matches!(b.family(), Family::Sankaku | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01))
         });
         let mut remote = Vec::new();
-        if let Some(b) = b.filter(|b| !resting(*b)) {
+        // Not asked of a booru behind a browser check: suggestions come from
+        // posts seen here (fewer requests, fewer checks).
+        if let Some(b) = b.filter(|b| !resting(*b) && !crate::booru_check::behind_check(*b)) {
             let key = (b, prefix.clone());
             let hit = TAG_CACHE
                 .lock()
