@@ -2213,6 +2213,18 @@ pub async fn open_booru_check(app: tauri::AppHandle<crate::core::Rt>, host: Stri
     crate::booru_check::open(&app, b, false)
 }
 
+/// Where the browser check's view goes in the main window (CSS pixels).
+#[tauri::command]
+pub fn booru_check_bounds(app: tauri::AppHandle<crate::core::Rt>, x: f64, y: f64, w: f64, h: f64) -> Result<()> {
+    crate::booru_check::overlay_bounds(&app, x, y, w, h)
+}
+
+/// Close the browser check's view (its cookies are kept).
+#[tauri::command]
+pub fn booru_check_close(app: tauri::AppHandle<crate::core::Rt>) {
+    crate::booru_check::close_overlay(&app, false);
+}
+
 #[tauri::command]
 pub async fn booru_tag_suggestions(core: S<'_>, word: String, booru: Option<String>) -> Result<Vec<crate::boorus::TagSuggestion>> {
     let only = booru.filter(|k| !k.is_empty()).and_then(|k| crate::boorus::Booru::parse(&k));

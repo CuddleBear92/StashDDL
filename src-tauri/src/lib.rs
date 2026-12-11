@@ -321,6 +321,8 @@ pub fn run() {
             commands::queue_booru_browse,
             commands::booru_tag_suggestions,
             commands::open_booru_check,
+            commands::booru_check_bounds,
+            commands::booru_check_close,
             commands::queue_booru_posts,
             commands::queue_booru_creator,
             commands::set_booru_blocked,

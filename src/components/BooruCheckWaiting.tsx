@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTauriEvent } from "../lib/events";
 import { useBoorus } from "./Boorus";
@@ -31,6 +31,56 @@ export function BooruCheckWaiting() {
           </button>
         </div>
       ))}
+    </div>
+  );
+}
+
+/**
+ * The browser check the user opened, inside the main window: the app draws
+ * the frame and the booru's page (a view of its own) is placed in the body.
+ * It closes by itself once the check is passed.
+ */
+export function BooruCheckOverlay() {
+  const [shown, setShown] = useState<{ key: string; label: string } | null>(null);
+  const body = useRef<HTMLDivElement>(null);
+  useTauriEvent<{ key: string; label: string }>("booru-check-overlay", setShown);
+  useTauriEvent<string>("booru-check-done", (k) => setShown((s) => (s?.key === k ? null : s)));
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (!shown || !el) return;
+    const place = () => {
+      const r = el.getBoundingClientRect();
+      invoke("booru_check_bounds", { x: r.left, y: r.top, w: r.width, h: r.height }).catch(() => {});
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(el);
+    window.addEventListener("resize", place);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", place);
+    };
+  }, [shown?.key]);
+  if (!shown) return null;
+  const close = () => {
+    setShown(null);
+    invoke("booru_check_close").catch(() => {});
+  };
+  return (
+    <div className="dialog-backdrop booru-check-overlay">
+      <div className="booru-check-frame">
+        <div className="booru-check-head row gap">
+          <b>{shown.label}</b>
+          <span className="small muted">Pass the browser check: this closes by itself when it's done.</span>
+          <span style={{ flex: 1 }} />
+          <button className="icon-btn" title="Close (the booru waits until its check is passed)" onClick={close}>
+            ×
+          </button>
+        </div>
+        <div className="booru-check-body" ref={body}>
+          <span className="spinner" />
+        </div>
+      </div>
     </div>
   );
 }

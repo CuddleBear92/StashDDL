@@ -172,6 +172,10 @@ const QUIET_FOR: Duration = Duration::from_secs(12);
 /// in a game). If the check doesn't pass by itself, it stays hidden: the
 /// app shows a notice, and the booru waits until the user opens it.
 pub fn open(app: &tauri::AppHandle<Rt>, b: Booru, quiet: bool) -> Result<()> {
+    // Opened by the user: inside the main window.
+    if !quiet {
+        return open_overlay(app, b);
+    }
     let label = label(b);
     if let Some(w) = app.get_webview_window(&label) {
         // Already open (maybe hidden): asked for by the user, it shows.
@@ -246,9 +250,123 @@ pub fn open(app: &tauri::AppHandle<Rt>, b: Booru, quiet: bool) -> Result<()> {
     Ok(())
 }
 
+/// The check's own window (in the background) or its view inside the main
+/// window.
+trait CheckView {
+    fn cookies(&self, url: &tauri::Url) -> tauri::Result<Vec<tauri::webview::Cookie<'static>>>;
+    fn gone(&self);
+}
+
+impl CheckView for tauri::WebviewWindow<Rt> {
+    fn cookies(&self, url: &tauri::Url) -> tauri::Result<Vec<tauri::webview::Cookie<'static>>> {
+        self.cookies_for_url(url.clone())
+    }
+    fn gone(&self) {
+        let _ = self.destroy();
+    }
+}
+
+impl CheckView for tauri::Webview<Rt> {
+    fn cookies(&self, url: &tauri::Url) -> tauri::Result<Vec<tauri::webview::Cookie<'static>>> {
+        self.cookies_for_url(url.clone())
+    }
+    fn gone(&self) {
+        let _ = self.close();
+    }
+}
+
+/// The open check view inside the main window: its booru, and whether it
+/// is done.
+static OVERLAY: LazyLock<Mutex<Option<(Booru, Arc<AtomicBool>)>>> = LazyLock::new(Default::default);
+const OVERLAY_LABEL: &str = "booru-check-overlay";
+
+#[derive(Clone, Serialize)]
+struct OverlayShown {
+    key: String,
+    label: String,
+}
+
+/// The booru's check as a view inside the main window; the app draws its
+/// frame and tells where it goes (`overlay_bounds`).
+fn open_overlay(app: &tauri::AppHandle<Rt>, b: Booru) -> Result<()> {
+    let shown = OverlayShown { key: b.key().to_string(), label: b.def().label.to_string() };
+    if let Some((open_b, _)) = *OVERLAY.lock() {
+        if open_b == b && app.get_webview(OVERLAY_LABEL).is_some() {
+            let _ = app.emit("booru-check-overlay", shown);
+            return Ok(());
+        }
+    }
+    // Another booru's view is open: it goes first (its cookies kept).
+    close_overlay(app, false);
+    // The same check in a background window gives way (the cookies are
+    // shared, so nothing it got is lost).
+    if let Some(w) = app.get_webview_window(&label(b)) {
+        let _ = w.destroy();
+    }
+    let main = app.get_window("main").ok_or_else(|| Error::other("no main window"))?;
+    let url: tauri::Url = format!("https://{}/", b.host())
+        .parse()
+        .map_err(|_| Error::other("bad booru address"))?;
+    let finished = Arc::new(AtomicBool::new(false));
+    let probing = Arc::new(AtomicBool::new(false));
+    let (app2, url2, fin2) = (app.clone(), url.clone(), finished.clone());
+    let builder = tauri::webview::WebviewBuilder::new(OVERLAY_LABEL, WebviewUrl::External(url))
+        .user_agent(&window_user_agent())
+        .on_page_load(move |view, payload| {
+            if payload.event() != PageLoadEvent::Finished || fin2.load(Ordering::SeqCst) || probing.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let (app, url, fin, probing) = (app2.clone(), url2.clone(), fin2.clone(), probing.clone());
+            std::thread::spawn(move || {
+                let header = cookie_header(&view, &url);
+                let passed = header.as_deref().is_some_and(|h| tauri::async_runtime::block_on(passes(&app, b, h)));
+                probing.store(false, Ordering::SeqCst);
+                if passed && !fin.swap(true, Ordering::SeqCst) {
+                    log::info!("{}: browser check passed; closing its view", b.host());
+                    OVERLAY.lock().take();
+                    finish(&app, &view, &url, b);
+                }
+            });
+        });
+    // Placed once the app has drawn its frame.
+    main.add_child(builder, tauri::LogicalPosition::new(-4000.0, 0.0), tauri::LogicalSize::new(800.0, 600.0))
+        .map_err(|e| Error::other(format!("could not open the browser check: {e}")))?;
+    *OVERLAY.lock() = Some((b, finished));
+    let _ = app.emit("booru-check-overlay", shown);
+    Ok(())
+}
+
+/// Where the check view goes in the main window (CSS pixels).
+pub fn overlay_bounds(app: &tauri::AppHandle<Rt>, x: f64, y: f64, w: f64, h: f64) -> Result<()> {
+    let view = app.get_webview(OVERLAY_LABEL).ok_or_else(|| Error::other("no browser check is open"))?;
+    view.set_position(tauri::LogicalPosition::new(x, y)).map_err(|e| Error::other(e.to_string()))?;
+    view.set_size(tauri::LogicalSize::new(w.max(1.0), h.max(1.0))).map_err(|e| Error::other(e.to_string()))?;
+    let _ = view.set_focus();
+    Ok(())
+}
+
+/// Close the check view, keeping its cookies (off the calling thread:
+/// reading them on the main thread can deadlock on Windows).
+pub fn close_overlay(app: &tauri::AppHandle<Rt>, wait: bool) {
+    let Some((b, fin)) = OVERLAY.lock().take() else { return };
+    let Some(view) = app.get_webview(OVERLAY_LABEL) else { return };
+    if fin.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let url: tauri::Url = match format!("https://{}/", b.host()).parse() {
+        Ok(u) => u,
+        Err(_) => return view.gone(),
+    };
+    let app = app.clone();
+    let job = std::thread::spawn(move || finish(&app, &view, &url, b));
+    if wait {
+        let _ = job.join();
+    }
+}
+
 /// The window's cookies for the booru, as a Cookie header.
-fn cookie_header(win: &tauri::WebviewWindow<Rt>, url: &tauri::Url) -> Option<String> {
-    match win.cookies_for_url(url.clone()) {
+fn cookie_header(win: &impl CheckView, url: &tauri::Url) -> Option<String> {
+    match win.cookies(url) {
         Ok(list) if !list.is_empty() => {
             Some(list.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; "))
         }
@@ -286,7 +404,7 @@ async fn passes(app: &tauri::AppHandle<Rt>, b: Booru, cookies: &str) -> bool {
 }
 
 /// Keep the window's cookies for the booru, tell the app, close the window.
-fn finish(app: &tauri::AppHandle<Rt>, win: &tauri::WebviewWindow<Rt>, url: &tauri::Url, b: Booru) {
+fn finish(app: &tauri::AppHandle<Rt>, win: &impl CheckView, url: &tauri::Url, b: Booru) {
     match cookie_header(win, url) {
         Some(header) => {
             log::info!(
@@ -305,7 +423,7 @@ fn finish(app: &tauri::AppHandle<Rt>, win: &tauri::WebviewWindow<Rt>, url: &taur
     }
     retry_downloads(app, b);
     let _ = app.emit("booru-check-done", b.key());
-    let _ = win.destroy();
+    win.gone();
 }
 
 /// The booru's downloads that failed (refused while its check was due):
