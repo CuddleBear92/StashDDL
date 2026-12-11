@@ -305,6 +305,7 @@ pub fn run() {
             commands::booru_creator_merged,
             commands::booru_browse,
             commands::queue_booru_browse,
+            commands::booru_tag_suggestions,
             commands::queue_booru_posts,
             commands::queue_booru_creator,
             commands::set_booru_blocked,

@@ -1070,3 +1070,15 @@ video.kept-version {
 .creator-hero .hero-title { min-width: 0; row-gap: 6px; }
 .creator-hero .creator-sites { max-width: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; padding: 3px 3px 12px; scrollbar-width: thin; }
 .creator-hero .creator-sites > * { flex: none; }
+
+/* Tag suggestions under a booru search box. */
+.tag-suggest { position: absolute; top: calc(100% + 4px); left: 0; z-index: 50; min-width: 100%; width: 360px; max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; padding: 4px; background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
+.tag-suggest button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 4px; cursor: pointer; }
+.tag-suggest button.on { background: var(--line); }
+.tag-suggest .ellipsis { flex: 1; min-width: 0; }
+.tag-suggest .tag-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.tag-kind-creator { color: #e5a46a; }
+.tag-kind-character { color: #6fcf8f; }
+.tag-kind-series { color: #c48ef0; }
+.tag-kind-species { color: #e57a9a; }
+.tag-kind-meta { color: #e0c46a; }

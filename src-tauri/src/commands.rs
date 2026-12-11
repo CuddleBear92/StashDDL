@@ -2143,6 +2143,12 @@ pub async fn booru_browse(core: S<'_>, search: String, booru: Option<String>, cu
 
 /// Queue booru posts found by browsing (under their creator, or the search).
 #[tauri::command]
+pub async fn booru_tag_suggestions(core: S<'_>, word: String, booru: Option<String>) -> Result<Vec<crate::boorus::TagSuggestion>> {
+    let only = booru.filter(|k| !k.is_empty()).and_then(|k| crate::boorus::Booru::parse(&k));
+    core.booru_tag_suggestions(&word, only).await
+}
+
+#[tauri::command]
 pub async fn queue_booru_browse(core: S<'_>, search: String, posts: Vec<crate::boorus::BooruPost>) -> Result<crate::boorus::BooruQueued> {
     let posts: Vec<_> = posts
         .into_iter()

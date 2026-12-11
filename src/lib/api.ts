@@ -1094,6 +1094,13 @@ export interface SiteCheck {
   ok: boolean;
 }
 
+export interface TagSuggestion {
+  name: string;
+  count: number;
+  kind: string;
+  remote: boolean;
+}
+
 export interface BlockedFile {
   sha256: string;
   name: string;
@@ -1709,6 +1716,8 @@ export const api = {
   /** Look the post's files up on the boorus that are on now; the number found. */
   booruLookupPost: (r: Ref, postId: string) => invoke<number>("booru_lookup_post", { ...r, postId }),
   booruStats: () => invoke<BooruStats>("booru_stats"),
+  booruTagSuggestions: (word: string, booru: string | null) =>
+    invoke<TagSuggestion[]>("booru_tag_suggestions", { word, booru }),
   booruAccountInfo: (booru: BooruKey) => invoke<BooruAccountInfo | null>("booru_account_info", { booru }),
   /** Shimmie2 and Sankaku login: the session cookies or token (the password isn't kept). */
   booruLogin: (booru: BooruKey, user: string, pass: string) => invoke<string>("booru_login", { booru, user, pass }),

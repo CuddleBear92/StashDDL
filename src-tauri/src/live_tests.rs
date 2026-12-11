@@ -1758,6 +1758,19 @@ mod boorus {
         }
     }
 
+    /// Tag lookups while typing (one request per booru).
+    #[tokio::test]
+    #[ignore]
+    async fn booru_tag_lookup() {
+        let http = super::api_http();
+        let acct = BooruAccount::default();
+        for key in ["danbooru", "gelbooru", "e621", "yandere"] {
+            let Some(b) = Booru::parse(key) else { continue };
+            let v = crate::boorus::remote_tag_suggestions(&http, b, &acct, "overw").await;
+            println!("{key}: {:?}", v.as_ref().map(|v| v.as_ref().map(|v| v.iter().take(4).map(|t| (t.name.clone(), t.count, t.kind.clone())).collect::<Vec<_>>())));
+        }
+    }
+
     /// Sankaku Channel and Idol Complex (one API, ids of letters and digits).
     #[tokio::test]
     #[ignore]

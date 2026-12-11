@@ -2112,7 +2112,88 @@ impl Core {
                 log::warn!("boorus: {e}");
             }
         }
+        if let Err(e) = self.creator_boorus_spread(service, creator_id, force).await {
+            log::warn!("boorus: {e}");
+        }
         self.creator_boorus(service, creator_id)
+    }
+
+    /// A name found on one booru is tried on the boorus where nothing was
+    /// found: as an artist tag, or else as any tag with posts. Once per
+    /// newly found name (or when asked again).
+    async fn creator_boorus_spread(&self, service: &str, creator_id: &str, force: bool) -> Result<()> {
+        let s = self.settings().boorus;
+        let rows = self.creator_booru_rows(service, creator_id)?;
+        // Single-tag searches found or set elsewhere, newest first.
+        let mut found: Vec<(String, i64)> = Vec::new();
+        for r in rows.values() {
+            if let Some(q) = r.search.as_deref().filter(|q| !q.contains(' ') && !q.contains(':')) {
+                let q = q.to_lowercase();
+                match found.iter_mut().find(|x| x.0 == q) {
+                    Some(x) => x.1 = x.1.max(r.checked_at),
+                    None => found.push((q, r.checked_at)),
+                }
+            }
+        }
+        if found.is_empty() {
+            return Ok(());
+        }
+        found.sort_by(|a, b| b.1.cmp(&a.1));
+        let jobs = s.active().into_iter().filter_map(|b| {
+            let row = rows.get(&b)?;
+            if row.search.is_some() || row.source == "user" || resting(b) {
+                return None;
+            }
+            // Only names found since this booru was last asked.
+            let names: Vec<String> = found
+                .iter()
+                .filter(|(_, at)| force || *at >= row.checked_at)
+                .map(|(q, _)| q.clone())
+                .collect();
+            if names.is_empty() {
+                return None;
+            }
+            let acct = s.account(b);
+            Some(async move {
+                let mut hit = None;
+                for q in &names {
+                    if let Some(a) = artist_tag(&self.http, b, &acct, q).await? {
+                        hit = Some(a);
+                        break;
+                    }
+                    if post_count(&self.http, b, &acct, q).await?.is_some_and(|n| n > 0) {
+                        hit = Some(q.clone());
+                        break;
+                    }
+                }
+                let count = match &hit {
+                    Some(q) => post_count(&self.http, b, &acct, q).await?,
+                    None => None,
+                };
+                if let Some(q) = &hit {
+                    log::info!("{}: {creator_id} found as {q} (the name found on another booru)", b.host());
+                }
+                self.save_creator_booru(
+                    service,
+                    creator_id,
+                    &CreatorBooru {
+                        booru: b,
+                        url: hit.as_deref().map(|q| b.search_url(q)),
+                        source: if hit.is_some() { "other" } else { "none" }.into(),
+                        search: hit,
+                        count,
+                        checked_at: now() + 1,
+                        progress: None,
+                    },
+                )
+            })
+        });
+        for r in futures_util::future::join_all(jobs).await {
+            if let Err(e) = r {
+                log::warn!("boorus: {e}");
+            }
+        }
+        Ok(())
     }
 
     /// Set the creator's search on a booru by hand; empty: find it again.
@@ -3999,5 +4080,260 @@ mod tests {
     fn only_media_files_are_looked_up() {
         assert!(is_media("a.PNG") && is_media("b.webm"));
         assert!(!is_media("c.zip") && !is_media("d.psd") && !is_media("noext"));
+    }
+}
+
+/// A tag suggested while typing a booru search.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TagSuggestion {
+    /// As typed in a search (underscores).
+    pub name: String,
+    /// Posts with it on the booru, or (from stored posts) seen here.
+    pub count: i64,
+    /// "creator", "series", "character", "species", "meta" or "".
+    pub kind: String,
+    /// From the booru's own tag list (else from posts seen here).
+    pub remote: bool,
+}
+
+/// Answers of the boorus' tag lookups (booru, prefix) → tags, kept a day.
+static TAG_CACHE: Lazy<Mutex<HashMap<(Booru, String), (Instant, Vec<TagSuggestion>)>>> =
+    Lazy::new(Default::default);
+
+fn kind_of_category(f: Family, n: i64) -> &'static str {
+    match (f, n) {
+        (_, 1) => "creator",
+        (_, 3) => "series",
+        (_, 4) => "character",
+        (Family::E621, 5) => "species",
+        (Family::E621, 7) | (Family::Danbooru | Family::Gelbooru, 5) => "meta",
+        _ => "",
+    }
+}
+
+/// Tags of posts stored here that start with `prefix` (namespaces left
+/// out), most used first. Instant, no request.
+fn local_tag_suggestions(conn: &crate::db::Conn, prefix: &str, limit: usize) -> Result<Vec<TagSuggestion>> {
+    let p = prefix.replace('_', " ").to_lowercase();
+    let mut st = conn.prepare_cached(
+        "SELECT j.value, COUNT(*) AS n FROM booru_posts, json_each(booru_posts.tags) j
+         WHERE j.value LIKE ?1 ESCAPE '\\' OR j.value LIKE ?2 ESCAPE '\\'
+         GROUP BY j.value ORDER BY n DESC LIMIT ?3",
+    )?;
+    let esc = p.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let rows = st
+        .query_map(params![format!("{esc}%"), format!("%:{esc}%"), limit as i64 * 2], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut out: Vec<TagSuggestion> = Vec::new();
+    for (t, n) in rows {
+        let (ns, bare) = match t.split_once(':') {
+            Some((ns, b)) if !ns.contains(' ') => (ns, b),
+            _ => ("", t.as_str()),
+        };
+        if ns == "rating" || !bare.starts_with(&p) {
+            continue;
+        }
+        let name = bare.replace(' ', "_");
+        if !out.iter().any(|x| x.name == name) {
+            out.push(TagSuggestion { name, count: n, kind: ns.to_string(), remote: false });
+        }
+    }
+    out.truncate(limit);
+    Ok(out)
+}
+
+/// The booru's own tag lookup: tags starting with `prefix`, by post count.
+/// None for boorus without one StashDDL knows.
+pub(crate) async fn remote_tag_suggestions(
+    http: &crate::http::Http,
+    b: Booru,
+    acct: &BooruAccount,
+    prefix: &str,
+) -> Result<Option<Vec<TagSuggestion>>> {
+    let base = b.api_base();
+    let pat = format!("{}*", prefix.to_lowercase());
+    let f = b.family();
+    let item = |name: Option<&str>, count: Option<i64>, cat: Option<i64>| {
+        name.map(|n| TagSuggestion {
+            name: n.to_string(),
+            count: count.unwrap_or(0),
+            kind: kind_of_category(f, cat.unwrap_or(0)).into(),
+            remote: true,
+        })
+    };
+    let num = |v: &Value, k: &str| v.get(k).and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok())));
+    let list = match f {
+        Family::Danbooru | Family::E621 => {
+            let v = get(
+                http,
+                b,
+                acct,
+                &format!("{base}/tags.json"),
+                &[
+                    ("search[name_matches]", pat),
+                    ("search[order]", "count".into()),
+                    ("search[hide_empty]", "true".into()),
+                    ("limit", "10".into()),
+                ],
+            )
+            .await?;
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| item(t.get("name").and_then(Value::as_str), num(t, "post_count"), num(t, "category")))
+                .collect()
+        }
+        Family::Moebooru => {
+            let v = get(
+                http,
+                b,
+                acct,
+                &format!("{base}/tag.json"),
+                &[("name", pat), ("order", "count".into()), ("limit", "10".into())],
+            )
+            .await?;
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| item(t.get("name").and_then(Value::as_str), num(t, "count"), num(t, "type")))
+                .collect()
+        }
+        Family::Gelbooru => {
+            let v = get(
+                http,
+                b,
+                acct,
+                &format!("{base}/index.php"),
+                &[
+                    ("page", "dapi".into()),
+                    ("s", "tag".into()),
+                    ("q", "index".into()),
+                    ("json", "1".into()),
+                    ("name_pattern", format!("{}%", prefix.to_lowercase())),
+                    ("orderby", "count".into()),
+                    ("order", "DESC".into()),
+                    ("limit", "10".into()),
+                ],
+            )
+            .await?;
+            match &v {
+                // Older Gelbooru (0.2) answers in XML: <tag name=".." count=".." type=".."/>.
+                Value::String(xml) => {
+                    static TAG: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"<tag\b[^>]*>"#).unwrap());
+                    let attr = |s: &str, k: &str| {
+                        regex::Regex::new(&format!(r#"\b{k}="([^"]*)""#))
+                            .ok()
+                            .and_then(|r| r.captures(s).map(|c| html_unescape(&c[1])))
+                    };
+                    let mut v: Vec<TagSuggestion> = TAG
+                        .find_iter(xml)
+                        .filter_map(|m| {
+                            let s = m.as_str();
+                            item(
+                                attr(s, "name").as_deref(),
+                                attr(s, "count").and_then(|c| c.parse().ok()),
+                                attr(s, "type").and_then(|c| c.parse().ok()),
+                            )
+                        })
+                        .collect();
+                    v.sort_by(|a, b| b.count.cmp(&a.count));
+                    v
+                }
+                _ => v
+                    .get("tag")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| item(t.get("name").and_then(Value::as_str), num(t, "count"), num(t, "type")))
+                    .collect(),
+            }
+        }
+        Family::Shimmie => {
+            // {"tag": count, …}
+            let v = get(http, b, acct, &format!("{base}/api/internal/autocomplete"), &[("s", prefix.to_lowercase())]).await?;
+            let mut v: Vec<TagSuggestion> = v
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, c)| {
+                    let count = c.as_i64().or_else(|| c.get("count").and_then(Value::as_i64));
+                    item(Some(k), count, None)
+                })
+                .collect();
+            v.sort_by(|a, b| b.count.cmp(&a.count));
+            v
+        }
+        Family::Sankaku | Family::Rule34us | Family::Rule34xyz => return Ok(None),
+    };
+    Ok(Some(list))
+}
+
+fn html_unescape(s: &str) -> String {
+    s.replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">")
+}
+
+impl Core {
+    /// Tags for the last word typed in a booru search: tags of posts stored
+    /// here, then the booru's own lookup (the one searched, or the first
+    /// booru that's on with one), most posts first.
+    pub async fn booru_tag_suggestions(&self, word: &str, only: Option<Booru>) -> Result<Vec<TagSuggestion>> {
+        let neg = word.starts_with('-');
+        let prefix = word.trim_start_matches(['-', '~']).trim().to_lowercase();
+        // Search options ("rating:", "order:") aren't tags.
+        if prefix.chars().count() < 2 || prefix.ends_with(':') {
+            return Ok(Vec::new());
+        }
+        let local = {
+            let conn = self.db.conn()?;
+            local_tag_suggestions(&conn, &prefix, 10)?
+        };
+        let settings = self.settings().boorus;
+        let b = only.or_else(|| {
+            settings
+                .active()
+                .into_iter()
+                .find(|b| !matches!(b.family(), Family::Sankaku | Family::Rule34us | Family::Rule34xyz))
+        });
+        let mut remote = Vec::new();
+        if let Some(b) = b.filter(|b| !resting(*b)) {
+            let key = (b, prefix.clone());
+            let hit = TAG_CACHE
+                .lock()
+                .get(&key)
+                .filter(|(at, _)| at.elapsed() < Duration::from_secs(86_400))
+                .map(|(_, v)| v.clone());
+            remote = match hit {
+                Some(v) => v,
+                None => match remote_tag_suggestions(&self.http, b, &settings.account(b), &prefix).await {
+                    Ok(Some(v)) => {
+                        TAG_CACHE.lock().insert(key, (Instant::now(), v.clone()));
+                        v
+                    }
+                    Ok(None) => Vec::new(),
+                    Err(e) => {
+                        log::info!("{}: tag suggestions: {e}", b.host());
+                        Vec::new()
+                    }
+                },
+            };
+        }
+        // The booru's list first (it knows every tag), then stored ones it
+        // didn't name.
+        let mut out = remote;
+        for t in local {
+            if !out.iter().any(|x| x.name == t.name) {
+                out.push(t);
+            }
+        }
+        out.truncate(15);
+        if neg {
+            for t in &mut out {
+                t.name.insert(0, '-');
+            }
+        }
+        Ok(out)
     }
 }

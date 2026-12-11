@@ -4,6 +4,7 @@ import { api, type BooruKey, type BooruListed } from "../lib/api";
 import { useUrlState } from "../lib/urlState";
 import { BooruPostGrid, canQueueBooru, toldQueued, useBoorus } from "../components/Boorus";
 import { notify } from "../components/Toasts";
+import { TagInput } from "../components/TagInput";
 
 /**
  * Browse the boorus by tags: every booru that is on (merged, each file once
@@ -52,15 +53,13 @@ export function BoorusPage() {
             setQ(text.trim());
           }}
         >
-          <span className="search-wrap">
-            <input
-              className={`search${text ? " has-value" : ""}`}
-              placeholder="Tags (as on the boorus, e.g. some_artist rating:safe)…"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              autoFocus
-            />
-          </span>
+          <TagInput
+            value={text}
+            onChange={setText}
+            booru={only}
+            placeholder="Tags (as on the boorus, e.g. some_artist rating:safe)…"
+            autoFocus
+          />
           <select value={only} onChange={(e) => setOnly(e.target.value)} title="Which booru to search">
             <option value="">All boorus (each file once)</option>
             {sites.map((b) => (
