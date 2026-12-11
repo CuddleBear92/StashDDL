@@ -752,9 +752,9 @@ export function SettingsPage() {
                 />
               </label>
               <p className="muted small">
-                Downloaded pictures show as their own thumbnails. Larger ones than this get a small copy (640 pixels, made
-                once and kept in the thumbnail cache), so grids load fast on slow drives and use less memory. 0: always the
-                file itself. GIFs stay as they are.
+                Downloaded pictures show as their own thumbnails. Larger ones than this get a small WebP copy (640 pixels,
+                made once and kept for good with the app's data, outside the thumbnail cache), so grids load fast on slow
+                drives and use less memory. 0: always the file itself. GIFs stay as they are.
               </p>
               <label>
                 Post data limit (MB)

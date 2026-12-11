@@ -51,6 +51,7 @@ sevenz-rust2 = { version = "0.27", features = ["deflate"] }
 fs4 = { version = "1", default-features = false, features = ["sync"] }
 md-5 = "0.11"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+webp = { version = "0.3", default-features = false }
 
 [profile.release]
 # Thin LTO over 16 codegen units halves release build time (CI builds every

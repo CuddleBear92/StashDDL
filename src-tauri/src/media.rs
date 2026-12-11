@@ -565,9 +565,16 @@ const SMALL_THUMB_PX: u32 = 640;
 static SHRINKING: std::sync::LazyLock<tokio::sync::Semaphore> =
     std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(2));
 
+/// Where the small copies are kept: with the app's data, not in the
+/// thumbnail cache (its limit never removes them). Named
+/// `{library id}-{size}-{modified}.webp`.
+pub(crate) fn library_thumbs_dir(core: &Core) -> std::path::PathBuf {
+    core.dirs.data.join("library-thumbs")
+}
+
 /// The thumbnail to serve for a library file on disk: the file itself, or
 /// for a picture over the size setting a small copy of it (made once, kept
-/// in the thumbnail cache, made again when the file changes).
+/// for good, made again when the file changes).
 async fn small_thumb(core: &Core, id: i64, path: String) -> String {
     let over = core.settings().small_thumb_over_mb;
     if over <= 0.0 {
@@ -593,27 +600,37 @@ async fn small_thumb(core: &Core, id: i64, path: String) -> String {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
-    let dir = core.thumbs_dir.join("local");
-    let base = format!("{id}-{}-{stamp}", meta.len());
-    let existing = |dir: &Path| {
-        ["jpg", "png"]
-            .iter()
-            .map(|e| dir.join(format!("{base}.{e}")))
-            .find(|p| p.is_file())
-    };
-    if let Some(p) = existing(&dir) {
-        return p.to_string_lossy().into_owned();
+    let dir = library_thumbs_dir(core);
+    let out = dir.join(format!("{id}-{}-{stamp}.webp", meta.len()));
+    if out.is_file() {
+        return out.to_string_lossy().into_owned();
     }
     let Ok(_turn) = SHRINKING.acquire().await else {
         return path;
     };
-    if let Some(p) = existing(&dir) {
-        return p.to_string_lossy().into_owned();
+    if out.is_file() {
+        return out.to_string_lossy().into_owned();
     }
-    let (src, out_dir) = (path.clone(), dir.clone());
-    let made = tokio::task::spawn_blocking(move || shrink(Path::new(&src), &out_dir, &base)).await;
+    let (src, dst) = (path.clone(), out.clone());
+    let made = tokio::task::spawn_blocking(move || {
+        let r = shrink(Path::new(&src), &dst);
+        if r.is_ok() {
+            // An earlier copy, of the file before it changed.
+            let prefix = format!("{id}-");
+            if let Ok(list) = std::fs::read_dir(dst.parent().unwrap_or(Path::new("."))) {
+                for e in list.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with(&prefix) && e.path() != dst {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+        }
+        r
+    })
+    .await;
     match made {
-        Ok(Ok(p)) => p.to_string_lossy().into_owned(),
+        Ok(Ok(())) => out.to_string_lossy().into_owned(),
         Ok(Err(e)) => {
             log::info!("thumbnail of {path}: {e}; showing the file");
             path
@@ -622,9 +639,9 @@ async fn small_thumb(core: &Core, id: i64, path: String) -> String {
     }
 }
 
-/// A copy of the picture at most `SMALL_THUMB_PX` on its longest side: a
-/// JPEG, or a PNG when it has transparency.
-fn shrink(src: &Path, dir: &Path, base: &str) -> std::result::Result<std::path::PathBuf, String> {
+/// A WebP copy of the picture at most `SMALL_THUMB_PX` on its longest side
+/// (lossy, transparency kept).
+fn shrink(src: &Path, out: &Path) -> std::result::Result<(), String> {
     let mut r = image::ImageReader::open(src)
         .map_err(|e| e.to_string())?
         .with_guessed_format()
@@ -634,24 +651,42 @@ fn shrink(src: &Path, dir: &Path, base: &str) -> std::result::Result<std::path::
     r.limits(limits);
     let img = r.decode().map_err(|e| e.to_string())?;
     let small = img.thumbnail(SMALL_THUMB_PX, SMALL_THUMB_PX);
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let alpha = small.color().has_alpha();
-    let out = dir.join(format!("{base}.{}", if alpha { "png" } else { "jpg" }));
-    let tmp = out.with_extension("part");
-    let res = if alpha {
-        small.to_rgba8().save_with_format(&tmp, image::ImageFormat::Png)
+    let (w, h) = (small.width(), small.height());
+    let data = if small.color().has_alpha() {
+        let px = small.to_rgba8();
+        webp::Encoder::from_rgba(px.as_raw(), w, h).encode(80.0).to_vec()
     } else {
-        let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        let mut w = std::io::BufWriter::new(f);
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut w, 85)
-            .encode_image(&small.to_rgb8())
+        let px = small.to_rgb8();
+        webp::Encoder::from_rgb(px.as_raw(), w, h).encode(80.0).to_vec()
     };
-    if let Err(e) = res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.to_string());
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
-    Ok(out)
+    let tmp = out.with_extension("part");
+    std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, out).map_err(|e| e.to_string())
+}
+
+/// Small copies of files no longer in the library (deleted or moved out):
+/// removed. Returns how many.
+pub(crate) fn prune_library_thumbs(core: &Core) -> usize {
+    let Ok(list) = std::fs::read_dir(library_thumbs_dir(core)) else {
+        return 0;
+    };
+    let Ok(conn) = core.db.conn() else { return 0 };
+    let Ok(mut st) = conn.prepare("SELECT 1 FROM library_files WHERE id = ?1") else {
+        return 0;
+    };
+    let mut n = 0;
+    for e in list.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let id = name.split('-').next().and_then(|x| x.parse::<i64>().ok());
+        let keep = id.is_some_and(|id| st.exists([id]).unwrap_or(true)) && !name.ends_with(".part");
+        if !keep && std::fs::remove_file(e.path()).is_ok() {
+            n += 1;
+        }
+    }
+    n
 }
 
 #[cfg(test)]
@@ -663,14 +698,15 @@ mod shrink_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("big.png");
         image::RgbImage::from_pixel(3000, 1500, image::Rgb([200, 30, 30])).save(&src).unwrap();
-        let out = super::shrink(&src, &dir.join("local"), "1-2-3").unwrap();
-        assert_eq!(out.extension().unwrap(), "jpg");
+        let out = dir.join("t").join("1-2-3.webp");
+        super::shrink(&src, &out).unwrap();
         let small = image::open(&out).unwrap();
         assert_eq!((small.width(), small.height()), (640, 320));
         let src = dir.join("alpha.png");
         image::RgbaImage::from_pixel(1000, 2000, image::Rgba([0, 0, 0, 0])).save(&src).unwrap();
-        let out = super::shrink(&src, &dir.join("local"), "4-5-6").unwrap();
-        assert_eq!(out.extension().unwrap(), "png");
+        let out = dir.join("t").join("4-5-6.webp");
+        super::shrink(&src, &out).unwrap();
+        assert!(image::open(&out).unwrap().color().has_alpha());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

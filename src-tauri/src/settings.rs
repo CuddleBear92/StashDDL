@@ -259,7 +259,7 @@ impl Default for Settings {
             delete_archives_after_extract: false,
             download_external_links: true,
             skip_lower_resolutions: true,
-            small_thumb_over_mb: 10.0,
+            small_thumb_over_mb: 5.0,
             disabled_sources: Vec::new(),
             ignored_link_hosts: crate::sources::DEFAULT_IGNORED_HOSTS
                 .iter()

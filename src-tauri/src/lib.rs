@@ -233,6 +233,10 @@ pub fn run() {
                     }
                     Err(e) => log::warn!("thumb cache prune failed: {e}"),
                 }
+                match media::prune_library_thumbs(&hk) {
+                    0 => {}
+                    n => log::info!("library thumbnails: removed {n} of files no longer there"),
+                }
                 match hk.prune_post_cache(hk.settings().post_cache_mb) {
                     Ok((_, 0)) => {}
                     Ok((bytes, n)) => {
