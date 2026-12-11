@@ -319,7 +319,8 @@
       "family": "gelbooru",
       "host": "tbib.org",
       "paceMs": 1500,
-      "noAccount": true
+      "noAccount": true,
+      "smallThumbs": true
     },
     {
       "key": "xbooru",
@@ -327,7 +328,8 @@
       "family": "gelbooru",
       "host": "xbooru.com",
       "paceMs": 1500,
-      "noAccount": true
+      "noAccount": true,
+      "smallThumbs": true
     },
     {
       "key": "sakugabooru",

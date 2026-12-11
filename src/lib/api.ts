@@ -84,6 +84,8 @@ export interface BooruSite {
   needsAccount: boolean;
   /** No account fields (the API takes none). */
   noAccount: boolean;
+  /** Tiny thumbnails: cards can show its samples instead (setting). */
+  smallThumbs?: boolean;
   userLabel: string | null;
   keyHelp: string | null;
 }
@@ -93,6 +95,8 @@ export interface BooruAccount {
   /** Danbooru/e621/Moebooru: the user name; Gelbooru/rule34.xxx: the user id. */
   user: string;
   apiKey: string;
+  /** Cards show the booru's samples instead of its tiny thumbnails. */
+  largeThumbs?: boolean;
 }
 
 export interface BooruSettings {

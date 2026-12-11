@@ -12,6 +12,7 @@ export function TagInput({
   onChange,
   booru,
   placeholder,
+  title,
   autoFocus,
 }: {
   value: string;
@@ -19,6 +20,7 @@ export function TagInput({
   /** The booru searched (its tag list), or "" for all. */
   booru: string;
   placeholder?: string;
+  title?: string;
   autoFocus?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -48,6 +50,7 @@ export function TagInput({
       <input
         className={`search${value ? " has-value" : ""}`}
         placeholder={placeholder}
+        title={title}
         value={value}
         autoFocus={autoFocus}
         autoComplete="off"

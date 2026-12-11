@@ -104,6 +104,10 @@ pub struct BooruDef {
     /// No account fields (the API takes none).
     #[serde(default)]
     pub no_account: bool,
+    /// Its thumbnails are tiny: cards can show its sample images instead
+    /// (a setting per booru).
+    #[serde(default)]
+    pub small_thumbs: bool,
     #[serde(default)]
     pub user_label: Option<String>,
     #[serde(default)]
@@ -312,6 +316,9 @@ pub struct BooruAccount {
     /// Danbooru/e621/Moebooru: the user name; Gelbooru/rule34.xxx: the user id.
     pub user: String,
     pub api_key: String,
+    /// Cards show the booru's sample images (larger) instead of its
+    /// thumbnails (boorus with tiny thumbnails).
+    pub large_thumbs: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -336,7 +343,7 @@ impl BooruSettings {
         let a = self.sites.get(b.key()).cloned().unwrap_or_default();
         // A booru that takes no account: an id or key saved before is not sent.
         if b.def().no_account {
-            return BooruAccount { enabled: a.enabled, ..Default::default() };
+            return BooruAccount { enabled: a.enabled, large_thumbs: a.large_thumbs, ..Default::default() };
         }
         a
     }
@@ -521,7 +528,13 @@ fn parse_gelbooru(b: Booru, v: &Value, kinds: &Kinds, map: &NsMap) -> Option<Boo
         height: int(p, "height"),
         via_hydrus: false,
         preview_url: text(p, "preview_url").or_else(|| gelbooru_link(b, p, "thumbnails", "thumbnail_")),
-        sample_url: text(p, "sample_url"),
+        // tbib.org: "sample": true when there is one, at samples/…/sample_{name}.jpg.
+        sample_url: text(p, "sample_url").or_else(|| {
+            p.get("sample")
+                .is_some_and(|s| s.as_bool() == Some(true) || s.as_i64() == Some(1))
+                .then(|| gelbooru_link(b, p, "samples", "sample_"))
+                .flatten()
+        }),
         hidden: None,
         created: None,
     })
@@ -3831,6 +3844,9 @@ mod tests {
         let p = parse_gelbooru(t, &json!([{"id": 3, "hash": "ab", "directory": 6700, "image": "55a2.png", "tags": "x"}]), &HashMap::new(), &t.fam().tag_types).unwrap();
         assert_eq!(p.file_url.as_deref(), Some("https://tbib.org/images/6700/55a2.png"));
         assert_eq!(p.preview_url.as_deref(), Some("https://tbib.org/thumbnails/6700/thumbnail_55a2.jpg"));
+        assert_eq!(p.sample_url, None);
+        let p = parse_gelbooru(t, &json!([{"id": 3, "hash": "ab", "directory": 6700, "image": "55a2.png", "sample": true, "tags": "x"}]), &HashMap::new(), &t.fam().tag_types).unwrap();
+        assert_eq!(p.sample_url.as_deref(), Some("https://tbib.org/samples/6700/sample_55a2.jpg"));
     }
 
     fn b(key: &str) -> Booru {

@@ -1,4 +1,5 @@
 import type React from "react";
+import { TagInput } from "./TagInput";
 import { useEffect, useRef, useState } from "react";
 import { type InfiniteData, type UseInfiniteQueryResult, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
@@ -206,6 +207,12 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
                   {x.label}
                   <span className="muted small"> {x.host}</span>
                 </label>
+                {a.enabled && x.smallThumbs && (
+                  <label className="check small" title="Cards show the booru's sample images (about 850 pixels wide, a few hundred KB each) instead of its tiny thumbnails">
+                    <input type="checkbox" checked={!!a.largeThumbs} onChange={(e) => setAcct(x.key, { largeThumbs: e.target.checked })} />
+                    Larger thumbnails
+                  </label>
+                )}
                 </div>
                 {a.enabled && !x.noAccount && PASSWORD_LOGIN.has(x.family) && <PasswordLogin booru={x.key} host={x.host} help={x.keyHelp} a={a} set={(v) => setAcct(x.key, v)} />}
                 {a.enabled && !x.noAccount && !PASSWORD_LOGIN.has(x.family) && (
@@ -882,15 +889,13 @@ export function BooruGallery({
             setSearch.mutate(text.trim() || null);
           }}
         >
-          <span className="search-wrap">
-            <input
-              className={`search${text ? " has-value" : ""}`}
-              placeholder={`Tags on ${name} (usually the artist tag)…`}
-              title={`What to search ${name} for to find this creator's posts: usually their artist tag (e.g. some_artist). Press Enter to save it for this creator.`}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-            />
-          </span>
+          <TagInput
+            value={text}
+            onChange={setText}
+            booru={row.booru}
+            placeholder={`Tags on ${name} (usually the artist tag)…`}
+            title={`What to search ${name} for to find this creator's posts: usually their artist tag (e.g. some_artist). Press Enter to save it for this creator.`}
+          />
           {dirty && (
             <button className="btn small" type="submit" disabled={setSearch.isPending}>
               Save
@@ -1078,6 +1083,13 @@ export function BooruPostGrid({
 }) {
   const qc = useQueryClient();
   const { sites, label } = useBoorus();
+  // Boorus whose cards show samples instead of tiny thumbnails (setting).
+  const booruSettings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
+  const largeThumbs = new Set(
+    Object.entries(booruSettings.data?.boorus.sites ?? {})
+      .filter(([, a]) => a?.largeThumbs)
+      .map(([k]) => k),
+  );
   const same = (a: BooruListed, b: BooruListed) =>
     (a.booru === b.booru && a.id === b.id) || (!!a.md5 && a.md5.toLowerCase() === b.md5?.toLowerCase());
   // Change listed posts in place (after queueing or blacklisting).
@@ -1194,7 +1206,7 @@ export function BooruPostGrid({
               <button
                 type="button"
                 className="post-cover"
-                title={at >= 0 ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
+                title={at >= 0 || (!p.hidden && PAGE_FILE_BOORUS.has(p.booru)) ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
                 onClick={(e) => {
                   if (e.ctrlKey || e.metaKey || e.shiftKey) {
                     e.preventDefault();
@@ -1208,7 +1220,7 @@ export function BooruPostGrid({
                   // Downloaded: the file itself, from disk.
                   <Thumb url={thumbSrc(p.libraryId)} direct fallback={<span className="thumb-fallback">?</span>} />
                 ) : (
-                  <Thumb url={p.previewUrl} fallback={<span className="thumb-fallback">?</span>} />
+                  <Thumb url={(largeThumbs.has(p.booru) && p.sampleUrl) || p.previewUrl} fallback={<span className="thumb-fallback">?</span>} />
                 )}
                 <span className="booru-card-badges">
                   {p.downloaded && <span className="badge ok">✓ Downloaded</span>}
@@ -1220,7 +1232,8 @@ export function BooruPostGrid({
                     </span>
                   )}
                   {video && <span className="badge">▶ Video</span>}
-                  {!p.fileUrl && (
+                  {/* rule34.us lists leave the file out (it's read from the post page): not hidden. */}
+                  {!p.fileUrl && (p.hidden || !PAGE_FILE_BOORUS.has(p.booru)) && (
                     <span className={`badge${p.hidden === "banned" ? " warn" : ""}`}>
                       {p.hidden === "banned" ? "Taken down" : p.hidden === "deleted" ? "Deleted" : "Hidden"}
                     </span>
