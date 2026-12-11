@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, externalHost, type SiteId } from "../lib/api";
 import { cached } from "../lib/media";
-import { useSites } from "../lib/site";
+import { booruPostOf, useSites } from "../lib/site";
 import { useBoorus } from "./Boorus";
 
 /** Icons of the external file hosts (the app's image cache allows these). */
@@ -34,7 +34,7 @@ export function SourceIcon({ site, url, postId }: { site: SiteId; url: string; p
   const sites = useSites();
   const boorus = useBoorus();
   const [failed, setFailed] = useState(false);
-  const booruKey = postId?.match(/^booru-([a-z0-9_]+)-/)?.[1];
+  const booruKey = booruPostOf(postId)?.key;
   const booru = booruKey ? boorus.sites.find((b) => b.key === booruKey) : undefined;
   const host = booru ? booru.label : externalHost(url);
   const info = sites.data?.find((s) => s.id === site);

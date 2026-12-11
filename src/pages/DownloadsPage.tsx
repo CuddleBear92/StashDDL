@@ -3,9 +3,9 @@ import { ask } from "../lib/ask";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, type DownloadRow, type DownloadStatus, type Progress, type SiteId } from "../lib/api";
-import { SITE_LABELS } from "../lib/site";
+import { SITE_LABELS, booruPostOf, postPath, siteUrl } from "../lib/site";
 import { useTauriEvent } from "../lib/events";
 import { formatBytes, formatDateTime, kindFromName, localSrc } from "../lib/media";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
@@ -194,6 +194,20 @@ export function DownloadsPage() {
   );
 }
 
+/** The download's post on its booru or site, in the default web browser. */
+async function openPostInBrowser(r: DownloadRow) {
+  try {
+    const bp = booruPostOf(r.postId);
+    const url = bp
+      ? await api.booruPostUrl(bp.key, bp.id)
+      : siteUrl((await api.sites()).find((s) => s.id === r.site), postPath(r.site, r.service, r.creatorId, r.postId));
+    if (!url || !/^https?:\/\//.test(url)) throw new Error("no address for this post");
+    await openUrl(url);
+  } catch (e) {
+    notify(`Couldn't open the post: ${e}`, "err");
+  }
+}
+
 function Row({
   r,
   p,
@@ -239,9 +253,9 @@ function Row({
           <Link
             to={
               r.service === "booru"
-                ? `/boorus?q=${encodeURIComponent(r.creatorId)}&booru=${r.postId.split("-")[1]}`
-                : /^booru-[a-z0-9_]+-/.test(r.postId)
-                ? `/c/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}?booru=${r.postId.split("-")[1]}`
+                ? `/boorus?q=${encodeURIComponent(r.creatorId)}&booru=${booruPostOf(r.postId)?.key ?? ""}`
+                : booruPostOf(r.postId)
+                ? `/c/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}?booru=${booruPostOf(r.postId)!.key}`
                 : `/p/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}/${encodeURIComponent(r.postId)}`
             }
           >
@@ -273,6 +287,9 @@ function Row({
             ▶
           </button>
         )}
+        <button className="icon-btn" title="Open the post in your web browser" onClick={() => void openPostInBrowser(r)}>
+          ↗
+        </button>
         {r.status === "done" && (
           <button className="icon-btn" title="Show in folder" onClick={() => revealItemInDir(r.dest)}>
             📂

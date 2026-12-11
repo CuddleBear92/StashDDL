@@ -1089,3 +1089,8 @@ video.kept-version {
 .borg-row .borg-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .borg-nsfw { color: var(--warn, #e0a040); }
 .borg-row .borg-count { margin-left: auto; flex-shrink: 0; }
+
+/* Tag search boxes (TagInput): the wrapper takes the search box's size, so
+   the box doesn't spill over what follows it (the booru picker). */
+.search-wrap.tag-input { width: auto; flex: 1 1 280px; min-width: 200px; max-width: 520px; }
+.search-wrap.tag-input > .search { width: 100%; min-width: 0; max-width: none; }

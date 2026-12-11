@@ -1306,6 +1306,12 @@ pub fn booru_org_name(input: String) -> Option<String> {
     crate::boorus::board_name(&input)
 }
 
+/// A booru post's page on the booru.
+#[tauri::command]
+pub fn booru_post_url(booru: String, id: String) -> Option<String> {
+    crate::boorus::Booru::parse(&booru).map(|b| b.post_url(&id))
+}
+
 /// The test channel of this build (None for releases).
 #[tauri::command]
 pub fn build_channel() -> Option<&'static str> {

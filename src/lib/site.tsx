@@ -49,6 +49,13 @@ export function creatorPath(site: SiteId, service: string, id: string): string {
   return site === "cumst" ? `/creators/${service}/${id}` : `/${service}/user/${id}`;
 }
 
+/** A booru post's download id, "booru-{key}-{id}": its booru and post id
+ * (keys may have dashes: booru.org boards are "borg-{name}"). */
+export function booruPostOf(postId: string | undefined): { key: string; id: string } | null {
+  const m = postId?.match(/^booru-([a-z0-9_-]+)-([A-Za-z0-9]+)$/);
+  return m ? { key: m[1], id: m[2] } : null;
+}
+
 /** Path of a post or DM on the site itself. */
 export function postPath(site: SiteId, service: string, creatorId: string, postId: string): string {
   if (postId.startsWith("dm-")) return `/creators/${service}/${creatorId}/dm/${postId.slice(3)}`;

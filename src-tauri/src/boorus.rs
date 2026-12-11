@@ -336,6 +336,14 @@ impl Booru {
         let Some(b) = Booru::for_url(url) else {
             return req;
         };
+        // Passed its browser check: the check window's cookies and
+        // User-Agent (its file host asks for the same clearance).
+        if let Some((cookies, ua)) = crate::booru_check::session(b) {
+            return req
+                .header(reqwest::header::USER_AGENT, ua)
+                .header(reqwest::header::COOKIE, cookies)
+                .header(reqwest::header::REFERER, format!("https://{}/", b.host()));
+        }
         let ua = match b.family() {
             Family::Danbooru | Family::E621 => crate::http::USER_AGENT,
             Family::Gelbooru | Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku | Family::Gelbooru01 => {

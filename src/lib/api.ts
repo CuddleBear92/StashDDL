@@ -1735,6 +1735,8 @@ export const api = {
   /** Shimmie2 and Sankaku login: the session cookies or token (the password isn't kept). */
   booruLogin: (booru: BooruKey, user: string, pass: string) => invoke<string>("booru_login", { booru, user, pass }),
   booruSites: () => invoke<BooruSite[]>("booru_sites"),
+  /** A booru post's page on the booru, or null for an unknown booru. */
+  booruPostUrl: (booru: string, id: string) => invoke<string | null>("booru_post_url", { booru, id }),
   /** booru.org's boards (bundled from its Top list), most images first. */
   booruOrgDirectory: () => invoke<BooruOrgBoard[]>("booru_org_directory"),
   /** A booru.org board name as typed (a name or a link), or null. */
