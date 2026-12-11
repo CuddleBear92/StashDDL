@@ -75,7 +75,7 @@ export type BooruKey = string;
 export interface BooruSite {
   key: BooruKey;
   label: string;
-  family: "danbooru" | "gelbooru" | "e621" | "moebooru" | "shimmie" | "rule34us" | "rule34xyz";
+  family: "danbooru" | "gelbooru" | "e621" | "moebooru" | "shimmie" | "rule34us" | "rule34xyz" | "sankaku";
   host: string;
   otherHosts: string[];
   api: string | null;
@@ -1674,7 +1674,7 @@ export const api = {
   booruLookupPost: (r: Ref, postId: string) => invoke<number>("booru_lookup_post", { ...r, postId }),
   booruStats: () => invoke<BooruStats>("booru_stats"),
   booruAccountInfo: (booru: BooruKey) => invoke<BooruAccountInfo | null>("booru_account_info", { booru }),
-  /** Shimmie2 login: the session cookies (the password isn't kept). */
+  /** Shimmie2 and Sankaku login: the session cookies or token (the password isn't kept). */
   booruLogin: (booru: BooruKey, user: string, pass: string) => invoke<string>("booru_login", { booru, user, pass }),
   booruSites: () => invoke<BooruSite[]>("booru_sites"),
   /** Forget the boorus' "not found" answers so those files are asked again. */

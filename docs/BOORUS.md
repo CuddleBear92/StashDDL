@@ -20,6 +20,7 @@ in `src-tauri/data/boorus.json` under `basedOn`. The gallery-dl files used:
 | `shimmie` | `gallery_dl/extractor/shimmie2.py` |
 | `rule34us` | `gallery_dl/extractor/rule34us.py` |
 | `rule34xyz` | `gallery_dl/extractor/rule34xyz.py` |
+| `sankaku` | `gallery_dl/extractor/sankaku.py`, `idolcomplex.py` |
 
 The boorus by family:
 
@@ -55,6 +56,22 @@ The boorus by family:
   Files are `posts/<id/1000>/<id>/<id>.<format>` on its CDN. It gives no MD5 or
   SHA-256, so there's no MD5 lookup; the hashes are filled in after a
   download. A download reads the post first to save its tags.
+* `sankaku`: Sankaku Channel and Idol Complex. They share one JSON API, on
+  `sankakuapi.com` and `i.sankakuapi.com`, which wants
+  `Accept: application/vnd.sankaku.api+json;v=2`:
+  * Search is `/v2/posts/keyset?tags=…`, which pages by `meta.next`. One post
+    by MD5 or id is `/v2/posts?tags=md5:X` or `id_range:<id>`.
+  * Post ids are letters and digits, not numbers, so follow syncs order
+    posts by their `created_at` time.
+  * Posts carry the MD5 and the tags with their kinds. Type 1 is the artist
+    on Sankaku and the idol (model) on Idol Complex; both become `creator:`.
+  * File links are signed and expire within about an hour, so a download
+    looks the post up again first.
+  * Guests get no file for posts flagged `contentious_content`. Logging in
+    (Settings) posts the user name and password once to `/auth/token` and
+    keeps only the bearer token; `/users/me` checks it.
+  * The count of a single-tag search is that tag's `total_post_count`, read
+    from the first post of the search (the tag search matches loosely).
 
 When a booru breaks, compare these files between 1.32.22 and the newest
 gallery-dl, then bring the change over and update `basedOn`.

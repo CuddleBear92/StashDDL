@@ -20,7 +20,9 @@
       "gallery_dl/extractor/moebooru.py",
       "gallery_dl/extractor/shimmie2.py",
       "gallery_dl/extractor/rule34us.py",
-      "gallery_dl/extractor/rule34xyz.py"
+      "gallery_dl/extractor/rule34xyz.py",
+      "gallery_dl/extractor/sankaku.py",
+      "gallery_dl/extractor/idolcomplex.py"
     ],
     "notes": "StashDDL's code is its own (Rust); these gallery-dl files were the reference for the API calls, auth, tag kinds and post pages. Compare against a newer gallery-dl when a booru breaks."
   },
@@ -165,6 +167,29 @@
         "8": "creator",
         "16": "meta",
         "32": "meta"
+      }
+    },
+    "sankaku": {
+      "about": "Sankaku (chan and Idol Complex): one JSON API on its own host (sankakuapi.com, i.sankakuapi.com), Accept: application/vnd.sankaku.api+json;v=2. GET /v2/posts/keyset?tags=…&limit=…&next=… pages by meta.next; /v2/posts?tags=md5:X or id_range:ID finds one post. Post ids are letters and digits. Posts have md5 and tags ({tagName, type}); file links are signed and expire in about an hour, so downloads look the post up again. Login: POST /auth/token {login, password} gives a bearer token (posts flagged contentious_content have no file without one); GET /users/me checks it. Counts: /tags?name=X (single tags).",
+      "searchUrl": "https://{host}/?tags={tags}",
+      "postUrl": "https://{host}/posts/{id}",
+      "postPath": "^/posts?(?:/show)?/(\\w+)",
+      "typeNumbers": {
+        "0": "",
+        "1": "creator",
+        "2": "studio",
+        "3": "series",
+        "4": "character",
+        "5": "",
+        "6": "",
+        "7": "",
+        "8": "meta",
+        "9": "meta"
+      },
+      "ratings": {
+        "s": "safe",
+        "q": "questionable",
+        "e": "explicit"
       }
     }
   },
@@ -320,6 +345,42 @@
       ],
       "paceMs": 2000,
       "noAccount": true
+    },
+    {
+      "key": "sankaku",
+      "label": "Sankaku Channel",
+      "family": "sankaku",
+      "host": "chan.sankakucomplex.com",
+      "otherHosts": [
+        "sankaku.app",
+        "beta.sankakucomplex.com",
+        "black.sankakucomplex.com",
+        "white.sankakucomplex.com"
+      ],
+      "mediaHosts": [
+        "v.sankakucomplex.com",
+        "s.sankakucomplex.com"
+      ],
+      "api": "https://sankakuapi.com",
+      "paceMs": 2000,
+      "keyHelp": "Log in to see posts Sankaku hides from guests. Only the login token is kept, not the password."
+    },
+    {
+      "key": "idolcomplex",
+      "label": "Idol Complex",
+      "family": "sankaku",
+      "host": "www.idolcomplex.com",
+      "otherHosts": [
+        "idolcomplex.com",
+        "idol.sankakucomplex.com"
+      ],
+      "mediaHosts": [
+        "iv.sankakucomplex.com",
+        "is.sankakucomplex.com"
+      ],
+      "api": "https://i.sankakuapi.com",
+      "paceMs": 2000,
+      "keyHelp": "Log in to see posts Sankaku hides from guests. Only the login token is kept, not the password."
     }
   ]
 }

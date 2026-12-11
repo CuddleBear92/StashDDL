@@ -41,6 +41,9 @@ pub enum Family {
     Rule34us,
     /// rule34.xyz: its own JSON API; no hashes, re-encoded files.
     Rule34xyz,
+    /// Sankaku Channel and Idol Complex: one JSON API; post ids are
+    /// letters and digits, file links expire.
+    Sankaku,
 }
 
 /// A booru kind → Hydrus namespace map: "" no namespace, null drops the tag.
@@ -232,7 +235,7 @@ impl Booru {
         };
         let ua = match b.family() {
             Family::Danbooru | Family::E621 => crate::http::USER_AGENT,
-            Family::Gelbooru | Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz => {
+            Family::Gelbooru | Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku => {
                 crate::filehosts::BROWSER_UA
             }
         };
@@ -290,7 +293,9 @@ impl Booru {
             None => u.path().to_string(),
         };
         let id = re.captures(&path)?.get(1)?.as_str().to_string();
-        (!id.is_empty() && id.chars().all(|c| c.is_ascii_digit())).then_some((b, id))
+        // Sankaku's ids are letters and digits; the others' are numbers.
+        let ok = if b.family() == Family::Sankaku { char::is_ascii_alphanumeric } else { char::is_ascii_digit };
+        (!id.is_empty() && id.chars().all(|c| ok(&c))).then_some((b, id))
     }
 
     /// Booru rating → Hydrus `rating:` tag.
@@ -384,6 +389,10 @@ pub struct BooruPost {
     /// level may not see it, e.g. a censored tag: Gold and above).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<String>,
+    /// When it was posted (Unix seconds), where the booru's post ids aren't
+    /// numbers (Sankaku): what orders its posts. Not stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
 }
 
 /// Booru tag → Hydrus tag.
@@ -486,6 +495,7 @@ fn parse_danbooru(b: Booru, v: &Value) -> Option<BooruPost> {
             }
             .to_string()
         }),
+        created: None,
     })
 }
 
@@ -513,6 +523,7 @@ fn parse_gelbooru(b: Booru, v: &Value, kinds: &Kinds, map: &NsMap) -> Option<Boo
         preview_url: text(p, "preview_url").or_else(|| gelbooru_link(b, p, "thumbnails", "thumbnail_")),
         sample_url: text(p, "sample_url"),
         hidden: None,
+        created: None,
     })
 }
 
@@ -587,6 +598,7 @@ fn parse_e621(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
             .and_then(|x| text(x, "url"))
             .or_else(|| files.and_then(|f| f.get("sample")).and_then(|x| text(x, "jpg"))),
         hidden: None,
+        created: None,
     })
 }
 
@@ -612,6 +624,7 @@ fn parse_moebooru(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
         preview_url: text(p, "preview_url"),
         sample_url: text(p, "sample_url"),
         hidden: None,
+        created: None,
     })
 }
 
@@ -684,6 +697,7 @@ fn parse_shimmie_view(b: Booru, html: &str) -> Option<BooruPost> {
         via_hydrus: false,
         sample_url: None,
         hidden: None,
+        created: None,
     })
 }
 
@@ -725,6 +739,7 @@ fn parse_shimmie_list(b: Booru, html: &str) -> Vec<BooruPost> {
             via_hydrus: false,
             sample_url: None,
             hidden: None,
+            created: None,
         });
     }
     out
@@ -791,6 +806,7 @@ fn parse_r34us_list(b: Booru, html: &str) -> Vec<BooruPost> {
                 preview_url: Some(c[2].to_string()),
                 sample_url: None,
                 hidden: None,
+                created: None,
             }
         })
         .collect()
@@ -833,6 +849,7 @@ fn parse_r34us_view(b: Booru, id: &str, html: &str) -> Option<BooruPost> {
         via_hydrus: false,
         sample_url: None,
         hidden: None,
+        created: None,
     })
 }
 
@@ -888,13 +905,75 @@ fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
         preview_url: Some(thumb.clone()),
         sample_url: Some(thumb),
         hidden: None,
+        created: None,
     })
 }
 
+/// A Sankaku post: `{id, md5, file_url, preview_url, sample_url, rating,
+/// status, source, tags: [{tagName, name, type}], created_at: {s}}`.
+fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
+    let id = id_of(p)?;
+    let map = &b.fam().type_numbers;
+    let mut tags: Vec<String> = Vec::new();
+    for t in p.get("tags").and_then(Value::as_array).into_iter().flatten() {
+        let Some(name) = text(t, "tagName").or_else(|| text(t, "name")) else { continue };
+        let kind = int(t, "type").map(|k| k.to_string());
+        if let Some(t) = tag_of(map, kind.as_deref(), &name) {
+            if !t.is_empty() && !tags.contains(&t) {
+                tags.push(t);
+            }
+        }
+    }
+    if let Some(r) = text(p, "rating").and_then(|r| b.rating(&r)) {
+        tags.push(r);
+    }
+    let file_url = text(p, "file_url");
+    let hidden = match file_url {
+        Some(_) => None,
+        // Guests don't get the files of posts flagged contentious_content.
+        None if text(p, "status").as_deref().unwrap_or("active") == "active" => Some("level".to_string()),
+        None => Some("deleted".to_string()),
+    };
+    Some(BooruPost {
+        booru: b,
+        url: b.post_url(&id),
+        id,
+        md5: text(p, "md5").map(|m| m.to_ascii_lowercase()),
+        tags: ordered(tags),
+        sources: sources_of(text(p, "source").filter(|s| s != "removed")),
+        file_url,
+        width: int(p, "width"),
+        height: int(p, "height"),
+        via_hydrus: false,
+        preview_url: text(p, "preview_url"),
+        sample_url: text(p, "sample_url"),
+        hidden,
+        created: p.pointer("/created_at/s").and_then(Value::as_i64),
+    })
+}
+
+/// Sankaku: one post by its id or MD5 (`/v2/posts?tags=id_range:ID`).
+async fn sankaku_one(http: &crate::http::Http, b: Booru, acct: &BooruAccount, tag: String) -> Result<Option<BooruPost>> {
+    let q = [("lang", "en".to_string()), ("page", "1".to_string()), ("limit", "1".to_string()), ("tags", tag)];
+    let v = get(http, b, acct, &format!("{}/v2/posts", b.api_base()), &q).await?;
+    Ok(v.as_array().and_then(|a| a.first()).and_then(|p| parse_sankaku(b, p)))
+}
+
+/// Sankaku: a tag, as the first post of its search lists it (with its kind
+/// and post count). Its tag search matches loosely and leaves exact names out.
+async fn sankaku_tag(http: &crate::http::Http, b: Booru, acct: &BooruAccount, name: &str) -> Result<Option<Value>> {
+    let want = name.trim().to_lowercase();
+    let q = [("lang", "en".to_string()), ("limit", "1".to_string()), ("tags", want.clone())];
+    let v = get(http, b, acct, &format!("{}/v2/posts/keyset", b.api_base()), &q).await?;
+    let first = v.pointer("/data/0/tags").and_then(Value::as_array);
+    Ok(first.into_iter().flatten().find(|t| text(t, "tagName").is_some_and(|n| n.to_lowercase() == want)).cloned())
+}
+
 /// A post with its file and tags, from its own page, for the boorus whose
-/// lists leave them out (rule34.us: the file's type; rule34.xyz: the tags).
+/// lists leave them out (rule34.us: the file's type; rule34.xyz: the tags;
+/// Sankaku: file links that haven't expired).
 /// Asked when the file is downloaded.
-pub async fn full_post(http: &crate::http::Http, b: Booru, id: &str) -> Result<Option<BooruPost>> {
+pub async fn full_post(http: &crate::http::Http, b: Booru, acct: &BooruAccount, id: &str) -> Result<Option<BooruPost>> {
     let base = b.api_base();
     Ok(match b.family() {
         Family::Rule34us => {
@@ -905,21 +984,76 @@ pub async fn full_post(http: &crate::http::Http, b: Booru, id: &str) -> Result<O
             let v = get(http, b, &BooruAccount::default(), &format!("{base}/api/v2/post/{id}"), &[]).await?;
             parse_r34xyz(b, &v)
         }
+        // Again for fresh file links (they expire), signed in when there's
+        // a login (guests get no file for some posts).
+        Family::Sankaku => sankaku_one(http, b, acct, format!("id_range:{id}")).await?,
         _ => None,
     })
 }
 
 /// Whether a booru's file downloads look the post up first.
 pub fn fetch_before_download(b: Booru) -> bool {
-    matches!(b.family(), Family::Rule34us | Family::Rule34xyz)
+    matches!(b.family(), Family::Rule34us | Family::Rule34xyz | Family::Sankaku)
 }
 
+
+/// Log in once with the user name and password and return what is kept in
+/// place of the password: Shimmie2's session cookies, Sankaku's token.
+pub async fn booru_login(http: &crate::http::Http, b: Booru, user: &str, pass: &str) -> Result<String> {
+    match b.family() {
+        Family::Sankaku => sankaku_login(http, b, user, pass).await,
+        _ => shimmie_login(http, b, user, pass).await,
+    }
+}
+
+/// Sankaku: `POST /auth/token {login, password}` → a bearer token.
+async fn sankaku_login(http: &crate::http::Http, b: Booru, user: &str, pass: &str) -> Result<String> {
+    turn(b).await;
+    let r = http
+        .client()
+        .post(format!("{}/auth/token", b.api_base()))
+        .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
+        .header(reqwest::header::ACCEPT, SANKAKU_ACCEPT)
+        .header(reqwest::header::ORIGIN, format!("https://{}", b.host()))
+        .json(&serde_json::json!({ "login": user, "password": pass }))
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| Error::Unreachable(format!("{}: {e}", b.host())))?;
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    match text(&v, "access_token") {
+        Some(t) if v.get("success").and_then(Value::as_bool).unwrap_or(true) => Ok(t),
+        _ => Err(Error::other(format!(
+            "{} didn't log in: {}",
+            b.host(),
+            text(&v, "error").unwrap_or_else(|| "check the user name and password".into())
+        ))),
+    }
+}
+
+/// Sankaku: whether the token still logs in (`/users/me`).
+async fn sankaku_account(http: &crate::http::Http, b: Booru, acct: &BooruAccount) -> Result<BooruAccountInfo> {
+    let v = get(http, b, acct, &format!("{}/users/me", b.api_base()), &[("lang", "en".to_string())])
+        .await
+        .map_err(|_| Error::other("not logged in any more: log in again"))?;
+    let u = v.get("user").unwrap_or(&v);
+    Ok(BooruAccountInfo {
+        name: text(u, "name").unwrap_or_else(|| acct.user.clone()),
+        level: int(u, "level").unwrap_or(0),
+        level_name: String::new(),
+        tag_limit: None,
+        timeout_ms: None,
+    })
+}
+
+/// Sankaku's API wants this, or it answers with its web page.
+const SANKAKU_ACCEPT: &str = "application/vnd.sankaku.api+json;v=2";
 
 /// Shimmie2: log in once with the user name and password and return the
 /// session cookies ("shm_user=…; shm_session=…"). The password isn't kept.
 /// The session is tied to the address the login came from, so a new address
 /// can need a new login.
-pub async fn shimmie_login(http: &crate::http::Http, b: Booru, user: &str, pass: &str) -> Result<String> {
+async fn shimmie_login(http: &crate::http::Http, b: Booru, user: &str, pass: &str) -> Result<String> {
     if b.family() != Family::Shimmie {
         return Err(Error::other(format!("{} has no login", b.host())));
     }
@@ -987,15 +1121,22 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
             Family::E621 => req = req.basic_auth(&acct.user, Some(&acct.api_key)),
             // The session cookies from `shimmie_login` (never the password).
             Family::Shimmie => req = req.header(reqwest::header::COOKIE, &acct.api_key),
+            // The token from `sankaku_login` (never the password).
+            Family::Sankaku => req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {}", acct.api_key)),
             Family::Moebooru | Family::Rule34us | Family::Rule34xyz => {}
         }
+    }
+    if b.family() == Family::Sankaku {
+        req = req.header(reqwest::header::ORIGIN, format!("https://{}", b.host()));
     }
     let req = req
         .query(&q)
         .header(reqwest::header::USER_AGENT, user_agent(b, acct))
         .header(
             reqwest::header::ACCEPT,
-            if url.contains(".json") || url.ends_with("index.php") {
+            if b.family() == Family::Sankaku {
+                SANKAKU_ACCEPT
+            } else if url.contains(".json") || url.ends_with("index.php") {
                 "application/json"
             } else if url.contains(".xml") {
                 "application/xml, text/xml"
@@ -1162,10 +1303,11 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
                 return Ok(None);
             };
             // The post page has the file and the tags' kinds.
-            Some(full_post(http, b, &found.id).await.ok().flatten().unwrap_or(found))
+            Some(full_post(http, b, acct, &found.id).await.ok().flatten().unwrap_or(found))
         }
         // rule34.xyz gives no hashes (and re-encodes its files).
         Family::Rule34xyz => None,
+        Family::Sankaku => sankaku_one(http, b, acct, format!("md5:{md5}")).await?,
         Family::Moebooru => {
             let v = get(http, b, acct, &format!("{base}/post.json"), &by_md5()).await?;
             let Some(found) = parse_moebooru(b, &v, &HashMap::new()) else {
@@ -1463,6 +1605,14 @@ pub(crate) async fn post_count(http: &crate::http::Http, b: Booru, acct: &BooruA
         }
         // Its API gives no total.
         Family::Rule34xyz => None,
+        // Single tags only: the tag's post count.
+        Family::Sankaku => {
+            if search.split_whitespace().count() != 1 {
+                return Ok(None);
+            }
+            let t = sankaku_tag(http, b, acct, search.trim()).await?;
+            Some(t.and_then(|t| int(&t, "total_post_count").or_else(|| int(&t, "post_count"))).unwrap_or(0))
+        }
         Family::Gelbooru => {
             let q = [
                 ("page", "dapi".to_string()),
@@ -1515,12 +1665,16 @@ pub(crate) async fn artist_tag(http: &crate::http::Http, b: Booru, acct: &BooruA
             let want = tag("creator", name);
             let mut hit = None;
             if let Some(first) = posts.first() {
-                if let Some(full) = full_post(http, b, &first.id).await? {
+                if let Some(full) = full_post(http, b, acct, &first.id).await? {
                     hit = full.tags.contains(&want).then(|| name.to_string());
                 }
             }
             hit
         }
+        Family::Sankaku => sankaku_tag(http, b, acct, name)
+            .await?
+            .filter(|t| int(t, "type") == Some(1) && int(t, "post_count").unwrap_or(0) > 0)
+            .and_then(|t| text(&t, "tagName")),
         Family::Moebooru => {
             let q = [("name", name.to_string()), ("limit", "50".to_string())];
             let v = get(http, b, acct, &format!("{base}/tag.json"), &q).await?;
@@ -1613,6 +1767,16 @@ pub async fn search_posts(
         let next = (items.len() as i64 >= R34XYZ_PAGE).then(|| format!("{}:{}", skip + R34XYZ_PAGE, next_cursor.unwrap_or_default()));
         return Ok((posts, next));
     }
+    if b.family() == Family::Sankaku {
+        let mut q = vec![("lang", "en".to_string()), ("limit", PAGE.to_string()), ("tags", search.trim().to_string())];
+        if let Some(c) = cursor {
+            q.push(("next", c.to_string()));
+        }
+        let v = get(http, b, acct, &format!("{base}/v2/posts/keyset"), &q).await?;
+        let posts = v.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|p| parse_sankaku(b, p)).collect();
+        let next = v.pointer("/meta/next").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
+        return Ok((posts, next));
+    }
     if b.family() == Family::Shimmie {
         let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(1);
         let path = if search.trim().is_empty() {
@@ -1640,7 +1804,7 @@ pub async fn search_posts(
             }
             None
         }
-        Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz => {
+        Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku => {
             let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(1);
             q.push(("page", n.to_string()));
             Some(n)
@@ -1659,7 +1823,7 @@ pub async fn search_posts(
     };
     let url = match b.family() {
         Family::Danbooru | Family::E621 => format!("{base}/posts.json"),
-        Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz => format!("{base}/post.json"),
+        Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku => format!("{base}/post.json"),
         Family::Gelbooru => format!("{base}/index.php"),
     };
     let v = get(http, b, acct, &url, &q).await?;
@@ -1674,7 +1838,7 @@ pub async fn search_posts(
                 Family::Gelbooru => parse_gelbooru(b, &one, &none, &b.fam().tag_types),
                 Family::E621 => parse_e621(b, &one, &none),
                 Family::Moebooru => parse_moebooru(b, &one, &none),
-                Family::Shimmie | Family::Rule34us | Family::Rule34xyz => None,
+                Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku => None,
             }
         })
         .collect();
@@ -1938,6 +2102,9 @@ impl Core {
         let acct = self.settings().boorus.account(b);
         if b.family() == Family::Shimmie && !acct.user.is_empty() && !acct.api_key.is_empty() {
             return shimmie_account(&self.http, b, &BooruAccount { enabled: true, ..acct }).await.map(Some);
+        }
+        if b.family() == Family::Sankaku && !acct.user.is_empty() && !acct.api_key.is_empty() {
+            return sankaku_account(&self.http, b, &BooruAccount { enabled: true, ..acct }).await.map(Some);
         }
         if b.family() != Family::Danbooru || acct.user.is_empty() || acct.api_key.is_empty() {
             return Ok(None);
@@ -2275,6 +2442,7 @@ pub(crate) fn posts_by_hash(conn: &r2d2_sqlite::rusqlite::Connection, md5: Optio
             height: row.7,
             via_hydrus: row.8.unwrap_or(false),
             hidden: row.9,
+            created: None,
             preview_url: row.10,
             sample_url: row.11,
         });
@@ -2714,7 +2882,7 @@ impl Core {
             let new = index_posts(&self.db.conn()?, service, creator_id, b, &posts)?;
             let take: Vec<BooruPost> = match how {
                 Walk::QueueAll => posts.clone(),
-                Walk::After(since) => posts.iter().filter(|p| post_num(&p.id) > since).cloned().collect(),
+                Walk::After(since) => posts.iter().filter(|p| post_num(p) > since).cloned().collect(),
             };
             if !take.is_empty() {
                 let r = self.queue_booru_posts(site, service, creator_id, creator_name, &take, 0)?;
@@ -2726,7 +2894,7 @@ impl Core {
             }
             // Known posts from here on: nothing more to find.
             let older = match how {
-                Walk::After(since) => posts.iter().all(|p| post_num(&p.id) <= since),
+                Walk::After(since) => posts.iter().all(|p| post_num(p) <= since),
                 _ => true,
             };
             if indexed && new.is_empty() && older && matches!(how, Walk::After(_)) {
@@ -2770,7 +2938,7 @@ impl Core {
         };
         let (posts, _) = search_posts(&self.http, b, &self.settings().boorus.account(b), &search, None).await?;
         index_posts(&self.db.conn()?, service, creator_id, b, &posts)?;
-        Ok(Some(posts.iter().map(|p| post_num(&p.id)).max().unwrap_or(0)))
+        Ok(Some(posts.iter().map(post_num).max().unwrap_or(0)))
     }
 
     // ---- Booru follows ------------------------------------------------------
@@ -2980,9 +3148,10 @@ enum Walk {
     After(i64),
 }
 
-/// A post id as a number (0 when it isn't one).
-fn post_num(id: &str) -> i64 {
-    id.parse().unwrap_or(0)
+/// What orders a booru's posts, newest highest: the post id, or when the
+/// booru's ids aren't numbers (Sankaku) the time it was posted.
+fn post_num(p: &BooruPost) -> i64 {
+    p.id.parse().ok().or(p.created).unwrap_or(0)
 }
 
 /// The Booru follow button's numbers.
@@ -3185,6 +3354,7 @@ impl Core {
                 preview_url: None,
                 sample_url: None,
                 hidden: None,
+                created: None,
             };
             save_post(&self.db.conn()?, &p, sha256)?;
             if let Some(m) = md5 {
@@ -3555,11 +3725,55 @@ mod tests {
             preview_url: None,
             sample_url: None,
             hidden: None,
+            created: None,
         };
         assert_eq!(parse_queue_post_id(&queue_post_id(&p)), Some((x, "4242".to_string())));
         assert_eq!(parse_queue_post_id("12345"), None);
-        assert_eq!(post_num("17"), 17);
-        assert_eq!(post_num("x"), 0);
+        let mut p = sankaku_fixture();
+        p.id = "17".into();
+        assert_eq!(post_num(&p), 17);
+        assert_eq!(post_num(&sankaku_fixture()), 1795907615);
+        p.id = "x".into();
+        p.created = None;
+        assert_eq!(post_num(&p), 0);
+    }
+
+    fn sankaku_fixture() -> BooruPost {
+        let v = serde_json::json!({
+            "id": "9PMw6WK22RB", "md5": "52B6EA098C38BDD2A9FA5E0DDFB02ABB", "rating": "e", "status": "active",
+            "source": "removed", "width": 2500, "height": 2500, "file_url": "https://v.sankakucomplex.com/data/52/b6/x.png?e=1",
+            "preview_url": "https://v.sankakucomplex.com/data/preview/52/b6/x.avif?e=1",
+            "created_at": {"json_class": "Time", "s": 1795907615, "n": 0},
+            "tags": [
+                {"tagName": "indivisible", "name": "Indivisible", "type": 3},
+                {"tagName": "ren_(indivisible)", "type": 4},
+                {"tagName": "dross", "type": 1},
+                {"tagName": "1girl", "type": 0},
+                {"tagName": "high_resolution", "type": 9}
+            ]
+        });
+        parse_sankaku(b("sankaku"), &v).unwrap()
+    }
+
+    #[test]
+    fn sankaku_posts() {
+        let p = sankaku_fixture();
+        assert_eq!(p.id, "9PMw6WK22RB");
+        assert_eq!(p.url, "https://chan.sankakucomplex.com/posts/9PMw6WK22RB");
+        assert_eq!(p.md5.as_deref(), Some("52b6ea098c38bdd2a9fa5e0ddfb02abb"));
+        assert_eq!(
+            p.tags,
+            ["creator:dross", "series:indivisible", "character:ren (indivisible)", "meta:high resolution", "1girl", "rating:explicit"]
+        );
+        assert!(p.sources.is_empty());
+        assert_eq!(p.hidden, None);
+        assert_eq!(Booru::from_post_url("https://sankaku.app/posts/9PMw6WK22RB"), Some((b("sankaku"), "9PMw6WK22RB".into())));
+        assert_eq!(Booru::from_post_url("https://www.idolcomplex.com/posts/1QaE34pxR9L"), Some((b("idolcomplex"), "1QaE34pxR9L".into())));
+        assert_eq!(Booru::for_url("https://iv.sankakucomplex.com/data/65/9c/x.jpg"), Some(b("idolcomplex")));
+        assert_eq!(Booru::for_url("https://v.sankakucomplex.com/data/65/9c/x.jpg"), Some(b("sankaku")));
+        // A guest gets no file for some posts.
+        let v = serde_json::json!({"id": "a1", "status": "active", "file_url": null, "tags": []});
+        assert_eq!(parse_sankaku(b("sankaku"), &v).unwrap().hidden.as_deref(), Some("level"));
     }
 
     /// The merged listing takes the boorus in turn and shows each file once,
@@ -3583,6 +3797,7 @@ mod tests {
                 preview_url: None,
                 sample_url: None,
                 hidden: None,
+                created: None,
             },
             downloaded: false,
             library_id: None,

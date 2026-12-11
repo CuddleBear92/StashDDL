@@ -207,8 +207,8 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
                   <span className="muted small"> {x.host}</span>
                 </label>
                 </div>
-                {a.enabled && !x.noAccount && x.family === "shimmie" && <ShimmieLogin booru={x.key} host={x.host} help={x.keyHelp} a={a} set={(v) => setAcct(x.key, v)} />}
-                {a.enabled && !x.noAccount && x.family !== "shimmie" && (
+                {a.enabled && !x.noAccount && PASSWORD_LOGIN.has(x.family) && <PasswordLogin booru={x.key} host={x.host} help={x.keyHelp} a={a} set={(v) => setAcct(x.key, v)} />}
+                {a.enabled && !x.noAccount && !PASSWORD_LOGIN.has(x.family) && (
                   <div className="row gap wrap">
                     <input
                       placeholder={(x.userLabel ?? "User name") + (x.needsAccount ? "" : " (optional)")}
@@ -253,15 +253,18 @@ function accountPage(family: string, host: string) {
   return `https://${host}/`;
 }
 
-/** Shimmie2 (Rule34Hentai): log in with the password once; only the session is kept. */
-function ShimmieLogin({ booru, host, help, a, set }: { booru: BooruKey; host: string; help: string | null; a: BooruAccount; set: (v: Partial<BooruAccount>) => void }) {
+/** Boorus logged in to with a password (once): only the session or token is kept. */
+export const PASSWORD_LOGIN: ReadonlySet<string> = new Set(["shimmie", "sankaku"]);
+
+/** Shimmie2 (Rule34Hentai), Sankaku: log in with the password once; only the session or token is kept. */
+function PasswordLogin({ booru, host, help, a, set }: { booru: BooruKey; host: string; help: string | null; a: BooruAccount; set: (v: Partial<BooruAccount>) => void }) {
   const [user, setUser] = useState(a.user);
   const [pass, setPass] = useState("");
   const login = useMutation({
     mutationFn: () => api.booruLogin(booru, user.trim(), pass),
-    onSuccess: (cookies) => {
+    onSuccess: (session) => {
       setPass("");
-      set({ user: user.trim(), apiKey: cookies });
+      set({ user: user.trim(), apiKey: session });
     },
   });
   const info = useQuery({
@@ -315,6 +318,7 @@ function ShimmieLogin({ booru, host, help, a, set }: { booru: BooruKey; host: st
 function hiddenWhy(name: string, why: BooruPost["hidden"]) {
   if (why === "banned") return `Taken down on ${name} (the artist's request or a DMCA notice): no account level shows it`;
   if (why === "deleted") return `Deleted on ${name}`;
+  if (why === "level" && /sankaku|idol/i.test(name)) return `${name} shows this file only when logged in (Settings → Boorus)`;
   if (why === "level") return `${name} shows this file only to higher account levels (e.g. a censored tag: Gold and above)`;
   return `${name} doesn't show this post's file without an account that may see it`;
 }

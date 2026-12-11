@@ -1758,6 +1758,32 @@ mod boorus {
         }
     }
 
+    /// Sankaku Channel and Idol Complex (one API, ids of letters and digits).
+    #[tokio::test]
+    #[ignore]
+    async fn booru_sankaku() {
+        let http = super::api_http();
+        let acct = BooruAccount::default();
+        let chan = Booru::parse("sankaku").unwrap();
+        let p = lookup_md5(&http, chan, &acct, "52b6ea098c38bdd2a9fa5e0ddfb02abb").await.unwrap().expect("post");
+        println!("sankaku {} {:?}", p.id, p.tags.iter().take(6).collect::<Vec<_>>());
+        assert_eq!(p.id, "9PMw6WK22RB");
+        assert!(p.tags.iter().any(|t| t.starts_with("series:")) && p.created.is_some());
+        let (page, next) = crate::boorus::search_posts(&http, chan, &acct, "dross", None).await.unwrap();
+        println!("sankaku dross page 1: {} next {next:?}", page.len());
+        assert!(!page.is_empty() && page[0].preview_url.is_some());
+        let full = crate::boorus::full_post(&http, chan, &acct, &page[0].id).await.unwrap().expect("full");
+        assert_eq!(full.id, page[0].id);
+        let n = crate::boorus::post_count(&http, chan, &acct, "dross").await.unwrap();
+        let artist = crate::boorus::artist_tag(&http, chan, &acct, "dross").await.unwrap();
+        println!("sankaku dross: {n:?} posts, artist tag {artist:?}");
+        assert!(n.is_some_and(|n| n > 0));
+        let idol = Booru::parse("idolcomplex").unwrap();
+        let (page, _) = crate::boorus::search_posts(&http, idol, &acct, "cosplay", None).await.unwrap();
+        println!("idol cosplay page 1: {} {:?}", page.len(), page.first().map(|p| (&p.url, &p.tags)));
+        assert!(page.len() >= 20 && page[0].md5.is_some());
+    }
+
     /// rule34.us (pages: file read from the post page) and rule34.xyz (its
     /// JSON API, no hashes).
     #[tokio::test]
@@ -1778,7 +1804,7 @@ mod boorus {
         assert!(page.len() >= 40 && page[0].md5.is_some() && page[0].preview_url.is_some());
         let (page2, _) = crate::boorus::search_posts(&http, us, &acct, "arknights", next.as_deref()).await.unwrap();
         assert!(!page2.is_empty() && page2[0].id.parse::<i64>().unwrap() < page.last().unwrap().id.parse::<i64>().unwrap());
-        let full = crate::boorus::full_post(&http, us, &page[0].id).await.unwrap().expect("full");
+        let full = crate::boorus::full_post(&http, us, &Default::default(), &page[0].id).await.unwrap().expect("full");
         let file = full.file_url.unwrap();
         let res = Booru::file_request(http.client().get(&file), &file).header(reqwest::header::RANGE, "bytes=0-99").send().await.unwrap();
         assert!(res.status().is_success(), "{file} {}", res.status());
@@ -1790,7 +1816,7 @@ mod boorus {
         assert!(page.len() >= 60 && first.file_url.is_some() && first.preview_url.is_some());
         let (page2, _) = crate::boorus::search_posts(&http, xyz, &acct, "pokemon", next.as_deref()).await.unwrap();
         assert!(!page2.is_empty() && page2[0].id != first.id);
-        let full = crate::boorus::full_post(&http, xyz, &first.id).await.unwrap().expect("full");
+        let full = crate::boorus::full_post(&http, xyz, &Default::default(), &first.id).await.unwrap().expect("full");
         println!("rule34xyz tags {:?}", full.tags);
         assert!(full.tags.iter().any(|t| t == "series:pokemon"));
         for url in [first.file_url.unwrap(), first.preview_url.unwrap()] {

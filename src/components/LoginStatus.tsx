@@ -3,7 +3,7 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { NavLink } from "react-router-dom";
 import { api, type BooruAccount } from "../lib/api";
 import { useSites } from "../lib/site";
-import { booruIcon, useBoorus } from "./Boorus";
+import { PASSWORD_LOGIN, booruIcon, useBoorus } from "./Boorus";
 
 export type Light = "ok" | "err" | "off" | "wait";
 
@@ -51,7 +51,7 @@ export function useLoginStatus(): LoginRow[] {
   const acct = (k: string) => ({ ...NO_ACCOUNT, ...settings.data?.boorus.sites[k] });
   const checked = (x: (typeof boorus)[number]) => {
     const a = acct(x.key);
-    return a.enabled && !!a.user && !!a.apiKey && (x.family === "danbooru" || x.family === "shimmie");
+    return a.enabled && !!a.user && !!a.apiKey && (x.family === "danbooru" || PASSWORD_LOGIN.has(x.family));
   };
   const booruChecks = useQueries({
     queries: boorus.map((x) => {
@@ -91,7 +91,7 @@ export function useLoginStatus(): LoginRow[] {
     else if (x.noAccount) text = "No login needed";
     else if (!has) {
       light = x.needsAccount ? "err" : "off";
-      text = x.needsAccount ? "Needs the user id and API key" : x.family === "shimmie" ? "Not logged in" : "Anonymous (no key)";
+      text = x.needsAccount ? "Needs the user id and API key" : PASSWORD_LOGIN.has(x.family) ? "Not logged in" : "Anonymous (no key)";
     } else if (!checked(x)) [light, text] = ["ok", `Key set for ${a.user} (not checked)`];
     else if (q.isLoading) [light, text] = ["wait", "Checking…"];
     else if (q.error) [light, text] = ["err", `Login no longer works (${String(q.error)})`];
