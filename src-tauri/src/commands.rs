@@ -1306,6 +1306,15 @@ pub fn booru_org_name(input: String) -> Option<String> {
     crate::boorus::board_name(&input)
 }
 
+/// A booru post whose list left its file out, read from its page (its
+/// thumbnail and file).
+#[tauri::command]
+pub async fn booru_page_post(core: S<'_>, booru: String, id: String) -> Result<Option<crate::boorus::BooruPost>> {
+    let b = crate::boorus::Booru::parse(&booru).ok_or(crate::error::Error::NotFound)?;
+    let acct = core.settings().boorus.account(b);
+    crate::boorus::page_post(&core.http, b, &acct, &id).await
+}
+
 /// A booru post's page on the booru.
 #[tauri::command]
 pub fn booru_post_url(booru: String, id: String) -> Option<String> {

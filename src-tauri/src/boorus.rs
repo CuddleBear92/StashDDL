@@ -514,6 +514,11 @@ pub struct BooruPost {
     /// numbers (Sankaku): what orders its posts. Not stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<i64>,
+    /// The API left the file out, but the post's page shows a smaller copy
+    /// (Danbooru's deleted and pending posts): its thumbnail is read there.
+    /// The original isn't on the page, so these aren't downloaded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page_file: bool,
 }
 
 /// Booru tag → Hydrus tag.
@@ -611,13 +616,58 @@ fn parse_danbooru(b: Booru, v: &Value) -> Option<BooruPost> {
                 "banned"
             } else if yes("is_deleted") {
                 "deleted"
+            } else if yes("is_pending") {
+                "pending"
             } else {
                 "level"
             }
             .to_string()
         }),
         created: None,
+        // Its file is still up (the page shows it): not taken down, and
+        // the media asset is public where the API says.
+        page_file: text(p, "file_url").is_none()
+            && p.get("is_banned").and_then(Value::as_bool) != Some(true)
+            && (p.get("is_deleted").and_then(Value::as_bool) == Some(true) || p.get("is_pending").and_then(Value::as_bool) == Some(true))
+            && p.pointer("/media_asset/is_public").and_then(Value::as_bool) != Some(false),
     })
+}
+
+/// A Danbooru post page: the original file (`data-file-url`, else the
+/// download link), if it's still there (a deleted post may keep only its
+/// sample), its MD5 (the file's name), and a picture for the thumbnail
+/// (`data-preview-file-url`, the shown picture, or `og:image`).
+fn parse_danbooru_page(html: &str) -> (Option<String>, Option<String>, Option<String>) {
+    static ATTR: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"data-(file-url|preview-file-url)="([^"]+)""#).unwrap());
+    static DOWNLOAD: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"<a [^>]*download="[^"]*"[^>]*href="([^"]+)""#).unwrap());
+    static IMAGE: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"<(?:img|video)\b[^>]*\bid="image"[^>]*>"#).unwrap());
+    static SRC: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"\bsrc="([^"]+)""#).unwrap());
+    static OG: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"<meta property="og:image" content="([^"]+)""#).unwrap());
+    let web = |u: String| u.starts_with("http").then_some(u);
+    let mut file = None;
+    let mut preview = None;
+    for c in ATTR.captures_iter(html) {
+        match &c[1] {
+            "file-url" if file.is_none() => file = web(unescape(&c[2])),
+            "preview-file-url" if preview.is_none() => preview = web(unescape(&c[2])),
+            _ => {}
+        }
+    }
+    let file = file.or_else(|| DOWNLOAD.captures(html).and_then(|c| web(unescape(&c[1]))));
+    let preview = preview
+        .or_else(|| IMAGE.find(html).and_then(|m| SRC.captures(m.as_str())).and_then(|c| web(unescape(&c[1]))))
+        .or_else(|| OG.captures(html).and_then(|c| web(unescape(&c[1]))));
+    let md5 = file
+        .as_deref()
+        .and_then(|f| f.split(['?', '#']).next())
+        .and_then(|u| u.rsplit('/').next())
+        .and_then(|n| n.split('.').next())
+        .filter(|n| n.len() == 32 && n.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|n| n.to_ascii_lowercase());
+    (file, md5, preview)
 }
 
 /// Gelbooru 0.2: `{"post": [...]}` (gelbooru.com) or `[...]` (rule34.xxx,
@@ -630,6 +680,7 @@ fn parse_gelbooru(b: Booru, v: &Value, kinds: &Kinds, map: &NsMap) -> Option<Boo
     let mut tags: Vec<String> = words(p, "tags").filter_map(|t| tag_of(map, kinds.get(t).map(String::as_str), t)).collect();
     tags.extend(text(p, "rating").and_then(|r| b.rating(&r)));
     Some(BooruPost {
+        page_file: false,
         booru: b,
         url: b.post_url(&id),
         id,
@@ -702,6 +753,7 @@ fn parse_e621(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
         .and_then(|f| text(f, "md5"))
         .or_else(|| files.and_then(|f| f.get("meta")).and_then(|m| text(m, "md5")));
     Some(BooruPost {
+        page_file: false,
         booru: b,
         url: b.post_url(&id),
         id,
@@ -738,6 +790,7 @@ fn parse_moebooru(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
     let mut tags: Vec<String> = words(p, "tags").filter_map(|t| tag_of(map, kinds.get(t).map(String::as_str), t)).collect();
     tags.extend(text(p, "rating").and_then(|r| b.rating(&r)));
     Some(BooruPost {
+        page_file: false,
         booru: b,
         url: b.post_url(&id),
         id,
@@ -811,6 +864,7 @@ fn parse_shimmie_view(b: Booru, html: &str) -> Option<BooruPost> {
         .map(|c| (c[1].parse().ok(), c[2].parse().ok()))
         .unwrap_or((None, None));
     Some(BooruPost {
+        page_file: false,
         booru: b,
         url: b.post_url(&id),
         id,
@@ -853,6 +907,7 @@ fn parse_shimmie_list(b: Booru, html: &str) -> Vec<BooruPost> {
             .map(|t| t.split_whitespace().map(|t| tag("", t)).collect())
             .unwrap_or_default();
         out.push(BooruPost {
+            page_file: false,
             booru: b,
             url: b.post_url(&id),
             file_url: Some(format!("https://{}/_images/{md5}/{id}.{ext}", b.host())),
@@ -949,6 +1004,7 @@ fn parse_r34us_list(b: Booru, html: &str) -> Vec<BooruPost> {
             let id = c[1].to_string();
             let tags = unescape(&c[4]).split(", ").map(|t| tag("", t)).filter(|t| !t.is_empty()).collect();
             BooruPost {
+                page_file: false,
                 booru: b,
                 url: b.post_url(&id),
                 id,
@@ -992,6 +1048,7 @@ fn parse_r34us_view(b: Booru, id: &str, html: &str) -> Option<BooruPost> {
     }
     let (width, height) = SIZE.captures(html).map(|c| (c[1].parse().ok(), c[2].parse().ok())).unwrap_or((None, None));
     Some(BooruPost {
+        page_file: false,
         booru: b,
         url: b.post_url(id),
         id: id.to_string(),
@@ -1031,6 +1088,7 @@ fn parse_g01_list(b: Booru, html: &str) -> Vec<BooruPost> {
                 }
             }
             BooruPost {
+                page_file: false,
                 booru: b,
                 url: b.post_url(&id),
                 id,
@@ -1086,6 +1144,7 @@ fn parse_g01_view(b: Booru, id: &str, html: &str) -> Option<BooruPost> {
         format!("{head}/thumbnail_{stem}.jpg")
     });
     Some(BooruPost {
+        page_file: false,
         booru: b,
         url: b.post_url(id),
         id: id.to_string(),
@@ -1142,6 +1201,7 @@ fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
         .unwrap_or_default();
     let thumb = format!("{R34XYZ_CDN}/posts/{}/{id}/{id}.pic256.jpg", id / 1000);
     Some(BooruPost {
+        page_file: false,
         booru: b,
         url: b.post_url(&id.to_string()),
         id: id.to_string(),
@@ -1185,6 +1245,7 @@ fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
         None => Some("deleted".to_string()),
     };
     Some(BooruPost {
+        page_file: false,
         booru: b,
         url: b.post_url(&id),
         id,
@@ -1241,8 +1302,35 @@ pub async fn full_post(http: &crate::http::Http, b: Booru, acct: &BooruAccount, 
             let v = get(http, b, acct, &format!("{base}/index.php?page=post&s=view&id={id}"), &[]).await?;
             v.as_str().and_then(|h| parse_g01_view(b, id, h))
         }
+        // The API leaves the file out (deleted, pending): its page has it.
+        Family::Danbooru => {
+            let v = get(http, b, acct, &format!("{base}/posts/{id}.json"), &[]).await?;
+            let Some(mut p) = parse_danbooru(b, &v) else { return Ok(None) };
+            if p.file_url.is_none() && p.page_file {
+                let page = get(http, b, acct, &format!("{base}/posts/{id}"), &[]).await?;
+                if let Some(html) = page.as_str() {
+                    let (file, md5, preview) = parse_danbooru_page(html);
+                    p.file_url = file;
+                    p.md5 = p.md5.or(md5);
+                    p.preview_url = p.preview_url.or(preview);
+                }
+            }
+            Some(p)
+        }
         _ => None,
     })
+}
+
+/// A post whose list left its file out (`page_file`), read from its page
+/// for its thumbnail: kept for the session, so each is asked once.
+pub async fn page_post(http: &crate::http::Http, b: Booru, acct: &BooruAccount, id: &str) -> Result<Option<BooruPost>> {
+    static SEEN: Lazy<parking_lot::Mutex<HashMap<(Booru, String), Option<BooruPost>>>> = Lazy::new(Default::default);
+    if let Some(p) = SEEN.lock().get(&(b, id.to_string())) {
+        return Ok(p.clone());
+    }
+    let p = full_post(http, b, acct, id).await?;
+    SEEN.lock().insert((b, id.to_string()), p.clone());
+    Ok(p)
 }
 
 /// Whether a booru's file downloads look the post up first.
@@ -2851,6 +2939,7 @@ pub(crate) fn posts_by_hash(conn: &r2d2_sqlite::rusqlite::Connection, md5: Optio
         }
         let id = row.1;
         posts.push(BooruPost {
+            page_file: false,
             booru: b,
             url: row.2.unwrap_or_else(|| b.post_url(&id)),
             id,
@@ -3761,6 +3850,7 @@ impl Core {
     fn save_hydrus_posts(&self, known: &[(Booru, String)], md5: Option<&str>, sha256: Option<&str>) -> Result<usize> {
         for (b, id) in known {
             let p = BooruPost {
+                page_file: false,
                 booru: *b,
                 url: b.post_url(id),
                 id: id.clone(),
@@ -4135,6 +4225,7 @@ mod tests {
     fn queue_post_ids_read_back() {
         let x = Booru::all()[0];
         let p = BooruPost {
+            page_file: false,
             booru: x,
             id: "4242".into(),
             url: x.post_url("4242"),
@@ -4215,6 +4306,7 @@ mod tests {
         let (a, b) = (all[0], all[1]);
         let listed = |x: Booru, id: &str, md5: &str, file: bool| BooruListed {
             post: BooruPost {
+                page_file: false,
                 booru: x,
                 id: id.into(),
                 url: x.post_url(id),
@@ -4283,6 +4375,32 @@ mod tests {
         assert_eq!(p, std::path::Path::new("/dl/Boorus/fab/abcd0123.png"));
         assert!(is_booru_post("booru-danbooru-5") && !is_booru_post("12345"));
         assert_eq!(crate::sources::source_of("https://cdn.donmai.us/x.jpg", "kemono"), "booru-danbooru");
+    }
+
+    #[test]
+    fn danbooru_hidden_posts_from_their_page() {
+        let b = Booru::parse("bleachbooru").unwrap();
+        let v = serde_json::json!({"id": 114400, "is_deleted": true, "is_banned": false, "rating": "e",
+            "tag_string_artist": "cherriness", "media_asset": {"is_public": true}});
+        let p = parse_danbooru(b, &v).unwrap();
+        assert_eq!(p.hidden.as_deref(), Some("deleted"));
+        assert!(p.page_file);
+        let v = serde_json::json!({"id": 1, "is_pending": true, "media_asset": {"is_public": true}});
+        assert!(parse_danbooru(b, &v).unwrap().page_file);
+        let v = serde_json::json!({"id": 1, "is_banned": true, "is_deleted": true});
+        assert!(!parse_danbooru(b, &v).unwrap().page_file);
+
+        let md5 = "0123456789abcdef0123456789abcdef";
+        let live = format!(r#"<section id="image-container" data-file-url="https://x.org/data/original/01/23/{md5}.png" data-preview-file-url="https://x.org/data/180x180/01/23/{md5}.jpg">"#);
+        let (file, m, preview) = parse_danbooru_page(&live);
+        assert_eq!(file.as_deref(), Some(format!("https://x.org/data/original/01/23/{md5}.png").as_str()));
+        assert_eq!(m.as_deref(), Some(md5));
+        assert!(preview.unwrap().contains("180x180"));
+        // Deleted: only the sample is shown, and it isn't taken for the file.
+        let gone = r#"<img width="850" id="image" src="https://x.org/data/sample/01/23/sample-abc.jpg" alt="">"#;
+        let (file, _, preview) = parse_danbooru_page(gone);
+        assert!(file.is_none());
+        assert_eq!(preview.as_deref(), Some("https://x.org/data/sample/01/23/sample-abc.jpg"));
     }
 
     #[test]

@@ -335,7 +335,8 @@ function PasswordLogin({ booru, host, help, a, set }: { booru: BooruKey; host: s
 /** Why a booru post shows no file. */
 function hiddenWhy(name: string, why: BooruPost["hidden"]) {
   if (why === "banned") return `Taken down on ${name} (the artist's request or a DMCA notice): no account level shows it`;
-  if (why === "deleted") return `Deleted on ${name}`;
+  if (why === "deleted") return `Deleted on ${name}: only a smaller copy remains, so it isn't downloaded`;
+  if (why === "pending") return `Waiting for approval on ${name}: the original isn't shown until then, so it isn't downloaded`;
   if (why === "level" && /sankaku|idol/i.test(name)) return `${name} shows this file only when logged in (Settings → Boorus)`;
   if (why === "level") return `${name} shows this file only to higher account levels (e.g. a censored tag: Gold and above)`;
   return `${name} doesn't show this post's file without an account that may see it`;
@@ -1057,6 +1058,16 @@ export function MergedBooruGallery({
 const PAGE_FILE_BOORUS = { has: (k: string) => k === "rule34us" || k.startsWith("borg-") };
 
 /** Whether a listed booru post can be queued for download. */
+/** The thumbnail of a post whose list left its file out (deleted or
+ * pending on a Danbooru-type booru), read from its page when shown. */
+function PagePostThumb({ booru, id }: { booru: BooruKey; id: string }) {
+  const q = useQuery({ queryKey: ["booruPagePost", booru, id], queryFn: () => api.booruPagePost(booru, id), staleTime: Infinity, retry: false });
+  const d = q.data;
+  // No thumbnail on the page: the picture itself (not a video).
+  const url = d?.previewUrl ?? d?.sampleUrl ?? (d?.fileUrl && kindFromName(d.fileUrl) === "image" ? d.fileUrl : undefined);
+  return <Thumb url={url} fallback={<span className="thumb-fallback">{q.isLoading ? "…" : "?"}</span>} />;
+}
+
 export function canQueueBooru(p: BooruListed) {
   return !p.downloaded && !p.queued && !p.blocked && !p.tagBlocked && (!!p.fileUrl || (!p.hidden && PAGE_FILE_BOORUS.has(p.booru)));
 }
@@ -1233,6 +1244,8 @@ export function BooruPostGrid({
                 {p.libraryId != null && !video ? (
                   // Downloaded: the file itself, from disk.
                   <Thumb url={thumbSrc(p.libraryId)} direct fallback={<span className="thumb-fallback">?</span>} />
+                ) : !p.previewUrl && p.pageFile ? (
+                  <PagePostThumb booru={p.booru} id={p.id} />
                 ) : (
                   <Thumb url={(largeThumbs.has(p.booru) && p.sampleUrl) || p.previewUrl} fallback={<span className="thumb-fallback">?</span>} />
                 )}
@@ -1249,7 +1262,7 @@ export function BooruPostGrid({
                   {/* rule34.us lists leave the file out (it's read from the post page): not hidden. */}
                   {!p.fileUrl && (p.hidden || !PAGE_FILE_BOORUS.has(p.booru)) && (
                     <span className={`badge${p.hidden === "banned" ? " warn" : ""}`}>
-                      {p.hidden === "banned" ? "Taken down" : p.hidden === "deleted" ? "Deleted" : "Hidden"}
+                      {p.hidden === "banned" ? "Taken down" : p.hidden === "deleted" ? "Deleted" : p.hidden === "pending" ? "Pending" : "Hidden"}
                     </span>
                   )}
                 </span>

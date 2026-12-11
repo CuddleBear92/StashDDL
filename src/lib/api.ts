@@ -146,7 +146,9 @@ export interface BooruPost {
   sampleUrl?: string | null;
   /** Why there's no file (Danbooru): taken down (the artist's request or
    * DMCA), deleted, or above the account's level (e.g. a censored tag). */
-  hidden?: "banned" | "deleted" | "level";
+  hidden?: "banned" | "deleted" | "pending" | "level";
+  /** The API left the file out but the post's page shows a smaller copy (deleted or pending): its thumbnail. */
+  pageFile?: boolean;
 }
 
 /** A creator on a booru: the search for their posts and how many it finds. */
@@ -1736,6 +1738,7 @@ export const api = {
   booruLogin: (booru: BooruKey, user: string, pass: string) => invoke<string>("booru_login", { booru, user, pass }),
   booruSites: () => invoke<BooruSite[]>("booru_sites"),
   /** A booru post's page on the booru, or null for an unknown booru. */
+  booruPagePost: (booru: string, id: string) => invoke<BooruPost | null>("booru_page_post", { booru, id }),
   booruPostUrl: (booru: string, id: string) => invoke<string | null>("booru_post_url", { booru, id }),
   /** booru.org's boards (bundled from its Top list), most images first. */
   booruOrgDirectory: () => invoke<BooruOrgBoard[]>("booru_org_directory"),
