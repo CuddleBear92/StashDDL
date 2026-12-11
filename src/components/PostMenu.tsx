@@ -91,6 +91,16 @@ export function PostMenu({
       >
         Delete downloaded files…
       </button>
+      <button
+        className="danger"
+        title="Never download this post, on any mirror site (Blacklist page undoes it)"
+        onClick={run(async () => {
+          if (!(await blockPost(post, title))) return;
+          refreshLibrary(qc);
+        })}
+      >
+        Never download this post…
+      </button>
     </div>,
     document.body,
   );
@@ -102,5 +112,14 @@ export async function deletePostFiles(post: Pick<Post, "site" | "service" | "cre
     return false;
   const d = await api.deletePostsContent(post.site, post.service, post.creatorId, [post.id]);
   notify(`Deleted ${d.files} files (${formatBytes(d.bytes)})`);
+  return true;
+}
+
+/** Ask, then block a post on every mirror site. Returns whether it was blocked. */
+export async function blockPost(post: Pick<Post, "site" | "service" | "creatorId" | "id">, title: string): Promise<boolean> {
+  if (!(await ask(`Never download “${title}”?\n\nIts files won't be downloaded by post or bulk downloads, on any mirror site. Files already downloaded are kept. The Blacklist page lists it, where you can remove it.`)))
+    return false;
+  await api.blockPost(post.site, post.service, post.creatorId, post.id, title);
+  notify(`“${title}” won't be downloaded`);
   return true;
 }

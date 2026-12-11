@@ -34,6 +34,9 @@ pub enum Error {
     /// The user deleted the file in Hydrus (its SHA-256, the client's name).
     #[error("deleted in Hydrus ({1})")]
     DeletedInHydrus(String, String),
+    /// The user blocked this file ("Never download this file"; its SHA-256).
+    #[error("blocked by you")]
+    Blocked(String),
     /// The downloaded file is the same as one already in the post (another
     /// host's copy); holds that file's path.
     #[error("same file as {0}")]

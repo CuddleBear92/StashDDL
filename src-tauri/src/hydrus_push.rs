@@ -2942,7 +2942,13 @@ async fn recheck_states(core: &Arc<Core>, c: &HydrusClient) -> Result<usize> {
     }
     let api = Api::new(c)?;
     let states = api.file_states(&stale).await?;
+    let was_present = present_of(core, &c.id, &stale)?;
     record_states(core, &c.id, &states)?;
+    let gone_now: Vec<String> = states
+        .iter()
+        .filter(|s| s.state != "present" && s.state != "absent" && was_present.contains(&s.hash))
+        .map(|s| s.hash.clone())
+        .collect();
     let conn = core.db.conn()?;
     for s in &states {
         let gone = s.state != "present";
@@ -2959,7 +2965,117 @@ async fn recheck_states(core: &Arc<Core>, c: &HydrusClient) -> Result<usize> {
             params![c.id, s.hash, now()],
         )?;
     }
+    drop(conn);
+    deleted_in_hydrus(core, c, &gone_now);
     Ok(states.len())
+}
+
+/// Which of these files the client had (as last checked).
+fn present_of(core: &Core, client_id: &str, hashes: &[String]) -> Result<HashSet<String>> {
+    let conn = core.db.conn()?;
+    let mut st = conn.prepare_cached(
+        "SELECT 1 FROM hydrus_files WHERE client_id = ?1 AND sha256 = ?2 AND state = 'present'",
+    )?;
+    let mut out = HashSet::new();
+    for h in hashes {
+        if st.exists(params![client_id, h])? {
+            out.insert(h.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// Files the user trashed or deleted in Hydrus (that it had before): with
+/// the settings on, they're blocked and/or deleted here too.
+fn deleted_in_hydrus(core: &Core, c: &HydrusClient, hashes: &[String]) {
+    if hashes.is_empty() {
+        return;
+    }
+    let s = core.settings().hydrus;
+    if s.block_hydrus_deleted {
+        match core.block_hashes(hashes, &format!("hydrus:{}", c.name)) {
+            Ok(n) if n > 0 => log::info!("hydrus {}: blocked {n} files deleted there", c.name),
+            Ok(_) => {}
+            Err(e) => log::warn!("hydrus {}: blocking deleted files: {e}", c.name),
+        }
+    }
+    if s.delete_with_hydrus {
+        match core.delete_library_by_hashes(hashes) {
+            Ok(r) if r.files > 0 => {
+                log::info!("hydrus {}: deleted {} files here that were deleted there", c.name, r.files);
+                use tauri::Emitter;
+                let _ = core.app.emit("library-changed", ());
+            }
+            Ok(_) => {}
+            Err(e) => log::warn!("hydrus {}: deleting files deleted there: {e}", c.name),
+        }
+    }
+}
+
+/// Deletions both ways, every few minutes while the client is online:
+/// files deleted here go to its trash (setting), and files newly in its
+/// trash are handled as `deleted_in_hydrus` says. Files deleted from the
+/// trash for good are found by the daily re-check.
+async fn sync_deletions(core: &Arc<Core>, c: &HydrusClient) -> Result<()> {
+    let s = core.settings().hydrus;
+    let api = Api::new(c)?;
+    if s.delete_in_hydrus {
+        let queued: Vec<String> = {
+            let conn = core.db.conn()?;
+            let mut st =
+                conn.prepare("SELECT sha256 FROM hydrus_to_trash WHERE client_id = ?1 LIMIT 200")?;
+            let v = st.query_map([&c.id], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+            v
+        };
+        if !queued.is_empty() {
+            let states = api.file_states(&queued).await?;
+            let here: Vec<String> = states
+                .iter()
+                .filter(|x| x.state == "present")
+                .map(|x| x.hash.clone())
+                .collect();
+            if !here.is_empty() {
+                api.delete_files(&here).await?;
+                log::info!("hydrus {}: moved {} files deleted here to its trash", c.name, here.len());
+                let trashed: Vec<FileState> = here
+                    .iter()
+                    .map(|h| FileState { hash: h.clone(), state: "trashed", ext: None })
+                    .collect();
+                record_states(core, &c.id, &trashed)?;
+            }
+            let conn = core.db.conn()?;
+            for h in &queued {
+                conn.execute(
+                    "DELETE FROM hydrus_to_trash WHERE client_id = ?1 AND sha256 = ?2",
+                    params![c.id, h],
+                )?;
+            }
+        }
+    }
+    if s.delete_with_hydrus || s.block_hydrus_deleted {
+        let trash = api.trashed_hashes().await?;
+        let newly: Vec<String> = present_of(core, &c.id, &trash)?.into_iter().collect();
+        if !newly.is_empty() {
+            let states: Vec<FileState> = newly
+                .iter()
+                .map(|h| FileState { hash: h.clone(), state: "trashed", ext: None })
+                .collect();
+            record_states(core, &c.id, &states)?;
+            let conn = core.db.conn()?;
+            for h in &newly {
+                conn.execute(
+                    "UPDATE hydrus_sync SET state = 'deleted', updated_at = ?3
+                     WHERE client_id = ?1 AND state = 'done'
+                       AND library_id IN (SELECT id FROM library_files WHERE sha256 = ?2)",
+                    params![c.id, h, now()],
+                )?;
+            }
+            drop(conn);
+            deleted_in_hydrus(core, c, &newly);
+            update_counts(core, &c.id);
+        }
+    }
+    Ok(())
 }
 
 /// Ask where files are for storage folders not in the map yet (one file
@@ -3019,6 +3135,7 @@ async fn learn_folders(core: &Arc<Core>, api: &Api, c: &HydrusClient, hashes: &[
 pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         let mut sessions: HashMap<String, Session> = HashMap::new();
+        let mut last_deletions: HashMap<String, std::time::Instant> = HashMap::new();
         let mut sent_since_cleanup = true;
         let mut last_cleanup = std::time::Instant::now();
         // Let the first status check run before anything is sent.
@@ -3034,6 +3151,17 @@ pub fn spawn(core: Arc<Core>) {
                     match round(&core, c, session).await {
                         Ok(m) => client_more = m,
                         Err(e) => log::warn!("hydrus {}: sending paused: {e}", c.name),
+                    }
+                }
+                if !client_more
+                    && core.hydrus.is_online(&c.id)
+                    && last_deletions
+                        .get(&c.id)
+                        .is_none_or(|t: &std::time::Instant| t.elapsed() > Duration::from_secs(180))
+                {
+                    last_deletions.insert(c.id.clone(), std::time::Instant::now());
+                    if let Err(e) = sync_deletions(&core, c).await {
+                        log::info!("hydrus {}: syncing deletions: {e}", c.name);
                     }
                 }
                 if !client_more && core.hydrus.is_online(&c.id) {

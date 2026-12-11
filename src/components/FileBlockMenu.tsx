@@ -1,0 +1,88 @@
+import { useEffect } from "react";
+import { createPortal } from "react-dom";
+import { api, type MediaFile, type SiteId } from "../lib/api";
+import { ask } from "../lib/ask";
+import { notify } from "./Toasts";
+
+export interface FileBlockMenuState {
+  x: number;
+  y: number;
+  /** Every source of the file (other hosts' copies too). */
+  files: MediaFile[];
+  /** Blocked or deleted by you already: offers allowing it again. */
+  blocked: boolean;
+}
+
+/** Right-click menu for a file of a post that isn't downloaded. */
+export function FileBlockMenu({
+  at,
+  post,
+  onClose,
+  onChanged,
+  onAllow,
+}: {
+  at: FileBlockMenuState;
+  post: { site: SiteId; service: string; creatorId: string; id: string };
+  onClose: () => void;
+  onChanged: () => void;
+  onAllow: (url: string, name: string) => void;
+}) {
+  useEffect(() => {
+    const close = () => onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("click", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("scroll", close, true);
+    };
+  }, [onClose]);
+  const f = at.files[0];
+  const block = async () => {
+    onClose();
+    if (
+      !(await ask(
+        `Never download “${f.name}”?\n\nIt's blocked by its hash, so it isn't downloaded from this or any other post, creator or site. The Blacklist page lists it, where you can remove it.`,
+      ))
+    )
+      return;
+    try {
+      for (const s of at.files) await api.blockFile(post.site, post.service, post.creatorId, post.id, s.url, s.name, s.sha256);
+      notify(`“${f.name}” won't be downloaded`);
+      onChanged();
+    } catch (e) {
+      notify(String(e), "err");
+    }
+  };
+  return createPortal(
+    <div
+      className="context-menu"
+      style={{ left: Math.min(at.x, window.innerWidth - 250), top: Math.min(at.y, window.innerHeight - 120) }}
+      onClick={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <div className="context-title ellipsis">{f.name}</div>
+      {at.blocked ? (
+        <button
+          onClick={() => {
+            onClose();
+            onAllow(f.url, f.name);
+          }}
+        >
+          Allow download again
+        </button>
+      ) : (
+        <button className="danger" onClick={() => void block()}>
+          Never download this file…
+        </button>
+      )}
+    </div>,
+    document.body,
+  );
+}

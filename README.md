@@ -456,6 +456,10 @@ a location you choose.
   - **Checking first**: before a download, Hydrus is asked whether it has the file (by SHA-256, or
     MD5 for Gofile). Files it has aren't downloaded; they count as downloaded and still get their
     metadata. Files deleted in Hydrus aren't downloaded again unless you allow it.
+  - **Deletions** (Settings → Hydrus, each off by default): files you delete in StashDDL can go to
+    Hydrus's trash; files you trash or delete in Hydrus can be deleted in StashDDL too, and/or
+    blacklisted by hash. Hydrus's trash is checked every few minutes; files deleted for good are
+    found by the daily re-check.
   - **Dates**: each file gets the earliest date StashDDL knows per web domain as Hydrus's modified
     time for that domain: the source site's publish date (`patreon.com`, `fanbox.cc`, …, also from
     earlier versions of the post), the mirror's added date (`kemono.su`, …), over every post the

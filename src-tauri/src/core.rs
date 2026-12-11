@@ -2719,6 +2719,36 @@ impl Core {
                 }
             }
         }
+        // Blocked by hand: the whole post, or files by hash (anywhere).
+        let post_blocked = self.post_blocked(&post.service, &post.id);
+        let shas: Vec<String> = post
+            .files
+            .iter()
+            .filter_map(|f| f.sha256.clone().or_else(|| crate::download::sha_in_path(&f.url)))
+            .collect();
+        let blocked = if post_blocked { Default::default() } else { self.blocked_of(&shas) };
+        for f in &post.files {
+            let reason = if post_blocked {
+                crate::blocks::BLOCKED_POST
+            } else if f
+                .sha256
+                .clone()
+                .or_else(|| crate::download::sha_in_path(&f.url))
+                .is_some_and(|h| blocked.contains(&h.to_ascii_lowercase()))
+            {
+                crate::blocks::BLOCKED_FILE
+            } else {
+                continue;
+            };
+            out.retain(|x| x.url != f.url || x.reason == "deleted by you");
+            if !out.iter().any(|x| x.url == f.url) {
+                out.push(crate::variants::SkippedFile {
+                    url: f.url.clone(),
+                    reason: reason.into(),
+                    twin: None,
+                });
+            }
+        }
         out
     }
 
@@ -3052,6 +3082,12 @@ impl Core {
     /// Delete a downloaded file from disk and remember it, so no post or
     /// bulk download fetches it again.
     pub fn delete_library_file(&self, id: i64) -> Result<String> {
+        self.delete_library_file_as(id, true)
+    }
+
+    /// `by_user`: deleted by the user (goes to Hydrus's trash too, when
+    /// that's on), not a smaller copy cleaned up.
+    fn delete_library_file_as(&self, id: i64, by_user: bool) -> Result<String> {
         let conn = self.db.conn()?;
         type Row = (
             String,
@@ -3119,6 +3155,9 @@ impl Core {
              WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
             params![site, service, creator_id, post_id],
         )?;
+        if let Some(h) = sha.as_ref().filter(|_| by_user) {
+            self.queue_hydrus_trash(std::slice::from_ref(h));
+        }
         log::info!("deleted {dest} by hand; it won't be downloaded again");
         Ok(name)
     }
@@ -3133,6 +3172,20 @@ impl Core {
         url: &str,
     ) -> Result<()> {
         let conn = self.db.conn()?;
+        // A file blocked by hand is allowed again everywhere.
+        let sha: Option<String> = conn
+            .query_row(
+                "SELECT sha256 FROM deleted_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+                   AND post_id = ?4 AND url = ?5",
+                params![site.as_str(), service, creator_id, post_id, url],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten()
+            .or_else(|| crate::download::sha_in_path(url));
+        if let Some(h) = &sha {
+            conn.execute("DELETE FROM blocked_files WHERE sha256 = ?1 COLLATE NOCASE", [h])?;
+        }
         let mut n = conn.execute(
             "DELETE FROM deleted_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3
                AND post_id = ?4 AND url = ?5",
@@ -3443,10 +3496,11 @@ impl Core {
         // nothing of it is wanted, not even its folder.
         if only.is_none()
             && !post.files.is_empty()
-            && post.files.iter().all(|f| {
-                skip.iter()
-                    .any(|x| x.url == f.url && x.reason.starts_with(crate::versions::LOWER_VERSION))
-            })
+            && (self.post_blocked(&post.service, &post.id)
+                || post.files.iter().all(|f| {
+                    skip.iter()
+                        .any(|x| x.url == f.url && x.reason.starts_with(crate::versions::LOWER_VERSION))
+                }))
         {
             self.store_posts(std::slice::from_ref(post))?;
             self.mark_handled(std::slice::from_ref(post))?;
@@ -4429,7 +4483,7 @@ impl Core {
                 "{name}: {} copy is larger ({mine} vs {theirs} bytes); deleting the smaller one",
                 if theirs < mine { &site } else { &osite }
             );
-            self.delete_library_file(smaller)?;
+            self.delete_library_file_as(smaller, false)?;
             if smaller == id {
                 break;
             }
@@ -6872,6 +6926,80 @@ mod favorites_tests {
         assert!(!super::twin_lost(&p, mega, &[mega.to_string()]));
         // Both failed: lost.
         assert!(super::twin_lost(&p, mega, &[mega.to_string(), rg.to_string()]));
+    }
+
+    #[test]
+    fn blocked_files_and_posts_are_skipped() {
+        use crate::sites::{MediaFile, MediaKind};
+        let tmp = std::env::temp_dir().join(format!("stashddl-block-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let core = Arc::new(Core::new(
+            app.handle().clone(),
+            db.clone(),
+            http,
+            settings,
+            crate::storage::Dirs::for_test(&tmp),
+        ));
+        let h1 = "a".repeat(64);
+        let h2 = "b".repeat(64);
+        let file = |h: &str, name: &str| MediaFile {
+            kind: MediaKind::Image,
+            url: format!("https://kemono.cr/data/{}/{}/{h}.png", &h[..2], &h[2..4]),
+            alternates: vec![],
+            name: name.into(),
+            thumb_url: None,
+            thumbhash: None,
+            sha256: None,
+            md5: None,
+            uploaded: None,
+            size: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+        };
+        let mut p = post("1", "One", 0);
+        p.files = vec![file(&h1, "a.png"), file(&h2, "b.png")];
+        // The same file in another post (another creator even).
+        let mut q = post("2", "Two", 0);
+        q.creator_id = "other".into();
+        q.files = vec![file(&h1, "same.png")];
+        assert!(core.skip_list(&p).is_empty());
+
+        let f = &p.files[0];
+        core.block_file(p.site, &p.service, &p.creator_id, &p.id, &f.url, &f.name, None)
+            .unwrap();
+        let reasons = |x: &crate::sites::Post| -> Vec<(String, String)> {
+            core.skip_list(x).into_iter().map(|s| (s.url, s.reason)).collect()
+        };
+        // In its post it's "deleted by you" (URL); anywhere else blocked by hash.
+        assert_eq!(reasons(&p), vec![(f.url.clone(), "deleted by you".into())]);
+        assert_eq!(reasons(&q), vec![(q.files[0].url.clone(), crate::blocks::BLOCKED_FILE.into())]);
+        assert_eq!(core.blocks().unwrap().files.len(), 1);
+        core.unblock_file(&h1).unwrap();
+        assert!(core.skip_list(&p).is_empty() && core.skip_list(&q).is_empty());
+
+        // A whole post, on every site (same platform post ID).
+        core.block_post(p.site, &p.service, &p.creator_id, &p.id, "One").unwrap();
+        let mut other_site = p.clone();
+        other_site.site = SiteId::Coomer;
+        assert_eq!(core.skip_list(&other_site).len(), 2);
+        assert!(core.skip_list(&q).is_empty());
+        assert_eq!(core.blocks().unwrap().posts.len(), 1);
+        core.unblock_post(&p.service, &p.id).unwrap();
+        assert!(core.skip_list(&p).is_empty());
+
+        // Deleted in Hydrus (setting): blocked by hash.
+        assert_eq!(core.block_hashes(&[h2.clone()], "hydrus:Main").unwrap(), 1);
+        assert_eq!(reasons(&p), vec![(p.files[1].url.clone(), crate::blocks::BLOCKED_FILE.into())]);
+        assert!(core.hash_blocked(&h2.to_uppercase()));
     }
 
     #[test]

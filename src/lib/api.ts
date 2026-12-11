@@ -914,6 +914,9 @@ export interface HydrusSettings {
   alwaysPush: boolean;
   /** A file deleted in Hydrus isn't downloaded again. */
   skipDeleted: boolean;
+  deleteInHydrus: boolean;
+  deleteWithHydrus: boolean;
+  blockHydrusDeleted: boolean;
   checkAllClients: boolean;
   /** "Import then clean up": delete StashDDL's copy once Hydrus has the file. */
   cleanUp: boolean;
@@ -1090,6 +1093,32 @@ export interface SiteCheck {
   steps: CheckStep[];
   ok: boolean;
 }
+
+export interface BlockedFile {
+  sha256: string;
+  name: string;
+  site: SiteId | null;
+  service: string | null;
+  creatorId: string | null;
+  postId: string | null;
+  url: string | null;
+  /** "you", or "hydrus:<client name>" (deleted there). */
+  source: string;
+  addedAt: number;
+}
+
+export interface BlockedPost {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  title: string;
+  addedAt: number;
+}
+
+/** Skip reasons of blocked files (post page). */
+export const BLOCKED_FILE = "blocked by you";
+export const BLOCKED_POST = "post blocked by you";
 
 export interface BlacklistEntry {
   site: SiteId;
@@ -1586,6 +1615,13 @@ export const api = {
   deleteLibraryFile: (id: number) => invoke<string>("delete_library_file", { id }),
   undeleteFile: (siteId: SiteId, service: string, creatorId: string, postId: string, url: string) =>
     invoke<void>("undelete_file", { siteId, service, creatorId, postId, url }),
+  blockFile: (siteId: SiteId, service: string, creatorId: string, postId: string, url: string, name: string, sha256?: string | null) =>
+    invoke<void>("block_file", { siteId, service, creatorId, postId, url, name, sha256: sha256 ?? null }),
+  unblockFile: (sha256: string) => invoke<void>("unblock_file", { sha256 }),
+  blockPost: (siteId: SiteId, service: string, creatorId: string, postId: string, title: string) =>
+    invoke<void>("block_post", { siteId, service, creatorId, postId, title }),
+  unblockPost: (service: string, postId: string) => invoke<void>("unblock_post", { service, postId }),
+  blocks: () => invoke<{ files: BlockedFile[]; posts: BlockedPost[] }>("list_blocks"),
   hostAccounts: () => invoke<HostAccountInfo[]>("host_accounts"),
   hostLogin: (host: string, username: string, password: string, code?: string) =>
     invoke<void>("host_login", { host, username, password, code: code || null }),

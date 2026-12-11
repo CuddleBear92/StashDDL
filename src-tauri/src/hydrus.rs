@@ -293,6 +293,13 @@ pub struct HydrusSettings {
     pub always_push: bool,
     /// A file the user deleted in Hydrus isn't downloaded again.
     pub skip_deleted: bool,
+    /// Deleting a file in StashDDL moves it to Hydrus's trash too.
+    pub delete_in_hydrus: bool,
+    /// A file trashed or deleted in Hydrus is deleted in StashDDL too
+    /// (marked as deleted by you).
+    pub delete_with_hydrus: bool,
+    /// A file trashed or deleted in Hydrus is blocked (by its hash).
+    pub block_hydrus_deleted: bool,
     /// A file no client is set to receive is still looked for in every
     /// enabled client, and not downloaded if one has it.
     pub check_all_clients: bool,
@@ -318,6 +325,9 @@ impl Default for HydrusSettings {
             default_client: String::new(),
             always_push: false,
             skip_deleted: true,
+            delete_in_hydrus: false,
+            delete_with_hydrus: false,
+            block_hydrus_deleted: false,
             check_all_clients: false,
             clean_up: false,
             site_clients: Default::default(),
@@ -748,6 +758,37 @@ impl Api {
             )
             .await?;
         Ok(parse_file_states(&v))
+    }
+
+    /// Move files to Hydrus's trash.
+    pub async fn delete_files(&self, hashes: &[String]) -> Result<()> {
+        self.post_json(
+            "/add_files/delete_files",
+            &serde_json::json!({ "hashes": hashes, "reason": "deleted in StashDDL" }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Every file in Hydrus's trash (SHA-256).
+    pub async fn trashed_hashes(&self) -> Result<Vec<String>> {
+        let v = self
+            .get(
+                "/get_files/search_files",
+                &[
+                    ("tags", r#"["system:everything"]"#.into()),
+                    // The trash's service key is the bytes of "trash".
+                    ("file_service_key", "7472617368".into()),
+                    ("return_hashes", "true".into()),
+                    ("return_file_ids", "false".into()),
+                ],
+                true,
+            )
+            .await?;
+        Ok(v.get("hashes")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|h| h.as_str().map(str::to_ascii_lowercase)).collect())
+            .unwrap_or_default())
     }
 
     /// The same by MD5 (Gofile gives only that); the answer names each

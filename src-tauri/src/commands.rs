@@ -473,6 +473,48 @@ pub async fn undelete_file(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn block_file(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    url: String,
+    name: String,
+    sha256: Option<String>,
+) -> Result<()> {
+    core.block_file(site(&site_id)?, &service, &creator_id, &post_id, &url, &name, sha256)
+}
+
+#[tauri::command]
+pub async fn unblock_file(core: S<'_>, sha256: String) -> Result<()> {
+    core.unblock_file(&sha256)
+}
+
+#[tauri::command]
+pub async fn block_post(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    title: String,
+) -> Result<()> {
+    core.block_post(site(&site_id)?, &service, &creator_id, &post_id, &title)
+}
+
+#[tauri::command]
+pub async fn unblock_post(core: S<'_>, service: String, post_id: String) -> Result<()> {
+    core.unblock_post(&service, &post_id)
+}
+
+#[tauri::command]
+pub async fn list_blocks(core: S<'_>) -> Result<crate::blocks::Blocks> {
+    core.blocks()
+}
+
+#[tauri::command]
 pub async fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: i64) -> Result<()> {
     use tauri_plugin_opener::OpenerExt;
     let dest = crate::media::dest_for_id(&core, id).ok_or(crate::error::Error::NotFound)?;

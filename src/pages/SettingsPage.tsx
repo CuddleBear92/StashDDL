@@ -1086,6 +1086,36 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
           <label className="check">
             <input
               type="checkbox"
+              checked={h.deleteInHydrus}
+              onChange={(e) => set("hydrus", { ...h, deleteInHydrus: e.target.checked })}
+            />
+            Move files I delete in StashDDL to Hydrus's trash{" "}
+            <span className="muted small">— sent once the client is online</span>
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={h.deleteWithHydrus}
+              onChange={(e) => set("hydrus", { ...h, deleteWithHydrus: e.target.checked })}
+            />
+            Delete files in StashDDL that I trash or delete in Hydrus{" "}
+            <span className="muted small">
+              — StashDDL's copy is deleted and the file is marked as deleted by you. Hydrus's trash is checked every few
+              minutes; files deleted for good are found within a day
+            </span>
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={h.blockHydrusDeleted}
+              onChange={(e) => set("hydrus", { ...h, blockHydrusDeleted: e.target.checked })}
+            />
+            Blacklist files I trash or delete in Hydrus{" "}
+            <span className="muted small">— by hash, so they're never downloaded again from any post or site (listed under Blacklist)</span>
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
               checked={h.checkAllClients}
               onChange={(e) => set("hydrus", { ...h, checkAllClients: e.target.checked })}
             />

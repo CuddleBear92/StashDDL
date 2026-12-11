@@ -69,6 +69,33 @@ impl Core {
         Ok(rows)
     }
 
+    /// Delete the library's copies of these files (deleted in Hydrus) and
+    /// remember them as deleted.
+    pub(crate) fn delete_library_by_hashes(&self, hashes: &[String]) -> Result<DeleteResult> {
+        let mut out = DeleteResult::default();
+        for h in hashes {
+            let services: Vec<String> = {
+                let conn = self.db.conn()?;
+                let mut st = conn.prepare_cached(
+                    "SELECT DISTINCT service FROM library_files WHERE sha256 = ?1 COLLATE NOCASE",
+                )?;
+                let v = st.query_map([h], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+                v
+            };
+            for service in services {
+                let rows = self.library_rows(
+                    "sha256 = ?1 COLLATE NOCASE AND service = ?2",
+                    &[h as &dyn r2d2_sqlite::rusqlite::ToSql, &service],
+                )?;
+                let r = self.delete_library_rows(&service, rows, true)?;
+                out.files += r.files;
+                out.bytes += r.bytes;
+                out.posts += r.posts;
+            }
+        }
+        Ok(out)
+    }
+
     /// Delete these library files from disk and the library. With
     /// `remember`, they're also listed as deleted, so neither a post nor a
     /// bulk download fetches them again ("Allow download again" undoes it).
@@ -114,6 +141,9 @@ impl Core {
             }
             if remember {
                 let sha = d.sha256.clone().or_else(|| crate::download::sha_in_path(&d.url));
+                if let Some(h) = &sha {
+                    self.queue_hydrus_trash(std::slice::from_ref(h));
+                }
                 conn.execute(
                     "INSERT OR REPLACE INTO deleted_files
                        (site, service, creator_id, post_id, url, name, sha256, deleted_at)

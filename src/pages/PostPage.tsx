@@ -9,7 +9,7 @@ import { useOverlayClose } from "../lib/overlay";
 import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type TwinPair } from "../lib/api";
+import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type TwinPair } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDuration, localSrc, remote, thumbSrc } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
@@ -25,7 +25,8 @@ import { PostBody } from "../components/PostBody";
 import { EarlierVersions } from "../components/EarlierVersions";
 import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
-import { deletePostFiles } from "../components/PostMenu";
+import { blockPost, deletePostFiles } from "../components/PostMenu";
+import { FileBlockMenu, type FileBlockMenuState } from "../components/FileBlockMenu";
 import { refreshLibrary } from "../components/CreatorMenu";
 import { SourceIcon } from "../components/SourceIcon";
 import { PostSites } from "../components/CreatorSites";
@@ -261,6 +262,7 @@ export function PostPage() {
   const [viewing, setViewing] = useState<number | null>(null);
   const keys = useShortcuts();
   const [showDetails, setShowDetails] = usePersistent("post-file-details", false);
+  const [fileMenu, setFileMenu] = useState<FileBlockMenuState | null>(null);
   // An extracted archive's files, shown over the page.
   const [browsing, setBrowsing] = useState<{ id: number; name: string } | null>(null);
   // Shapes of large previews learned from the pictures themselves (when the
@@ -390,6 +392,7 @@ export function PostPage() {
   const skipped = useMemo(() => new Map((p?.skipped ?? []).map((x) => [x.url, x.reason])), [p]);
   const twins = useMemo(() => new Map((p?.skipped ?? []).filter((x) => x.twin).map((x) => [x.url, x.twin!])), [p]);
   const deletedFiles = (p?.skipped ?? []).filter((x) => x.reason === DELETED).length;
+  const postBlocked = (p?.skipped ?? []).some((x) => x.reason === BLOCKED_POST);
   // One entry per file (copies from several sources merged), wanted files
   // first by name, then the skipped ones (their own row).
   const grouped = useMemo(
@@ -488,11 +491,12 @@ export function PostPage() {
   };
   // The source with a thumbnail on the site, if any.
   const thumbFile = (g: FileGroup) => g.sources.find((f) => f.thumbUrl) ?? g.file;
-  const isDeleted = (g: FileGroup) => g.skipReason === DELETED;
+  const isDeleted = (g: FileGroup) => g.skipReason === DELETED || g.skipReason === BLOCKED_FILE;
+  const isBlocked = (g: FileGroup) => g.skipReason === BLOCKED_FILE || g.skipReason === BLOCKED_POST;
   const skipBadge = (g: FileGroup) =>
     g.skipReason && !g.local ? (
       <span className="badge skip-badge local-badge" title={g.skipReason}>
-        {isDeleted(g) ? "Deleted" : "Skipped"}
+        {isBlocked(g) ? "Blocked" : isDeleted(g) ? "Deleted" : "Skipped"}
       </span>
     ) : null;
   // Sources in the pill: the site first, then file hosts in the post's own
@@ -700,6 +704,12 @@ export function PostPage() {
         data-version={g.version?.main.file.url}
         className={`gallery-item kind-${f.kind}${g.skipReason ? " skipped" : ""}`}
         onClick={() => openTile(g, i)}
+        onContextMenu={(e) => {
+          // Files not downloaded: block (or allow again) from here.
+          if (g.local || g.skipReason === BLOCKED_POST) return;
+          e.preventDefault();
+          setFileMenu({ x: e.clientX, y: e.clientY, files: g.sources, blocked: isDeleted(g) });
+        }}
         title={g.skipReason}
       >
         <FileThumb
@@ -909,6 +919,37 @@ export function PostPage() {
                   Allow deleted files again ({deletedFiles})
                 </button>
               )}
+              {postBlocked ? (
+                <button
+                  className="btn ghost"
+                  title="This post is blocked on every mirror site. This lets it download again."
+                  onClick={async () => {
+                    try {
+                      await api.unblockPost(service, postId);
+                      notify("The post can be downloaded again");
+                      refreshFiles();
+                    } catch (e) {
+                      notify(String(e), "err");
+                    }
+                  }}
+                >
+                  Allow this post again
+                </button>
+              ) : (
+                <button
+                  className="btn ghost danger"
+                  title="Never download this post, on any mirror site (the Blacklist page lists it)"
+                  onClick={async () => {
+                    try {
+                      if (await blockPost(p, postDisplayTitle(p))) refreshFiles();
+                    } catch (e) {
+                      notify(String(e), "err");
+                    }
+                  }}
+                >
+                  Never download
+                </button>
+              )}
               {p.files.length > 0 && (
                 <button
                   className={`btn ghost${showDetails ? " on" : ""}`}
@@ -982,6 +1023,15 @@ export function PostPage() {
 
           {wanted.length > 0 && !featured && (
             <div className="gallery">{wanted.map((g, i) => tile(g, i))}</div>
+          )}
+          {fileMenu && (
+            <FileBlockMenu
+              at={fileMenu}
+              post={{ site, service, creatorId, id: postId }}
+              onClose={() => setFileMenu(null)}
+              onChanged={refreshFiles}
+              onAllow={(url, name) => void restore(url, name)}
+            />
           )}
 
           {skippedGroups.length > 0 && (

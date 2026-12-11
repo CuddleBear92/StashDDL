@@ -695,3 +695,40 @@ CREATE TABLE IF NOT EXISTS booru_blocked (
     md5        TEXT,
     PRIMARY KEY (booru, post_id)
 ) WITHOUT ROWID;
+
+-- Files the user blocked ("Never download this file"): by hash, on every
+-- post, creator and site. Where the post is known, deleted_files also holds
+-- the file by URL (for when the hash isn't known before downloading).
+CREATE TABLE IF NOT EXISTS blocked_files (
+    sha256     TEXT PRIMARY KEY COLLATE NOCASE,
+    name       TEXT NOT NULL DEFAULT '',
+    site       TEXT,
+    service    TEXT,
+    creator_id TEXT,
+    post_id    TEXT,
+    url        TEXT,
+    -- 'you' (blocked by hand) or 'hydrus:<client name>' (deleted there).
+    source     TEXT NOT NULL DEFAULT 'you',
+    added_at   INTEGER NOT NULL
+);
+
+-- Posts the user blocked ("Never download this post"): by the platform's
+-- post ID, so the same post is blocked on every mirror site.
+CREATE TABLE IF NOT EXISTS blocked_posts (
+    service    TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    site       TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    added_at   INTEGER NOT NULL,
+    PRIMARY KEY (service, post_id)
+);
+
+-- Files deleted in StashDDL to move to Hydrus's trash too (setting), kept
+-- until the client is online.
+CREATE TABLE IF NOT EXISTS hydrus_to_trash (
+    client_id TEXT NOT NULL,
+    sha256    TEXT NOT NULL,
+    added_at  INTEGER NOT NULL,
+    PRIMARY KEY (client_id, sha256)
+);

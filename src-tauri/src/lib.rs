@@ -6,6 +6,7 @@ mod filedetails;
 mod logfile;
 mod previews;
 mod autotags;
+mod blocks;
 mod ci;
 mod commands;
 mod core;
@@ -346,6 +347,11 @@ pub fn run() {
             commands::check_version_suggestions,
             commands::dismiss_version_suggestion,
             commands::undelete_file,
+            commands::block_file,
+            commands::unblock_file,
+            commands::block_post,
+            commands::unblock_post,
+            commands::list_blocks,
             commands::open_local_folder,
             commands::external_picture,
             commands::external_media,
