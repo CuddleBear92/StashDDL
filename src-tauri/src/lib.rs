@@ -148,6 +148,7 @@ pub fn run() {
             let settings = settings::Settings::load(&db, &storage::default_download_root(&dirs))?;
             boorus::register_boards(&settings.boorus.booru_org);
             let http = Arc::new(http::Http::new(db.clone())?);
+            booru_check::init(app.handle().clone(), &dirs.data);
             let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, dirs));
             core.restore_sessions()?;
             core.load_blacklist()?;

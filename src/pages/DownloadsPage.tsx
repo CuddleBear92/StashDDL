@@ -288,7 +288,7 @@ function Row({
           </button>
         )}
         <button className="icon-btn" title="Open the post in your web browser" onClick={() => void openPostInBrowser(r)}>
-          ↗
+          🔗
         </button>
         {r.status === "done" && (
           <button className="icon-btn" title="Show in folder" onClick={() => revealItemInDir(r.dest)}>

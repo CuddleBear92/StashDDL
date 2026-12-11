@@ -1094,3 +1094,4 @@ video.kept-version {
    the box doesn't spill over what follows it (the booru picker). */
 .search-wrap.tag-input { width: auto; flex: 1 1 280px; min-width: 200px; max-width: 520px; }
 .search-wrap.tag-input > .search { width: 100%; min-width: 0; max-width: none; }
+.booru-card-video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }

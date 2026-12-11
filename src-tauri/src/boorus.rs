@@ -1439,10 +1439,15 @@ fn bot_check(body: &str) -> bool {
 async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
     let res = req.send().await.map_err(|e| Error::Unreachable(format!("{}: {e}", b.host())))?;
     let status = res.status().as_u16();
+    crate::booru_check::update_cookies(b, res.headers());
     let body = res.text().await.unwrap_or_default();
     if bot_check(&body) {
         let had = crate::booru_check::session(b).is_some();
         crate::booru_check::forget(b);
+        // Passed before: the window opens again for the user to pass it.
+        if had {
+            crate::booru_check::reopen(b);
+        }
         let msg = format!(
             "{} answered with a browser check (bot protection) instead of its API{}: pass it with Open browser check, try again later, or turn it off in Settings → Boorus",
             b.host(),

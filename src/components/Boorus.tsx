@@ -782,10 +782,13 @@ export function BooruLibraryCard({
         title={post.tags.slice(0, 30).join(", ")}
         onClick={() => b.libraryId != null && (onView ? onView() : setViewing(true))}
       >
-        {b.libraryId != null && kind !== "video" ? (
+        {b.libraryId != null && kind === "video" ? (
+          // A video: its first frames, as on post pages.
+          <video className="booru-card-video" src={`${localSrc(b.libraryId)}#t=1`} preload="metadata" muted playsInline />
+        ) : b.libraryId != null ? (
           <Thumb url={thumbSrc(b.libraryId)} direct fallback={<span className="thumb-fallback">?</span>} />
         ) : (
-          <span className="thumb-fallback">{kind === "video" ? "▶" : "?"}</span>
+          <span className="thumb-fallback">?</span>
         )}
         <span className="booru-card-badges">
           <span className="badge">{label(b.booru)}</span>
