@@ -437,6 +437,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
               src={remote(src)}
               controls
               autoPlay
+              loop
               onLoadedMetadata={(e) => {
                 setStarted(src);
                 // The other version of a file picks up where this one was.
