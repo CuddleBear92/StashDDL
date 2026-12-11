@@ -81,6 +81,13 @@ pub struct Settings {
     /// Install a new release by itself as soon as it's published (after
     /// running downloads finish), e.g. while away from the computer.
     pub auto_install_updates: bool,
+    /// "stable" (releases) or "testing" (test builds of feature/testing, and
+    /// releases). Empty until first loaded: testing builds start on testing.
+    pub update_channel: String,
+    /// Back up the database before installing an update.
+    pub update_backups: bool,
+    /// How many of those backups to keep.
+    pub update_backups_keep: u32,
     /// Downloaded videos play muted in place of the thumbnail on post cards
     /// (creator pages, feeds). Off by default: many videos at once is heavy.
     pub card_videos: bool,
@@ -245,6 +252,9 @@ impl Default for Settings {
             base_urls: HashMap::new(),
             auto_check_updates: true,
             auto_install_updates: false,
+            update_channel: String::new(),
+            update_backups: true,
+            update_backups_keep: 5,
             card_videos: false,
             card_videos_max: 0,
             disabled_sites: Vec::new(),
@@ -357,6 +367,15 @@ impl Settings {
         s.check_interval_hours = s.check_interval_hours.clamp(1, 24 * 365);
         s.favorites_refresh_hours = s.favorites_refresh_hours.clamp(1, 168);
         s.hydrus.normalize();
+        s.update_backups_keep = s.update_backups_keep.clamp(1, 50);
+        if s.update_channel != "stable" && s.update_channel != "testing" {
+            let fresh = s.update_channel.is_empty();
+            s.update_channel = if crate::updates::is_testing_build() { "testing" } else { "stable" }.into();
+            if fresh {
+                // Kept from now on, also once a release replaces this build.
+                s.save(db)?;
+            }
+        }
         Ok(s)
     }
 

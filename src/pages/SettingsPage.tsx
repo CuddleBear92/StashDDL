@@ -202,6 +202,10 @@ export function SettingsPage() {
       qc.invalidateQueries({ queryKey: ["storageInfo"] });
       qc.invalidateQueries({ queryKey: ["sites"] });
       qc.invalidateQueries({ queryKey: ["booruSites"] });
+      // Another update channel: another feed and other builds.
+      qc.invalidateQueries({ queryKey: ["update"] });
+      qc.invalidateQueries({ queryKey: ["buildStatus"] });
+      qc.invalidateQueries({ queryKey: ["changelog"] });
       setS(v);
       notify("Settings saved");
     },
@@ -807,12 +811,107 @@ export function SettingsPage() {
                 To check right away, click the version number at the bottom of the sidebar (middle-click it to open the
                 GitHub page).
               </p>
+              <label>
+                Update channel
+                <select value={s.updateChannel} onChange={(e) => set("updateChannel", e.target.value)}>
+                  <option value="stable">Stable: releases</option>
+                  <option value="testing">Testing: test builds, and releases</option>
+                </select>
+              </label>
+              <p className="muted small">
+                Testing gets new things to try before they're released, and may have problems. Going back to Stable offers
+                the newest release, also when it's older than the test build you have. Your database is backed up before
+                each update, so you can go back to how it was.
+              </p>
             </section>
+            <BackupsCard s={s} set={set} />
             </SettingsGroup>
           )}
         </div>
       </div>
     </div>
+  );
+}
+
+/** Database backups: made before each update, rotated; restore one at a restart. */
+function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
+  const list = useQuery({ queryKey: ["backups"], queryFn: api.backupsList });
+  const [progress, setProgress] = useState<number | null>(null);
+  useTauriEvent<number>("backup-progress", setProgress);
+  const now = useMutation({
+    mutationFn: api.backupNow,
+    onMutate: () => setProgress(0),
+    onSettled: () => {
+      setProgress(null);
+      list.refetch();
+    },
+    onSuccess: (b) => notify(`Database backed up (${formatBytes(b.size)})`),
+    onError: (e) => notify(String(e), "err"),
+  });
+  const restore = async (name: string, version: string) => {
+    if (
+      !(await ask(
+        `Restore the database from v${version}'s backup?\n\nStashDDL restarts and puts the backup in place of the database: everything since then (follows, downloads list, settings) goes back to how it was. The database it replaces is kept as stashddl.db.before-restore in the data folder. Starting takes a little longer this once.`,
+      ))
+    )
+      return;
+    try {
+      await api.backupRestore(name);
+    } catch (e) {
+      notify(String(e), "err");
+    }
+  };
+  const backups = list.data ?? [];
+  return (
+    <section className="card">
+      <h2>Database backups</h2>
+      <label className="check">
+        <input type="checkbox" checked={s.updateBackups} onChange={(e) => set("updateBackups", e.target.checked)} />
+        Back up the database before each update
+      </label>
+      <label>
+        Backups to keep
+        <input
+          type="number"
+          min={1}
+          max={50}
+          style={{ width: 80 }}
+          value={s.updateBackupsKeep}
+          onChange={(e) => set("updateBackupsKeep", Math.min(50, Math.max(1, +e.target.value || 1)))}
+        />
+      </label>
+      <p className="muted small">
+        The backup is made after running downloads finish, just before the update installs, and shows in the sidebar's
+        update box. It's a 7z file (7-Zip opens it) named after the version that used the database. A large database
+        takes a minute or so; while you're in another app (a game), it uses half the processor cores.
+      </p>
+      <div className="row gap wrap">
+        <button className="btn small" disabled={now.isPending} onClick={() => now.mutate()}>
+          {now.isPending ? `Backing up… ${progress ?? 0}%` : "Back up now"}
+        </button>
+        <button className="btn small" onClick={() => api.backupsOpenFolder().catch((e) => notify(String(e), "err"))}>
+          Open folder
+        </button>
+      </div>
+      {backups.length > 0 && (
+        <table className="table small" style={{ marginTop: 8 }}>
+          <tbody>
+            {backups.map((b) => (
+              <tr key={b.name}>
+                <td>v{b.version}</td>
+                <td className="muted">{new Date(b.created * 1000).toLocaleString()}</td>
+                <td className="muted">{formatBytes(b.size)}</td>
+                <td>
+                  <button className="link small" onClick={() => void restore(b.name, b.version)}>
+                    Restore
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
   );
 }
 

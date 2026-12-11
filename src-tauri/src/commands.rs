@@ -1284,7 +1284,8 @@ pub async fn build_status(
     core: S<'_>,
 ) -> Result<crate::ci::BuildStatus> {
     let current = app.package_info().version.to_string();
-    Ok(crate::ci::status(&core.http, &current).await)
+    let testing = core.settings().update_channel == "testing";
+    Ok(crate::ci::status(&core.http, &current, testing).await)
 }
 
 /// The boorus StashDDL knows (data/boorus.json), in its order.
@@ -1331,7 +1332,41 @@ pub async fn check_update(
     app: tauri::AppHandle<crate::core::Rt>,
     core: S<'_>,
 ) -> Result<crate::updates::UpdateInfo> {
-    crate::updates::check(&app, core.dirs.portable).await
+    let testing = core.settings().update_channel == "testing";
+    crate::updates::check(&app, core.dirs.portable, testing).await
+}
+
+/// The database backups, newest first.
+#[tauri::command]
+pub fn backups_list(core: S<'_>) -> Vec<crate::backup::Backup> {
+    crate::backup::list(&core.dirs.data)
+}
+
+/// Back up the database now; progress comes as `backup-progress` (0–100).
+#[tauri::command]
+pub async fn backup_now(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>) -> Result<crate::backup::Backup> {
+    crate::updates::backup_now(&app, core.inner()).await
+}
+
+/// Put a backup in place of the database: restarts the app, which restores
+/// it before opening the database.
+#[tauri::command]
+pub fn backup_restore(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, name: String) -> Result<()> {
+    if core.update_gate.busy.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(crate::error::Error::other("an update is being installed"));
+    }
+    crate::backup::mark_restore(&core.dirs.data, &name)?;
+    log::info!("restarting to restore the database from {name}");
+    app.restart();
+}
+
+/// Show the backups folder.
+#[tauri::command]
+pub fn backups_open_folder(core: S<'_>) -> Result<()> {
+    let dir = crate::backup::dir(&core.dirs.data);
+    std::fs::create_dir_all(&dir)?;
+    tauri_plugin_opener::open_path(dir.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| crate::error::Error::other(e.to_string()))
 }
 
 /// A page of the releases' notes (the changelog), newest first.

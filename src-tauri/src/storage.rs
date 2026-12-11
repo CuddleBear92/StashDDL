@@ -21,7 +21,7 @@ use crate::error::{Error, Result};
 
 pub const MARKER: &str = "portable";
 pub const DATA_DIR: &str = "StashDDL-data";
-const DB_FILE: &str = "stashddl.db";
+pub const DB_FILE: &str = "stashddl.db";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -10,10 +10,13 @@ name: Build
 # Without it, releases are still published, just without update data.
 on:
   push:
-    # feature/* branches make test builds: workflow artifacts only (kept 30
-    # days), no release, and the app never updates itself (STASHDDL_CHANNEL).
-    # feature/testing is the shared one: main is merged into it, then the
-    # branch to try out.
+    # feature/testing is the testing channel: each push is a pre-release
+    # (same version numbering as main), and the fixed pre-release `testing`
+    # holds the latest.json that apps on the testing channel read. Releases
+    # from main update that feed too, so testers get them as well.
+    # Other feature/* branches make test builds: workflow artifacts only
+    # (kept 30 days), no release, and the app never updates itself
+    # (STASHDDL_CHANNEL).
     branches: [main, "feature/**"]
     # Documentation-only pushes don't make a release, nor does a new
     # linked-accounts mapping on its own: it ships with the next release
@@ -49,6 +52,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       release: ${{ steps.v.outputs.release }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
       - name: Checkout
         shell: bash
@@ -62,6 +66,12 @@ jobs:
           if [[ "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
             echo "version=${base%.*}.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
             echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == "refs/heads/feature/testing" && "$GITHUB_EVENT_NAME" == "push" ]]; then
+            # The run number is shared with main, so versions never collide.
+            echo "version=${base%.*}.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
           else
             echo "version=$base" >> "$GITHUB_OUTPUT"
             echo "release=false" >> "$GITHUB_OUTPUT"
@@ -194,6 +204,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
     steps:
       - name: Checkout
         shell: bash
@@ -241,8 +252,10 @@ jobs:
           mkdir dist
           find artifacts -type f -exec mv {} dist/ \;
           # The newest release before this one (on a re-run, this one exists already).
-          PREV=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-pre-releases --limit 5 --json tagName \
-            --jq "[.[].tagName | select(. != \"v${VERSION}\")][0] // \"\"" || true)
+          # A testing build compares with the newest release of either kind.
+          if [ "$PRERELEASE" = "true" ]; then EXCL=""; else EXCL="--exclude-pre-releases"; fi
+          PREV=$(gh release list -R "$GITHUB_REPOSITORY" $EXCL --limit 5 --json tagName \
+            --jq "[.[].tagName | select(. != \"v${VERSION}\" and . != \"testing\")][0] // \"\"" || true)
           {
             git log -1 --format='%s%n%n%b' | grep -v '^Claude-Session:'
             if [ -n "$PREV" ]; then
@@ -276,10 +289,46 @@ jobs:
             gh release edit "v${VERSION}" -R "$GITHUB_REPOSITORY" --notes-file notes.md
           else
             git push origin "HEAD:refs/tags/v${VERSION}"
+            if [ "$PRERELEASE" = "true" ]; then
+              KIND="--prerelease --latest=false"; TITLE="StashDDL v${VERSION} (testing)"
+            else
+              KIND="--latest"; TITLE="StashDDL v${VERSION}"
+            fi
             gh release create "v${VERSION}" -R "$GITHUB_REPOSITORY" \
-              --title "StashDDL v${VERSION}" --notes-file notes.md --latest --verify-tag \
+              --title "$TITLE" --notes-file notes.md $KIND --verify-tag \
               dist/*
           fi
+
+      # The testing channel's feed: the pre-release `testing` holds one
+      # latest.json, the newest of testing builds and releases.
+      - name: Update the testing channel's feed
+        if: ${{ hashFiles('dist/latest.json') != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view testing -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create testing -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
+              --target "$GITHUB_SHA" --title "Testing channel" \
+              --notes "Update data for apps on the testing channel (Settings → Updates). Not a release: the builds are the pre-releases below."
+          fi
+          FEED=$(gh release download testing -R "$GITHUB_REPOSITORY" -p latest.json -O - 2>/dev/null | jq -r '.version // ""' || true)
+          # Only move forward (a release can finish after a newer testing build).
+          if [ -n "$FEED" ] && [ "${FEED##*.}" -ge "${VERSION##*.}" ]; then
+            echo "The testing feed has v$FEED already"
+          else
+            gh release upload testing -R "$GITHUB_REPOSITORY" --clobber dist/latest.json
+          fi
+
+      # Keep the 10 newest testing builds.
+      - name: Remove old testing builds
+        if: ${{ env.PRERELEASE == 'true' }}
+        shell: bash
+        run: |
+          gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease and .tagName != "testing")] | sort_by(.createdAt) | reverse | .[10:] | .[].tagName' |
+          while read -r tag; do
+            gh release delete "$tag" -R "$GITHUB_REPOSITORY" -y --cleanup-tag || true
+          done
 
       # One-time cleanup of the old rolling pre-release.
       - name: Remove the old nightly release

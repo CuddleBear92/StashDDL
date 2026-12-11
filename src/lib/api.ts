@@ -413,6 +413,18 @@ export interface Release {
   /** Unix seconds. */
   published: number;
   notes: string;
+  /** A testing build (listed on the testing channel only). */
+  prerelease: boolean;
+}
+
+/** A database backup (Settings → Updates). */
+export interface DbBackup {
+  name: string;
+  /** The app version the database was from. */
+  version: string;
+  /** Unix seconds. */
+  created: number;
+  size: number;
 }
 
 /** A broken post reported to its site. */
@@ -728,6 +740,11 @@ export interface Settings {
   baseUrls: Record<string, string>;
   autoCheckUpdates: boolean;
   autoInstallUpdates: boolean;
+  /** "stable" or "testing". */
+  updateChannel: string;
+  /** Back up the database before installing an update. */
+  updateBackups: boolean;
+  updateBackupsKeep: number;
   /** Downloaded videos play muted on post cards instead of the thumbnail. */
   cardVideos: boolean;
   cardVideosMax: number;
@@ -1318,8 +1335,10 @@ export interface BuildStatus {
 
 export interface UpdateInfo {
   currentVersion: string;
-  /** Set on test builds (from a feature branch), which never update. */
+  /** Set on test builds (from a feature branch other than feature/testing), which never update. */
   channel: string | null;
+  /** The offered version is older (back from a testing build to stable). */
+  downgrade: boolean;
   available: boolean;
   version: string | null;
   notes: string | null;
@@ -1703,6 +1722,10 @@ export const api = {
   buildChannel: () => invoke<string | null>("build_channel"),
   buildStatus: () => invoke<BuildStatus>("build_status"),
   installUpdate: () => invoke<void>("install_update"),
+  backupsList: () => invoke<DbBackup[]>("backups_list"),
+  backupNow: () => invoke<DbBackup>("backup_now"),
+  backupRestore: (name: string) => invoke<void>("backup_restore", { name }),
+  backupsOpenFolder: () => invoke<void>("backups_open_folder"),
   updateInstallNow: () => invoke<void>("update_install_now"),
   updateCancel: () => invoke<void>("update_cancel"),
   updateHoldingQueue: () => invoke<boolean>("update_holding_queue"),

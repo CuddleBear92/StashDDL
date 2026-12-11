@@ -55,8 +55,12 @@ pub enum UpdateKind {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub current_version: String,
-    /// Set on test builds (from a feature branch), which never update.
+    /// Set on test builds (from a feature branch other than
+    /// feature/testing), which never update.
     pub channel: Option<String>,
+    /// The offered version is older: going back from a testing build to the
+    /// stable channel.
+    pub downgrade: bool,
     pub available: bool,
     pub version: Option<String>,
     pub notes: Option<String>,
@@ -83,11 +87,47 @@ pub fn kind(portable: bool) -> UpdateKind {
 }
 
 /// The test channel this build is from (a feature branch's name), set by
-/// the build workflow; None for releases. Test builds never update.
+/// the build workflow; None for releases.
 pub const CHANNEL: Option<&str> = option_env!("STASHDDL_CHANNEL");
 
 pub fn channel() -> Option<&'static str> {
     CHANNEL.map(|c| c.strip_prefix("feature/").unwrap_or(c)).filter(|c| !c.is_empty())
+}
+
+/// A build from feature/testing: it updates on the testing channel.
+pub fn is_testing_build() -> bool {
+    channel() == Some("testing")
+}
+
+/// A test build of another feature branch, which never updates.
+fn blocked_channel() -> Option<&'static str> {
+    channel().filter(|c| *c != "testing")
+}
+
+/// Where each channel's latest.json is: stable reads the newest release,
+/// testing the fixed pre-release `testing` (testing builds and releases).
+fn feed(testing: bool) -> String {
+    if testing {
+        format!("https://github.com/{REPO}/releases/download/testing/latest.json")
+    } else {
+        format!("https://github.com/{REPO}/releases/latest/download/latest.json")
+    }
+}
+
+/// Is `remote` an update from `current`? Newer, or on the stable channel
+/// while running a testing build, any other version (the way back).
+fn offered(current: &semver::Version, remote: &semver::Version, testing: bool, testing_build: bool) -> bool {
+    remote > current || (!testing && testing_build && remote != current)
+}
+
+fn updater(app: &AppHandle<Rt>, testing: bool) -> Result<tauri_plugin_updater::UpdaterBuilder> {
+    let url = tauri::Url::parse(&feed(testing)).map_err(|e| Error::other(e.to_string()))?;
+    let testing_build = is_testing_build();
+    app.updater_builder()
+        .with_proxy_of(app)?
+        .endpoints(vec![url])
+        .map_err(|e| Error::other(e.to_string()))
+        .map(|b| b.version_comparator(move |current, remote| offered(&current, &remote.version, testing, testing_build)))
 }
 
 pub fn release_url(version: &str) -> String {
@@ -105,13 +145,14 @@ fn check_error(e: tauri_plugin_updater::Error) -> Error {
     }
 }
 
-pub async fn check(app: &AppHandle<Rt>, portable: bool) -> Result<UpdateInfo> {
+pub async fn check(app: &AppHandle<Rt>, portable: bool, testing: bool) -> Result<UpdateInfo> {
     let current = app.package_info().version.to_string();
-    if let Some(ch) = channel() {
+    if let Some(ch) = blocked_channel() {
         return Ok(UpdateInfo {
             release_url: format!("https://github.com/{REPO}/releases/latest"),
             current_version: current,
             channel: Some(ch.to_string()),
+            downgrade: false,
             available: false,
             version: None,
             notes: None,
@@ -119,9 +160,7 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool) -> Result<UpdateInfo> {
             kind: kind(portable),
         });
     }
-    let update = app
-        .updater_builder()
-        .with_proxy_of(app)?
+    let update = updater(app, testing)?
         .build()
         .map_err(|e| Error::other(e.to_string()))?
         .check()
@@ -130,6 +169,10 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool) -> Result<UpdateInfo> {
     let kind = kind(portable);
     Ok(match update {
         Some(u) => UpdateInfo {
+            downgrade: semver::Version::parse(&u.version)
+                .ok()
+                .zip(semver::Version::parse(&current).ok())
+                .is_some_and(|(r, c)| r < c),
             current_version: current,
             channel: None,
             available: true,
@@ -143,6 +186,7 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool) -> Result<UpdateInfo> {
             release_url: format!("https://github.com/{REPO}/releases/latest"),
             current_version: current,
             channel: None,
+            downgrade: false,
             available: false,
             version: None,
             notes: None,
@@ -155,7 +199,7 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool) -> Result<UpdateInfo> {
 /// Download the update, let running downloads finish (without starting new
 /// ones), then install and restart.
 pub async fn install(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
-    if let Some(ch) = channel() {
+    if let Some(ch) = blocked_channel() {
         return Err(Error::other(format!(
             "This is a test build ({ch}), which doesn't update itself: install a release from GitHub to get back on the normal updates."
         )));
@@ -180,7 +224,8 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
     // Installing while the user is elsewhere (a game, another app): no
     // installer window, and the app comes back hidden in the tray.
     let quiet = !crate::tray::in_use(app);
-    let mut builder = app.updater_builder().with_proxy_of(app)?;
+    let settings = core.settings();
+    let mut builder = updater(app, settings.update_channel == "testing")?;
     if quiet
         && cfg!(windows)
         && tauri::utils::platform::bundle_type() == Some(tauri::utils::config::BundleType::Nsis)
@@ -210,6 +255,7 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
                 .await
                 .map_err(|e| Error::other(format!("update download failed: {e}")))?;
             wait_for_idle(app, core).await?;
+            backup_before(app, core).await?;
             emit_state(app, "installing", 0);
             // Decided again: the user may have come back while it waited.
             if !crate::tray::in_use(app) {
@@ -223,6 +269,7 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
         UpdateKind::Portable => {
             let bytes = download_portable(app, core, &update.version).await?;
             wait_for_idle(app, core).await?;
+            backup_before(app, core).await?;
             emit_state(app, "installing", 0);
             if !crate::tray::in_use(app) {
                 crate::tray::start_next_in_tray();
@@ -238,14 +285,69 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateState<'a> {
-    /// idle | downloading | waiting | installing
+    /// idle | downloading | waiting | moving | backup | installing
     phase: &'a str,
-    /// Downloads still running while waiting.
+    /// Downloads still running while waiting; the percent done while
+    /// backing up.
     active: usize,
 }
 
 fn emit_state(app: &AppHandle<Rt>, phase: &str, active: usize) {
     let _ = app.emit("update-state", UpdateState { phase, active });
+}
+
+/// Back up the database (named after the running version) before the
+/// install. Runs while the queue is on hold; uses half the cores when the
+/// user is elsewhere (a game). A failed backup stops the update, unless the
+/// user said "Install now" meanwhile.
+async fn backup_before(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
+    let settings = core.settings();
+    if !settings.update_backups {
+        return Ok(());
+    }
+    let version = app.package_info().version.to_string();
+    let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
+    let threads = if crate::tray::in_use(app) { cores } else { (cores / 2).max(1) };
+    emit_state(app, "backup", 0);
+    let started = std::time::Instant::now();
+    let (db, data, app2) = (core.db.clone(), core.dirs.data.clone(), app.clone());
+    let keep = settings.update_backups_keep as usize;
+    let made = tokio::task::spawn_blocking(move || {
+        crate::backup::create(&db, &data, &version, keep, threads, |p| emit_state(&app2, "backup", p as usize))
+    })
+    .await
+    .map_err(|e| Error::other(e.to_string()))?;
+    match made {
+        Ok(path) => {
+            log::info!("database backed up to {} in {:.0} s", path.display(), started.elapsed().as_secs_f64());
+            Ok(())
+        }
+        Err(e) if core.update_gate.force.load(Ordering::SeqCst) => {
+            log::warn!("{e}; installing anyway (Install now)");
+            Ok(())
+        }
+        Err(e) => Err(Error::other(format!("{e}. The update wasn't installed; turn off backups in Settings → Updates to install without one."))),
+    }
+}
+
+/// Back up the database now (Settings → Updates).
+pub async fn backup_now(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<crate::backup::Backup> {
+    let version = app.package_info().version.to_string();
+    let keep = core.settings().update_backups_keep as usize;
+    let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
+    let (db, data, app2) = (core.db.clone(), core.dirs.data.clone(), app.clone());
+    let path = tokio::task::spawn_blocking(move || {
+        crate::backup::create(&db, &data, &version, keep, cores, |p| {
+            let _ = app2.emit("backup-progress", p);
+        })
+    })
+    .await
+    .map_err(|e| Error::other(e.to_string()))??;
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    crate::backup::list(&core.dirs.data)
+        .into_iter()
+        .find(|b| b.name == name)
+        .ok_or_else(|| Error::other("the backup wasn't found after making it"))
 }
 
 /// Hold the queue and wait until running downloads have finished (their
@@ -613,6 +715,8 @@ pub struct Release {
     /// Unix seconds.
     pub published: i64,
     pub notes: String,
+    /// A testing build (shown on the testing channel only).
+    pub prerelease: bool,
 }
 
 static CHANGELOG: std::sync::Mutex<Vec<(u32, i64, Vec<Release>)>> = std::sync::Mutex::new(Vec::new());
@@ -661,7 +765,7 @@ pub async fn changelog(http: &crate::http::Http, page: u32) -> Result<Vec<Releas
         .flatten()
         .filter(|r| r["draft"] != true)
         .filter_map(|r| {
-            let tag = r["tag_name"].as_str()?;
+            let tag = r["tag_name"].as_str().filter(|t| *t != "testing")?;
             let published = r["published_at"]
                 .as_str()
                 .and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok())
@@ -671,6 +775,7 @@ pub async fn changelog(http: &crate::http::Http, page: u32) -> Result<Vec<Releas
                 version: tag.trim_start_matches('v').to_string(),
                 published,
                 notes: tidy_notes(r["body"].as_str().unwrap_or("")),
+                prerelease: r["prerelease"] == true,
             })
         })
         .collect();
@@ -678,6 +783,22 @@ pub async fn changelog(http: &crate::http::Http, page: u32) -> Result<Vec<Releas
     cache.retain(|(p, _, _)| *p != page);
     cache.push((page, now, out.clone()));
     Ok(out)
+}
+
+#[cfg(test)]
+mod channel_tests {
+    #[test]
+    fn what_each_channel_offers() {
+        let v = |s: &str| semver::Version::parse(s).unwrap();
+        // Newer is always offered.
+        assert!(super::offered(&v("0.2.500"), &v("0.2.505"), true, false));
+        assert!(super::offered(&v("0.2.500"), &v("0.2.505"), false, false));
+        // Older only on the way back from a testing build to stable.
+        assert!(!super::offered(&v("0.2.505"), &v("0.2.500"), true, true));
+        assert!(!super::offered(&v("0.2.505"), &v("0.2.500"), false, false));
+        assert!(super::offered(&v("0.2.505"), &v("0.2.500"), false, true));
+        assert!(!super::offered(&v("0.2.500"), &v("0.2.500"), false, true));
+    }
 }
 
 #[cfg(test)]

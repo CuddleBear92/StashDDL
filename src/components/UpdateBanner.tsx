@@ -6,7 +6,7 @@ import { useTauriEvent } from "../lib/events";
 import { formatBytes } from "../lib/media";
 import { notify } from "./Toasts";
 
-type Phase = "idle" | "downloading" | "waiting" | "moving" | "installing";
+type Phase = "idle" | "downloading" | "waiting" | "moving" | "backup" | "installing";
 
 /**
  * Offers a new release and runs the update: download it, hold the queue so
@@ -54,6 +54,7 @@ export function UpdateBanner() {
         <b>{phase.phase === "waiting" || phase.phase === "moving" ? "Update ready" : "Update available"}</b>
         <div className="small muted">
           v{u.currentVersion} → v{u.version}
+          {u.downgrade ? " (stable)" : ""}
         </div>
       </div>
       {running && phase.phase === "moving" ? (
@@ -87,6 +88,8 @@ export function UpdateBanner() {
           <span className="spinner" />{" "}
           {phase.phase === "installing"
             ? "Installing…"
+            : phase.phase === "backup"
+              ? `Backing up the database… ${phase.active}%`
             : progress
               ? `Downloading ${formatBytes(progress.downloaded)}${progress.total ? ` / ${formatBytes(progress.total)}` : ""}`
               : "Starting…"}

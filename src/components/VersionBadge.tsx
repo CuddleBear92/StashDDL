@@ -56,7 +56,15 @@ export function VersionBadge() {
       }}
     >
       {checking ? <span className="spinner" /> : null} StashDDL v{version.data ?? "…"}
-      {channel.data && <span className="version-channel" title="A test build: it never updates itself"> {channel.data} test</span>}
+      {channel.data && (
+        <span
+          className="version-channel"
+          title={channel.data === "testing" ? "A testing build: it updates on the channel set in Settings → Updates" : "A test build: it never updates itself"}
+        >
+          {" "}
+          {channel.data === "testing" ? "testing" : `${channel.data} test`}
+        </span>
+      )}
     </button>
     </>
   );

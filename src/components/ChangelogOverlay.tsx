@@ -40,7 +40,10 @@ export function ChangelogOverlay({ current, onClose }: { current: string | undef
     return () => window.removeEventListener("keydown", key);
   }, [onClose]);
 
-  const all: Release[] = q.data?.pages.flat() ?? [];
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const testing = settings.data?.updateChannel === "testing";
+  // Testing builds are listed on the testing channel (and the one running).
+  const all: Release[] = (q.data?.pages.flat() ?? []).filter((r) => testing || !r.prerelease || r.version === current);
   const newer = current ? all.filter((r) => cmp(r.version, current) > 0).length : 0;
   const shown = onlyNew && current ? all.filter((r) => cmp(r.version, current) >= 0) : all;
 

@@ -1,6 +1,7 @@
 mod accounts;
 mod allsites;
 mod archives;
+mod backup;
 mod booru_check;
 mod boorus;
 mod filedetails;
@@ -144,6 +145,8 @@ pub fn run() {
                     "installed"
                 }
             );
+            // A backup chosen in Settings → Updates replaces the database.
+            backup::apply_pending(&dirs.data);
             let db = db::Db::open(&dirs.db_path())?;
             let settings = settings::Settings::load(&db, &storage::default_download_root(&dirs))?;
             boorus::register_boards(&settings.boorus.booru_org);
@@ -397,6 +400,10 @@ pub fn run() {
             commands::creator_folder,
             commands::open_creator_folder,
             commands::check_update,
+            commands::backups_list,
+            commands::backup_now,
+            commands::backup_restore,
+            commands::backups_open_folder,
             commands::build_channel,
             commands::build_status,
             commands::subscription_stats,

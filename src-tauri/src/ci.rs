@@ -50,12 +50,15 @@ struct Cache {
     runs: Vec<BuildRun>,
     /// Don't ask again before this (unix seconds), e.g. after a rate limit.
     not_before: i64,
+    /// The list is for the testing channel (main and feature/testing).
+    testing: bool,
 }
 
 static CACHE: Mutex<Cache> = Mutex::new(Cache {
     etag: None,
     runs: Vec::new(),
     not_before: 0,
+    testing: false,
 });
 
 fn ts(v: &Value) -> i64 {
@@ -65,13 +68,17 @@ fn ts(v: &Value) -> i64 {
         .unwrap_or(0)
 }
 
-fn parse_runs(v: &Value, major_minor: &str) -> Vec<BuildRun> {
+fn parse_runs(v: &Value, major_minor: &str, testing: bool) -> Vec<BuildRun> {
     v["workflow_runs"]
         .as_array()
         .map(|a| {
             a.iter()
-                // Release builds only: pushes to main.
-                .filter(|r| r["event"] == "push" && r["head_branch"] == "main")
+                // Release builds only: pushes to main (and on the testing
+                // channel, to feature/testing).
+                .filter(|r| {
+                    r["event"] == "push"
+                        && (r["head_branch"] == "main" || (testing && r["head_branch"] == "feature/testing"))
+                })
                 .filter_map(|r| {
                     let number = r["run_number"].as_u64()?;
                     Some(BuildRun {
@@ -134,19 +141,26 @@ pub fn summarize(runs: &[BuildRun], current: &str) -> BuildStatus {
 }
 
 /// The release builds GitHub knows about, refreshed at most once a minute.
-pub async fn status(http: &Http, current: &str) -> BuildStatus {
+pub async fn status(http: &Http, current: &str, testing: bool) -> BuildStatus {
     let major_minor = current.rsplit_once('.').map(|(a, _)| a).unwrap_or("0.1");
     let now = crate::db::now();
     let (etag, wait) = {
-        let c = CACHE.lock().unwrap();
+        let mut c = CACHE.lock().unwrap();
+        if c.testing != testing {
+            // The channel changed: a different list.
+            c.testing = testing;
+            c.etag = None;
+            c.runs.clear();
+            c.not_before = 0;
+        }
         (c.etag.clone(), c.not_before > now)
     };
     let mut error = None;
     if !wait {
-        match fetch(http, etag.as_deref()).await {
+        match fetch(http, etag.as_deref(), testing).await {
             Ok(Fetched::Changed(v, etag)) => {
                 let mut c = CACHE.lock().unwrap();
-                c.runs = parse_runs(&v, major_minor);
+                c.runs = parse_runs(&v, major_minor, testing);
                 c.etag = etag;
                 c.not_before = now + 55;
             }
@@ -175,11 +189,12 @@ enum Fetched {
     Limited(i64),
 }
 
-async fn fetch(http: &Http, etag: Option<&str>) -> Result<Fetched> {
+async fn fetch(http: &Http, etag: Option<&str>, testing: bool) -> Result<Fetched> {
+    let filter = if testing { "event=push&per_page=20" } else { "branch=main&per_page=12" };
     let mut req = http
         .client()
         .get(format!(
-            "https://api.github.com/repos/{REPO}/actions/workflows/build.yml/runs?branch=main&per_page=12"
+            "https://api.github.com/repos/{REPO}/actions/workflows/build.yml/runs?{filter}"
         ))
         .header("User-Agent", "StashDDL")
         .header("Accept", "application/vnd.github+json");
