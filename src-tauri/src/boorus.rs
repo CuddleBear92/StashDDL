@@ -430,6 +430,8 @@ pub struct BooruAccount {
     /// Cards show the booru's sample images (larger) instead of its
     /// thumbnails (boorus with tiny thumbnails).
     pub large_thumbs: bool,
+    /// Left out of the MD5 lookups of downloaded files (searches only).
+    pub skip_lookup: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -457,7 +459,7 @@ impl BooruSettings {
         let a = self.sites.get(b.key()).cloned().unwrap_or_default();
         // A booru that takes no account: an id or key saved before is not sent.
         if b.def().no_account {
-            return BooruAccount { enabled: a.enabled, large_thumbs: a.large_thumbs, ..Default::default() };
+            return BooruAccount { enabled: a.enabled, large_thumbs: a.large_thumbs, skip_lookup: a.skip_lookup, ..Default::default() };
         }
         a
     }
@@ -479,6 +481,12 @@ impl BooruSettings {
                 a.enabled && (!b.needs_account() || (!a.user.is_empty() && !a.api_key.is_empty()))
             })
             .collect()
+    }
+
+    /// The boorus asked in MD5 lookups of downloaded files: those on, less
+    /// the ones left out of them.
+    pub fn lookup_active(&self) -> Vec<Booru> {
+        self.active().into_iter().filter(|&b| !self.account(b).skip_lookup).collect()
     }
 }
 
@@ -1302,35 +1310,26 @@ pub async fn full_post(http: &crate::http::Http, b: Booru, acct: &BooruAccount, 
             let v = get(http, b, acct, &format!("{base}/index.php?page=post&s=view&id={id}"), &[]).await?;
             v.as_str().and_then(|h| parse_g01_view(b, id, h))
         }
-        // The API leaves the file out (deleted, pending): its page has it.
-        Family::Danbooru => {
-            let v = get(http, b, acct, &format!("{base}/posts/{id}.json"), &[]).await?;
-            let Some(mut p) = parse_danbooru(b, &v) else { return Ok(None) };
-            if p.file_url.is_none() && p.page_file {
-                let page = get(http, b, acct, &format!("{base}/posts/{id}"), &[]).await?;
-                if let Some(html) = page.as_str() {
-                    let (file, md5, preview) = parse_danbooru_page(html);
-                    p.file_url = file;
-                    p.md5 = p.md5.or(md5);
-                    p.preview_url = p.preview_url.or(preview);
-                }
-            }
-            Some(p)
-        }
         _ => None,
     })
 }
 
-/// A post whose list left its file out (`page_file`), read from its page
-/// for its thumbnail: kept for the session, so each is asked once.
-pub async fn page_post(http: &crate::http::Http, b: Booru, acct: &BooruAccount, id: &str) -> Result<Option<BooruPost>> {
-    static SEEN: Lazy<parking_lot::Mutex<HashMap<(Booru, String), Option<BooruPost>>>> = Lazy::new(Default::default);
-    if let Some(p) = SEEN.lock().get(&(b, id.to_string())) {
-        return Ok(p.clone());
+/// The thumbnail of a post whose list left its file out (`page_file`):
+/// the smaller copy its page shows. One request, without the account's
+/// API key (Danbooru answers a key on its pages with 401), and asked once
+/// per post while the app runs.
+pub async fn page_thumb(http: &crate::http::Http, b: Booru, id: &str) -> Result<Option<String>> {
+    static SEEN: Lazy<parking_lot::Mutex<HashMap<(Booru, String), Option<String>>>> = Lazy::new(Default::default);
+    if b.family() != Family::Danbooru {
+        return Ok(None);
     }
-    let p = full_post(http, b, acct, id).await?;
-    SEEN.lock().insert((b, id.to_string()), p.clone());
-    Ok(p)
+    if let Some(t) = SEEN.lock().get(&(b, id.to_string())) {
+        return Ok(t.clone());
+    }
+    let page = get(http, b, &BooruAccount::default(), &format!("{}/posts/{id}", b.api_base()), &[]).await?;
+    let thumb = page.as_str().and_then(|h| parse_danbooru_page(h).2);
+    SEEN.lock().insert((b, id.to_string()), thumb.clone());
+    Ok(thumb)
 }
 
 /// Whether a booru's file downloads look the post up first.
@@ -4007,9 +4006,9 @@ impl Core {
     /// Look up a post's downloaded files now (the post page's button).
     pub async fn booru_lookup_post(self: &Arc<Self>, site: crate::sites::SiteId, service: &str, creator_id: &str, post_id: &str) -> Result<usize> {
         let settings = self.settings().boorus;
-        let active = settings.active();
+        let active = settings.lookup_active();
         if active.is_empty() {
-            return Err(Error::other("No booru is on: turn some on in Settings → Boorus"));
+            return Err(Error::other("No booru is on for lookups: turn some on in Settings → Boorus"));
         }
         let files: Vec<Candidate> = {
             let conn = self.db.conn()?;
@@ -4107,7 +4106,7 @@ impl Core {
         let found: i64 = conn.query_row("SELECT COUNT(DISTINCT md5) FROM booru_checks WHERE post_id IS NOT NULL", [], |r| r.get(0))?;
         drop(st);
         drop(conn);
-        let active = self.settings().boorus.active();
+        let active = self.settings().boorus.lookup_active();
         let waiting = self.booru_candidates(&active, 100_000).map(|v| v.len() as i64).unwrap_or(0);
         Ok(BooruStats {
             checked,
@@ -4147,7 +4146,7 @@ pub fn spawn(core: Arc<Core>) {
                 Err(e) => log::warn!("boorus via Hydrus: {e}"),
             }
             if s.lookup {
-                let active = s.active();
+                let active = s.lookup_active();
                 match core.booru_candidates(&active, 25) {
                     Ok(files) if !files.is_empty() => {
                         more = files.len() == 25;

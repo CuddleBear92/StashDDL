@@ -218,6 +218,12 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
                   {x.label}
                   <span className="muted small"> {x.host}</span>
                 </label>
+                {a.enabled && (
+                  <label className="check small" title="Searches still ask it; the background lookup of downloaded files and Look up on boorus don't">
+                    <input type="checkbox" checked={!!a.skipLookup} onChange={(e) => setAcct(x.key, { skipLookup: e.target.checked })} />
+                    Leave out of MD5 lookups
+                  </label>
+                )}
                 {a.enabled && x.smallThumbs && (
                   <label className="check small" title="Cards show the booru's sample images (about 850 pixels wide, a few hundred KB each) instead of its tiny thumbnails">
                     <input type="checkbox" checked={!!a.largeThumbs} onChange={(e) => setAcct(x.key, { largeThumbs: e.target.checked })} />
@@ -1061,11 +1067,8 @@ const PAGE_FILE_BOORUS = { has: (k: string) => k === "rule34us" || k.startsWith(
 /** The thumbnail of a post whose list left its file out (deleted or
  * pending on a Danbooru-type booru), read from its page when shown. */
 function PagePostThumb({ booru, id }: { booru: BooruKey; id: string }) {
-  const q = useQuery({ queryKey: ["booruPagePost", booru, id], queryFn: () => api.booruPagePost(booru, id), staleTime: Infinity, retry: false });
-  const d = q.data;
-  // No thumbnail on the page: the picture itself (not a video).
-  const url = d?.previewUrl ?? d?.sampleUrl ?? (d?.fileUrl && kindFromName(d.fileUrl) === "image" ? d.fileUrl : undefined);
-  return <Thumb url={url} fallback={<span className="thumb-fallback">{q.isLoading ? "…" : "?"}</span>} />;
+  const q = useQuery({ queryKey: ["booruPageThumb", booru, id], queryFn: () => api.booruPageThumb(booru, id), staleTime: Infinity, retry: false });
+  return <Thumb url={q.data ?? undefined} fallback={<span className="thumb-fallback">{q.isLoading ? "…" : "?"}</span>} />;
 }
 
 export function canQueueBooru(p: BooruListed) {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { BooruError } from "../components/BooruError";
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type BooruKey, type BooruListed } from "../lib/api";
 import { useUrlState } from "../lib/urlState";
 import { BooruPostGrid, canQueueBooru, toldQueued, useBoorus } from "../components/Boorus";
@@ -14,7 +14,10 @@ import { TagInput } from "../components/TagInput";
  */
 export function BoorusPage() {
   const qc = useQueryClient();
-  const { sites, label } = useBoorus();
+  const { sites: all, label } = useBoorus();
+  // Only the boorus that are on (Settings → Boorus).
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
+  const sites = all.filter((b) => settings.data?.boorus.sites[b.key]?.enabled);
   const [q, setQ] = useUrlState("q");
   const [only, setOnly] = useUrlState("booru");
   const [text, setText] = useState(q);

@@ -103,6 +103,8 @@ export interface BooruAccount {
   apiKey: string;
   /** Cards show the booru's samples instead of its tiny thumbnails. */
   largeThumbs?: boolean;
+  /** Left out of the MD5 lookups of downloaded files (searches only). */
+  skipLookup?: boolean;
 }
 
 export interface BooruSettings {
@@ -1738,7 +1740,8 @@ export const api = {
   booruLogin: (booru: BooruKey, user: string, pass: string) => invoke<string>("booru_login", { booru, user, pass }),
   booruSites: () => invoke<BooruSite[]>("booru_sites"),
   /** A booru post's page on the booru, or null for an unknown booru. */
-  booruPagePost: (booru: string, id: string) => invoke<BooruPost | null>("booru_page_post", { booru, id }),
+  /** The thumbnail of a post whose list left its file out, read from its page. */
+  booruPageThumb: (booru: string, id: string) => invoke<string | null>("booru_page_thumb", { booru, id }),
   booruPostUrl: (booru: string, id: string) => invoke<string | null>("booru_post_url", { booru, id }),
   /** booru.org's boards (bundled from its Top list), most images first. */
   booruOrgDirectory: () => invoke<BooruOrgBoard[]>("booru_org_directory"),

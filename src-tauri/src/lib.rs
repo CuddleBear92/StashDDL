@@ -305,7 +305,7 @@ pub fn run() {
             commands::booru_login,
             commands::booru_sites,
             commands::booru_post_url,
-            commands::booru_page_post,
+            commands::booru_page_thumb,
             commands::booru_org_directory,
             commands::booru_org_name,
             commands::booru_forget_misses,
