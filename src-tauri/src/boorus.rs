@@ -967,6 +967,16 @@ async fn turn(b: Booru) {
 /// Why each booru is resting (the answer that made it rest).
 static WHY: Lazy<Mutex<HashMap<Booru, String>>> = Lazy::new(Default::default);
 
+/// A booru whose browser check needs the user (a captcha): it rests until
+/// they pass it (the window's end lifts the rest).
+pub fn wait_for_check(b: Booru) {
+    rest(
+        b,
+        Duration::from_secs(24 * 60 * 60),
+        &format!("{} needs you to pass its browser check (e.g. a captcha): use Open browser check when you have a moment", b.host()),
+    );
+}
+
 fn rest(b: Booru, d: Duration, why: &str) {
     NEXT.lock().insert(b, Instant::now() + d);
     WHY.lock().insert(b, why.to_string());

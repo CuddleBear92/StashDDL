@@ -23,7 +23,7 @@ export function BooruError({ error, onRetry }: { error: unknown; onRetry?: () =>
           title="Opens the site in a window: pass its check (and log in if you like), then close the window. StashDDL then uses that window's cookies for this booru."
           onClick={() =>
             invoke("open_booru_check", { host })
-              .then(() => notify(`Pass the check on ${host}, then close its window`))
+              .then(() => notify(`Pass the check on ${host}: its window closes by itself when done`))
               .catch((e) => notify(String(e), "err"))
           }
         >

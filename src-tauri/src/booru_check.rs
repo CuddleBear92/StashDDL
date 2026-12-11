@@ -164,12 +164,13 @@ fn label(b: Booru) -> String {
 /// Open the booru's page in a window for the user to pass its browser
 /// check. When it's closed, its cookies are kept for the booru's requests
 /// and `booru-check-done` is emitted with the booru's key.
-/// How long a window opened on its own stays hidden while the check
-/// passes by itself, before it shows for the user (a captcha to solve).
+/// How long a window opened on its own gets to pass the check by itself
+/// before the user is told it needs them (a captcha to solve).
 const QUIET_FOR: Duration = Duration::from_secs(12);
 
-/// `quiet`: opened on its own: hidden, shown only if the check hasn't
-/// passed by itself after `QUIET_FOR`.
+/// `quiet`: opened on its own: hidden and never focused (the user may be
+/// in a game). If the check doesn't pass by itself, it stays hidden: the
+/// app shows a notice, and the booru waits until the user opens it.
 pub fn open(app: &tauri::AppHandle<Rt>, b: Booru, quiet: bool) -> Result<()> {
     let label = label(b);
     if let Some(w) = app.get_webview_window(&label) {
@@ -218,9 +219,9 @@ pub fn open(app: &tauri::AppHandle<Rt>, b: Booru, quiet: bool) -> Result<()> {
         std::thread::spawn(move || {
             std::thread::sleep(QUIET_FOR);
             if !fin.load(Ordering::SeqCst) {
-                log::info!("{}: browser check didn't pass by itself; showing its window", b.host());
-                let _ = win.show();
-                let _ = win.set_focus();
+                log::info!("{}: browser check didn't pass by itself; waiting for the user", b.host());
+                crate::boorus::wait_for_check(b);
+                let _ = win.emit("booru-check-waiting", b.key());
             }
         });
     }

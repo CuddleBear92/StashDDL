@@ -5,6 +5,7 @@ import { api } from "./lib/api";
 import { setDateFormat } from "./lib/media";
 import { CurrentSiteContext, isSiteId, isSource, useCurrentSite, useEnabledSites, useSites, type Source } from "./lib/site";
 import { useTauriEvent } from "./lib/events";
+import { BooruCheckWaiting } from "./components/BooruCheckWaiting";
 import { Notifier, Toasts, notify } from "./components/Toasts";
 import { currentPageLink, urlIn } from "./lib/clipboard";
 import { BrowsePage } from "./pages/BrowsePage";
@@ -157,6 +158,7 @@ export function App() {
           </main>
           <Toasts />
           <Notifier />
+          <BooruCheckWaiting />
         </div>
         </CreatorMenuProvider>
       </BrowserRouter>
