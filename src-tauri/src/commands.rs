@@ -2175,7 +2175,7 @@ pub async fn open_booru_check(app: tauri::AppHandle<crate::core::Rt>, host: Stri
     let b = crate::boorus::Booru::for_url(&format!("https://{host}/"))
         .or_else(|| crate::boorus::Booru::parse(&host))
         .ok_or(crate::error::Error::NotFound)?;
-    crate::booru_check::open(&app, b)
+    crate::booru_check::open(&app, b, false)
 }
 
 #[tauri::command]
