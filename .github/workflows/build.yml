@@ -12,6 +12,8 @@ on:
   push:
     # feature/* branches make test builds: workflow artifacts only (kept 30
     # days), no release, and the app never updates itself (STASHDDL_CHANNEL).
+    # feature/testing is the shared one: main is merged into it, then the
+    # branch to try out.
     branches: [main, "feature/**"]
     # Documentation-only pushes don't make a release, nor does a new
     # linked-accounts mapping on its own: it ships with the next release
