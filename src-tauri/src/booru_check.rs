@@ -279,6 +279,30 @@ fn finish(app: &tauri::AppHandle<Rt>, win: &tauri::WebviewWindow<Rt>, url: &taur
         }
         None => log::info!("{}: browser check window closed without cookies", b.host()),
     }
+    retry_downloads(app, b);
     let _ = app.emit("booru-check-done", b.key());
     let _ = win.destroy();
+}
+
+/// The booru's downloads that failed (refused while its check was due):
+/// queued again.
+fn retry_downloads(app: &tauri::AppHandle<Rt>, b: Booru) {
+    let core = app.state::<Arc<crate::core::Core>>();
+    let host = b.host();
+    let n = core.db.conn().map_err(|e| e.to_string()).and_then(|c| {
+        c.execute(
+            "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0
+             WHERE status = 'failed' AND (url LIKE ?1 OR url LIKE ?2)",
+            [format!("https://{host}/%"), format!("https://%.{host}/%")],
+        )
+        .map_err(|e| e.to_string())
+    });
+    match n {
+        Ok(n) if n > 0 => {
+            log::info!("{host}: {n} failed downloads queued again after the browser check");
+            core.dl_wake.notify_one();
+        }
+        Ok(_) => {}
+        Err(e) => log::warn!("{host}: queueing failed downloads again: {e}"),
+    }
 }

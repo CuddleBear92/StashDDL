@@ -969,6 +969,14 @@ async fn open_stream(core: &Core, url: &str, start: u64) -> Result<reqwest::Resp
                 if i > 0 {
                     log::info!("download fell back to {}", host_of(u));
                 }
+                // A booru behind a browser check refusing its file: the
+                // check's clearance ran out. Its window opens again; the
+                // booru's failed downloads are retried once it's passed.
+                if matches!(r.status().as_u16(), 401 | 403) {
+                    if let Some(b) = crate::boorus::Booru::for_url(u).filter(|b| crate::booru_check::behind_check(*b)) {
+                        crate::booru_check::reopen(b);
+                    }
+                }
                 return Ok(r);
             }
             Err(e) if e.is_connect() || e.is_timeout() || e.is_request() => {

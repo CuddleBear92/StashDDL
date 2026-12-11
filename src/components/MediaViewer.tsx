@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FileBooruTags } from "./BooruTags";
 import { useQuery } from "@tanstack/react-query";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, BLOCKED_FILE, externalHost, type MediaKind, type SiteId } from "../lib/api";
 import { FileBlockMenu, type FileBlockMenuState } from "./FileBlockMenu";
@@ -20,7 +20,10 @@ import { inTextField, isKey, useShortcuts, wheelBinding } from "../lib/shortcuts
 export interface ViewerItem {
   /** What the player loads: a media:// URL for local files, else the remote URL. */
   src: string;
+  /** The file's name (shown in the details panel). */
   name: string;
+  /** Its post on the booru or site, opened in the web browser from the bar. */
+  link?: { label: string; url: string };
   kind: MediaKind;
   thumbhash?: string | null;
   /** Set when the file is on disk (download id). */
@@ -494,7 +497,12 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           {atStart && onPrevPost ? "‹ Newer post" : "‹ Prev"}
         </button>
         <span className="ellipsis">
-          {index + 1} / {items.length} · {f.name}
+          {index + 1} / {items.length}
+          {f.link && (
+            <button className="viewer-link" title={`Open ${f.link.url} in your web browser`} onClick={() => void openUrl(f.link!.url)}>
+              🔗 {f.link.label}
+            </button>
+          )}
           {f.skipped && <span className="badge skip-badge">skipped</span>}
           {f.version && onOtherVersion && (
             <button className="version-flip" title="Show the other version of this file (V), at the same time" onClick={flipVersion}>
@@ -568,6 +576,9 @@ function ViewerDetails({ item: it, index, count }: { item: ViewerItem; index: nu
       <div className="viewer-details-head">
         <b>File {index + 1} of {count}</b>
         <span className="muted small">← → for the others · I hides this</span>
+      </div>
+      <div className="small ellipsis" title={it.name}>
+        {it.name}
       </div>
       {q.isError && <div className="err small">{String(q.error)}</div>}
       {item && <FileDetailRows f={item.file} d={d} loading={q.isLoading} />}

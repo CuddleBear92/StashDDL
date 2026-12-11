@@ -1131,13 +1131,18 @@ export function BooruPostGrid({
   const queueSome = useMutation({
     mutationFn: (ps: BooruListed[]) =>
       queue ? queue(ps) : api.queueBooruPosts(site!, service!, creatorId!, creatorName!, ps),
+    // Shown as queued at once: the buttons stay free for the next files.
+    onMutate: (ps) => ps.forEach((p) => patch(p, { queued: true })),
     onSuccess: (r, ps) => {
-      if (r.queued) ps.forEach((p) => patch(p, { queued: true }));
+      if (!r.queued) ps.forEach((p) => patch(p, { queued: false }));
       const boorus = new Set(ps.map((p) => p.booru));
       toldQueued(r, boorus.size === 1 ? label(ps[0].booru) : "the boorus");
       setSelected(new Set());
     },
-    onError: (e) => notify(String(e), "err"),
+    onError: (e, ps) => {
+      ps.forEach((p) => patch(p, { queued: false }));
+      notify(String(e), "err");
+    },
   });
   const download = (ps: BooruListed[]) => {
     const ok = ps.filter(canQueueBooru);
@@ -1166,7 +1171,8 @@ export function BooruPostGrid({
     const file = p.fileUrl ? fileName(p.fileUrl) : "";
     return {
       src: p.libraryId != null ? localSrc(p.libraryId) : relayed(p.fileUrl!),
-      name: `${label(p.booru)} ${p.id}${file ? ` - ${file}` : ""}`,
+      name: file || `${label(p.booru)} ${p.id}`,
+      link: { label: `${label(p.booru)} #${p.id}`, url: p.url },
       kind: file ? kindFromName(file) : "image",
       hashes: { libraryId: p.libraryId, md5: p.md5 },
     };
@@ -1303,7 +1309,6 @@ export function BooruPostGrid({
                     <button
                       className="btn ghost small"
                       onClick={() => download([p])}
-                      disabled={queueSome.isPending}
                       title="Download this post's original file"
                     >
                       ⬇
@@ -1342,7 +1347,7 @@ export function BooruPostGrid({
           onDownload={(i) => {
             const p = viewerPost(i);
             const fresh = p && (items.find((x) => same(x, p)) ?? p);
-            if (fresh && canQueueBooru(fresh) && !queueSome.isPending) download([fresh]);
+            if (fresh && canQueueBooru(fresh)) download([fresh]);
           }}
           actions={(i) => {
             const p = viewerPost(i);
@@ -1352,7 +1357,7 @@ export function BooruPostGrid({
             if (fresh.queued) return <span className="badge">Queued</span>;
             return (
               canQueueBooru(fresh) && (
-                <button disabled={queueSome.isPending} onClick={() => download([fresh])} title="Download this post's original file (Enter)">
+                <button onClick={() => download([fresh])} title="Download this post's original file (Enter)">
                   ⬇ Download
                 </button>
               )

@@ -118,6 +118,7 @@ export function LibraryPage() {
     return {
       src: localSrc(b.libraryId!),
       name: b.name ?? `${boorus.label(b.booru)} ${b.postId}`,
+      link: { label: `${boorus.label(b.booru)} #${b.postId}`, url: b.url },
       kind: b.name ? kindFromName(b.name) : "image",
       hashes: { libraryId: b.libraryId },
     };
