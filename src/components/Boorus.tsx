@@ -865,7 +865,7 @@ export function BooruLibraryCard({
       </div>
       {viewing && b.libraryId != null && (
         <MediaViewer
-          items={[{ src: localSrc(b.libraryId), name: b.name ?? `${label(b.booru)} ${b.postId}`, kind, hashes: { libraryId: b.libraryId } }]}
+          items={[{ src: localSrc(b.libraryId), name: b.name ?? `${label(b.booru)} ${b.postId}`, kind, hashes: { libraryId: b.libraryId }, booru: { label: label(b.booru), postId: b.postId, url: b.url, fileUrl: null, md5: null, width: null, height: null, sources: [] } }]}
           index={0}
           onIndex={() => {}}
           onClose={() => setViewing(false)}
@@ -1251,6 +1251,17 @@ export function BooruPostGrid({
       link: { label: `${label(p.booru)} #${p.id}`, url: p.url },
       kind: file ? kindFromName(file) : "image",
       hashes: { libraryId: p.libraryId, md5: p.md5 },
+      booru: {
+        label: label(p.booru),
+        postId: p.id,
+        url: p.url,
+        fileUrl: p.fileUrl,
+        md5: p.md5,
+        width: p.width,
+        height: p.height,
+        sources: p.sources,
+        hidden: p.hidden,
+      },
     };
   });
   const [viewing, setViewing] = useState<number | null>(null);

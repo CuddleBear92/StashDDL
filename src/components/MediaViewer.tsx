@@ -13,7 +13,7 @@ import { notify } from "./Toasts";
 import { ask } from "../lib/ask";
 import { remote } from "../lib/media";
 import { holdLoopVideos } from "./LoopVideo";
-import { FileDetailRows, detailsFor, useFileDetails, type DetailsFile, type PostKey } from "./FileDetails";
+import { FileDetailRows, LibraryFileRows, detailsFor, useFileDetails, type BooruFileInfo, type DetailsFile, type PostKey } from "./FileDetails";
 import { usePersistent } from "../lib/usePersistent";
 import { inTextField, isKey, useShortcuts, wheelBinding } from "../lib/shortcuts";
 
@@ -50,6 +50,8 @@ export interface ViewerItem {
   /** The file's hashes (or library file), for its booru tags in the
    * details panel. */
   hashes?: { libraryId?: number | null; md5?: string | null; sha256?: string | null };
+  /** A booru post's file: its post data, for the details panel. */
+  booru?: BooruFileInfo;
 }
 
 interface Props {
@@ -351,7 +353,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         fn();
       };
       if (isKey(e, keys["viewer.version"]) && f?.version && onOtherVersion) return act(flipVersion);
-      if (isKey(e, keys["viewer.details"]) && (f?.details || f?.hashes)) return act(() => setShowInfo(!showInfo));
+      if (isKey(e, keys["viewer.details"]) && (f?.details || f?.hashes || f?.booru)) return act(() => setShowInfo(!showInfo));
       if (isKey(e, keys["viewer.fullscreen"])) return act(toggleFull);
       if (isKey(e, keys["viewer.download"]) && onDownload) return e.repeat ? undefined : act(() => onDownload(index));
       if (isKey(e, keys["viewer.delete"]) && canDelete) return e.repeat ? undefined : act(() => void remove());
@@ -492,7 +494,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           ),
         )}
       </div>
-      {showInfo && (f.details || f.hashes) && <ViewerDetails item={f} index={index} count={items.length} />}
+      {showInfo && (f.details || f.hashes || f.booru) && <ViewerDetails item={f} index={index} count={items.length} />}
       <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
         <button disabled={!prev} onClick={() => prev?.()}>
           {atStart && onPrevPost ? "‹ Newer post" : "‹ Prev"}
@@ -548,7 +550,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
             Delete
           </button>
         )}
-        {(f.details || f.hashes) && (
+        {(f.details || f.hashes || f.booru) && (
           <button className={showInfo ? "on" : undefined} onClick={() => setShowInfo(!showInfo)} title="File details: hashes, sizes, dates, paths (I)">
             ⓘ Details
           </button>
@@ -582,7 +584,7 @@ function ViewerDetails({ item: it, index, count }: { item: ViewerItem; index: nu
         {it.name}
       </div>
       {q.isError && <div className="err small">{String(q.error)}</div>}
-      {item && <FileDetailRows f={item.file} d={d} loading={q.isLoading} />}
+      {item ? <FileDetailRows f={item.file} d={d} loading={q.isLoading} /> : <LibraryFileRows booru={it.booru} libraryId={libraryId} />}
       <FileBooruTags libraryId={libraryId} md5={md5} sha256={sha256} />
     </aside>
   );

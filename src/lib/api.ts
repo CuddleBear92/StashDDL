@@ -1799,6 +1799,7 @@ export const api = {
   /** The site a creator's files come from first (null: the sites' order). */
   changelog: (page: number) => invoke<Release[]>("changelog", { page }),
   fileDetails: (r: Ref, postId: string) => invoke<FileDetails[]>("file_details", { ...r, postId }),
+  libraryFileDetails: (id: number) => invoke<FileDetails | null>("library_file_details", { id }),
   previewPosts: () => invoke<PreviewPost[]>("preview_posts"),
   postBoorus: (r: Ref, postId: string) => invoke<FileBoorus[]>("post_boorus", { ...r, postId }),
   /** Look the post's files up on the boorus that are on now; the number found. */

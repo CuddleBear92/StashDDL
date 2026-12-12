@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use r2d2_sqlite::rusqlite::params;
+use r2d2_sqlite::rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
 use crate::core::Core;
@@ -213,5 +213,55 @@ impl Core {
             }
         }
         Ok(out.into_values().collect())
+    }
+
+    /// One library file's details by its id (a booru file has no site
+    /// post to look it up by).
+    pub fn library_file_details(&self, id: i64) -> Result<Option<FileDetails>> {
+        let clients = self.settings().hydrus.clients;
+        let conn = self.db.conn()?;
+        let found = conn
+            .query_row(
+                "SELECT url, id, dest, name, sha256, md5, size, completed_at, uploaded, quality, original_url,
+                        extracted_to, revision, missing_at, width, height, duration_ms, checked_at
+                 FROM library_files WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        LibraryDetails {
+                            id: r.get(1)?,
+                            dest: r.get(2)?,
+                            name: r.get(3)?,
+                            sha256: r.get(4)?,
+                            md5: r.get(5)?,
+                            size: r.get(6)?,
+                            completed_at: r.get(7)?,
+                            uploaded: r.get(8)?,
+                            quality: r.get(9)?,
+                            original_url: r.get(10)?,
+                            extracted_to: r.get(11)?,
+                            revision: r.get(12)?,
+                            missing_at: r.get(13)?,
+                            width: r.get(14)?,
+                            height: r.get(15)?,
+                            duration_ms: r.get(16)?,
+                            checked_at: r.get(17)?,
+                        },
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((url, lib)) = found else { return Ok(None) };
+        let mut hydrus = Vec::new();
+        if let (false, Some(sha)) = (clients.is_empty(), lib.sha256.clone()) {
+            let mut st = conn.prepare_cached("SELECT client_id FROM hydrus_files WHERE sha256 = ?1 AND state = 'present'")?;
+            let ids: Vec<String> = st
+                .query_map([sha.to_ascii_lowercase()], |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()?;
+            hydrus = clients.iter().filter(|c| ids.contains(&c.id)).map(|c| c.name.clone()).collect();
+        }
+        drop(conn);
+        Ok(Some(FileDetails { url, disk: Some(disk(&lib.dest)), library: Some(lib), download: None, hydrus }))
     }
 }

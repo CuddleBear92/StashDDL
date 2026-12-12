@@ -121,6 +121,7 @@ export function LibraryPage() {
       link: { label: `${boorus.label(b.booru)} #${b.postId}`, url: b.url },
       kind: b.name ? kindFromName(b.name) : "image",
       hashes: { libraryId: b.libraryId },
+      booru: { label: boorus.label(b.booru), postId: b.postId, url: b.url, fileUrl: null, md5: null, width: null, height: null, sources: [] },
     };
   });
   const [viewing, setViewing] = useState<number | null>(null);

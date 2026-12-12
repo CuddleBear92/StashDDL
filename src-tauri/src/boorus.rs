@@ -2428,20 +2428,19 @@ pub async fn search_posts(
             None => (0, None),
         };
         let tags: Vec<String> = search.split_whitespace().map(|t| t.replace('_', " ")).collect();
-        let mut body = serde_json::json!({
-            "includeTags": tags, "Skip": skip, "take": R34XYZ_PAGE, "CountTotal": false, "IncludeLinks": true, "OrderBy": 0,
+        // The site's own request (December 2026): camelCase fields, paged by
+        // skip; the older capitalised fields were ignored (every search gave
+        // the front page).
+        let _ = api_cursor;
+        let body = serde_json::json!({
+            "skip": skip, "take": R34XYZ_PAGE, "countTotal": false, "checkHasMore": true, "filterAi": false, "sortBy": 0,
+            "includeTags": tags,
         });
-        if let Some(c) = api_cursor.filter(|c| !c.is_empty()) {
-            body["cursor"] = Value::String(c);
-        }
         let v = post_json(http, b, &format!("{base}/api/v2/post/search/root"), &body).await?;
         let items = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
         let posts: Vec<BooruPost> = items.iter().filter_map(|p| parse_r34xyz(b, p)).collect();
-        let next_cursor = v.get("cursor").map(|c| match c {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        });
-        let next = (items.len() as i64 >= R34XYZ_PAGE).then(|| format!("{}:{}", skip + R34XYZ_PAGE, next_cursor.unwrap_or_default()));
+        let more = v.get("hasMore").and_then(Value::as_bool).unwrap_or(items.len() as i64 >= R34XYZ_PAGE);
+        let next = (more && !items.is_empty()).then(|| format!("{}:", skip + items.len() as i64));
         return Ok((posts, next));
     }
     if b.family() == Family::Sankaku {

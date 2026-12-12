@@ -2135,6 +2135,15 @@ pub async fn file_details(
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
+/// One library file's details by its id.
+#[tauri::command]
+pub async fn library_file_details(core: S<'_>, id: i64) -> Result<Option<crate::filedetails::FileDetails>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.library_file_details(id))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
 /// Posts flagged as having only previews of their files.
 #[tauri::command]
 pub async fn preview_posts(core: S<'_>) -> Result<Vec<crate::previews::PreviewPost>> {
