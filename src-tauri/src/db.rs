@@ -281,7 +281,12 @@ impl Db {
                service TEXT NOT NULL, members TEXT NOT NULL,
                sig TEXT NOT NULL, stats TEXT NOT NULL, updated_at INTEGER NOT NULL,
                PRIMARY KEY (service, members)
-             ) WITHOUT ROWID;",
+             ) WITHOUT ROWID;
+             -- The Downloaded page's sorted lists, per filter, with what they
+             -- were built from.
+             CREATE TABLE IF NOT EXISTS library_lists (
+               query TEXT PRIMARY KEY, sig TEXT NOT NULL, list TEXT NOT NULL, saved_at INTEGER NOT NULL
+             );",
         )?;
         if version < 18 {
             // v18: booru tags and links go to Hydrus with the file's own

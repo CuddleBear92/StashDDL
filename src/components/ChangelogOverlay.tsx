@@ -20,9 +20,18 @@ function cmp(a: string, b: string): number {
 /**
  * What each version brought (the releases' notes from GitHub), newest
  * first, with the installed version marked and the newer ones shown as not
- * installed yet. Opened from the version in the sidebar.
+ * installed yet. Opened from the version in the sidebar, and from the update
+ * banner's What's new (`onlyNew`: from the installed version on).
  */
-export function ChangelogOverlay({ current, onClose }: { current: string | undefined; onClose: () => void }) {
+export function ChangelogOverlay({
+  current,
+  onClose,
+  onlyNew: onlyNewAtStart = false,
+}: {
+  current: string | undefined;
+  onClose: () => void;
+  onlyNew?: boolean;
+}) {
   const qc = useQueryClient();
   const q = useInfiniteQuery({
     queryKey: ["changelog"],
@@ -33,7 +42,7 @@ export function ChangelogOverlay({ current, onClose }: { current: string | undef
   });
   // Also look for an update (the sidebar banner offers the install).
   const update = useQuery({ queryKey: ["update"], queryFn: api.checkUpdate, staleTime: 0, refetchOnMount: "always", retry: false });
-  const [onlyNew, setOnlyNew] = useState(false);
+  const [onlyNew, setOnlyNew] = useState(onlyNewAtStart);
   useEffect(() => {
     const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", key);

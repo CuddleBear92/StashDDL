@@ -374,14 +374,69 @@ type GroupStatsCache = HashMap<(String, Vec<(SiteId, String)>), (Vec<MemberSig>,
 /// The Downloaded page's last sorted list: (query, library version, when,
 /// posts).
 type LibraryCand = (SiteId, String, String, String, i64, Option<String>, Option<String>, PostDownloadState);
-static LIBRARY_PAGES: parking_lot::Mutex<Vec<(String, (i64, i64, i64, i64), i64, Vec<LibraryCand>)>> =
+static LIBRARY_PAGES: parking_lot::Mutex<Vec<(String, String, i64, Vec<LibraryCand>)>> =
     parking_lot::Mutex::new(Vec::new());
 /// The same for an order or filter that needs every post in full.
 static LIBRARY_FULL: parking_lot::Mutex<Vec<(String, (i64, i64, i64, i64), i64, Vec<LibraryPost>)>> =
     parking_lot::Mutex::new(Vec::new());
 
+/// A Downloaded list entry as saved in `library_lists`.
+#[derive(Serialize, serde::Deserialize)]
+struct SavedCand(SiteId, String, String, String, i64, Option<String>, Option<String>, SavedState);
+#[derive(Serialize, serde::Deserialize)]
+struct SavedState(String, i64, i64, i64, i64, i64, String, Option<SiteId>, Option<i64>);
+
+impl From<&LibraryCand> for SavedCand {
+    fn from(c: &LibraryCand) -> Self {
+        let s = &c.7;
+        SavedCand(
+            c.0,
+            c.1.clone(),
+            c.2.clone(),
+            c.3.clone(),
+            c.4,
+            c.5.clone(),
+            c.6.clone(),
+            SavedState(s.post_id.clone(), s.total, s.done, s.queued, s.failed, s.lowq, s.state.into(), s.via, s.cover_video),
+        )
+    }
+}
+
+impl From<SavedCand> for LibraryCand {
+    fn from(c: SavedCand) -> Self {
+        let s = c.7;
+        let state = match s.6.as_str() {
+            "complete" => "complete",
+            "lowq" => "lowq",
+            "partial" => "partial",
+            "queued" => "queued",
+            _ => "none",
+        };
+        (
+            c.0,
+            c.1,
+            c.2,
+            c.3,
+            c.4,
+            c.5,
+            c.6,
+            PostDownloadState {
+                post_id: s.0,
+                total: s.1,
+                done: s.2,
+                queued: s.3,
+                failed: s.4,
+                lowq: s.5,
+                state,
+                via: s.7,
+                cover_video: s.8,
+            },
+        )
+    }
+}
+
 /// Keeps `entry` as the newest of at most `max` lists (one per query).
-fn keep_library_list<T>(list: &mut Vec<(String, (i64, i64, i64, i64), i64, T)>, entry: (String, (i64, i64, i64, i64), i64, T), max: usize) {
+fn keep_library_list<V, T>(list: &mut Vec<(String, V, i64, T)>, entry: (String, V, i64, T), max: usize) {
     list.retain(|c| c.0 != entry.0);
     list.push(entry);
     if list.len() > max {
@@ -4949,10 +5004,10 @@ impl Core {
         let full = !words.is_empty()
             || !q.kinds.is_empty()
             || !q.hydrus.is_empty()
-            || matches!(q.sort.as_str(), "published" | "size" | "duration");
-        // Scrolling asks for one page after another: the sorted list is kept
-        // for a minute, and dropped once a download finishes or a file
-        // changes.
+            || matches!(q.sort.as_str(), "size" | "duration");
+        // Scrolling asks for one page after another: a list of posts in full
+        // is kept for a minute, and dropped once a download finishes or a
+        // file changes.
         let version: (i64, i64, i64, i64) = conn.query_row(
             "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(completed_at), 0), COALESCE(SUM(missing_at IS NOT NULL), 0)
              FROM library_files",
@@ -4960,15 +5015,55 @@ impl Core {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         let cache_key = format!("{q:?}");
-        let kept = (!full)
+        // The sorted list (without the posts in full) reads the library's
+        // files and posts and the downloads: kept, also in the database,
+        // until any of them changes.
+        let list_sig = if full {
+            String::new()
+        } else {
+            let lp: (i64, i64, i64) = conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(file_count), 0), COALESCE(MAX(updated_at), 0) FROM library_posts",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let dl: (i64, i64, i64, i64) = conn.query_row(
+                "SELECT COUNT(*), COALESCE(MAX(id), 0),
+                        COALESCE(SUM(status IN ('queued', 'active', 'paused')), 0), COALESCE(SUM(status = 'failed'), 0)
+                 FROM downloads",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            // Sorted by post date: the posts' dates too.
+            let posts: i64 = if q.sort == "published" {
+                conn.query_row("SELECT COALESCE(SUM(gen), 0) FROM posts_gen", [], |r| r.get(0))?
+            } else {
+                0
+            };
+            format!("{version:?} {lp:?} {dl:?} {posts}")
+        };
+        let mut kept = (!full)
             .then(|| {
                 LIBRARY_PAGES
                     .lock()
                     .iter()
-                    .find(|c| c.0 == cache_key && c.1 == version && crate::db::now() - c.2 < 60)
+                    .find(|c| c.0 == cache_key && c.1 == list_sig)
                     .map(|c| c.3.clone())
             })
             .flatten();
+        if kept.is_none() && !full {
+            let saved: Option<String> = conn
+                .query_row(
+                    "SELECT list FROM library_lists WHERE query = ?1 AND sig = ?2",
+                    params![cache_key, list_sig],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(list) = saved.and_then(|l| serde_json::from_str::<Vec<SavedCand>>(&l).ok()) {
+                let list: Vec<LibraryCand> = list.into_iter().map(Into::into).collect();
+                keep_library_list(&mut LIBRARY_PAGES.lock(), (cache_key.clone(), list_sig.clone(), crate::db::now(), list.clone()), 6);
+                kept = Some(list);
+            }
+        }
         if let Some(kept) = full
             .then(|| {
                 LIBRARY_FULL
@@ -5056,13 +5151,45 @@ impl Core {
                 cands.push((site, service, cid, pid, last, title, cname, state));
             }
         if !full {
-            // Newest download first (or by file count).
+            // Newest download first (or by file count, or post date).
+            let mut dates: HashMap<(SiteId, String, String, String), i64> = HashMap::new();
+            if q.sort == "published" {
+                let mut st = conn.prepare_cached(
+                    "SELECT published FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
+                )?;
+                for c in &cands {
+                    let d: i64 = st
+                        .query_row(params![c.0.as_str(), c.1, c.2, c.3], |r| r.get(0))
+                        .optional()?
+                        .unwrap_or(0);
+                    dates.insert((c.0, c.1.clone(), c.2.clone(), c.3.clone()), d);
+                }
+            }
+            let date = |c: &LibraryCand| dates.get(&(c.0, c.1.clone(), c.2.clone(), c.3.clone())).copied().unwrap_or(0);
             cands.sort_by(|a, b| {
-                let o = if q.sort == "files" { a.7.done.cmp(&b.7.done) } else { a.4.cmp(&b.4) };
+                let o = match q.sort.as_str() {
+                    "files" => a.7.done.cmp(&b.7.done),
+                    "published" => date(a).cmp(&date(b)),
+                    _ => a.4.cmp(&b.4),
+                };
                 let o = if q.asc { o } else { o.reverse() };
                 o.then_with(|| b.4.cmp(&a.4))
             });
-            keep_library_list(&mut LIBRARY_PAGES.lock(), (cache_key.clone(), version, crate::db::now(), cands.clone()), 6);
+            keep_library_list(&mut LIBRARY_PAGES.lock(), (cache_key.clone(), list_sig.clone(), crate::db::now(), cands.clone()), 6);
+            let saved: Vec<SavedCand> = cands.iter().map(Into::into).collect();
+            if let Ok(list) = serde_json::to_string(&saved) {
+                conn.execute(
+                    "INSERT INTO library_lists (query, sig, list, saved_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT DO UPDATE SET sig = excluded.sig, list = excluded.list, saved_at = excluded.saved_at",
+                    params![cache_key, list_sig, list, crate::db::now()],
+                )?;
+                // The eight most recently used filters are kept.
+                conn.execute(
+                    "DELETE FROM library_lists WHERE query NOT IN
+                       (SELECT query FROM library_lists ORDER BY saved_at DESC LIMIT 8)",
+                    [],
+                )?;
+            }
         }
         cands
             }
@@ -7954,6 +8081,8 @@ mod user_db_timing {
             if round == 1 {
                 // As after a restart: only what the database kept.
                 core.group_stats_kept.lock().clear();
+                LIBRARY_PAGES.lock().clear();
+                LIBRARY_FULL.lock().clear();
             }
             let t = std::time::Instant::now();
             let n = core.managed_creators().unwrap().len();
