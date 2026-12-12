@@ -1015,7 +1015,18 @@ export function MergedBooruGallery({
   const qc = useQueryClient();
   const { label } = useBoorus();
   const found = rows.filter((r) => r.search && r.count !== 0);
-  const postsKey = ["booruCreatorPosts", service, creatorId, "all", found.map((r) => `${r.booru}=${r.search}`).join(" ")];
+  // Keyed by the searches only: the counts change as pages load, and a
+  // new key would start the list over (and drop the selection).
+  const postsKey = [
+    "booruCreatorPosts",
+    service,
+    creatorId,
+    "all",
+    rows
+      .filter((r) => r.search)
+      .map((r) => `${r.booru}=${r.search}`)
+      .join(" "),
+  ];
   const posts = useInfiniteQuery({
     queryKey: postsKey,
     queryFn: ({ pageParam }) => api.booruCreatorMerged(service, creatorId, pageParam),
@@ -1111,6 +1122,22 @@ export function toldQueued(r: BooruQueued, name: string) {
  * Booru posts as cards (one booru's search, or all of the creator's boorus
  * merged): view, download, blacklist.
  */
+/** Each grid's picked posts, kept if the grid is drawn anew (a refresh). */
+const SELECTIONS = new Map<string, Set<string>>();
+
+function useStickySelection(key: string): [Set<string>, (v: Set<string> | ((s: Set<string>) => Set<string>)) => void] {
+  const [sel, setSel] = useState<Set<string>>(() => SELECTIONS.get(key) ?? new Set());
+  useEffect(() => setSel(SELECTIONS.get(key) ?? new Set()), [key]);
+  const set = (v: Set<string> | ((s: Set<string>) => Set<string>)) =>
+    setSel((cur) => {
+      const next = typeof v === "function" ? v(cur) : v;
+      if (next.size) SELECTIONS.set(key, next);
+      else SELECTIONS.delete(key);
+      return next;
+    });
+  return [sel, set];
+}
+
 export function BooruPostGrid({
   site,
   service,
@@ -1205,7 +1232,7 @@ export function BooruPostGrid({
   const [viewing, setViewing] = useState<number | null>(null);
   // Ctrl-click picks posts, Shift-click picks a run of them.
   const keyOf = (p: BooruListed) => `${p.booru}:${p.id}`;
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useStickySelection(JSON.stringify(postsKey.slice(0, 4)));
   const anchor = useRef<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; posts: BooruListed[] } | null>(null);
   const picked = items.filter((p) => selected.has(keyOf(p)));
