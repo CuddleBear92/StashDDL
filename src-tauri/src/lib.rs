@@ -184,7 +184,7 @@ pub fn run() {
             {
                 let core = core.clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    std::thread::sleep(std::time::Duration::from_secs(2));
                     if let Err(e) = core.managed_creators() {
                         log::warn!("My creators ahead of time: {e}");
                     }

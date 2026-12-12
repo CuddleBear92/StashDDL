@@ -216,8 +216,8 @@ pub struct PostDownloadState {
 }
 
 /// Stats for a followed creator, from the cached post list and the library.
-#[derive(Debug, Clone, Serialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct CreatorStats {
     pub site: String,
     pub service: String,
@@ -348,19 +348,27 @@ pub struct LibraryPost {
     pub booru: Option<crate::boorus::BooruCard>,
 }
 
-/// Each creator's posts change count (stored posts written or dropped),
-/// so kept stats know when to be worked out again.
-static POSTS_CHANGED: std::sync::LazyLock<parking_lot::Mutex<HashMap<(SiteId, String, String), u64>>> = std::sync::LazyLock::new(Default::default);
+/// Counts a change to a creator's stored posts (`posts_gen`), so kept
+/// stats know to be worked out again.
+fn posts_changed(conn: &r2d2_sqlite::rusqlite::Connection, site: &str, service: &str, creator_id: &str) -> r2d2_sqlite::rusqlite::Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO posts_gen (site, service, creator_id, gen) VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT DO UPDATE SET gen = gen + 1",
+    )?
+    .execute(params![site, service, creator_id])?;
+    Ok(())
+}
 
-fn posts_changed(site: SiteId, service: &str, creator_id: &str) {
-    *POSTS_CHANGED.lock().entry((site, service.to_string(), creator_id.to_string())).or_default() += 1;
+/// A group's members as saved in `group_stats`.
+fn group_members_key(members: &[(SiteId, String)]) -> String {
+    serde_json::to_string(&members.iter().map(|(s, id)| (s.as_str(), id.as_str())).collect::<Vec<_>>()).unwrap_or_default()
 }
 
 /// A member's state for kept group stats: its posts change count and
 /// stored posts, its downloaded files (count, newest id, newest download,
 /// missing, bytes), its library posts (count, files, newest) and its creator
 /// record (post count, updated).
-type MemberSig = (u64, i64, [i64; 5], [i64; 3], Option<(Option<i64>, i64)>);
+type MemberSig = (i64, i64, [i64; 5], [i64; 3], Option<(Option<i64>, i64)>);
 type GroupStatsCache = HashMap<(String, Vec<(SiteId, String)>), (Vec<MemberSig>, CreatorStats)>;
 
 /// The Downloaded page's last sorted list: (query, library version, when,
@@ -1360,10 +1368,23 @@ impl Core {
                    data = CASE WHEN excluded.has_detail >= has_detail THEN excluded.data ELSE data END,
                    has_detail = MAX(has_detail, excluded.has_detail)",
             )?;
+            // What creator stats read of a post (date, files' kinds and
+            // sizes): when it changes, the creator's posts_gen goes up.
+            let mut shape = tx.prepare_cached(
+                "SELECT p.published, (SELECT group_concat(ifnull(json_extract(f.value, '$.kind'), '') || ':' ||
+                                                          ifnull(json_extract(f.value, '$.size'), ''), ',')
+                                      FROM json_each(p.data, '$.files') f)
+                 FROM posts p WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
+            )?;
+            let mut changed: HashSet<(SiteId, &str, &str)> = HashSet::new();
             for (p, kept) in posts.iter().zip(&kept) {
                 let p = kept.as_ref().unwrap_or(p);
-                posts_changed(p.site, &p.service, &p.creator_id);
                 crate::mirrors::record(&tx, p)?;
+                let key = params![p.site.as_str(), p.service, p.creator_id, p.id];
+                let mut read_shape = || -> r2d2_sqlite::rusqlite::Result<Option<(i64, Option<String>)>> {
+                    shape.query_row(key, |r| Ok((r.get(0)?, r.get(1)?))).optional()
+                };
+                let before = read_shape()?;
                 st.execute(params![
                     p.site.as_str(),
                     p.service,
@@ -1375,6 +1396,10 @@ impl Core {
                     serde_json::to_string(p)?,
                     now()
                 ])?;
+                let after = read_shape()?;
+                if before != after && changed.insert((p.site, p.service.as_str(), p.creator_id.as_str())) {
+                    posts_changed(&tx, p.site.as_str(), &p.service, &p.creator_id)?;
+                }
             }
         }
         tx.commit()?;
@@ -1785,9 +1810,7 @@ impl Core {
             let mut done = HashSet::new();
             for (site, service, cid, id) in &gone {
                 del.execute(params![site, service, cid, id])?;
-                if let Ok(s) = SiteId::parse(site) {
-                    posts_changed(s, service, cid);
-                }
+                posts_changed(&tx, site, service, cid)?;
                 if done.insert((site.clone(), service.clone(), cid.clone())) {
                     unsync.execute(params![site, service, cid])?;
                 }
@@ -5551,6 +5574,17 @@ impl Core {
             return Ok(st);
         }
         let st = self.group_stats_fresh(&conn, service, members)?;
+        conn.execute(
+            "INSERT INTO group_stats (service, members, sig, stats, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT DO UPDATE SET sig = excluded.sig, stats = excluded.stats, updated_at = excluded.updated_at",
+            params![
+                service,
+                group_members_key(members),
+                serde_json::to_string(&sig).unwrap_or_default(),
+                serde_json::to_string(&st).unwrap_or_default(),
+                crate::db::now()
+            ],
+        )?;
         let mut kept = self.group_stats_kept.lock();
         if kept.len() > 4096 {
             kept.clear();
@@ -5599,17 +5633,16 @@ impl Core {
                         COALESCE(SUM(missing_at IS NOT NULL), 0), COALESCE(SUM(size), 0)
                  FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
             )?;
+            let mut gen = conn.prepare_cached(
+                "SELECT gen FROM posts_gen WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+            )?;
             let mut lposts = conn.prepare_cached(
                 "SELECT COUNT(*), COALESCE(SUM(file_count), 0), COALESCE(MAX(updated_at), 0)
                  FROM library_posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
             )?;
             for (site, creator_id) in members {
                 let key = params![site.as_str(), service, creator_id];
-                let changed = POSTS_CHANGED
-                    .lock()
-                    .get(&(*site, service.to_string(), creator_id.clone()))
-                    .copied()
-                    .unwrap_or(0);
+                let changed: i64 = gen.query_row(key, |r| r.get(0)).optional()?.unwrap_or(0);
                 let n: i64 = posts.query_row(key, |r| r.get(0))?;
                 let f = files.query_row(key, |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?]))?;
                 let l = lposts.query_row(key, |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?]))?;
@@ -5619,12 +5652,31 @@ impl Core {
                 sig.push((changed, n, f, l, c));
             }
         }
-        let kept = self
+        let key = (service.to_string(), members.to_vec());
+        let mut kept = self
             .group_stats_kept
             .lock()
-            .get(&(service.to_string(), members.to_vec()))
+            .get(&key)
             .filter(|(s, _)| *s == sig)
             .map(|(_, st)| st.clone());
+        if kept.is_none() {
+            // Saved by an earlier run.
+            let saved: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT sig, stats FROM group_stats WHERE service = ?1 AND members = ?2",
+                    params![service, group_members_key(members)],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((s, st)) = saved {
+                if serde_json::from_str::<Vec<MemberSig>>(&s).ok().as_ref() == Some(&sig) {
+                    if let Ok(st) = serde_json::from_str::<CreatorStats>(&st) {
+                        self.group_stats_kept.lock().insert(key, (sig.clone(), st.clone()));
+                        kept = Some(st);
+                    }
+                }
+            }
+        }
         Ok((sig, kept))
     }
 
@@ -7158,8 +7210,23 @@ mod favorites_tests {
         // A later listing without any date keeps the one stored.
         let mut bare = mirror_only;
         bare.added = 0;
+        let gen = |core: &Core| -> i64 {
+            core.db.conn().unwrap().query_row("SELECT gen FROM posts_gen", [], |r| r.get(0)).unwrap()
+        };
+        let g = gen(&core);
         core.store_posts(&[bare]).unwrap();
         assert_eq!(order(&core), want);
+        // Nothing the stats read changed: the creator's posts_gen stays.
+        assert_eq!(gen(&core), g);
+        let mut retitled = newer.clone();
+        retitled.title = "Renamed".into();
+        core.store_posts(&[retitled]).unwrap();
+        assert_eq!(gen(&core), g);
+        // A new date (or files, or a new post) counts as a change.
+        let mut redated = newer.clone();
+        redated.published = 1_700_000_500;
+        core.store_posts(&[redated]).unwrap();
+        assert_eq!(gen(&core), g + 1);
         drop(core);
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -7884,6 +7951,10 @@ mod user_db_timing {
         let http = Arc::new(Http::new(db.clone()).unwrap());
         let core = Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(&tmp));
         for round in 0..2 {
+            if round == 1 {
+                // As after a restart: only what the database kept.
+                core.group_stats_kept.lock().clear();
+            }
             let t = std::time::Instant::now();
             let n = core.managed_creators().unwrap().len();
             println!("[{round}] managed_creators: {n} in {:?}", t.elapsed());
