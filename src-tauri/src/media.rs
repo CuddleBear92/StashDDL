@@ -435,8 +435,27 @@ async fn relay_request(
         status.as_u16(),
         status.canonical_reason().unwrap_or("")
     );
+    // A file named without an extension (paheal) may come as
+    // application/octet-stream: the type from the extension in its fragment.
+    let upstream_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if upstream_type.is_empty() || upstream_type.starts_with("application/octet-stream") || upstream_type.starts_with("binary/") {
+        let guessed = match crate::boorus::url_ext(url).as_deref() {
+            Some("mp4" | "m4v") => Some("video/mp4"),
+            Some("webm") => Some("video/webm"),
+            Some("mov") => Some("video/quicktime"),
+            Some("jpg" | "jpeg") => Some("image/jpeg"),
+            Some("png") => Some("image/png"),
+            Some("gif") => Some("image/gif"),
+            Some("webp") => Some("image/webp"),
+            _ => None,
+        };
+        if let Some(t) = guessed.or((!upstream_type.is_empty()).then_some(upstream_type)) {
+            headers.push_str(&format!("content-type: {t}\r\n"));
+        }
+    } else {
+        headers.push_str(&format!("content-type: {upstream_type}\r\n"));
+    }
     for name in [
-        "content-type",
         "content-length",
         "content-range",
         "accept-ranges",

@@ -376,6 +376,7 @@
         "paheal.net"
       ],
       "paceMs": 2000,
+      "smallThumbs": true,
       "keyHelp": "Log in to search as your account. Only the session is kept, not the password."
     },
     {

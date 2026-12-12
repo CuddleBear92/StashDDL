@@ -977,11 +977,15 @@ fn paheal_post(b: Booru, id: String, href: &str, tags: Vec<String>, width: Optio
     let name = file.split('?').next().unwrap_or(&file).rsplit('/').next().unwrap_or("");
     let md5 = name.split('.').next().unwrap_or("").to_ascii_lowercase();
     let md5 = (md5.len() == 32 && md5.chars().all(|c| c.is_ascii_hexdigit())).then_some(md5);
+    // No samples on paheal: "Larger thumbnails" shows the picture itself
+    // (not a video's).
+    let video = ext.as_deref().is_some_and(|e| matches!(e, "mp4" | "webm" | "mkv" | "mov" | "m4v" | "swf"));
     // The extension, where the name has none, in the fragment.
     let file_url = match ext {
         Some(e) if !name.contains('.') => format!("{file}#.{e}"),
         _ => file,
     };
+    let sample_url = (!video).then(|| file_url.clone());
     BooruPost {
         page_file: false,
         booru: b,
@@ -995,7 +999,7 @@ fn paheal_post(b: Booru, id: String, href: &str, tags: Vec<String>, width: Optio
         width,
         height,
         via_hydrus: false,
-        sample_url: None,
+        sample_url,
         hidden: None,
         created: None,
     }
@@ -4504,6 +4508,8 @@ mod tests {
         assert_eq!(posts[0].height, Some(1365));
         assert_eq!(posts[0].tags, vec!["bna v5", "ellis hudson", "overlook"]);
         assert_eq!(url_ext(posts[1].file_url.as_deref().unwrap()).as_deref(), Some("mp4"));
+        assert_eq!(posts[0].sample_url, posts[0].file_url);
+        assert_eq!(posts[1].sample_url, None);
         assert_eq!(posts[1].width, Some(1280));
         assert_eq!(url_ext("https://x.net/a/b.jpg?x=1").as_deref(), Some("jpg"));
         assert_eq!(url_ext("https://x.net/a/b"), None);

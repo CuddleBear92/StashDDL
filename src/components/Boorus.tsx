@@ -875,7 +875,12 @@ export function BooruLibraryCard({
   );
 }
 
-const fileName = (url: string) => decodeURIComponent(url.split(/[?#]/)[0].split("/").pop() ?? "");
+// A file named without an extension (paheal) carries it in the fragment ("#.mp4").
+const fileName = (url: string) => {
+  const name = decodeURIComponent(url.split(/[?#]/)[0].split("/").pop() ?? "");
+  const frag = /#\.([a-z0-9]{1,5})$/i.exec(url)?.[1];
+  return frag && !name.includes(".") ? `${name}.${frag}` : name;
+};
 
 /** The creator's posts on a booru, loaded from it page by page: in place of
  * the creator page's posts. */
