@@ -57,7 +57,7 @@ function LinkOpener() {
  * Ctrl+C with nothing selected copies the open post's or creator's link on
  * its site; Ctrl+V outside text fields opens a pasted link (a post or
  * creator on one of the sites, or on Patreon, Fanbox, OnlyFans and the
- * other services) in the app.
+ * other services; a booru post or search) in the app.
  */
 function ClipboardLinks() {
   const navigate = useNavigate();
@@ -82,6 +82,11 @@ function ClipboardLinks() {
       e.preventDefault();
       notify("Opening the pasted link…");
       try {
+        const b = await api.booruLink(url);
+        if (b) {
+          navigate(`/boorus?${new URLSearchParams({ q: b[1], booru: b[0] })}`);
+          return;
+        }
         const t = await api.openLink(url, isSiteId(site) ? site : null);
         if (!t) {
           notify("No post or creator found for that link on the active sites", "err");

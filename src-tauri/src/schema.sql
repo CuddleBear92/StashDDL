@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS posts (
     PRIMARY KEY (site, service, creator_id, id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS posts_by_creator ON posts (site, service, creator_id, published DESC);
+-- A pasted platform link: the post by its id, whatever the creator.
+CREATE INDEX IF NOT EXISTS posts_by_id ON posts (service, id);
 
 -- When a creator's whole post list was last read into `posts`, and the
 -- creator's "updated" time then. While that time hasn't changed, the stored

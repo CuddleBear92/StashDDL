@@ -2180,6 +2180,57 @@ fn name_guesses(names: &[String]) -> Vec<String> {
 }
 
 /// A page of a booru's search, and where the next one starts.
+/// A pasted booru link: the booru, and the search that shows it (the tags
+/// of a search page, or `id:<post>` for a post page).
+pub fn parse_link(url: &str) -> Option<(Booru, String)> {
+    let b = Booru::for_url(url)?;
+    let rest = url.trim().split_once("://")?.1;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let query = query.split('#').next().unwrap_or("");
+    let segs: Vec<&str> = path.split('#').next().unwrap_or("").split('/').skip(1).filter(|s| !s.is_empty()).collect();
+    let decode = |s: &str| {
+        urlencoding::decode(&s.replace('+', " ")).map(|x| x.into_owned()).unwrap_or_else(|_| s.to_string())
+    };
+    let param = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')).map(decode);
+    // booru.org boards: booru.org/<name>/index.php…
+    let segs: Vec<&str> = if b.family() == Family::Gelbooru01 && segs.first().is_some_and(|s| *s != "index.php") && b.host() == "booru.org" {
+        segs[1..].to_vec()
+    } else if b.family() == Family::Sankaku && segs.first().is_some_and(|s| s.len() == 2) {
+        // Sankaku's language prefix: /en/posts/<id>.
+        segs[1..].to_vec()
+    } else {
+        segs
+    };
+    let seg = |i: usize| segs.get(i).copied().unwrap_or("");
+    let id_ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric());
+    let post = |id: &str| id_ok(id).then(|| (b, format!("id:{id}")));
+    let tags = |t: Option<String>| t.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).map(|t| (b, t));
+    match b.family() {
+        Family::Gelbooru | Family::Gelbooru01 => match param("s").as_deref() {
+            Some("view") => post(&param("id")?),
+            Some("list") => tags(param("tags")),
+            _ => None,
+        },
+        Family::Rule34us => match param("r").as_deref() {
+            Some("posts/view") => post(&param("id")?),
+            Some("posts/index") => tags(param("q")),
+            _ => None,
+        },
+        Family::Shimmie => match (seg(0), seg(1)) {
+            ("post", "view") => post(seg(2)),
+            ("post", "list") if !seg(2).is_empty() && segs.len() >= 3 => tags(Some(decode(seg(2)))),
+            _ => None,
+        },
+        // /posts/<id>, /post/show/<id>, /posts?tags=…, /post?tags=…, /?tags=…
+        _ => match (seg(0), seg(1)) {
+            ("posts" | "post", "show") => post(seg(2)),
+            ("posts" | "post", id) if !id.is_empty() => post(id),
+            ("posts" | "post" | "", "") => tags(param("tags")),
+            _ => None,
+        },
+    }
+}
+
 pub async fn search_posts(
     http: &crate::http::Http,
     b: Booru,
@@ -2188,6 +2239,19 @@ pub async fn search_posts(
     cursor: Option<&str>,
 ) -> Result<(Vec<BooruPost>, Option<String>)> {
     let base = b.api_base();
+    // One post by its id (a pasted post link), where the search can't say it.
+    if let Some(id) = search.trim().strip_prefix("id:").filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_alphanumeric())) {
+        match b.family() {
+            Family::Sankaku | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01 => {
+                if cursor.is_some() {
+                    return Ok((Vec::new(), None));
+                }
+                return Ok((full_post(http, b, acct, id).await?.into_iter().collect(), None));
+            }
+            Family::Shimmie => return Box::pin(search_posts(http, b, acct, &format!("id={id}"), cursor)).await,
+            _ => {}
+        }
+    }
     if b.family() == Family::Rule34us {
         // Deep pages by post id ("id:<N" after the search), as gallery-dl.
         let q = match cursor {
@@ -4487,6 +4551,25 @@ mod tests {
         let p = booru_file_path("/dl", "ABcd0123", "png");
         assert_eq!(p, std::path::Path::new("/dl/Boorus/fab/abcd0123.png"));
         assert!(is_booru_post("booru-danbooru-5") && !is_booru_post("12345"));
+        let l = |u: &str| parse_link(u).map(|(b, q)| (b.key().to_string(), q));
+        let is = |k: &str, q: &str| Some((k.to_string(), q.to_string()));
+        assert_eq!(l("https://danbooru.donmai.us/posts/123?q=x"), is("danbooru", "id:123"));
+        assert_eq!(l("https://danbooru.donmai.us/posts?tags=fugtrup+rating%3Ae"), is("danbooru", "fugtrup rating:e"));
+        assert_eq!(l("https://gelbooru.com/index.php?page=post&s=view&id=55"), is("gelbooru", "id:55"));
+        assert_eq!(l("https://gelbooru.com/index.php?page=post&s=list&tags=fugtrup"), is("gelbooru", "fugtrup"));
+        assert_eq!(l("https://rule34.xxx/index.php?page=post&s=view&id=7"), is("rule34", "id:7"));
+        assert_eq!(l("https://e621.net/posts/9"), is("e621", "id:9"));
+        assert_eq!(l("https://yande.re/post/show/4"), is("yandere", "id:4"));
+        assert_eq!(l("https://yande.re/post?tags=a_b"), is("yandere", "a_b"));
+        assert_eq!(l("https://rule34.us/index.php?r=posts/view&id=3"), is("rule34us", "id:3"));
+        assert_eq!(l("https://rule34.us/index.php?r=posts/index&q=fugtrup"), is("rule34us", "fugtrup"));
+        assert_eq!(l("https://rule34hentai.net/post/view/12"), is("rule34hentai", "id:12"));
+        assert_eq!(l("https://rule34hentai.net/post/list/fugtrup/1"), is("rule34hentai", "fugtrup"));
+        assert_eq!(l("https://rule34.xyz/post/321"), is("rule34xyz", "id:321"));
+        assert_eq!(l("https://chan.sankakucomplex.com/en/posts/aB3x"), is("sankaku", "id:aB3x"));
+        assert_eq!(l("https://chan.sankakucomplex.com/?tags=fugtrup"), is("sankaku", "fugtrup"));
+        assert_eq!(l("https://danbooru.donmai.us/wiki_pages/x"), None);
+        assert_eq!(l("https://example.com/posts/1"), None);
         assert_eq!(crate::sources::source_of("https://cdn.donmai.us/x.jpg", "kemono"), "booru-danbooru");
     }
 

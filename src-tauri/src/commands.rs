@@ -1888,6 +1888,12 @@ pub async fn dismiss_gif_suggestion(core: S<'_>, site_id: String, service: Strin
     blocking(core, move |c| c.dismiss_gif_suggestion(s, &service, &creator_id)).await
 }
 
+/// A pasted booru link: the booru and the search that shows it.
+#[tauri::command]
+pub fn booru_link(url: String) -> Option<(String, String)> {
+    crate::boorus::parse_link(&url).map(|(b, q)| (b.key().to_string(), q))
+}
+
 /// Where a pasted URL leads: a post or creator on one of the sites.
 #[tauri::command]
 pub async fn open_link(

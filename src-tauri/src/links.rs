@@ -128,8 +128,34 @@ pub fn parse(url: &str, configured: &dyn Fn(SiteId) -> String) -> Option<SourceR
             platform("subscribestar", trailing_digits(seg(1))?)
         }
         "boosty.to" if seg(1) == "posts" && !seg(2).is_empty() => platform("boosty", seg(2).into()),
+        // <creator>.gumroad.com/l/<product>, gumroad.com/l/<product>
+        h if (h == "gumroad.com" || h.ends_with(".gumroad.com")) && seg(0) == "l" && !seg(1).is_empty() => {
+            platform("gumroad", seg(1).into())
+        }
+        // dlsite.com/…/work/=/product_id/RJ123456.html
+        h if h.ends_with("dlsite.com") => {
+            let i = segs.iter().position(|s| s == "product_id")?;
+            platform("dlsite", segs.get(i + 1)?.trim_end_matches(".html").into())
+        }
+        "afdian.com" | "afdian.net" | "ifdian.net" if seg(0) == "p" && !seg(1).is_empty() => {
+            platform("afdian", seg(1).into())
+        }
         _ => None,
     }
+}
+
+/// The creator a platform post link names besides the post, when it does
+/// (patreon.com/<vanity>/posts/…, onlyfans.com/<post>/<username>,
+/// <creator>.fanbox.cc/posts/…, boosty.to/<creator>/posts/…).
+pub fn post_link_creator(url: &str, configured: &dyn Fn(SiteId) -> String) -> Option<CreatorRef> {
+    let (host, segs) = split_url(url)?;
+    if host == "onlyfans.com" && segs.len() >= 2 && segs[0].chars().all(|c| c.is_ascii_digit()) {
+        return Some(CreatorRef::Platform { service: "onlyfans".into(), id: Some(segs[1].clone()), name: None });
+    }
+    if host == "patreon.com" && segs.first().is_some_and(|s| s == "posts") {
+        return None;
+    }
+    parse_creator(url, configured)
 }
 
 /// A creator a URL points at, before looking them up.
@@ -257,6 +283,10 @@ impl crate::core::Core {
                 }))
             }
             Some(SourceRef::Platform { service, post_id }) => {
+                // Stored already (no request).
+                if let Some(t) = self.stored_post_target(&service, &post_id, &order)? {
+                    return Ok(Some(t));
+                }
                 for site in order.iter().copied() {
                     if !site.has_post_lookup() || !site.services().contains(&service.as_str()) {
                         continue;
@@ -265,7 +295,24 @@ impl crate::core::Core {
                         return Ok(Some(OpenTarget { site, service, creator_id: cid, post_id: Some(post_id) }));
                     }
                 }
-                return Ok(None);
+                // The sites without a lookup by post (Pawchive, cum.st), or
+                // one that doesn't have it: the creator the link names, and
+                // the post on their page there, else their page.
+                let Some(CreatorRef::Platform { service: cs, id, name }) = post_link_creator(url, &host) else {
+                    return Ok(None);
+                };
+                if cs != service {
+                    return Ok(None);
+                }
+                let mut page = None;
+                for site in order.iter().copied() {
+                    let Some(t) = self.find_platform_creator(&service, &id, &name, &[site]).await? else { continue };
+                    if self.post(t.site, &service, &t.creator_id, &post_id).await.is_ok() {
+                        return Ok(Some(OpenTarget { post_id: Some(post_id), ..t }));
+                    }
+                    page.get_or_insert(t);
+                }
+                return Ok(page);
             }
             None => {}
         }
@@ -276,7 +323,35 @@ impl crate::core::Core {
             Some(CreatorRef::Platform { service, id, name }) => (service, id, name),
             None => return Ok(None),
         };
-        for site in order {
+        self.find_platform_creator(&service, &id, &name, &order).await
+    }
+
+    /// A stored post with this platform post id, on the first site of
+    /// `order` that has it.
+    fn stored_post_target(&self, service: &str, post_id: &str, order: &[SiteId]) -> crate::error::Result<Option<OpenTarget>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached("SELECT site, creator_id FROM posts WHERE service = ?1 AND id = ?2")?;
+        let found: Vec<(String, String)> = st
+            .query_map([service, post_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .flatten()
+            .collect();
+        Ok(order.iter().find_map(|s| {
+            let (_, cid) = found.iter().find(|(x, _)| x == s.as_str())?;
+            Some(OpenTarget { site: *s, service: service.into(), creator_id: cid.clone(), post_id: Some(post_id.into()) })
+        }))
+    }
+
+    /// A platform creator (by id or handle) on the first site of `order`
+    /// that has them.
+    async fn find_platform_creator(
+        self: &std::sync::Arc<Self>,
+        service: &str,
+        id: &Option<String>,
+        name: &Option<String>,
+        order: &[SiteId],
+    ) -> crate::error::Result<Option<OpenTarget>> {
+        let service = service.to_string();
+        for site in order.iter().copied() {
             if !site.services().contains(&service.as_str()) {
                 continue;
             }
@@ -368,6 +443,20 @@ mod tests {
             platform("onlyfans", "2644205705")
         );
         assert_eq!(p("https://fansly.com/post/555"), platform("fansly", "555"));
+        assert_eq!(p("https://www.patreon.com/fugtrup/posts/animation-misty-169915478"), platform("patreon", "169915478"));
+        assert_eq!(p("https://subscribestar.adult/posts/2063431"), platform("subscribestar", "2063431"));
+        assert_eq!(p("https://someone.gumroad.com/l/abcde"), platform("gumroad", "abcde"));
+        assert_eq!(p("https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html"), platform("dlsite", "RJ01234567"));
+        assert_eq!(p("https://afdian.com/p/0a1b2c"), platform("afdian", "0a1b2c"));
+        assert_eq!(p("https://boosty.to/someone/posts/1f2e-3d"), platform("boosty", "1f2e-3d"));
+        let c = |u: &str| post_link_creator(u, &hosts);
+        let plat = |svc: &str, id: Option<&str>, name: Option<&str>| {
+            Some(CreatorRef::Platform { service: svc.into(), id: id.map(Into::into), name: name.map(Into::into) })
+        };
+        assert_eq!(c("https://www.patreon.com/fugtrup/posts/animation-misty-169915478"), plat("patreon", None, Some("fugtrup")));
+        assert_eq!(c("https://onlyfans.com/2644205705/may_sweetshot"), plat("onlyfans", Some("may_sweetshot"), None));
+        assert_eq!(c("https://abc.fanbox.cc/posts/1"), plat("fanbox", None, Some("abc")));
+        assert_eq!(c("https://www.patreon.com/posts/x-1"), None);
         assert_eq!(p("https://www.patreon.com/dmitrys"), None);
         assert_eq!(p("https://onlyfans.com/may_sweetshot"), None);
         assert_eq!(p("https://example.com/posts/1"), None);

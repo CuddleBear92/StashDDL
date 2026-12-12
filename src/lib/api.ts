@@ -1850,6 +1850,7 @@ export const api = {
   findAccounts: (query: string) => invoke<LinkedAccount[]>("find_accounts", { query }),
   /** A platform's small icon (URL). */
   serviceIcon: (service: string) => invoke<string>("service_icon", { service }),
+  booruLink: (url: string) => invoke<[BooruKey, string] | null>("booru_link", { url }),
   resolveLinks: (siteId: SiteId, creatorId: string, urls: string[]) =>
     invoke<{ url: string; target: { site: SiteId; service: string; creatorId: string; postId: string } | null }[]>(
       "resolve_links",
