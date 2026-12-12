@@ -265,7 +265,9 @@ impl Db {
         add_column_if_missing(&conn, "booru_blocked", "md5")?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS booru_blocked_md5 ON booru_blocked (md5);
-             CREATE INDEX IF NOT EXISTS downloads_md5 ON downloads (md5);",
+             CREATE INDEX IF NOT EXISTS downloads_md5 ON downloads (md5);
+             -- Files found by their SHA-256 (booru posts, the rings, Hydrus).
+             CREATE INDEX IF NOT EXISTS library_files_sha256 ON library_files (sha256);",
         )?;
         if version < 18 {
             // v18: booru tags and links go to Hydrus with the file's own

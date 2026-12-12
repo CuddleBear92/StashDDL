@@ -180,6 +180,16 @@ pub fn run() {
             // (app closed, updated or crashed): carry on.
             tauri::async_runtime::spawn(relayout::resume_pending(core.clone()));
             core.check_version_suggestions_later();
+            // My creators' stats worked out ahead, so the page opens fast.
+            {
+                let core = core.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    if let Err(e) = core.managed_creators() {
+                        log::warn!("My creators ahead of time: {e}");
+                    }
+                });
+            }
             // Creator lists loaded page by page (cum.st): checked now and
             // then, each run decides whether it's due.
             {
