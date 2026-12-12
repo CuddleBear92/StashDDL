@@ -1157,7 +1157,12 @@ export function BooruPostGrid({
       if (!r.queued) ps.forEach((p) => patch(p, { queued: false }));
       const boorus = new Set(ps.map((p) => p.booru));
       toldQueued(r, boorus.size === 1 ? label(ps[0].booru) : "the boorus");
-      setSelected(new Set());
+      // Only these leave the selection: posts picked meanwhile stay picked.
+      setSelected((sel) => {
+        const next = new Set(sel);
+        ps.forEach((p) => next.delete(`${p.booru}:${p.id}`));
+        return next;
+      });
     },
     onError: (e, ps) => {
       ps.forEach((p) => patch(p, { queued: false }));
