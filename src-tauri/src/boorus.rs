@@ -538,6 +538,10 @@ pub struct BooruPost {
     /// numbers (Sankaku): what orders its posts. Not stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<i64>,
+    /// The file's type ("video/mp4") where the list leaves the file out and
+    /// it's fetched when wanted (Idol Complex). Not stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_type: Option<String>,
     /// The API left the file out, but the post's page shows a smaller copy
     /// (Danbooru's deleted and pending posts): its thumbnail is read there.
     /// The original isn't on the page, so these aren't downloaded.
@@ -654,6 +658,7 @@ fn parse_danbooru(b: Booru, v: &Value) -> Option<BooruPost> {
             && p.get("is_banned").and_then(Value::as_bool) != Some(true)
             && (p.get("is_deleted").and_then(Value::as_bool) == Some(true) || p.get("is_pending").and_then(Value::as_bool) == Some(true))
             && p.pointer("/media_asset/is_public").and_then(Value::as_bool) != Some(false),
+        file_type: None,
     })
 }
 
@@ -726,6 +731,7 @@ fn parse_gelbooru(b: Booru, v: &Value, kinds: &Kinds, map: &NsMap) -> Option<Boo
         }),
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -802,6 +808,7 @@ fn parse_e621(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
             .or_else(|| files.and_then(|f| f.get("sample")).and_then(|x| text(x, "jpg"))),
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -829,6 +836,7 @@ fn parse_moebooru(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
         sample_url: text(p, "sample_url"),
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -907,6 +915,7 @@ fn shimmie_view(b: Booru, html: &str) -> Option<BooruPost> {
         sample_url: None,
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -1002,6 +1011,7 @@ fn paheal_post(b: Booru, id: String, href: &str, tags: Vec<String>, width: Optio
         sample_url,
         hidden: None,
         created: None,
+        file_type: None,
     }
 }
 
@@ -1085,6 +1095,7 @@ fn shimmie_list(b: Booru, html: &str) -> Vec<BooruPost> {
             sample_url: None,
             hidden: None,
             created: None,
+            file_type: None,
         });
     }
     out
@@ -1196,6 +1207,7 @@ fn parse_r34us_list(b: Booru, html: &str) -> Vec<BooruPost> {
                 sample_url: None,
                 hidden: None,
                 created: None,
+                file_type: None,
             }
         })
         .collect()
@@ -1240,6 +1252,7 @@ fn parse_r34us_view(b: Booru, id: &str, html: &str) -> Option<BooruPost> {
         sample_url: None,
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -1280,6 +1293,7 @@ fn parse_g01_list(b: Booru, html: &str) -> Vec<BooruPost> {
                 sample_url: None,
                 hidden: None,
                 created: None,
+                file_type: None,
             }
         })
         .collect()
@@ -1336,6 +1350,7 @@ fn parse_g01_view(b: Booru, id: &str, html: &str) -> Option<BooruPost> {
         sample_url: None,
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -1393,6 +1408,7 @@ fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
         sample_url: Some(thumb),
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -1415,12 +1431,18 @@ fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
         tags.push(r);
     }
     let file_url = text(p, "file_url");
+    let active = text(p, "status").as_deref().unwrap_or("active") == "active";
+    // Idol Complex's lists (December 2026) leave the file out altogether:
+    // it's asked for one post at a time (/posts/{id}/fu), when wanted.
+    let fetched_apart = p.get("file_url").is_none() && active;
     let hidden = match file_url {
         Some(_) => None,
+        None if fetched_apart => None,
         // Guests don't get the files of posts flagged contentious_content.
-        None if text(p, "status").as_deref().unwrap_or("active") == "active" => Some("level".to_string()),
+        None if active => Some("level".to_string()),
         None => Some("deleted".to_string()),
     };
+    let file_type = fetched_apart.then(|| text(p, "file_type")).flatten();
     Some(BooruPost {
         page_file: false,
         booru: b,
@@ -1437,6 +1459,7 @@ fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
         sample_url: text(p, "sample_url"),
         hidden,
         created: p.pointer("/created_at/s").and_then(Value::as_i64),
+        file_type,
     })
 }
 
@@ -1444,7 +1467,20 @@ fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
 async fn sankaku_one(http: &crate::http::Http, b: Booru, acct: &BooruAccount, tag: String) -> Result<Option<BooruPost>> {
     let q = [("lang", "en".to_string()), ("page", "1".to_string()), ("limit", "1".to_string()), ("tags", tag)];
     let v = get(http, b, acct, &format!("{}/v2/posts", b.api_base()), &q).await?;
-    Ok(v.as_array().and_then(|a| a.first()).and_then(|p| parse_sankaku(b, p)))
+    let Some(mut post) = v.as_array().and_then(|a| a.first()).and_then(|p| parse_sankaku(b, p)) else { return Ok(None) };
+    if post.file_url.is_none() && post.hidden.is_none() {
+        // The file, asked for apart (Idol Complex): {data: {file_url, sample_url}}.
+        let v = get(http, b, acct, &format!("{}/posts/{}/fu", b.api_base(), post.id), &[("lang", "en".to_string())]).await?;
+        let d = v.get("data").unwrap_or(&v);
+        post.file_url = text(d, "file_url").or_else(|| text(d, "fallback_url"));
+        if post.sample_url.is_none() {
+            post.sample_url = text(d, "sample_url");
+        }
+        if post.file_url.is_none() {
+            post.hidden = Some("level".to_string());
+        }
+    }
+    Ok(Some(post))
 }
 
 /// Sankaku: a tag, as the first post of its search lists it (with its kind
@@ -3224,6 +3260,7 @@ pub(crate) fn posts_by_hash(conn: &r2d2_sqlite::rusqlite::Connection, md5: Optio
             created: None,
             preview_url: row.10,
             sample_url: row.11,
+            file_type: None,
         });
     }
     posts.sort_by_key(|p| Booru::all().iter().position(|b| *b == p.booru));
@@ -4177,6 +4214,7 @@ impl Core {
                 sample_url: None,
                 hidden: None,
                 created: None,
+                file_type: None,
             };
             save_post(&self.db.conn()?, &p, sha256)?;
             if let Some(m) = md5 {
@@ -4493,6 +4531,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn sankaku_file_fetched_apart() {
+        // Idol Complex's list (December 2026): no file_url key at all.
+        let r = b("idolcomplex");
+        let p = json!({"id": "9krZVY1Drg8", "status": "active", "file_type": "video/mp4",
+            "preview_url": "https://iv.sankakucomplex.com/data/preview/03/81/x.avif", "is_premium": false});
+        let post = parse_sankaku(r, &p).unwrap();
+        assert_eq!(post.file_url, None);
+        assert_eq!(post.hidden, None);
+        assert_eq!(post.file_type.as_deref(), Some("video/mp4"));
+        // Sankaku's own: file_url null for guests is still hidden.
+        let p = json!({"id": "abc", "status": "active", "file_url": null});
+        let post = parse_sankaku(b("sankaku"), &p).unwrap();
+        assert_eq!(post.hidden.as_deref(), Some("level"));
+        assert_eq!(post.file_type, None);
+    }
+
+    #[test]
     fn paheal_pages() {
         // Markup from rule34.paheal.net (December 2026).
         let r = b("paheal");
@@ -4593,6 +4648,7 @@ mod tests {
             sample_url: None,
             hidden: None,
             created: None,
+            file_type: None,
         };
         assert_eq!(parse_queue_post_id(&queue_post_id(&p)), Some((x, "4242".to_string())));
         assert_eq!(parse_queue_post_id("12345"), None);
@@ -4674,6 +4730,7 @@ mod tests {
                 sample_url: None,
                 hidden: None,
                 created: None,
+                file_type: None,
             },
             downloaded: false,
             library_id: None,

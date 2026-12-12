@@ -263,6 +263,20 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
             }
             continue;
         }
+        // /<token>/f/<booru>/<post id>: a booru file its list left out
+        // (Idol Complex), asked for when played.
+        if ok_token && first == Some("f") {
+            let key = segs.next().unwrap_or("").to_string();
+            let id = segs.next().unwrap_or("").split('?').next().unwrap_or("").to_string();
+            match booru_file_url(&core, &key, &id).await {
+                Some(url) => relay(&core, &url, &req, head, &mut w).await?,
+                None => simple(&mut w, "404 Not Found", "").await?,
+            }
+            if req.close {
+                break;
+            }
+            continue;
+        }
         let dest = match (ok_token, first) {
             // /<token>/x/<archive id>/<path>: a file extracted from an archive.
             (true, Some("x")) => {
@@ -396,6 +410,29 @@ async fn sniff_image(file: &mut tokio::fs::File) -> &'static str {
         [b'G', b'I', b'F', ..] => "image/gif",
         _ => "image/jpeg",
     }
+}
+
+/// A booru post's file URL, read from the booru once and kept a while (a
+/// video asks again for every seek; the booru's links expire).
+async fn booru_file_url(core: &Core, key: &str, id: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+    static SEEN: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, (Instant, String)>>> =
+        std::sync::LazyLock::new(Default::default);
+    let k = format!("{key}/{id}");
+    if let Some((at, url)) = SEEN.lock().get(&k) {
+        if at.elapsed() < Duration::from_secs(20 * 60) {
+            return Some(url.clone());
+        }
+    }
+    let b = crate::boorus::Booru::all().iter().copied().find(|b| b.key() == key)?;
+    let acct = core.settings().boorus.account(b);
+    let post = crate::boorus::full_post(&core.http, b, &acct, id).await.ok().flatten()?;
+    let url = post.file_url?;
+    let mut seen = SEEN.lock();
+    seen.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(20 * 60));
+    seen.insert(k, (Instant::now(), url.clone()));
+    Some(url)
 }
 
 /// Pass a remote file on to the webview, Range and all.

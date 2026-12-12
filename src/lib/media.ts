@@ -32,6 +32,11 @@ export function relayed(url: string): string {
   return `${mediaBases[0]}/r/${encodeURIComponent(url)}`;
 }
 
+/** A booru file its list left out, fetched from the booru when played. */
+export function booruFileSrc(booru: string, postId: string): string {
+  return `${mediaBases[0]}/f/${encodeURIComponent(booru)}/${encodeURIComponent(postId)}`;
+}
+
 /** Fetch the local playback server's addresses; call once before rendering. */
 export async function initMediaBase(): Promise<void> {
   try {

@@ -192,6 +192,8 @@ export interface BooruPost {
   hidden?: "banned" | "deleted" | "pending" | "level";
   /** The API left the file out but the post's page shows a smaller copy (deleted or pending): its thumbnail. */
   pageFile?: boolean;
+  /** The list left the file out; it's fetched when wanted (Idol Complex): its type, e.g. "video/mp4". */
+  fileType?: string | null;
 }
 
 /** A creator on a booru: the search for their posts and how many it finds. */

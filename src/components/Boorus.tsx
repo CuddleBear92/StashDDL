@@ -23,7 +23,7 @@ import {
   type SitePostRef,
   type SiteId,
 } from "../lib/api";
-import { cached, kindFromName, localSrc, relayed, thumbSrc } from "../lib/media";
+import { booruFileSrc, cached, kindFromName, localSrc, relayed, thumbSrc } from "../lib/media";
 import { notify } from "./Toasts";
 import { Thumb } from "./Thumb";
 import { BooruPostTags, BooruTagListEditor } from "./BooruTags";
@@ -1117,6 +1117,8 @@ export function MergedBooruGallery({
 /** Boorus whose search results have no file link: the file is read from the
  * post page when it downloads. */
 const PAGE_FILE_BOORUS = { has: (k: string) => k === "rule34us" || k.startsWith("borg-") };
+/** A file the list left out but the booru gives when asked (Idol Complex). */
+const fetchedApart = (p: BooruPost) => !p.fileUrl && !p.hidden && !!p.fileType;
 
 /** Whether a listed booru post can be queued for download. */
 /** The thumbnail of a post whose list left its file out (deleted or
@@ -1127,7 +1129,7 @@ function PagePostThumb({ booru, id }: { booru: BooruKey; id: string }) {
 }
 
 export function canQueueBooru(p: BooruListed) {
-  return !p.downloaded && !p.queued && !p.blocked && !p.tagBlocked && (!!p.fileUrl || (!p.hidden && PAGE_FILE_BOORUS.has(p.booru)));
+  return !p.downloaded && !p.queued && !p.blocked && !p.tagBlocked && (!!p.fileUrl || (!p.hidden && (PAGE_FILE_BOORUS.has(p.booru) || !!p.fileType)));
 }
 
 /** What queueing booru posts did, as a message. */
@@ -1242,14 +1244,14 @@ export function BooruPostGrid({
   }
   // The viewer shows the posts whose file is downloaded (from disk) or
   // that the booru lets us see.
-  const viewable = items.filter((p) => p.libraryId != null || p.fileUrl);
+  const viewable = items.filter((p) => p.libraryId != null || p.fileUrl || fetchedApart(p));
   const viewerItems: ViewerItem[] = viewable.map((p) => {
     const file = p.fileUrl ? fileName(p.fileUrl) : "";
     return {
-      src: p.libraryId != null ? localSrc(p.libraryId) : relayed(p.fileUrl!),
+      src: p.libraryId != null ? localSrc(p.libraryId) : p.fileUrl ? relayed(p.fileUrl) : booruFileSrc(p.booru, p.id),
       name: file || `${label(p.booru)} ${p.id}`,
       link: { label: `${label(p.booru)} #${p.id}`, url: p.url },
-      kind: file ? kindFromName(file) : "image",
+      kind: file ? kindFromName(file) : p.fileType?.startsWith("video/") ? "video" : "image",
       hashes: { libraryId: p.libraryId, md5: p.md5 },
       booru: {
         label: label(p.booru),
@@ -1313,7 +1315,7 @@ export function BooruPostGrid({
       <div className="grid posts">
         {items.map((p, i) => {
           const at = viewable.indexOf(p);
-          const video = p.fileUrl ? kindFromName(fileName(p.fileUrl)) === "video" : false;
+          const video = p.fileUrl ? kindFromName(fileName(p.fileUrl)) === "video" : !!p.fileType?.startsWith("video/");
           return (
             <div
               key={p.id}
@@ -1327,7 +1329,7 @@ export function BooruPostGrid({
               <button
                 type="button"
                 className="post-cover"
-                title={at >= 0 || (!p.hidden && PAGE_FILE_BOORUS.has(p.booru)) ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
+                title={at >= 0 || (!p.hidden && (PAGE_FILE_BOORUS.has(p.booru) || !!p.fileType)) ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
                 onClick={(e) => {
                   if (e.ctrlKey || e.metaKey || e.shiftKey) {
                     e.preventDefault();
@@ -1356,7 +1358,7 @@ export function BooruPostGrid({
                   )}
                   {video && <span className="badge">▶ Video</span>}
                   {/* rule34.us lists leave the file out (it's read from the post page): not hidden. */}
-                  {!p.fileUrl && (p.hidden || !PAGE_FILE_BOORUS.has(p.booru)) && (
+                  {!p.fileUrl && (p.hidden || (!PAGE_FILE_BOORUS.has(p.booru) && !p.fileType)) && (
                     <span className={`badge${p.hidden === "banned" || p.hidden === "deleted" ? " gone" : p.hidden === "pending" ? " pending" : ""}`}>
                       {p.hidden === "banned" ? "Taken down" : p.hidden === "deleted" ? "Deleted" : p.hidden === "pending" ? "Pending" : "Hidden"}
                     </span>
