@@ -2382,8 +2382,9 @@ impl Core {
                                   OR (p.md5 IS NOT NULL AND x.md5 = p.md5))),
                (SELECT COUNT(*) FROM booru_creator_posts cp JOIN booru_posts p ON p.booru = cp.booru AND p.post_id = cp.post_id
                 WHERE cp.service = c.service AND cp.creator_id = c.creator_id AND cp.booru = c.booru
-                  AND EXISTS (SELECT 1 FROM library_files l WHERE l.missing_at IS NULL
-                              AND (l.md5 = p.md5 OR (p.sha256 IS NOT NULL AND l.sha256 = p.sha256))))
+                  AND (EXISTS (SELECT 1 FROM library_files l WHERE l.md5 = p.md5 AND l.missing_at IS NULL)
+                       OR (p.sha256 IS NOT NULL
+                           AND EXISTS (SELECT 1 FROM library_files l WHERE l.sha256 = p.sha256 AND l.missing_at IS NULL))))
              FROM booru_creators c WHERE c.service = ?1 AND c.creator_id = ?2",
         )?;
         let rows = st
@@ -2760,24 +2761,39 @@ impl Core {
     pub fn queue_booru_browse(&self, search: &str, posts: &[BooruPost]) -> Result<BooruQueued> {
         let mut groups: Vec<((crate::sites::SiteId, String, String, String), Vec<BooruPost>)> = Vec::new();
         {
-            let conn = self.db.conn()?;
-            let mut st = conn.prepare_cached(
-                "SELECT c.site, c.service, c.id, COALESCE(NULLIF(c.display_name, ''), c.name)
-                 FROM booru_creators bc JOIN creators c ON c.service = bc.service AND c.id = bc.creator_id
-                 WHERE bc.booru = ?1 AND lower(bc.search) = ?2
-                 ORDER BY c.rowid LIMIT 1",
-            )?;
+            // Every saved search of these boorus, read once (looking each
+            // tag up read the table once per tag).
+            let mut owners: HashMap<(String, String), (crate::sites::SiteId, String, String, String)> = HashMap::new();
+            {
+                let conn = self.db.conn()?;
+                let mut st = conn.prepare_cached(
+                    "SELECT bc.booru, lower(bc.search), c.site, c.service, c.id, COALESCE(NULLIF(c.display_name, ''), c.name)
+                     FROM booru_creators bc CROSS JOIN creators c ON c.service = bc.service AND c.id = bc.creator_id
+                     WHERE bc.search IS NOT NULL AND bc.search != ''
+                     ORDER BY c.rowid",
+                )?;
+                let rows = st.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                })?;
+                for (booru, search, site, sv, id, name) in rows.flatten() {
+                    if let Ok(site) = crate::sites::SiteId::parse(&site) {
+                        // The first (oldest) creator wins, as before.
+                        owners.entry((booru, search)).or_insert((site, sv, id, name));
+                    }
+                }
+            }
             for p in posts {
                 let owner = p.tags.iter().find_map(|t| {
                     let t = t.to_ascii_lowercase();
                     let bare = t.split_once(':').map(|(_, x)| x.to_string()).unwrap_or_else(|| t.clone());
-                    [t, bare].into_iter().find_map(|k| {
-                        st.query_row(params![p.booru.key(), k], |r| {
-                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
-                        })
-                        .ok()
-                        .and_then(|(site, sv, id, name)| Some((crate::sites::SiteId::parse(&site).ok()?, sv, id, name)))
-                    })
+                    [t, bare].into_iter().find_map(|k| owners.get(&(p.booru.key().to_string(), k)).cloned())
                 });
                 let key = owner.unwrap_or_else(|| {
                     (crate::sites::SiteId::Kemono, "booru".to_string(), search.trim().to_string(), search.trim().to_string())
@@ -2912,36 +2928,33 @@ pub struct SitePostRef {
 
 /// The site post whose downloaded file is this one (by MD5 or SHA-256).
 fn site_post_for(conn: &crate::db::Conn, md5: Option<&str>, sha256: Option<&str>) -> Option<SitePostRef> {
-    if md5.is_none() && sha256.is_none() {
-        return None;
-    }
-    let mut st = conn
-        .prepare_cached(
-            "SELECT l.site, l.service, l.creator_id, l.post_id,
-                    COALESCE(NULLIF(p.title, ''), (SELECT d.post_title FROM downloads d WHERE d.dest = l.dest AND d.post_id = l.post_id LIMIT 1))
-             FROM library_files l
-             LEFT JOIN posts p ON p.site = l.site AND p.service = l.service AND p.creator_id = l.creator_id AND p.id = l.post_id
-             WHERE l.missing_at IS NULL AND l.post_id NOT LIKE 'booru-%'
-               AND ((?1 IS NOT NULL AND l.md5 = ?1) OR (?2 IS NOT NULL AND l.sha256 = ?2))
-             ORDER BY l.id LIMIT 1",
-        )
-        .ok()?;
-    st.query_row(
-        params![md5.map(|m| m.to_ascii_lowercase()), sha256.map(|m| m.to_ascii_lowercase())],
-        |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, Option<String>>(4)?,
+    // By MD5, else by SHA-256: one indexed lookup each (an OR of the two
+    // read the whole table, once per listed post).
+    let by = |column: &str, hash: &str| -> Option<SitePostRef> {
+        let mut st = conn
+            .prepare_cached(&format!(
+                "SELECT l.site, l.service, l.creator_id, l.post_id,
+                        COALESCE(NULLIF(p.title, ''), (SELECT d.post_title FROM downloads d WHERE d.dest = l.dest AND d.post_id = l.post_id LIMIT 1))
+                 FROM library_files l
+                 LEFT JOIN posts p ON p.site = l.site AND p.service = l.service AND p.creator_id = l.creator_id AND p.id = l.post_id
+                 WHERE l.{column} = ?1 AND l.missing_at IS NULL AND l.post_id NOT LIKE 'booru-%'
+                 ORDER BY l.id LIMIT 1"
             ))
-        },
-    )
-    .ok()
-    .and_then(|(site, service, creator_id, post_id, title)| {
+            .ok()?;
+        let (site, service, creator_id, post_id, title) = st
+            .query_row([hash.to_ascii_lowercase()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .ok()?;
         Some(SitePostRef { site: crate::sites::SiteId::parse(&site).ok()?, service, creator_id, post_id, title })
-    })
+    };
+    md5.and_then(|m| by("md5", m)).or_else(|| sha256.and_then(|h| by("sha256", h)))
 }
 
 /// The booru posts with a file, by its MD5 or SHA-256: tags from every
@@ -4859,3 +4872,4 @@ impl Core {
         Ok(out)
     }
 }
+

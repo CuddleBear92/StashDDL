@@ -265,7 +265,28 @@ impl Db {
         add_column_if_missing(&conn, "booru_blocked", "md5")?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS booru_blocked_md5 ON booru_blocked (md5);
-             CREATE INDEX IF NOT EXISTS downloads_md5 ON downloads (md5);",
+             CREATE INDEX IF NOT EXISTS downloads_md5 ON downloads (md5);
+             -- Files found by their SHA-256 (booru posts, the rings, Hydrus).
+             CREATE INDEX IF NOT EXISTS library_files_sha256 ON library_files (sha256);
+             -- Each creator's stored posts change count: kept stats (below)
+             -- know when they're out of date.
+             CREATE TABLE IF NOT EXISTS posts_gen (
+               site TEXT NOT NULL, service TEXT NOT NULL, creator_id TEXT NOT NULL,
+               gen INTEGER NOT NULL,
+               PRIMARY KEY (site, service, creator_id)
+             ) WITHOUT ROWID;
+             -- My creators' stats per row (service + member list), with what
+             -- they were worked out from.
+             CREATE TABLE IF NOT EXISTS group_stats (
+               service TEXT NOT NULL, members TEXT NOT NULL,
+               sig TEXT NOT NULL, stats TEXT NOT NULL, updated_at INTEGER NOT NULL,
+               PRIMARY KEY (service, members)
+             ) WITHOUT ROWID;
+             -- The Downloaded page's sorted lists, per filter, with what they
+             -- were built from.
+             CREATE TABLE IF NOT EXISTS library_lists (
+               query TEXT PRIMARY KEY, sig TEXT NOT NULL, list TEXT NOT NULL, saved_at INTEGER NOT NULL
+             );",
         )?;
         if version < 18 {
             // v18: booru tags and links go to Hydrus with the file's own

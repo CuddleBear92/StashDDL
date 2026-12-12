@@ -67,7 +67,8 @@ jobs:
             echo "version=${base%.*}.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
             echo "release=true" >> "$GITHUB_OUTPUT"
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_REF" == "refs/heads/feature/testing" && "$GITHUB_EVENT_NAME" == "push" ]]; then
+          elif [[ "$GITHUB_REF" == "refs/heads/feature/testing" && "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            # (Also when run by hand, e.g. after a push the paths filter skipped.)
             # The run number is shared with main, so versions never collide.
             echo "version=${base%.*}.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
             echo "release=true" >> "$GITHUB_OUTPUT"

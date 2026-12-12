@@ -1115,6 +1115,8 @@ export interface CreatorStats {
   diskBytes: number;
   filesOnDisk: number;
   lowqFiles: number;
+  /** Still being worked out: only the post count and what's on disk are set. */
+  pending?: boolean;
 }
 
 export interface CheckStep {

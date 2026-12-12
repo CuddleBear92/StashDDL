@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
 import { formatBytes } from "../lib/media";
 import { notify } from "./Toasts";
+import { ChangelogOverlay } from "./ChangelogOverlay";
 
 type Phase = "idle" | "downloading" | "waiting" | "moving" | "backup" | "installing";
 
@@ -24,6 +25,7 @@ export function UpdateBanner() {
   });
   const [progress, setProgress] = useState<{ downloaded: number; total: number | null } | null>(null);
   const [phase, setPhase] = useState<{ phase: Phase; active: number }>({ phase: "idle", active: 0 });
+  const [changelog, setChangelog] = useState(false);
   useTauriEvent<{ downloaded: number; total: number | null }>("update-progress", setProgress);
   useTauriEvent<{ phase: Phase; active: number }>("update-state", setPhase);
   const install = useMutation({
@@ -107,9 +109,10 @@ export function UpdateBanner() {
           >
             Install &amp; restart
           </button>
-          <button className="link small" onClick={() => openUrl(u.releaseUrl)}>
+          <button className="link small" title="What the versions since the installed one bring" onClick={() => setChangelog(true)}>
             What's new
           </button>
+          {changelog && <ChangelogOverlay current={u.currentVersion} onlyNew onClose={() => setChangelog(false)} />}
         </div>
       )}
     </div>

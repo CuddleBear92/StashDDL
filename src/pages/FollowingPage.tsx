@@ -60,6 +60,7 @@ function mergeLinked(all: ManagedCreator[]): ManagedCreator[] {
       const s = o.stats;
       st.postCount = st.postCount != null && s.postCount != null ? st.postCount + s.postCount : null;
       st.latestPost = Math.max(st.latestPost, s.latestPost);
+      st.pending = st.pending || s.pending;
       for (const k of [
         "postsKnown", "images", "videos", "otherFiles", "totalFiles", "totalBytes", "sizedFiles",
         "postsWithFiles", "completePosts", "partialPosts", "diskBytes", "filesOnDisk", "lowqFiles",
@@ -123,6 +124,7 @@ export function FollowingPage() {
   };
   useTauriEvent("subscriptions-changed", refresh);
   useTauriEvent("downloads-changed", () => qc.invalidateQueries({ queryKey: ["managedCreators"] }));
+  useTauriEvent("creator-stats-ready", () => qc.invalidateQueries({ queryKey: ["managedCreators"] }));
 
   const syncAll = useMutation({ mutationFn: api.syncAll, onSuccess: () => notify("Checking all followed creators…") });
   const linkAll = useMutation({
@@ -332,7 +334,7 @@ function Row({
       <Ring
         outer={postFrac}
         inner={byteFrac}
-        label={`${Math.round(postFrac * 100)}%`}
+        label={st.pending ? "…" : `${Math.round(postFrac * 100)}%`}
         title={
           `${st.completePosts} of ${st.postsWithFiles} posts fully downloaded${st.partialPosts ? `, ${st.partialPosts} partly` : ""}` +
           (byteFrac != null ? `\nInner ring: ${Math.round(byteFrac * 100)}% of the bytes` : "")
@@ -367,10 +369,16 @@ function Row({
       <span>
         {posts.toLocaleString()} posts
         <div className="muted small">
-          🖼 {st.images.toLocaleString()} · ▶ {st.videos.toLocaleString()}
-          {st.otherFiles > 0 && <> · 📄 {st.otherFiles.toLocaleString()}</>}
+          {st.pending ? (
+            <span title="Still counting this creator's files">counting…</span>
+          ) : (
+            <>
+              🖼 {st.images.toLocaleString()} · ▶ {st.videos.toLocaleString()}
+              {st.otherFiles > 0 && <> · 📄 {st.otherFiles.toLocaleString()}</>}
+            </>
+          )}
         </div>
-        {incomplete && (
+        {incomplete && !st.pending && (
           <div className="muted small">
             stats from {st.postsKnown} ·{" "}
             <button className="link small" onClick={() => api.refreshCreatorPosts(r)}>
@@ -379,9 +387,9 @@ function Row({
           </div>
         )}
       </span>
-      <span>{st.latestPost ? formatDate(st.latestPost) : "—"}</span>
+      <span>{st.pending ? "…" : st.latestPost ? formatDate(st.latestPost) : "—"}</span>
       <span>
-        {st.completePosts.toLocaleString()} / {st.postsWithFiles.toLocaleString()}
+        {st.pending ? "…" : `${st.completePosts.toLocaleString()} / ${st.postsWithFiles.toLocaleString()}`}
         {st.partialPosts > 0 && <div className="muted small">{st.partialPosts} partial</div>}
         {st.lowqFiles > 0 && (
           <div className="warn-text small" title="Saved in lower quality because the original couldn't be downloaded">
