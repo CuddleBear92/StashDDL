@@ -451,6 +451,10 @@ pub struct FilterPreview {
     pub on_disk_bytes: i64,
     /// The sites scanned (this creator and its linked counterparts).
     pub sites: Vec<SiteId>,
+    /// Files saving these rules adds to the blacklist (by hash, so copies
+    /// elsewhere are skipped too), and takes off it.
+    pub block_add: usize,
+    pub block_remove: usize,
     #[serde(skip)]
     disk_ids: Vec<(i64, Option<i64>)>,
 }
@@ -460,6 +464,26 @@ pub struct FilterPreview {
 pub struct FilterResult {
     pub files: usize,
     pub bytes: i64,
+    /// Files added to and taken off the blacklist.
+    pub blocked: usize,
+    pub unblocked: usize,
+}
+
+/// A file a rule skips, as listed on the blacklist.
+pub(crate) struct RuleBlock {
+    pub name: String,
+    pub site: SiteId,
+    pub creator_id: String,
+    pub post_id: String,
+    pub url: String,
+}
+
+/// The file's SHA-256, when known before downloading.
+pub(crate) fn file_sha(f: &crate::sites::MediaFile) -> Option<String> {
+    f.sha256
+        .clone()
+        .or_else(|| crate::download::sha_in_path(&f.url))
+        .map(|h| h.to_ascii_lowercase())
 }
 
 const MAX_POSTS: usize = 200;
@@ -681,6 +705,7 @@ impl Core {
         let mut seen_posts = HashSet::new();
         let mut seen_names: HashSet<(String, String)> = HashSet::new();
         let mut counted_local = HashSet::new();
+        let mut want: HashSet<String> = HashSet::new();
         for p in &posts {
             // The same post on two sites lists the same files.
             if !seen_posts.insert(p.id.clone()) {
@@ -718,6 +743,9 @@ impl Core {
                 };
                 if let Some(v) = &v {
                     out.rule_counts[v.rule] += 1;
+                    if !v.keep && !v.pair {
+                        want.extend(file_sha(f));
+                    }
                 }
                 match verdict {
                     "keep" => out.keep_count += 1,
@@ -784,6 +812,10 @@ impl Core {
                 out.disk_ids.push((row.0, row.5));
             }
         }
+
+        let have = self.rule_blocks_of(&group, service)?;
+        out.block_add = want.iter().filter(|h| !have.contains(*h) && !self.hash_blocked(h)).count();
+        out.block_remove = have.difference(&want).count();
 
         let conn = self.db.conn()?;
         out.posts_on_site = group
@@ -891,8 +923,109 @@ impl Core {
                 let _ = self.app.emit("downloads-changed", ());
             }
         }
+        let (blocked, unblocked) = self.sync_rule_blocks(&group, service)?;
+        removed.blocked = blocked;
+        removed.unblocked = unblocked;
         self.recount_group_posts(&group, service)?;
         Ok(removed)
+    }
+
+    /// Once after the update that added it: the blacklist entries of every
+    /// creator's saved file rules.
+    pub fn sync_all_rule_blocks(&self) -> Result<()> {
+        let pending = {
+            let conn = self.db.conn()?;
+            conn.query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rule_blocks_pending'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        };
+        if !pending {
+            return Ok(());
+        }
+        let creators: Vec<(String, String, String)> = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare("SELECT site, service, creator_id FROM creator_filters")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.flatten().collect()
+        };
+        let mut done: HashSet<(SiteId, String)> = HashSet::new();
+        let mut added = 0;
+        for (site, service, id) in creators {
+            let Ok(site) = SiteId::parse(&site) else { continue };
+            if done.contains(&(site, id.clone())) {
+                continue;
+            }
+            let group = self.creator_group(site, &service, &id)?;
+            done.extend(group.iter().cloned());
+            added += self.sync_rule_blocks(&group, &service)?.0;
+        }
+        log::info!("file rules: {added} files put on the blacklist");
+        self.db.conn()?.execute_batch("DROP TABLE rule_blocks_pending")?;
+        Ok(())
+    }
+
+    /// Hashes on the blacklist by this group's file rules.
+    fn rule_blocks_of(&self, group: &[(SiteId, String)], service: &str) -> Result<HashSet<String>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT sha256 FROM blocked_files WHERE source = 'rule' AND site = ?1 AND service = ?2 AND creator_id = ?3",
+        )?;
+        let mut out = HashSet::new();
+        for (s, id) in group {
+            out.extend(st.query_map(params![s.as_str(), service, id], |r| r.get::<_, String>(0))?.flatten());
+        }
+        Ok(out)
+    }
+
+    /// Bring the blacklist in line with the group's saved file rules: the
+    /// files they skip (whose hash is known) go on it, files they no longer
+    /// skip come off. Returns (added, removed).
+    pub(crate) fn sync_rule_blocks(&self, group: &[(SiteId, String)], service: &str) -> Result<(usize, usize)> {
+        let (s0, id0) = group.first().cloned().ok_or_else(|| Error::Other("no creator".into()))?;
+        let rules = compile_all(&self.creator_filter(s0, service, &id0)?)?;
+        let mut want: HashMap<String, RuleBlock> = HashMap::new();
+        if rules.iter().any(|(r, _)| !r.keep && !r.pair) {
+            for p in self.group_posts(group, service)? {
+                for (f, v) in p.files.iter().zip(self.rule_verdicts(&rules, &p)) {
+                    let Some(v) = v else { continue };
+                    if v.keep || v.pair {
+                        continue;
+                    }
+                    if let Some(h) = file_sha(f) {
+                        want.entry(h).or_insert_with(|| RuleBlock {
+                            name: f.name.clone(),
+                            site: p.site,
+                            creator_id: p.creator_id.clone(),
+                            post_id: p.id.clone(),
+                            url: f.url.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        let have = self.rule_blocks_of(group, service)?;
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        let mut removed = 0;
+        for h in have.iter().filter(|h| !want.contains_key(*h)) {
+            removed += tx.execute("DELETE FROM blocked_files WHERE sha256 = ?1 AND source = 'rule'", [h])?;
+        }
+        let mut added = 0;
+        for (h, b) in want.iter().filter(|(h, _)| !have.contains(*h)) {
+            added += tx.execute(
+                "INSERT OR IGNORE INTO blocked_files
+                   (sha256, name, site, service, creator_id, post_id, url, source, added_at, md5)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'rule', ?8,
+                   (SELECT md5 FROM library_files WHERE sha256 = ?1 AND md5 IS NOT NULL LIMIT 1))",
+                params![h, b.name, b.site.as_str(), service, b.creator_id, b.post_id, b.url, now()],
+            )?;
+        }
+        tx.commit()?;
+        Ok((added, removed))
     }
     /// Downloaded posts' file counts after a filter change, from the
     /// stored posts (and files they link to, as found before).

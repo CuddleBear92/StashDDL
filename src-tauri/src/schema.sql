@@ -707,7 +707,9 @@ CREATE TABLE IF NOT EXISTS blocked_files (
     creator_id TEXT,
     post_id    TEXT,
     url        TEXT,
-    -- 'you' (blocked by hand) or 'hydrus:<client name>' (deleted there).
+    -- 'you' (blocked by hand), 'hydrus:<client name>' (deleted there),
+    -- 'rule' (a skip line of the creator's file rules) or 'booru' (a
+    -- blacklisted booru post). The md5 column is added in db.rs.
     source     TEXT NOT NULL DEFAULT 'you',
     added_at   INTEGER NOT NULL
 );

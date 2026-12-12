@@ -92,7 +92,8 @@ export function FileFilterPanel({
     onSuccess: (res) => {
       setDraft(null);
       setBuiltDraft(null);
-      notify(`File rules saved${res.files ? `; ${res.files} queued download${res.files === 1 ? "" : "s"} removed` : ""}`);
+      const bl = [res.blocked ? `${res.blocked} blacklisted` : "", res.unblocked ? `${res.unblocked} off the blacklist` : ""].filter(Boolean).join(", ");
+      notify(`File rules saved${res.files ? `; ${res.files} queued download${res.files === 1 ? "" : "s"} removed` : ""}${bl ? `; files ${bl}` : ""}`);
       refresh();
     },
     onError: (e) => notify(String(e), "err"),
@@ -248,6 +249,22 @@ export function FileFilterPanel({
                   {" "}
                   · <b>{p.onDisk}</b> skipped on disk ({formatBytes(p.onDiskBytes)})
                 </>
+              )}
+              {(p.blockAdd > 0 || p.blockRemove > 0) && (
+                <span
+                  className={p.blockRemove > 0 ? "warn-text" : undefined}
+                  title={
+                    "Skipped files whose hash is known go on the blacklist, so copies of them on other sites and boorus aren't downloaded either.\n" +
+                    (p.blockAdd > 0 ? `\nSaving adds ${p.blockAdd.toLocaleString()} file${p.blockAdd === 1 ? "" : "s"} to the blacklist.` : "") +
+                    (p.blockRemove > 0
+                      ? `\nSaving takes ${p.blockRemove.toLocaleString()} file${p.blockRemove === 1 ? "" : "s"} off the blacklist (these rules no longer skip them), so copies elsewhere can download again.`
+                      : "")
+                  }
+                >
+                  {" "}
+                  · Blacklist{p.blockAdd > 0 ? ` +${p.blockAdd.toLocaleString()}` : ""}
+                  {p.blockRemove > 0 ? ` −${p.blockRemove.toLocaleString()}` : ""}
+                </span>
               )}
             </span>
             {p.onDisk > 0 && (

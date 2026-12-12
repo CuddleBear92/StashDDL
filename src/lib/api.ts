@@ -1312,11 +1312,16 @@ export interface FilterPreview {
   onDisk: number;
   onDiskBytes: number;
   sites: SiteId[];
+  /** Files saving the rules puts on the blacklist, and takes off it. */
+  blockAdd: number;
+  blockRemove: number;
 }
 
 export interface FilterResult {
   files: number;
   bytes: number;
+  blocked?: number;
+  unblocked?: number;
 }
 
 export interface BuildRun {

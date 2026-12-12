@@ -188,6 +188,9 @@ pub fn run() {
                     if let Err(e) = core.managed_creators() {
                         log::warn!("My creators ahead of time: {e}");
                     }
+                    if let Err(e) = core.sync_all_rule_blocks() {
+                        log::warn!("file rules to blacklist: {e}");
+                    }
                 });
             }
             // Creator lists loaded page by page (cum.st): checked now and

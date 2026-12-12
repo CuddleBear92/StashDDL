@@ -501,11 +501,23 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
         // Deleted in Hydrus: never downloaded again, like a file deleted
         // here (the post page can allow it again).
         Err(Error::Blocked(sha)) => {
+            // A booru file was moved to the shared booru folder.
+            let moved: Option<String> = conn
+                .query_row("SELECT dest FROM downloads WHERE id = ?1", [job.id], |r| r.get(0))
+                .optional()?;
+            if let Some(d) = moved.filter(|d| std::path::Path::new(d) != job.dest.as_path()) {
+                let in_library: bool = conn
+                    .query_row("SELECT EXISTS(SELECT 1 FROM library_files WHERE dest = ?1)", [&d], |r| r.get(0))
+                    .unwrap_or(true);
+                if !in_library {
+                    let _ = std::fs::remove_file(&d);
+                }
+            }
             conn.execute(
                 "INSERT OR REPLACE INTO deleted_files
                    (site, service, creator_id, post_id, url, name, sha256, deleted_at)
                  SELECT site, service, creator_id, post_id, url, name, ?2, ?3 FROM downloads WHERE id = ?1",
-                params![job.id, sha, now()],
+                params![job.id, (sha.len() == 64).then_some(&sha), now()],
             )?;
             conn.execute("DELETE FROM downloads WHERE id = ?1", [job.id])?;
             drop(conn);
@@ -1151,15 +1163,26 @@ async fn other_site_url(core: &Arc<Core>, job: &Job, slot: &Mutex<String>) -> Op
 }
 
 /// `…/ab/cd/<sha256>.ext` -> the SHA-256.
-/// The hash of a finished download when the user blocked it.
+/// The hash of a finished download when the user blocked it (by either
+/// hash; see `Core::blocked_download`).
 fn blocked_after(core: &Core, id: i64) -> Option<String> {
-    let sha: Option<String> = core
+    let (sha, md5, name): (Option<String>, Option<String>, String) = core
         .db
         .conn()
         .ok()?
-        .query_row("SELECT sha256 FROM downloads WHERE id = ?1", [id], |r| r.get(0))
+        .query_row("SELECT sha256, md5, name FROM downloads WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .ok()?;
-    sha.filter(|h| core.hash_blocked(h))
+    let job_of: (String, String, String) = core
+        .db
+        .conn()
+        .ok()?
+        .query_row("SELECT site, service, creator_id FROM downloads WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .ok()?;
+    core.blocked_download(sha.as_deref(), md5.as_deref(), &name, (&job_of.0, &job_of.1, &job_of.2))
 }
 
 pub(crate) fn sha_in_path(url: &str) -> Option<String> {
@@ -1295,8 +1318,13 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
     }
     // The user blocked this file (by its hash, anywhere).
     if let Some(sha) = job.sha256.clone().or_else(|| sha_in_path(&job.url)) {
-        if core.hash_blocked(&sha) {
+        if core.hash_blocked_for(&sha, (&job.site, &job.service, &job.creator_id)) {
             return Err(Error::Blocked(sha));
+        }
+    }
+    if let Some(md5) = &job.md5 {
+        if core.md5_blocked(md5) {
+            return Err(Error::Blocked(md5.clone()));
         }
     }
     // Hydrus has it already (or the user deleted it there): nothing to fetch.

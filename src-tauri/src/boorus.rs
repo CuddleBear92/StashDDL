@@ -2379,7 +2379,8 @@ impl Core {
                 WHERE cp.service = c.service AND cp.creator_id = c.creator_id AND cp.booru = c.booru
                   AND p.file_url IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM booru_blocked x WHERE (x.booru = p.booru AND x.post_id = p.post_id)
-                                  OR (p.md5 IS NOT NULL AND x.md5 = p.md5))),
+                                  OR (p.md5 IS NOT NULL AND x.md5 = p.md5))
+                  AND NOT EXISTS (SELECT 1 FROM blocked_files x WHERE p.md5 IS NOT NULL AND x.md5 = p.md5)),
                (SELECT COUNT(*) FROM booru_creator_posts cp JOIN booru_posts p ON p.booru = cp.booru AND p.post_id = cp.post_id
                 WHERE cp.service = c.service AND cp.creator_id = c.creator_id AND cp.booru = c.booru
                   AND (EXISTS (SELECT 1 FROM library_files l WHERE l.md5 = p.md5 AND l.missing_at IS NULL)
@@ -3100,7 +3101,8 @@ fn list_posts(conn: &crate::db::Conn, posts: Vec<BooruPost>, tags: &TagBlacklist
          ORDER BY id LIMIT 1",
     )?;
     let mut queued = conn.prepare_cached("SELECT 1 FROM downloads WHERE post_id = ?1 AND status != 'done' LIMIT 1")?;
-    let mut blocked = conn.prepare_cached("SELECT 1 FROM booru_blocked WHERE (booru = ?1 AND post_id = ?2) OR (?3 IS NOT NULL AND md5 = ?3) LIMIT 1")?;
+    let mut blocked = conn.prepare_cached("SELECT 1 FROM booru_blocked WHERE (booru = ?1 AND post_id = ?2) OR (?3 IS NOT NULL AND md5 = ?3)
+             UNION ALL SELECT 1 FROM blocked_files WHERE ?3 IS NOT NULL AND md5 = ?3 COLLATE NOCASE LIMIT 1")?;
     Ok(posts
         .into_iter()
         .map(|p| {
@@ -3293,6 +3295,24 @@ impl Core {
                  ON CONFLICT(booru, post_id) DO UPDATE SET md5 = COALESCE(excluded.md5, md5)",
                 params![b.key(), post_id, now(), md5],
             )?;
+            // The same file on the sites: blocked by its SHA-256 when known
+            // (from the index, or a downloaded copy).
+            let sha: Option<String> = conn
+                .query_row(
+                    "SELECT sha256 FROM booru_posts WHERE booru = ?1 AND post_id = ?2 AND sha256 IS NOT NULL
+                     UNION ALL SELECT lower(sha256) FROM library_files
+                       WHERE ?3 IS NOT NULL AND md5 = ?3 COLLATE NOCASE AND sha256 IS NOT NULL LIMIT 1",
+                    params![b.key(), post_id, md5],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(h) = sha {
+                conn.execute(
+                    "INSERT OR IGNORE INTO blocked_files (sha256, name, url, source, added_at, md5)
+                     VALUES (?1, ?2, ?3, 'booru', ?4, ?5)",
+                    params![h.to_ascii_lowercase(), format!("{} #{post_id}", b.label()), format!("booru:{}:{post_id}", b.key()), now(), md5],
+                )?;
+            }
             // Waiting in the queue (from any booru): taken out.
             conn.execute(
                 "DELETE FROM downloads WHERE status IN ('queued', 'failed', 'paused')
@@ -3304,6 +3324,11 @@ impl Core {
             conn.execute(
                 "DELETE FROM booru_blocked WHERE (booru = ?1 AND post_id = ?2) OR (?3 IS NOT NULL AND md5 = ?3)",
                 params![b.key(), post_id, md5],
+            )?;
+            // Unblocked anywhere is unblocked everywhere.
+            conn.execute(
+                "DELETE FROM blocked_files WHERE ?1 IS NOT NULL AND md5 = ?1 COLLATE NOCASE",
+                params![md5],
             )?;
         }
         Ok(())
@@ -3339,7 +3364,8 @@ impl Core {
             let mut have = tx.prepare_cached(
                 "SELECT 1 FROM library_files WHERE post_id = ?1 AND missing_at IS NULL LIMIT 1",
             )?;
-            let mut blocked = tx.prepare_cached("SELECT 1 FROM booru_blocked WHERE (booru = ?1 AND post_id = ?2) OR (?3 IS NOT NULL AND md5 = ?3) LIMIT 1")?;
+            let mut blocked = tx.prepare_cached("SELECT 1 FROM booru_blocked WHERE (booru = ?1 AND post_id = ?2) OR (?3 IS NOT NULL AND md5 = ?3)
+             UNION ALL SELECT 1 FROM blocked_files WHERE ?3 IS NOT NULL AND md5 = ?3 COLLATE NOCASE LIMIT 1")?;
             let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO downloads
                    (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, md5,
