@@ -603,8 +603,21 @@ pub async fn creator_posts(
     })
 }
 
+/// The steps the site-wide post list's offset must keep to (Pawchive's
+/// answers anything else with HTTP 400).
+fn feed_step(site: SiteId) -> i64 {
+    match site {
+        SiteId::Pawchive => 150,
+        _ => PAGE_SIZE,
+    }
+}
+
 pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post>> {
-    let mut url = api(http, site, &format!("/posts?o={}", q.offset));
+    // An offset between steps (the merged feed carries on where it stopped
+    // listing): the page from the step before, less the posts before it.
+    let step = feed_step(site);
+    let skip = q.offset.max(0) % step;
+    let mut url = api(http, site, &format!("/posts?o={}", q.offset.max(0) - skip));
     if let Some(term) = q.q.as_deref().filter(|t| !t.trim().is_empty()) {
         url.push_str(&format!("&q={}", enc(term.trim())));
     }
@@ -619,18 +632,21 @@ pub async fn posts(http: &Http, site: SiteId, q: &PostQuery) -> Result<Page<Post
         .get("posts")
         .and_then(|a| a.as_array())
         .or_else(|| v.as_array());
+    let raw = list.map_or(0, |a| a.len() as i64);
     let items: Vec<Post> = list
         .map(|a| {
             a.iter()
+                .skip(skip as usize)
                 .filter_map(|p| parse_post(http, site, p, false))
                 .collect()
         })
         .unwrap_or_default();
     let total = i(&v, "count");
+    let end = q.offset.max(0) - skip + raw;
     Ok(Page {
-        has_more: items.len() as i64 >= PAGE_SIZE && total.is_none_or(|t| q.offset + PAGE_SIZE < t),
+        has_more: raw >= PAGE_SIZE && total.is_none_or(|t| end < t),
         offset: q.offset,
-        next_offset: q.offset + items.len() as i64,
+        next_offset: end.max(q.offset + 1),
         total,
         items,
     })
