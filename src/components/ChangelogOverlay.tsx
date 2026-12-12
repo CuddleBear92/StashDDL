@@ -92,6 +92,11 @@ export function ChangelogOverlay({ current, onClose }: { current: string | undef
               <div key={r.version} className={`changelog-entry${at === 0 ? " current" : at > 0 ? " newer" : ""}`}>
                 <div className="row gap wrap">
                   <b>v{r.version}</b>
+                  {r.prerelease ? (
+                    <span className="badge channel-testing" title="A testing build (from feature/testing)">testing</span>
+                  ) : (
+                    <span className="badge channel-stable" title="A release (from main): on both channels">stable</span>
+                  )}
                   {at === 0 && <span className="badge">installed</span>}
                   {at > 0 && <span className="badge muted">not installed yet</span>}
                   <span className="muted small">{formatDate(r.published)}</span>

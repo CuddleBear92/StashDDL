@@ -877,6 +877,8 @@ video.kept-version {
 .changelog-entry { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
 .changelog-entry.current { border-color: var(--accent); }
 .changelog-entry.newer { opacity: .75; border-style: dashed; }
+.badge.channel-testing { background: color-mix(in srgb, #f59e0b 22%, transparent); color: #f59e0b; }
+.badge.channel-stable { background: color-mix(in srgb, #22c55e 18%, transparent); color: #22c55e; }
 .changelog-title { font-weight: 600; }
 .changelog-notes { white-space: pre-wrap; color: var(--muted); }
 
