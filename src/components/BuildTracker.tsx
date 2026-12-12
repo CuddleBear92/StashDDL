@@ -63,7 +63,11 @@ export function BuildTracker() {
     };
   }, [newest]);
 
-  const building = status.data?.building ?? [];
+  // A build the app already found as an update is out, even if GitHub's run
+  // list (read once a minute) still calls it running.
+  const offered = useQuery({ queryKey: ["update"], queryFn: api.checkUpdate, enabled: false }).data;
+  const out = offered?.available && offered.version ? Number(offered.version.split(".").pop()) : 0;
+  const building = (status.data?.building ?? []).filter((r) => r.number > out);
   if (!enabled || building.length === 0) return null;
   // Follow the build that's actually running; newer ones wait for it (and
   // the newest queued one replaces any in between).
