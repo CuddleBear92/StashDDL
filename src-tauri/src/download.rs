@@ -317,7 +317,7 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
     let mut offset = 0;
     let (id, via) = 'found: loop {
         let mut stmt = conn.prepare_cached(&format!(
-            "SELECT d.id, d.url, d.site, d.service, d.creator_id, d.post_id, d.sha256, d.name FROM downloads d
+            "SELECT d.id, d.url, d.site, d.service, d.creator_id, d.post_id, d.sha256, d.name, d.md5 FROM downloads d
              WHERE d.status = 'queued' AND d.next_attempt_at <= ?1{cond}
                -- The same file (another booru's post) being fetched now: wait
                -- for it, then link to it instead of fetching it again.
@@ -334,6 +334,7 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
             String,
             Option<String>,
             String,
+            Option<String>,
         );
         let rows: Vec<Cand> = stmt
             .query_map(params![now(), page, offset], |r| {
@@ -346,13 +347,22 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
                     r.get(5)?,
                     r.get(6)?,
                     r.get(7)?,
+                    r.get(8)?,
                 ))
             })?
             .collect::<std::result::Result<_, _>>()?;
-        for (id, url, site, service, creator_id, post_id, sha, name) in &rows {
+        for (id, url, site, service, creator_id, post_id, sha, name, md5) in &rows {
             let Ok(own) = SiteId::parse(site) else {
                 continue;
             };
+            // A booru file: from another booru that has the same file (by
+            // MD5, as cached) and fewer files running, when sharing load.
+            if on_booru(url) && share {
+                let own = crate::sources::source_of(url, site);
+                if let Some(alt) = md5.as_deref().and_then(|m| other_booru_copy(core, &conn, &own, m, skip)) {
+                    break 'found (*id, Some(alt));
+                }
+            }
             // A linked file (MEGA, ...) is the same link whichever post has it.
             if crate::external::detect(url).is_some() || on_booru(url) {
                 if !skip.contains(&crate::sources::source_of(url, site)) {
@@ -401,7 +411,7 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
                 },
             );
             if let Some((x, u, _)) = best {
-                break 'found (*id, u.map(|u| (x, u)));
+                break 'found (*id, u.map(|u| (x.as_str().to_string(), u)));
             }
         }
         if (rows.len() as i64) < page {
@@ -436,8 +446,8 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
         .optional()?;
     let job = job.map(|mut j| {
         if let Some((x, u)) = via {
-            log::info!("download {}: from {} (load sharing)", j.id, x.label());
-            j.via = Some(x.as_str().to_string());
+            log::info!("download {}: from {} (load sharing)", j.id, source_label(&x));
+            j.via = Some(x);
             j.url = u;
         }
         j
@@ -446,6 +456,54 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
         emit_status(core, j.id);
     }
     Ok(job)
+}
+
+/// A site's or booru's name, from its key ("kemono", "booru-gelbooru").
+fn source_label(key: &str) -> &str {
+    SiteId::parse(key)
+        .map(|s| s.label())
+        .ok()
+        .or_else(|| crate::boorus::Booru::from_source(key).map(|b| b.label()))
+        .unwrap_or(key)
+}
+
+/// The same file (by MD5) on another booru that's on, as cached, whose
+/// file link works without a fresh visit, with fewer files running than
+/// the own booru (`own`, a source key) and room for one more. Returns that
+/// booru's source key and the file's link.
+fn other_booru_copy(
+    core: &Core,
+    conn: &crate::db::Conn,
+    own: &str,
+    md5: &str,
+    skip: &[String],
+) -> Option<(String, String)> {
+    use crate::boorus::{Booru, Family};
+    let running = |k: &str| core.site_slots.lock().get(k).map_or(0, |x| x.0);
+    let own_running = running(own);
+    let own_full = skip.iter().any(|k| k == own);
+    // An idle booru gets its own file.
+    if own_running == 0 && !own_full {
+        return None;
+    }
+    let active = core.settings().boorus.active();
+    let mut st = conn
+        .prepare_cached(
+            "SELECT booru, file_url FROM booru_posts
+             WHERE md5 = ?1 AND file_url LIKE 'http%' AND hidden IS NULL",
+        )
+        .ok()?;
+    let rows: Vec<(String, String)> =
+        st.query_map([md5.to_ascii_lowercase()], |r| Ok((r.get(0)?, r.get(1)?))).ok()?.flatten().collect();
+    rows.into_iter()
+        .filter_map(|(k, u)| Some((Booru::parse(&k)?, u)))
+        // Sankaku's links expire; rule34.us and booru.org files are read
+        // from the post page.
+        .filter(|(b, _)| !matches!(b.family(), Family::Sankaku | Family::Rule34us | Family::Gelbooru01))
+        .filter(|(b, _)| active.contains(b))
+        .map(|(b, u)| (b.source_key(), u))
+        .filter(|(k, _)| k != own && !skip.contains(k) && has_room(core, k) && (own_full || running(k) < own_running))
+        .min_by_key(|(k, _)| running(k))
 }
 
 fn emit_status(core: &Core, id: i64) {
@@ -501,11 +559,23 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
         // Deleted in Hydrus: never downloaded again, like a file deleted
         // here (the post page can allow it again).
         Err(Error::Blocked(sha)) => {
+            // A booru file was moved to the shared booru folder.
+            let moved: Option<String> = conn
+                .query_row("SELECT dest FROM downloads WHERE id = ?1", [job.id], |r| r.get(0))
+                .optional()?;
+            if let Some(d) = moved.filter(|d| std::path::Path::new(d) != job.dest.as_path()) {
+                let in_library: bool = conn
+                    .query_row("SELECT EXISTS(SELECT 1 FROM library_files WHERE dest = ?1)", [&d], |r| r.get(0))
+                    .unwrap_or(true);
+                if !in_library {
+                    let _ = std::fs::remove_file(&d);
+                }
+            }
             conn.execute(
                 "INSERT OR REPLACE INTO deleted_files
                    (site, service, creator_id, post_id, url, name, sha256, deleted_at)
                  SELECT site, service, creator_id, post_id, url, name, ?2, ?3 FROM downloads WHERE id = ?1",
-                params![job.id, sha, now()],
+                params![job.id, (sha.len() == 64).then_some(&sha), now()],
             )?;
             conn.execute("DELETE FROM downloads WHERE id = ?1", [job.id])?;
             drop(conn);
@@ -596,7 +666,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
         Err(e) if job.via.is_some() => {
             record_partial(&conn, job);
             let via = job.via.as_deref().unwrap_or_default();
-            let label = SiteId::parse(via).map(|s| s.label()).unwrap_or(via);
+            let label = source_label(via);
             match (&e, SiteId::parse(via)) {
                 (Error::Unreachable(_), Ok(site)) => {
                     core.mirrors.set_health(site, false, e.to_string(), false);
@@ -1151,15 +1221,26 @@ async fn other_site_url(core: &Arc<Core>, job: &Job, slot: &Mutex<String>) -> Op
 }
 
 /// `…/ab/cd/<sha256>.ext` -> the SHA-256.
-/// The hash of a finished download when the user blocked it.
+/// The hash of a finished download when the user blocked it (by either
+/// hash; see `Core::blocked_download`).
 fn blocked_after(core: &Core, id: i64) -> Option<String> {
-    let sha: Option<String> = core
+    let (sha, md5, name): (Option<String>, Option<String>, String) = core
         .db
         .conn()
         .ok()?
-        .query_row("SELECT sha256 FROM downloads WHERE id = ?1", [id], |r| r.get(0))
+        .query_row("SELECT sha256, md5, name FROM downloads WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .ok()?;
-    sha.filter(|h| core.hash_blocked(h))
+    let job_of: (String, String, String) = core
+        .db
+        .conn()
+        .ok()?
+        .query_row("SELECT site, service, creator_id FROM downloads WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .ok()?;
+    core.blocked_download(sha.as_deref(), md5.as_deref(), &name, (&job_of.0, &job_of.1, &job_of.2))
 }
 
 pub(crate) fn sha_in_path(url: &str) -> Option<String> {
@@ -1295,8 +1376,13 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
     }
     // The user blocked this file (by its hash, anywhere).
     if let Some(sha) = job.sha256.clone().or_else(|| sha_in_path(&job.url)) {
-        if core.hash_blocked(&sha) {
+        if core.hash_blocked_for(&sha, (&job.site, &job.service, &job.creator_id)) {
             return Err(Error::Blocked(sha));
+        }
+    }
+    if let Some(md5) = &job.md5 {
+        if core.md5_blocked(md5) {
+            return Err(Error::Blocked(md5.clone()));
         }
     }
     // Hydrus has it already (or the user deleted it there): nothing to fetch.

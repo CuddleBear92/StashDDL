@@ -1,0 +1,199 @@
+//! Fill the booru cache slowly while the boorus are idle (Settings →
+//! Boorus, off by default): every post of My creators' booru searches,
+//! then each booru's whole gallery, with their MD5s, file links and tags.
+//! The cache lets downloads take a file from another booru that has it
+//! (by MD5) and the merged lists match files without asking.
+//!
+//! One page per booru every 10–15 seconds (random), like a person paging
+//! through. Boorus cap how deep a search pages by page number (Gelbooru:
+//! pid 20000 posts), so on those each page asks for the posts below the
+//! lowest post id seen so far ("id:<N"): always the first page of a
+//! narrower search, never a deep one. A search listed to its end is
+//! checked again after a week from the top, until posts already cached.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use r2d2_sqlite::rusqlite::{params, OptionalExtension};
+use serde::Serialize;
+
+use crate::boorus::{search_posts, Booru, Family};
+use crate::core::Core;
+use crate::db::now;
+use crate::error::Result;
+
+/// A search listed to its end is checked for new posts after this long.
+const RECHECK_SECS: i64 = 7 * 86400;
+/// After an error on a booru (rate limit, login, down): wait this long.
+const ERROR_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// 10–15 seconds, varied.
+fn page_gap() -> Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    Duration::from_millis(10_000 + (nanos as u64 % 5_000))
+}
+
+/// The search for the posts below a post id, for the boorus that page by
+/// page number (capped) and whose search can say that. Danbooru and e621
+/// page by post id already ("b<id>", no tag used up), rule34.us too, and
+/// Sankaku by its keyset cursor: those keep their own cursor.
+fn below(b: Booru, search: &str, id: &str) -> Option<String> {
+    let s = search.trim();
+    let join = |f: String| if s.is_empty() { f } else { format!("{s} {f}") };
+    match b.family() {
+        Family::Gelbooru | Family::Moebooru => Some(join(format!("id:<{id}"))),
+        Family::Shimmie => Some(join(format!("id<{id}"))),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FillStatus {
+    pub on: bool,
+    /// Searches listed to their end, and all known.
+    pub done: i64,
+    pub searches: i64,
+    /// Booru posts in the cache.
+    pub posts: i64,
+    pub pages: i64,
+}
+
+impl Core {
+    pub fn booru_fill_status(&self) -> Result<FillStatus> {
+        let conn = self.db.conn()?;
+        let (done, searches, pages): (i64, i64, i64) = conn.query_row(
+            "SELECT COUNT(done_at), COUNT(*), COALESCE(SUM(pages), 0) FROM booru_fill",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let posts = conn.query_row("SELECT COUNT(*) FROM booru_posts", [], |r| r.get(0))?;
+        Ok(FillStatus { on: self.settings().boorus.cache_fill, done, searches, posts, pages })
+    }
+
+    /// The searches to fill on a booru, in order: My creators' searches,
+    /// then the whole gallery ("").
+    fn fill_searches(&self, b: Booru) -> Result<Vec<String>> {
+        let conn = self.db.conn()?;
+        let mut st = conn.prepare_cached(
+            "SELECT DISTINCT search FROM booru_creators
+             WHERE booru = ?1 AND search IS NOT NULL AND search != '' AND COALESCE(count, 1) > 0
+             ORDER BY checked_at DESC",
+        )?;
+        let mut out: Vec<String> = st.query_map([b.key()], |r| r.get(0))?.flatten().collect();
+        out.push(String::new());
+        Ok(out)
+    }
+
+    /// One page of the next search due on the booru. Returns whether it
+    /// asked the booru.
+    async fn fill_step(&self, b: Booru) -> Result<bool> {
+        let searches = self.fill_searches(b)?;
+        let due = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare_cached(
+                "SELECT cursor, done_at FROM booru_fill WHERE booru = ?1 AND search = ?2",
+            )?;
+            let mut due = None;
+            for s in searches {
+                let row: Option<(Option<String>, Option<i64>)> =
+                    st.query_row(params![b.key(), s], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+                match row {
+                    None => {
+                        due = Some((s, None, false));
+                        break;
+                    }
+                    Some((cursor, None)) => {
+                        due = Some((s, cursor, false));
+                        break;
+                    }
+                    // Listed to the end a while ago: from the top again.
+                    Some((cursor, Some(at))) if now() - at > RECHECK_SECS => {
+                        due = Some((s, cursor, true));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            due
+        };
+        let Some((search, cursor, recheck)) = due else { return Ok(false) };
+        let acct = self.settings().boorus.account(b);
+        // The cursor: "id:<N>" (the lowest id seen) or the booru's own.
+        let (q, native) = match cursor.as_deref() {
+            Some(c) if c.starts_with("id:") => (below(b, &search, &c[3..]).unwrap_or_else(|| search.clone()), None),
+            Some(c) => (search.clone(), Some(c.to_string())),
+            None => (search.clone(), None),
+        };
+        let (posts, next) = search_posts(&self.http, b, &acct, &q, native.as_deref()).await?;
+        let conn = self.db.conn()?;
+        let mut known = 0;
+        {
+            let mut seen = conn.prepare_cached("SELECT 1 FROM booru_posts WHERE booru = ?1 AND post_id = ?2")?;
+            for p in &posts {
+                if seen.exists(params![b.key(), p.id])? {
+                    known += 1;
+                }
+                crate::boorus::save_post(&conn, p, None)?;
+            }
+        }
+        let lowest = posts.iter().filter_map(|p| p.id.parse::<i64>().ok()).min();
+        let next_cursor = match (below(b, &search, "0"), lowest) {
+            _ if posts.is_empty() => None,
+            (Some(_), Some(id)) => Some(format!("id:{id}")),
+            _ => next,
+        };
+        // The end: nothing more, or (checking again) posts already cached.
+        let end = next_cursor.is_none() || (recheck && known > 0);
+        conn.execute(
+            "INSERT INTO booru_fill (booru, search, cursor, done_at, pages, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5)
+             ON CONFLICT(booru, search) DO UPDATE SET cursor = excluded.cursor, done_at = excluded.done_at,
+               pages = pages + 1, updated_at = excluded.updated_at",
+            params![b.key(), search, if end { None } else { next_cursor }, end.then(now), now()],
+        )?;
+        log::debug!("{}: cache fill “{}”: {} posts{}", b.host(), search, posts.len(), if end { ", done" } else { "" });
+        Ok(true)
+    }
+}
+
+/// The background filler: a page per booru when due, while it's on.
+pub fn spawn(core: Arc<Core>) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        let mut next: HashMap<Booru, Instant> = HashMap::new();
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let settings = core.settings().boorus;
+            if !settings.cache_fill {
+                next.clear();
+                continue;
+            }
+            for b in settings.active() {
+                if next.get(&b).is_some_and(|at| *at > Instant::now()) {
+                    continue;
+                }
+                // Not while its files download or it's resting.
+                let busy = core.site_slots.lock().get(&b.source_key()).is_some_and(|x| x.0 > 0);
+                if busy || crate::boorus::is_resting(b) {
+                    next.insert(b, Instant::now() + page_gap());
+                    continue;
+                }
+                let wait = match core.fill_step(b).await {
+                    Ok(true) => page_gap(),
+                    // Everything listed: look again in an hour.
+                    Ok(false) => Duration::from_secs(3600),
+                    Err(e) => {
+                        log::info!("{}: cache fill paused: {e}", b.host());
+                        ERROR_WAIT
+                    }
+                };
+                next.insert(b, Instant::now() + wait);
+            }
+        }
+    });
+}

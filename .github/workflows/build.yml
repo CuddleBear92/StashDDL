@@ -22,7 +22,7 @@ on:
     # linked-accounts mapping on its own: it ships with the next release
     # (or run this workflow by hand). Neither do the gallery-dl sync's
     # records of the version reviewed (tools/gallery-dl-sync).
-    paths-ignore: ["README.md", "docs/**", "src-tauri/data/linked_accounts.zip", "tools/gallery-dl-sync/**"]
+    paths-ignore: ["README.md", "docs/**", "src-tauri/data/linked_accounts.zip", "tools/gallery-dl-sync/**", "booru-cache/**"]
   pull_request:
   workflow_dispatch:
 

@@ -42,7 +42,7 @@ impl Drop for Conn {
 const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -263,11 +263,15 @@ impl Db {
         )?;
         // A blacklisted booru post blocks its file (by MD5) on every booru.
         add_column_if_missing(&conn, "booru_blocked", "md5")?;
+        // Blocked files by MD5 too (boorus give that one): learned when a
+        // copy is downloaded, so every booru blocks it before downloading.
+        add_column_if_missing(&conn, "blocked_files", "md5")?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS booru_blocked_md5 ON booru_blocked (md5);
              CREATE INDEX IF NOT EXISTS downloads_md5 ON downloads (md5);
              -- Files found by their SHA-256 (booru posts, the rings, Hydrus).
              CREATE INDEX IF NOT EXISTS library_files_sha256 ON library_files (sha256);
+             CREATE INDEX IF NOT EXISTS blocked_files_md5 ON blocked_files (md5);
              -- Each creator's stored posts change count: kept stats (below)
              -- know when they're out of date.
              CREATE TABLE IF NOT EXISTS posts_gen (
@@ -297,6 +301,11 @@ impl Db {
                       OR EXISTS (SELECT 1 FROM booru_posts b WHERE (l.md5 IS NOT NULL AND b.md5 = l.md5)
                                                            OR (l.sha256 IS NOT NULL AND b.sha256 = l.sha256)))",
             )?;
+        }
+        if version < 19 {
+            // v19: files that file rules skip go on the blacklist; done once
+            // for the rules saved before (see `sync_all_rule_blocks`).
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS rule_blocks_pending (x INTEGER); INSERT INTO rule_blocks_pending VALUES (1);")?;
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;

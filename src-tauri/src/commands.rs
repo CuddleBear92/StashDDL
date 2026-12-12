@@ -1888,6 +1888,46 @@ pub async fn dismiss_gif_suggestion(core: S<'_>, site_id: String, service: Strin
     blocking(core, move |c| c.dismiss_gif_suggestion(s, &service, &creator_id)).await
 }
 
+/// Export the booru cache to a folder (packs and manifest) to publish.
+#[tauri::command]
+pub async fn export_booru_cache(core: S<'_>, dir: String) -> Result<crate::booru_share::Manifest> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.export_booru_cache(std::path::Path::new(&dir)))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+/// Add a booru cache pack file's posts; returns the posts added.
+#[tauri::command]
+pub async fn import_booru_pack(core: S<'_>, path: String) -> Result<usize> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.import_booru_pack(std::path::Path::new(&path)))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn booru_share_status(core: S<'_>) -> Result<crate::booru_share::ShareStatus> {
+    core.inner().booru_share_status().await
+}
+
+/// Download and import a published booru cache pack (a booru, or all).
+#[tauri::command]
+pub async fn download_booru_pack(core: S<'_>, booru: Option<String>) -> Result<usize> {
+    core.inner().download_booru_pack(booru).await
+}
+
+#[tauri::command]
+pub fn booru_fill_status(core: S<'_>) -> Result<crate::booru_fill::FillStatus> {
+    core.inner().booru_fill_status()
+}
+
+/// A pasted booru link: the booru and the search that shows it.
+#[tauri::command]
+pub fn booru_link(url: String) -> Option<(String, String)> {
+    crate::boorus::parse_link(&url).map(|(b, q)| (b.key().to_string(), q))
+}
+
 /// Where a pasted URL leads: a post or creator on one of the sites.
 #[tauri::command]
 pub async fn open_link(

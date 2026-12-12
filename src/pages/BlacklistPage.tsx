@@ -26,7 +26,9 @@ export function BlacklistPage() {
       .then(() => notify(`${what} can be downloaded again`))
       .catch((e) => notify(String(e), "err"))
       .finally(refreshBlocks);
-  const files = blocks.data?.files ?? [];
+  const allFiles = blocks.data?.files ?? [];
+  const files = allFiles.filter((f) => f.source !== "rule");
+  const ruleFiles = allFiles.filter((f) => f.source === "rule");
   const posts = blocks.data?.posts ?? [];
   return (
     <div className="page">
@@ -113,7 +115,7 @@ export function BlacklistPage() {
                   f.name || f.sha256
                 )}
                 <div className="muted small mono ellipsis" title={f.sha256}>
-                  {f.source.startsWith("hydrus:") ? `deleted in ${f.source.slice(7)} · ` : ""}
+                  {f.source.startsWith("hydrus:") ? `deleted in ${f.source.slice(7)} · ` : f.source === "booru" ? "blacklisted booru post · " : ""}
                   {f.sha256}
                 </div>
               </td>
@@ -129,6 +131,38 @@ export function BlacklistPage() {
           ))}
         </tbody>
       </table>
+      {ruleFiles.length > 0 && (
+        <details style={{ marginTop: 12 }}>
+          <summary className="muted small">
+            {ruleFiles.length.toLocaleString()} file{ruleFiles.length === 1 ? "" : "s"} skipped by creators' file rules
+          </summary>
+          <p className="muted small">
+            Kept in step with the rules: change a creator's rules to take them off. Copies on other creators' pages and
+            boorus aren't downloaded.
+          </p>
+          <table className="table">
+            <tbody>
+              {ruleFiles.map((f) => (
+                <tr key={f.sha256}>
+                  <td>
+                    {f.site && f.service && f.creatorId && f.postId ? (
+                      <Link to={postPath(f.site, f.service, f.creatorId, f.postId)} state={linkState}>
+                        {f.name || f.sha256}
+                      </Link>
+                    ) : (
+                      f.name || f.sha256
+                    )}
+                    <div className="muted small mono ellipsis" title={f.sha256}>
+                      {f.sha256}
+                    </div>
+                  </td>
+                  <td className="muted small">added {formatRelative(f.addedAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
     </div>
   );
 }

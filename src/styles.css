@@ -1076,10 +1076,18 @@ video.kept-version {
  * then the buttons under them (left), wrapping on narrow windows. The source
  * icons go under the name when they don't fit beside it, and scroll sideways
  * only when even that row is too narrow. */
-.creator-hero .hero-body { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 16px; row-gap: 10px; }
-.creator-hero .hero-avatar { grid-row: span 2; }
-.creator-hero .hero-text { min-width: 0; }
-.creator-hero .hero-actions { grid-column: 2; align-self: end; justify-content: flex-end; }
+.creator-hero .hero-body { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 16px; row-gap: 10px; }
+/* Avatar (and follow buttons) on the left; the name with its stats, then the
+   boorus, in the middle; the actions top right, level with the name. */
+.creator-hero .hero-avatar { grid-column: 1; grid-row: 1 / span 2; }
+.creator-hero .hero-text { grid-column: 2; grid-row: 1; min-width: 0; }
+.creator-hero .hero-actions { grid-column: 3; grid-row: 1; align-self: start; justify-content: flex-end; max-width: 520px; }
+.creator-hero .hero-boorus { grid-column: 2 / span 2; grid-row: 2; align-self: end; flex-wrap: wrap; row-gap: 6px; min-width: 0; }
+.creator-hero .hero-boorus:empty { display: none; }
+.creator-hero .hero-boorus > .sites-divider:first-child { display: none; }
+@media (max-width: 1100px) {
+  .creator-hero .hero-actions { grid-column: 2 / span 2; grid-row: 3; justify-content: flex-start; max-width: none; }
+}
 .creator-hero .hero-title { min-width: 0; row-gap: 6px; }
 .creator-hero .creator-sites { max-width: 100%; min-width: 0; overflow-x: auto; overflow-y: hidden; padding: 3px 3px 12px; scrollbar-width: thin; }
 .creator-hero .creator-sites > * { flex: none; }

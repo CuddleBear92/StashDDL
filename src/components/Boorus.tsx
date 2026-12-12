@@ -29,6 +29,7 @@ import { Thumb } from "./Thumb";
 import { BooruPostTags, BooruTagListEditor } from "./BooruTags";
 import { InfiniteSentinel } from "./InfiniteSentinel";
 import { BooruOrgDialog } from "./BooruOrgDialog";
+import { BooruShare } from "./BooruShare";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 
 // Booru favicons shipped with the app (src/assets/boorus/<key>.ico or .png); a
@@ -134,6 +135,7 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
     onError: (e) => notify(String(e), "err"),
   });
   const st = stats.data;
+  const fill = useQuery({ queryKey: ["booruFill"], queryFn: api.booruFillStatus, refetchInterval: b.cacheFill ? 30_000 : false });
   return (
     <>
       <section className="card">
@@ -152,6 +154,23 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
           library takes days and sends the boorus many thousands of requests. Boorus can block clients that ask too much.
           Files Hydrus already has booru links for are skipped; "Look up on boorus" on a post page asks for just that post.
         </p>
+        <label className="check">
+          <input type="checkbox" checked={!!b.cacheFill} onChange={(e) => setB({ cacheFill: e.target.checked })} />
+          Fill the booru cache in the background
+        </label>
+        <p className="small muted">
+          Pages through My creators' booru searches, then each booru's whole gallery, one page per booru every 10–15
+          seconds while it has no downloads running, and keeps every post's MD5, file link and tags. Downloads can then take
+          a file from whichever booru has it. Searches listed to the end are checked for new posts once a week.
+          {fill.data && fill.data.pages > 0 && (
+            <>
+              {" "}
+              So far: {fill.data.pages.toLocaleString()} pages, {fill.data.done} of {fill.data.searches} searches listed to
+              the end, {fill.data.posts.toLocaleString()} posts cached.
+            </>
+          )}
+        </p>
+        <BooruShare />
         <label className="check" title="Uses the Hydrus client and tag service set under Hydrus Network">
           <input type="checkbox" checked={b.sendToHydrus} onChange={(e) => setB({ sendToHydrus: e.target.checked })} />
           Send the booru posts' links and tags to Hydrus

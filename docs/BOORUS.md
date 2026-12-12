@@ -238,6 +238,73 @@ and "B" when followed there. "Booru followed" filters to those.
   with or without their namespace, case-insensitively, spaces as `_`. Matching
   posts aren't queued (`BooruQueued.tag_blocked`) and show "Blocked by tag".
 
+### Background cache fill and load sharing
+
+- Settings → Boorus → "Fill the booru cache in the background" (off by
+  default; `BooruSettings.cache_fill`): `booru_fill.rs` pages through My
+  creators' booru searches (`booru_creators.search`), then each booru's
+  whole gallery (search ""), one page per booru every 10–15 s (random), and
+  not while that booru has files downloading or is resting. Progress is in
+  `booru_fill` (booru, search, cursor, done_at, pages); a search listed to
+  its end is checked again from the top after a week, until a page holds
+  posts already cached.
+- Page caps: Danbooru and e621 page by post id (`b<id>`), rule34.us by
+  `id:<`, Sankaku by its keyset cursor: those keep their own cursor.
+  Gelbooru and Moebooru (`id:<N`) and Shimmie (`id<N`) page by number, which
+  is capped, so each page is the first page of "search below the lowest id
+  seen". rule34.xyz and booru.org boards use their own cursor and stop at
+  their cap. Splitting by `rating:` isn't needed with id ranges.
+- Tags come with the lists on every booru but rule34.xyz (tags only on the
+  post page), and are kept (`save_post`) whether the post is downloaded or
+  not.
+- Downloads (with "share download load" on): a booru file whose booru is
+  busy or full comes from another booru that's on and has the same MD5 in
+  the cache, with fewer files running (`other_booru_copy` in download.rs).
+  Cache only: no request is made to find a copy. Not used as the other
+  copy: Sankaku (links expire), rule34.us and booru.org boards (file read
+  from the post page). The download keeps its own post, folder and tags;
+  `downloads.via` names the booru, and a failed copy goes back to the
+  queue for its own booru.
+
+### Shared cache packs
+
+- `booru_share.rs`: "Export for sharing…" (Settings → Boorus → Shared booru
+  cache) writes `manifest.json`, `all.7z` and `<booru>.7z` (7z, LZMA2) into
+  a folder, meant for the repository's `booru-cache/` (ignored by the build
+  and CI workflows). On a real cache: about 53 bytes a post for `all.7z`,
+  17% less than the per-booru packs added up (shared tags). Packs split at
+  a million posts per file (GitHub's 100 MB file limit). Not exported: the
+  exporter's downloads (`sha256`), posts known only through Hydrus,
+  booru.org boards.
+- Clients read the manifest from `BASE_URL` (raw.githubusercontent, main),
+  show what's published against their own counts, and add a pack on
+  request; each file is checked against its SHA-256 and remembered
+  (`settings` key `booru_pack:<file>`), so only changed files download
+  again. Importing fills in what's missing and keeps local data; the
+  exporter's fill progress is taken where there's none locally, so the
+  local filler carries on from there.
+- Every export adds its packs to the repository's history; at millions of
+  posts that grows the clone by the packs' size each time. If that gets
+  too big, the packs can move to release assets on a fixed tag (only
+  `BASE_URL` changes).
+
+## Planned
+
+- Tags as ids: `booru_posts.tags` is a JSON list of strings. On a copy of
+  a real database (December 2026): 26,233 booru posts, 689,065 tag uses of
+  25,106 distinct tags, 9.1 MB (about 13 bytes per use). With the cache
+  fill, galleries of millions of posts make that hundreds of MB. Plan: a
+  `tags (id INTEGER PRIMARY KEY, name TEXT UNIQUE)` table and each post's
+  tags as a packed list of ids (varints in a BLOB, 2–3 bytes per use), or a
+  `(post, tag_id)` table if tag searches in SQL are wanted. Readers go
+  through one function, so the change stays in the storage layer.
+- Hydrus hash cache, in the same way: fill a local cache of the hashes
+  (SHA-256, and MD5 where Hydrus has it) of the files in the Hydrus clients,
+  slowly in the background and off by default, so "Hydrus has it already"
+  checks and the library's Hydrus counts are answered locally without
+  asking the client per file. Hydrus can be asked harder than the websites
+  (it's the user's own), but paged and paced all the same.
+
 ## Accounts and hidden posts
 
 - Danbooru-family boorus: Settings → Boorus reads the signed-in account from

@@ -524,6 +524,7 @@ pub const PREVIEW_GIF: &str = "Preview GIF";
 pub const GIF_STAND_IN: &str = "GIF";
 
 /// Why a RedGifs file of a post was skipped.
+pub const SMALLER_COPY: &str = "Smaller copy";
 pub const REDGIFS_COPY: &str =
     "RedGifs copy: this post has the video elsewhere (downloaded if that copy fails)";
 
@@ -2782,6 +2783,13 @@ impl Core {
         if out.iter().any(|x| x.reason.starts_with(PREVIEW_GIF)) && !self.failed_videos(post).is_empty() {
             out.retain(|x| !x.reason.starts_with(PREVIEW_GIF));
         }
+        if self.settings().skip_lower_resolutions {
+            for x in self.smaller_copies(post) {
+                if !out.iter().any(|y| y.url == x.url) {
+                    out.push(x);
+                }
+            }
+        }
         if prefs.skip_redgifs_copies {
             for url in self.redgifs_copies(post) {
                 if !out.iter().any(|x| x.url == url) {
@@ -2829,7 +2837,8 @@ impl Core {
             !kept.contains(&x.url)
                 || !(x.reason.starts_with(PREVIEW_GIF)
                     || x.reason == REDGIFS_COPY
-                    || x.reason.starts_with("Lower resolution"))
+                    || x.reason.starts_with("Lower resolution")
+                    || x.reason.starts_with(SMALLER_COPY))
         });
         for x in ruled {
             if !out.iter().any(|y| y.url == x.url) {
@@ -3028,6 +3037,65 @@ impl Core {
     }
 
     /// URLs of the post's downloads that failed for good.
+    /// Images in a linked folder (MEGA, Drive…) with the same name as one
+    /// uploaded to the post itself, but smaller: thumbnails or previews of
+    /// it. Not when the linked one is known to be at least as large, and not
+    /// once the post's own file failed for good (then it's the fallback).
+    fn smaller_copies(&self, post: &Post) -> Vec<crate::variants::SkippedFile> {
+        let own: Vec<&MediaFile> = post
+            .files
+            .iter()
+            .filter(|f| f.kind == MediaKind::Image && crate::external::detect(&f.url).is_none())
+            .collect();
+        let linked: Vec<&MediaFile> = post
+            .files
+            .iter()
+            .filter(|f| f.kind == MediaKind::Image && crate::external::detect(&f.url).is_some())
+            .collect();
+        if own.is_empty() || linked.is_empty() {
+            return Vec::new();
+        }
+        let same = |a: &MediaFile, b: &MediaFile| a.name.trim().eq_ignore_ascii_case(b.name.trim());
+        if !linked.iter().any(|l| own.iter().any(|o| same(l, o))) {
+            return Vec::new();
+        }
+        // The post's own files' sizes: the site's, else the downloaded file's.
+        let local = self
+            .db
+            .conn()
+            .ok()
+            .and_then(|conn| self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id).ok())
+            .unwrap_or_default();
+        let size_of = |f: &MediaFile| {
+            f.size.or_else(|| {
+                local
+                    .iter()
+                    .filter(|l| l.quality.is_none())
+                    .find(|l| l.url == f.url || (f.sha256.is_some() && l.sha256.as_deref().map(str::to_ascii_lowercase) == f.sha256.clone()))
+                    .and_then(|l| l.size)
+            })
+        };
+        let failed = self.failed_urls(post);
+        let mut out = Vec::new();
+        for l in linked {
+            let Some(o) = own.iter().find(|o| same(l, o)) else { continue };
+            if failed.contains(&o.url) {
+                continue;
+            }
+            if let (Some(a), Some(b)) = (l.size, size_of(o)) {
+                if a >= b {
+                    continue;
+                }
+            }
+            out.push(crate::variants::SkippedFile {
+                url: l.url.clone(),
+                reason: format!("{SMALLER_COPY} of “{}” uploaded to the post (downloaded if that one fails)", o.name),
+                twin: None,
+            });
+        }
+        out
+    }
+
     fn failed_urls(&self, post: &Post) -> Vec<String> {
         self.db
             .conn()
@@ -3627,6 +3695,7 @@ impl Core {
         // Tagged now, from what's stored (a few ms), so the tags are there
         // when its files are.
         let _ = self.auto_tags(post);
+        self.block_rule_skips(post, &skip);
         // A lower version of a post whose better version is downloaded:
         // nothing of it is wanted, not even its folder.
         if only.is_none()
@@ -8061,6 +8130,77 @@ mod paged_list_tests {
 #[cfg(test)]
 mod user_db_timing {
     use super::*;
+    /// Booru cache export and import on a copy of a real database. Run by hand.
+    #[test]
+    #[ignore]
+    fn booru_share() {
+        let Ok(path) = std::env::var("STASHDDL_TIMING_DB") else { return };
+        let path = std::path::PathBuf::from(path);
+        let db = Db::open(&path).unwrap();
+        let tmp = path.parent().unwrap().join("dirs");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let settings = Settings::load(&db, "/nonexistent").unwrap();
+        let app = tauri::test::mock_app();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(&tmp));
+        let out = path.parent().unwrap().join("booru-cache");
+        let t = std::time::Instant::now();
+        let m = core.export_booru_cache(&out).unwrap();
+        println!("export: {:?}", t.elapsed());
+        for p in &m.packs {
+            println!("  {:<14} {:>7} posts {:>6} tags {:>8} bytes", p.booru.as_deref().unwrap_or("all"), p.posts, p.tags, p.files.iter().map(|f| f.bytes).sum::<u64>());
+        }
+        // Importing its own export adds nothing.
+        let t = std::time::Instant::now();
+        assert_eq!(core.import_booru_pack(&out.join("all.7z")).unwrap(), 0);
+        println!("import all.7z: {:?}", t.elapsed());
+    }
+
+    /// File rules to blacklist on a copy of a real database. Run by hand.
+    #[test]
+    #[ignore]
+    fn rule_blocks() {
+        let Ok(path) = std::env::var("STASHDDL_TIMING_DB") else { return };
+        let path = std::path::PathBuf::from(path);
+        let db = Db::open(&path).unwrap();
+        let tmp = path.parent().unwrap().join("dirs");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let settings = Settings::load(&db, "/nonexistent").unwrap();
+        let app = tauri::test::mock_app();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(&tmp));
+        let t = std::time::Instant::now();
+        core.sync_all_rule_blocks().unwrap();
+        println!("sync_all_rule_blocks: {:?}", t.elapsed());
+        let conn = db.conn().unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM blocked_files WHERE source = 'rule'", [], |r| r.get(0)).unwrap();
+        let m: i64 = conn.query_row("SELECT COUNT(*) FROM blocked_files WHERE source = 'rule' AND md5 IS NOT NULL", [], |r| r.get(0)).unwrap();
+        println!("rule rows: {n}, with md5: {m}");
+        let mut st = conn.prepare("SELECT site, creator_id, COUNT(*) FROM blocked_files WHERE source = 'rule' GROUP BY 1, 2").unwrap();
+        for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))).unwrap().flatten() {
+            println!("  {r:?}");
+        }
+        let on_boorus: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM blocked_files x JOIN booru_posts b ON (b.sha256 = x.sha256 OR (x.md5 IS NOT NULL AND b.md5 = x.md5)) WHERE x.source = 'rule'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        println!("rule-blocked files on boorus: {on_boorus}");
+        // The preview of the first creator's saved rules: nothing to change.
+        let (s, sv, id): (String, String, String) =
+            conn.query_row("SELECT site, service, creator_id FROM creator_filters LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        drop(st);
+        drop(conn);
+        let site = SiteId::parse(&s).unwrap();
+        let rules = core.creator_filter(site, &sv, &id).unwrap();
+        let p = core.filter_preview(site, &sv, &id, &rules, false, false).unwrap();
+        println!("preview of saved rules: +{} -{}", p.block_add, p.block_remove);
+        let p = core.filter_preview(site, &sv, &id, &[], false, false).unwrap();
+        println!("preview with no rules: +{} -{}", p.block_add, p.block_remove);
+    }
+
     /// Times the slow pages against a copy of a real database
     /// (STASHDDL_TIMING_DB). Run by hand.
     #[test]

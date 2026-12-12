@@ -121,6 +121,45 @@ export interface BooruSettings {
   order?: string[];
   /** booru.org boards added (names); each is the booru "borg-{name}". */
   booruOrg?: string[];
+  /** Slowly page through the boorus while idle to cache posts, MD5s and tags. */
+  cacheFill?: boolean;
+}
+
+export interface BooruPackFile {
+  file: string;
+  bytes: number;
+  sha256: string;
+  posts: number;
+}
+
+export interface BooruPackInfo {
+  booru: string | null;
+  label: string;
+  posts: number;
+  tags: number;
+  files: BooruPackFile[];
+}
+
+export interface BooruManifest {
+  format: string;
+  version: number;
+  exported: number;
+  packs: BooruPackInfo[];
+}
+
+export interface BooruShareStatus {
+  manifest: BooruManifest | null;
+  installed: string[];
+  local: Record<string, number>;
+  error: string | null;
+}
+
+export interface FillStatus {
+  on: boolean;
+  done: number;
+  searches: number;
+  posts: number;
+  pages: number;
 }
 
 /** A Danbooru account's level and what it allows. */
@@ -1312,11 +1351,16 @@ export interface FilterPreview {
   onDisk: number;
   onDiskBytes: number;
   sites: SiteId[];
+  /** Files saving the rules puts on the blacklist, and takes off it. */
+  blockAdd: number;
+  blockRemove: number;
 }
 
 export interface FilterResult {
   files: number;
   bytes: number;
+  blocked?: number;
+  unblocked?: number;
 }
 
 export interface BuildRun {
@@ -1845,6 +1889,12 @@ export const api = {
   findAccounts: (query: string) => invoke<LinkedAccount[]>("find_accounts", { query }),
   /** A platform's small icon (URL). */
   serviceIcon: (service: string) => invoke<string>("service_icon", { service }),
+  booruShareStatus: () => invoke<BooruShareStatus>("booru_share_status"),
+  downloadBooruPack: (booru: string | null) => invoke<number>("download_booru_pack", { booru }),
+  exportBooruCache: (dir: string) => invoke<BooruManifest>("export_booru_cache", { dir }),
+  importBooruPack: (path: string) => invoke<number>("import_booru_pack", { path }),
+  booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
+  booruLink: (url: string) => invoke<[BooruKey, string] | null>("booru_link", { url }),
   resolveLinks: (siteId: SiteId, creatorId: string, urls: string[]) =>
     invoke<{ url: string; target: { site: SiteId; service: string; creatorId: string; postId: string } | null }[]>(
       "resolve_links",

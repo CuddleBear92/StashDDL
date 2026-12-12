@@ -8,7 +8,7 @@ import { postPath, siteUrl, useSites } from "../lib/site";
 import { formatBytes } from "../lib/media";
 import { ask } from "../lib/ask";
 import { notify } from "./Toasts";
-import { refreshLibrary } from "./CreatorMenu";
+import { refreshCreatorState, refreshLibrary } from "./CreatorMenu";
 
 export interface PostMenuState {
   x: number;
@@ -100,6 +100,21 @@ export function PostMenu({
         })}
       >
         Never download this post…
+      </button>
+      <button
+        className="danger"
+        title="Hide this creator everywhere (search, feeds) and unfollow them. Files on disk are kept; the Blacklist page undoes it."
+        onClick={run(async () => {
+          const name = post.creatorName || post.creatorId;
+          if (!(await ask(`Blacklist ${name}?\n\nThey're hidden everywhere (search, feeds) and unfollowed. Files on disk are kept. The Blacklist page undoes it.`)))
+            return;
+          await api.blacklistAdd({ siteId: post.site, service: post.service, creatorId: post.creatorId });
+          refreshCreatorState(qc);
+          qc.invalidateQueries({ queryKey: ["allFeed"] });
+          notify(`${name} blacklisted`);
+        })}
+      >
+        Blacklist creator…
       </button>
     </div>,
     document.body,

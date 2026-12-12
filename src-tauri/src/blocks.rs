@@ -2,7 +2,12 @@
 //!
 //! A file is blocked by its SHA-256 everywhere (every post, creator and
 //! site), and by its URL in its post (deleted_files) for when the hash isn't
-//! known before downloading. A post is blocked by its platform post ID, so
+//! known before downloading. Boorus give an MD5 instead: a blocked file's
+//! MD5 is learned when any copy of it is downloaded (and dropped), and from
+//! then on every booru blocks it before downloading. A blacklisted booru
+//! post (`booru_blocked`, by MD5) blocks the file on the sites the same way.
+//! Skip lines of a creator's file rules block the files they skip (source
+//! 'rule'), kept in step when the rules change. A post is blocked by its platform post ID, so
 //! the same post is blocked on every mirror site.
 
 use std::collections::HashSet;
@@ -84,11 +89,19 @@ impl Core {
             })
             .map(|h: String| h.to_ascii_lowercase());
         if let Some(h) = &sha {
+            // Its MD5 too, when a copy was downloaded: boorus block it then.
+            let md5: Option<String> = conn
+                .query_row(
+                    "SELECT lower(md5) FROM library_files WHERE sha256 = ?1 COLLATE NOCASE AND md5 IS NOT NULL LIMIT 1",
+                    [h],
+                    |r| r.get(0),
+                )
+                .optional()?;
             conn.execute(
                 "INSERT OR REPLACE INTO blocked_files
-                   (sha256, name, site, service, creator_id, post_id, url, source, added_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'you', ?8)",
-                params![h, name, site.as_str(), service, creator_id, post_id, url, now()],
+                   (sha256, name, site, service, creator_id, post_id, url, source, added_at, md5)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'you', ?8, ?9)",
+                params![h, name, site.as_str(), service, creator_id, post_id, url, now(), md5],
             )?;
         }
         conn.execute(
@@ -109,9 +122,17 @@ impl Core {
         Ok(())
     }
 
-    /// Allow a blocked file again (its post's "deleted" mark goes too).
+    /// Allow a blocked file again (its post's "deleted" mark goes too), on
+    /// the sites and the boorus.
     pub fn unblock_file(&self, sha256: &str) -> Result<()> {
         let conn = self.db.conn()?;
+        let md5: Option<String> = conn
+            .query_row("SELECT md5 FROM blocked_files WHERE sha256 = ?1 COLLATE NOCASE", [sha256], |r| r.get(0))
+            .optional()?
+            .flatten();
+        if let Some(m) = &md5 {
+            conn.execute("DELETE FROM booru_blocked WHERE md5 = ?1 COLLATE NOCASE", [m])?;
+        }
         conn.execute("DELETE FROM blocked_files WHERE sha256 = ?1 COLLATE NOCASE", [sha256])?;
         conn.execute("DELETE FROM deleted_files WHERE sha256 = ?1 COLLATE NOCASE", [sha256])?;
         Ok(())
@@ -241,6 +262,122 @@ impl Core {
                 .flatten()
             })
             .is_some()
+    }
+
+    /// A file blocked by its MD5 (learned from a downloaded copy, or a
+    /// blacklisted booru post).
+    pub fn md5_blocked(&self, md5: &str) -> bool {
+        self.db.conn().ok().is_some_and(|c| {
+            c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM blocked_files WHERE md5 = ?1 COLLATE NOCASE)
+                     OR EXISTS(SELECT 1 FROM booru_blocked WHERE md5 = ?1 COLLATE NOCASE)",
+                [md5],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+        })
+    }
+
+    /// A finished download that is a blocked file, by either hash: its
+    /// SHA-256. The list learns the hash it didn't have, so the file is
+    /// blocked before downloading from then on (boorus by MD5, sites by
+    /// SHA-256).
+    pub(crate) fn blocked_download(
+        &self,
+        sha: Option<&str>,
+        md5: Option<&str>,
+        name: &str,
+        of: (&str, &str, &str),
+    ) -> Option<String> {
+        let conn = self.db.conn().ok()?;
+        let sha = sha.map(str::to_ascii_lowercase);
+        let md5 = md5.map(str::to_ascii_lowercase);
+        if let Some(h) = &sha {
+            if self.blocked_for(&conn, h, of) {
+                if let Some(m) = &md5 {
+                    let _ = conn.execute(
+                        "UPDATE blocked_files SET md5 = ?2 WHERE sha256 = ?1 COLLATE NOCASE AND md5 IS NULL",
+                        params![h, m],
+                    );
+                }
+                return Some(h.clone());
+            }
+        }
+        let m = md5.as_deref()?;
+        // Blocked by MD5: on the list by another copy, or a booru post.
+        let listed: Option<String> = conn
+            .query_row("SELECT sha256 FROM blocked_files WHERE md5 = ?1 COLLATE NOCASE LIMIT 1", [m], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten();
+        let source = match listed {
+            Some(h) if self.blocked_for(&conn, &h, of) => "file".to_string(),
+            Some(_) => return None,
+            None => conn
+                .query_row("SELECT 'booru' FROM booru_blocked WHERE md5 = ?1 COLLATE NOCASE LIMIT 1", [m], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten()?,
+        };
+        if source == "file" {
+            return Some(sha.unwrap_or_else(|| m.to_string()));
+        }
+        if let Some(h) = &sha {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO blocked_files (sha256, name, source, added_at, md5) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![h, name, source, now(), m],
+            );
+        }
+        Some(sha.unwrap_or_else(|| m.to_string()))
+    }
+
+    /// Whether a blocked hash applies to a file of this post's creator
+    /// (site, service, creator ID): a file rule's block doesn't apply to
+    /// its own creator, whose rules decide there (a skipped version still
+    /// downloads when the kept one fails for good).
+    fn blocked_for(&self, conn: &crate::db::Conn, sha: &str, of: (&str, &str, &str)) -> bool {
+        let row: Option<(String, Option<String>, Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT source, site, service, creator_id FROM blocked_files WHERE sha256 = ?1 COLLATE NOCASE",
+                [sha],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let Some((source, site, service, creator)) = row else { return false };
+        if source != "rule" || service.as_deref() != Some(of.1) {
+            return true;
+        }
+        let (Some(site), Some(creator)) = (site, creator) else { return true };
+        let Ok(own) = SiteId::parse(of.0) else { return true };
+        let group = self.creator_group(own, of.1, of.2).unwrap_or_else(|_| vec![(own, of.2.to_string())]);
+        !group.iter().any(|(s, id)| s.as_str() == site && *id == creator)
+    }
+
+    /// `hash_blocked` for a file of this post's creator (see `blocked_for`).
+    pub fn hash_blocked_for(&self, sha256: &str, of: (&str, &str, &str)) -> bool {
+        self.db.conn().is_ok_and(|c| self.blocked_for(&c, sha256, of))
+    }
+
+    /// Files of a post that its creator's file rules skip go on the
+    /// blacklist when their hash is known (posts fetched after the rules
+    /// were saved).
+    pub(crate) fn block_rule_skips(&self, post: &crate::sites::Post, skip: &[crate::variants::SkippedFile]) {
+        let Ok(conn) = self.db.conn() else { return };
+        for f in &post.files {
+            if !skip.iter().any(|x| x.url == f.url && x.reason.starts_with(crate::filters::FILTERED)) {
+                continue;
+            }
+            let Some(h) = crate::filters::file_sha(f) else { continue };
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO blocked_files
+                   (sha256, name, site, service, creator_id, post_id, url, source, added_at, md5)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'rule', ?8,
+                   (SELECT md5 FROM library_files WHERE sha256 = ?1 AND md5 IS NOT NULL LIMIT 1))",
+                params![h, f.name, post.site.as_str(), post.service, post.creator_id, post.id, f.url, now()],
+            );
+        }
     }
 
     pub fn hash_blocked(&self, sha256: &str) -> bool {

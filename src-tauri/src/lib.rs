@@ -3,6 +3,8 @@ mod allsites;
 mod archives;
 mod backup;
 mod booru_check;
+mod booru_fill;
+mod booru_share;
 mod boorus;
 mod filedetails;
 mod logfile;
@@ -176,6 +178,7 @@ pub fn run() {
             sync::spawn_scheduler(core.clone());
             hydrus::spawn(core.clone());
             hydrus_push::spawn(core.clone());
+            booru_fill::spawn(core.clone());
             // A rearranging into a new folder pattern that didn't finish
             // (app closed, updated or crashed): carry on.
             tauri::async_runtime::spawn(relayout::resume_pending(core.clone()));
@@ -187,6 +190,9 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     if let Err(e) = core.managed_creators() {
                         log::warn!("My creators ahead of time: {e}");
+                    }
+                    if let Err(e) = core.sync_all_rule_blocks() {
+                        log::warn!("file rules to blacklist: {e}");
                     }
                 });
             }
@@ -364,6 +370,12 @@ pub fn run() {
             commands::deleted_count,
             commands::gif_suggestions,
             commands::open_link,
+            commands::booru_link,
+            commands::booru_fill_status,
+            commands::export_booru_cache,
+            commands::import_booru_pack,
+            commands::booru_share_status,
+            commands::download_booru_pack,
             commands::approve_gif_suggestion,
             commands::dismiss_gif_suggestion,
             commands::library_check_status,
