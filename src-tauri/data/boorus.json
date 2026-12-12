@@ -367,6 +367,22 @@
       "keyHelp": "Log in to see posts that need an account, such as rating:explicit. Only the session is kept, not the password."
     },
     {
+      "key": "paheal",
+      "label": "Paheal",
+      "family": "shimmie",
+      "host": "rule34.paheal.net",
+      "otherHosts": [
+        "rule63.paheal.net",
+        "cosplay.paheal.net"
+      ],
+      "mediaHosts": [
+        "paheal-cdn.net",
+        "paheal.net"
+      ],
+      "paceMs": 2000,
+      "noAccount": true
+    },
+    {
       "key": "rule34us",
       "label": "Rule34.us",
       "family": "rule34us",

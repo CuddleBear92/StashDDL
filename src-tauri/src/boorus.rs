@@ -857,6 +857,10 @@ fn shimmie_ext(mime: &str) -> &'static str {
 /// A Shimmie2 post page (`/post/view/{id}`): its tags (no kinds on
 /// rule34hentai), file, size and rating.
 fn parse_shimmie_view(b: Booru, html: &str) -> Option<BooruPost> {
+    shimmie_view(b, html).or_else(|| parse_paheal_view(b, html))
+}
+
+fn shimmie_view(b: Booru, html: &str) -> Option<BooruPost> {
     static ID: Lazy<regex::Regex> =
         Lazy::new(|| regex::Regex::new(r#"<title>\s*Post (\d+)|name=['"]image_id['"] value=['"](\d+)"#).unwrap());
     static FILE: Lazy<regex::Regex> =
@@ -910,6 +914,130 @@ fn parse_shimmie_view(b: Booru, html: &str) -> Option<BooruPost> {
 /// the post id, tags, size, type and MD5 (in the thumbnail's path); the
 /// file is at `/_images/{md5}/{id}.{ext}` (the name after the MD5 is free).
 fn parse_shimmie_list(b: Booru, html: &str) -> Vec<BooruPost> {
+    let out = shimmie_list(b, html);
+    if out.is_empty() {
+        parse_paheal_list(b, html)
+    } else {
+        out
+    }
+}
+
+/// rule34.paheal.net's Shimmie theme: each thumbnail's title is
+/// "tags\nWxH[, N.Ns] // size // ext\ndate", and its "Image Only" link is
+/// the file on paheal's CDN, named by its MD5 with no extension (the
+/// extension rides in the URL's fragment, which isn't sent).
+fn parse_paheal_list(b: Booru, html: &str) -> Vec<BooruPost> {
+    static SRC: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"\ssrc=['"]([^'"]+)['"]"#).unwrap());
+    static TITLE: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"\stitle=['"]([^'"]*)['"]"#).unwrap());
+    static HREF: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"<a\s[^>]*href=['"]([^'"]+)['"][^>]*>\s*Image\s+Only"#).unwrap());
+    let start = html.find("id='image-list'").or_else(|| html.find("id=\"image-list\"")).unwrap_or(0);
+    let mut out: Vec<BooruPost> = Vec::new();
+    for chunk in html[start..].split("<img id='thumb_").skip(1) {
+        let chunk = chunk.split("<img id='thumb_").next().unwrap_or(chunk);
+        let Some((id, rest)) = chunk.split_once('\'') else { continue };
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) || out.iter().any(|p| p.id == id) {
+            continue;
+        }
+        let tag_end = rest.find('>').unwrap_or(rest.len());
+        let img = &rest[..tag_end];
+        let Some(title) = TITLE.captures(img).map(|c| unescape(&c[1])) else { continue };
+        let Some(href) = HREF.captures(rest).map(|c| unescape(&c[1])) else { continue };
+        let mut lines = title.lines();
+        let tags: Vec<String> = lines.next().unwrap_or("").split_whitespace().map(|t| tag("", t)).collect();
+        let (width, height, ext) = paheal_info(lines.next().unwrap_or(""));
+        let preview = SRC.captures(img).map(|c| absolute(b, &unescape(&c[1])));
+        out.push(paheal_post(b, id.to_string(), &href, tags, width, height, ext, preview));
+    }
+    out
+}
+
+/// "WxH[, N.Ns] // size // ext" → width, height, extension.
+fn paheal_info(s: &str) -> (Option<i64>, Option<i64>, Option<String>) {
+    let mut parts = s.split(" // ");
+    let dims = parts.next().unwrap_or("");
+    let ext = parts.nth(1).map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty() && e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric()));
+    let (w, h) = dims.split_once('x').unwrap_or(("", ""));
+    let h = h.split(',').next().unwrap_or("");
+    (w.trim().parse().ok(), h.trim().parse().ok(), ext)
+}
+
+fn absolute(b: Booru, url: &str) -> String {
+    if url.starts_with("//") {
+        format!("https:{url}")
+    } else if url.starts_with('/') {
+        format!("https://{}{url}", b.host())
+    } else {
+        url.replacen("http://", "https://", 1)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paheal_post(b: Booru, id: String, href: &str, tags: Vec<String>, width: Option<i64>, height: Option<i64>, ext: Option<String>, preview: Option<String>) -> BooruPost {
+    let file = absolute(b, href.split('#').next().unwrap_or(href));
+    let name = file.split('?').next().unwrap_or(&file).rsplit('/').next().unwrap_or("");
+    let md5 = name.split('.').next().unwrap_or("").to_ascii_lowercase();
+    let md5 = (md5.len() == 32 && md5.chars().all(|c| c.is_ascii_hexdigit())).then_some(md5);
+    // The extension, where the name has none, in the fragment.
+    let file_url = match ext {
+        Some(e) if !name.contains('.') => format!("{file}#.{e}"),
+        _ => file,
+    };
+    BooruPost {
+        page_file: false,
+        booru: b,
+        url: b.post_url(&id),
+        id,
+        preview_url: preview,
+        md5,
+        tags: ordered(tags),
+        sources: Vec::new(),
+        file_url: Some(file_url),
+        width,
+        height,
+        via_hydrus: false,
+        sample_url: None,
+        hidden: None,
+        created: None,
+    }
+}
+
+/// A paheal post page: the file is the main image's (or video's) source,
+/// "Info" has the size and extension, the tags are its tag links (or the
+/// title's).
+fn parse_paheal_view(b: Booru, html: &str) -> Option<BooruPost> {
+    static ID: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"name=['"]image_id['"] value=['"](\d+)|<title>\s*Post (\d+)|/post/view/(\d+)"#).unwrap());
+    static MAIN: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"id=['"]main_image['"][^>]*?\ssrc=['"]([^'"]+)['"]|id=['"]main_image['"][\s\S]{0,400}?<source[^>]*\ssrc=['"]([^'"]+)['"]"#).unwrap());
+    static INFO: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r"Info</th>\s*<td>([^<]+)<").unwrap());
+    static TAG: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"class=['"]tag_name['"][^>]*href=['"][^'"]*/post/list/([^/'"]+)/1['"]"#).unwrap());
+    static TITLE: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r"<title>[^<:]*:\s*([^<]*)</title>").unwrap());
+    let m = MAIN.captures(html)?;
+    let src = unescape(m.get(1).or_else(|| m.get(2))?.as_str());
+    let c = ID.captures(html)?;
+    let id = c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3))?.as_str().to_string();
+    let mut tags: Vec<String> = Vec::new();
+    for t in TAG.captures_iter(html) {
+        let raw = urlencoding::decode(&t[1].replace('+', " ")).map(|x| x.into_owned()).unwrap_or_else(|_| t[1].to_string());
+        let t = tag("", &unescape(&raw));
+        if !t.is_empty() && !tags.contains(&t) {
+            tags.push(t);
+        }
+    }
+    if tags.is_empty() {
+        if let Some(t) = TITLE.captures(html) {
+            tags = unescape(&t[1]).split_whitespace().map(|t| tag("", t)).collect();
+        }
+    }
+    let (width, height, ext) = INFO.captures(html).map(|c| paheal_info(&unescape(&c[1]))).unwrap_or((None, None, None));
+    let video = ext.as_deref().is_some_and(|e| matches!(e, "mp4" | "webm" | "mkv" | "mov" | "m4v"));
+    let post = paheal_post(b, id, &src, ordered(tags), width, height, ext, None);
+    let preview = (!video).then(|| post.file_url.clone()).flatten();
+    Some(BooruPost { preview_url: preview, ..post })
+}
+
+fn shimmie_list(b: Booru, html: &str) -> Vec<BooruPost> {
     static THUMB: Lazy<regex::Regex> = Lazy::new(|| {
         regex::Regex::new(r#"<a\s[^>]*class=['"][^'"]*shm-thumb[^'"]*['"][^>]*>\s*<img[^>]*src=['"][^'"]*/_thumbs/([0-9a-fA-F]{32})/"#).unwrap()
     });
@@ -1506,6 +1634,10 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
             Family::Sankaku => req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {}", acct.api_key)),
             Family::Moebooru | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01 => {}
         }
+    }
+    // paheal shows its terms page until they're agreed to.
+    if b.key() == "paheal" {
+        req = req.header(reqwest::header::COOKIE, "ui-tnc-agreed=true");
     }
     if b.family() == Family::Sankaku {
         req = req.header(reqwest::header::ORIGIN, format!("https://{}", b.host()));
@@ -3469,14 +3601,7 @@ impl Core {
                     out.had += 1;
                     continue;
                 }
-                let ext = url
-                    .split(['?', '#'])
-                    .next()
-                    .and_then(|u| u.rsplit('/').next())
-                    .and_then(|n| n.rsplit_once('.'))
-                    .map(|(_, e)| e.to_ascii_lowercase())
-                    .filter(|e| !e.is_empty() && e.len() <= 5 && page.is_none())
-                    .unwrap_or_else(|| "bin".into());
+                let ext = url_ext(url).filter(|_| page.is_none()).unwrap_or_else(|| "bin".into());
                 let name = format!("{}.{ext}", p.id);
                 let dest = dir.join(format!("{}-{name}", p.booru.key()));
                 let dest_s = dest.to_string_lossy().into_owned();
@@ -4357,6 +4482,31 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn paheal_pages() {
+        let r = b("paheal");
+        let list = "<div class='shm-image-list' id='image-list'><a class='shm-thumb thumb' href='/post/view/5551234'><img id='thumb_5551234' title='Some_Artist Character_Name animated\n1920x1080, 12.5s // 4.2MB // mp4\n2026-12-01 10:00:00' alt='' height='120' width='213' src='https://r34i.paheal-cdn.net/thumbs/aa/bb/0123456789abcdef0123456789abcdef'></a><br><a href='https://r34i.paheal-cdn.net/01/23/0123456789abcdef0123456789abcdef'>Image Only</a>\n<a class='shm-thumb thumb' href='/post/view/5551233'><img id='thumb_5551233' title='Other_Tag\n800x600 // 120KB // png\n2026-11-30 09:00:00' src='https://r34i.paheal-cdn.net/thumbs/cc/dd/fedcba9876543210fedcba9876543210'></a><br><a href='https://r34i.paheal-cdn.net/fe/dc/fedcba9876543210fedcba9876543210'>Image Only</a></div><a href='/post/list/Some_Artist/2'>Next</a>";
+        let posts = parse_shimmie_list(r, list);
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].id, "5551234");
+        assert_eq!(posts[0].md5.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert_eq!(posts[0].file_url.as_deref(), Some("https://r34i.paheal-cdn.net/01/23/0123456789abcdef0123456789abcdef#.mp4"));
+        assert_eq!(posts[0].width, Some(1920));
+        assert_eq!(posts[0].height, Some(1080));
+        assert_eq!(posts[0].tags, vec!["some artist", "character name", "animated"]);
+        assert_eq!(posts[1].md5.as_deref(), Some("fedcba9876543210fedcba9876543210"));
+        assert_eq!(url_ext(posts[1].file_url.as_deref().unwrap()).as_deref(), Some("png"));
+        assert_eq!(url_ext("https://x.net/a/b.jpg?x=1").as_deref(), Some("jpg"));
+        assert_eq!(url_ext("https://x.net/a/b"), None);
+        assert_eq!(Booru::for_url("https://r34i.paheal-cdn.net/01/23/x"), Some(r));
+        let view = "<title>Post 5551233: Other_Tag</title><img alt='main image' class='shm-main-image' id='main_image' src='https://r34i.paheal-cdn.net/fe/dc/fedcba9876543210fedcba9876543210' data-width='800'><input type='hidden' name='image_id' value='5551233'><tr><th>Info</th><td>800x600 // 120KB // png</td></tr><a class='tag_name' href='/post/list/Other_Tag/1'>Other_Tag</a>";
+        let p = parse_shimmie_view(r, view).unwrap();
+        assert_eq!(p.id, "5551233");
+        assert_eq!(p.tags, vec!["other tag"]);
+        assert_eq!(p.file_url.as_deref(), Some("https://r34i.paheal-cdn.net/fe/dc/fedcba9876543210fedcba9876543210#.png"));
+        assert_eq!(p.width, Some(800));
+    }
+
+    #[test]
     fn shimmie_pages() {
         let r = b("rule34hentai");
         let list = r#"<a href='/post/view/719698' class='thumb shm-thumb shm-thumb-link ' data-tags='3d animated the_witcher_3:_wild_hunt' data-height='720' data-width='1280' data-mime='video/mp4' data-post-id='719698'><img id='thumb_719698' title='x' height='118' width='210' src='/_thumbs/91698a0961a9dd80e82d03e9e1d570fe/thumb.jpg?rtv=1'></a>"#;
@@ -4989,3 +5139,15 @@ impl Core {
     }
 }
 
+
+/// A file URL's extension: its name's, else one carried in the fragment
+/// ("#.jpg", for files named without one, as on paheal).
+pub fn url_ext(url: &str) -> Option<String> {
+    let of = |n: &str| {
+        n.rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .filter(|e| !e.is_empty() && e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+    };
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    of(path.rsplit('/').next().unwrap_or("")).or_else(|| url.split_once('#').and_then(|(_, f)| of(f)))
+}
