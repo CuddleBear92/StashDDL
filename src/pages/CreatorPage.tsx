@@ -317,7 +317,6 @@ export function CreatorPage() {
                 accounts={accounts.data}
                 away={!!booruRow || booruAll}
                 onBack={() => setBooru("")}
-                extra={<CreatorBooruCircles rows={boorus.rows} open={booruRow ? booruRow.booru : booruAll ? "all" : null} checking={boorus.checking} onOpen={setBooru} />}
               />
             </div>
             <div className="muted">
@@ -358,6 +357,10 @@ export function CreatorPage() {
                 </button>
               </div>
             )}
+          </div>
+          {/* The boorus get a row of their own under the name: the list grows wide. */}
+          <div className="creator-sites hero-boorus">
+            <CreatorBooruCircles rows={boorus.rows} open={booruRow ? booruRow.booru : booruAll ? "all" : null} checking={boorus.checking} onOpen={setBooru} />
           </div>
           <div className="hero-actions">
             <button className="btn" onClick={() => dlAll.mutate()} disabled={dlAll.isPending}>
