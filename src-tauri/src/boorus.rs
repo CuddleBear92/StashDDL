@@ -923,13 +923,13 @@ fn parse_shimmie_list(b: Booru, html: &str) -> Vec<BooruPost> {
 }
 
 /// rule34.paheal.net's Shimmie theme: each thumbnail's title is
-/// "tags\nWxH[, N.Ns] // size // ext\ndate", and its "Image Only" link is
+/// "tags\nWxH[, N.Ns] // size // ext\ndate", and its "File Only" link is
 /// the file on paheal's CDN, named by its MD5 with no extension (the
 /// extension rides in the URL's fragment, which isn't sent).
 fn parse_paheal_list(b: Booru, html: &str) -> Vec<BooruPost> {
     static SRC: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"\ssrc=['"]([^'"]+)['"]"#).unwrap());
     static TITLE: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"\stitle=['"]([^'"]*)['"]"#).unwrap());
-    static HREF: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"<a\s[^>]*href=['"]([^'"]+)['"][^>]*>\s*Image\s+Only"#).unwrap());
+    static HREF: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"<a\s[^>]*href=['"]([^'"]+)['"][^>]*>\s*(?:File|Image)\s+Only"#).unwrap());
     let start = html.find("id='image-list'").or_else(|| html.find("id=\"image-list\"")).unwrap_or(0);
     let mut out: Vec<BooruPost> = Vec::new();
     for chunk in html[start..].split("<img id='thumb_").skip(1) {
@@ -1013,6 +1013,8 @@ fn parse_paheal_view(b: Booru, html: &str) -> Option<BooruPost> {
     static TAG: Lazy<regex::Regex> =
         Lazy::new(|| regex::Regex::new(r#"class=['"]tag_name['"][^>]*href=['"][^'"]*/post/list/([^/'"]+)/1['"]"#).unwrap());
     static TITLE: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r"<title>[^<:]*:\s*([^<]*)</title>").unwrap());
+    static MEDIA_TAGS: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"id=['"]shm_post_media['"][^>]*\sdata-tags=['"]([^'"]*)['"]"#).unwrap());
     let m = MAIN.captures(html)?;
     let src = unescape(m.get(1).or_else(|| m.get(2))?.as_str());
     let c = ID.captures(html)?;
@@ -1023,6 +1025,11 @@ fn parse_paheal_view(b: Booru, html: &str) -> Option<BooruPost> {
         let t = tag("", &unescape(&raw));
         if !t.is_empty() && !tags.contains(&t) {
             tags.push(t);
+        }
+    }
+    if tags.is_empty() {
+        if let Some(t) = MEDIA_TAGS.captures(html) {
+            tags = unescape(&t[1]).split_whitespace().map(|t| tag("", t)).collect();
         }
     }
     if tags.is_empty() {
@@ -1629,6 +1636,7 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
             }
             Family::E621 => req = req.basic_auth(&acct.user, Some(&acct.api_key)),
             // The session cookies from `shimmie_login` (never the password).
+            Family::Shimmie if b.key() == "paheal" => req = req.header(reqwest::header::COOKIE, format!("ui-tnc-agreed=true; {}", acct.api_key)),
             Family::Shimmie => req = req.header(reqwest::header::COOKIE, &acct.api_key),
             // The token from `sankaku_login` (never the password).
             Family::Sankaku => req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {}", acct.api_key)),
@@ -1636,7 +1644,7 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
         }
     }
     // paheal shows its terms page until they're agreed to.
-    if b.key() == "paheal" {
+    if b.key() == "paheal" && !(acct.enabled && !acct.user.is_empty() && !acct.api_key.is_empty()) {
         req = req.header(reqwest::header::COOKIE, "ui-tnc-agreed=true");
     }
     if b.family() == Family::Sankaku {
@@ -4483,27 +4491,33 @@ mod tests {
 
     #[test]
     fn paheal_pages() {
+        // Markup from rule34.paheal.net (December 2026).
         let r = b("paheal");
-        let list = "<div class='shm-image-list' id='image-list'><a class='shm-thumb thumb' href='/post/view/5551234'><img id='thumb_5551234' title='Some_Artist Character_Name animated\n1920x1080, 12.5s // 4.2MB // mp4\n2026-12-01 10:00:00' alt='' height='120' width='213' src='https://r34i.paheal-cdn.net/thumbs/aa/bb/0123456789abcdef0123456789abcdef'></a><br><a href='https://r34i.paheal-cdn.net/01/23/0123456789abcdef0123456789abcdef'>Image Only</a>\n<a class='shm-thumb thumb' href='/post/view/5551233'><img id='thumb_5551233' title='Other_Tag\n800x600 // 120KB // png\n2026-11-30 09:00:00' src='https://r34i.paheal-cdn.net/thumbs/cc/dd/fedcba9876543210fedcba9876543210'></a><br><a href='https://r34i.paheal-cdn.net/fe/dc/fedcba9876543210fedcba9876543210'>Image Only</a></div><a href='/post/list/Some_Artist/2'>Next</a>";
+        let list = "<section id='image-list'><div class='blockbody'><div class='shm-image-list ' data-query='search=Overlook'><div class='shm-thumb thumb' data-mime='image/jpeg' data-tags='bna_v5 ellis_hudson overlook' data-post-id='7540719'><a class='shm-thumb-link' href='/post/view/7540719'><img id='thumb_7540719' title='BNA_V5 Ellis_Hudson Overlook\n2048x1365 // 261KB // jpg\n2026-12-12T22:11:41+00:00' alt='BNA_V5 Ellis_Hudson Overlook\n2048x1365 // 261KB // jpg\n2026-12-12T22:11:41+00:00' style='width: 192px; aspect-ratio: 192/127;' src='https://r34t.paheal.net/ff/d4/ffd4909de1b246c081eafa94562a2ed4' loading='lazy' /></a><br /><a href='https://r34i.paheal-cdn.net/ff/d4/ffd4909de1b246c081eafa94562a2ed4'>File Only</a><span class='need-del'> - <a href='#' onclick='image_hash_ban(7540719); return false;'>Ban</a></span></div><div class='shm-thumb thumb' data-mime='video/mp4' data-tags='animated blender illari' data-post-id='7540354'><a class='shm-thumb-link' href='/post/view/7540354'><img id='thumb_7540354' title='animated blender Illari\n1280x720, 25s // 3.4MB // mp4\n2026-12-12T10:26:52+00:00' style='width: 192px;' src='https://r34t.paheal.net/11/ef/11ef9d03ba1ab78d2c95e99af3fe9fb3' loading='lazy' /></a><br /><a href='https://r34i.paheal-cdn.net/11/ef/11ef9d03ba1ab78d2c95e99af3fe9fb3'>File Only</a></div></div></div></section><section id='paginator'><div class='blockbody'>First | Prev | <a href='/post/list/Overlook/280'>Random</a> | <a href='/post/list/Overlook/2'>Next</a>";
         let posts = parse_shimmie_list(r, list);
         assert_eq!(posts.len(), 2);
-        assert_eq!(posts[0].id, "5551234");
-        assert_eq!(posts[0].md5.as_deref(), Some("0123456789abcdef0123456789abcdef"));
-        assert_eq!(posts[0].file_url.as_deref(), Some("https://r34i.paheal-cdn.net/01/23/0123456789abcdef0123456789abcdef#.mp4"));
-        assert_eq!(posts[0].width, Some(1920));
-        assert_eq!(posts[0].height, Some(1080));
-        assert_eq!(posts[0].tags, vec!["some artist", "character name", "animated"]);
-        assert_eq!(posts[1].md5.as_deref(), Some("fedcba9876543210fedcba9876543210"));
-        assert_eq!(url_ext(posts[1].file_url.as_deref().unwrap()).as_deref(), Some("png"));
+        assert_eq!(posts[0].id, "7540719");
+        assert_eq!(posts[0].md5.as_deref(), Some("ffd4909de1b246c081eafa94562a2ed4"));
+        assert_eq!(posts[0].file_url.as_deref(), Some("https://r34i.paheal-cdn.net/ff/d4/ffd4909de1b246c081eafa94562a2ed4#.jpg"));
+        assert_eq!(posts[0].preview_url.as_deref(), Some("https://r34t.paheal.net/ff/d4/ffd4909de1b246c081eafa94562a2ed4"));
+        assert_eq!(posts[0].width, Some(2048));
+        assert_eq!(posts[0].height, Some(1365));
+        assert_eq!(posts[0].tags, vec!["bna v5", "ellis hudson", "overlook"]);
+        assert_eq!(url_ext(posts[1].file_url.as_deref().unwrap()).as_deref(), Some("mp4"));
+        assert_eq!(posts[1].width, Some(1280));
         assert_eq!(url_ext("https://x.net/a/b.jpg?x=1").as_deref(), Some("jpg"));
         assert_eq!(url_ext("https://x.net/a/b"), None);
-        assert_eq!(Booru::for_url("https://r34i.paheal-cdn.net/01/23/x"), Some(r));
-        let view = "<title>Post 5551233: Other_Tag</title><img alt='main image' class='shm-main-image' id='main_image' src='https://r34i.paheal-cdn.net/fe/dc/fedcba9876543210fedcba9876543210' data-width='800'><input type='hidden' name='image_id' value='5551233'><tr><th>Info</th><td>800x600 // 120KB // png</td></tr><a class='tag_name' href='/post/list/Other_Tag/1'>Other_Tag</a>";
+        assert_eq!(Booru::for_url("https://r34i.paheal-cdn.net/ff/d4/x"), Some(r));
+        assert_eq!(Booru::for_url("https://r34t.paheal.net/ff/d4/x"), Some(r));
+        assert!(list.contains("/2'>Next<"));
+        let view = "<title>Post 7538170: Domina Overlook Poorlighting</title><meta property='og:url' content='https://rule34.paheal.net/post/view/7538170' /><a href='/post/list/Overlook/1' class='tag' title='View all posts tagged Overlook'>Overlook</a><section id='handle_image_media'><div class='blockbody'><div id='shm_post_media' data-handler='handle_image' data-mime='image/jpeg' data-source='https://x.com/a/status/1' data-tags='Domina Overlook Poorlighting'><img id='main_image' class='shm-main-image' alt='main image' src='https://r34i.paheal-cdn.net/f4/de/f4de2e0d30ea14c76aa4e6b0a96976db' data-width='675' data-height='1200' data-mime='image/jpeg' /></div></div></section><input type='hidden' name='image_id' value='7538170' /><tr data-row='Info'><th width='50px'>Info</th><td>675x1200 // 102KB // jpg</td></tr>";
         let p = parse_shimmie_view(r, view).unwrap();
-        assert_eq!(p.id, "5551233");
-        assert_eq!(p.tags, vec!["other tag"]);
-        assert_eq!(p.file_url.as_deref(), Some("https://r34i.paheal-cdn.net/fe/dc/fedcba9876543210fedcba9876543210#.png"));
-        assert_eq!(p.width, Some(800));
+        assert_eq!(p.id, "7538170");
+        assert_eq!(p.tags, vec!["domina", "overlook", "poorlighting"]);
+        assert_eq!(p.md5.as_deref(), Some("f4de2e0d30ea14c76aa4e6b0a96976db"));
+        assert_eq!(p.file_url.as_deref(), Some("https://r34i.paheal-cdn.net/f4/de/f4de2e0d30ea14c76aa4e6b0a96976db#.jpg"));
+        assert_eq!(p.width, Some(675));
+        assert_eq!(p.height, Some(1200));
     }
 
     #[test]
