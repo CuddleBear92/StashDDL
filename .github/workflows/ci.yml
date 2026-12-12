@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+    # Shared booru cache packs (published by hand) aren't code.
+    paths-ignore: ["booru-cache/**"]
   pull_request:
 
 concurrency:

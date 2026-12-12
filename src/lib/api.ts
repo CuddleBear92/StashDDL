@@ -125,6 +125,35 @@ export interface BooruSettings {
   cacheFill?: boolean;
 }
 
+export interface BooruPackFile {
+  file: string;
+  bytes: number;
+  sha256: string;
+  posts: number;
+}
+
+export interface BooruPackInfo {
+  booru: string | null;
+  label: string;
+  posts: number;
+  tags: number;
+  files: BooruPackFile[];
+}
+
+export interface BooruManifest {
+  format: string;
+  version: number;
+  exported: number;
+  packs: BooruPackInfo[];
+}
+
+export interface BooruShareStatus {
+  manifest: BooruManifest | null;
+  installed: string[];
+  local: Record<string, number>;
+  error: string | null;
+}
+
 export interface FillStatus {
   on: boolean;
   done: number;
@@ -1860,6 +1889,10 @@ export const api = {
   findAccounts: (query: string) => invoke<LinkedAccount[]>("find_accounts", { query }),
   /** A platform's small icon (URL). */
   serviceIcon: (service: string) => invoke<string>("service_icon", { service }),
+  booruShareStatus: () => invoke<BooruShareStatus>("booru_share_status"),
+  downloadBooruPack: (booru: string | null) => invoke<number>("download_booru_pack", { booru }),
+  exportBooruCache: (dir: string) => invoke<BooruManifest>("export_booru_cache", { dir }),
+  importBooruPack: (path: string) => invoke<number>("import_booru_pack", { path }),
   booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
   booruLink: (url: string) => invoke<[BooruKey, string] | null>("booru_link", { url }),
   resolveLinks: (siteId: SiteId, creatorId: string, urls: string[]) =>

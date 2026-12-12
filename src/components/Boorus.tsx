@@ -29,6 +29,7 @@ import { Thumb } from "./Thumb";
 import { BooruPostTags, BooruTagListEditor } from "./BooruTags";
 import { InfiniteSentinel } from "./InfiniteSentinel";
 import { BooruOrgDialog } from "./BooruOrgDialog";
+import { BooruShare } from "./BooruShare";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 
 // Booru favicons shipped with the app (src/assets/boorus/<key>.ico or .png); a
@@ -169,6 +170,7 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
             </>
           )}
         </p>
+        <BooruShare />
         <label className="check" title="Uses the Hydrus client and tag service set under Hydrus Network">
           <input type="checkbox" checked={b.sendToHydrus} onChange={(e) => setB({ sendToHydrus: e.target.checked })} />
           Send the booru posts' links and tags to Hydrus

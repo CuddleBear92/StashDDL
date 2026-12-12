@@ -266,6 +266,28 @@ and "B" when followed there. "Booru followed" filters to those.
   `downloads.via` names the booru, and a failed copy goes back to the
   queue for its own booru.
 
+### Shared cache packs
+
+- `booru_share.rs`: "Export for sharing…" (Settings → Boorus → Shared booru
+  cache) writes `manifest.json`, `all.7z` and `<booru>.7z` (7z, LZMA2) into
+  a folder, meant for the repository's `booru-cache/` (ignored by the build
+  and CI workflows). On a real cache: about 53 bytes a post for `all.7z`,
+  17% less than the per-booru packs added up (shared tags). Packs split at
+  a million posts per file (GitHub's 100 MB file limit). Not exported: the
+  exporter's downloads (`sha256`), posts known only through Hydrus,
+  booru.org boards.
+- Clients read the manifest from `BASE_URL` (raw.githubusercontent, main),
+  show what's published against their own counts, and add a pack on
+  request; each file is checked against its SHA-256 and remembered
+  (`settings` key `booru_pack:<file>`), so only changed files download
+  again. Importing fills in what's missing and keeps local data; the
+  exporter's fill progress is taken where there's none locally, so the
+  local filler carries on from there.
+- Every export adds its packs to the repository's history; at millions of
+  posts that grows the clone by the packs' size each time. If that gets
+  too big, the packs can move to release assets on a fixed tag (only
+  `BASE_URL` changes).
+
 ## Planned
 
 - Tags as ids: `booru_posts.tags` is a JSON list of strings. On a copy of

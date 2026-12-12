@@ -8130,6 +8130,32 @@ mod paged_list_tests {
 #[cfg(test)]
 mod user_db_timing {
     use super::*;
+    /// Booru cache export and import on a copy of a real database. Run by hand.
+    #[test]
+    #[ignore]
+    fn booru_share() {
+        let Ok(path) = std::env::var("STASHDDL_TIMING_DB") else { return };
+        let path = std::path::PathBuf::from(path);
+        let db = Db::open(&path).unwrap();
+        let tmp = path.parent().unwrap().join("dirs");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let settings = Settings::load(&db, "/nonexistent").unwrap();
+        let app = tauri::test::mock_app();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(&tmp));
+        let out = path.parent().unwrap().join("booru-cache");
+        let t = std::time::Instant::now();
+        let m = core.export_booru_cache(&out).unwrap();
+        println!("export: {:?}", t.elapsed());
+        for p in &m.packs {
+            println!("  {:<14} {:>7} posts {:>6} tags {:>8} bytes", p.booru.as_deref().unwrap_or("all"), p.posts, p.tags, p.files.iter().map(|f| f.bytes).sum::<u64>());
+        }
+        // Importing its own export adds nothing.
+        let t = std::time::Instant::now();
+        assert_eq!(core.import_booru_pack(&out.join("all.7z")).unwrap(), 0);
+        println!("import all.7z: {:?}", t.elapsed());
+    }
+
     /// File rules to blacklist on a copy of a real database. Run by hand.
     #[test]
     #[ignore]

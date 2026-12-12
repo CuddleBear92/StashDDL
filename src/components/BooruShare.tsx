@@ -1,0 +1,116 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { open } from "@tauri-apps/plugin-dialog";
+import { api, type BooruPackInfo } from "../lib/api";
+import { formatBytes, formatRelative } from "../lib/media";
+import { notify } from "./Toasts";
+
+/**
+ * Settings → Boorus: the shared booru cache. Someone who filled their cache
+ * exports it (a pack per booru and one of every booru, with a manifest) to
+ * the repository's booru-cache folder; everyone else downloads the packs
+ * here instead of paging through the boorus themselves.
+ */
+export function BooruShare() {
+  const qc = useQueryClient();
+  const st = useQuery({ queryKey: ["booruShare"], queryFn: api.booruShareStatus, staleTime: 10 * 60_000 });
+  const dl = useMutation({
+    mutationFn: (booru: string | null) => api.downloadBooruPack(booru),
+    onSuccess: (n) => {
+      notify(`Shared booru cache: ${n.toLocaleString()} new posts added`);
+      qc.invalidateQueries({ queryKey: ["booruShare"] });
+      qc.invalidateQueries({ queryKey: ["booruFill"] });
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const exp = useMutation({
+    mutationFn: async () => {
+      const dir = await open({ directory: true, title: "The booru-cache folder of your StashDDL checkout" });
+      if (!dir || Array.isArray(dir)) return null;
+      notify("Exporting the booru cache…");
+      return api.exportBooruCache(dir);
+    },
+    onSuccess: (m) => {
+      if (!m) return;
+      const all = m.packs.find((p) => p.booru == null);
+      const bytes = m.packs.flatMap((p) => p.files).reduce((a, f) => a + f.bytes, 0);
+      notify(`Exported ${all?.posts.toLocaleString() ?? 0} posts in ${m.packs.length} packs (${formatBytes(bytes)} in all)`);
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const s = st.data;
+  const m = s?.manifest;
+  const size = (p: BooruPackInfo) => p.files.reduce((a, f) => a + f.bytes, 0);
+  const have = (p: BooruPackInfo) => p.files.every((f) => s?.installed.includes(f.file));
+  const local = (p: BooruPackInfo) =>
+    p.booru ? (s?.local[p.booru] ?? 0) : Object.values(s?.local ?? {}).reduce((a, n) => a + n, 0);
+  const all = m?.packs.find((p) => p.booru == null);
+  const missing = all ? Math.max(0, all.posts - local(all)) : 0;
+  return (
+    <div className="booru-share">
+      <h3>Shared booru cache</h3>
+      <p className="small muted">
+        Posts, MD5s and tags others have cached, to download instead of paging through the boorus yourself. Adding a pack
+        only fills in what's missing here.
+      </p>
+      {st.isLoading && <div className="small muted">Checking what's published…</div>}
+      {s?.error && <div className="small muted">{s.error}</div>}
+      {m && all && (
+        <>
+          <div className={`small${missing > 10_000 && !have(all) ? " notice" : ""}`}>
+            Published {formatRelative(m.exported)}: {all.posts.toLocaleString()} posts on {m.packs.length - 1} boorus (
+            {formatBytes(size(all))}).{" "}
+            {have(all)
+              ? "Added here."
+              : missing > 0
+                ? `About ${missing.toLocaleString()} more than you have.`
+                : "You have about as many already."}{" "}
+            {!have(all) && (
+              <button className="btn small" disabled={dl.isPending} onClick={() => dl.mutate(null)}>
+                {dl.isPending && dl.variables == null ? "Adding…" : `Add every booru (${formatBytes(size(all))})`}
+              </button>
+            )}
+          </div>
+          <details>
+            <summary className="small muted">One booru at a time</summary>
+            <table className="table small">
+              <tbody>
+                {m.packs
+                  .filter((p) => p.booru != null)
+                  .map((p) => (
+                    <tr key={p.booru}>
+                      <td>{p.label}</td>
+                      <td className="muted">
+                        {p.posts.toLocaleString()} posts · {formatBytes(size(p))} · {local(p).toLocaleString()} here
+                      </td>
+                      <td>
+                        {have(p) ? (
+                          <span className="muted">added</span>
+                        ) : (
+                          <button className="btn small" disabled={dl.isPending} onClick={() => dl.mutate(p.booru)}>
+                            {dl.isPending && dl.variables === p.booru ? "Adding…" : "Add"}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </details>
+        </>
+      )}
+      <div className="row gap">
+        <button className="btn small" onClick={() => st.refetch()} disabled={st.isFetching}>
+          Check again
+        </button>
+        <button
+          className="btn small"
+          disabled={exp.isPending}
+          title="Writes manifest.json, all.7z and a pack per booru into a folder (the repository's booru-cache folder to publish them). The same file names every time, so they replace the last export."
+          onClick={() => exp.mutate()}
+        >
+          {exp.isPending ? "Exporting…" : "Export for sharing…"}
+        </button>
+      </div>
+    </div>
+  );
+}

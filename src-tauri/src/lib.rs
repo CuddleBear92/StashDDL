@@ -4,6 +4,7 @@ mod archives;
 mod backup;
 mod booru_check;
 mod booru_fill;
+mod booru_share;
 mod boorus;
 mod filedetails;
 mod logfile;
@@ -371,6 +372,10 @@ pub fn run() {
             commands::open_link,
             commands::booru_link,
             commands::booru_fill_status,
+            commands::export_booru_cache,
+            commands::import_booru_pack,
+            commands::booru_share_status,
+            commands::download_booru_pack,
             commands::approve_gif_suggestion,
             commands::dismiss_gif_suggestion,
             commands::library_check_status,
