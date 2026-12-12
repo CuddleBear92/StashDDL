@@ -82,6 +82,8 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
   const boards = new Set((b.booruOrg ?? []).map((n) => `borg-${n}`));
   const sites = [...raw].filter((x) => !x.group || boards.has(x.key)).sort((x, y) => rank(x.key) - rank(y.key));
   const [borgOpen, setBorgOpen] = useState(false);
+  // Rows whose own tag blacklist is open.
+  const [tagsOpen, setTagsOpen] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<BooruKey | null>(null);
   // Pointer events: HTML5 drag-and-drop is unreliable in the Windows webview.
@@ -230,7 +232,25 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
                     Larger thumbnails
                   </label>
                 )}
+                {a.enabled && (
+                  <button
+                    className="link small"
+                    title="Tags blacklisted on this booru only (its posts with them are never downloaded)"
+                    onClick={() => setTagsOpen((o) => (o === x.key ? null : x.key))}
+                  >
+                    Tag blacklist{a.blockedTags?.length ? ` (${a.blockedTags.length})` : ""}
+                  </button>
+                )}
                 </div>
+                {a.enabled && tagsOpen === x.key && (
+                  <div className="booru-row-tags">
+                    <p className="muted small">
+                      {x.label}'s posts whose file has any of these tags are never downloaded, on top of the blacklist
+                      above. Other boorus' tags for the same file count too, but their posts aren't blocked by this list.
+                    </p>
+                    <BooruTagListEditor tags={a.blockedTags ?? []} onSave={(t) => setAcct(x.key, { blockedTags: t })} />
+                  </div>
+                )}
                 {a.enabled && !x.noAccount && PASSWORD_LOGIN.has(x.family) && <PasswordLogin booru={x.key} host={x.host} help={x.keyHelp} a={a} set={(v) => setAcct(x.key, v)} />}
                 {a.enabled && !x.noAccount && !PASSWORD_LOGIN.has(x.family) && (
                   <div className="row gap wrap">
@@ -995,7 +1015,18 @@ export function MergedBooruGallery({
   const qc = useQueryClient();
   const { label } = useBoorus();
   const found = rows.filter((r) => r.search && r.count !== 0);
-  const postsKey = ["booruCreatorPosts", service, creatorId, "all", found.map((r) => `${r.booru}=${r.search}`).join(" ")];
+  // Keyed by the searches only: the counts change as pages load, and a
+  // new key would start the list over (and drop the selection).
+  const postsKey = [
+    "booruCreatorPosts",
+    service,
+    creatorId,
+    "all",
+    rows
+      .filter((r) => r.search)
+      .map((r) => `${r.booru}=${r.search}`)
+      .join(" "),
+  ];
   const posts = useInfiniteQuery({
     queryKey: postsKey,
     queryFn: ({ pageParam }) => api.booruCreatorMerged(service, creatorId, pageParam),
@@ -1091,6 +1122,22 @@ export function toldQueued(r: BooruQueued, name: string) {
  * Booru posts as cards (one booru's search, or all of the creator's boorus
  * merged): view, download, blacklist.
  */
+/** Each grid's picked posts, kept if the grid is drawn anew (a refresh). */
+const SELECTIONS = new Map<string, Set<string>>();
+
+function useStickySelection(key: string): [Set<string>, (v: Set<string> | ((s: Set<string>) => Set<string>)) => void] {
+  const [sel, setSel] = useState<Set<string>>(() => SELECTIONS.get(key) ?? new Set());
+  useEffect(() => setSel(SELECTIONS.get(key) ?? new Set()), [key]);
+  const set = (v: Set<string> | ((s: Set<string>) => Set<string>)) =>
+    setSel((cur) => {
+      const next = typeof v === "function" ? v(cur) : v;
+      if (next.size) SELECTIONS.set(key, next);
+      else SELECTIONS.delete(key);
+      return next;
+    });
+  return [sel, set];
+}
+
 export function BooruPostGrid({
   site,
   service,
@@ -1137,7 +1184,12 @@ export function BooruPostGrid({
       if (!r.queued) ps.forEach((p) => patch(p, { queued: false }));
       const boorus = new Set(ps.map((p) => p.booru));
       toldQueued(r, boorus.size === 1 ? label(ps[0].booru) : "the boorus");
-      setSelected(new Set());
+      // Only these leave the selection: posts picked meanwhile stay picked.
+      setSelected((sel) => {
+        const next = new Set(sel);
+        ps.forEach((p) => next.delete(`${p.booru}:${p.id}`));
+        return next;
+      });
     },
     onError: (e, ps) => {
       ps.forEach((p) => patch(p, { queued: false }));
@@ -1180,7 +1232,7 @@ export function BooruPostGrid({
   const [viewing, setViewing] = useState<number | null>(null);
   // Ctrl-click picks posts, Shift-click picks a run of them.
   const keyOf = (p: BooruListed) => `${p.booru}:${p.id}`;
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useStickySelection(JSON.stringify(postsKey.slice(0, 4)));
   const anchor = useRef<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; posts: BooruListed[] } | null>(null);
   const picked = items.filter((p) => selected.has(keyOf(p)));

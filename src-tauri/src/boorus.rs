@@ -436,6 +436,9 @@ pub struct BooruAccount {
     pub large_thumbs: bool,
     /// Left out of the MD5 lookups of downloaded files (searches only).
     pub skip_lookup: bool,
+    /// This booru's posts with any of these tags are never downloaded (on
+    /// top of the global and creators' blacklists).
+    pub blocked_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -463,7 +466,13 @@ impl BooruSettings {
         let a = self.sites.get(b.key()).cloned().unwrap_or_default();
         // A booru that takes no account: an id or key saved before is not sent.
         if b.def().no_account {
-            return BooruAccount { enabled: a.enabled, large_thumbs: a.large_thumbs, skip_lookup: a.skip_lookup, ..Default::default() };
+            return BooruAccount {
+                enabled: a.enabled,
+                large_thumbs: a.large_thumbs,
+                skip_lookup: a.skip_lookup,
+                blocked_tags: a.blocked_tags,
+                ..Default::default()
+            };
         }
         a
     }
@@ -1459,6 +1468,16 @@ fn user_agent(b: Booru, acct: &BooruAccount) -> String {
     }
 }
 
+/// A Cookie header without the site's login session (`_danbooru2_session`
+/// and the like).
+fn without_session_cookie(cookies: &str) -> String {
+    cookies
+        .split("; ")
+        .filter(|c| !c.split('=').next().unwrap_or("").ends_with("_session"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str, query: &[(&str, String)]) -> Result<Value> {
     turn(b).await;
     let mut q: Vec<(&str, String)> = query.to_vec();
@@ -1489,6 +1508,11 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
     let mut ua = user_agent(b, acct);
     if let Some((cookies, window_ua)) = crate::booru_check::session(b) {
         let own = (b.family() == Family::Shimmie && acct.enabled && !acct.api_key.is_empty()).then(|| acct.api_key.clone());
+        // Danbooru refuses an API key next to a login cookie (401 "can't
+        // include both"): with the key, the window's session cookie stays
+        // home (the check's own cookies still go).
+        let keyed = b.family() == Family::Danbooru && q.iter().any(|(k, _)| *k == "api_key");
+        let cookies = if keyed { without_session_cookie(&cookies) } else { cookies };
         req = req.header(
             reqwest::header::COOKIE,
             own.map_or(cookies.clone(), |o| format!("{o}; {cookies}")),
@@ -2674,15 +2698,15 @@ impl Core {
     }
 
     /// Browse: a tag search on one booru, or on every booru that is on
-    /// (side by side, merged, each file once by MD5). Only the global tag
-    /// blacklist counts here.
+    /// (side by side, merged, each file once by MD5). The global and the
+    /// boorus' own tag blacklists count here.
     pub async fn booru_browse(&self, search: &str, only: Option<Booru>, cursor: Option<String>) -> Result<BooruPage> {
         let search = search.trim();
         if search.is_empty() {
             return Ok(BooruPage { items: Vec::new(), next: None });
         }
         let settings = self.settings().boorus;
-        let tags = TagBlacklist::new(settings.blocked_tags.iter());
+        let tags = TagBlacklist::new(settings.blocked_tags.iter()).with_boorus(&settings);
         let tags = &tags;
         let one = |b: Booru, at: Option<String>| {
             let acct = settings.account(b);
@@ -3132,7 +3156,7 @@ pub struct BooruQueued {
 /// creator's own. A tag matches with or without its namespace
 /// (`character:x` and `x`), ignoring case and spaces vs underscores.
 #[derive(Debug, Default, Clone)]
-pub struct TagBlacklist(HashSet<String>);
+pub struct TagBlacklist(HashSet<String>, HashMap<Booru, HashSet<String>>);
 
 fn norm_tag(t: &str) -> String {
     t.trim().to_lowercase().replace(' ', "_")
@@ -3140,13 +3164,28 @@ fn norm_tag(t: &str) -> String {
 
 impl TagBlacklist {
     pub fn new<'a>(tags: impl IntoIterator<Item = &'a String>) -> Self {
-        TagBlacklist(tags.into_iter().map(|t| norm_tag(t)).filter(|t| !t.is_empty()).collect())
+        TagBlacklist(tags.into_iter().map(|t| norm_tag(t)).filter(|t| !t.is_empty()).collect(), HashMap::new())
+    }
+
+    /// Each booru's own blacklisted tags (for its posts only).
+    pub fn with_boorus(mut self, settings: &BooruSettings) -> Self {
+        for (key, a) in &settings.sites {
+            let set: HashSet<String> = a.blocked_tags.iter().map(|t| norm_tag(t)).filter(|t| !t.is_empty()).collect();
+            if let (false, Some(b)) = (set.is_empty(), Booru::parse(key)) {
+                self.1.insert(b, set);
+            }
+        }
+        self
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty() && self.1.is_empty()
     }
 
     /// The first blacklisted tag the file has: on this post, or on any
     /// booru post with the same file (by MD5).
     pub fn hit_file(&self, conn: &r2d2_sqlite::rusqlite::Connection, p: &BooruPost) -> Option<String> {
-        if self.0.is_empty() {
+        if self.is_empty() {
             return None;
         }
         self.hit(p).or_else(|| {
@@ -3154,19 +3193,28 @@ impl TagBlacklist {
                 .ok()?
                 .iter()
                 .filter(|o| !(o.booru == p.booru && o.id == p.id))
-                .find_map(|o| self.hit(o))
+                // This booru's own tags, also on the other copies' tags.
+                .find_map(|o| self.hit_on(o, p.booru))
         })
     }
 
     /// The first blacklisted tag the post has.
     pub fn hit(&self, p: &BooruPost) -> Option<String> {
-        if self.0.is_empty() {
+        self.hit_on(p, p.booru)
+    }
+
+    /// The first blacklisted tag the post has, for a file on booru `on`
+    /// (its own blacklist counts with the global one).
+    fn hit_on(&self, p: &BooruPost, on: Booru) -> Option<String> {
+        let own = self.1.get(&on);
+        if self.0.is_empty() && own.is_none() {
             return None;
         }
+        let has = |t: &String| self.0.contains(t) || own.is_some_and(|o| o.contains(t));
         p.tags.iter().find_map(|t| {
             let n = norm_tag(t);
             let bare = n.split_once(':').map(|(_, b)| b.to_string());
-            (self.0.contains(&n) || bare.as_ref().is_some_and(|b| self.0.contains(b))).then(|| t.clone())
+            (has(&n) || bare.as_ref().is_some_and(|b| has(b))).then(|| t.clone())
         })
     }
 }
@@ -3209,8 +3257,8 @@ impl Core {
     /// The global blacklisted tags and the creator's.
     pub fn tag_blacklist(&self, service: &str, creator_id: &str) -> TagBlacklist {
         let mine = self.creator_blocked_tags(service, creator_id).unwrap_or_default();
-        let global = self.settings().boorus.blocked_tags;
-        TagBlacklist::new(global.iter().chain(mine.iter()))
+        let settings = self.settings().boorus;
+        TagBlacklist::new(settings.blocked_tags.iter().chain(mine.iter())).with_boorus(&settings)
     }
 
     /// Put or take a booru post on the blacklist.
@@ -4188,6 +4236,14 @@ pub fn spawn(core: Arc<Core>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_key_goes_without_the_login_cookie() {
+        assert_eq!(
+            without_session_cookie("cf_clearance=abc; _danbooru2_session=xyz; other=1"),
+            "cf_clearance=abc; other=1"
+        );
+    }
     use serde_json::json;
 
     #[test]
