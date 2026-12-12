@@ -58,6 +58,7 @@ export function BooruSelect({
       </button>
       {open && (
         <div className="booru-select-menu context-menu">
+          <div className="booru-select-list">
           <button type="button" className={!value ? "on" : ""} onMouseEnter={() => setSub(false)} onClick={() => pick("")}>
             {allLabel}
           </button>
@@ -72,6 +73,7 @@ export function BooruSelect({
               {s.label}
             </button>
           ))}
+          </div>
           {boards.length > 0 && (
             <div className="booru-select-group" onMouseEnter={() => setSub(true)}>
               <button type="button" className={`booru-select-parent${current?.key.startsWith("borg-") ? " on" : ""}`} onClick={() => setSub((v) => !v)}>
