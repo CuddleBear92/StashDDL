@@ -65,7 +65,7 @@ export function BoorusPage() {
             placeholder="Tags (as on the boorus, e.g. some_artist rating:safe)…"
             autoFocus
           />
-          <BooruSelect value={only} onChange={setOnly} sites={sites} allLabel="All boorus (each file once)" />
+          <BooruSelect value={only} onChange={setOnly} sites={sites} allLabel="All boorus" />
           <button className="btn small" type="submit">
             Search
           </button>

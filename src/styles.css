@@ -352,8 +352,9 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .context-menu button.danger { color: var(--err); }
 .context-menu hr { border: none; border-top: 1px solid var(--line); margin: 4px 0; width: 100%; }
 .booru-select { position: relative; }
-.booru-select-btn { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 190px; height: 100%; padding: 6px 10px; background: var(--bg-2); color: inherit; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font: inherit; }
+.booru-select-btn { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 150px; white-space: nowrap; height: 100%; padding: 6px 10px; background: var(--bg-2); color: inherit; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font: inherit; }
 .booru-select-menu { position: absolute; left: 0; top: calc(100% + 4px); max-height: 70vh; overflow: visible; }
+.booru-select-menu button { white-space: nowrap; }
 .booru-select-menu button.on { color: var(--accent); }
 .booru-select-group { position: relative; display: flex; flex-direction: column; }
 .booru-select-parent { display: flex; justify-content: space-between; gap: 10px; }
