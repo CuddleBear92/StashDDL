@@ -1888,6 +1888,11 @@ pub async fn dismiss_gif_suggestion(core: S<'_>, site_id: String, service: Strin
     blocking(core, move |c| c.dismiss_gif_suggestion(s, &service, &creator_id)).await
 }
 
+#[tauri::command]
+pub fn booru_fill_status(core: S<'_>) -> Result<crate::booru_fill::FillStatus> {
+    core.inner().booru_fill_status()
+}
+
 /// A pasted booru link: the booru and the search that shows it.
 #[tauri::command]
 pub fn booru_link(url: String) -> Option<(String, String)> {

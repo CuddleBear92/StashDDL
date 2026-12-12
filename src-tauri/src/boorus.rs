@@ -459,6 +459,9 @@ pub struct BooruSettings {
     /// The booru.org boards added (their names: booru.org/{name}/); each is
     /// a booru keyed "borg-{name}".
     pub booru_org: Vec<String>,
+    /// Page through My creators' booru searches, then the whole galleries,
+    /// slowly while the boorus are idle, to cache posts, MD5s and tags.
+    pub cache_fill: bool,
 }
 
 impl BooruSettings {
@@ -1017,6 +1020,10 @@ pub(crate) fn stop_resting(b: Booru) {
 }
 
 /// Whether a booru is resting longer than its pace.
+pub(crate) fn is_resting(b: Booru) -> bool {
+    resting(b)
+}
+
 fn resting(b: Booru) -> bool {
     NEXT.lock().get(&b).is_some_and(|at| *at > Instant::now() + Duration::from_secs(5))
 }

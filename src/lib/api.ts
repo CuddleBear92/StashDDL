@@ -121,6 +121,16 @@ export interface BooruSettings {
   order?: string[];
   /** booru.org boards added (names); each is the booru "borg-{name}". */
   booruOrg?: string[];
+  /** Slowly page through the boorus while idle to cache posts, MD5s and tags. */
+  cacheFill?: boolean;
+}
+
+export interface FillStatus {
+  on: boolean;
+  done: number;
+  searches: number;
+  posts: number;
+  pages: number;
 }
 
 /** A Danbooru account's level and what it allows. */
@@ -1850,6 +1860,7 @@ export const api = {
   findAccounts: (query: string) => invoke<LinkedAccount[]>("find_accounts", { query }),
   /** A platform's small icon (URL). */
   serviceIcon: (service: string) => invoke<string>("service_icon", { service }),
+  booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
   booruLink: (url: string) => invoke<[BooruKey, string] | null>("booru_link", { url }),
   resolveLinks: (siteId: SiteId, creatorId: string, urls: string[]) =>
     invoke<{ url: string; target: { site: SiteId; service: string; creatorId: string; postId: string } | null }[]>(

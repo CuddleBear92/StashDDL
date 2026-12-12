@@ -655,6 +655,18 @@ CREATE TABLE IF NOT EXISTS booru_creators (
     indexed_at INTEGER,
     PRIMARY KEY (service, creator_id, booru)
 ) WITHOUT ROWID;
+-- The background booru cache fill (booru_fill.rs): per booru and search
+-- ('' for the whole gallery), where it got to ("id:<lowest id seen>" or
+-- the booru's own cursor) and when it was last listed to the end.
+CREATE TABLE IF NOT EXISTS booru_fill (
+    booru      TEXT NOT NULL,
+    search     TEXT NOT NULL,
+    cursor     TEXT,
+    done_at    INTEGER,
+    pages      INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (booru, search)
+) WITHOUT ROWID;
 -- The posts a creator's booru search finds (as listed so far).
 CREATE TABLE IF NOT EXISTS booru_creator_posts (
     service    TEXT NOT NULL,
