@@ -371,13 +371,8 @@
       "label": "Paheal",
       "family": "shimmie",
       "host": "rule34.paheal.net",
-      "otherHosts": [
-        "rule63.paheal.net",
-        "cosplay.paheal.net"
-      ],
       "mediaHosts": [
-        "paheal-cdn.net",
-        "paheal.net"
+        "paheal-cdn.net"
       ],
       "paceMs": 2000,
       "noAccount": true
