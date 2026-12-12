@@ -749,10 +749,10 @@ fn tidy_notes(body: &str) -> String {
 }
 
 /// A page (1-based, 50 each) of the releases' notes, newest first, from
-/// GitHub; kept for 10 minutes.
+/// GitHub; kept for 2 minutes.
 pub async fn changelog(http: &crate::http::Http, page: u32) -> Result<Vec<Release>> {
     let now = crate::db::now();
-    if let Some((_, _, r)) = CHANGELOG.lock().unwrap().iter().find(|(p, at, _)| *p == page && now - at < 600) {
+    if let Some((_, _, r)) = CHANGELOG.lock().unwrap().iter().find(|(p, at, _)| *p == page && now - at < 120) {
         return Ok(r.clone());
     }
     let resp = http

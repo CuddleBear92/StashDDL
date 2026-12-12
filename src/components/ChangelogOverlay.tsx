@@ -29,10 +29,10 @@ export function ChangelogOverlay({ current, onClose }: { current: string | undef
     queryFn: ({ pageParam }) => api.changelog(pageParam),
     initialPageParam: 1,
     getNextPageParam: (last, all) => (last.length >= PAGE ? all.length + 1 : undefined),
-    staleTime: 10 * 60_000,
+    staleTime: 2 * 60_000,
   });
   // Also look for an update (the sidebar banner offers the install).
-  const update = useQuery({ queryKey: ["update"], queryFn: api.checkUpdate, staleTime: 5 * 60_000, retry: false });
+  const update = useQuery({ queryKey: ["update"], queryFn: api.checkUpdate, staleTime: 0, refetchOnMount: "always", retry: false });
   const [onlyNew, setOnlyNew] = useState(false);
   useEffect(() => {
     const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
