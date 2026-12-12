@@ -126,6 +126,9 @@ fn updater(app: &AppHandle<Rt>, testing: bool) -> Result<tauri_plugin_updater::U
     app.updater_builder()
         .with_proxy_of(app)?
         .endpoints(vec![url])
+        // A fresh copy of the feed, not one a proxy or CDN kept.
+        .and_then(|b| b.header("Cache-Control", "no-cache"))
+        .and_then(|b| b.header("Pragma", "no-cache"))
         .map_err(|e| Error::other(e.to_string()))
         .map(|b| b.version_comparator(move |current, remote| offered(&current, &remote.version, testing, testing_build)))
 }
@@ -165,7 +168,15 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool, testing: bool) -> Result
         .map_err(|e| Error::other(e.to_string()))?
         .check()
         .await
-        .map_err(check_error)?;
+        .map_err(|e| {
+            log::warn!("update check ({}): {e}", if testing { "testing" } else { "stable" });
+            check_error(e)
+        })?;
+    log::info!(
+        "update check ({}): v{current} running, {}",
+        if testing { "testing" } else { "stable" },
+        update.as_ref().map(|u| format!("v{} offered", u.version)).unwrap_or_else(|| "nothing newer".into())
+    );
     let kind = kind(portable);
     Ok(match update {
         Some(u) => UpdateInfo {
