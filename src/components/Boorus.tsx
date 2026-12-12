@@ -82,6 +82,8 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
   const boards = new Set((b.booruOrg ?? []).map((n) => `borg-${n}`));
   const sites = [...raw].filter((x) => !x.group || boards.has(x.key)).sort((x, y) => rank(x.key) - rank(y.key));
   const [borgOpen, setBorgOpen] = useState(false);
+  // Rows whose own tag blacklist is open.
+  const [tagsOpen, setTagsOpen] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<BooruKey | null>(null);
   // Pointer events: HTML5 drag-and-drop is unreliable in the Windows webview.
@@ -230,7 +232,25 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
                     Larger thumbnails
                   </label>
                 )}
+                {a.enabled && (
+                  <button
+                    className="link small"
+                    title="Tags blacklisted on this booru only (its posts with them are never downloaded)"
+                    onClick={() => setTagsOpen((o) => (o === x.key ? null : x.key))}
+                  >
+                    Tag blacklist{a.blockedTags?.length ? ` (${a.blockedTags.length})` : ""}
+                  </button>
+                )}
                 </div>
+                {a.enabled && tagsOpen === x.key && (
+                  <div className="booru-row-tags">
+                    <p className="muted small">
+                      {x.label}'s posts whose file has any of these tags are never downloaded, on top of the blacklist
+                      above. Other boorus' tags for the same file count too, but their posts aren't blocked by this list.
+                    </p>
+                    <BooruTagListEditor tags={a.blockedTags ?? []} onSave={(t) => setAcct(x.key, { blockedTags: t })} />
+                  </div>
+                )}
                 {a.enabled && !x.noAccount && PASSWORD_LOGIN.has(x.family) && <PasswordLogin booru={x.key} host={x.host} help={x.keyHelp} a={a} set={(v) => setAcct(x.key, v)} />}
                 {a.enabled && !x.noAccount && !PASSWORD_LOGIN.has(x.family) && (
                   <div className="row gap wrap">

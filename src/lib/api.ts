@@ -105,6 +105,8 @@ export interface BooruAccount {
   largeThumbs?: boolean;
   /** Left out of the MD5 lookups of downloaded files (searches only). */
   skipLookup?: boolean;
+  /** Tags blacklisted on this booru only. */
+  blockedTags?: string[];
 }
 
 export interface BooruSettings {
