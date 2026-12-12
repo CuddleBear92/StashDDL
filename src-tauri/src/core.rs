@@ -524,6 +524,7 @@ pub const PREVIEW_GIF: &str = "Preview GIF";
 pub const GIF_STAND_IN: &str = "GIF";
 
 /// Why a RedGifs file of a post was skipped.
+pub const SMALLER_COPY: &str = "Smaller copy";
 pub const REDGIFS_COPY: &str =
     "RedGifs copy: this post has the video elsewhere (downloaded if that copy fails)";
 
@@ -2782,6 +2783,13 @@ impl Core {
         if out.iter().any(|x| x.reason.starts_with(PREVIEW_GIF)) && !self.failed_videos(post).is_empty() {
             out.retain(|x| !x.reason.starts_with(PREVIEW_GIF));
         }
+        if self.settings().skip_lower_resolutions {
+            for x in self.smaller_copies(post) {
+                if !out.iter().any(|y| y.url == x.url) {
+                    out.push(x);
+                }
+            }
+        }
         if prefs.skip_redgifs_copies {
             for url in self.redgifs_copies(post) {
                 if !out.iter().any(|x| x.url == url) {
@@ -2829,7 +2837,8 @@ impl Core {
             !kept.contains(&x.url)
                 || !(x.reason.starts_with(PREVIEW_GIF)
                     || x.reason == REDGIFS_COPY
-                    || x.reason.starts_with("Lower resolution"))
+                    || x.reason.starts_with("Lower resolution")
+                    || x.reason.starts_with(SMALLER_COPY))
         });
         for x in ruled {
             if !out.iter().any(|y| y.url == x.url) {
@@ -3028,6 +3037,65 @@ impl Core {
     }
 
     /// URLs of the post's downloads that failed for good.
+    /// Images in a linked folder (MEGA, Drive…) with the same name as one
+    /// uploaded to the post itself, but smaller: thumbnails or previews of
+    /// it. Not when the linked one is known to be at least as large, and not
+    /// once the post's own file failed for good (then it's the fallback).
+    fn smaller_copies(&self, post: &Post) -> Vec<crate::variants::SkippedFile> {
+        let own: Vec<&MediaFile> = post
+            .files
+            .iter()
+            .filter(|f| f.kind == MediaKind::Image && crate::external::detect(&f.url).is_none())
+            .collect();
+        let linked: Vec<&MediaFile> = post
+            .files
+            .iter()
+            .filter(|f| f.kind == MediaKind::Image && crate::external::detect(&f.url).is_some())
+            .collect();
+        if own.is_empty() || linked.is_empty() {
+            return Vec::new();
+        }
+        let same = |a: &MediaFile, b: &MediaFile| a.name.trim().eq_ignore_ascii_case(b.name.trim());
+        if !linked.iter().any(|l| own.iter().any(|o| same(l, o))) {
+            return Vec::new();
+        }
+        // The post's own files' sizes: the site's, else the downloaded file's.
+        let local = self
+            .db
+            .conn()
+            .ok()
+            .and_then(|conn| self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id).ok())
+            .unwrap_or_default();
+        let size_of = |f: &MediaFile| {
+            f.size.or_else(|| {
+                local
+                    .iter()
+                    .filter(|l| l.quality.is_none())
+                    .find(|l| l.url == f.url || (f.sha256.is_some() && l.sha256.as_deref().map(str::to_ascii_lowercase) == f.sha256.clone()))
+                    .and_then(|l| l.size)
+            })
+        };
+        let failed = self.failed_urls(post);
+        let mut out = Vec::new();
+        for l in linked {
+            let Some(o) = own.iter().find(|o| same(l, o)) else { continue };
+            if failed.contains(&o.url) {
+                continue;
+            }
+            if let (Some(a), Some(b)) = (l.size, size_of(o)) {
+                if a >= b {
+                    continue;
+                }
+            }
+            out.push(crate::variants::SkippedFile {
+                url: l.url.clone(),
+                reason: format!("{SMALLER_COPY} of “{}” uploaded to the post (downloaded if that one fails)", o.name),
+                twin: None,
+            });
+        }
+        out
+    }
+
     fn failed_urls(&self, post: &Post) -> Vec<String> {
         self.db
             .conn()

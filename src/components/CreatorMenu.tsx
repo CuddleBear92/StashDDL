@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard";
 import { createContext, useContext, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -13,6 +14,8 @@ export interface MenuCreator {
   service: string;
   id: string;
   name: string;
+  /** Offer "Copy link" (a single site's creator page, not the merged one). */
+  copyLink?: boolean;
 }
 
 interface MenuState {
@@ -132,7 +135,10 @@ function CreatorMenu({ state, onClose, onLinks }: { state: MenuState; onClose: (
         Linked accounts…
       </button>
       <hr />
-      <button onClick={run(() => openUrl(siteUrl(info, creatorPath(c.site, c.service, c.id))))}>Open in web browser ↗</button>
+      <button onClick={run(() => openUrl(siteUrl(info, creatorPath(c.site, c.service, c.id))))}>Open on site ↗</button>
+      {c.copyLink && (
+        <button onClick={run(() => copyText(siteUrl(info, creatorPath(c.site, c.service, c.id))), "Link copied")}>Copy link</button>
+      )}
       <button disabled={!folder.data} title={folder.data ?? "Nothing downloaded yet"} onClick={run(() => api.openCreatorFolder(r))}>
         Open download folder
       </button>

@@ -5,7 +5,6 @@ import { useGoUp } from "../lib/nav";
 import { useParams } from "react-router-dom";
 import { CreatorHydrusPicker, CreatorHydrusTags } from "../components/HydrusPicker";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type FeedCursor, type Page, type Post, type PostNav } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
 import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
@@ -17,7 +16,7 @@ import { FollowButton } from "../components/FollowButton";
 import { CreatorSites } from "../components/CreatorSites";
 import { CreatorBooruTagsPanel } from "../components/BooruTags";
 import { BooruFollowButton, BooruGallery, BooruLibraryCard, CreatorBooruCircles, MergedBooruGallery, useCreatorBoorus } from "../components/Boorus";
-import { copyText, usePageLink } from "../lib/clipboard";
+import { usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
 import { usePostStates } from "./usePostStates";
 import { refreshCreatorState, useCreatorMenu } from "../components/CreatorMenu";
@@ -50,7 +49,6 @@ export function CreatorPage() {
   const qc = useQueryClient();
   const menu = useCreatorMenu();
   const blacklisted = useQuery({ queryKey: ["blacklisted", site, service, creatorId], queryFn: () => api.isBlacklisted(r) });
-  const folder = useQuery({ queryKey: ["creatorFolder", site, service, creatorId], queryFn: () => api.creatorFolder(r) });
   const unblock = useMutation({
     mutationFn: () => api.blacklistRemove(r),
     onSuccess: () => {
@@ -366,21 +364,6 @@ export function CreatorPage() {
             <button className="btn" onClick={() => dlAll.mutate()} disabled={dlAll.isPending}>
               ⤓ Download all
             </button>
-            <button className="btn ghost" onClick={() => openUrl(siteUrl(info, creatorPath(site, service, creatorId)))}>
-              Open on site ↗
-            </button>
-              <button
-                className="btn ghost"
-                title="Copy the link on the site (Ctrl+C)"
-                onClick={() => void copyText(siteUrl(info, creatorPath(site, service, creatorId))).then(() => notify("Link copied"))}
-              >
-                ⧉ Copy link
-              </button>
-            {folder.data && (
-              <button className="btn ghost" title={folder.data} onClick={() => api.openCreatorFolder(r)}>
-                📂 Folder
-              </button>
-            )}
             <CreatorHydrusPicker site={site} service={service} creatorId={creatorId} />
             <CreatorHydrusTags site={site} service={service} creatorId={creatorId} />
             <SkipMenu
@@ -413,8 +396,8 @@ export function CreatorPage() {
             />
             <button
               className="btn ghost"
-              title="More actions"
-              onClick={(e) => menu({ site, service, id: creatorId, name: c?.displayName || c?.name || creatorId }, e)}
+              title="More actions: open on site, copy link, open folder…"
+              onClick={(e) => menu({ site, service, id: creatorId, name: c?.displayName || c?.name || creatorId, copyLink: !merged }, e)}
             >
               ⋯
             </button>
