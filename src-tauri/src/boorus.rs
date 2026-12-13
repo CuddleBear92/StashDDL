@@ -1758,6 +1758,7 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
     let status = res.status().as_u16();
     crate::booru_check::update_cookies(b, res.headers());
     let body = res.text().await.unwrap_or_default();
+    crate::activity::received(body.len());
     if bot_check(&body) {
         let had = crate::booru_check::session(b).is_some();
         crate::booru_check::forget(b);
@@ -4599,7 +4600,10 @@ pub fn spawn(core: Arc<Core>) {
             let mut more = false;
             // Hydrus first, every round: the booru links it has cost the
             // boorus nothing.
-            match core.booru_hydrus_pass(200).await {
+            let job = crate::activity::start("lookup", "Matching files with Hydrus's booru links");
+            let pass = core.booru_hydrus_pass(200).await;
+            drop(job);
+            match pass {
                 Ok(Some((n, found))) => {
                     more |= n == 200;
                     if found > 0 {
@@ -4614,6 +4618,7 @@ pub fn spawn(core: Arc<Core>) {
                 match core.booru_candidates(&active, 25) {
                     Ok(files) if !files.is_empty() => {
                         more = files.len() == 25;
+                        let _job = crate::activity::start("lookup", format!("MD5 lookup of {} files on the boorus", files.len()));
                         match core.booru_lookup(files, &active).await {
                             Ok(n) if n > 0 => log::info!("boorus: found {n} posts"),
                             Ok(_) => {}

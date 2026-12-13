@@ -80,32 +80,37 @@ export function BuildTracker() {
   const pct = running && typical ? Math.min(95, (elapsed / typical) * 100) : 0;
   const left = running && typical ? typical - elapsed : null;
 
+  const when = !running
+    ? "waiting"
+    : left == null
+      ? `${minutes(elapsed)} so far`
+      : left > 30
+        ? `~${minutes(left)} left`
+        : "almost done";
   return (
-    <div className="build-tracker" title={run.title}>
-      <div className="row between gap">
-        <b className="small">Building v{run.version}</b>
-        <button className="link small" onClick={() => openUrl(run.url)}>
-          details ↗
-        </button>
-      </div>
-      <div className="small muted ellipsis">{run.title}</div>
-      <div className="bar">
-        <div className={`bar-fill${running ? "" : " paused"}`} style={{ width: `${running ? pct : 100}%` }} />
-      </div>
-      <div className="small muted">
-        {!running
-          ? "Waiting for a build machine"
-          : left == null
-            ? `${minutes(elapsed)} so far`
-            : left > 30
-              ? `About ${minutes(left)} left`
-              : "Almost done…"}
-      </div>
-      {next && <div className="small muted">v{next.version} is queued after it</div>}
-      <label className="check small">
-        <input type="checkbox" checked={armed} disabled={setArmed.isPending} onChange={(e) => setArmed.mutate(e.target.checked)} />
-        Install as soon as it's ready
-      </label>
+    <div
+      className="build-tracker status-line"
+      title={[
+        `Building v${run.version}: ${run.title}`,
+        !running ? "Waiting for a build machine" : left == null ? `${minutes(elapsed)} so far` : left > 30 ? `About ${minutes(left)} left` : "Almost done…",
+        next ? `v${next.version} is queued after it` : "",
+        "Click for the build on GitHub",
+      ]
+        .filter(Boolean)
+        .join("\n")}
+    >
+      <div className={`build-fill${running ? "" : " paused"}`} style={{ width: `${running ? pct : 100}%` }} />
+      <button className="build-text ellipsis" onClick={() => openUrl(run.url)}>
+        <b>v{run.version}</b> building · {when}
+        {next && ` · +v${next.version}`}
+      </button>
+      <input
+        type="checkbox"
+        title="Install as soon as it's ready"
+        checked={armed}
+        disabled={setArmed.isPending}
+        onChange={(e) => setArmed.mutate(e.target.checked)}
+      />
     </div>
   );
 }

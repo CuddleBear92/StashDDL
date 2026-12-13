@@ -1,4 +1,6 @@
 import { useRef, useState } from "react";
+import { SpeedGraph } from "../components/SpeedGraph";
+import { formatRate, useStatusSnapshot } from "../lib/status";
 import { ask } from "../lib/ask";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -76,6 +78,8 @@ export function DownloadsPage() {
     .filter((p) => list.some((r) => r.id === p.id && r.status === "active"))
     .reduce((a, p) => a + p.speed, 0);
   const s = summary.data;
+  const net = useStatusSnapshot().data?.net;
+  const bits = settings.data?.statusBits ?? false;
   // Everything finished in the current list can be played, with prev/next.
   const playable: ViewerItem[] = list
     .filter((r) => r.status === "done" && r.libraryId != null && kindFromName(r.name) !== "other")
@@ -88,44 +92,62 @@ export function DownloadsPage() {
   return (
     <div className="page downloads-page">
       <header className="page-head">
-        <h1>Downloads</h1>
-        <div className="row gap wrap">
-          <button className={`btn ${paused ? "primary" : ""}`} onClick={() => togglePause.mutate()}>
-            {paused ? "▶ Resume all" : "❚❚ Pause all"}
-          </button>
-          <button className="btn" onClick={() => act.mutate(api.retryFailed)} disabled={!s?.failed}>
-            Retry failed
-          </button>
-          <button className="btn ghost" onClick={() => act.mutate(() => api.clearDownloads("finished"))} disabled={!s?.done}>
-            Clear finished
-          </button>
-          <button className="btn ghost" onClick={() => act.mutate(() => api.clearDownloads("failed"))} disabled={!s?.failed}>
-            Clear failed
-          </button>
-          <button
-            className="btn ghost danger"
-            disabled={!s || s.queued + s.active + s.paused + s.failed + s.done === 0}
-            onClick={async () =>
-              await ask(
-                "Clear the whole download list?\n\nDownloads in progress or waiting are cancelled and their partial files deleted. " +
-                  "Files that already finished stay on disk.\n\nPosts from followed creators that were cancelled this way won't be queued again by the automatic check; use “Download all” on the creator to get them back.",
-              ) && act.mutate(() => api.clearDownloads("all"))
-            }
-          >
-            Clear all…
-          </button>
-          {s && (
-            <span className="muted small">
-              {s.active} active · {s.queued} queued · {s.failed} failed · {s.done} done ({formatBytes(s.bytesDone)})
-              {speed > 0 && <> · {formatBytes(speed)}/s</>}
-              {!!settings.data?.speedLimit && (
-                <span title="Download speed limit (Settings)">
-                  {" "}
-                  · limited to {settings.data.speedLimit} {settings.data.speedLimitUnit}
-                </span>
-              )}
-            </span>
-          )}
+        <div className="dl-hero">
+          <SpeedGraph history={net?.history ?? []} className="dl-hero-graph" />
+          <div className="dl-hero-top">
+            <h1>Downloads</h1>
+            <div className="dl-hero-stats">
+              <div>
+                <span>Current</span>
+                <b>{formatRate(net?.rate ?? speed, bits)}</b>
+              </div>
+              <div>
+                <span>Peak</span>
+                <b>{formatRate(net?.peak ?? 0, bits)}</b>
+              </div>
+              <div title="Read from the network this session: downloads, media, thumbnails and site pages">
+                <span>This session</span>
+                <b>{formatBytes(net?.total ?? 0)}</b>
+              </div>
+            </div>
+          </div>
+          <div className="row gap wrap">
+            <button className={`btn ${paused ? "primary" : ""}`} onClick={() => togglePause.mutate()}>
+              {paused ? "▶ Resume all" : "❚❚ Pause all"}
+            </button>
+            <button className="btn" onClick={() => act.mutate(api.retryFailed)} disabled={!s?.failed}>
+              Retry failed
+            </button>
+            <button className="btn ghost" onClick={() => act.mutate(() => api.clearDownloads("finished"))} disabled={!s?.done}>
+              Clear finished
+            </button>
+            <button className="btn ghost" onClick={() => act.mutate(() => api.clearDownloads("failed"))} disabled={!s?.failed}>
+              Clear failed
+            </button>
+            <button
+              className="btn ghost danger"
+              disabled={!s || s.queued + s.active + s.paused + s.failed + s.done === 0}
+              onClick={async () =>
+                await ask(
+                  "Clear the whole download list?\n\nDownloads in progress or waiting are cancelled and their partial files deleted. " +
+                    "Files that already finished stay on disk.\n\nPosts from followed creators that were cancelled this way won't be queued again by the automatic check; use “Download all” on the creator to get them back.",
+                ) && act.mutate(() => api.clearDownloads("all"))
+              }
+            >
+              Clear all…
+            </button>
+            {s && (
+              <span className="muted small">
+                {s.active} active · {s.queued} queued · {s.failed} failed · {s.done} done ({formatBytes(s.bytesDone)})
+                {!!settings.data?.speedLimit && (
+                  <span title="Download speed limit (Settings)">
+                    {" "}
+                    · limited to {settings.data.speedLimit} {settings.data.speedLimitUnit}
+                  </span>
+                )}
+              </span>
+            )}
+          </div>
         </div>
         {holds.data?.disk && (
           <div className="hold-banner">

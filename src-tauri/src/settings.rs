@@ -93,6 +93,13 @@ pub struct Settings {
     pub card_videos: bool,
     /// Most card videos playing at once; 0 means no limit.
     pub card_videos_max: u32,
+    /// The status panel in the sidebar: network speed, background jobs,
+    /// downloads, database holds.
+    pub status_panel: bool,
+    /// Speeds in bits (Mb/s) instead of bytes (MB/s).
+    pub status_bits: bool,
+    /// The panel's expanded view shows the app's CPU and memory use.
+    pub status_system: bool,
     /// Sites switched off: hidden from the app, followed creators not checked.
     pub disabled_sites: Vec<String>,
     /// "site:service" pairs hidden from search and feeds (e.g. "kemono:discord").
@@ -257,6 +264,9 @@ impl Default for Settings {
             update_backups_keep: 5,
             card_videos: false,
             card_videos_max: 0,
+            status_panel: true,
+            status_bits: false,
+            status_system: true,
             disabled_sites: Vec::new(),
             hidden_services: Vec::new(),
             site_order: Vec::new(),

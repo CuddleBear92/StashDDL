@@ -829,6 +829,7 @@ impl Core {
     }
 
     pub fn emit_job(&self, kind: &str, key: String, message: String, done: bool) {
+        crate::activity::keyed(kind, &key, &message, done);
         let _ = self.app.emit(
             "job",
             JobEvent {

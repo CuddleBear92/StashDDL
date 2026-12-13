@@ -36,6 +36,7 @@ impl Throttle {
 
     /// Wait until `n` more bytes may be read.
     pub async fn take(&self, n: usize) {
+        crate::activity::received(n);
         loop {
             let rate = self.rate.load(Ordering::Relaxed);
             let wait = {

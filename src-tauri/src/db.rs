@@ -13,6 +13,7 @@ pub struct Conn {
     inner: PooledConnection<SqliteConnectionManager>,
     at: std::time::Instant,
     caller: &'static std::panic::Location<'static>,
+    hold: u64,
 }
 
 impl std::ops::Deref for Conn {
@@ -30,6 +31,7 @@ impl std::ops::DerefMut for Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
+        crate::activity::db_returned(self.hold);
         let held = self.at.elapsed();
         if held > std::time::Duration::from_secs(3) {
             log::warn!("database connection held {:.1} s by {}", held.as_secs_f64(), self.caller);
@@ -77,7 +79,10 @@ impl Db {
     pub fn conn(&self) -> Result<Conn> {
         let caller = std::panic::Location::caller();
         let asked = std::time::Instant::now();
-        let inner = self.pool.get().map_err(|e| {
+        crate::activity::db_wait(true);
+        let got = self.pool.get();
+        crate::activity::db_wait(false);
+        let inner = got.map_err(|e| {
             let s = self.pool.state();
             log::warn!("no free database connection for {caller} ({} in use): {e}", s.connections - s.idle_connections);
             e
@@ -86,7 +91,8 @@ impl Db {
         if waited > std::time::Duration::from_secs(2) {
             log::warn!("waited {:.1} s for a database connection at {caller}", waited.as_secs_f64());
         }
-        Ok(Conn { inner, at: std::time::Instant::now(), caller })
+        let hold = crate::activity::db_taken(caller);
+        Ok(Conn { inner, at: std::time::Instant::now(), caller, hold })
     }
 
     /// Copy the write-ahead log (`stashddl.db-wal`) into the database.

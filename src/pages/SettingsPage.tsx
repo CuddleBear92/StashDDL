@@ -690,6 +690,27 @@ export function SettingsPage() {
                 first ones to come into view play and the rest wait until one scrolls away. Also applies to the large
                 previews on post pages.
               </p>
+              <h3>Status panel</h3>
+              <label className="check">
+                <input type="checkbox" checked={s.statusPanel} onChange={(e) => set("statusPanel", e.target.checked)} />
+                Show the status panel in the sidebar
+              </label>
+              <p className="muted small">
+                One short line per thing going on: the network speed (with a small live graph), downloads, background
+                jobs such as filling the booru cache or MD5 lookups, and the database when something holds it. Click its
+                top line to unfold it for every job and this session's traffic.
+              </p>
+              <label>
+                Speeds in
+                <select value={s.statusBits ? "bits" : "bytes"} onChange={(e) => set("statusBits", e.target.value === "bits")}>
+                  <option value="bytes">Megabytes (MB/s)</option>
+                  <option value="bits">Megabits (Mb/s)</option>
+                </select>
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={s.statusSystem} onChange={(e) => set("statusSystem", e.target.checked)} />
+                Show the app's CPU and memory use when the panel is unfolded
+              </label>
             </section>
             </SettingsGroup>
           )}

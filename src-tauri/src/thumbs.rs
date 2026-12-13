@@ -139,6 +139,7 @@ async fn fetch(core: &Core, url: &str) -> Result<Vec<u8>, StatusCode> {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
     let bytes = r.bytes().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    crate::activity::received(bytes.len());
     Ok(bytes.to_vec())
 }
 

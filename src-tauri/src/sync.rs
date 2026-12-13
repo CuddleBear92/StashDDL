@@ -46,7 +46,12 @@ pub async fn run_due(core: &Arc<Core>, force: bool) {
             return;
         }
     };
-    for (site, service, id) in due {
+    let job = (!due.is_empty()).then(|| crate::activity::start("sync", "Checking followed creators"));
+    let count = due.len() as u64;
+    for (i, (site, service, id)) in due.into_iter().enumerate() {
+        if let Some(j) = &job {
+            j.progress(i as u64, count);
+        }
         if let Err(e) = core.sync_subscription(site, &service, &id).await {
             log::warn!("sync {}/{}/{}: {e}", site.as_str(), service, id);
         }

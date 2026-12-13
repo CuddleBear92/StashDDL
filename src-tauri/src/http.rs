@@ -393,7 +393,9 @@ impl Http {
 
     async fn fetch_bytes(&self, site: SiteId, url: &str) -> Result<Vec<u8>> {
         let r = self.api(site, Method::GET, url, None).await?;
-        Ok(r.bytes().await?.to_vec())
+        let b = r.bytes().await?;
+        crate::activity::received(b.len());
+        Ok(b.to_vec())
     }
 
     /// POST JSON and return the "name=value" cookie pairs the server set.

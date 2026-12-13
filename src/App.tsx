@@ -23,6 +23,7 @@ import { BoorusPage } from "./pages/BoorusPage";
 import { CreatorMenuProvider } from "./components/CreatorMenu";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { BuildTracker } from "./components/BuildTracker";
+import { StatusPanel } from "./components/StatusPanel";
 import { VersionBadge } from "./components/VersionBadge";
 import { HydrusLights } from "./components/HydrusLights";
 import { ScrollRestorer } from "./components/ScrollRestorer";
@@ -342,6 +343,7 @@ function Sidebar() {
       <AccountsNav />
       <NavLink to="/settings">Settings</NavLink>
       <div className="grow" />
+      <StatusPanel />
       <HydrusLights />
       <BuildTracker />
       <UpdateBanner />

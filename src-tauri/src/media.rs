@@ -514,6 +514,7 @@ async fn relay_request(
         let mut body = resp.bytes_stream();
         while let Some(chunk) = body.next().await {
             let Ok(chunk) = chunk else { break };
+            crate::activity::received(chunk.len());
             if chunked {
                 w.write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
                     .await?;

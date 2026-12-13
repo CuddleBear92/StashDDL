@@ -792,6 +792,12 @@ export interface Settings {
   /** Downloaded videos play muted on post cards instead of the thumbnail. */
   cardVideos: boolean;
   cardVideosMax: number;
+  /** The sidebar status panel (speed, jobs, downloads, database). */
+  statusPanel: boolean;
+  /** Speeds in Mb/s instead of MB/s. */
+  statusBits: boolean;
+  /** The panel's expanded view shows the app's CPU and memory. */
+  statusSystem: boolean;
   disabledSites: string[];
   /** "site:service" pairs */
   hiddenServices: string[];
@@ -1452,6 +1458,26 @@ export interface SiteHealth {
   checked: boolean;
 }
 
+export interface ActivityJob {
+  id: number;
+  kind: string;
+  label: string;
+  detail: string;
+  done: number;
+  /** 0: not known. */
+  total: number;
+  started: number;
+}
+
+export interface StatusSnapshot {
+  jobs: ActivityJob[];
+  /** Bytes read from the network: per second now, this session, the peak
+   *  and the last two minutes (one a second, oldest first). */
+  net: { rate: number; total: number; peak: number; history: number[] };
+  db: { waiting: number; inUse: number; held: { area: string; at: string; secs: number }[] };
+  usage: { cpu: number; memory: number } | null;
+}
+
 export interface QueueSummary {
   queued: number;
   active: number;
@@ -1683,6 +1709,7 @@ export const api = {
   downloads: (status?: DownloadStatus, limit = 300, offset = 0) =>
     invoke<DownloadRow[]>("list_downloads", { status: status ?? null, limit, offset }),
   downloadSummary: () => invoke<QueueSummary>("download_summary"),
+  statusSnapshot: (system: boolean) => invoke<StatusSnapshot>("status_snapshot", { system }),
   pauseDownload: (id: number) => invoke<void>("pause_download", { id }),
   resumeDownload: (id: number) => invoke<void>("resume_download", { id }),
   removeDownload: (id: number, deleteFile = false) => invoke<void>("remove_download", { id, deleteFile }),

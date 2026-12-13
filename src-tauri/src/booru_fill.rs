@@ -75,6 +75,14 @@ impl Core {
         Ok(FillStatus { on: self.settings().boorus.cache_fill, done, searches, posts, pages })
     }
 
+    /// Searches listed to their end, and all known.
+    fn fill_counts(&self) -> Result<(u64, u64)> {
+        let conn = self.db.conn()?;
+        Ok(conn.query_row("SELECT COUNT(done_at), COUNT(*) FROM booru_fill", [], |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
+        })?)
+    }
+
     /// The searches to fill on a booru, in order: My creators' searches,
     /// then the whole gallery ("").
     fn fill_searches(&self, b: Booru) -> Result<Vec<String>> {
@@ -166,12 +174,29 @@ pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(90)).await;
         let mut next: HashMap<Booru, Instant> = HashMap::new();
+        // Shown in the status panel while pages are being read.
+        let mut job: Option<crate::activity::Running> = None;
+        let mut last_page: Option<Instant> = None;
+        let mut counted = Instant::now() - Duration::from_secs(3600);
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let settings = core.settings().boorus;
             if !settings.cache_fill {
                 next.clear();
+                job = None;
                 continue;
+            }
+            if last_page.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
+                job = None;
+                last_page = None;
+            }
+            if let Some(j) = &job {
+                if counted.elapsed() > Duration::from_secs(60) {
+                    counted = Instant::now();
+                    if let Ok((done, all)) = core.fill_counts() {
+                        j.progress(done, all);
+                    }
+                }
             }
             for b in settings.active() {
                 if next.get(&b).is_some_and(|at| *at > Instant::now()) {
@@ -184,7 +209,15 @@ pub fn spawn(core: Arc<Core>) {
                     continue;
                 }
                 let wait = match core.fill_step(b).await {
-                    Ok(true) => page_gap(),
+                    Ok(true) => {
+                        last_page = Some(Instant::now());
+                        let j = job.get_or_insert_with(|| {
+                            counted = Instant::now() - Duration::from_secs(3600);
+                            crate::activity::start("booru-fill", "Filling the booru cache")
+                        });
+                        j.detail(b.host());
+                        page_gap()
+                    }
                     // Everything listed: look again in an hour.
                     Ok(false) => Duration::from_secs(3600),
                     Err(e) => {

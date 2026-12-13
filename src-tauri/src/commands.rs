@@ -1953,6 +1953,56 @@ pub fn booru_fill_status(core: S<'_>) -> Result<crate::booru_fill::FillStatus> {
     core.inner().booru_fill_status()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusSnapshot {
+    jobs: Vec<crate::activity::Job>,
+    net: crate::activity::Net,
+    db: crate::activity::DbState,
+    usage: Option<crate::activity::Usage>,
+}
+
+/// What's going on now, for the status panel (and the download graph).
+/// `system`: also the app's CPU and memory use.
+#[tauri::command]
+pub async fn status_snapshot(system: bool) -> Result<StatusSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut jobs = crate::activity::jobs();
+        let check = crate::fileinfo::check_status();
+        if check.running {
+            jobs.push(crate::activity::Job {
+                id: u64::MAX,
+                kind: "library-check".into(),
+                label: "Checking the library".into(),
+                detail: String::new(),
+                done: check.checked.max(0) as u64,
+                total: check.total.max(0) as u64,
+                started: 0,
+            });
+        }
+        let scan = crate::linkscan::status();
+        if let Some(cur) = scan.current.filter(|_| scan.running) {
+            jobs.push(crate::activity::Job {
+                id: u64::MAX - 1,
+                kind: "link-scan".into(),
+                label: "Scanning posts for links".into(),
+                detail: cur,
+                done: 0,
+                total: 0,
+                started: 0,
+            });
+        }
+        Ok(StatusSnapshot {
+            jobs,
+            net: crate::activity::net(),
+            db: crate::activity::db_state(),
+            usage: if system { crate::activity::usage() } else { None },
+        })
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
 /// A pasted booru link: the booru and the search that shows it.
 #[tauri::command]
 pub fn booru_link(url: String) -> Option<(String, String)> {

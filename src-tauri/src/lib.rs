@@ -1,4 +1,5 @@
 mod accounts;
+pub(crate) mod activity;
 mod logins;
 mod allsites;
 mod archives;
@@ -165,6 +166,7 @@ pub fn run() {
                 log::info!("database checkpoint at start: {e}");
             }
             core.db.spawn_checkpoints();
+            activity::spawn_sampler();
 
             let media_base = tauri::async_runtime::block_on(media::start(core.clone()))?;
             let _ = core.media_base.set(media_base);
@@ -379,6 +381,7 @@ pub fn run() {
             commands::open_link,
             commands::booru_link,
             commands::booru_fill_status,
+            commands::status_snapshot,
             commands::export_booru_cache,
             commands::import_booru_pack,
             commands::booru_share_status,
