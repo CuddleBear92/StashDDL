@@ -31,6 +31,7 @@ import { AllSitesIcon, SiteDot } from "./components/CreatorSites";
 import { usePersistent } from "./lib/usePersistent";
 import { place, reopen } from "./lib/nav";
 import { canGoBack, useBackspace } from "./lib/useBackspace";
+import { boundAnywhere, mouseBinding, useShortcuts } from "./lib/shortcuts";
 import { useSuggestionCount } from "./components/VersionSuggestionsView";
 
 /** Follows stashddl:// links (link files in download folders) into the app. */
@@ -65,6 +66,30 @@ function LoginWatcher() {
     qc.invalidateQueries({ queryKey: ["savedLogin"] });
     notify(`Couldn't log in to ${f.label} again with the saved password (${f.error}): log in on the Accounts page`, "err");
   });
+  return null;
+}
+
+/** Mouse buttons bound as shortcuts (middle, back, forward) act as key
+ *  presses: they're handed to the same key handlers, and their own effect
+ *  (scrolling, the browser's back) is held back. Unbound, they do as usual. */
+function MouseKeys() {
+  const keys = useShortcuts();
+  useEffect(() => {
+    const onMouse = (e: MouseEvent) => {
+      const b = mouseBinding(e);
+      if (!b || !boundAnywhere(keys, b)) return;
+      e.preventDefault();
+      if (e.type !== "mousedown") return;
+      const name = b.split("+").pop()!;
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: name, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, bubbles: true, cancelable: true }),
+      );
+    };
+    for (const t of ["mousedown", "mouseup", "auxclick"]) window.addEventListener(t, onMouse as EventListener);
+    return () => {
+      for (const t of ["mousedown", "mouseup", "auxclick"]) window.removeEventListener(t, onMouse as EventListener);
+    };
+  }, [keys]);
   return null;
 }
 
@@ -167,6 +192,7 @@ export function App() {
           <ClipboardLinks />
           <BackKey />
           <LoginWatcher />
+          <MouseKeys />
           <ScrollRestorer />
           <main className="content" key={dateFormat}>
             <PageErrorBoundary>

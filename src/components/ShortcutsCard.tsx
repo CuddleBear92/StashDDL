@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Settings } from "../lib/api";
-import { SHORTCUT_GROUPS, SHORTCUTS, bindingList, joinBindings, keyBinding, resolve, showBinding, wheelBinding, type ShortcutDef } from "../lib/shortcuts";
+import { SHORTCUT_GROUPS, SHORTCUTS, bindingList, joinBindings, keyBinding, mouseBinding, resolve, showBinding, wheelBinding, type ShortcutDef } from "../lib/shortcuts";
 
 /** Keys one action can have. */
 const MAX_KEYS = 4;
@@ -51,11 +51,24 @@ export function ShortcutsCard({ s, set }: { s: Settings; set: Set }) {
       record(wheelBinding(e));
       setRecording(null);
     };
+    // Middle click and the side buttons work as keys.
+    const onMouse = (e: MouseEvent) => {
+      if (def.input !== "key") return;
+      const b = mouseBinding(e);
+      if (!b) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.type !== "mousedown") return;
+      record(b);
+      setRecording(null);
+    };
     window.addEventListener("keydown", onKey, { capture: true });
     window.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    for (const t of ["mousedown", "mouseup", "auxclick"]) window.addEventListener(t, onMouse as EventListener, { capture: true });
     return () => {
       window.removeEventListener("keydown", onKey, { capture: true });
       window.removeEventListener("wheel", onWheel, { capture: true });
+      for (const t of ["mousedown", "mouseup", "auxclick"]) window.removeEventListener(t, onMouse as EventListener, { capture: true });
     };
   });
 
@@ -77,8 +90,8 @@ export function ShortcutsCard({ s, set }: { s: Settings; set: Set }) {
     <section className="card">
       <h2>Shortcuts</h2>
       <p className="muted small">
-        Click a shortcut and press the new key (with Ctrl, Alt or Shift if you like), or turn the mouse wheel for a
-        wheel action. + gives an action another key (up to {MAX_KEYS}); × takes one away. Keys don't work while typing in a
+        Click a shortcut and press the new key (with Ctrl, Alt or Shift if you like) or click the middle or a side mouse
+        button, or turn the mouse wheel for a wheel action. + gives an action another key (up to {MAX_KEYS}); × takes one away. Keys don't work while typing in a
         text field. Save to keep the changes.
       </p>
       {SHORTCUT_GROUPS.map((g) => (

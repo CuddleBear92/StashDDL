@@ -56,7 +56,7 @@ export function useShortcuts(): Bindings {
   return resolve(q.data?.shortcuts);
 }
 
-function mods(e: KeyboardEvent | WheelEvent | React.KeyboardEvent | React.WheelEvent, skipShift = false): string[] {
+function mods(e: KeyboardEvent | MouseEvent | React.KeyboardEvent | React.WheelEvent, skipShift = false): string[] {
   const m: string[] = [];
   if (e.ctrlKey) m.push("Ctrl");
   if (e.altKey) m.push("Alt");
@@ -83,6 +83,21 @@ export function keyBinding(e: KeyboardEvent | React.KeyboardEvent): string | nul
   if (!k) return null;
   const symbol = k === "Plus" || k === "Minus" || (k.length === 1 && !/[A-Z0-9]/.test(k));
   return [...mods(e, symbol), k].join("+");
+}
+
+/** Mouse buttons a key binding can be (left and right stay for clicking
+ *  and menus): middle, and the side buttons (back, forward). */
+const MOUSE_BUTTONS: Record<number, string> = { 1: "MiddleClick", 3: "MouseBack", 4: "MouseForward" };
+
+/** The binding a mouse button press makes ("MiddleClick", "Ctrl+MouseBack"), or null. */
+export function mouseBinding(e: MouseEvent): string | null {
+  const b = MOUSE_BUTTONS[e.button];
+  return b ? [...mods(e), b].join("+") : null;
+}
+
+/** Every binding in use, for telling whether a mouse button is bound. */
+export function boundAnywhere(bindings: Bindings, b: string): boolean {
+  return Object.values(bindings).some((v) => bindingList(v).includes(b));
 }
 
 /** The binding a wheel turn makes: "Wheel", "Ctrl+Wheel", … */
@@ -126,7 +141,7 @@ export function showBinding(b: string): string {
 }
 
 function showOne(b: string): string {
-  const pretty: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc", Delete: "Del", Plus: "+", Minus: "−" };
+  const pretty: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc", Delete: "Del", Plus: "+", Minus: "−", MiddleClick: "Middle click", MouseBack: "Mouse back", MouseForward: "Mouse forward" };
   return b
     .split("+")
     .map((p) => pretty[p] ?? p)
