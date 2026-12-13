@@ -110,6 +110,11 @@ pub struct QueueSummary {
 
 pub fn spawn_supervisor(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
+        match clear_sankaku_banners(&core) {
+            Ok(0) => {}
+            Ok(n) => log::info!("{n} Sankaku banner downloads queued again"),
+            Err(e) => log::warn!("looking for Sankaku banners: {e}"),
+        }
         loop {
             let wait = match fill_slots(&core) {
                 Ok(w) => w,
@@ -163,6 +168,9 @@ fn source_limit(s: &crate::settings::Settings, source: &str) -> usize {
     let all = s.max_concurrent_downloads.max(1);
     match SiteId::parse(source) {
         Ok(site) => s.limits(site).max_files.min(all),
+        // Sankaku swaps in its banner picture when asked too often: one at
+        // a time there.
+        Err(_) if crate::boorus::Booru::from_source(source).is_some_and(|b| b.family() == crate::boorus::Family::Sankaku) => 1,
         // Boorus are run by volunteers: two at a time is plenty.
         Err(_) if crate::boorus::Booru::from_source(source).is_some() => all.min(2),
         Err(_) => all,
@@ -177,6 +185,69 @@ fn has_room(core: &Core, source: &str) -> bool {
 
 /// Files running at once over all sources, whatever the per-source limits.
 const MAX_RUNNING: usize = 48;
+
+/// Downloads that got Sankaku's banner picture instead of their file
+/// (before it was recognised): the banner is deleted and they're queued
+/// again. Booru files are kept once by hash, so the first one saved the
+/// banner and the rest were marked as the same file.
+fn clear_sankaku_banners(core: &Core) -> Result<usize> {
+    use crate::boorus::{Family, SANKAKU_BANNER_MD5 as B, SANKAKU_BANNER_SHA256 as S, SANKAKU_BANNER_SIZE};
+    let conn = core.db.conn()?;
+    // Posts that were given the banner as their file.
+    let posts: std::collections::HashSet<(String, String)> = conn
+        .prepare("SELECT booru, post_id FROM booru_posts WHERE sha256 = ?1 COLLATE NOCASE OR md5 = ?2 COLLATE NOCASE")?
+        .query_map(params![S, B], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let rows: Vec<(i64, String, Option<String>, Option<String>)> = conn
+        .prepare(
+            "SELECT id, post_id, md5, sha256 FROM downloads WHERE status = 'done'
+               AND (md5 = ?1 COLLATE NOCASE OR sha256 = ?2 COLLATE NOCASE OR total_bytes = ?3)",
+        )?
+        .query_map(params![B, S, SANKAKU_BANNER_SIZE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut n = 0;
+    for (id, post_id, md5, sha) in rows {
+        let Some((b, pid)) = crate::boorus::parse_queue_post_id(&post_id) else { continue };
+        if b.family() != Family::Sankaku {
+            continue;
+        }
+        // The same size alone isn't enough: its hash, or its post saved as the banner.
+        let banner = md5.as_deref().is_some_and(crate::boorus::is_sankaku_banner)
+            || sha.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(S))
+            || posts.contains(&(b.key().to_string(), pid));
+        if !banner {
+            continue;
+        }
+        conn.execute(
+            "UPDATE downloads SET status = 'queued', error = 'Got the site''s banner picture instead of the file; downloading it again.',
+               md5 = NULL, sha256 = NULL, done_bytes = 0, attempts = 0, next_attempt_at = 0, updated_at = ?2 WHERE id = ?1",
+            params![id, now()],
+        )?;
+        n += 1;
+    }
+    // The posts lose the banner's hashes (their own MD5 comes back when
+    // they're read again), so their tags no longer show on the banner.
+    conn.execute("UPDATE booru_posts SET sha256 = NULL, md5_ok = NULL WHERE sha256 = ?1 COLLATE NOCASE", [S])?;
+    conn.execute("UPDATE booru_posts SET md5 = NULL, md5_ok = NULL WHERE md5 = ?1 COLLATE NOCASE", [B])?;
+    conn.execute("DELETE FROM booru_checks WHERE md5 = ?1 COLLATE NOCASE", [B])?;
+    // The banner file itself.
+    let files: Vec<(i64, String)> = conn
+        .prepare("SELECT id, dest FROM library_files WHERE md5 = ?1 COLLATE NOCASE OR sha256 = ?2 COLLATE NOCASE")?
+        .query_map(params![B, S], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    for (lib, f) in &files {
+        let p = Path::new(f);
+        if std::fs::metadata(p).is_ok_and(|m| m.len() == SANKAKU_BANNER_SIZE as u64) {
+            let _ = std::fs::remove_file(p);
+        }
+        conn.execute("DELETE FROM hydrus_sent_tags WHERE library_id = ?1", [lib])?;
+        conn.execute("DELETE FROM library_files WHERE id = ?1", [lib])?;
+    }
+    if n > 0 {
+        core.dl_wake.notify_one();
+    }
+    Ok(n)
+}
 
 /// Note a file starting (`start`) or ending on a site, and set when the next
 /// one may start.
@@ -2007,6 +2078,16 @@ async fn other_sites_copy(core: &Core, job: &Job) -> bool {
 
 async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result<()> {
     let (sha, md5) = hasher.finish();
+    // Sankaku's banner in place of the file: it wants us to slow down. The
+    // file isn't kept, and the whole source waits (longer each time).
+    if crate::boorus::is_sankaku_banner(&md5) {
+        let _ = tokio::fs::remove_file(part).await;
+        let label = crate::boorus::Booru::from_source(&job.source()).map_or("The site", |b| b.label());
+        return Err(Error::SourceLimit {
+            wait: None,
+            message: format!("{label} sent its banner picture instead of the file (asked too often)"),
+        });
+    }
     if let Err(e) = check_hashes(job, &sha, &md5) {
         let _ = tokio::fs::remove_file(part).await;
         return Err(e);

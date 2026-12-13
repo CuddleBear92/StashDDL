@@ -1544,6 +1544,16 @@ pub async fn page_thumb(http: &crate::http::Http, b: Booru, id: &str) -> Result<
 }
 
 /// Whether a booru's file downloads look the post up first.
+/// The banner picture Sankaku (and Idol Complex) send in place of a file
+/// when asked too often (a 392×150 PNG, whatever the file's name).
+pub const SANKAKU_BANNER_MD5: &str = "859d3e200834652cd87183bf8c1cba99";
+pub const SANKAKU_BANNER_SHA256: &str = "f342845116cba1bf1f182e2b61e7ef86ca53cfe16f28a5c66da6243262ec5d06";
+pub const SANKAKU_BANNER_SIZE: i64 = 12922;
+
+pub fn is_sankaku_banner(md5: &str) -> bool {
+    md5.eq_ignore_ascii_case(SANKAKU_BANNER_MD5)
+}
+
 pub fn fetch_before_download(b: Booru) -> bool {
     matches!(b.family(), Family::Rule34us | Family::Rule34xyz | Family::Sankaku | Family::Gelbooru01)
 }

@@ -414,7 +414,7 @@
         "s.sankakucomplex.com"
       ],
       "api": "https://sankakuapi.com",
-      "paceMs": 2000,
+      "paceMs": 6000,
       "keyHelp": "Log in to see posts Sankaku hides from guests. Only the login token is kept, not the password."
     },
     {
@@ -431,7 +431,7 @@
         "is.sankakucomplex.com"
       ],
       "api": "https://i.sankakuapi.com",
-      "paceMs": 2000,
+      "paceMs": 6000,
       "keyHelp": "Log in to see posts Sankaku hides from guests. Only the login token is kept, not the password."
     }
   ]
