@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type BooruPost } from "../lib/api";
@@ -30,14 +32,108 @@ function bare(t: string) {
   return b;
 }
 
+/** A tag as typed in a booru search: no namespace (rating: kept), underscores. */
+export function tagForSearch(t: string) {
+  const k = tagKind(t);
+  const name = k && k !== "rating" ? t.slice(k.length + 1) : t;
+  return name.trim().replace(/\s+/g, "_");
+}
+
+/** A tag as a name to look a creator up by on the mirror sites. */
+function tagAsName(t: string) {
+  const k = tagKind(t);
+  return (k && k !== "rating" ? t.slice(k.length + 1) : t).replace(/_/g, " ").trim();
+}
+
+/** Booru tags you can act on: a click searches the boorus for the tag; the
+ *  right-click menu adds or excludes it in the current booru search, or
+ *  looks the name up on the mirror sites. */
 function TagChips({ tags, title }: { tags: string[]; title?: (t: string) => string | undefined }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [menu, setMenu] = useState<{ tag: string; x: number; y: number } | null>(null);
+  const params = new URLSearchParams(location.search);
+  const onBoorus = location.pathname === "/boorus";
+  const current = onBoorus ? (params.get("q") ?? "").trim() : "";
+  const searchBoorus = (q: string) => {
+    const next = new URLSearchParams(onBoorus ? location.search : "");
+    next.set("q", q);
+    navigate(`/boorus?${next}`, { state: { back: true } });
+  };
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setMenu(null);
+    window.addEventListener("click", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
+  const terms = current.split(/\s+/).filter(Boolean);
   return (
     <>
       {tags.map((t) => (
-        <span key={t} className={`booru-tag ns-${tagKind(t) || "none"}`} title={title?.(t)}>
+        <span
+          key={t}
+          role="button"
+          tabIndex={0}
+          className={`booru-tag clickable ns-${tagKind(t) || "none"}`}
+          title={[title?.(t), "Click: search the boorus for it · right-click: more"].filter(Boolean).join("\n")}
+          onClick={(e) => {
+            e.stopPropagation();
+            searchBoorus(tagForSearch(t));
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setMenu({ tag: t, x: e.clientX, y: e.clientY });
+          }}
+        >
           {t}
         </span>
       ))}
+      {menu &&
+        createPortal(
+          (() => {
+            const term = tagForSearch(menu.tag);
+            const has = terms.includes(term);
+            const excluded = terms.includes(`-${term}`);
+            const without = terms.filter((x) => x !== term && x !== `-${term}`);
+            return (
+              <div className="context-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+                <button onClick={() => (setMenu(null), searchBoorus(term))}>Search the boorus for {term}</button>
+                {current && !has && (
+                  <button onClick={() => (setMenu(null), searchBoorus([...without, term].join(" ")))}>Add to this search</button>
+                )}
+                {current && !excluded && (
+                  <button onClick={() => (setMenu(null), searchBoorus([...without, `-${term}`].join(" ")))}>Exclude from this search</button>
+                )}
+                {current && (has || excluded) && without.length > 0 && (
+                  <button onClick={() => (setMenu(null), searchBoorus(without.join(" ")))}>Remove from this search</button>
+                )}
+                <hr />
+                <button onClick={() => (setMenu(null), navigate(`/browse/all?q=${encodeURIComponent(tagAsName(menu.tag))}`, { state: { back: true } }))}>
+                  Search the mirror sites for “{tagAsName(menu.tag)}”
+                </button>
+                <button
+                  onClick={() => {
+                    setMenu(null);
+                    void navigator.clipboard.writeText(term).then(() => notify("Tag copied"));
+                  }}
+                >
+                  Copy tag
+                </button>
+              </div>
+            );
+          })(),
+          document.body,
+        )}
     </>
   );
 }

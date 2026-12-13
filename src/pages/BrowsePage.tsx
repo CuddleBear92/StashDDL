@@ -1,5 +1,6 @@
+import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { canGoBack, useBackspace } from "../lib/useBackspace";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
 import { useUrlState } from "../lib/urlState";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, uniquePages, type SiteId } from "../lib/api";
@@ -26,6 +27,17 @@ function SiteBrowsePage({ site }: { site: SiteId }) {
   const [sort, setSort] = useUrlState("sort", "favorited");
   const dq = useDebounced(q);
   useEffect(() => setUrlQ(dq), [dq, setUrlQ]);
+  // A search opened from elsewhere (a booru tag's menu) fills the box.
+  useEffect(() => {
+    if (urlQ !== dq) setQ(urlQ);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlQ]);
+  // Opened from a booru tag's menu: Backspace goes back there.
+  const goBack = useNavigate();
+  const opened = useLocation().state as { back?: boolean } | null;
+  useBackspace(() => {
+    if (canGoBack() && opened?.back) goBack(-1);
+  });
   // Focus the search box without scrolling it into view (which would undo
   // the restored scroll position when coming back to the list).
   const searchBox = useRef<HTMLInputElement>(null);

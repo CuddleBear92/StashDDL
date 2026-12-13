@@ -1305,6 +1305,9 @@ export function BooruPostGrid({
     };
   });
   const [viewing, setViewing] = useState<number | null>(null);
+  // A new search (a tag clicked in the viewer): the viewer closes.
+  const searchKey = JSON.stringify(postsKey);
+  useEffect(() => setViewing(null), [searchKey]);
   // Ctrl-click picks posts, Shift-click picks a run of them.
   const keyOf = (p: BooruListed) => `${p.booru}:${p.id}`;
   const [selected, setSelected] = useStickySelection(JSON.stringify(postsKey.slice(0, 4)));

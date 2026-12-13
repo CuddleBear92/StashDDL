@@ -996,6 +996,8 @@ video.kept-version {
 .post-boorus-post { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
 .booru-tags { display: flex; flex-wrap: wrap; gap: 4px; flex-basis: 100%; }
 .booru-tag { font-size: 12px; padding: 1px 6px; border-radius: 4px; background: rgba(127,127,127,.15); }
+.booru-tag.clickable { cursor: pointer; }
+.booru-tag.clickable:hover { background: rgba(127,127,127,.3); }
 .booru-tag.ns-creator { color: #e06c75; }
 .booru-tag.ns-series { color: #c678dd; }
 .booru-tag.ns-character { color: #98c379; }
