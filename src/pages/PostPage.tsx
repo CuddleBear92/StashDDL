@@ -18,6 +18,7 @@ import { ExtractedView } from "../components/ExtractedView";
 import { useTauriEvent } from "../lib/events";
 import { sanitizePostHtml } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
+import { VideoStill } from "../components/VideoStill";
 import { FeatureMedia } from "../components/FeatureMedia";
 import { PostHydrusPicker } from "../components/HydrusPicker";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
@@ -1206,7 +1207,7 @@ function useHostPicture(f: MediaFile, src: string | null): string | null {
 }
 
 /** A gallery tile's picture: the site's thumbnail, else the file itself
- * (a video shows a frame from near its start). */
+ * (a video shows a frame from 30% in). */
 function FileThumb({ f, src, play, still }: { f: MediaFile; src: string | null; play?: boolean; still?: string | null }) {
   const icon = <FileIcon name={f.name} kind={f.kind} />;
   const picture = useHostPicture(f, src);
@@ -1225,7 +1226,7 @@ function FileThumb({ f, src, play, still }: { f: MediaFile; src: string | null; 
   if (src && f.kind === "video")
     return (
       <div className="thumb">
-        <video src={`${remote(src)}#t=1`} preload="metadata" muted playsInline />
+        <VideoStill src={remote(src)} />
       </div>
     );
   return <Thumb url={null} thumbhash={f.thumbhash} fallback={icon} />;
