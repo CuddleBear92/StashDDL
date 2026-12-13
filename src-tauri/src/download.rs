@@ -292,25 +292,30 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
         .filter(|x| usable(*x))
         .map(|x| x.as_str())
         .collect();
-    let cond = if blocked.is_empty() {
+    // Sources nothing may start on now: sites at their limit, and sources
+    // on hold, switched off or full. Decided by where each file downloads
+    // from, so a MEGA link in a post of a busy site still starts.
+    let mut shut: Vec<&str> = blocked.to_vec();
+    shut.extend(skip.iter().map(|k| k.as_str()));
+    let quoted = |v: &mut dyn Iterator<Item = &str>| {
+        v.map(|b| format!("'{}'", b.replace('\'', "''"))).collect::<Vec<_>>().join(",")
+    };
+    let cond = if shut.is_empty() {
         String::new()
     } else if share && !open.is_empty() {
         format!(
-            " AND (d.site NOT IN ({b}) OR EXISTS (
+            " AND (dl_source(d.url, d.site) NOT IN ({b}) OR EXISTS (
                  SELECT 1 FROM file_mirrors m
                  JOIN creator_links l ON l.other_site = m.site AND l.other_id = m.creator_id
                  WHERE l.site = d.site AND l.service = d.service AND l.creator_id = d.creator_id
                    AND m.service = d.service AND m.post_id = d.post_id
                    AND m.file_key = COALESCE(lower(d.sha256), 'name:' || lower(trim(d.name)))
                    AND m.site IN ({o})))",
-            b = list(&mut blocked.iter().copied()),
+            b = quoted(&mut shut.iter().copied()),
             o = list(&mut open.iter().copied())
         )
     } else {
-        format!(
-            " AND d.site NOT IN ({})",
-            list(&mut blocked.iter().copied())
-        )
+        format!(" AND dl_source(d.url, d.site) NOT IN ({})", quoted(&mut shut.iter().copied()))
     };
     // Candidates a page at a time until one can start somewhere.
     let page = 200;

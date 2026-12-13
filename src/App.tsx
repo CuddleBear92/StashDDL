@@ -23,6 +23,7 @@ import { BoorusPage } from "./pages/BoorusPage";
 import { CreatorMenuProvider } from "./components/CreatorMenu";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { BuildTracker } from "./components/BuildTracker";
+import { StatusPanel } from "./components/StatusPanel";
 import { VersionBadge } from "./components/VersionBadge";
 import { HydrusLights } from "./components/HydrusLights";
 import { ScrollRestorer } from "./components/ScrollRestorer";
@@ -31,6 +32,7 @@ import { AllSitesIcon, SiteDot } from "./components/CreatorSites";
 import { usePersistent } from "./lib/usePersistent";
 import { place, reopen } from "./lib/nav";
 import { canGoBack, useBackspace } from "./lib/useBackspace";
+import { boundAnywhere, mouseBinding, useShortcuts } from "./lib/shortcuts";
 import { useSuggestionCount } from "./components/VersionSuggestionsView";
 
 /** Follows stashddl:// links (link files in download folders) into the app. */
@@ -51,6 +53,44 @@ function LinkOpener() {
     api.takePendingRoute().catch(() => {});
     go(r);
   });
+  return null;
+}
+
+/** Saved logins renewed in the background: lists refresh; a failure is told
+ *  in the app (never a window over other programs). */
+function LoginWatcher() {
+  const qc = useQueryClient();
+  useTauriEvent("logins-changed", () => {
+    for (const k of ["accounts", "hostAccounts", "favorites", "booruAccount", "settings", "savedLogin"]) qc.invalidateQueries({ queryKey: [k] });
+  });
+  useTauriEvent<{ label: string; error: string }>("login-failed", (f) => {
+    qc.invalidateQueries({ queryKey: ["savedLogin"] });
+    notify(`Couldn't log in to ${f.label} again with the saved password (${f.error}): log in on the Accounts page`, "err");
+  });
+  return null;
+}
+
+/** Mouse buttons bound as shortcuts (middle, back, forward) act as key
+ *  presses: they're handed to the same key handlers, and their own effect
+ *  (scrolling, the browser's back) is held back. Unbound, they do as usual. */
+function MouseKeys() {
+  const keys = useShortcuts();
+  useEffect(() => {
+    const onMouse = (e: MouseEvent) => {
+      const b = mouseBinding(e);
+      if (!b || !boundAnywhere(keys, b)) return;
+      e.preventDefault();
+      if (e.type !== "mousedown") return;
+      const name = b.split("+").pop()!;
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: name, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, bubbles: true, cancelable: true }),
+      );
+    };
+    for (const t of ["mousedown", "mouseup", "auxclick"]) window.addEventListener(t, onMouse as EventListener);
+    return () => {
+      for (const t of ["mousedown", "mouseup", "auxclick"]) window.removeEventListener(t, onMouse as EventListener);
+    };
+  }, [keys]);
   return null;
 }
 
@@ -152,6 +192,8 @@ export function App() {
           <LinkOpener />
           <ClipboardLinks />
           <BackKey />
+          <LoginWatcher />
+          <MouseKeys />
           <ScrollRestorer />
           <main className="content" key={dateFormat}>
             <PageErrorBoundary>
@@ -301,6 +343,7 @@ function Sidebar() {
       <AccountsNav />
       <NavLink to="/settings">Settings</NavLink>
       <div className="grow" />
+      <StatusPanel />
       <HydrusLights />
       <BuildTracker />
       <UpdateBanner />

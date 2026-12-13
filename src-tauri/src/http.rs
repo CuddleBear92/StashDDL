@@ -393,7 +393,9 @@ impl Http {
 
     async fn fetch_bytes(&self, site: SiteId, url: &str) -> Result<Vec<u8>> {
         let r = self.api(site, Method::GET, url, None).await?;
-        Ok(r.bytes().await?.to_vec())
+        let b = r.bytes().await?;
+        crate::activity::received(b.len());
+        Ok(b.to_vec())
     }
 
     /// POST JSON and return the "name=value" cookie pairs the server set.
@@ -434,6 +436,8 @@ fn backoff(attempt: u32) -> Duration {
 async fn api_error(site: SiteId, r: Response) -> Error {
     let status = r.status().as_u16();
     if status == 401 {
+        // A session that stopped working: renewed with the saved password.
+        crate::logins::lost(crate::logins::SITE, site.as_str());
         return Error::Unauthorized(site.label().to_string());
     }
     if status == 404 {

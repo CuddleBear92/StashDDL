@@ -280,6 +280,13 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .feature-play { position: absolute; inset: 0; display: grid; place-items: center; font-size: 56px; color: #fff; text-shadow: 0 2px 10px #000; }
 .viewer-img { width: 100%; height: 100%; background-size: contain; background-color: transparent; }
 .viewer-img img { object-fit: contain; }
+/* PDFs: one page fitted to the window, or the pages under each other. */
+.pdf-page-box { width: 100%; height: 100%; display: grid; place-items: center; min-height: 0; overflow: hidden; }
+.pdf-page { display: block; background: #fff; box-shadow: 0 2px 12px rgba(0,0,0,.5); }
+.pdf-scroll { width: 100%; height: 100%; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 12px 0; }
+.pdf-scroll-page { flex: none; background: rgba(255,255,255,.06); }
+.pdf-counter { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pdf-loading { place-self: center; }
 .viewer-bar { display: flex; gap: 12px; align-items: center; justify-content: center; padding: 10px; background: var(--bg-2); }
 .viewer-bar > span { max-width: 50vw; }
 .viewer-bar button { background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
@@ -379,11 +386,54 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .filter-gallery .gallery-item { text-decoration: none; color: inherit; }
 .filter-gallery mark { background: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--text); border-radius: 2px; }
 .dim { opacity: .55; }
-.build-tracker {
-  margin-top: 12px; background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; padding: 10px;
-  display: flex; flex-direction: column; gap: 6px;
+.build-tracker { position: relative; overflow: hidden; margin-top: 4px; background: var(--bg-3); border-radius: 8px; }
+.build-tracker .build-fill {
+  position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--accent) 28%, transparent);
+  transition: width 1s linear;
 }
-.build-tracker .check { display: flex; gap: 6px; align-items: center; }
+.build-tracker .build-fill.paused { background: repeating-linear-gradient(-45deg, transparent 0 6px, color-mix(in srgb, var(--accent) 14%, transparent) 6px 12px); }
+.build-tracker .build-text { position: relative; flex: 1; min-width: 0; background: none; border: 0; padding: 0; color: var(--muted); font: inherit; text-align: left; cursor: pointer; }
+.build-tracker .build-text b { color: var(--text); font-weight: 600; }
+.build-tracker input { position: relative; margin: 0; flex: none; }
+/* The sidebar status panel: one short line per thing going on. */
+.status-panel { display: flex; flex-direction: column; gap: 1px; margin: 4px 0; }
+.status-line {
+  position: relative; display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 4px 10px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--text); font-size: 12px; line-height: 16px; text-align: left;
+}
+button.status-line { cursor: pointer; }
+button.status-line:hover { background: var(--bg-3); }
+.status-line > .ellipsis { flex: 1 1 0; min-width: 0; }
+.status-top { overflow: hidden; background: var(--bg-3); }
+.status-top > :not(.status-graph) { position: relative; }
+.status-graph { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 70%; pointer-events: none; opacity: .7; }
+.status-top { text-shadow: 0 1px 4px rgba(0,0,0,.9); }
+.status-top .fold-arrow { font-size: 10px; color: var(--muted); }
+.status-rate { font-variant-numeric: tabular-nums; font-weight: 600; }
+.status-count { flex: none; font-variant-numeric: tabular-nums; }
+.status-dot-mini { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.status-dot-mini.dl { background: var(--accent); }
+.status-dot-mini.job { background: var(--ok); animation: status-pulse 1.6s ease-in-out infinite; }
+.status-dot-mini.db { background: var(--warn); }
+@keyframes status-pulse { 50% { opacity: .35; } }
+.status-top .fold-arrow { transition: transform .15s; }
+.status-top .fold-arrow.folded { transform: rotate(-90deg); }
+.speed-graph { display: block; }
+/* Downloads page: the live speed graph behind the title and speeds, the
+   buttons on a plain strip under it. */
+.dl-hero { overflow: hidden; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); }
+.dl-hero-top {
+  position: relative; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;
+  min-height: 110px; padding: 14px 16px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 7%, var(--bg-2)), var(--bg-2));
+}
+.dl-hero-top > :not(.dl-hero-graph) { position: relative; }
+.dl-hero-graph { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 72%; pointer-events: none; }
+.dl-hero h1 { margin: 0; text-shadow: 0 1px 8px rgba(0,0,0,.7); }
+.dl-hero-stats { display: flex; gap: 22px; text-align: right; }
+.dl-hero-stats span { display: block; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.dl-hero-stats b { font-size: 18px; font-variant-numeric: tabular-nums; text-shadow: 0 1px 8px rgba(0,0,0,.8); }
+.dl-hero-bar { padding: 10px 16px; border-top: 1px solid var(--line); background: var(--bg-2); align-items: center; }
 .update-banner {
   margin-top: 12px; background: var(--bg-3); border: 1px solid var(--accent); border-radius: 8px; padding: 10px;
   display: flex; flex-direction: column; gap: 8px;
@@ -978,6 +1028,12 @@ video.kept-version {
 .shortcut-cell { width: 190px; }
 .shortcut-actions { width: 110px; white-space: nowrap; }
 .shortcut-actions .link + .link { margin-left: 10px; }
+.shortcut-keys { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.shortcut-chip { display: inline-flex; align-items: center; }
+.shortcut-remove { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 4px; font-size: 14px; }
+.shortcut-remove:hover { color: var(--err); }
+.shortcut-add { background: var(--bg-3); border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); cursor: pointer; padding: 2px 9px; }
+.shortcut-add:hover { color: var(--text); border-color: var(--accent); }
 .shortcut-key { font: inherit; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; min-width: 120px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); border-bottom-width: 2px; background: var(--bg-3); color: var(--text); cursor: pointer; }
 .shortcut-key:hover { border-color: var(--muted); }
 .shortcut-key.off { color: var(--muted); font-style: italic; }

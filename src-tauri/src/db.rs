@@ -13,6 +13,7 @@ pub struct Conn {
     inner: PooledConnection<SqliteConnectionManager>,
     at: std::time::Instant,
     caller: &'static std::panic::Location<'static>,
+    hold: u64,
 }
 
 impl std::ops::Deref for Conn {
@@ -30,6 +31,7 @@ impl std::ops::DerefMut for Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
+        crate::activity::db_returned(self.hold);
         let held = self.at.elapsed();
         if held > std::time::Duration::from_secs(3) {
             log::warn!("database connection held {:.1} s by {}", held.as_secs_f64(), self.caller);
@@ -55,6 +57,35 @@ const PRAGMAS: &str = "
     PRAGMA journal_size_limit = 67108864;
 ";
 
+/// SQL functions the queries use. `dl_source(url, site)`: where a queued
+/// file downloads from: an external host ("mega"), a booru, or the post's
+/// site's own servers (see `sources::source_of`).
+fn add_functions(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    c.create_scalar_function(
+        "dl_source",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let url: String = ctx.get(0)?;
+            let site: String = ctx.get(1)?;
+            Ok(crate::sources::source_of(&url, &site))
+        },
+    )
+}
+
+#[cfg(test)]
+mod function_tests {
+    #[test]
+    fn dl_source_is_where_the_file_comes_from() {
+        let c = super::rusqlite::Connection::open_in_memory().unwrap();
+        super::add_functions(&c).unwrap();
+        let src = |u: &str| -> String { c.query_row("SELECT dl_source(?1, 'kemono')", [u], |r| r.get(0)).unwrap() };
+        assert_eq!(src("https://mega.nz/file/abc#key"), "mega");
+        assert_eq!(src("https://n4.kemono.cr/data/aa/bb/x.png"), "kemono");
+    }
+}
+
 #[derive(Clone)]
 pub struct Db {
     pool: Pool<SqliteConnectionManager>,
@@ -62,7 +93,10 @@ pub struct Db {
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
-        let manager = SqliteConnectionManager::file(path).with_init(|c| c.execute_batch(PRAGMAS));
+        let manager = SqliteConnectionManager::file(path).with_init(|c| {
+            c.execute_batch(PRAGMAS)?;
+            add_functions(c)
+        });
         let pool = Pool::builder()
             .max_size(POOL_SIZE)
             .min_idle(Some(4))
@@ -77,7 +111,10 @@ impl Db {
     pub fn conn(&self) -> Result<Conn> {
         let caller = std::panic::Location::caller();
         let asked = std::time::Instant::now();
-        let inner = self.pool.get().map_err(|e| {
+        crate::activity::db_wait(true);
+        let got = self.pool.get();
+        crate::activity::db_wait(false);
+        let inner = got.map_err(|e| {
             let s = self.pool.state();
             log::warn!("no free database connection for {caller} ({} in use): {e}", s.connections - s.idle_connections);
             e
@@ -86,7 +123,8 @@ impl Db {
         if waited > std::time::Duration::from_secs(2) {
             log::warn!("waited {:.1} s for a database connection at {caller}", waited.as_secs_f64());
         }
-        Ok(Conn { inner, at: std::time::Instant::now(), caller })
+        let hold = crate::activity::db_taken(caller);
+        Ok(Conn { inner, at: std::time::Instant::now(), caller, hold })
     }
 
     /// Copy the write-ahead log (`stashddl.db-wal`) into the database.
@@ -127,6 +165,12 @@ impl Db {
         let conn = self.conn()?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         conn.execute_batch(SCHEMA)?;
+        // Paheal videos read from their own page had no thumbnail; it's on
+        // the thumbnail server under the MD5.
+        conn.execute_batch(
+            "UPDATE booru_posts SET preview_url = 'https://r34t.paheal.net/' || substr(md5, 1, 2) || '/' || substr(md5, 3, 2) || '/' || md5
+             WHERE booru = 'paheal' AND preview_url IS NULL AND length(md5) = 32",
+        )?;
         if version < 2 {
             // v2: build the library from downloads that already finished, so
             // nothing downloaded before the library existed is forgotten.

@@ -1,4 +1,6 @@
 mod accounts;
+pub(crate) mod activity;
+mod logins;
 mod allsites;
 mod archives;
 mod backup;
@@ -164,6 +166,7 @@ pub fn run() {
                 log::info!("database checkpoint at start: {e}");
             }
             core.db.spawn_checkpoints();
+            activity::spawn_sampler();
 
             let media_base = tauri::async_runtime::block_on(media::start(core.clone()))?;
             let _ = core.media_base.set(media_base);
@@ -179,6 +182,7 @@ pub fn run() {
             hydrus::spawn(core.clone());
             hydrus_push::spawn(core.clone());
             booru_fill::spawn(core.clone());
+            logins::spawn(core.clone());
             // A rearranging into a new folder pattern that didn't finish
             // (app closed, updated or crashed): carry on.
             tauri::async_runtime::spawn(relayout::resume_pending(core.clone()));
@@ -319,6 +323,8 @@ pub fn run() {
             commands::library_file_details,
             commands::booru_states,
             commands::booru_tag_creators,
+            commands::saved_login,
+            commands::forget_saved_login,
             commands::preview_posts,
             commands::post_boorus,
             commands::booru_lookup_post,
@@ -375,6 +381,7 @@ pub fn run() {
             commands::open_link,
             commands::booru_link,
             commands::booru_fill_status,
+            commands::status_snapshot,
             commands::export_booru_cache,
             commands::import_booru_pack,
             commands::booru_share_status,
@@ -454,6 +461,7 @@ pub fn run() {
             commands::get_merged_post,
             commands::linked_accounts,
             commands::account_suggestions,
+            commands::approve_account_suggestion,
             commands::dismiss_suggestion,
             commands::check_followed_links,
             commands::link_map_status,

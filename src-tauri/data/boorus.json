@@ -364,7 +364,7 @@
       "family": "shimmie",
       "host": "rule34hentai.net",
       "paceMs": 2000,
-      "keyHelp": "Log in to see posts that need an account, such as rating:explicit. Only the session is kept, not the password."
+      "keyHelp": "Log in to see posts that need an account, such as rating:explicit."
     },
     {
       "key": "paheal",
@@ -377,7 +377,7 @@
       ],
       "paceMs": 2000,
       "smallThumbs": true,
-      "keyHelp": "Log in to search as your account. Only the session is kept, not the password."
+      "keyHelp": "Log in to search as your account."
     },
     {
       "key": "rule34us",

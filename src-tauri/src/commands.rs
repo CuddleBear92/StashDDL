@@ -1121,8 +1121,20 @@ pub async fn get_accounts(core: S<'_>) -> Result<Vec<AccountInfo>> {
 }
 
 #[tauri::command]
-pub async fn login(core: S<'_>, site_id: String, username: String, password: String) -> Result<()> {
-    core.login(site(&site_id)?, &username, &password).await
+pub async fn login(core: S<'_>, site_id: String, username: String, password: String, remember: Option<bool>) -> Result<()> {
+    core.login(site(&site_id)?, &username, &password).await?;
+    crate::logins::after_login(core.inner(), crate::logins::SITE, &site_id, &username, &password, remember.unwrap_or(true))
+}
+
+/// A remembered login (user name and password) for a login form.
+#[tauri::command]
+pub async fn saved_login(core: S<'_>, kind: String, target: String) -> Result<Option<crate::logins::SavedLogin>> {
+    crate::logins::get(core.inner(), &kind, &target)
+}
+
+#[tauri::command]
+pub async fn forget_saved_login(core: S<'_>, kind: String, target: String) -> Result<()> {
+    crate::logins::forget(core.inner(), &kind, &target)
 }
 
 #[tauri::command]
@@ -1137,9 +1149,11 @@ pub async fn host_login(
     username: String,
     password: String,
     code: Option<String>,
+    remember: Option<bool>,
 ) -> Result<()> {
     core.host_login(&host, &username, &password, code.as_deref())
-        .await
+        .await?;
+    crate::logins::after_login(core.inner(), crate::logins::HOST, &host, &username, &password, remember.unwrap_or(true))
 }
 
 #[tauri::command]
@@ -1939,6 +1953,56 @@ pub fn booru_fill_status(core: S<'_>) -> Result<crate::booru_fill::FillStatus> {
     core.inner().booru_fill_status()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusSnapshot {
+    jobs: Vec<crate::activity::Job>,
+    net: crate::activity::Net,
+    db: crate::activity::DbState,
+    usage: Option<crate::activity::Usage>,
+}
+
+/// What's going on now, for the status panel (and the download graph).
+/// `system`: also the app's CPU and memory use.
+#[tauri::command]
+pub async fn status_snapshot(system: bool) -> Result<StatusSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut jobs = crate::activity::jobs();
+        let check = crate::fileinfo::check_status();
+        if check.running {
+            jobs.push(crate::activity::Job {
+                id: u64::MAX,
+                kind: "library-check".into(),
+                label: "Checking the library".into(),
+                detail: String::new(),
+                done: check.checked.max(0) as u64,
+                total: check.total.max(0) as u64,
+                started: 0,
+            });
+        }
+        let scan = crate::linkscan::status();
+        if let Some(cur) = scan.current.filter(|_| scan.running) {
+            jobs.push(crate::activity::Job {
+                id: u64::MAX - 1,
+                kind: "link-scan".into(),
+                label: "Scanning posts for links".into(),
+                detail: cur,
+                done: 0,
+                total: 0,
+                started: 0,
+            });
+        }
+        Ok(StatusSnapshot {
+            jobs,
+            net: crate::activity::net(),
+            db: crate::activity::db_state(),
+            usage: if system { crate::activity::usage() } else { None },
+        })
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
 /// A pasted booru link: the booru and the search that shows it.
 #[tauri::command]
 pub fn booru_link(url: String) -> Option<(String, String)> {
@@ -2060,6 +2124,46 @@ pub async fn find_accounts(core: S<'_>, query: String) -> Result<Vec<crate::acco
 }
 
 /// Possible other accounts of the followed creators.
+/// Approve an account suggestion: the two accounts are linked (one
+/// creator). With "follow linked accounts together" on, the other account
+/// is followed like the followed one (new posts; existing ones aren't
+/// queued); otherwise the suggestion is put away.
+#[tauri::command]
+pub async fn approve_account_suggestion(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    other_service: String,
+    other_id: String,
+    other_name: Option<String>,
+    key: String,
+) -> Result<()> {
+    let core = core.inner().clone();
+    let id = account_id(&core, Some(&site_id), &service, &creator_id);
+    core.add_linked_account(&service, &id, &other_service, &other_id, other_name.as_deref().unwrap_or(""))?;
+    let mut followed = false;
+    if core.settings().follow_linked_accounts {
+        let auto_download: bool = core
+            .db
+            .conn()?
+            .query_row(
+                "SELECT auto_download FROM subscriptions WHERE service = ?1 AND creator_id = ?2 ORDER BY auto_download DESC LIMIT 1",
+                r2d2_sqlite::rusqlite::params![service, id],
+                |r| r.get(0),
+            )
+            .unwrap_or(true);
+        if let (Some(osite), _, _) = core.where_is(&other_service, &other_id)? {
+            core.subscribe(osite, &other_service, &other_id, false, auto_download).await?;
+            followed = true;
+        }
+    }
+    if !followed {
+        core.dismiss_suggestion(&key)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn account_suggestions(core: S<'_>) -> Result<Vec<crate::accounts::AccountSuggestion>> {
     let core = core.inner().clone();
@@ -2193,10 +2297,13 @@ pub async fn booru_lookup_post(
 }
 
 /// Log in to a Shimmie2 booru: returns the session cookies to keep as the
-/// account's key. The password is only sent to the booru, never stored.
+/// account's key. The password is kept (saved_logins) when remembered, to
+/// log in again when the session ends.
 #[tauri::command]
-pub async fn booru_login(core: S<'_>, booru: String, user: String, pass: String) -> Result<String> {
-    crate::boorus::booru_login(&core.http, booru_key(&booru)?, &user, &pass).await
+pub async fn booru_login(core: S<'_>, booru: String, user: String, pass: String, remember: Option<bool>) -> Result<String> {
+    let session = crate::boorus::booru_login(&core.http, booru_key(&booru)?, &user, &pass).await?;
+    crate::logins::after_login(core.inner(), crate::logins::BOORU, &booru, &user, &pass, remember.unwrap_or(true))?;
+    Ok(session)
 }
 
 /// The signed-in account's level on a Danbooru-family booru.

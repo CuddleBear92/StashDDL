@@ -11,7 +11,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type TwinPair } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
-import { cached, formatBytes, formatDate, formatDuration, localSrc, remote, thumbSrc } from "../lib/media";
+import { cached, formatBytes, formatDate, formatDuration, localSrc, remote, thumbSrc, viewKind } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
 import { JustifiedRows } from "../components/JustifiedRows";
 import { ExtractedView } from "../components/ExtractedView";
@@ -203,7 +203,7 @@ function carryTime(key: string, time: number, paused: boolean) {
 }
 
 /** Kinds the media viewer shows. */
-const inViewer = (k: MediaFile["kind"]) => k === "image" || k === "video" || k === "audio";
+const inViewer = (f: { kind: MediaFile["kind"]; name: string }) => ["image", "video", "audio", "pdf"].includes(viewKind(f.kind, f.name));
 /** Posts loaded ahead the way the user is moving. */
 const AHEAD = 3;
 /** How long a post loaded ahead counts as fresh. */
@@ -455,23 +455,23 @@ export function PostPage() {
       ? {
           ...it,
           // The other version is a key press away: not passed over.
-          skipped: !inViewer(g.file.kind),
+          skipped: !inViewer(g.file),
           version: { labels: [g.version.mainLabel, g.version.otherLabel], showingOther: g.version.showingOther },
         }
       : it;
   });
   function viewerItem({ file: f, local: l, skipReason }: FileGroup): ViewerItem {
-    const skip = !!skipReason || !inViewer(f.kind);
+    const skip = !!skipReason || !inViewer(f);
     return l && l.unreachable
-      ? { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skip, inHydrus: true, hydrusOnly: true, unreachable: true }
+      ? { src: f.url, name: f.name, kind: viewKind(f.kind, f.name), thumbhash: f.thumbhash, skipped: skip, inHydrus: true, hydrusOnly: true, unreachable: true }
       : l
-      ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: f.kind, thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality, skipped: skip, inHydrus: l.inHydrus, hydrusOnly: l.hydrusOnly }
-      : { src: f.url, name: f.name, kind: f.kind, thumbhash: f.thumbhash, skipped: skip, alternates: f.alternates, origin: { site, service, creatorId, postId, sha256: f.sha256 } };
+      ? { src: localSrc(l.id), name: l.quality ? l.name : f.name, kind: viewKind(f.kind, f.name), thumbhash: f.thumbhash, localId: l.id, dest: l.dest, quality: l.quality, skipped: skip, inHydrus: l.inHydrus, hydrusOnly: l.hydrusOnly }
+      : { src: f.url, name: f.name, kind: viewKind(f.kind, f.name), thumbhash: f.thumbhash, skipped: skip, alternates: f.alternates, origin: { site, service, creatorId, postId, sha256: f.sha256 } };
   }
   // A file tile: pictures, videos and audio open in the viewer; anything
   // else (archives, documents) opens with its own app once downloaded.
   const openTile = (g: FileGroup, i: number) => {
-    if (inViewer(g.file.kind)) return setViewing(i);
+    if (inViewer(g.file)) return setViewing(i);
     if (g.local) {
       api.openLocalFile(g.local.id).catch((e) => notify(String(e), "err"));
     } else if (externalHost(g.file.url)) {
@@ -657,8 +657,8 @@ export function PostPage() {
     const skips = new Map((q.skipped ?? []).map((x) => [x.url, x.reason]));
     const twinsAhead = new Map((q.skipped ?? []).filter((x) => x.twin).map((x) => [x.url, x.twin!]));
     return groupFiles(q.files, locals, skips, twinsAhead)
-      .wanted.filter((g) => inViewer(g.file.kind))
-      .map((g): ViewerItem => (g.local ? { src: localSrc(g.local.id), name: g.file.name, kind: g.file.kind, localId: g.local.id } : { src: g.file.url, name: g.file.name, kind: g.file.kind }));
+      .wanted.filter((g) => inViewer(g.file))
+      .map((g): ViewerItem => (g.local ? { src: localSrc(g.local.id), name: g.file.name, kind: viewKind(g.file.kind, g.file.name), localId: g.local.id } : { src: g.file.url, name: g.file.name, kind: viewKind(g.file.kind, g.file.name) }));
   }, [aheadPost.data, aheadLocal.data]);
 
   const tile = (g: FileGroup, i: number) => {

@@ -1054,7 +1054,13 @@ fn parse_paheal_view(b: Booru, html: &str) -> Option<BooruPost> {
     let (width, height, ext) = INFO.captures(html).map(|c| paheal_info(&unescape(&c[1]))).unwrap_or((None, None, None));
     let video = ext.as_deref().is_some_and(|e| matches!(e, "mp4" | "webm" | "mkv" | "mov" | "m4v"));
     let post = paheal_post(b, id, &src, ordered(tags), width, height, ext, None);
-    let preview = (!video).then(|| post.file_url.clone()).flatten();
+    // A video's thumbnail is on paheal's thumbnail server under its MD5,
+    // as in the lists ("r34t.paheal.net/11/ef/11ef…").
+    let preview = if video {
+        post.md5.as_deref().map(|m| format!("https://r34t.paheal.net/{}/{}/{m}", &m[..2], &m[2..4]))
+    } else {
+        post.file_url.clone()
+    };
     Some(BooruPost { preview_url: preview, ..post })
 }
 
@@ -1581,7 +1587,10 @@ async fn sankaku_login(http: &crate::http::Http, b: Booru, user: &str, pass: &st
 async fn sankaku_account(http: &crate::http::Http, b: Booru, acct: &BooruAccount) -> Result<BooruAccountInfo> {
     let v = get(http, b, acct, &format!("{}/users/me", b.api_base()), &[("lang", "en".to_string())])
         .await
-        .map_err(|_| Error::other("not logged in any more: log in again"))?;
+        .map_err(|_| {
+            crate::logins::lost(crate::logins::BOORU, b.key());
+            Error::other("not logged in any more: log in again")
+        })?;
     let u = v.get("user").unwrap_or(&v);
     Ok(BooruAccountInfo {
         name: text(u, "name").unwrap_or_else(|| acct.user.clone()),
@@ -1596,7 +1605,8 @@ async fn sankaku_account(http: &crate::http::Http, b: Booru, acct: &BooruAccount
 const SANKAKU_ACCEPT: &str = "application/vnd.sankaku.api+json;v=2";
 
 /// Shimmie2: log in once with the user name and password and return the
-/// session cookies ("shm_user=…; shm_session=…"). The password isn't kept.
+/// session cookies ("shm_user=…; shm_session=…"). The password is kept only
+/// when remembered (logins.rs).
 /// The session is tied to the address the login came from, so a new address
 /// can need a new login.
 async fn shimmie_login(http: &crate::http::Http, b: Booru, user: &str, pass: &str) -> Result<String> {
@@ -1636,6 +1646,7 @@ async fn shimmie_account(http: &crate::http::Http, b: Booru, acct: &BooruAccount
     let v = get(http, b, acct, &format!("https://{}/post/list/1", b.host()), &[]).await?;
     let page = v.as_str().unwrap_or_default();
     if !page.contains("user_admin/logout") {
+        crate::logins::lost(crate::logins::BOORU, b.key());
         return Err(Error::other("not logged in any more: log in again"));
     }
     Ok(BooruAccountInfo { name: acct.user.clone(), level: 0, level_name: String::new(), tag_limit: None, timeout_ms: None })
@@ -1675,10 +1686,10 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
                 q.push(("api_key", acct.api_key.clone()));
             }
             Family::E621 => req = req.basic_auth(&acct.user, Some(&acct.api_key)),
-            // The session cookies from `shimmie_login` (never the password).
+            // The session cookies from `shimmie_login`.
             Family::Shimmie if b.key() == "paheal" => req = req.header(reqwest::header::COOKIE, format!("ui-tnc-agreed=true; {}", acct.api_key)),
             Family::Shimmie => req = req.header(reqwest::header::COOKIE, &acct.api_key),
-            // The token from `sankaku_login` (never the password).
+            // The token from `sankaku_login`.
             Family::Sankaku => req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {}", acct.api_key)),
             Family::Moebooru | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01 => {}
         }
@@ -1753,6 +1764,7 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
     let status = res.status().as_u16();
     crate::booru_check::update_cookies(b, res.headers());
     let body = res.text().await.unwrap_or_default();
+    crate::activity::received(body.len());
     if bot_check(&body) {
         let had = crate::booru_check::session(b).is_some();
         crate::booru_check::forget(b);
@@ -1778,6 +1790,11 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
             return Err(Error::other(msg));
         }
         401 | 403 => {
+            // A password login whose session or token ran out: renewed
+            // with the saved password.
+            if matches!(b.family(), Family::Shimmie | Family::Sankaku) {
+                crate::logins::lost(crate::logins::BOORU, b.key());
+            }
             let msg = format!(
                 "{} refused the request ({status}): check the account in Settings → Boorus{}",
                 b.host(),
@@ -4589,7 +4606,10 @@ pub fn spawn(core: Arc<Core>) {
             let mut more = false;
             // Hydrus first, every round: the booru links it has cost the
             // boorus nothing.
-            match core.booru_hydrus_pass(200).await {
+            let job = crate::activity::start("lookup", "Matching files with Hydrus's booru links");
+            let pass = core.booru_hydrus_pass(200).await;
+            drop(job);
+            match pass {
                 Ok(Some((n, found))) => {
                     more |= n == 200;
                     if found > 0 {
@@ -4604,6 +4624,7 @@ pub fn spawn(core: Arc<Core>) {
                 match core.booru_candidates(&active, 25) {
                     Ok(files) if !files.is_empty() => {
                         more = files.len() == 25;
+                        let _job = crate::activity::start("lookup", format!("MD5 lookup of {} files on the boorus", files.len()));
                         match core.booru_lookup(files, &active).await {
                             Ok(n) if n > 0 => log::info!("boorus: found {n} posts"),
                             Ok(_) => {}
@@ -4681,6 +4702,11 @@ mod tests {
         assert_eq!(p.file_url.as_deref(), Some("https://r34i.paheal-cdn.net/f4/de/f4de2e0d30ea14c76aa4e6b0a96976db#.jpg"));
         assert_eq!(p.width, Some(675));
         assert_eq!(p.height, Some(1200));
+        // A video's page: the thumbnail from its MD5, like the list's.
+        let view = "<title>Post 7540354: animated blender Illari</title><section id='handle_image_media'><video id='main_image' controls><source src='https://r34i.paheal-cdn.net/11/ef/11ef9d03ba1ab78d2c95e99af3fe9fb3' type='video/mp4'></video></section><input type='hidden' name='image_id' value='7540354' /><tr data-row='Info'><th width='50px'>Info</th><td>1280x720, 25s // 3.4MB // mp4</td></tr>";
+        let p = parse_shimmie_view(r, view).unwrap();
+        assert_eq!(p.preview_url.as_deref(), Some("https://r34t.paheal.net/11/ef/11ef9d03ba1ab78d2c95e99af3fe9fb3"));
+        assert_eq!(p.sample_url, None);
     }
 
     #[test]

@@ -3,7 +3,8 @@ import type { DateFormat } from "./media";
 import { invoke } from "@tauri-apps/api/core";
 
 export type SiteId = "kemono" | "coomer" | "cumst" | "pawchive";
-export type MediaKind = "image" | "video" | "audio" | "archive" | "other";
+/** "pdf" is the viewer's own (the app lists PDFs as "other"). */
+export type MediaKind = "image" | "video" | "audio" | "archive" | "pdf" | "other";
 
 export interface SiteInfo {
   id: SiteId;
@@ -791,6 +792,12 @@ export interface Settings {
   /** Downloaded videos play muted on post cards instead of the thumbnail. */
   cardVideos: boolean;
   cardVideosMax: number;
+  /** The sidebar status panel (speed, jobs, downloads, database). */
+  statusPanel: boolean;
+  /** Speeds in Mb/s instead of MB/s. */
+  statusBits: boolean;
+  /** The panel's expanded view shows the app's CPU and memory. */
+  statusSystem: boolean;
   disabledSites: string[];
   /** "site:service" pairs */
   hiddenServices: string[];
@@ -1451,6 +1458,26 @@ export interface SiteHealth {
   checked: boolean;
 }
 
+export interface ActivityJob {
+  id: number;
+  kind: string;
+  label: string;
+  detail: string;
+  done: number;
+  /** 0: not known. */
+  total: number;
+  started: number;
+}
+
+export interface StatusSnapshot {
+  jobs: ActivityJob[];
+  /** Bytes read from the network: per second now, this session, the peak
+   *  and the last two minutes (one a second, oldest first). */
+  net: { rate: number; total: number; peak: number; history: number[] };
+  db: { waiting: number; inUse: number; held: { area: string; at: string; secs: number }[] };
+  usage: { cpu: number; memory: number } | null;
+}
+
 export interface QueueSummary {
   queued: number;
   active: number;
@@ -1682,6 +1709,7 @@ export const api = {
   downloads: (status?: DownloadStatus, limit = 300, offset = 0) =>
     invoke<DownloadRow[]>("list_downloads", { status: status ?? null, limit, offset }),
   downloadSummary: () => invoke<QueueSummary>("download_summary"),
+  statusSnapshot: (system: boolean) => invoke<StatusSnapshot>("status_snapshot", { system }),
   pauseDownload: (id: number) => invoke<void>("pause_download", { id }),
   resumeDownload: (id: number) => invoke<void>("resume_download", { id }),
   removeDownload: (id: number, deleteFile = false) => invoke<void>("remove_download", { id, deleteFile }),
@@ -1702,8 +1730,12 @@ export const api = {
   syncAll: () => invoke<void>("sync_all"),
 
   accounts: () => invoke<AccountInfo[]>("get_accounts"),
-  login: (siteId: SiteId, username: string, password: string) =>
-    invoke<void>("login", { siteId, username, password }),
+  login: (siteId: SiteId, username: string, password: string, remember = true) =>
+    invoke<void>("login", { siteId, username, password, remember }),
+  /** A remembered login for a form ("site", "host" or "booru"). */
+  savedLogin: (kind: LoginKind, target: string) =>
+    invoke<{ username: string; password: string; failed: string | null } | null>("saved_login", { kind, target }),
+  forgetSavedLogin: (kind: LoginKind, target: string) => invoke<void>("forget_saved_login", { kind, target }),
   logout: (siteId: SiteId) => invoke<void>("logout", { siteId }),
   deleteLibraryFile: (id: number) => invoke<string>("delete_library_file", { id }),
   undeleteFile: (siteId: SiteId, service: string, creatorId: string, postId: string, url: string) =>
@@ -1716,8 +1748,8 @@ export const api = {
   unblockPost: (service: string, postId: string) => invoke<void>("unblock_post", { service, postId }),
   blocks: () => invoke<{ files: BlockedFile[]; posts: BlockedPost[] }>("list_blocks"),
   hostAccounts: () => invoke<HostAccountInfo[]>("host_accounts"),
-  hostLogin: (host: string, username: string, password: string, code?: string) =>
-    invoke<void>("host_login", { host, username, password, code: code || null }),
+  hostLogin: (host: string, username: string, password: string, code?: string, remember = true) =>
+    invoke<void>("host_login", { host, username, password, code: code || null, remember }),
   hostLogout: (host: string) => invoke<void>("host_logout", { host }),
   favorites: (siteId: SiteId) => invoke<Creator[]>("get_favorites", { siteId }),
   importFavorites: (siteId: SiteId, backfill: boolean) => invoke<number>("import_favorites", { siteId, backfill }),
@@ -1810,8 +1842,8 @@ export const api = {
   booruTagSuggestions: (word: string, booru: string | null) =>
     invoke<TagSuggestion[]>("booru_tag_suggestions", { word, booru }),
   booruAccountInfo: (booru: BooruKey) => invoke<BooruAccountInfo | null>("booru_account_info", { booru }),
-  /** Shimmie2 and Sankaku login: the session cookies or token (the password isn't kept). */
-  booruLogin: (booru: BooruKey, user: string, pass: string) => invoke<string>("booru_login", { booru, user, pass }),
+  /** Shimmie2 and Sankaku login: the session cookies or token (the password is kept only when remembered). */
+  booruLogin: (booru: BooruKey, user: string, pass: string, remember = true) => invoke<string>("booru_login", { booru, user, pass, remember }),
   booruSites: () => invoke<BooruSite[]>("booru_sites"),
   /** A booru post's page on the booru, or null for an unknown booru. */
   /** The thumbnail of a post whose list left its file out, read from its page. */
@@ -1872,6 +1904,17 @@ export const api = {
   linkedAccounts: (r: Ref, force = false) => invoke<LinkedAccount[]>("linked_accounts", { ...r, force }),
   accountSuggestions: () => invoke<AccountSuggestion[]>("account_suggestions"),
   dismissSuggestion: (key: string) => invoke<void>("dismiss_suggestion", { key }),
+  /** Link the suggested account (and follow it with the creator, when that's on). */
+  approveAccountSuggestion: (s: AccountSuggestion) =>
+    invoke<void>("approve_account_suggestion", {
+      siteId: s.site,
+      service: s.service,
+      creatorId: s.creatorId,
+      otherService: s.other.service,
+      otherId: s.other.id,
+      otherName: s.other.name,
+      key: s.key,
+    }),
   checkFollowedLinks: () => invoke<number>("check_followed_links", {}),
   /** How far the background mapping of linked accounts is. */
   linkMapStatus: () => invoke<{ done: number; total: number; grouped: number }>("link_map_status"),
@@ -2006,3 +2049,5 @@ export interface TagCreator {
   name: string;
   followed: boolean;
 }
+
+export type LoginKind = "site" | "host" | "booru";

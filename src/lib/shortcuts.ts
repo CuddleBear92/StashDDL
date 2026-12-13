@@ -3,8 +3,9 @@ import { api } from "./api";
 
 /**
  * Keyboard and mouse-wheel shortcuts. A binding is a string such as "F",
- * "Ctrl+Shift+D", "ArrowRight", "Wheel" or "Ctrl+Wheel"; "" turns an action
- * off. Settings keep only the ones changed from these defaults.
+ * "Ctrl+Shift+D", "ArrowRight", "Wheel" or "Ctrl+Wheel"; an action can have
+ * several, joined by " | " ("F | F11"); "" turns an action off. Settings
+ * keep only the ones changed from these defaults.
  */
 export interface ShortcutDef {
   id: string;
@@ -55,7 +56,7 @@ export function useShortcuts(): Bindings {
   return resolve(q.data?.shortcuts);
 }
 
-function mods(e: KeyboardEvent | WheelEvent | React.KeyboardEvent | React.WheelEvent, skipShift = false): string[] {
+function mods(e: KeyboardEvent | MouseEvent | React.KeyboardEvent | React.WheelEvent, skipShift = false): string[] {
   const m: string[] = [];
   if (e.ctrlKey) m.push("Ctrl");
   if (e.altKey) m.push("Alt");
@@ -84,14 +85,46 @@ export function keyBinding(e: KeyboardEvent | React.KeyboardEvent): string | nul
   return [...mods(e, symbol), k].join("+");
 }
 
+/** Mouse buttons a key binding can be (left and right stay for clicking
+ *  and menus): middle, and the side buttons (back, forward). */
+const MOUSE_BUTTONS: Record<number, string> = { 1: "MiddleClick", 3: "MouseBack", 4: "MouseForward" };
+
+/** The binding a mouse button press makes ("MiddleClick", "Ctrl+MouseBack"), or null. */
+export function mouseBinding(e: MouseEvent): string | null {
+  const b = MOUSE_BUTTONS[e.button];
+  return b ? [...mods(e), b].join("+") : null;
+}
+
+/** Every binding in use, for telling whether a mouse button is bound. */
+export function boundAnywhere(bindings: Bindings, b: string): boolean {
+  return Object.values(bindings).some((v) => bindingList(v).includes(b));
+}
+
 /** The binding a wheel turn makes: "Wheel", "Ctrl+Wheel", … */
 export function wheelBinding(e: WheelEvent | React.WheelEvent): string {
   return [...mods(e), "Wheel"].join("+");
 }
 
-/** Whether a key press is the action's binding. */
+/** Between an action's bindings (keys never contain spaces). */
+export const ALT_SEP = " | ";
+/** An action's bindings, one each. */
+export function bindingList(binding: string | undefined): string[] {
+  return (binding ?? "").split(ALT_SEP).filter(Boolean);
+}
+/** An action's bindings joined into what settings keep. */
+export function joinBindings(list: string[]): string {
+  return [...new Set(list.filter(Boolean))].join(ALT_SEP);
+}
+
+/** Whether a key press is one of the action's bindings. */
 export function isKey(e: KeyboardEvent, binding: string | undefined): boolean {
-  return !!binding && keyBinding(e) === binding;
+  const b = keyBinding(e);
+  return !!b && bindingList(binding).includes(b);
+}
+
+/** Whether a wheel binding ("Ctrl+Wheel") is one of the action's. */
+export function isWheel(wheel: string, binding: string | undefined): boolean {
+  return bindingList(binding).includes(wheel);
 }
 
 /** Whether a key press happened in a text field (shortcuts leave those alone). */
@@ -100,10 +133,15 @@ export function inTextField(e: Event): boolean {
   return !!t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 }
 
-/** "ArrowRight" → "→", "Ctrl+Wheel" → "Ctrl + Wheel". */
+/** "ArrowRight" → "→", "Ctrl+Wheel" → "Ctrl + Wheel"; several: "F or F11". */
 export function showBinding(b: string): string {
-  if (!b) return "Off";
-  const pretty: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc", Delete: "Del", Plus: "+", Minus: "−" };
+  const list = bindingList(b);
+  if (!list.length) return "Off";
+  return list.map(showOne).join(" or ");
+}
+
+function showOne(b: string): string {
+  const pretty: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc", Delete: "Del", Plus: "+", Minus: "−", MiddleClick: "Middle click", MouseBack: "Mouse back", MouseForward: "Mouse forward" };
   return b
     .split("+")
     .map((p) => pretty[p] ?? p)

@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import type { Settings } from "../lib/api";
-import { SHORTCUT_GROUPS, SHORTCUTS, keyBinding, resolve, showBinding, wheelBinding, type ShortcutDef } from "../lib/shortcuts";
+import { SHORTCUT_GROUPS, SHORTCUTS, bindingList, joinBindings, keyBinding, mouseBinding, resolve, showBinding, wheelBinding, type ShortcutDef } from "../lib/shortcuts";
+
+/** Keys one action can have. */
+const MAX_KEYS = 4;
 
 type Set = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 
@@ -8,11 +11,15 @@ type Set = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
  *  it works, each changeable, turned off or reset. */
 export function ShortcutsCard({ s, set }: { s: Settings; set: Set }) {
   const bound = resolve(s.shortcuts);
-  const [recording, setRecording] = useState<string | null>(null);
+  // The action being given a key: which of its keys ("new": one more).
+  const [rec, setRec] = useState<{ id: string; slot: number | "new" } | null>(null);
+  const recording = rec?.id ?? null;
+  const setRecording = (id: string | null) => setRec(id ? { id, slot: "new" } : null);
 
   const put = (id: string, binding: string) => {
     const def = SHORTCUTS.find((d) => d.id === id)!;
     const next = { ...(s.shortcuts ?? {}) };
+    binding = joinBindings(bindingList(binding));
     if (binding === def.default) delete next[id];
     else next[id] = binding;
     set("shortcuts", next);
@@ -22,35 +29,55 @@ export function ShortcutsCard({ s, set }: { s: Settings; set: Set }) {
   useEffect(() => {
     if (!recording) return;
     const def = SHORTCUTS.find((d) => d.id === recording)!;
+    // The key goes in its slot (or after the others).
+    const record = (b: string) => {
+      const list = bindingList(bound[recording]);
+      if (rec?.slot === "new") list.push(b);
+      else if (rec) list[rec.slot] = b;
+      put(recording, joinBindings(list));
+    };
     const onKey = (e: KeyboardEvent) => {
       if (def.input !== "key") return;
       const b = keyBinding(e);
       e.preventDefault();
       e.stopImmediatePropagation();
       if (!b) return; // a modifier on its own: wait for the key
-      put(recording, b);
+      record(b);
       setRecording(null);
     };
     const onWheel = (e: WheelEvent) => {
       if (def.input !== "wheel") return;
       e.preventDefault();
-      put(recording, wheelBinding(e));
+      record(wheelBinding(e));
+      setRecording(null);
+    };
+    // Middle click and the side buttons work as keys.
+    const onMouse = (e: MouseEvent) => {
+      if (def.input !== "key") return;
+      const b = mouseBinding(e);
+      if (!b) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.type !== "mousedown") return;
+      record(b);
       setRecording(null);
     };
     window.addEventListener("keydown", onKey, { capture: true });
     window.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    for (const t of ["mousedown", "mouseup", "auxclick"]) window.addEventListener(t, onMouse as EventListener, { capture: true });
     return () => {
       window.removeEventListener("keydown", onKey, { capture: true });
       window.removeEventListener("wheel", onWheel, { capture: true });
+      for (const t of ["mousedown", "mouseup", "auxclick"]) window.removeEventListener(t, onMouse as EventListener, { capture: true });
     };
   });
 
   // The same binding twice where both work (a group, or a group and Everywhere).
   const clash = (d: ShortcutDef): ShortcutDef | undefined => {
-    const b = bound[d.id];
-    if (!b) return undefined;
+    const mine = bindingList(bound[d.id]);
+    if (!mine.length) return undefined;
     return SHORTCUTS.find((o) => {
-      if (o.id === d.id || bound[o.id] !== b) return false;
+      if (o.id === d.id || !bindingList(bound[o.id]).some((x) => mine.includes(x))) return false;
       // Two keys for closing the viewer are meant.
       if (d.id.startsWith("viewer.close") && o.id.startsWith("viewer.close")) return false;
       if (o.group === d.group) return true;
@@ -63,8 +90,9 @@ export function ShortcutsCard({ s, set }: { s: Settings; set: Set }) {
     <section className="card">
       <h2>Shortcuts</h2>
       <p className="muted small">
-        Click a shortcut and press the new key (with Ctrl, Alt or Shift if you like), or turn the mouse wheel for a
-        wheel action. Keys don't work while typing in a text field. Save to keep the changes.
+        Click a shortcut and press the new key (with Ctrl, Alt or Shift if you like) or click the middle or a side mouse
+        button, or turn the mouse wheel for a wheel action. + gives an action another key (up to {MAX_KEYS}); × takes one away. Keys don't work while typing in a
+        text field. Save to keep the changes.
       </p>
       {SHORTCUT_GROUPS.map((g) => (
         <div key={g} className="shortcut-group">
@@ -83,17 +111,49 @@ export function ShortcutsCard({ s, set }: { s: Settings; set: Set }) {
                       {other && <div className="err small">Also: {other.label} ({other.group})</div>}
                     </td>
                     <td className="shortcut-cell">
-                      <button
-                        className={`shortcut-key${recording === d.id ? " recording" : ""}${b ? "" : " off"}`}
-                        onClick={() => setRecording(recording === d.id ? null : d.id)}
-                        title={d.input === "wheel" ? "Click, then turn the wheel (holding Ctrl, Alt or Shift if you like)" : "Click, then press the new key"}
-                      >
-                        {recording === d.id ? (d.input === "wheel" ? "Turn the wheel…" : "Press a key…") : showBinding(b)}
-                      </button>
+                      <div className="shortcut-keys">
+                        {bindingList(b).map((one, i) => {
+                          const on = rec?.id === d.id && rec.slot === i;
+                          return (
+                            <span key={i} className="shortcut-chip">
+                              <button
+                                className={`shortcut-key${on ? " recording" : ""}`}
+                                onClick={() => setRec(on ? null : { id: d.id, slot: i })}
+                                title={d.input === "wheel" ? "Click, then turn the wheel (holding Ctrl, Alt or Shift if you like)" : "Click, then press the new key"}
+                              >
+                                {on ? (d.input === "wheel" ? "Turn the wheel…" : "Press a key…") : showBinding(one)}
+                              </button>
+                              <button
+                                className="shortcut-remove"
+                                title="Take this key away"
+                                onClick={() => put(d.id, joinBindings(bindingList(b).filter((_, j) => j !== i)))}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          );
+                        })}
+                        {!b && rec?.id !== d.id && <span className="shortcut-key off">Off</span>}
+                        {rec?.id === d.id && rec.slot === "new" ? (
+                          <button className="shortcut-key recording" onClick={() => setRec(null)}>
+                            {d.input === "wheel" ? "Turn the wheel…" : "Press a key…"}
+                          </button>
+                        ) : (
+                          bindingList(b).length < MAX_KEYS && (
+                            <button
+                              className="shortcut-add"
+                              title={bindingList(b).length ? "Add another key for this" : "Give this a key"}
+                              onClick={() => setRec({ id: d.id, slot: "new" })}
+                            >
+                              +
+                            </button>
+                          )
+                        )}
+                      </div>
                     </td>
                     <td className="shortcut-actions">
-                      {recording === d.id ? (
-                        <button className="link small" onClick={() => setRecording(null)}>
+                      {rec?.id === d.id ? (
+                        <button className="link small" onClick={() => setRec(null)}>
                           Cancel
                         </button>
                       ) : (
