@@ -1,4 +1,5 @@
 import { useParams } from "react-router-dom";
+import { RevealHeader } from "../components/RevealHeader";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useUrlState } from "../lib/urlState";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -61,6 +62,7 @@ function SiteBrowsePage({ site }: { site: SiteId }) {
 
   return (
     <div className="page">
+      <RevealHeader>
       <header className="page-head">
         <h1>{info?.label ?? site} creators</h1>
         <div className="toolbar">
@@ -119,6 +121,7 @@ function SiteBrowsePage({ site }: { site: SiteId }) {
           )}
         </div>
       </header>
+      </RevealHeader>
       {creators.isError && <div className="error">{String(creators.error)}</div>}
       {creators.isLoading && (
         <div className="muted pad">

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RevealHeader } from "../components/RevealHeader";
 import { useUrlState } from "../lib/urlState";
 import { useParams } from "react-router-dom";
 import { CreatorHydrusPicker, CreatorHydrusTags } from "../components/HydrusPicker";
@@ -281,6 +282,9 @@ export function CreatorPage() {
           </button>
         </div>
       )}
+      {/* The banner (180 px, its border, and 60 px behind the avatar) stays
+          out of sight when the header comes back on scrolling up. */}
+      <RevealHeader hideTop={131}>
       <div
         className="creator-hero"
         onContextMenu={(e) => menu({ site, service, id: creatorId, name: c?.displayName || c?.name || creatorId }, e)}
@@ -399,24 +403,7 @@ export function CreatorPage() {
           </div>
         </div>
       </div>
-      {creator.isError && <div className="error">{String(creator.error)}</div>}
-
-      {showBooruTags && (
-        <CreatorBooruTagsPanel service={service} creatorId={creatorId} onClose={() => setShowBooruTags(false)} />
-      )}
-      {booruAll ? (
-        <MergedBooruGallery site={site} service={service} creatorId={creatorId} creatorName={c?.name || creatorId} rows={boorus.rows} />
-      ) : booruRow ? (
-        <BooruGallery
-          key={booruRow.booru}
-          site={site}
-          service={service}
-          creatorId={creatorId}
-          creatorName={c?.name || creatorId}
-          row={booruRow}
-          names={booruNames}
-        />
-      ) : (
+      {!booruAll && !booruRow && (
       <>
       {info?.hasDms && (
         <div className="tabs">
@@ -518,7 +505,28 @@ export function CreatorPage() {
           ]}
         />
       </div>
+      </>
+      )}
+      </RevealHeader>
+      {creator.isError && <div className="error">{String(creator.error)}</div>}
 
+      {showBooruTags && (
+        <CreatorBooruTagsPanel service={service} creatorId={creatorId} onClose={() => setShowBooruTags(false)} />
+      )}
+      {booruAll ? (
+        <MergedBooruGallery site={site} service={service} creatorId={creatorId} creatorName={c?.name || creatorId} rows={boorus.rows} />
+      ) : booruRow ? (
+        <BooruGallery
+          key={booruRow.booru}
+          site={site}
+          service={service}
+          creatorId={creatorId}
+          creatorName={c?.name || creatorId}
+          row={booruRow}
+          names={booruNames}
+        />
+      ) : (
+      <>
       {showFilter && <FileFilterPanel site={site} service={service} creatorId={creatorId} onClose={() => setShowFilter(false)} />}
       {showTags && <TagRulesPanel site={site} service={service} creatorId={creatorId} onClose={() => setShowTags(false)} />}
       {showVersions && (

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RevealHeader } from "../components/RevealHeader";
 import { useUrlState } from "../lib/urlState";
 import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
@@ -55,6 +56,7 @@ function SiteFeedPage({ site }: { site: SiteId }) {
 
   return (
     <div className="page">
+      <RevealHeader>
       <header className="page-head">
         <h1>
           {info?.label} {dms ? "DMs" : "posts"}
@@ -115,6 +117,7 @@ function SiteFeedPage({ site }: { site: SiteId }) {
           )}
         </form>
       </header>
+      </RevealHeader>
       {search && info && !info.hasPostSearch && (
         <div className="muted small pad">
           {info.label} can't search all of its posts, so this searches the posts StashDDL has already seen (followed,

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { RevealHeader } from "../components/RevealHeader";
 import { BooruError } from "../components/BooruError";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type BooruKey, type BooruListed } from "../lib/api";
@@ -58,6 +59,7 @@ export function BoorusPage() {
   });
   return (
     <div className="page">
+      <RevealHeader>
       <div className="page-head">
         <h1>Boorus</h1>
       </div>
@@ -92,6 +94,7 @@ export function BoorusPage() {
           </button>
         )}
       </div>
+      </RevealHeader>
       {!q.trim() && (
         <div className="muted pad">
           Search the boorus that are on (Settings → Boorus) by their tags. With "All boorus" the same file is shown once, with

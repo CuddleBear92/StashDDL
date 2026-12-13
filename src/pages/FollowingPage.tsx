@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { RevealHeader } from "../components/RevealHeader";
 import { ask } from "../lib/ask";
 import { useUrlState } from "../lib/urlState";
 import { Link, useNavigate } from "react-router-dom";
@@ -197,6 +198,7 @@ export function FollowingPage() {
 
   return (
     <div className="page">
+      <RevealHeader>
       <header className="page-head">
         <h1>My Creator</h1>
         <div className="row gap wrap">
@@ -240,6 +242,7 @@ export function FollowingPage() {
           )}
         </div>
       </header>
+      </RevealHeader>
 
       {filter === "favorites" && <FavoritesView />}
       {filter === "hydrus" && settings.data && <HydrusCreatorsView all={all} q={q} settings={settings.data} />}

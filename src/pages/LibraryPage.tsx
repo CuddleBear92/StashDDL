@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { RevealHeader } from "../components/RevealHeader";
 import { useUrlState } from "../lib/urlState";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type BooruCard, type LibraryPost, type LibraryQuery, type SiteId } from "../lib/api";
@@ -140,6 +141,7 @@ export function LibraryPage() {
 
   return (
     <div className="page">
+      <RevealHeader>
       <header className="page-head">
         <h1>Downloaded</h1>
         <div className="tabs">
@@ -284,6 +286,7 @@ export function LibraryPage() {
           </div>
         )}
       </header>
+      </RevealHeader>
 
       {tab === "creators" && (
         <>

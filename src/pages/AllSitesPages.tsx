@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { RevealHeader } from "../components/RevealHeader";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { api, isTextOnly, ref, uniquePages, type FeedCursor, type MergedPost, type Post } from "../lib/api";
 import { useUrlState } from "../lib/urlState";
@@ -64,6 +65,7 @@ export function AllCreatorsPage() {
 
   return (
     <div className="page">
+      <RevealHeader>
       <header className="page-head">
         <h1>All sites: creators</h1>
         <div className="toolbar">
@@ -103,6 +105,7 @@ export function AllCreatorsPage() {
           ))}
         </div>
       </header>
+      </RevealHeader>
       {creators.isError && <div className="error">{String(creators.error)}</div>}
       {creators.isLoading && (
         <div className="muted pad">
@@ -172,6 +175,7 @@ export function AllPostsPage() {
 
   return (
     <div className="page">
+      <RevealHeader>
       <header className="page-head">
         <h1>All sites: posts</h1>
         <form
@@ -209,6 +213,7 @@ export function AllPostsPage() {
           {tagFilter && tagSites.length < active.length && <> With a tag, only {tagSites.map((s) => s.label).join(", ")}.</>}
         </div>
       </header>
+      </RevealHeader>
       {search && noSearch.length > 0 && (
         <div className="muted small pad">
           {noSearch.map((s) => s.label).join(", ")} can't search all of its posts, so for{" "}
