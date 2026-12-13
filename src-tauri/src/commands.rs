@@ -2060,6 +2060,46 @@ pub async fn find_accounts(core: S<'_>, query: String) -> Result<Vec<crate::acco
 }
 
 /// Possible other accounts of the followed creators.
+/// Approve an account suggestion: the two accounts are linked (one
+/// creator). With "follow linked accounts together" on, the other account
+/// is followed like the followed one (new posts; existing ones aren't
+/// queued); otherwise the suggestion is put away.
+#[tauri::command]
+pub async fn approve_account_suggestion(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    other_service: String,
+    other_id: String,
+    other_name: Option<String>,
+    key: String,
+) -> Result<()> {
+    let core = core.inner().clone();
+    let id = account_id(&core, Some(&site_id), &service, &creator_id);
+    core.add_linked_account(&service, &id, &other_service, &other_id, other_name.as_deref().unwrap_or(""))?;
+    let mut followed = false;
+    if core.settings().follow_linked_accounts {
+        let auto_download: bool = core
+            .db
+            .conn()?
+            .query_row(
+                "SELECT auto_download FROM subscriptions WHERE service = ?1 AND creator_id = ?2 ORDER BY auto_download DESC LIMIT 1",
+                r2d2_sqlite::rusqlite::params![service, id],
+                |r| r.get(0),
+            )
+            .unwrap_or(true);
+        if let (Some(osite), _, _) = core.where_is(&other_service, &other_id)? {
+            core.subscribe(osite, &other_service, &other_id, false, auto_download).await?;
+            followed = true;
+        }
+    }
+    if !followed {
+        core.dismiss_suggestion(&key)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn account_suggestions(core: S<'_>) -> Result<Vec<crate::accounts::AccountSuggestion>> {
     let core = core.inner().clone();

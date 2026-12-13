@@ -454,6 +454,7 @@ pub fn run() {
             commands::get_merged_post,
             commands::linked_accounts,
             commands::account_suggestions,
+            commands::approve_account_suggestion,
             commands::dismiss_suggestion,
             commands::check_followed_links,
             commands::link_map_status,

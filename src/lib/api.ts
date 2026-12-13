@@ -1872,6 +1872,17 @@ export const api = {
   linkedAccounts: (r: Ref, force = false) => invoke<LinkedAccount[]>("linked_accounts", { ...r, force }),
   accountSuggestions: () => invoke<AccountSuggestion[]>("account_suggestions"),
   dismissSuggestion: (key: string) => invoke<void>("dismiss_suggestion", { key }),
+  /** Link the suggested account (and follow it with the creator, when that's on). */
+  approveAccountSuggestion: (s: AccountSuggestion) =>
+    invoke<void>("approve_account_suggestion", {
+      siteId: s.site,
+      service: s.service,
+      creatorId: s.creatorId,
+      otherService: s.other.service,
+      otherId: s.other.id,
+      otherName: s.other.name,
+      key: s.key,
+    }),
   checkFollowedLinks: () => invoke<number>("check_followed_links", {}),
   /** How far the background mapping of linked accounts is. */
   linkMapStatus: () => invoke<{ done: number; total: number; grouped: number }>("link_map_status"),

@@ -2,7 +2,6 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type AccountSuggestion, type GifSuggestion, type VersionSuggestion } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
-import { FollowButton } from "./FollowButton";
 import { useTauriEvent } from "../lib/events";
 import { formatRelative } from "../lib/media";
 import { SITE_LABELS } from "../lib/site";
@@ -110,15 +109,43 @@ function AccountSuggestionList({ list, loading, intro, canRead }: { list: Accoun
     mutationFn: (s: AccountSuggestion) => api.dismissSuggestion(s.key),
     onSettled: () => qc.invalidateQueries({ queryKey: ["accountSuggestions"] }),
   });
+  // Approving links the accounts: one creator in My creators (followed
+  // together when that setting is on).
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["accountSuggestions"] });
+    qc.invalidateQueries({ queryKey: ["subscriptions"] });
+    qc.invalidateQueries({ queryKey: ["followed"] });
+  };
+  const approve = useMutation({
+    mutationFn: async (list: AccountSuggestion[]) => {
+      let done = 0;
+      for (const s of list) {
+        await api.approveAccountSuggestion(s);
+        done++;
+      }
+      return done;
+    },
+    onSuccess: (n, list) =>
+      notify(n === 1 ? `Linked ${list[0].other.name} (${list[0].other.service}) to ${list[0].name}` : `Linked ${n} accounts`),
+    onError: (e) => notify(String(e), "err"),
+    onSettled: refresh,
+  });
   return (
     <>
       <div className="row gap wrap between">
         <span className="muted small">{intro}</span>
-        {canRead && (
-          <button className="btn" disabled={check.isPending} onClick={() => check.mutate()}>
-            {check.isPending ? "Reading…" : "Read my creators' links now"}
-          </button>
-        )}
+        <span className="row gap">
+          {list.length > 1 && (
+            <button className="btn primary" disabled={approve.isPending} onClick={() => approve.mutate(list)} title="Link every one listed here">
+              Approve all ({list.length})
+            </button>
+          )}
+          {canRead && (
+            <button className="btn" disabled={check.isPending} onClick={() => check.mutate()}>
+              {check.isPending ? "Reading…" : "Read my creators' links now"}
+            </button>
+          )}
+        </span>
       </div>
       {loading && (
         <div className="muted pad">
@@ -154,7 +181,14 @@ function AccountSuggestionList({ list, loading, intro, canRead }: { list: Accoun
               </div>
             </div>
             <div className="suggestion-actions">
-              {s.other.site && <FollowButton site={s.other.site} service={s.other.service} creatorId={s.other.id} />}
+              <button
+                className="btn small primary"
+                disabled={approve.isPending}
+                title="Link this account to the creator: they show as one creator, and it's followed with them when following linked accounts together is on (Settings)"
+                onClick={() => approve.mutate([s])}
+              >
+                Approve
+              </button>
               {other && (
                 <Link className="btn small" to={other}>
                   Open…
