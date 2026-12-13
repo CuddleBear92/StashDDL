@@ -29,6 +29,7 @@ import { notify } from "./Toasts";
 import { Thumb } from "./Thumb";
 import { BooruPostTags, BooruTagListEditor } from "./BooruTags";
 import { InfiniteSentinel } from "./InfiniteSentinel";
+import { RememberBox, useSavedLogin } from "./SavedLogin";
 import { usePersistent } from "../lib/usePersistent";
 import { postCreator, useTagCreators } from "../lib/tagCreators";
 import { BooruOrgDialog } from "./BooruOrgDialog";
@@ -319,17 +320,19 @@ function accountPage(family: string, host: string) {
   return `https://${host}/`;
 }
 
-/** Boorus logged in to with a password (once): only the session or token is kept. */
+/** Boorus logged in to with a password (kept when remembered, to log in again). */
 export const PASSWORD_LOGIN: ReadonlySet<string> = new Set(["shimmie", "sankaku"]);
 
-/** Shimmie2 (Rule34Hentai), Sankaku: log in with the password once; only the session or token is kept. */
+/** Shimmie2 (Rule34Hentai, Paheal), Sankaku: log in with the password; the session or token is used, and the password is kept when remembered. */
 function PasswordLogin({ booru, host, help, a, set }: { booru: BooruKey; host: string; help: string | null; a: BooruAccount; set: (v: Partial<BooruAccount>) => void }) {
   const [user, setUser] = useState(a.user);
   const [pass, setPass] = useState("");
+  const saved = useSavedLogin("booru", booru, setUser, setPass);
   const login = useMutation({
-    mutationFn: () => api.booruLogin(booru, user.trim(), pass),
+    mutationFn: () => api.booruLogin(booru, user.trim(), pass, saved.remember),
     onSuccess: (session) => {
-      setPass("");
+      if (!saved.remember) setPass("");
+      saved.refresh();
       set({ user: user.trim(), apiKey: session });
     },
   });
@@ -374,6 +377,7 @@ function PasswordLogin({ booru, host, help, a, set }: { booru: BooruKey; host: s
           {host} ↗
         </a>
       </form>
+      <RememberBox login={saved} />
       <div className="small muted">{help}</div>
       {login.error && <div className="small warn-text">{String(login.error)}</div>}
     </>

@@ -1750,7 +1750,8 @@ async fn mega_source(http: &Http, link: &str) -> Result<Source> {
     let mut first = mega_request(http, &body, &query, sid.as_deref()).await?;
     if sid.is_some() && first.as_i64() == Some(ESID) {
         // The session ended (logged out elsewhere, or expired): carry on
-        // without it rather than fail the download.
+        // without it rather than fail the download, and log in again.
+        crate::logins::lost(crate::logins::HOST, MEGA);
         first = mega_request(http, &body, &query, None).await?;
     }
     match first.as_i64() {
@@ -1861,6 +1862,9 @@ pub async fn mega_quota(http: &Http, sid: &str) -> Result<HostQuota> {
     let body = serde_json::json!([{"a": "uq", "xfer": 1, "pro": 1}]);
     let v = mega_request(http, &body, "", Some(sid)).await?;
     if let Some(code) = v.as_i64() {
+        if code == ESID {
+            crate::logins::lost(crate::logins::HOST, MEGA);
+        }
         return Err(Error::other(if code == ESID {
             "the MEGA session has ended; log in again".to_string()
         } else {

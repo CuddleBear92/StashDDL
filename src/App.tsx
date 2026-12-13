@@ -54,6 +54,20 @@ function LinkOpener() {
   return null;
 }
 
+/** Saved logins renewed in the background: lists refresh; a failure is told
+ *  in the app (never a window over other programs). */
+function LoginWatcher() {
+  const qc = useQueryClient();
+  useTauriEvent("logins-changed", () => {
+    for (const k of ["accounts", "hostAccounts", "favorites", "booruAccount", "settings", "savedLogin"]) qc.invalidateQueries({ queryKey: [k] });
+  });
+  useTauriEvent<{ label: string; error: string }>("login-failed", (f) => {
+    qc.invalidateQueries({ queryKey: ["savedLogin"] });
+    notify(`Couldn't log in to ${f.label} again with the saved password (${f.error}): log in on the Accounts page`, "err");
+  });
+  return null;
+}
+
 /** Backspace goes back a page; pages showing a viewer or overlay close that first. */
 function BackKey() {
   const navigate = useNavigate();
@@ -152,6 +166,7 @@ export function App() {
           <LinkOpener />
           <ClipboardLinks />
           <BackKey />
+          <LoginWatcher />
           <ScrollRestorer />
           <main className="content" key={dateFormat}>
             <PageErrorBoundary>

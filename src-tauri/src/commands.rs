@@ -1121,8 +1121,20 @@ pub async fn get_accounts(core: S<'_>) -> Result<Vec<AccountInfo>> {
 }
 
 #[tauri::command]
-pub async fn login(core: S<'_>, site_id: String, username: String, password: String) -> Result<()> {
-    core.login(site(&site_id)?, &username, &password).await
+pub async fn login(core: S<'_>, site_id: String, username: String, password: String, remember: Option<bool>) -> Result<()> {
+    core.login(site(&site_id)?, &username, &password).await?;
+    crate::logins::after_login(core.inner(), crate::logins::SITE, &site_id, &username, &password, remember.unwrap_or(true))
+}
+
+/// A remembered login (user name and password) for a login form.
+#[tauri::command]
+pub async fn saved_login(core: S<'_>, kind: String, target: String) -> Result<Option<crate::logins::SavedLogin>> {
+    crate::logins::get(core.inner(), &kind, &target)
+}
+
+#[tauri::command]
+pub async fn forget_saved_login(core: S<'_>, kind: String, target: String) -> Result<()> {
+    crate::logins::forget(core.inner(), &kind, &target)
 }
 
 #[tauri::command]
@@ -1137,9 +1149,11 @@ pub async fn host_login(
     username: String,
     password: String,
     code: Option<String>,
+    remember: Option<bool>,
 ) -> Result<()> {
     core.host_login(&host, &username, &password, code.as_deref())
-        .await
+        .await?;
+    crate::logins::after_login(core.inner(), crate::logins::HOST, &host, &username, &password, remember.unwrap_or(true))
 }
 
 #[tauri::command]
@@ -2233,10 +2247,13 @@ pub async fn booru_lookup_post(
 }
 
 /// Log in to a Shimmie2 booru: returns the session cookies to keep as the
-/// account's key. The password is only sent to the booru, never stored.
+/// account's key. The password is kept (saved_logins) when remembered, to
+/// log in again when the session ends.
 #[tauri::command]
-pub async fn booru_login(core: S<'_>, booru: String, user: String, pass: String) -> Result<String> {
-    crate::boorus::booru_login(&core.http, booru_key(&booru)?, &user, &pass).await
+pub async fn booru_login(core: S<'_>, booru: String, user: String, pass: String, remember: Option<bool>) -> Result<String> {
+    let session = crate::boorus::booru_login(&core.http, booru_key(&booru)?, &user, &pass).await?;
+    crate::logins::after_login(core.inner(), crate::logins::BOORU, &booru, &user, &pass, remember.unwrap_or(true))?;
+    Ok(session)
 }
 
 /// The signed-in account's level on a Danbooru-family booru.

@@ -434,6 +434,8 @@ fn backoff(attempt: u32) -> Duration {
 async fn api_error(site: SiteId, r: Response) -> Error {
     let status = r.status().as_u16();
     if status == 401 {
+        // A session that stopped working: renewed with the saved password.
+        crate::logins::lost(crate::logins::SITE, site.as_str());
         return Error::Unauthorized(site.label().to_string());
     }
     if status == 404 {

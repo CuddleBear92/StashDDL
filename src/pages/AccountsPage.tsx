@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, NEEDS_2FA, type AccountInfo, type HostAccountInfo, type SiteInfo } from "../lib/api";
 import { useSites } from "../lib/site";
 import { formatBytes, formatRelative } from "../lib/media";
+import { RememberBox, useSavedLogin } from "../components/SavedLogin";
 import { notify } from "../components/Toasts";
 import { LoginStatusList, useLoginStatus } from "../components/LoginStatus";
 import { Link } from "react-router-dom";
@@ -17,8 +18,9 @@ export function AccountsPage() {
       <header className="page-head">
         <h1>Accounts</h1>
         <p className="muted">
-          Log in to import your site favorites as follows. Passwords are sent to the site once and never stored; only the
-          session cookie is kept in the local database.
+          Log in to import your site favorites as follows. With Remember password on, the password is kept
+          in the local database: the form is filled in, and when a session ends the app logs in again on its own (you're
+          only told if that fails).
         </p>
       </header>
       <section className="card login-status-card">
@@ -54,11 +56,13 @@ function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo 
   const [user, setUser] = useState("");
   const [pass, setPass] = useState("");
   const [backfill, setBackfill] = useState(false);
+  const saved = useSavedLogin("site", site.id, setUser, setPass);
   const refresh = () => qc.invalidateQueries({ queryKey: ["accounts"] });
   const login = useMutation({
-    mutationFn: () => api.login(site.id, user, pass),
+    mutationFn: () => api.login(site.id, user, pass, saved.remember),
     onSuccess: () => {
-      setPass("");
+      if (!saved.remember) setPass("");
+      saved.refresh();
       notify(`Logged in to ${site.label}`);
       refresh();
     },
@@ -126,6 +130,7 @@ function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo 
             onChange={(e) => setPass(e.target.value)}
             autoComplete="current-password"
           />
+          <RememberBox login={saved} />
           <button className="btn primary" disabled={!user || !pass || login.isPending}>
             {login.isPending ? "Logging in…" : "Log in"}
           </button>
@@ -141,11 +146,13 @@ function HostAccountCard({ account }: { account: HostAccountInfo }) {
   const [pass, setPass] = useState("");
   const [code, setCode] = useState("");
   const [needsCode, setNeedsCode] = useState(false);
+  const saved = useSavedLogin("host", account.host, setUser, setPass);
   const refresh = () => qc.invalidateQueries({ queryKey: ["hostAccounts"] });
   const login = useMutation({
-    mutationFn: () => api.hostLogin(account.host, user, pass, needsCode ? code : undefined),
+    mutationFn: () => api.hostLogin(account.host, user, pass, needsCode ? code : undefined, !account.apiKey && saved.remember),
     onSuccess: () => {
-      setPass("");
+      if (account.apiKey || !saved.remember) setPass("");
+      saved.refresh();
       setCode("");
       setNeedsCode(false);
       notify(account.apiKey ? `${account.label} API key saved` : `Logged in to ${account.label}`);
@@ -231,9 +238,10 @@ function HostAccountCard({ account }: { account: HostAccountInfo }) {
                   autoFocus
                 />
               )}
+              <RememberBox login={saved} />
               <div className="muted small">
-                The password is sent to MEGA once and never stored; only the session is kept. Logging in can take a few
-                seconds (MEGA asks for a proof of work).
+                Logging in can take a few seconds (MEGA asks for a proof of work). With two-step login on, the app can't
+                log in again on its own: you're told when it needs the code.
               </div>
             </>
           )}

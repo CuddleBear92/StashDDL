@@ -1581,7 +1581,10 @@ async fn sankaku_login(http: &crate::http::Http, b: Booru, user: &str, pass: &st
 async fn sankaku_account(http: &crate::http::Http, b: Booru, acct: &BooruAccount) -> Result<BooruAccountInfo> {
     let v = get(http, b, acct, &format!("{}/users/me", b.api_base()), &[("lang", "en".to_string())])
         .await
-        .map_err(|_| Error::other("not logged in any more: log in again"))?;
+        .map_err(|_| {
+            crate::logins::lost(crate::logins::BOORU, b.key());
+            Error::other("not logged in any more: log in again")
+        })?;
     let u = v.get("user").unwrap_or(&v);
     Ok(BooruAccountInfo {
         name: text(u, "name").unwrap_or_else(|| acct.user.clone()),
@@ -1596,7 +1599,8 @@ async fn sankaku_account(http: &crate::http::Http, b: Booru, acct: &BooruAccount
 const SANKAKU_ACCEPT: &str = "application/vnd.sankaku.api+json;v=2";
 
 /// Shimmie2: log in once with the user name and password and return the
-/// session cookies ("shm_user=…; shm_session=…"). The password isn't kept.
+/// session cookies ("shm_user=…; shm_session=…"). The password is kept only
+/// when remembered (logins.rs).
 /// The session is tied to the address the login came from, so a new address
 /// can need a new login.
 async fn shimmie_login(http: &crate::http::Http, b: Booru, user: &str, pass: &str) -> Result<String> {
@@ -1636,6 +1640,7 @@ async fn shimmie_account(http: &crate::http::Http, b: Booru, acct: &BooruAccount
     let v = get(http, b, acct, &format!("https://{}/post/list/1", b.host()), &[]).await?;
     let page = v.as_str().unwrap_or_default();
     if !page.contains("user_admin/logout") {
+        crate::logins::lost(crate::logins::BOORU, b.key());
         return Err(Error::other("not logged in any more: log in again"));
     }
     Ok(BooruAccountInfo { name: acct.user.clone(), level: 0, level_name: String::new(), tag_limit: None, timeout_ms: None })
@@ -1675,10 +1680,10 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
                 q.push(("api_key", acct.api_key.clone()));
             }
             Family::E621 => req = req.basic_auth(&acct.user, Some(&acct.api_key)),
-            // The session cookies from `shimmie_login` (never the password).
+            // The session cookies from `shimmie_login`.
             Family::Shimmie if b.key() == "paheal" => req = req.header(reqwest::header::COOKIE, format!("ui-tnc-agreed=true; {}", acct.api_key)),
             Family::Shimmie => req = req.header(reqwest::header::COOKIE, &acct.api_key),
-            // The token from `sankaku_login` (never the password).
+            // The token from `sankaku_login`.
             Family::Sankaku => req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {}", acct.api_key)),
             Family::Moebooru | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01 => {}
         }
@@ -1778,6 +1783,11 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
             return Err(Error::other(msg));
         }
         401 | 403 => {
+            // A password login whose session or token ran out: renewed
+            // with the saved password.
+            if matches!(b.family(), Family::Shimmie | Family::Sankaku) {
+                crate::logins::lost(crate::logins::BOORU, b.key());
+            }
             let msg = format!(
                 "{} refused the request ({status}): check the account in Settings → Boorus{}",
                 b.host(),

@@ -1,4 +1,5 @@
 mod accounts;
+mod logins;
 mod allsites;
 mod archives;
 mod backup;
@@ -179,6 +180,7 @@ pub fn run() {
             hydrus::spawn(core.clone());
             hydrus_push::spawn(core.clone());
             booru_fill::spawn(core.clone());
+            logins::spawn(core.clone());
             // A rearranging into a new folder pattern that didn't finish
             // (app closed, updated or crashed): carry on.
             tauri::async_runtime::spawn(relayout::resume_pending(core.clone()));
@@ -319,6 +321,8 @@ pub fn run() {
             commands::library_file_details,
             commands::booru_states,
             commands::booru_tag_creators,
+            commands::saved_login,
+            commands::forget_saved_login,
             commands::preview_posts,
             commands::post_boorus,
             commands::booru_lookup_post,

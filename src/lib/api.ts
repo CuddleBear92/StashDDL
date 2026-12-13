@@ -1702,8 +1702,12 @@ export const api = {
   syncAll: () => invoke<void>("sync_all"),
 
   accounts: () => invoke<AccountInfo[]>("get_accounts"),
-  login: (siteId: SiteId, username: string, password: string) =>
-    invoke<void>("login", { siteId, username, password }),
+  login: (siteId: SiteId, username: string, password: string, remember = true) =>
+    invoke<void>("login", { siteId, username, password, remember }),
+  /** A remembered login for a form ("site", "host" or "booru"). */
+  savedLogin: (kind: LoginKind, target: string) =>
+    invoke<{ username: string; password: string; failed: string | null } | null>("saved_login", { kind, target }),
+  forgetSavedLogin: (kind: LoginKind, target: string) => invoke<void>("forget_saved_login", { kind, target }),
   logout: (siteId: SiteId) => invoke<void>("logout", { siteId }),
   deleteLibraryFile: (id: number) => invoke<string>("delete_library_file", { id }),
   undeleteFile: (siteId: SiteId, service: string, creatorId: string, postId: string, url: string) =>
@@ -1716,8 +1720,8 @@ export const api = {
   unblockPost: (service: string, postId: string) => invoke<void>("unblock_post", { service, postId }),
   blocks: () => invoke<{ files: BlockedFile[]; posts: BlockedPost[] }>("list_blocks"),
   hostAccounts: () => invoke<HostAccountInfo[]>("host_accounts"),
-  hostLogin: (host: string, username: string, password: string, code?: string) =>
-    invoke<void>("host_login", { host, username, password, code: code || null }),
+  hostLogin: (host: string, username: string, password: string, code?: string, remember = true) =>
+    invoke<void>("host_login", { host, username, password, code: code || null, remember }),
   hostLogout: (host: string) => invoke<void>("host_logout", { host }),
   favorites: (siteId: SiteId) => invoke<Creator[]>("get_favorites", { siteId }),
   importFavorites: (siteId: SiteId, backfill: boolean) => invoke<number>("import_favorites", { siteId, backfill }),
@@ -1810,8 +1814,8 @@ export const api = {
   booruTagSuggestions: (word: string, booru: string | null) =>
     invoke<TagSuggestion[]>("booru_tag_suggestions", { word, booru }),
   booruAccountInfo: (booru: BooruKey) => invoke<BooruAccountInfo | null>("booru_account_info", { booru }),
-  /** Shimmie2 and Sankaku login: the session cookies or token (the password isn't kept). */
-  booruLogin: (booru: BooruKey, user: string, pass: string) => invoke<string>("booru_login", { booru, user, pass }),
+  /** Shimmie2 and Sankaku login: the session cookies or token (the password is kept only when remembered). */
+  booruLogin: (booru: BooruKey, user: string, pass: string, remember = true) => invoke<string>("booru_login", { booru, user, pass, remember }),
   booruSites: () => invoke<BooruSite[]>("booru_sites"),
   /** A booru post's page on the booru, or null for an unknown booru. */
   /** The thumbnail of a post whose list left its file out, read from its page. */
@@ -2017,3 +2021,5 @@ export interface TagCreator {
   name: string;
   followed: boolean;
 }
+
+export type LoginKind = "site" | "host" | "booru";
