@@ -1491,6 +1491,10 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
     // How many bytes of the .part file `hasher` has seen.
     let mut hashed: u64 = 0;
     let mut stalls: u32 = 0;
+    // The most of the file any try got. A try only counts as progress when
+    // it gets further than that: a server that cuts off at the same place
+    // and can't resume would otherwise start the file over forever.
+    let mut furthest: u64 = 0;
     let mut url = job.url.clone();
     let mut refreshed = false;
     let mut tried_other_site = false;
@@ -1736,7 +1740,8 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             });
         }
         // Dropped mid-file: reconnect and continue from where it stopped.
-        if done as u64 > start {
+        if done as u64 > start && done as u64 > furthest {
+            furthest = done as u64;
             stalls = 0;
         } else {
             stalls += 1;
