@@ -1054,7 +1054,13 @@ fn parse_paheal_view(b: Booru, html: &str) -> Option<BooruPost> {
     let (width, height, ext) = INFO.captures(html).map(|c| paheal_info(&unescape(&c[1]))).unwrap_or((None, None, None));
     let video = ext.as_deref().is_some_and(|e| matches!(e, "mp4" | "webm" | "mkv" | "mov" | "m4v"));
     let post = paheal_post(b, id, &src, ordered(tags), width, height, ext, None);
-    let preview = (!video).then(|| post.file_url.clone()).flatten();
+    // A video's thumbnail is on paheal's thumbnail server under its MD5,
+    // as in the lists ("r34t.paheal.net/11/ef/11ef…").
+    let preview = if video {
+        post.md5.as_deref().map(|m| format!("https://r34t.paheal.net/{}/{}/{m}", &m[..2], &m[2..4]))
+    } else {
+        post.file_url.clone()
+    };
     Some(BooruPost { preview_url: preview, ..post })
 }
 
@@ -4696,6 +4702,11 @@ mod tests {
         assert_eq!(p.file_url.as_deref(), Some("https://r34i.paheal-cdn.net/f4/de/f4de2e0d30ea14c76aa4e6b0a96976db#.jpg"));
         assert_eq!(p.width, Some(675));
         assert_eq!(p.height, Some(1200));
+        // A video's page: the thumbnail from its MD5, like the list's.
+        let view = "<title>Post 7540354: animated blender Illari</title><section id='handle_image_media'><video id='main_image' controls><source src='https://r34i.paheal-cdn.net/11/ef/11ef9d03ba1ab78d2c95e99af3fe9fb3' type='video/mp4'></video></section><input type='hidden' name='image_id' value='7540354' /><tr data-row='Info'><th width='50px'>Info</th><td>1280x720, 25s // 3.4MB // mp4</td></tr>";
+        let p = parse_shimmie_view(r, view).unwrap();
+        assert_eq!(p.preview_url.as_deref(), Some("https://r34t.paheal.net/11/ef/11ef9d03ba1ab78d2c95e99af3fe9fb3"));
+        assert_eq!(p.sample_url, None);
     }
 
     #[test]

@@ -24,6 +24,8 @@ tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "gzip", "brotli", "rustls-tls", "http2", "charset", "cookies", "socks", "system-proxy"] }
 r2d2 = "0.8"
 r2d2_sqlite = { version = "0.38", features = ["bundled"] }
+# The same rusqlite as r2d2_sqlite's, for SQL functions written in Rust.
+rusqlite = { version = "0.43", default-features = false, features = ["functions"] }
 thiserror = "2"
 anyhow = "1"
 futures-util = "0.3"
