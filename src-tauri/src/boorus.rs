@@ -4538,6 +4538,21 @@ impl Core {
             .flatten()
             .filter_map(|p| parse_queue_post_id(&p).map(|(b, _)| b))
             .collect();
+        // Rows without hashes still contribute their original source above.
+        // Index matches add the other sources for booru downloads, without
+        // affecting which files are in the unfiltered library.
+        let mut st = conn.prepare(
+            "SELECT DISTINCT b.booru FROM library_files l JOIN booru_posts b ON b.md5 = lower(l.md5)
+             WHERE l.post_id LIKE 'booru-%' AND l.missing_at IS NULL
+             UNION
+             SELECT DISTINCT b.booru FROM library_files l JOIN booru_posts b ON b.sha256 = lower(l.sha256)
+             WHERE l.post_id LIKE 'booru-%' AND l.missing_at IS NULL",
+        )?;
+        for key in st.query_map([], |r| r.get::<_, String>(0))? {
+            if let Some(b) = Booru::parse(&key?) {
+                out.push(b);
+            }
+        }
         out.sort_by_key(|b| Booru::all().iter().position(|x| x == b));
         out.dedup();
         Ok(out)

@@ -5056,7 +5056,8 @@ impl Core {
     ) -> Result<Page<LibraryPost>> {
         let conn = self.db.conn()?;
         // "booru:<key>": that booru's downloads (of any creator).
-        let booru = q.site.as_deref().and_then(|s| s.strip_prefix("booru:")).map(|k| format!("booru-{k}-%"));
+        let booru_key = q.site.as_deref().and_then(|s| s.strip_prefix("booru:"));
+        let booru = booru_key.map(|key| format!("booru-{key}-%"));
         let site = match booru {
             Some(_) => None,
             None => q.site.as_deref().map(SiteId::parse).transpose()?,
@@ -5084,7 +5085,21 @@ impl Core {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        let cache_key = format!("{q:?}");
+        // A booru can learn about a file without a download changing. Give site
+        // filters their own version so old cached lists don't hide new matches.
+        let source_version: Option<(i64, i64)> = booru_key
+            .map(|key| {
+                conn.query_row(
+                    "SELECT COUNT(*), COALESCE(MAX(fetched_at), 0) FROM booru_posts WHERE booru = ?1",
+                    [key],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .transpose()?;
+        let cache_key = match source_version {
+            Some(version) => format!("{q:?} source-v2 {version:?}"),
+            None => format!("{q:?}"),
+        };
         // The sorted list (without the posts in full) reads the library's
         // files and posts and the downloads: kept, also in the database,
         // until any of them changes.
@@ -5163,7 +5178,19 @@ impl Core {
                  FROM library_files l
                  LEFT JOIN downloads d ON d.dest = l.dest
                  WHERE (?1 IS NULL OR (l.site = ?1 AND l.post_id NOT LIKE 'booru-%'))
-                   AND (?2 IS NULL OR l.post_id LIKE ?2)
+                   AND (?2 IS NULL OR l.post_id LIKE ?2 OR (
+                       l.post_id LIKE 'booru-%' AND l.missing_at IS NULL AND (
+                           EXISTS (SELECT 1 FROM booru_posts bp
+                                   WHERE bp.booru = ?4 AND bp.md5 = lower(l.md5))
+                           OR EXISTS (SELECT 1 FROM booru_posts bp
+                                      WHERE bp.booru = ?4 AND bp.sha256 = lower(l.sha256))
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM library_files direct
+                           WHERE direct.missing_at IS NULL AND direct.post_id LIKE ?2
+                             AND (direct.md5 = lower(l.md5) OR direct.sha256 = lower(l.sha256))
+                       )
+                   ))
                    AND (?3 = '' OR (?3 = 'no' AND l.post_id NOT LIKE 'booru-%') OR (?3 = 'only' AND l.post_id LIKE 'booru-%'))
                  GROUP BY l.site, l.service, l.creator_id, l.post_id",
             )?;
@@ -5176,7 +5203,7 @@ impl Core {
                 Option<String>,
                 Option<String>,
             )> = st
-                .query_map(params![site.map(|s| s.as_str()), booru, q.boorus.as_str()], |r| {
+                .query_map(params![site.map(|s| s.as_str()), booru, q.boorus.as_str(), booru_key], |r| {
                     Ok((
                         r.get(0)?,
                         r.get(1)?,
@@ -5335,6 +5362,25 @@ impl Core {
                     post.id
                 )
                 .to_lowercase();
+                let mut hay = hay;
+                if let Some(key) = booru_key.filter(|_| !words.iter().all(|w| hay.contains(w.as_str()))) {
+                    let mut st = conn.prepare_cached(
+                        "SELECT bp.tags FROM library_files l
+                         JOIN booru_posts bp ON bp.booru = ?5
+                           AND (bp.md5 = lower(l.md5) OR bp.sha256 = lower(l.sha256))
+                         WHERE l.site = ?1 AND l.service = ?2 AND l.creator_id = ?3
+                           AND l.post_id = ?4 AND l.missing_at IS NULL",
+                    )?;
+                    let tags = st.query_map(params![site.as_str(), service, cid, pid, key], |r| {
+                        r.get::<_, Option<String>>(0)
+                    })?;
+                    for tags in tags {
+                        if let Some(tags) = tags?.and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok()) {
+                            hay.push('\n');
+                            hay.push_str(&tags.join(" ").to_lowercase());
+                        }
+                    }
+                }
                 if !words.iter().all(|w| hay.contains(w.as_str())) {
                     return Ok(None);
                 }

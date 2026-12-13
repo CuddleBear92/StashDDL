@@ -3202,6 +3202,75 @@ mod library_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn downloaded_site_filter_finds_other_sources_for_the_same_file() {
+        use crate::core::LibraryQuery;
+        use r2d2_sqlite::rusqlite::params;
+
+        let tmp = std::env::temp_dir().join(format!("stashddl-library-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(&tmp, &app);
+        let search = |source: Option<&str>, q: &str, offset: i64| {
+            core.library_search(
+                &LibraryQuery {
+                    site: source.map(|s| format!("booru:{s}")),
+                    boorus: "only".into(),
+                    q: q.into(),
+                    ..Default::default()
+                },
+                offset,
+                1,
+            )
+            .unwrap()
+        };
+        let md5 = "a".repeat(32);
+        let sha256 = "b".repeat(64);
+        {
+            let file = tmp.join("cross-source.png");
+            std::fs::write(&file, b"synthetic fixture").unwrap();
+            core.db.conn().unwrap().execute(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest,
+                                            name, md5, sha256, size, completed_at)
+                 VALUES ('cumst', 'onlyfans', 'fixture', 'booru-gelbooru-101',
+                         'https://example.invalid/file', ?1, 'cross-source.png', ?2, ?3, 17, 1)",
+                params![file.to_string_lossy(), md5, sha256],
+            ).unwrap();
+        }
+        assert_eq!(search(Some("sankaku"), "", 0).total, Some(0));
+        {
+            let conn = core.db.conn().unwrap();
+            for (source, id, m, s, tags) in [
+                ("sankaku", "201", Some(md5.as_str()), None, r#"["cross-source-tag"]"#),
+                ("sankaku", "202", None, Some(sha256.as_str()), "[]"),
+                ("xbooru", "301", None, Some(sha256.as_str()), "[]"),
+                ("safebooru", "401", Some("different-file"), None, "[]"),
+            ] {
+                conn.execute(
+                    "INSERT INTO booru_posts
+                     (booru, post_id, url, md5, sha256, tags, sources, via_hydrus, fetched_at)
+                     VALUES (?1, ?2, 'https://example.invalid/post', ?3, ?4, ?5, '[]', 0, 1)",
+                    params![source, id, m, s, tags],
+                ).unwrap();
+            }
+        }
+        let choices = core.library_boorus().unwrap();
+        for source in ["gelbooru", "sankaku", "xbooru"] {
+            assert!(choices.contains(&crate::boorus::Booru::parse(source).unwrap()));
+            let page = search(Some(source), "", 0);
+            assert_eq!(page.total, Some(1), "{source}");
+            assert_eq!(page.items[0].post.id, "booru-gelbooru-101");
+            assert!(!page.has_more);
+        }
+        assert_eq!(search(Some("safebooru"), "", 0).total, Some(0));
+        assert_eq!(search(Some("sankaku"), "cross-source-tag", 0).total, Some(1));
+        assert!(search(Some("sankaku"), "", 1).items.is_empty());
+        assert_eq!(search(None, "", 0).total, Some(1));
+        drop(core);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn library_survives_clear_and_restart() {
         let port = server().await;
         let tmp = std::env::temp_dir().join(format!("stashddl-lib-{}", std::process::id()));
