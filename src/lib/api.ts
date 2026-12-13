@@ -3,7 +3,8 @@ import type { DateFormat } from "./media";
 import { invoke } from "@tauri-apps/api/core";
 
 export type SiteId = "kemono" | "coomer" | "cumst" | "pawchive";
-export type MediaKind = "image" | "video" | "audio" | "archive" | "other";
+/** "pdf" is the viewer's own (the app lists PDFs as "other"). */
+export type MediaKind = "image" | "video" | "audio" | "archive" | "pdf" | "other";
 
 export interface SiteInfo {
   id: SiteId;

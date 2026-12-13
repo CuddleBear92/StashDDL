@@ -1,0 +1,189 @@
+import { useEffect, useRef, useState } from "react";
+import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+
+/** pdf.js, loaded the first time a PDF is shown (it's large). */
+let lib: Promise<typeof import("pdfjs-dist")> | null = null;
+function pdfjs() {
+  lib ??= Promise.all([import("pdfjs-dist"), import("pdfjs-dist/build/pdf.worker.min.mjs?url")]).then(([m, w]) => {
+    m.GlobalWorkerOptions.workerSrc = w.default;
+    return m;
+  });
+  return lib;
+}
+
+export type PdfMode = "page" | "scroll";
+
+/** A PDF in the media viewer: one page at a time, fitted to the window
+ *  like a picture ("page"), or every page under each other at the window's
+ *  width ("scroll"). `page` is 1-based; scrolling reports the page in view. */
+export function PdfView({
+  url,
+  mode,
+  page,
+  onPage,
+  onPages,
+  onError,
+}: {
+  url: string;
+  mode: PdfMode;
+  page: number;
+  onPage: (n: number) => void;
+  onPages: (n: number) => void;
+  onError: () => void;
+}) {
+  const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
+  useEffect(() => {
+    let gone = false;
+    let task: PDFDocumentLoadingTask | null = null;
+    setDoc(null);
+    void pdfjs()
+      .then((m) => {
+        if (gone) return null;
+        task = m.getDocument({ url });
+        return task.promise;
+      })
+      .then((d) => {
+        if (!d || gone) return;
+        setDoc(d);
+        onPages(d.numPages);
+      })
+      .catch(() => !gone && onError());
+    return () => {
+      gone = true;
+      void task?.destroy();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url]);
+  if (!doc) return <div className="muted pdf-loading">Loading the PDF…</div>;
+  return mode === "page" ? <OnePage doc={doc} page={page} /> : <AllPages doc={doc} page={page} onPage={onPage} />;
+}
+
+/** Draws a page into the canvas at `width` CSS pixels (sharp on HiDPI). */
+async function draw(doc: PDFDocumentProxy, n: number, canvas: HTMLCanvasElement, fit: (w: number, h: number) => number) {
+  const p = await doc.getPage(n);
+  const base = p.getViewport({ scale: 1 });
+  const scale = fit(base.width, base.height);
+  const dpr = window.devicePixelRatio || 1;
+  const vp = p.getViewport({ scale: scale * dpr });
+  canvas.width = Math.floor(vp.width);
+  canvas.height = Math.floor(vp.height);
+  canvas.style.width = `${Math.floor(vp.width / dpr)}px`;
+  canvas.style.height = `${Math.floor(vp.height / dpr)}px`;
+  const task: RenderTask = p.render({ canvas, viewport: vp });
+  return task;
+}
+
+/** The size of an element, followed as the window changes. */
+function useSize(ref: React.RefObject<HTMLElement | null>) {
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return size;
+}
+
+function OnePage({ doc, page }: { doc: PDFDocumentProxy; page: number }) {
+  const box = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const { w, h } = useSize(box);
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c || !w || !h) return;
+    let task: RenderTask | null = null;
+    let gone = false;
+    void draw(doc, Math.min(Math.max(1, page), doc.numPages), c, (pw, ph) => Math.min(w / pw, h / ph)).then((t) => {
+      if (gone) t.cancel();
+      else task = t;
+      return t.promise.catch(() => {});
+    });
+    return () => {
+      gone = true;
+      task?.cancel();
+    };
+  }, [doc, page, w, h]);
+  return (
+    <div className="pdf-page-box" ref={box}>
+      <canvas ref={canvas} className="pdf-page" />
+    </div>
+  );
+}
+
+function AllPages({ doc, page, onPage }: { doc: PDFDocumentProxy; page: number; onPage: (n: number) => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const { w } = useSize(box);
+  const width = Math.min(w - 24, 1400);
+  // The page in view (the one crossing the middle) is reported; a page
+  // asked for from outside (keys) is scrolled to.
+  const shown = useRef(page);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const onScroll = () => {
+      const mid = el.scrollTop + el.clientHeight / 2;
+      const kids = Array.from(el.children) as HTMLElement[];
+      const i = kids.findIndex((k) => k.offsetTop + k.offsetHeight > mid);
+      const n = (i < 0 ? kids.length - 1 : i) + 1;
+      if (n !== shown.current) {
+        shown.current = n;
+        onPage(n);
+      }
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [onPage]);
+  useEffect(() => {
+    if (page === shown.current) return;
+    shown.current = page;
+    (box.current?.children[page - 1] as HTMLElement | undefined)?.scrollIntoView({ block: "start" });
+  }, [page]);
+  return (
+    <div className="pdf-scroll" ref={box} onClick={(e) => e.stopPropagation()}>
+      {width > 0 && Array.from({ length: doc.numPages }, (_, i) => <LazyPage key={i} doc={doc} n={i + 1} width={width} root={box} />)}
+    </div>
+  );
+}
+
+/** A page drawn once it comes near the view (long PDFs stay light). */
+function LazyPage({ doc, n, width, root }: { doc: PDFDocumentProxy; n: number; width: number; root: React.RefObject<HTMLDivElement | null> }) {
+  const holder = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [near, setNear] = useState(false);
+  const [ratio, setRatio] = useState(1.414);
+  useEffect(() => {
+    void doc.getPage(n).then((p) => {
+      const v = p.getViewport({ scale: 1 });
+      setRatio(v.height / v.width);
+    });
+  }, [doc, n]);
+  useEffect(() => {
+    const el = holder.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([e]) => setNear(e.isIntersecting), { root: root.current, rootMargin: "150% 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [root]);
+  useEffect(() => {
+    const c = canvas.current;
+    if (!near || !c) return;
+    let task: RenderTask | null = null;
+    let gone = false;
+    void draw(doc, n, c, (pw) => width / pw).then((t) => {
+      if (gone) t.cancel();
+      else task = t;
+      return t.promise.catch(() => {});
+    });
+    return () => {
+      gone = true;
+      task?.cancel();
+    };
+  }, [near, doc, n, width]);
+  return (
+    <div className="pdf-scroll-page" ref={holder} style={{ width, height: Math.round(width * ratio) }}>
+      {near && <canvas ref={canvas} className="pdf-page" />}
+    </div>
+  );
+}

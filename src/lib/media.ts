@@ -73,7 +73,13 @@ export function kindFromName(name: string): MediaKind {
   if (["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "jfif"].includes(ext)) return "image";
   if (["mp4", "m4v", "webm", "mov", "mkv"].includes(ext)) return "video";
   if (["mp3", "m4a", "wav", "flac", "ogg", "opus", "aac"].includes(ext)) return "audio";
+  if (ext === "pdf") return "pdf";
   return "other";
+}
+
+/** A file's kind for the viewer: PDFs (listed as "other") are shown too. */
+export function viewKind(kind: MediaKind, name: string): MediaKind {
+  return kind === "other" && /\.pdf$/i.test(name.split(/[?#]/)[0]) ? "pdf" : kind;
 }
 
 const hashCache = new Map<string, string>();

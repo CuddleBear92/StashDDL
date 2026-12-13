@@ -11,8 +11,9 @@ import { SITE_LABELS } from "../lib/site";
 import { Thumb } from "./Thumb";
 import { notify } from "./Toasts";
 import { ask } from "../lib/ask";
-import { remote } from "../lib/media";
+import { relayed, remote } from "../lib/media";
 import { holdLoopVideos } from "./LoopVideo";
+import { PdfView, type PdfMode } from "./PdfView";
 import { FileDetailRows, LibraryFileRows, detailsFor, useFileDetails, type BooruFileInfo, type DetailsFile, type PostKey } from "./FileDetails";
 import { usePersistent } from "../lib/usePersistent";
 import { inTextField, isKey, useShortcuts, wheelBinding } from "../lib/shortcuts";
@@ -161,6 +162,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         return;
       }
       if (e.ctrlKey) e.preventDefault();
+      if (pdf && pdfMode === "scroll") return;
       if (b !== keys["viewer.wheelNav"] || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
       e.preventDefault();
       // One file per notch; a touchpad's many small steps add up first.
@@ -298,8 +300,26 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   while (after < items.length && items[after]?.skipped) after++;
   const atStart = before < 0;
   const atEnd = after >= items.length;
-  const prev = atStart ? onPrevPost : () => onIndex(before);
-  const next = atEnd ? onNextPost : () => onIndex(after);
+  const prevFile = atStart ? onPrevPost : () => onIndex(before);
+  const nextFile = atEnd ? onNextPost : () => onIndex(after);
+  // A PDF: next / previous turn its pages first, then move on to the files
+  // around it. Coming back to one from the file after it starts at its end.
+  const pdf = !!f && f.kind === "pdf";
+  const [pdfMode, setPdfMode] = usePersistent<PdfMode>("viewer-pdf-mode", "page");
+  const [pdfPage, setPdfPage] = useState(1);
+  const [pdfPages, setPdfPages] = useState(0);
+  const fromAfter = useRef(false);
+  useEffect(() => {
+    setPdfPages(0);
+    setPdfPage(1);
+  }, [f?.src]);
+  const onPdfPages = (n: number) => {
+    setPdfPages(n);
+    if (fromAfter.current) setPdfPage(n);
+    fromAfter.current = false;
+  };
+  const prev = pdf && pdfPage > 1 ? () => setPdfPage(pdfPage - 1) : prevFile && (() => ((fromAfter.current = true), prevFile()));
+  const next = pdf && pdfPage < pdfPages ? () => setPdfPage(pdfPage + 1) : nextFile && (() => ((fromAfter.current = false), nextFile()));
   // The next few files (on into the next post near the end) and the one
   // before, loaded in the background so moving on shows them at once.
   const ahead: ViewerItem[] = [];
@@ -459,6 +479,19 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
             />
             ),
           )
+        ) : f.kind === "pdf" ? (
+          src && (
+            <PdfView
+              key={src}
+              // Read by pdf.js (a fetch), so always through the app's server.
+              url={src.startsWith("http://127.0.0.1") ? src : relayed(src)}
+              mode={pdfMode}
+              page={pdfPage}
+              onPage={setPdfPage}
+              onPages={onPdfPages}
+              onError={() => fail(src)}
+            />
+          )
         ) : f.kind === "audio" ? (
           <audio key={f.src} src={remote(f.src)} controls autoPlay />
         ) : f.kind === "image" ? (
@@ -497,8 +530,21 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
       {showInfo && (f.details || f.hashes || f.booru) && <ViewerDetails item={f} index={index} count={items.length} />}
       <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
         <button disabled={!prev} onClick={() => prev?.()}>
-          {atStart && onPrevPost ? "‹ Newer post" : "‹ Prev"}
+          {pdf && pdfPage > 1 ? "‹ Page" : atStart && onPrevPost ? "‹ Newer post" : "‹ Prev"}
         </button>
+        {pdf && pdfPages > 0 && (
+          <>
+            <span className="pdf-counter" title="Page of the PDF">
+              Page {pdfPage} / {pdfPages}
+            </span>
+            <button
+              title={pdfMode === "page" ? "Show the pages under each other and scroll through them" : "Show one page at a time, fitted to the window"}
+              onClick={() => setPdfMode(pdfMode === "page" ? "scroll" : "page")}
+            >
+              {pdfMode === "page" ? "⇕ Scroll pages" : "▭ One page"}
+            </button>
+          </>
+        )}
         <span className="ellipsis">
           {index + 1} / {items.length}
           {f.link && (
@@ -540,7 +586,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           {f.quality && <span className="badge warn" title="Only a lower-quality version could be downloaded">LQ {f.quality}</span>}
         </span>
         <button disabled={!next} onClick={() => next?.()}>
-          {atEnd && onNextPost ? "Older post ›" : "Next ›"}
+          {pdf && pdfPage < pdfPages ? "Page ›" : atEnd && onNextPost ? "Older post ›" : "Next ›"}
         </button>
         {actions?.(index)}
         {f.localId != null && <button onClick={() => api.openLocalFile(f.localId!)}>Open</button>}
