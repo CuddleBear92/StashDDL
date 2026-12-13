@@ -231,3 +231,138 @@ export function PostFileDetails({
     </div>
   );
 }
+
+/** A booru file as the viewer knows it: the post's own data. */
+export interface BooruFileInfo {
+  label: string;
+  postId: string;
+  url: string;
+  fileUrl: string | null;
+  md5: string | null;
+  width: number | null;
+  height: number | null;
+  sources: string[];
+  hidden?: string | null;
+}
+
+/** A library file's details by its id, read when asked for. */
+export function useLibraryFileDetails(id: number | null | undefined) {
+  return useQuery({
+    queryKey: ["libraryFileDetails", id],
+    queryFn: () => api.libraryFileDetails(id!),
+    enabled: id != null,
+    staleTime: 30_000,
+  });
+}
+
+/** The details rows for a file with no site post: a booru post's file and/or
+ *  a library file (by id). */
+export function LibraryFileRows({ booru, libraryId }: { booru?: BooruFileInfo; libraryId?: number | null }) {
+  const q = useLibraryFileDetails(libraryId);
+  const d = q.data ?? undefined;
+  const lib = d?.library ?? null;
+  const disk = d?.disk ?? null;
+  const rows: [string, ReactNode][] = [];
+  const add = (label: string, v: ReactNode) => {
+    if (v != null && v !== false && v !== "") rows.push([label, v]);
+  };
+  const fileUrl = booru?.fileUrl ? booru.fileUrl.replace(/#.*$/, "") : null;
+  const status = lib
+    ? disk?.exists === false
+      ? { text: "Downloaded, but not on disk", tone: "err" }
+      : { text: "Downloaded", tone: "ok" }
+    : booru?.hidden
+      ? { text: `No file: ${booru.hidden === "level" ? "needs an account (or a higher level)" : booru.hidden}`, tone: "warn" }
+      : libraryId != null && q.isLoading
+        ? { text: "…", tone: "" }
+        : { text: "Not downloaded", tone: "" };
+  add("Status", <span className={status.tone ? `fd-${status.tone}` : undefined}>{status.text}</span>);
+  if (lib) add("Saved as", <Copyable value={lib.name} what="File name" mono={false} />);
+  if (booru)
+    add(
+      "Post",
+      <span className="fd-url">
+        <span className="badge">{booru.label}</span>
+        <Copyable value={booru.url} what="Post URL" />
+        <button className="link small" onClick={() => void openUrl(booru.url)} title="Open in the browser">
+          ↗
+        </button>
+      </span>,
+    );
+  add("File URL", fileUrl && <Copyable value={fileUrl} what="File URL" />);
+  const fileSize = disk?.size ?? lib?.size ?? null;
+  add("Size", fileSize != null ? <>{formatBytes(fileSize)} <span className="muted">({fileSize.toLocaleString()} bytes)</span></> : null);
+  const postDims = dims(booru?.width, booru?.height);
+  const fileDims = dims(lib?.width, lib?.height);
+  add("Dimensions", postDims || fileDims ? [postDims, fileDims && fileDims !== postDims ? `file ${fileDims}` : null].filter(Boolean).join(" · ") : null);
+  add("Duration", formatDuration(lib?.durationMs));
+  add("SHA-256", lib?.sha256 && <Copyable value={lib.sha256} what="SHA-256" />);
+  const postMd5 = booru?.md5?.toLowerCase() ?? null;
+  const fileMd5 = lib?.md5?.toLowerCase() ?? null;
+  add(
+    "MD5",
+    postMd5 || fileMd5 ? (
+      <span className="fd-hashes">
+        {(fileMd5 ?? postMd5) && <Copyable value={(fileMd5 ?? postMd5)!} what="MD5" />}
+        {fileMd5 && postMd5 && fileMd5 !== postMd5 && (
+          <span>
+            <span className="muted">booru: </span>
+            <Copyable value={postMd5} what="Booru's MD5" />
+          </span>
+        )}
+        {fileMd5 && postMd5 && fileMd5 === postMd5 && <span className="fd-ok small">matches the booru's</span>}
+        {fileMd5 && postMd5 && fileMd5 !== postMd5 && <span className="fd-err small">differs from the booru's</span>}
+        {!fileMd5 && <span className="muted small">(the booru's)</span>}
+      </span>
+    ) : null,
+  );
+  add("Downloaded", time(lib?.completedAt));
+  add("File modified", time(disk?.exists ? disk.modified : null));
+  add("File created", time(disk?.exists ? disk.created : null));
+  add("Last checked", time(lib?.checkedAt));
+  if (booru?.sources.length)
+    add(
+      booru.sources.length > 1 ? "Sources" : "Source",
+      <span className="fd-list">
+        {booru.sources.map((u) => (
+          <span key={u} className="fd-url">
+            <span className="badge">{externalHost(u) ?? "link"}</span>
+            <Copyable value={u} what="URL" />
+            <button className="link small" onClick={() => void openUrl(u)} title="Open in the browser">
+              ↗
+            </button>
+          </span>
+        ))}
+      </span>,
+    );
+  const path = disk?.path ?? lib?.dest;
+  add(
+    "Path",
+    path ? (
+      <span className="fd-url">
+        <Copyable value={path} what="Path" />
+        {disk?.exists === false ? (
+          <span className="fd-err small">not on disk</span>
+        ) : (
+          <button className="link small" onClick={() => void revealItemInDir(path)} title="Show in its folder">
+            📂
+          </button>
+        )}
+      </span>
+    ) : null,
+  );
+  add("Hydrus", d?.hydrus.length ? d.hydrus.join(", ") : null);
+  return (
+    <>
+      {q.isError && <div className="err small">{String(q.error)}</div>}
+      <dl className="fd-rows">
+        {rows.map(([k, v]) => (
+          <div key={k} className="fd-row">
+            <dt>{k}</dt>
+            <dd>{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
+  );
+}

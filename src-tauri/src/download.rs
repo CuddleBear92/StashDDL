@@ -490,7 +490,7 @@ fn other_booru_copy(
     let mut st = conn
         .prepare_cached(
             "SELECT booru, file_url FROM booru_posts
-             WHERE md5 = ?1 AND file_url LIKE 'http%' AND hidden IS NULL",
+             WHERE md5 = ?1 AND file_url LIKE 'http%' AND hidden IS NULL AND COALESCE(md5_ok, 1) = 1",
         )
         .ok()?;
     let rows: Vec<(String, String)> =
@@ -665,6 +665,9 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
         // site or another copy. Not counted as an attempt.
         Err(e) if job.via.is_some() => {
             record_partial(&conn, job);
+            if e.to_string().starts_with("checksum mismatch") {
+                mark_bad_copy(core, job);
+            }
             let via = job.via.as_deref().unwrap_or_default();
             let label = source_label(via);
             match (&e, SiteId::parse(via)) {
@@ -2003,6 +2006,7 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
         let _ = tokio::fs::remove_file(part).await;
         return Err(e);
     }
+    note_booru_md5(core, job, &md5);
     if crate::boorus::is_booru_post(&job.post_id) {
         return finalize_booru(core, job, part, &sha, &md5).await;
     }
@@ -2105,17 +2109,59 @@ async fn finalize_booru(core: &Core, job: &Job, part: &Path, sha: &str, md5: &st
 }
 
 /// The file against the hashes its site or host gave, if any.
+///
+/// A booru's MD5 isn't always the file's: some take it from the thumbnail's
+/// path and the site uses another hash, and files get changed on the way
+/// (re-encoded, a CDN). So a booru file that doesn't match is tried once
+/// more, then kept with its real hashes (`note_booru_md5` marks the listed
+/// MD5 as wrong). Another booru's copy (load sharing) that doesn't match
+/// isn't the file wanted: it fails, and the file comes from its own booru.
+/// A SHA-256 must always match.
 fn check_hashes(job: &Job, sha: &str, md5: &str) -> Result<()> {
-    for (expected, got) in [(&job.sha256, sha), (&job.md5, md5)] {
-        if let Some(expected) = expected {
-            if !expected.eq_ignore_ascii_case(got) {
-                return Err(Error::other(format!(
-                    "checksum mismatch (expected {expected}, got {got})"
-                )));
+    if let Some(expected) = &job.sha256 {
+        if !expected.eq_ignore_ascii_case(sha) {
+            return Err(Error::other(format!("checksum mismatch (expected {expected}, got {sha})")));
+        }
+    }
+    if let Some(expected) = &job.md5 {
+        if !expected.eq_ignore_ascii_case(md5) {
+            let booru = crate::boorus::is_booru_post(&job.post_id) || on_booru(&job.url);
+            if !booru || job.via.is_some() || job.attempts == 0 {
+                return Err(Error::other(format!("checksum mismatch (expected MD5 {expected}, got {md5})")));
             }
+            log::warn!(
+                "download {}: the booru's MD5 {expected} isn't the file's ({md5}) on a second try; kept with its own hashes",
+                job.id
+            );
         }
     }
     Ok(())
+}
+
+/// Note whether a booru's listed MD5 was the file's. A copy from another
+/// booru that wasn't (load sharing) marks that booru's post, so it isn't
+/// used for this again.
+fn note_booru_md5(core: &Core, job: &Job, md5: &str) {
+    let Some(listed) = &job.md5 else { return };
+    let ok = listed.eq_ignore_ascii_case(md5);
+    let Ok(conn) = core.db.conn() else { return };
+    if let Some((b, id)) = crate::boorus::parse_queue_post_id(&job.post_id) {
+        if job.via.is_none() {
+            let _ = conn.execute(
+                "UPDATE booru_posts SET md5_ok = ?3 WHERE booru = ?1 AND post_id = ?2",
+                params![b.key(), id, ok],
+            );
+        }
+    }
+}
+
+/// A copy from another booru whose file wasn't the MD5 it listed.
+fn mark_bad_copy(core: &Core, job: &Job) {
+    if job.via.is_some() && on_booru(&job.url) {
+        if let Ok(conn) = core.db.conn() {
+            let _ = conn.execute("UPDATE booru_posts SET md5_ok = 0 WHERE file_url = ?1", [&job.url]);
+        }
+    }
 }
 
 // ---- queue management used by commands -----------------------------------------

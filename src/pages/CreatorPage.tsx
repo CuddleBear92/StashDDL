@@ -1,7 +1,5 @@
 import { useState } from "react";
 import { useUrlState } from "../lib/urlState";
-import { useBackspace } from "../lib/useBackspace";
-import { useGoUp } from "../lib/nav";
 import { useParams } from "react-router-dom";
 import { CreatorHydrusPicker, CreatorHydrusTags } from "../components/HydrusPicker";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
@@ -37,9 +35,6 @@ export function CreatorPage() {
   const info = useSite(site);
   // Ctrl+C (nothing selected) copies this page's link on the site.
   usePageLink(info ? siteUrl(info, creatorPath(site, service, creatorId)) : null);
-  // Backspace goes back to the creator list (with its search kept).
-  const goUp = useGoUp();
-  useBackspace(() => goUp(`/browse/${site}`));
   // Search and filters live in the URL, so going back here restores them.
   const [search, setSearch] = useUrlState("q");
   const [q, setQ] = useState(search);

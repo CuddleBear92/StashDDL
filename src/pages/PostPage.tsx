@@ -4,7 +4,7 @@ import { ask } from "../lib/ask";
 import { ArchiveGlyph, FileIcon, FolderGlyph } from "../components/FileIcon";
 import { SITE_LABELS } from "../lib/site";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { useBackspace } from "../lib/useBackspace";
+import { canGoBack, useBackspace } from "../lib/useBackspace";
 import { useOverlayClose } from "../lib/overlay";
 import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -269,20 +269,20 @@ export function PostPage() {
   // site gave no size), for the row layout.
   const [learnedRatio, setLearnedRatio] = useState<Record<string, number>>({});
 
-  // Backspace leaves the post: back to wherever the user came from (usually
-  // the creator page), or to the creator page when opened directly.
-  // Backspace goes up to where the post was opened from (with its filters
+  // Backspace closes the viewer or the overlay, else goes back a page.
+  // The creator link goes up to where the post was opened from (with its filters
   // and scroll position), or to the creator page. The creator link does
   // the same when the post was opened from that creator's page, and opens
   // the creator page fresh otherwise.
   const creatorPath = `/c/${site}/${service}/${encodeURIComponent(creatorId)}`;
   const goUp = useGoUp();
+  const goBack = useNavigate();
   // Shown over another page: Backspace closes it, back to that page.
   const closeOverlay = useOverlayClose();
   useBackspace(() => {
     if (viewing != null) setViewing(null);
     else if (closeOverlay) closeOverlay();
-    else goUp(creatorPath);
+    else if (canGoBack()) goBack(-1);
   });
 
   // A creator on several sites: the post as all of them have it, unless

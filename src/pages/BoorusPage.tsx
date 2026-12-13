@@ -3,6 +3,7 @@ import { BooruError } from "../components/BooruError";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type BooruKey, type BooruListed } from "../lib/api";
 import { useUrlState } from "../lib/urlState";
+import { useLocation, useNavigate } from "react-router-dom";
 import { BooruPostGrid, canQueueBooru, toldQueued, useBoorus } from "../components/Boorus";
 import { notify } from "../components/Toasts";
 import { TagInput } from "../components/TagInput";
@@ -19,7 +20,17 @@ export function BoorusPage() {
   // Only the boorus that are on (Settings → Boorus).
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
   const sites = all.filter((b) => settings.data?.boorus.sites[b.key]?.enabled);
-  const [q, setQ] = useUrlState("q");
+  const [q] = useUrlState("q");
+  const navigate = useNavigate();
+  const location = useLocation();
+  // Each search is a page of its own: Backspace goes back to the one before.
+  const setQ = (v: string) => {
+    if (v === q) return;
+    const next = new URLSearchParams(location.search);
+    if (v) next.set("q", v);
+    else next.delete("q");
+    navigate(`/boorus?${next}`, { state: { back: true } });
+  };
   const [only, setOnly] = useUrlState("booru");
   const [text, setText] = useState(q);
   useEffect(() => setText(q), [q]);

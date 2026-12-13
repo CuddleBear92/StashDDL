@@ -27,6 +27,11 @@ export function AllCreatorsPage() {
   const [sort, setSort] = useUrlState("sort", "favorited");
   const dq = useDebounced(q);
   useEffect(() => setUrlQ(dq), [dq, setUrlQ]);
+  // A search opened from elsewhere (a booru tag's menu) fills the box.
+  useEffect(() => {
+    if (urlQ !== dq) setQ(urlQ);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlQ]);
   const searchBox = useRef<HTMLInputElement>(null);
   useEffect(() => searchBox.current?.focus({ preventScroll: true }), []);
 

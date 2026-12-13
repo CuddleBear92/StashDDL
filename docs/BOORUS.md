@@ -37,12 +37,19 @@ The boorus by family:
 * `moebooru`: Yande.re, Konachan, Sakugabooru. Lolibooru was removed on
   2026-12-10: lolibooru.moe resets every TLS connection and doesn't load in a
   browser either. Add it back here and in `boorus.json` if it returns.
-* `shimmie`: Rule34Hentai. It has no API, so its pages are read instead:
+* `shimmie`: Rule34Hentai and Paheal (rule34.paheal.net). They have no API, so its pages are read instead:
   * `/post/list/md5=X/1` goes to the post page, or answers 404 when there is
     no match.
   * The post page has the tags (with no kinds), the file and the rating.
   * Each thumbnail on a post list has the post's id, tags, size, type and MD5.
     The file is at `/_images/<md5>/<id>.<ext>`.
+  * Paheal's theme differs (checked against its pages, December 2026): each
+    thumbnail's title is `tags / WxH[, N.Ns] // size // ext / date`, its
+    picture is on r34t.paheal.net, and its "File Only" link is the file on
+    paheal-cdn.net, named by its MD5 without an extension. The extension rides
+    in the URL's fragment (`#.jpg`), which isn't sent. A post page's tags are in
+    the media block's `data-tags`. The `ui-tnc-agreed=true` cookie skips its
+    terms page. Logging in works as on other Shimmie2 sites.
   * There is no post count. The artist search is a tag of that name that has
     posts.
   * Logging in (Settings) posts the user name and password once to

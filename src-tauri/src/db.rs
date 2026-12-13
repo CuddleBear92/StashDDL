@@ -266,6 +266,8 @@ impl Db {
         // Blocked files by MD5 too (boorus give that one): learned when a
         // copy is downloaded, so every booru blocks it before downloading.
         add_column_if_missing(&conn, "blocked_files", "md5")?;
+        // Whether the booru's MD5 matched its file once downloaded (1), or not (0).
+        add_column_if_missing(&conn, "booru_posts", "md5_ok")?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS booru_blocked_md5 ON booru_blocked (md5);
              CREATE INDEX IF NOT EXISTS downloads_md5 ON downloads (md5);

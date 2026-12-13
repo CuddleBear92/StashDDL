@@ -192,6 +192,8 @@ export interface BooruPost {
   hidden?: "banned" | "deleted" | "pending" | "level";
   /** The API left the file out but the post's page shows a smaller copy (deleted or pending): its thumbnail. */
   pageFile?: boolean;
+  /** The list left the file out; it's fetched when wanted (Idol Complex): its type, e.g. "video/mp4". */
+  fileType?: string | null;
 }
 
 /** A creator on a booru: the search for their posts and how many it finds. */
@@ -1799,6 +1801,7 @@ export const api = {
   /** The site a creator's files come from first (null: the sites' order). */
   changelog: (page: number) => invoke<Release[]>("changelog", { page }),
   fileDetails: (r: Ref, postId: string) => invoke<FileDetails[]>("file_details", { ...r, postId }),
+  libraryFileDetails: (id: number) => invoke<FileDetails | null>("library_file_details", { id }),
   previewPosts: () => invoke<PreviewPost[]>("preview_posts"),
   postBoorus: (r: Ref, postId: string) => invoke<FileBoorus[]>("post_boorus", { ...r, postId }),
   /** Look the post's files up on the boorus that are on now; the number found. */
@@ -1894,6 +1897,9 @@ export const api = {
   exportBooruCache: (dir: string) => invoke<BooruManifest>("export_booru_cache", { dir }),
   importBooruPack: (path: string) => invoke<number>("import_booru_pack", { path }),
   booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
+  booruTagCreators: () => invoke<TagCreator[]>("booru_tag_creators"),
+  booruStates: (asks: { booru: string; id: string; md5: string | null }[]) =>
+    invoke<{ booru: string; id: string; downloaded: boolean; libraryId: number | null; queued: boolean }[]>("booru_states", { asks }),
   booruLink: (url: string) => invoke<[BooruKey, string] | null>("booru_link", { url }),
   resolveLinks: (siteId: SiteId, creatorId: string, urls: string[]) =>
     invoke<{ url: string; target: { site: SiteId; service: string; creatorId: string; postId: string } | null }[]>(
@@ -1987,4 +1993,16 @@ export function uniquePages<T>(pages: Page<T>[] | undefined, key: (item: T) => s
     }
   }
   return out;
+}
+
+/** A mirror-site creator whose artist tag on a booru is known. */
+export interface TagCreator {
+  booru: string;
+  /** The booru search, lowercase. */
+  search: string;
+  site: string;
+  service: string;
+  creatorId: string;
+  name: string;
+  followed: boolean;
 }

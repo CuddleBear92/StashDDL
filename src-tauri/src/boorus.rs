@@ -538,6 +538,10 @@ pub struct BooruPost {
     /// numbers (Sankaku): what orders its posts. Not stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<i64>,
+    /// The file's type ("video/mp4") where the list leaves the file out and
+    /// it's fetched when wanted (Idol Complex). Not stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_type: Option<String>,
     /// The API left the file out, but the post's page shows a smaller copy
     /// (Danbooru's deleted and pending posts): its thumbnail is read there.
     /// The original isn't on the page, so these aren't downloaded.
@@ -654,6 +658,7 @@ fn parse_danbooru(b: Booru, v: &Value) -> Option<BooruPost> {
             && p.get("is_banned").and_then(Value::as_bool) != Some(true)
             && (p.get("is_deleted").and_then(Value::as_bool) == Some(true) || p.get("is_pending").and_then(Value::as_bool) == Some(true))
             && p.pointer("/media_asset/is_public").and_then(Value::as_bool) != Some(false),
+        file_type: None,
     })
 }
 
@@ -726,6 +731,7 @@ fn parse_gelbooru(b: Booru, v: &Value, kinds: &Kinds, map: &NsMap) -> Option<Boo
         }),
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -802,6 +808,7 @@ fn parse_e621(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
             .or_else(|| files.and_then(|f| f.get("sample")).and_then(|x| text(x, "jpg"))),
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -829,6 +836,7 @@ fn parse_moebooru(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
         sample_url: text(p, "sample_url"),
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -857,6 +865,10 @@ fn shimmie_ext(mime: &str) -> &'static str {
 /// A Shimmie2 post page (`/post/view/{id}`): its tags (no kinds on
 /// rule34hentai), file, size and rating.
 fn parse_shimmie_view(b: Booru, html: &str) -> Option<BooruPost> {
+    shimmie_view(b, html).or_else(|| parse_paheal_view(b, html))
+}
+
+fn shimmie_view(b: Booru, html: &str) -> Option<BooruPost> {
     static ID: Lazy<regex::Regex> =
         Lazy::new(|| regex::Regex::new(r#"<title>\s*Post (\d+)|name=['"]image_id['"] value=['"](\d+)"#).unwrap());
     static FILE: Lazy<regex::Regex> =
@@ -903,6 +915,7 @@ fn parse_shimmie_view(b: Booru, html: &str) -> Option<BooruPost> {
         sample_url: None,
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -910,6 +923,142 @@ fn parse_shimmie_view(b: Booru, html: &str) -> Option<BooruPost> {
 /// the post id, tags, size, type and MD5 (in the thumbnail's path); the
 /// file is at `/_images/{md5}/{id}.{ext}` (the name after the MD5 is free).
 fn parse_shimmie_list(b: Booru, html: &str) -> Vec<BooruPost> {
+    let out = shimmie_list(b, html);
+    if out.is_empty() {
+        parse_paheal_list(b, html)
+    } else {
+        out
+    }
+}
+
+/// rule34.paheal.net's Shimmie theme: each thumbnail's title is
+/// "tags\nWxH[, N.Ns] // size // ext\ndate", and its "File Only" link is
+/// the file on paheal's CDN, named by its MD5 with no extension (the
+/// extension rides in the URL's fragment, which isn't sent).
+fn parse_paheal_list(b: Booru, html: &str) -> Vec<BooruPost> {
+    static SRC: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"\ssrc=['"]([^'"]+)['"]"#).unwrap());
+    static TITLE: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"\stitle=['"]([^'"]*)['"]"#).unwrap());
+    static HREF: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"<a\s[^>]*href=['"]([^'"]+)['"][^>]*>\s*(?:File|Image)\s+Only"#).unwrap());
+    let start = html.find("id='image-list'").or_else(|| html.find("id=\"image-list\"")).unwrap_or(0);
+    let mut out: Vec<BooruPost> = Vec::new();
+    for chunk in html[start..].split("<img id='thumb_").skip(1) {
+        let chunk = chunk.split("<img id='thumb_").next().unwrap_or(chunk);
+        let Some((id, rest)) = chunk.split_once('\'') else { continue };
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) || out.iter().any(|p| p.id == id) {
+            continue;
+        }
+        let tag_end = rest.find('>').unwrap_or(rest.len());
+        let img = &rest[..tag_end];
+        let Some(title) = TITLE.captures(img).map(|c| unescape(&c[1])) else { continue };
+        let Some(href) = HREF.captures(rest).map(|c| unescape(&c[1])) else { continue };
+        let mut lines = title.lines();
+        let tags: Vec<String> = lines.next().unwrap_or("").split_whitespace().map(|t| tag("", t)).collect();
+        let (width, height, ext) = paheal_info(lines.next().unwrap_or(""));
+        let preview = SRC.captures(img).map(|c| absolute(b, &unescape(&c[1])));
+        out.push(paheal_post(b, id.to_string(), &href, tags, width, height, ext, preview));
+    }
+    out
+}
+
+/// "WxH[, N.Ns] // size // ext" → width, height, extension.
+fn paheal_info(s: &str) -> (Option<i64>, Option<i64>, Option<String>) {
+    let mut parts = s.split(" // ");
+    let dims = parts.next().unwrap_or("");
+    let ext = parts.nth(1).map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty() && e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric()));
+    let (w, h) = dims.split_once('x').unwrap_or(("", ""));
+    let h = h.split(',').next().unwrap_or("");
+    (w.trim().parse().ok(), h.trim().parse().ok(), ext)
+}
+
+fn absolute(b: Booru, url: &str) -> String {
+    if url.starts_with("//") {
+        format!("https:{url}")
+    } else if url.starts_with('/') {
+        format!("https://{}{url}", b.host())
+    } else {
+        url.replacen("http://", "https://", 1)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paheal_post(b: Booru, id: String, href: &str, tags: Vec<String>, width: Option<i64>, height: Option<i64>, ext: Option<String>, preview: Option<String>) -> BooruPost {
+    let file = absolute(b, href.split('#').next().unwrap_or(href));
+    let name = file.split('?').next().unwrap_or(&file).rsplit('/').next().unwrap_or("");
+    let md5 = name.split('.').next().unwrap_or("").to_ascii_lowercase();
+    let md5 = (md5.len() == 32 && md5.chars().all(|c| c.is_ascii_hexdigit())).then_some(md5);
+    // No samples on paheal: "Larger thumbnails" shows the picture itself
+    // (not a video's).
+    let video = ext.as_deref().is_some_and(|e| matches!(e, "mp4" | "webm" | "mkv" | "mov" | "m4v" | "swf"));
+    // The extension, where the name has none, in the fragment.
+    let file_url = match ext {
+        Some(e) if !name.contains('.') => format!("{file}#.{e}"),
+        _ => file,
+    };
+    let sample_url = (!video).then(|| file_url.clone());
+    BooruPost {
+        page_file: false,
+        booru: b,
+        url: b.post_url(&id),
+        id,
+        preview_url: preview,
+        md5,
+        tags: ordered(tags),
+        sources: Vec::new(),
+        file_url: Some(file_url),
+        width,
+        height,
+        via_hydrus: false,
+        sample_url,
+        hidden: None,
+        created: None,
+        file_type: None,
+    }
+}
+
+/// A paheal post page: the file is the main image's (or video's) source,
+/// "Info" has the size and extension, the tags are its tag links (or the
+/// title's).
+fn parse_paheal_view(b: Booru, html: &str) -> Option<BooruPost> {
+    static ID: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"name=['"]image_id['"] value=['"](\d+)|<title>\s*Post (\d+)|/post/view/(\d+)"#).unwrap());
+    static MAIN: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"id=['"]main_image['"][^>]*?\ssrc=['"]([^'"]+)['"]|id=['"]main_image['"][\s\S]{0,400}?<source[^>]*\ssrc=['"]([^'"]+)['"]"#).unwrap());
+    static INFO: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r"Info</th>\s*<td>([^<]+)<").unwrap());
+    static TAG: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"class=['"]tag_name['"][^>]*href=['"][^'"]*/post/list/([^/'"]+)/1['"]"#).unwrap());
+    static TITLE: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r"<title>[^<:]*:\s*([^<]*)</title>").unwrap());
+    static MEDIA_TAGS: Lazy<regex::Regex> =
+        Lazy::new(|| regex::Regex::new(r#"id=['"]shm_post_media['"][^>]*\sdata-tags=['"]([^'"]*)['"]"#).unwrap());
+    let m = MAIN.captures(html)?;
+    let src = unescape(m.get(1).or_else(|| m.get(2))?.as_str());
+    let c = ID.captures(html)?;
+    let id = c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3))?.as_str().to_string();
+    let mut tags: Vec<String> = Vec::new();
+    for t in TAG.captures_iter(html) {
+        let raw = urlencoding::decode(&t[1].replace('+', " ")).map(|x| x.into_owned()).unwrap_or_else(|_| t[1].to_string());
+        let t = tag("", &unescape(&raw));
+        if !t.is_empty() && !tags.contains(&t) {
+            tags.push(t);
+        }
+    }
+    if tags.is_empty() {
+        if let Some(t) = MEDIA_TAGS.captures(html) {
+            tags = unescape(&t[1]).split_whitespace().map(|t| tag("", t)).collect();
+        }
+    }
+    if tags.is_empty() {
+        if let Some(t) = TITLE.captures(html) {
+            tags = unescape(&t[1]).split_whitespace().map(|t| tag("", t)).collect();
+        }
+    }
+    let (width, height, ext) = INFO.captures(html).map(|c| paheal_info(&unescape(&c[1]))).unwrap_or((None, None, None));
+    let video = ext.as_deref().is_some_and(|e| matches!(e, "mp4" | "webm" | "mkv" | "mov" | "m4v"));
+    let post = paheal_post(b, id, &src, ordered(tags), width, height, ext, None);
+    let preview = (!video).then(|| post.file_url.clone()).flatten();
+    Some(BooruPost { preview_url: preview, ..post })
+}
+
+fn shimmie_list(b: Booru, html: &str) -> Vec<BooruPost> {
     static THUMB: Lazy<regex::Regex> = Lazy::new(|| {
         regex::Regex::new(r#"<a\s[^>]*class=['"][^'"]*shm-thumb[^'"]*['"][^>]*>\s*<img[^>]*src=['"][^'"]*/_thumbs/([0-9a-fA-F]{32})/"#).unwrap()
     });
@@ -946,6 +1095,7 @@ fn parse_shimmie_list(b: Booru, html: &str) -> Vec<BooruPost> {
             sample_url: None,
             hidden: None,
             created: None,
+            file_type: None,
         });
     }
     out
@@ -1057,6 +1207,7 @@ fn parse_r34us_list(b: Booru, html: &str) -> Vec<BooruPost> {
                 sample_url: None,
                 hidden: None,
                 created: None,
+                file_type: None,
             }
         })
         .collect()
@@ -1101,6 +1252,7 @@ fn parse_r34us_view(b: Booru, id: &str, html: &str) -> Option<BooruPost> {
         sample_url: None,
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -1141,6 +1293,7 @@ fn parse_g01_list(b: Booru, html: &str) -> Vec<BooruPost> {
                 sample_url: None,
                 hidden: None,
                 created: None,
+                file_type: None,
             }
         })
         .collect()
@@ -1197,6 +1350,7 @@ fn parse_g01_view(b: Booru, id: &str, html: &str) -> Option<BooruPost> {
         sample_url: None,
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -1254,6 +1408,7 @@ fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
         sample_url: Some(thumb),
         hidden: None,
         created: None,
+        file_type: None,
     })
 }
 
@@ -1276,12 +1431,18 @@ fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
         tags.push(r);
     }
     let file_url = text(p, "file_url");
+    let active = text(p, "status").as_deref().unwrap_or("active") == "active";
+    // Idol Complex's lists (December 2026) leave the file out altogether:
+    // it's asked for one post at a time (/posts/{id}/fu), when wanted.
+    let fetched_apart = p.get("file_url").is_none() && active;
     let hidden = match file_url {
         Some(_) => None,
+        None if fetched_apart => None,
         // Guests don't get the files of posts flagged contentious_content.
-        None if text(p, "status").as_deref().unwrap_or("active") == "active" => Some("level".to_string()),
+        None if active => Some("level".to_string()),
         None => Some("deleted".to_string()),
     };
+    let file_type = fetched_apart.then(|| text(p, "file_type")).flatten();
     Some(BooruPost {
         page_file: false,
         booru: b,
@@ -1298,6 +1459,7 @@ fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
         sample_url: text(p, "sample_url"),
         hidden,
         created: p.pointer("/created_at/s").and_then(Value::as_i64),
+        file_type,
     })
 }
 
@@ -1305,7 +1467,20 @@ fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
 async fn sankaku_one(http: &crate::http::Http, b: Booru, acct: &BooruAccount, tag: String) -> Result<Option<BooruPost>> {
     let q = [("lang", "en".to_string()), ("page", "1".to_string()), ("limit", "1".to_string()), ("tags", tag)];
     let v = get(http, b, acct, &format!("{}/v2/posts", b.api_base()), &q).await?;
-    Ok(v.as_array().and_then(|a| a.first()).and_then(|p| parse_sankaku(b, p)))
+    let Some(mut post) = v.as_array().and_then(|a| a.first()).and_then(|p| parse_sankaku(b, p)) else { return Ok(None) };
+    if post.file_url.is_none() && post.hidden.is_none() {
+        // The file, asked for apart (Idol Complex): {data: {file_url, sample_url}}.
+        let v = get(http, b, acct, &format!("{}/posts/{}/fu", b.api_base(), post.id), &[("lang", "en".to_string())]).await?;
+        let d = v.get("data").unwrap_or(&v);
+        post.file_url = text(d, "file_url").or_else(|| text(d, "fallback_url"));
+        if post.sample_url.is_none() {
+            post.sample_url = text(d, "sample_url");
+        }
+        if post.file_url.is_none() {
+            post.hidden = Some("level".to_string());
+        }
+    }
+    Ok(Some(post))
 }
 
 /// Sankaku: a tag, as the first post of its search lists it (with its kind
@@ -1501,11 +1676,16 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
             }
             Family::E621 => req = req.basic_auth(&acct.user, Some(&acct.api_key)),
             // The session cookies from `shimmie_login` (never the password).
+            Family::Shimmie if b.key() == "paheal" => req = req.header(reqwest::header::COOKIE, format!("ui-tnc-agreed=true; {}", acct.api_key)),
             Family::Shimmie => req = req.header(reqwest::header::COOKIE, &acct.api_key),
             // The token from `sankaku_login` (never the password).
             Family::Sankaku => req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {}", acct.api_key)),
             Family::Moebooru | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01 => {}
         }
+    }
+    // paheal shows its terms page until they're agreed to.
+    if b.key() == "paheal" && !(acct.enabled && !acct.user.is_empty() && !acct.api_key.is_empty()) {
+        req = req.header(reqwest::header::COOKIE, "ui-tnc-agreed=true");
     }
     if b.family() == Family::Sankaku {
         req = req.header(reqwest::header::ORIGIN, format!("https://{}", b.host()));
@@ -2284,20 +2464,19 @@ pub async fn search_posts(
             None => (0, None),
         };
         let tags: Vec<String> = search.split_whitespace().map(|t| t.replace('_', " ")).collect();
-        let mut body = serde_json::json!({
-            "includeTags": tags, "Skip": skip, "take": R34XYZ_PAGE, "CountTotal": false, "IncludeLinks": true, "OrderBy": 0,
+        // The site's own request (December 2026): camelCase fields, paged by
+        // skip; the older capitalised fields were ignored (every search gave
+        // the front page).
+        let _ = api_cursor;
+        let body = serde_json::json!({
+            "skip": skip, "take": R34XYZ_PAGE, "countTotal": false, "checkHasMore": true, "filterAi": false, "sortBy": 0,
+            "includeTags": tags,
         });
-        if let Some(c) = api_cursor.filter(|c| !c.is_empty()) {
-            body["cursor"] = Value::String(c);
-        }
         let v = post_json(http, b, &format!("{base}/api/v2/post/search/root"), &body).await?;
         let items = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
         let posts: Vec<BooruPost> = items.iter().filter_map(|p| parse_r34xyz(b, p)).collect();
-        let next_cursor = v.get("cursor").map(|c| match c {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        });
-        let next = (items.len() as i64 >= R34XYZ_PAGE).then(|| format!("{}:{}", skip + R34XYZ_PAGE, next_cursor.unwrap_or_default()));
+        let more = v.get("hasMore").and_then(Value::as_bool).unwrap_or(items.len() as i64 >= R34XYZ_PAGE);
+        let next = (more && !items.is_empty()).then(|| format!("{}:", skip + items.len() as i64));
         return Ok((posts, next));
     }
     if b.family() == Family::Sankaku {
@@ -3081,6 +3260,7 @@ pub(crate) fn posts_by_hash(conn: &r2d2_sqlite::rusqlite::Connection, md5: Optio
             created: None,
             preview_url: row.10,
             sample_url: row.11,
+            file_type: None,
         });
     }
     posts.sort_by_key(|p| Booru::all().iter().position(|b| *b == p.booru));
@@ -3171,6 +3351,10 @@ fn list_posts(conn: &crate::db::Conn, posts: Vec<BooruPost>, tags: &TagBlacklist
         "SELECT id FROM library_files WHERE md5 = ?1 AND missing_at IS NULL AND extracted_to IS NULL
          ORDER BY id LIMIT 1",
     )?;
+    // Boorus that give no MD5 (rule34.xyz): its own download, by post.
+    let mut by_post = conn.prepare_cached(
+        "SELECT id FROM library_files WHERE post_id = ?1 AND missing_at IS NULL AND extracted_to IS NULL ORDER BY id LIMIT 1",
+    )?;
     let mut queued = conn.prepare_cached("SELECT 1 FROM downloads WHERE post_id = ?1 AND status != 'done' LIMIT 1")?;
     let mut blocked = conn.prepare_cached("SELECT 1 FROM booru_blocked WHERE (booru = ?1 AND post_id = ?2) OR (?3 IS NOT NULL AND md5 = ?3)
              UNION ALL SELECT 1 FROM blocked_files WHERE ?3 IS NOT NULL AND md5 = ?3 COLLATE NOCASE LIMIT 1")?;
@@ -3180,7 +3364,8 @@ fn list_posts(conn: &crate::db::Conn, posts: Vec<BooruPost>, tags: &TagBlacklist
             let library_id: Option<i64> = p
                 .md5
                 .as_ref()
-                .and_then(|m| have.query_row([m.to_ascii_lowercase()], |r| r.get(0)).ok());
+                .and_then(|m| have.query_row([m.to_ascii_lowercase()], |r| r.get(0)).ok())
+                .or_else(|| by_post.query_row([queue_post_id(&p)], |r| r.get(0)).ok());
             BooruListed {
                 downloaded: library_id.is_some(),
                 library_id,
@@ -3193,6 +3378,104 @@ fn list_posts(conn: &crate::db::Conn, posts: Vec<BooruPost>, tags: &TagBlacklist
             }
         })
         .collect())
+}
+
+/// One listed post's download state, read again from the database alone
+/// (the cards follow downloads as they finish without asking the booru).
+#[derive(Debug, Clone, Deserialize)]
+pub struct BooruStateAsk {
+    pub booru: String,
+    pub id: String,
+    pub md5: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooruState {
+    pub booru: String,
+    pub id: String,
+    pub downloaded: bool,
+    pub library_id: Option<i64>,
+    pub queued: bool,
+}
+
+/// A mirror-site creator whose artist tag on a booru is known
+/// (booru_creators), so booru tags can point at the creator.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagCreator {
+    pub booru: String,
+    /// The booru search, lowercase (an artist tag).
+    pub search: String,
+    pub site: String,
+    pub service: String,
+    pub creator_id: String,
+    pub name: String,
+    pub followed: bool,
+}
+
+/// Every creator with a known booru search; a followed creator wins a tag
+/// shared by several, else the oldest.
+pub fn tag_creators(conn: &crate::db::Conn) -> Result<Vec<TagCreator>> {
+    let mut st = conn.prepare(
+        "SELECT booru, search, COALESCE(fsite, csite), service, creator_id,
+                COALESCE(cname, fname, creator_id), fsite IS NOT NULL
+         FROM (SELECT bc.booru, lower(bc.search) AS search, bc.service, bc.creator_id,
+                 (SELECT site FROM subscriptions s WHERE s.service = bc.service AND s.creator_id = bc.creator_id LIMIT 1) AS fsite,
+                 (SELECT name FROM subscriptions s WHERE s.service = bc.service AND s.creator_id = bc.creator_id LIMIT 1) AS fname,
+                 c.site AS csite, COALESCE(NULLIF(c.display_name, ''), c.name) AS cname, c.rowid AS crow
+               FROM booru_creators bc
+               LEFT JOIN creators c ON c.rowid = (SELECT rowid FROM creators WHERE service = bc.service AND id = bc.creator_id ORDER BY rowid LIMIT 1)
+               WHERE bc.search IS NOT NULL AND bc.search != '')
+         ORDER BY fsite IS NULL, crow",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok(TagCreator {
+            booru: r.get(0)?,
+            search: r.get(1)?,
+            site: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            service: r.get(3)?,
+            creator_id: r.get(4)?,
+            name: r.get(5)?,
+            followed: r.get(6)?,
+        })
+    })?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for t in rows.flatten() {
+        if !t.site.is_empty() && seen.insert((t.booru.clone(), t.search.clone())) {
+            out.push(t);
+        }
+    }
+    Ok(out)
+}
+
+pub fn booru_states(conn: &crate::db::Conn, asks: &[BooruStateAsk]) -> Result<Vec<BooruState>> {
+    let mut by_md5 = conn.prepare_cached(
+        "SELECT id FROM library_files WHERE md5 = ?1 AND missing_at IS NULL AND extracted_to IS NULL
+         ORDER BY id LIMIT 1",
+    )?;
+    let mut by_post = conn.prepare_cached(
+        "SELECT id FROM library_files WHERE post_id = ?1 AND missing_at IS NULL AND extracted_to IS NULL ORDER BY id LIMIT 1",
+    )?;
+    let mut queued = conn.prepare_cached("SELECT 1 FROM downloads WHERE post_id = ?1 AND status != 'done' LIMIT 1")?;
+    let mut out = Vec::with_capacity(asks.len());
+    for a in asks {
+        let qid = format!("booru-{}-{}", a.booru, a.id);
+        let library_id: Option<i64> = a
+            .md5
+            .as_ref()
+            .and_then(|m| by_md5.query_row([m.to_ascii_lowercase()], |r| r.get(0)).ok())
+            .or_else(|| by_post.query_row([&qid], |r| r.get(0)).ok());
+        out.push(BooruState {
+            booru: a.booru.clone(),
+            id: a.id.clone(),
+            downloaded: library_id.is_some(),
+            library_id,
+            queued: queued.exists([&qid]).unwrap_or(false),
+        });
+    }
+    Ok(out)
 }
 
 /// A booru download's queue post id → (booru, post id).
@@ -3469,14 +3752,7 @@ impl Core {
                     out.had += 1;
                     continue;
                 }
-                let ext = url
-                    .split(['?', '#'])
-                    .next()
-                    .and_then(|u| u.rsplit('/').next())
-                    .and_then(|n| n.rsplit_once('.'))
-                    .map(|(_, e)| e.to_ascii_lowercase())
-                    .filter(|e| !e.is_empty() && e.len() <= 5 && page.is_none())
-                    .unwrap_or_else(|| "bin".into());
+                let ext = url_ext(url).filter(|_| page.is_none()).unwrap_or_else(|| "bin".into());
                 let name = format!("{}.{ext}", p.id);
                 let dest = dir.join(format!("{}-{name}", p.booru.key()));
                 let dest_s = dest.to_string_lossy().into_owned();
@@ -4041,6 +4317,7 @@ impl Core {
                 sample_url: None,
                 hidden: None,
                 created: None,
+                file_type: None,
             };
             save_post(&self.db.conn()?, &p, sha256)?;
             if let Some(m) = md5 {
@@ -4357,6 +4634,56 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn sankaku_file_fetched_apart() {
+        // Idol Complex's list (December 2026): no file_url key at all.
+        let r = b("idolcomplex");
+        let p = json!({"id": "9krZVY1Drg8", "status": "active", "file_type": "video/mp4",
+            "preview_url": "https://iv.sankakucomplex.com/data/preview/03/81/x.avif", "is_premium": false});
+        let post = parse_sankaku(r, &p).unwrap();
+        assert_eq!(post.file_url, None);
+        assert_eq!(post.hidden, None);
+        assert_eq!(post.file_type.as_deref(), Some("video/mp4"));
+        // Sankaku's own: file_url null for guests is still hidden.
+        let p = json!({"id": "abc", "status": "active", "file_url": null});
+        let post = parse_sankaku(b("sankaku"), &p).unwrap();
+        assert_eq!(post.hidden.as_deref(), Some("level"));
+        assert_eq!(post.file_type, None);
+    }
+
+    #[test]
+    fn paheal_pages() {
+        // Markup from rule34.paheal.net (December 2026).
+        let r = b("paheal");
+        let list = "<section id='image-list'><div class='blockbody'><div class='shm-image-list ' data-query='search=Overlook'><div class='shm-thumb thumb' data-mime='image/jpeg' data-tags='bna_v5 ellis_hudson overlook' data-post-id='7540719'><a class='shm-thumb-link' href='/post/view/7540719'><img id='thumb_7540719' title='BNA_V5 Ellis_Hudson Overlook\n2048x1365 // 261KB // jpg\n2026-12-12T22:11:41+00:00' alt='BNA_V5 Ellis_Hudson Overlook\n2048x1365 // 261KB // jpg\n2026-12-12T22:11:41+00:00' style='width: 192px; aspect-ratio: 192/127;' src='https://r34t.paheal.net/ff/d4/ffd4909de1b246c081eafa94562a2ed4' loading='lazy' /></a><br /><a href='https://r34i.paheal-cdn.net/ff/d4/ffd4909de1b246c081eafa94562a2ed4'>File Only</a><span class='need-del'> - <a href='#' onclick='image_hash_ban(7540719); return false;'>Ban</a></span></div><div class='shm-thumb thumb' data-mime='video/mp4' data-tags='animated blender illari' data-post-id='7540354'><a class='shm-thumb-link' href='/post/view/7540354'><img id='thumb_7540354' title='animated blender Illari\n1280x720, 25s // 3.4MB // mp4\n2026-12-12T10:26:52+00:00' style='width: 192px;' src='https://r34t.paheal.net/11/ef/11ef9d03ba1ab78d2c95e99af3fe9fb3' loading='lazy' /></a><br /><a href='https://r34i.paheal-cdn.net/11/ef/11ef9d03ba1ab78d2c95e99af3fe9fb3'>File Only</a></div></div></div></section><section id='paginator'><div class='blockbody'>First | Prev | <a href='/post/list/Overlook/280'>Random</a> | <a href='/post/list/Overlook/2'>Next</a>";
+        let posts = parse_shimmie_list(r, list);
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].id, "7540719");
+        assert_eq!(posts[0].md5.as_deref(), Some("ffd4909de1b246c081eafa94562a2ed4"));
+        assert_eq!(posts[0].file_url.as_deref(), Some("https://r34i.paheal-cdn.net/ff/d4/ffd4909de1b246c081eafa94562a2ed4#.jpg"));
+        assert_eq!(posts[0].preview_url.as_deref(), Some("https://r34t.paheal.net/ff/d4/ffd4909de1b246c081eafa94562a2ed4"));
+        assert_eq!(posts[0].width, Some(2048));
+        assert_eq!(posts[0].height, Some(1365));
+        assert_eq!(posts[0].tags, vec!["bna v5", "ellis hudson", "overlook"]);
+        assert_eq!(url_ext(posts[1].file_url.as_deref().unwrap()).as_deref(), Some("mp4"));
+        assert_eq!(posts[0].sample_url, posts[0].file_url);
+        assert_eq!(posts[1].sample_url, None);
+        assert_eq!(posts[1].width, Some(1280));
+        assert_eq!(url_ext("https://x.net/a/b.jpg?x=1").as_deref(), Some("jpg"));
+        assert_eq!(url_ext("https://x.net/a/b"), None);
+        assert_eq!(Booru::for_url("https://r34i.paheal-cdn.net/ff/d4/x"), Some(r));
+        assert_eq!(Booru::for_url("https://r34t.paheal.net/ff/d4/x"), Some(r));
+        assert!(list.contains("/2'>Next<"));
+        let view = "<title>Post 7538170: Domina Overlook Poorlighting</title><meta property='og:url' content='https://rule34.paheal.net/post/view/7538170' /><a href='/post/list/Overlook/1' class='tag' title='View all posts tagged Overlook'>Overlook</a><section id='handle_image_media'><div class='blockbody'><div id='shm_post_media' data-handler='handle_image' data-mime='image/jpeg' data-source='https://x.com/a/status/1' data-tags='Domina Overlook Poorlighting'><img id='main_image' class='shm-main-image' alt='main image' src='https://r34i.paheal-cdn.net/f4/de/f4de2e0d30ea14c76aa4e6b0a96976db' data-width='675' data-height='1200' data-mime='image/jpeg' /></div></div></section><input type='hidden' name='image_id' value='7538170' /><tr data-row='Info'><th width='50px'>Info</th><td>675x1200 // 102KB // jpg</td></tr>";
+        let p = parse_shimmie_view(r, view).unwrap();
+        assert_eq!(p.id, "7538170");
+        assert_eq!(p.tags, vec!["domina", "overlook", "poorlighting"]);
+        assert_eq!(p.md5.as_deref(), Some("f4de2e0d30ea14c76aa4e6b0a96976db"));
+        assert_eq!(p.file_url.as_deref(), Some("https://r34i.paheal-cdn.net/f4/de/f4de2e0d30ea14c76aa4e6b0a96976db#.jpg"));
+        assert_eq!(p.width, Some(675));
+        assert_eq!(p.height, Some(1200));
+    }
+
+    #[test]
     fn shimmie_pages() {
         let r = b("rule34hentai");
         let list = r#"<a href='/post/view/719698' class='thumb shm-thumb shm-thumb-link ' data-tags='3d animated the_witcher_3:_wild_hunt' data-height='720' data-width='1280' data-mime='video/mp4' data-post-id='719698'><img id='thumb_719698' title='x' height='118' width='210' src='/_thumbs/91698a0961a9dd80e82d03e9e1d570fe/thumb.jpg?rtv=1'></a>"#;
@@ -4424,6 +4751,7 @@ mod tests {
             sample_url: None,
             hidden: None,
             created: None,
+            file_type: None,
         };
         assert_eq!(parse_queue_post_id(&queue_post_id(&p)), Some((x, "4242".to_string())));
         assert_eq!(parse_queue_post_id("12345"), None);
@@ -4505,6 +4833,7 @@ mod tests {
                 sample_url: None,
                 hidden: None,
                 created: None,
+                file_type: None,
             },
             downloaded: false,
             library_id: None,
@@ -4989,3 +5318,15 @@ impl Core {
     }
 }
 
+
+/// A file URL's extension: its name's, else one carried in the fragment
+/// ("#.jpg", for files named without one, as on paheal).
+pub fn url_ext(url: &str) -> Option<String> {
+    let of = |n: &str| {
+        n.rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .filter(|e| !e.is_empty() && e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+    };
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    of(path.rsplit('/').next().unwrap_or("")).or_else(|| url.split_once('#').and_then(|(_, f)| of(f)))
+}

@@ -156,7 +156,7 @@
       }
     },
     "rule34xyz": {
-      "about": "rule34.xyz: POST /api/v2/post/search/root {includeTags, Skip, take, cursor}; GET /api/v2/post/{id} has the tags ({value, type}) and sources. No hashes, and the files are its own encodes ({cdn}/posts/{id/1000}/{id}/{id}.mov.mp4 or .pic.jpg), so files are never found by MD5.",
+      "about": "rule34.xyz: POST /api/v2/post/search/root {skip, take, countTotal, checkHasMore, filterAi, sortBy, includeTags} (camelCase since late 2026); GET /api/v2/post/{id} has the tags ({value, type}) and sources. No hashes, and the files are its own encodes ({cdn}/posts/{id/1000}/{id}/{id}.mov.mp4 or .pic.jpg), so files are never found by MD5.",
       "searchUrl": "https://{host}/{tags}",
       "postUrl": "https://{host}/post/{id}",
       "postPath": "^/post/(\\d+)",
@@ -365,6 +365,19 @@
       "host": "rule34hentai.net",
       "paceMs": 2000,
       "keyHelp": "Log in to see posts that need an account, such as rating:explicit. Only the session is kept, not the password."
+    },
+    {
+      "key": "paheal",
+      "label": "Rule34.paheal.net",
+      "family": "shimmie",
+      "host": "rule34.paheal.net",
+      "mediaHosts": [
+        "paheal-cdn.net",
+        "paheal.net"
+      ],
+      "paceMs": 2000,
+      "smallThumbs": true,
+      "keyHelp": "Log in to search as your account. Only the session is kept, not the password."
     },
     {
       "key": "rule34us",
