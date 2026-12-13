@@ -93,8 +93,8 @@ export function DownloadsPage() {
     <div className="page downloads-page">
       <header className="page-head">
         <div className="dl-hero">
-          <SpeedGraph history={net?.history ?? []} className="dl-hero-graph" />
           <div className="dl-hero-top">
+            <SpeedGraph history={net?.history ?? []} className="dl-hero-graph" />
             <h1>Downloads</h1>
             <div className="dl-hero-stats">
               <div>
@@ -111,7 +111,7 @@ export function DownloadsPage() {
               </div>
             </div>
           </div>
-          <div className="row gap wrap">
+          <div className="row gap wrap dl-hero-bar">
             <button className={`btn ${paused ? "primary" : ""}`} onClick={() => togglePause.mutate()}>
               {paused ? "▶ Resume all" : "❚❚ Pause all"}
             </button>

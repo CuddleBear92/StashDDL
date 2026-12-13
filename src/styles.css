@@ -406,7 +406,8 @@ button.status-line:hover { background: var(--bg-3); }
 .status-line > .ellipsis { flex: 1 1 0; min-width: 0; }
 .status-top { overflow: hidden; background: var(--bg-3); }
 .status-top > :not(.status-graph) { position: relative; }
-.status-graph { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.status-graph { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 70%; pointer-events: none; opacity: .7; }
+.status-top { text-shadow: 0 1px 4px rgba(0,0,0,.9); }
 .status-top .fold-arrow { font-size: 10px; color: var(--muted); }
 .status-rate { font-variant-numeric: tabular-nums; font-weight: 600; }
 .status-count { flex: none; font-variant-numeric: tabular-nums; }
@@ -418,20 +419,21 @@ button.status-line:hover { background: var(--bg-3); }
 .status-top .fold-arrow { transition: transform .15s; }
 .status-top .fold-arrow.folded { transform: rotate(-90deg); }
 .speed-graph { display: block; }
-/* Downloads page: the live speed graph behind the top panel. */
-.dl-hero {
-  position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; min-height: 130px;
-  border: 1px solid var(--line); border-radius: 10px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 6%, var(--bg-2)), var(--bg-2));
+/* Downloads page: the live speed graph behind the title and speeds, the
+   buttons on a plain strip under it. */
+.dl-hero { overflow: hidden; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); }
+.dl-hero-top {
+  position: relative; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;
+  min-height: 110px; padding: 14px 16px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 7%, var(--bg-2)), var(--bg-2));
 }
-.dl-hero > :not(.dl-hero-graph) { position: relative; }
-.dl-hero-graph { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 75%; pointer-events: none; }
-.dl-hero h1 { margin: 0; }
-.dl-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.dl-hero-top > :not(.dl-hero-graph) { position: relative; }
+.dl-hero-graph { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 72%; pointer-events: none; }
+.dl-hero h1 { margin: 0; text-shadow: 0 1px 8px rgba(0,0,0,.7); }
 .dl-hero-stats { display: flex; gap: 22px; text-align: right; }
 .dl-hero-stats span { display: block; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-.dl-hero-stats b { font-size: 18px; font-variant-numeric: tabular-nums; text-shadow: 0 1px 6px rgba(0,0,0,.6); }
-.dl-hero .row > .muted { text-shadow: 0 1px 4px rgba(0,0,0,.8); }
+.dl-hero-stats b { font-size: 18px; font-variant-numeric: tabular-nums; text-shadow: 0 1px 8px rgba(0,0,0,.8); }
+.dl-hero-bar { padding: 10px 16px; border-top: 1px solid var(--line); background: var(--bg-2); align-items: center; }
 .update-banner {
   margin-top: 12px; background: var(--bg-3); border: 1px solid var(--accent); border-radius: 8px; padding: 10px;
   display: flex; flex-direction: column; gap: 8px;

@@ -47,7 +47,9 @@ export function SpeedGraph({ history, className, faint }: { history: number[]; c
       // while it scrolls.
       const slots = 60;
       const step = w / (slots - 1);
-      const shown = values.slice(-(slots + 1));
+      // Averaged over a few seconds: downloads come in bursts, and the
+      // raw second-by-second readings make a comb of spikes.
+      const shown = smooth(values).slice(-(slots + 1));
       const top = Math.max(1, ...shown) * 1.2;
       scale = scale === 0 ? top : scale + (top - scale) * 0.08;
       const p = Math.min(1, (now - at) / 1000);
@@ -111,6 +113,22 @@ export function SpeedGraph({ history, className, faint }: { history: number[]; c
   }, [faint]);
 
   return <canvas ref={canvas} className={`speed-graph${className ? ` ${className}` : ""}`} aria-hidden />;
+}
+
+/** Each sample averaged with the ones around it (weighted to itself). */
+function smooth(v: number[]): number[] {
+  const w = [1, 2, 3, 2, 1];
+  return v.map((_, i) => {
+    let sum = 0;
+    let n = 0;
+    for (let k = -2; k <= 2; k++) {
+      const x = v[i + k];
+      if (x == null) continue;
+      sum += x * w[k + 2];
+      n += w[k + 2];
+    }
+    return sum / n;
+  });
 }
 
 /** A CSS colour (hex) with an alpha. */
