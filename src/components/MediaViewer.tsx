@@ -1,5 +1,5 @@
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FileBooruTags } from "./BooruTags";
 import { useQuery } from "@tanstack/react-query";
@@ -257,10 +257,46 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   // A video that announces itself but never sends anything (cum.st has
   // files stored empty) shows no error: give it a while to start.
   const [started, setStarted] = useState<string | null>(null);
-  // Switching to the other version of a file (V): the new video starts at
-  // the time (and play/pause) the old one was at.
+  // Save playback before a stream unmounts. Only carry it to a local copy
+  // of the same item, not to a video reached by navigating the viewer.
   const video = useRef<HTMLVideoElement>(null);
-  const carry = useRef<{ time: number; paused: boolean } | null>(null);
+  type Playback = { time: number; paused: boolean };
+  const carry = useRef<(Playback & { src?: string }) | null>(null);
+  const detachedStream = useRef<(Playback & { key: string; src: string }) | null>(null);
+  const itemKey = f?.details
+    ? JSON.stringify([index, f.details.post.site, f.details.post.service, f.details.post.creatorId, f.details.post.postId, f.details.file.file.url])
+    : f?.booru ? JSON.stringify([index, f.booru.url, f.booru.postId]) : null;
+  const local = f?.localId != null;
+  const attachVideo = useCallback((v: HTMLVideoElement | null) => {
+    if (!v || !src) return;
+    video.current = v;
+    const old = detachedStream.current;
+    detachedStream.current = null;
+    if (carry.current?.src && carry.current.src !== src) carry.current = null;
+    if (local && itemKey && old?.key === itemKey && old.src !== src) {
+      carry.current = { time: old.time, paused: old.paused, src };
+    }
+    return () => {
+      video.current = null;
+      if (!local && itemKey && v.readyState >= 1 && Number.isFinite(v.currentTime)) {
+        detachedStream.current = { key: itemKey, src, time: v.currentTime, paused: v.paused };
+      }
+    };
+  }, [itemKey, local, src]);
+  const restorePlayback = (v: HTMLVideoElement, url: string) => {
+    const c = carry.current;
+    if (v !== video.current || !c || (c.src && c.src !== url)) return;
+    carry.current = null;
+    v.currentTime = Math.min(c.time, Number.isFinite(v.duration) ? v.duration : c.time);
+    if (c.paused) v.pause();
+    else v.play().catch(() => {});
+  };
+  useLayoutEffect(() => {
+    if (!video.current) {
+      detachedStream.current = null;
+      if (carry.current?.src) carry.current = null;
+    }
+  }, [src, f?.kind]);
   // Versions already shown stay loaded (hidden, paused) while this file is
   // open, so flipping back is instant. Nothing is loaded before the first
   // flip.
@@ -279,14 +315,9 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   // carry the time over here.
   useEffect(() => {
     const v = video.current;
-    const c = carry.current;
     if (!v || !src || v.readyState < 1) return;
     setStarted(src);
-    if (!c) return;
-    carry.current = null;
-    v.currentTime = c.time;
-    if (c.paused) v.pause();
-    else v.play().catch(() => {});
+    restorePlayback(v, src);
   }, [src]);
   useEffect(() => {
     if (f?.kind !== "video" || !src || f.localId != null || started === src || failed[src]) return;
@@ -455,20 +486,14 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
             ) : (
             <video
               key={src}
-              ref={video}
+              ref={attachVideo}
               src={remote(src)}
               controls
               autoPlay
               loop
               onLoadedMetadata={(e) => {
                 setStarted(src);
-                // The other version of a file picks up where this one was.
-                const c = carry.current;
-                if (c) {
-                  carry.current = null;
-                  e.currentTarget.currentTime = c.time;
-                  if (c.paused) e.currentTarget.pause();
-                }
+                restorePlayback(e.currentTarget, src);
               }}
               onError={() => fail(src)}
               controlsList="nofullscreen"
