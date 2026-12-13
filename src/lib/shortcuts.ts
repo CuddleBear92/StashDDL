@@ -3,8 +3,9 @@ import { api } from "./api";
 
 /**
  * Keyboard and mouse-wheel shortcuts. A binding is a string such as "F",
- * "Ctrl+Shift+D", "ArrowRight", "Wheel" or "Ctrl+Wheel"; "" turns an action
- * off. Settings keep only the ones changed from these defaults.
+ * "Ctrl+Shift+D", "ArrowRight", "Wheel" or "Ctrl+Wheel"; an action can have
+ * several, joined by " | " ("F | F11"); "" turns an action off. Settings
+ * keep only the ones changed from these defaults.
  */
 export interface ShortcutDef {
   id: string;
@@ -89,9 +90,26 @@ export function wheelBinding(e: WheelEvent | React.WheelEvent): string {
   return [...mods(e), "Wheel"].join("+");
 }
 
-/** Whether a key press is the action's binding. */
+/** Between an action's bindings (keys never contain spaces). */
+export const ALT_SEP = " | ";
+/** An action's bindings, one each. */
+export function bindingList(binding: string | undefined): string[] {
+  return (binding ?? "").split(ALT_SEP).filter(Boolean);
+}
+/** An action's bindings joined into what settings keep. */
+export function joinBindings(list: string[]): string {
+  return [...new Set(list.filter(Boolean))].join(ALT_SEP);
+}
+
+/** Whether a key press is one of the action's bindings. */
 export function isKey(e: KeyboardEvent, binding: string | undefined): boolean {
-  return !!binding && keyBinding(e) === binding;
+  const b = keyBinding(e);
+  return !!b && bindingList(binding).includes(b);
+}
+
+/** Whether a wheel binding ("Ctrl+Wheel") is one of the action's. */
+export function isWheel(wheel: string, binding: string | undefined): boolean {
+  return bindingList(binding).includes(wheel);
 }
 
 /** Whether a key press happened in a text field (shortcuts leave those alone). */
@@ -100,9 +118,14 @@ export function inTextField(e: Event): boolean {
   return !!t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 }
 
-/** "ArrowRight" → "→", "Ctrl+Wheel" → "Ctrl + Wheel". */
+/** "ArrowRight" → "→", "Ctrl+Wheel" → "Ctrl + Wheel"; several: "F or F11". */
 export function showBinding(b: string): string {
-  if (!b) return "Off";
+  const list = bindingList(b);
+  if (!list.length) return "Off";
+  return list.map(showOne).join(" or ");
+}
+
+function showOne(b: string): string {
   const pretty: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc", Delete: "Del", Plus: "+", Minus: "−" };
   return b
     .split("+")

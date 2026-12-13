@@ -16,7 +16,7 @@ import { holdLoopVideos } from "./LoopVideo";
 import { PdfView, type PdfMode } from "./PdfView";
 import { FileDetailRows, LibraryFileRows, detailsFor, useFileDetails, type BooruFileInfo, type DetailsFile, type PostKey } from "./FileDetails";
 import { usePersistent } from "../lib/usePersistent";
-import { inTextField, isKey, useShortcuts, wheelBinding } from "../lib/shortcuts";
+import { inTextField, isKey, isWheel, useShortcuts, wheelBinding } from "../lib/shortcuts";
 
 export interface ViewerItem {
   /** What the player loads: a media:// URL for local files, else the remote URL. */
@@ -156,14 +156,14 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
     if (!stage) return;
     const onWheel = (e: WheelEvent) => {
       const b = wheelBinding(e);
-      if (b === keys["viewer.zoom"] && f?.kind === "image") {
+      if (isWheel(b, keys["viewer.zoom"]) && f?.kind === "image") {
         e.preventDefault();
         zoomBy(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
         return;
       }
       if (e.ctrlKey) e.preventDefault();
       if (pdf && pdfMode === "scroll") return;
-      if (b !== keys["viewer.wheelNav"] || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+      if (!isWheel(b, keys["viewer.wheelNav"]) || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
       e.preventDefault();
       // One file per notch; a touchpad's many small steps add up first.
       const w = wheelState.current;

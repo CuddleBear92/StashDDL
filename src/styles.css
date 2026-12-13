@@ -985,6 +985,12 @@ video.kept-version {
 .shortcut-cell { width: 190px; }
 .shortcut-actions { width: 110px; white-space: nowrap; }
 .shortcut-actions .link + .link { margin-left: 10px; }
+.shortcut-keys { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.shortcut-chip { display: inline-flex; align-items: center; }
+.shortcut-remove { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 4px; font-size: 14px; }
+.shortcut-remove:hover { color: var(--err); }
+.shortcut-add { background: var(--bg-3); border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); cursor: pointer; padding: 2px 9px; }
+.shortcut-add:hover { color: var(--text); border-color: var(--accent); }
 .shortcut-key { font: inherit; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; min-width: 120px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); border-bottom-width: 2px; background: var(--bg-3); color: var(--text); cursor: pointer; }
 .shortcut-key:hover { border-color: var(--muted); }
 .shortcut-key.off { color: var(--muted); font-style: italic; }
