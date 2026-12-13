@@ -23,6 +23,7 @@ import {
   type SitePostRef,
   type SiteId,
 } from "../lib/api";
+import { useTauriEvent } from "../lib/events";
 import { booruFileSrc, cached, kindFromName, localSrc, relayed, thumbSrc } from "../lib/media";
 import { notify } from "./Toasts";
 import { Thumb } from "./Thumb";
@@ -865,7 +866,7 @@ export function BooruLibraryCard({
       </div>
       {viewing && b.libraryId != null && (
         <MediaViewer
-          items={[{ src: localSrc(b.libraryId), name: b.name ?? `${label(b.booru)} ${b.postId}`, kind, hashes: { libraryId: b.libraryId }, booru: { label: label(b.booru), postId: b.postId, url: b.url, fileUrl: null, md5: null, width: null, height: null, sources: [] } }]}
+          items={[{ src: localSrc(b.libraryId), name: b.name ?? `${label(b.booru)} ${b.postId}`, kind, localId: b.libraryId, hashes: { libraryId: b.libraryId }, booru: { label: label(b.booru), postId: b.postId, url: b.url, fileUrl: null, md5: null, width: null, height: null, sources: [] } }]}
           index={0}
           onIndex={() => {}}
           onClose={() => setViewing(false)}
@@ -1201,6 +1202,42 @@ export function BooruPostGrid({
         pages: d.pages.map((pg) => ({ ...pg, items: pg.items.map((x) => (same(x, p) ? { ...x, ...change } : x)) })),
       },
     );
+  // Downloads finishing (or failing) change the cards as they happen: the
+  // listed posts' state is read again from the database (not the booru).
+  const stateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshStates = () => {
+    if (stateTimer.current) return;
+    stateTimer.current = setTimeout(async () => {
+      stateTimer.current = null;
+      const d = qc.getQueryData<InfiniteData<BooruPage>>(postsKey);
+      const listed = d?.pages.flatMap((pg) => pg.items) ?? [];
+      if (!listed.length) return;
+      try {
+        const states = await api.booruStates(listed.map((p) => ({ booru: p.booru, id: p.id, md5: p.md5 })));
+        const by = new Map(states.map((x) => [`${x.booru}:${x.id}`, x]));
+        qc.setQueryData<InfiniteData<BooruPage>>(postsKey, (d) =>
+          d && {
+            ...d,
+            pages: d.pages.map((pg) => ({
+              ...pg,
+              items: pg.items.map((x) => {
+                const st = by.get(`${x.booru}:${x.id}`);
+                if (!st || (st.downloaded === x.downloaded && st.libraryId === x.libraryId && st.queued === x.queued)) return x;
+                return { ...x, downloaded: st.downloaded, libraryId: st.libraryId, queued: st.queued };
+              }),
+            })),
+          },
+        );
+      } catch {
+        // Shown as it was; the next change tries again.
+      }
+    }, 800);
+  };
+  useEffect(() => () => {
+    if (stateTimer.current) clearTimeout(stateTimer.current);
+  }, []);
+  useTauriEvent("download-status", refreshStates);
+  useTauriEvent("downloads-changed", refreshStates);
   const queueSome = useMutation({
     mutationFn: (ps: BooruListed[]) =>
       queue ? queue(ps) : api.queueBooruPosts(site!, service!, creatorId!, creatorName!, ps),
@@ -1249,6 +1286,7 @@ export function BooruPostGrid({
     const file = p.fileUrl ? fileName(p.fileUrl) : "";
     return {
       src: p.libraryId != null ? localSrc(p.libraryId) : p.fileUrl ? relayed(p.fileUrl) : booruFileSrc(p.booru, p.id),
+      localId: p.libraryId ?? undefined,
       name: file || `${label(p.booru)} ${p.id}`,
       link: { label: `${label(p.booru)} #${p.id}`, url: p.url },
       kind: file ? kindFromName(file) : p.fileType?.startsWith("video/") ? "video" : "image",

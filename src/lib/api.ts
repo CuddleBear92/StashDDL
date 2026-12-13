@@ -1897,6 +1897,8 @@ export const api = {
   exportBooruCache: (dir: string) => invoke<BooruManifest>("export_booru_cache", { dir }),
   importBooruPack: (path: string) => invoke<number>("import_booru_pack", { path }),
   booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
+  booruStates: (asks: { booru: string; id: string; md5: string | null }[]) =>
+    invoke<{ booru: string; id: string; downloaded: boolean; libraryId: number | null; queued: boolean }[]>("booru_states", { asks }),
   booruLink: (url: string) => invoke<[BooruKey, string] | null>("booru_link", { url }),
   resolveLinks: (siteId: SiteId, creatorId: string, urls: string[]) =>
     invoke<{ url: string; target: { site: SiteId; service: string; creatorId: string; postId: string } | null }[]>(

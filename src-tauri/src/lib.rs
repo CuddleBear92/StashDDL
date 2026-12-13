@@ -317,6 +317,7 @@ pub fn run() {
             commands::log_text,
             commands::file_details,
             commands::library_file_details,
+            commands::booru_states,
             commands::preview_posts,
             commands::post_boorus,
             commands::booru_lookup_post,

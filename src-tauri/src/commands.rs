@@ -1917,6 +1917,15 @@ pub async fn download_booru_pack(core: S<'_>, booru: Option<String>) -> Result<u
     core.inner().download_booru_pack(booru).await
 }
 
+/// Listed booru posts' download state, from the database (no booru asked).
+#[tauri::command]
+pub async fn booru_states(core: S<'_>, asks: Vec<crate::boorus::BooruStateAsk>) -> Result<Vec<crate::boorus::BooruState>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::boorus::booru_states(&core.db.conn()?, &asks))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
 #[tauri::command]
 pub fn booru_fill_status(core: S<'_>) -> Result<crate::booru_fill::FillStatus> {
     core.inner().booru_fill_status()

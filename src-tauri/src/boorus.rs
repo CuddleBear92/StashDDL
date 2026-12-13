@@ -3351,6 +3351,10 @@ fn list_posts(conn: &crate::db::Conn, posts: Vec<BooruPost>, tags: &TagBlacklist
         "SELECT id FROM library_files WHERE md5 = ?1 AND missing_at IS NULL AND extracted_to IS NULL
          ORDER BY id LIMIT 1",
     )?;
+    // Boorus that give no MD5 (rule34.xyz): its own download, by post.
+    let mut by_post = conn.prepare_cached(
+        "SELECT id FROM library_files WHERE post_id = ?1 AND missing_at IS NULL AND extracted_to IS NULL ORDER BY id LIMIT 1",
+    )?;
     let mut queued = conn.prepare_cached("SELECT 1 FROM downloads WHERE post_id = ?1 AND status != 'done' LIMIT 1")?;
     let mut blocked = conn.prepare_cached("SELECT 1 FROM booru_blocked WHERE (booru = ?1 AND post_id = ?2) OR (?3 IS NOT NULL AND md5 = ?3)
              UNION ALL SELECT 1 FROM blocked_files WHERE ?3 IS NOT NULL AND md5 = ?3 COLLATE NOCASE LIMIT 1")?;
@@ -3360,7 +3364,8 @@ fn list_posts(conn: &crate::db::Conn, posts: Vec<BooruPost>, tags: &TagBlacklist
             let library_id: Option<i64> = p
                 .md5
                 .as_ref()
-                .and_then(|m| have.query_row([m.to_ascii_lowercase()], |r| r.get(0)).ok());
+                .and_then(|m| have.query_row([m.to_ascii_lowercase()], |r| r.get(0)).ok())
+                .or_else(|| by_post.query_row([queue_post_id(&p)], |r| r.get(0)).ok());
             BooruListed {
                 downloaded: library_id.is_some(),
                 library_id,
@@ -3373,6 +3378,53 @@ fn list_posts(conn: &crate::db::Conn, posts: Vec<BooruPost>, tags: &TagBlacklist
             }
         })
         .collect())
+}
+
+/// One listed post's download state, read again from the database alone
+/// (the cards follow downloads as they finish without asking the booru).
+#[derive(Debug, Clone, Deserialize)]
+pub struct BooruStateAsk {
+    pub booru: String,
+    pub id: String,
+    pub md5: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooruState {
+    pub booru: String,
+    pub id: String,
+    pub downloaded: bool,
+    pub library_id: Option<i64>,
+    pub queued: bool,
+}
+
+pub fn booru_states(conn: &crate::db::Conn, asks: &[BooruStateAsk]) -> Result<Vec<BooruState>> {
+    let mut by_md5 = conn.prepare_cached(
+        "SELECT id FROM library_files WHERE md5 = ?1 AND missing_at IS NULL AND extracted_to IS NULL
+         ORDER BY id LIMIT 1",
+    )?;
+    let mut by_post = conn.prepare_cached(
+        "SELECT id FROM library_files WHERE post_id = ?1 AND missing_at IS NULL AND extracted_to IS NULL ORDER BY id LIMIT 1",
+    )?;
+    let mut queued = conn.prepare_cached("SELECT 1 FROM downloads WHERE post_id = ?1 AND status != 'done' LIMIT 1")?;
+    let mut out = Vec::with_capacity(asks.len());
+    for a in asks {
+        let qid = format!("booru-{}-{}", a.booru, a.id);
+        let library_id: Option<i64> = a
+            .md5
+            .as_ref()
+            .and_then(|m| by_md5.query_row([m.to_ascii_lowercase()], |r| r.get(0)).ok())
+            .or_else(|| by_post.query_row([&qid], |r| r.get(0)).ok());
+        out.push(BooruState {
+            booru: a.booru.clone(),
+            id: a.id.clone(),
+            downloaded: library_id.is_some(),
+            library_id,
+            queued: queued.exists([&qid]).unwrap_or(false),
+        });
+    }
+    Ok(out)
 }
 
 /// A booru download's queue post id → (booru, post id).

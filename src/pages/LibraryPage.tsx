@@ -117,6 +117,7 @@ export function LibraryPage() {
     const b = lp.booru;
     return {
       src: localSrc(b.libraryId!),
+      localId: b.libraryId!,
       name: b.name ?? `${boorus.label(b.booru)} ${b.postId}`,
       link: { label: `${boorus.label(b.booru)} #${b.postId}`, url: b.url },
       kind: b.name ? kindFromName(b.name) : "image",
