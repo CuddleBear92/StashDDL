@@ -1,5 +1,3 @@
-import { useLocation, useNavigate } from "react-router-dom";
-import { canGoBack, useBackspace } from "../lib/useBackspace";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { api, isTextOnly, ref, uniquePages, type FeedCursor, type MergedPost, type Post } from "../lib/api";
@@ -34,12 +32,6 @@ export function AllCreatorsPage() {
     if (urlQ !== dq) setQ(urlQ);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlQ]);
-  // Opened from a booru tag's menu: Backspace goes back there.
-  const goBack = useNavigate();
-  const opened = useLocation().state as { back?: boolean } | null;
-  useBackspace(() => {
-    if (canGoBack() && opened?.back) goBack(-1);
-  });
   const searchBox = useRef<HTMLInputElement>(null);
   useEffect(() => searchBox.current?.focus({ preventScroll: true }), []);
 

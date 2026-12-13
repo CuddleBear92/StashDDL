@@ -4,7 +4,6 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { api, type BooruKey, type BooruListed } from "../lib/api";
 import { useUrlState } from "../lib/urlState";
 import { useLocation, useNavigate } from "react-router-dom";
-import { canGoBack, useBackspace } from "../lib/useBackspace";
 import { BooruPostGrid, canQueueBooru, toldQueued, useBoorus } from "../components/Boorus";
 import { notify } from "../components/Toasts";
 import { TagInput } from "../components/TagInput";
@@ -32,9 +31,6 @@ export function BoorusPage() {
     else next.delete("q");
     navigate(`/boorus?${next}`, { state: { back: true } });
   };
-  useBackspace(() => {
-    if (canGoBack() && (location.state as { back?: boolean } | null)?.back) navigate(-1);
-  });
   const [only, setOnly] = useUrlState("booru");
   const [text, setText] = useState(q);
   useEffect(() => setText(q), [q]);

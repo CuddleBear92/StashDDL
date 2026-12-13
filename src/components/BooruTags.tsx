@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type BooruPost } from "../lib/api";
 import { notify } from "./Toasts";
+import { creatorRoute, tagKey, useTagCreators } from "../lib/tagCreators";
 
 /** A tag's namespace for its colour. */
 function tagKind(t: string) {
@@ -52,6 +53,8 @@ function TagChips({ tags, title }: { tags: string[]; title?: (t: string) => stri
   const navigate = useNavigate();
   const location = useLocation();
   const [menu, setMenu] = useState<{ tag: string; x: number; y: number } | null>(null);
+  // Tags that are a mirror-site creator's artist tag: ✓ when followed.
+  const creators = useTagCreators();
   const params = new URLSearchParams(location.search);
   const onBoorus = location.pathname === "/boorus";
   const current = onBoorus ? (params.get("q") ?? "").trim() : "";
@@ -78,13 +81,21 @@ function TagChips({ tags, title }: { tags: string[]; title?: (t: string) => stri
   const terms = current.split(/\s+/).filter(Boolean);
   return (
     <>
-      {tags.map((t) => (
+      {tags.map((t) => {
+        const who = creators.get(tagKey(t));
+        return (
         <span
           key={t}
           role="button"
           tabIndex={0}
-          className={`booru-tag clickable ns-${tagKind(t) || "none"}`}
-          title={[title?.(t), "Click: search the boorus for it · right-click: more"].filter(Boolean).join("\n")}
+          className={`booru-tag clickable ns-${tagKind(t) || "none"}${who ? (who.followed ? " followed" : " known") : ""}`}
+          title={[
+            title?.(t),
+            who && (who.followed ? `You follow ${who.name}` : `${who.name} on the mirror sites (not followed)`),
+            "Click: search the boorus for it · right-click: more",
+          ]
+            .filter(Boolean)
+            .join("\n")}
           onClick={(e) => {
             e.stopPropagation();
             searchBoorus(tagForSearch(t));
@@ -95,9 +106,11 @@ function TagChips({ tags, title }: { tags: string[]; title?: (t: string) => stri
             setMenu({ tag: t, x: e.clientX, y: e.clientY });
           }}
         >
+          {who?.followed && <span className="tag-followed">✓ </span>}
           {t}
         </span>
-      ))}
+        );
+      })}
       {menu &&
         createPortal(
           (() => {
@@ -118,6 +131,17 @@ function TagChips({ tags, title }: { tags: string[]; title?: (t: string) => stri
                   <button onClick={() => (setMenu(null), searchBoorus(without.join(" ")))}>Remove from this search</button>
                 )}
                 <hr />
+                {(() => {
+                  const who = creators.get(tagKey(menu.tag));
+                  return (
+                    who && (
+                      <button onClick={() => (setMenu(null), navigate(creatorRoute(who)))}>
+                        Open creator: {who.name}
+                        {who.followed ? " ✓" : ""}
+                      </button>
+                    )
+                  );
+                })()}
                 <button onClick={() => (setMenu(null), navigate(`/browse/all?q=${encodeURIComponent(tagAsName(menu.tag))}`, { state: { back: true } }))}>
                   Search the mirror sites for “{tagAsName(menu.tag)}”
                 </button>

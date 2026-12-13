@@ -29,6 +29,8 @@ import { notify } from "./Toasts";
 import { Thumb } from "./Thumb";
 import { BooruPostTags, BooruTagListEditor } from "./BooruTags";
 import { InfiniteSentinel } from "./InfiniteSentinel";
+import { usePersistent } from "../lib/usePersistent";
+import { postCreator, useTagCreators } from "../lib/tagCreators";
 import { BooruOrgDialog } from "./BooruOrgDialog";
 import { BooruShare } from "./BooruShare";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
@@ -1272,13 +1274,31 @@ export function BooruPostGrid({
   });
   // Each file once (a later page can repeat a post, or the same file).
   const seen = new Set<string>();
-  const items: BooruListed[] = [];
+  const listed: BooruListed[] = [];
   for (const p of posts.data?.pages.flatMap((pg) => pg.items) ?? []) {
     const keys = [`${p.booru}:${p.id}`, ...(p.md5 ? [p.md5.toLowerCase()] : [])];
     if (keys.some((k) => seen.has(k))) continue;
     keys.forEach((k) => seen.add(k));
-    items.push(p);
+    listed.push(p);
   }
+  // Searches (not a creator's own booru tab) can be narrowed to, or away
+  // from, the creators you follow (by their artist tags), and hide what's
+  // downloaded.
+  const filtering = !creatorId;
+  const creators = useTagCreators();
+  const [followFilter, setFollowFilter] = usePersistent<"all" | "only" | "hide">("booru-follow-filter", "all");
+  const [hideDownloaded, setHideDownloaded] = usePersistent("booru-hide-downloaded", false);
+  const followedBy = (p: BooruListed) => {
+    const c = postCreator(p.tags, creators);
+    return c?.followed ? c : undefined;
+  };
+  const items = !filtering
+    ? listed
+    : listed.filter((p) => {
+        if (hideDownloaded && p.downloaded) return false;
+        if (followFilter === "all") return true;
+        return !!followedBy(p) === (followFilter === "only");
+      });
   // The viewer shows the posts whose file is downloaded (from disk) or
   // that the booru lets us see.
   const viewable = items.filter((p) => p.libraryId != null || p.fileUrl || fetchedApart(p));
@@ -1353,8 +1373,35 @@ export function BooruPostGrid({
           <span className="muted small">Ctrl-click picks posts · Shift-click picks a run · right-click for more</span>
         </div>
       )}
+      {filtering && listed.length > 0 && (
+        <div className="booru-filters small">
+          <label className="check" title="Only posts tagged with the artist tag of a creator you follow on the mirror sites">
+            <input type="radio" checked={followFilter === "only"} onChange={() => setFollowFilter("only")} onClick={() => followFilter === "only" && setFollowFilter("all")} />
+            Only my creators
+          </label>
+          <label className="check" title="Hide posts tagged with the artist tag of a creator you follow on the mirror sites">
+            <input type="radio" checked={followFilter === "hide"} onChange={() => setFollowFilter("hide")} onClick={() => followFilter === "hide" && setFollowFilter("all")} />
+            Hide followed creators
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={hideDownloaded} onChange={(e) => setHideDownloaded(e.target.checked)} />
+            Hide downloaded
+          </label>
+          {followFilter !== "all" && (
+            <button className="link small" onClick={() => setFollowFilter("all")}>
+              show all
+            </button>
+          )}
+          {items.length < listed.length && (
+            <span className="muted">
+              {items.length.toLocaleString()} of {listed.length.toLocaleString()} loaded posts shown
+            </span>
+          )}
+        </div>
+      )}
       <div className="grid posts">
         {items.map((p, i) => {
+          const mine = filtering ? followedBy(p) : undefined;
           const at = viewable.indexOf(p);
           const video = p.fileUrl ? kindFromName(fileName(p.fileUrl)) === "video" : !!p.fileType?.startsWith("video/");
           return (
@@ -1398,6 +1445,11 @@ export function BooruPostGrid({
                     </span>
                   )}
                   {video && <span className="badge">▶ Video</span>}
+                  {mine && (
+                    <span className="badge creator-followed" title={`You follow ${mine.name}`}>
+                      ✓ {mine.name}
+                    </span>
+                  )}
                   {/* rule34.us lists leave the file out (it's read from the post page): not hidden. */}
                   {!p.fileUrl && (p.hidden || (!PAGE_FILE_BOORUS.has(p.booru) && !p.fileType)) && (
                     <span className={`badge${p.hidden === "banned" || p.hidden === "deleted" ? " gone" : p.hidden === "pending" ? " pending" : ""}`}>
@@ -1457,7 +1509,8 @@ export function BooruPostGrid({
           );
         })}
       </div>
-      {posts.isSuccess && items.length === 0 && <div className="muted pad">No posts.</div>}
+      {posts.isSuccess && listed.length === 0 && <div className="muted pad">No posts.</div>}
+      {posts.isSuccess && listed.length > 0 && items.length === 0 && <div className="muted pad">None of the loaded posts match these filters.</div>}
       <InfiniteSentinel
         onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage()}
         disabled={!posts.hasNextPage}

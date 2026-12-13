@@ -30,6 +30,7 @@ import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { AllSitesIcon, SiteDot } from "./components/CreatorSites";
 import { usePersistent } from "./lib/usePersistent";
 import { place, reopen } from "./lib/nav";
+import { canGoBack, useBackspace } from "./lib/useBackspace";
 import { useSuggestionCount } from "./components/VersionSuggestionsView";
 
 /** Follows stashddl:// links (link files in download folders) into the app. */
@@ -49,6 +50,15 @@ function LinkOpener() {
   useTauriEvent<string>("open-route", (r) => {
     api.takePendingRoute().catch(() => {});
     go(r);
+  });
+  return null;
+}
+
+/** Backspace goes back a page; pages showing a viewer or overlay close that first. */
+function BackKey() {
+  const navigate = useNavigate();
+  useBackspace(() => {
+    if (canGoBack()) navigate(-1);
   });
   return null;
 }
@@ -141,6 +151,7 @@ export function App() {
           <Sidebar />
           <LinkOpener />
           <ClipboardLinks />
+          <BackKey />
           <ScrollRestorer />
           <main className="content" key={dateFormat}>
             <PageErrorBoundary>

@@ -3399,6 +3399,57 @@ pub struct BooruState {
     pub queued: bool,
 }
 
+/// A mirror-site creator whose artist tag on a booru is known
+/// (booru_creators), so booru tags can point at the creator.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagCreator {
+    pub booru: String,
+    /// The booru search, lowercase (an artist tag).
+    pub search: String,
+    pub site: String,
+    pub service: String,
+    pub creator_id: String,
+    pub name: String,
+    pub followed: bool,
+}
+
+/// Every creator with a known booru search; a followed creator wins a tag
+/// shared by several, else the oldest.
+pub fn tag_creators(conn: &crate::db::Conn) -> Result<Vec<TagCreator>> {
+    let mut st = conn.prepare(
+        "SELECT booru, search, COALESCE(fsite, csite), service, creator_id,
+                COALESCE(cname, fname, creator_id), fsite IS NOT NULL
+         FROM (SELECT bc.booru, lower(bc.search) AS search, bc.service, bc.creator_id,
+                 (SELECT site FROM subscriptions s WHERE s.service = bc.service AND s.creator_id = bc.creator_id LIMIT 1) AS fsite,
+                 (SELECT name FROM subscriptions s WHERE s.service = bc.service AND s.creator_id = bc.creator_id LIMIT 1) AS fname,
+                 c.site AS csite, COALESCE(NULLIF(c.display_name, ''), c.name) AS cname, c.rowid AS crow
+               FROM booru_creators bc
+               LEFT JOIN creators c ON c.rowid = (SELECT rowid FROM creators WHERE service = bc.service AND id = bc.creator_id ORDER BY rowid LIMIT 1)
+               WHERE bc.search IS NOT NULL AND bc.search != '')
+         ORDER BY fsite IS NULL, crow",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok(TagCreator {
+            booru: r.get(0)?,
+            search: r.get(1)?,
+            site: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            service: r.get(3)?,
+            creator_id: r.get(4)?,
+            name: r.get(5)?,
+            followed: r.get(6)?,
+        })
+    })?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for t in rows.flatten() {
+        if !t.site.is_empty() && seen.insert((t.booru.clone(), t.search.clone())) {
+            out.push(t);
+        }
+    }
+    Ok(out)
+}
+
 pub fn booru_states(conn: &crate::db::Conn, asks: &[BooruStateAsk]) -> Result<Vec<BooruState>> {
     let mut by_md5 = conn.prepare_cached(
         "SELECT id FROM library_files WHERE md5 = ?1 AND missing_at IS NULL AND extracted_to IS NULL

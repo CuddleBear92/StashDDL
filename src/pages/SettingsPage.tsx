@@ -148,6 +148,20 @@ function filterSettings(pane: HTMLElement, query: string): Partial<Record<Tab, n
   return hits;
 }
 
+/** Deep equality of JSON values; object key order doesn't matter. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  const keys = new Set([...Object.keys(ao), ...Object.keys(bo)]);
+  for (const k of keys) {
+    if (!sameValue(ao[k], bo[k])) return false;
+  }
+  return true;
+}
+
 export function SettingsPage() {
   const qc = useQueryClient();
   const sites = useSites();
@@ -189,8 +203,32 @@ export function SettingsPage() {
     }
     document.querySelector("main.content")?.scrollTo({ top: 0 });
   };
+  // The settings the form was last in step with. Settings changed elsewhere
+  // (the pause button, the update toggle, another card) are taken into the
+  // form unless that part was edited here, so they neither show as unsaved
+  // changes nor get overwritten by a save.
+  const base = useRef<Settings | null>(null);
   useEffect(() => {
-    if (saved.data && !s) setS(saved.data);
+    const fresh = saved.data;
+    if (!fresh) return;
+    if (!s) {
+      base.current = fresh;
+      setS(fresh);
+      return;
+    }
+    const was = base.current;
+    if (!was || was === fresh) return;
+    base.current = fresh;
+    setS((cur) => {
+      if (!cur) return fresh;
+      const next = { ...cur } as Record<string, unknown>;
+      const f = fresh as unknown as Record<string, unknown>;
+      const w = was as unknown as Record<string, unknown>;
+      for (const k of Object.keys(f)) {
+        if (sameValue(next[k], w[k])) next[k] = f[k];
+      }
+      return next as unknown as Settings;
+    });
   }, [saved.data, s]);
 
   const save = useMutation({
@@ -206,6 +244,7 @@ export function SettingsPage() {
       qc.invalidateQueries({ queryKey: ["update"] });
       qc.invalidateQueries({ queryKey: ["buildStatus"] });
       qc.invalidateQueries({ queryKey: ["changelog"] });
+      base.current = v;
       setS(v);
       notify("Settings saved");
     },
@@ -304,7 +343,7 @@ export function SettingsPage() {
   };
 
   if (!s) return <div className="page muted">Loading…</div>;
-  const dirty = !!saved.data && JSON.stringify(s) !== JSON.stringify(saved.data);
+  const dirty = !!saved.data && !sameValue(s, saved.data);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
   const sep = s.downloadRoot.includes("\\") ? "\\" : "/";
   const preview = [
