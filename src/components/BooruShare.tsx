@@ -6,7 +6,7 @@ import { notify } from "./Toasts";
 
 /**
  * Settings → Boorus: the shared booru cache. Someone who filled their cache
- * exports it (a pack per booru and one of every booru, with a manifest) to
+ * exports it (one set of files for both per-booru and all-booru downloads) to
  * the repository's booru-cache folder; everyone else downloads the packs
  * here instead of paging through the boorus themselves.
  */
@@ -32,15 +32,18 @@ export function BooruShare() {
     onSuccess: (m) => {
       if (!m) return;
       const all = m.packs.find((p) => p.booru == null);
-      const bytes = m.packs.flatMap((p) => p.files).reduce((a, f) => a + f.bytes, 0);
-      notify(`Exported ${all?.posts.toLocaleString() ?? 0} posts in ${m.packs.length} packs (${formatBytes(bytes)} in all)`);
+      const bytes = all?.files.reduce((a, f) => a + f.bytes, 0) ?? 0;
+      const files = all?.files.length ?? 0;
+      notify(`Exported ${all?.posts.toLocaleString() ?? 0} posts in ${files} file${files === 1 ? "" : "s"} (${formatBytes(bytes)} total)`);
     },
     onError: (e) => notify(String(e), "err"),
   });
   const s = st.data;
   const m = s?.manifest;
   const size = (p: BooruPackInfo) => p.files.reduce((a, f) => a + f.bytes, 0);
-  const have = (p: BooruPackInfo) => p.files.every((f) => s?.installed.includes(f.file));
+  const installed = new Set(s?.installed);
+  const have = (p: BooruPackInfo) => p.files.every((f) => installed.has(f.file));
+  const remaining = (p: BooruPackInfo) => p.files.filter((f) => !installed.has(f.file)).reduce((a, f) => a + f.bytes, 0);
   const local = (p: BooruPackInfo) =>
     p.booru ? (s?.local[p.booru] ?? 0) : Object.values(s?.local ?? {}).reduce((a, n) => a + n, 0);
   const all = m?.packs.find((p) => p.booru == null);
@@ -66,7 +69,7 @@ export function BooruShare() {
                 : "You have about as many already."}{" "}
             {!have(all) && (
               <button className="btn small" disabled={dl.isPending} onClick={() => dl.mutate(null)}>
-                {dl.isPending && dl.variables == null ? "Adding…" : `Add every booru (${formatBytes(size(all))})`}
+                {dl.isPending && dl.variables == null ? "Adding…" : `Add every booru (${formatBytes(remaining(all))})`}
               </button>
             )}
           </div>
@@ -105,7 +108,7 @@ export function BooruShare() {
         <button
           className="btn small"
           disabled={exp.isPending}
-          title="Writes manifest.json, all.7z and a pack per booru into a folder (the repository's booru-cache folder to publish them). The same file names every time, so they replace the last export."
+          title="Writes manifest-v2.json and cache files. Pick the same folder on later exports to reuse unchanged files. Older packs are left alone."
           onClick={() => exp.mutate()}
         >
           {exp.isPending ? "Exporting…" : "Export for sharing…"}

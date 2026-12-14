@@ -8602,8 +8602,11 @@ mod user_db_timing {
         }
         // Importing its own export adds nothing.
         let t = std::time::Instant::now();
-        assert_eq!(core.import_booru_pack(&out.join("all.7z")).unwrap(), 0);
-        println!("import all.7z: {:?}", t.elapsed());
+        let all = m.packs.iter().find(|p| p.booru.is_none()).unwrap();
+        for f in &all.files {
+            assert_eq!(core.import_booru_pack(&out.join(&f.file)).unwrap(), 0);
+        }
+        println!("import all shards: {:?}", t.elapsed());
     }
 
     /// File rules to blacklist on a copy of a real database. Run by hand.

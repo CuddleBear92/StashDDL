@@ -1303,14 +1303,19 @@ pub struct CacheInfo {
 }
 
 #[tauri::command]
-pub fn cache_info(core: S<'_>) -> CacheInfo {
-    let posts = core.post_cache_bytes().unwrap_or((0, 0));
-    CacheInfo {
-        thumb_bytes: thumbs::size_bytes(&core.thumbs_dir),
-        thumbs_dir: core.thumbs_dir.to_string_lossy().into_owned(),
-        post_bytes: posts.0,
-        post_kept_bytes: posts.1,
-    }
+pub async fn cache_info(core: S<'_>) -> Result<CacheInfo> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let posts = core.post_cache_bytes()?;
+        Ok(CacheInfo {
+            thumb_bytes: thumbs::size_bytes(&core.thumbs_dir),
+            thumbs_dir: core.thumbs_dir.to_string_lossy().into_owned(),
+            post_bytes: posts.0,
+            post_kept_bytes: posts.1,
+        })
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
 #[tauri::command]
@@ -2067,8 +2072,11 @@ pub async fn booru_states(core: S<'_>, asks: Vec<crate::boorus::BooruStateAsk>) 
 }
 
 #[tauri::command]
-pub fn booru_fill_status(core: S<'_>) -> Result<crate::booru_fill::FillStatus> {
-    core.inner().booru_fill_status()
+pub async fn booru_fill_status(core: S<'_>) -> Result<crate::booru_fill::FillStatus> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.booru_fill_status())
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
 #[derive(Serialize)]

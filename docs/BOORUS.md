@@ -275,25 +275,26 @@ and "B" when followed there. "Booru followed" filters to those.
 
 ### Shared cache packs
 
-- `booru_share.rs`: "Export for sharing…" (Settings → Boorus → Shared booru
-  cache) writes `manifest.json`, `all.7z` and `<booru>.7z` (7z, LZMA2) into
-  a folder, meant for the repository's `booru-cache/` (ignored by the build
-  and CI workflows). On a real cache: about 53 bytes a post for `all.7z`,
-  17% less than the per-booru packs added up (shared tags). Packs split at
-  a million posts per file (GitHub's 100 MB file limit). Not exported: the
-  exporter's downloads (`sha256`), posts known only through Hydrus,
-  booru.org boards.
-- Clients read the manifest from `BASE_URL` (raw.githubusercontent, main),
-  show what's published against their own counts, and add a pack on
-  request; each file is checked against its SHA-256 and remembered
-  (`settings` key `booru_pack:<file>`), so only changed files download
-  again. Importing fills in what's missing and keeps local data; the
-  exporter's fill progress is taken where there's none locally, so the
-  local filler carries on from there.
-- Every export adds its packs to the repository's history; at millions of
-  posts that grows the clone by the packs' size each time. If that gets
-  too big, the packs can move to release assets on a fixed tag (only
-  `BASE_URL` changes).
+- **Settings → Boorus → Shared booru cache → Export for sharing** writes
+  `manifest-v2.json` and immutable `v2-<booru>-<sha256>.7z` files. Use
+  the same folder on subsequent exports: fixed post-ID ranges keep older
+  files stable, and the exporter verifies and reuses unchanged archives.
+  "Every booru" references those same files rather than storing a second
+  copy. The activity panel shows the current site and export stage.
+- Each archive keeps its own tag dictionary. Recognized MD5 filenames can
+  be reconstructed from their original host, directory pattern and
+  extension; nonmatching and signed URLs are retained as-is. Downloads'
+  SHA-256s, Hydrus-only posts and booru.org boards are not exported.
+- Publish the v2 manifest and its new files together in `booru-cache/`,
+  without replacing the v1 manifest or archives. Updated clients try v2
+  first and fall back to v1 if it hasn't been published. Keep previously
+  referenced v2 files long enough for in-flight downloads. The GitHub
+  build and CI workflows still ignore archive-only commits.
+- Import verifies each file's SHA-256 and skips files already installed.
+  Local values win; shared data only fills missing fields. Fill cursors
+  are imported only after all selected files are available, and don't
+  overwrite local progress. Removing a row from a pack does not delete a
+  cached local row.
 
 ## Planned
 

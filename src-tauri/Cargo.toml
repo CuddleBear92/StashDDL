@@ -54,6 +54,7 @@ ctr = "0.9"
 regex = "1"
 unrar = "0.5"
 zip = "9"
+flate2 = "1"
 sevenz-rust2 = { version = "0.27", features = ["deflate"] }
 fs4 = { version = "1", default-features = false, features = ["sync"] }
 md-5 = "0.11"

@@ -4930,6 +4930,7 @@ dependencies = [
  "chrono",
  "ctr",
  "env_logger",
+ "flate2",
  "fs4",
  "futures-util",
  "hex",

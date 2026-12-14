@@ -418,14 +418,31 @@ impl Db {
 
     /// Returns (body, fetched_at) for a cached response.
     pub fn cache_get(&self, key: &str) -> Result<Option<(Vec<u8>, i64)>> {
-        Ok(self
-            .conn()?
-            .prepare_cached("SELECT body, fetched_at FROM http_cache WHERE key = ?1")?
+        let packed = packed_cache_key(key);
+        let hit = self.conn()?.prepare_cached(
+            "SELECT key, body, fetched_at FROM http_cache WHERE key IN (?1, ?2)
+             ORDER BY fetched_at DESC, key = ?2 DESC LIMIT 1",
+        )?.query_row(params![key, packed], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?))
+        }).optional()?;
+        let Some((stored_key, body, fetched)) = hit else { return Ok(None) };
+        if stored_key == key {
+            return Ok(Some((body, fetched)));
+        }
+        if let Some(decoded) = decode_cache_body(body) {
+            return Ok(Some((decoded, fetched)));
+        }
+        // A damaged compressed response is just a cache miss, or the
+        // legacy copy can still be used. Do not log URLs or bodies.
+        log::warn!("could not decode a cached HTTP response");
+        Ok(self.conn()?.prepare_cached("SELECT body, fetched_at FROM http_cache WHERE key = ?1")?
             .query_row([key], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?)
     }
 
     pub fn cache_put(&self, key: &str, body: &[u8]) -> Result<()> {
+        let key = packed_cache_key(key);
+        let body = encode_cache_body(body);
         // This cache is recoverable. A successful fetch must not wait
         // behind a writer (or a full pool) just to keep a reusable copy.
         let Some(c) = self.pool.try_get() else { return Ok(()) };
@@ -480,8 +497,48 @@ impl Db {
     }
 }
 
-/// `ALTER TABLE … ADD COLUMN` (TEXT) unless the column already exists, so
-/// migrations are safe to re-run.
+fn packed_cache_key(key: &str) -> String {
+    // Old clients only look up the unprefixed key, so a downgrade won't
+    // mistake packed data for JSON or HTML. Both keys age out as before.
+    format!("packed-v1|{key}")
+}
+
+fn encode_cache_body(body: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    if body.len() >= 1024 {
+        let mut encoder = flate2::write::GzEncoder::new(vec![1], flate2::Compression::fast());
+        if encoder.write_all(body).is_ok() {
+            if let Ok(packed) = encoder.finish() {
+                if packed.len() < body.len() {
+                    return packed;
+                }
+            }
+        }
+    }
+    let mut raw = Vec::with_capacity(body.len() + 1);
+    raw.push(0);
+    raw.extend_from_slice(body);
+    raw
+}
+
+fn decode_cache_body(mut body: Vec<u8>) -> Option<Vec<u8>> {
+    use std::io::Read;
+    match body.first()? {
+        0 => {
+            body.remove(0);
+            Some(body)
+        }
+        1 => {
+            let mut decoder = flate2::read::GzDecoder::new(&body[1..]);
+            let mut out = Vec::new();
+            decoder.read_to_end(&mut out).ok()?;
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// `ALTER TABLE … ADD COLUMN` (TEXT) unless the column already exists.
 fn add_column_if_missing(conn: &Conn, table: &str, column: &str) -> Result<()> {
     add_typed_column_if_missing(conn, table, column, "TEXT")
 }
@@ -581,6 +638,41 @@ mod checkpoint_tests {
             fresh.commit().unwrap(); // Readers do not have to finish first.
             reader.commit().unwrap();
             assert_eq!(follow.query_row("SELECT value FROM cache_probe", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn http_cache_compresses_new_bodies_and_reads_legacy_entries() {
+        let path = std::env::temp_dir()
+            .join(format!("stashddl-cache-compression-{}.db", std::process::id()));
+        {
+            let db = super::Db::open(&path).unwrap();
+            let key = "kemono|0|https://example.com/fixture";
+            let legacy = br#"{"old":true}"#;
+            db.conn().unwrap().execute(
+                "INSERT INTO http_cache (key, body, fetched_at) VALUES (?1, ?2, 0)",
+                super::params![key, legacy.as_slice()],
+            ).unwrap();
+            assert_eq!(db.cache_get(key).unwrap().unwrap().0, legacy);
+            let body = br#"{"service":"fixture","avatar":"https://example.com/media","tags":["one","two"]}"#.repeat(1000);
+            db.cache_put(key, &body).unwrap();
+            let encoded: Vec<u8> = db.conn().unwrap().query_row(
+                "SELECT body FROM http_cache WHERE key = ?1",
+                [super::packed_cache_key(key)],
+                |r| r.get(0),
+            ).unwrap();
+            assert_eq!(encoded[0], 1);
+            assert!(encoded.len() < body.len() / 4);
+            assert_eq!(db.cache_get(key).unwrap().unwrap().0, body);
+            // An old client still reads valid raw data, never a payload header.
+            let old_app: Vec<u8> = db.conn().unwrap().query_row(
+                "SELECT body FROM http_cache WHERE key = ?1", [key], |r| r.get(0)
+            ).unwrap();
+            assert_eq!(old_app, legacy);
+            // A broken compressed entry can fall back to legacy data.
+            db.conn().unwrap().execute("UPDATE http_cache SET body = X'01FF' WHERE key = ?1", [super::packed_cache_key(key)]).unwrap();
+            assert_eq!(db.cache_get(key).unwrap().unwrap().0, legacy);
         }
         let _ = std::fs::remove_file(&path);
     }
