@@ -1,8 +1,10 @@
+import { LoginStatusRing, type LoginStatus } from "../components/LoginStatus";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getVersion } from "@tauri-apps/api/app";
 import { Link } from "react-router-dom";
 import stashLogo from "../../docs/images/stashddl-logo.svg";
+import stashLogoPng from "../../docs/images/stashddl-logo.png";
 import stashWordmark from "../assets/stashddl-wordmark.svg";
 import { AboutDialog } from "../components/AboutDialog";
 import { BuildActivity, useBuildActivity } from "../components/BuildTracker";
@@ -101,8 +103,9 @@ function HomeActivity({ jobs, active, bits, trackBuilds }: { jobs?: ActivityJob[
   );
 }
 
-export function HomePage() {
+export function HomePage({ signIns }: { signIns: LoginStatus[] }) {
   const about = useRef<HTMLDialogElement>(null);
+  const logo = useRef<HTMLDialogElement>(null);
   const { site } = useCurrentSite();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings }).data;
   const status = useStatusSnapshot(false).data;
@@ -117,7 +120,9 @@ export function HomePage() {
   return (
     <div className="page home-page">
       <header className="home-intro">
-        <img src={stashLogo} alt="" width="330" height="220" />
+        <button type="button" className="home-logo-button" aria-label="View full-size StashDDL logo" aria-haspopup="dialog" onClick={() => logo.current?.showModal()}>
+          <img src={stashLogo} alt="" width="330" height="220" />
+        </button>
         <div>
           <h1>Welcome to <img className="home-wordmark" src={stashWordmark} alt="StashDDL" width="1232" height="190" /></h1>
           <p className="muted">Browse, pick up your downloads, or watch what the app is doing.</p>
@@ -125,13 +130,23 @@ export function HomePage() {
             <Link className="btn primary" to={`/browse/${site}`}>Browse creators</Link>
             <Link className="btn" to="/library">Downloaded</Link>
             <Link className="btn" to="/downloads">Downloads</Link>
+            <Link className="btn ghost" to="/settings#accounts">Account settings</Link>
             <button className="btn ghost" type="button" aria-haspopup="dialog" onClick={() => about.current?.showModal()}>About</button>
           </div>
         </div>
       </header>
+      <dialog ref={logo} className="home-logo-dialog" aria-label="StashDDL logo" onClick={(e) => {
+        if (e.target === e.currentTarget) e.currentTarget.close();
+      }}>
+        <button type="button" className="icon-btn" aria-label="Close logo viewer" onClick={() => logo.current?.close()}>×</button>
+        <img src={stashLogoPng} width="1535" height="1024" loading="lazy" alt="StashDDL mascot and wordmark" />
+      </dialog>
       <AboutDialog dialogRef={about} version={version} channel={channel} />
       <section className="card home-overview" aria-labelledby="home-overview-title">
-        <h2 id="home-overview-title">Overview</h2>
+        <div className="row between gap">
+          <h2 id="home-overview-title">Overview</h2>
+          <LoginStatusRing rows={signIns} />
+        </div>
         <div className="home-overview-grid">
           <div>
             <h3>Network this session</h3>

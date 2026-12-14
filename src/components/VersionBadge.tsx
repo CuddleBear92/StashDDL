@@ -55,7 +55,7 @@ export function VersionBadge() {
         }
       }}
     >
-      {checking ? <span className="spinner" /> : null} StashDDL v{version.data ?? "…"}
+      {checking ? <span className="spinner" /> : null}v{version.data ?? "…"}
       {channel.data && (
         <span
           className="version-channel"

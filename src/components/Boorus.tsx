@@ -12,6 +12,7 @@ import {
   api,
   type BooruAccount,
   type BooruAccountInfo,
+  type BooruSite,
   type BooruCard,
   type BooruKey,
   type BooruListed,
@@ -224,6 +225,7 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
           change the boorus' order on creator pages, in My creators and in the Downloaded page's filter.
         </p>
         <div className="row gap">
+          <Link className="btn small" to="/settings#accounts">Account settings</Link>
           <button className="btn small" onClick={() => setBorgOpen(true)} title="booru.org hosts thousands of small boorus: pick the ones to add">
             Manage booru.org boards{(b.booruOrg?.length ?? 0) > 0 ? ` (${b.booruOrg!.length})` : ""}
           </button>
@@ -284,31 +286,8 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
                     <BooruTagListEditor tags={a.blockedTags ?? []} onSave={(t) => setAcct(x.key, { blockedTags: t })} />
                   </div>
                 )}
-                {a.enabled && !x.noAccount && PASSWORD_LOGIN.has(x.family) && <PasswordLogin booru={x.key} host={x.host} help={x.keyHelp} a={a} set={(v) => setAcct(x.key, v)} />}
-                {a.enabled && !x.noAccount && !PASSWORD_LOGIN.has(x.family) && (
-                  <div className="row gap wrap">
-                    <input
-                      placeholder={(x.userLabel ?? "User name") + (x.needsAccount ? "" : " (optional)")}
-                      value={a.user}
-                      onChange={(e) => setAcct(x.key, { user: e.target.value.trim() })}
-                    />
-                    <input
-                      type="password"
-                      placeholder={"API key" + (x.needsAccount ? "" : " (optional)")}
-                      title={x.keyHelp ?? undefined}
-                      value={a.apiKey}
-                      onChange={(e) => setAcct(x.key, { apiKey: e.target.value.trim() })}
-                    />
-                    {(!a.user || !a.apiKey) && (
-                      <a href="#" className="small" title="Your user id and API key are on this page once you're logged in" onClick={(e) => { e.preventDefault(); void openUrl(accountPage(x.family, x.host)); }}>
-                        Get them on {x.host} ↗
-                      </a>
-                    )}
-                  </div>
-                )}
-                {x.family === "danbooru" && <BooruAccountLine booru={x.key} a={a} />}
                 <div className="small muted">
-                  {missing && <span className="warn-text">Needs the user id and API key ({x.keyHelp}). </span>}
+                  {missing && <span className="warn-text">Sign-in required. </span>}
                   {counts && `${counts[0]} asked, ${counts[1]} found`}
                 </div>
               </div>
@@ -317,6 +296,48 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
         </div>
       </section>
     </>
+  );
+}
+
+/** Credential controls shared by the booru accounts in Settings. */
+export function BooruLoginCard({ site: x, account: a, saved, set }: {
+  site: BooruSite;
+  account: BooruAccount;
+  saved?: BooruAccount;
+  set: (v: Partial<BooruAccount>) => void;
+}) {
+  const persisted = !!saved?.enabled && saved.user === a.user && saved.apiKey === a.apiKey;
+  return (
+    <section className="card">
+      <h2>{x.label}</h2>
+      <div className="muted small">{x.host}</div>
+      {PASSWORD_LOGIN.has(x.family) ? (
+        <PasswordLogin booru={x.key} host={x.host} help={x.keyHelp} a={a} persisted={persisted} set={set} />
+      ) : (
+        <div className="row gap wrap">
+          <input
+            aria-label={x.userLabel ?? "User name"}
+            placeholder={(x.userLabel ?? "User name") + (x.needsAccount ? "" : " (optional)")}
+            value={a.user}
+            onChange={(e) => set({ user: e.target.value.trim() })}
+          />
+          <input
+            type="password"
+            aria-label="API key"
+            placeholder={"API key" + (x.needsAccount ? "" : " (optional)")}
+            title={x.keyHelp ?? undefined}
+            value={a.apiKey}
+            onChange={(e) => set({ apiKey: e.target.value.trim() })}
+          />
+          {(!a.user || !a.apiKey) && (
+            <a href="#" className="small" title="Your user id and API key are on this page once you're logged in" onClick={(e) => { e.preventDefault(); void openUrl(accountPage(x.family, x.host)); }}>
+              Get them on {x.host} ↗
+            </a>
+          )}
+        </div>
+      )}
+      {persisted && x.family === "danbooru" && <BooruAccountLine booru={x.key} a={a} />}
+    </section>
   );
 }
 
@@ -334,7 +355,7 @@ function accountPage(family: string, host: string) {
 export const PASSWORD_LOGIN: ReadonlySet<string> = new Set(["shimmie", "sankaku"]);
 
 /** Shimmie2 (Rule34Hentai, Paheal), Sankaku: log in with the password; the session or token is used, and the password is kept when remembered. */
-function PasswordLogin({ booru, host, help, a, set }: { booru: BooruKey; host: string; help: string | null; a: BooruAccount; set: (v: Partial<BooruAccount>) => void }) {
+function PasswordLogin({ booru, host, help, a, persisted, set }: { booru: BooruKey; host: string; help: string | null; a: BooruAccount; persisted: boolean; set: (v: Partial<BooruAccount>) => void }) {
   const [user, setUser] = useState(a.user);
   const [pass, setPass] = useState("");
   const saved = useSavedLogin("booru", booru, setUser, setPass);
@@ -349,14 +370,16 @@ function PasswordLogin({ booru, host, help, a, set }: { booru: BooruKey; host: s
   const info = useQuery({
     queryKey: ["booruAccount", booru, a.user, a.apiKey],
     queryFn: () => api.booruAccountInfo(booru),
-    enabled: !!a.user && !!a.apiKey,
+    enabled: persisted && !!a.user && !!a.apiKey,
     staleTime: 60 * 60_000,
     retry: false,
   });
   if (a.user && a.apiKey) {
     return (
       <div className="row gap wrap small">
-        {info.isLoading ? (
+        {!persisted ? (
+          <span className="muted">Save Settings to apply this login.</span>
+        ) : info.isLoading ? (
           <span className="muted">Checking the login…</span>
         ) : info.error ? (
           <span className="warn-text">{String(info.error)}</span>
@@ -399,7 +422,7 @@ function hiddenWhy(name: string, why: BooruPost["hidden"]) {
   if (why === "banned") return `Taken down on ${name} (the artist's request or a DMCA notice): no account level shows it`;
   if (why === "deleted") return `Deleted on ${name}: only a smaller copy remains, so it isn't downloaded`;
   if (why === "pending") return `Waiting for approval on ${name}: the original isn't shown until then, so it isn't downloaded`;
-  if (why === "level" && /sankaku|idol/i.test(name)) return `${name} shows this file only when logged in (Settings → Boorus)`;
+  if (why === "level" && /sankaku|idol/i.test(name)) return `${name} shows this file only when logged in (Settings → Accounts)`;
   if (why === "level") return `${name} shows this file only to higher account levels (e.g. a censored tag: Gold and above)`;
   return `${name} doesn't show this post's file without an account that may see it`;
 }
@@ -463,7 +486,7 @@ export function PostBoorus({
               ? "Not found on the boorus asked"
               : "Not looked up yet"}
         </span>
-        <button className="btn small" onClick={() => lookup.mutate()} disabled={lookup.isPending} title="Ask Hydrus, then the boorus that are on (Settings → Boorus)">
+        <button className="btn small" onClick={() => lookup.mutate()} disabled={lookup.isPending} title="Ask Hydrus, then the boorus that are on (Settings → Accounts)">
           {lookup.isPending ? "Looking up…" : "Look up on boorus"}
         </button>
       </div>

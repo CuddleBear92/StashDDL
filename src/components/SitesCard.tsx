@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Settings, SiteCheck, SiteId, SiteLimits } from "../lib/api";
@@ -99,11 +100,14 @@ export function SitesCard({ s, set }: { s: Settings; set: <K extends keyof Setti
 
   return (
     <section className="card">
-      <div className="row between">
+      <div className="row between wrap gap">
         <h2>Sites &amp; services</h2>
-        <button className="btn" onClick={() => sites.data?.forEach((x) => run(x.id))}>
-          Check all sites
-        </button>
+        <div className="row gap wrap">
+          <Link className="btn small" to="/settings#accounts">Account settings</Link>
+          <button className="btn" onClick={() => sites.data?.forEach((x) => run(x.id))}>
+            Check all sites
+          </button>
+        </div>
       </div>
       <p className="muted small">
         Switched-off sites disappear from the app and their followed creators aren't checked. Hidden services are left

@@ -4,7 +4,7 @@ import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
-import { api, type CleanupPlan, type DiskUsage, type HydrusClient, type HydrusStatus, type MoveProgress, type Settings } from "../lib/api";
+import { api, type BooruAccount, type BooruKey, type CleanupPlan, type DiskUsage, type HydrusClient, type HydrusStatus, type MoveProgress, type Settings } from "../lib/api";
 import { HydrusDot, STATE_LABEL } from "../components/HydrusLights";
 import { HydrusPicker } from "../components/HydrusPicker";
 import { useSites } from "../lib/site";
@@ -24,12 +24,14 @@ import { LibraryCheckRow } from "../components/LibraryCheckRow";
 import { useLocation } from "react-router-dom";
 import hydrusLogo from "../assets/hydrus.svg";
 import { BoorusCard } from "../components/Boorus";
+import { AccountsSettings } from "./AccountsPage";
 
 const TABS = [
   { id: "library", label: "Library & files" },
   { id: "downloading", label: "Downloading" },
   { id: "following", label: "Following" },
   { id: "sites", label: "Sites & network" },
+  { id: "accounts", label: "Accounts" },
   { id: "tags", label: "Tag rules" },
   { id: "hydrus", label: "Hydrus Network", icon: hydrusLogo },
   { id: "boorus", label: "Boorus" },
@@ -177,12 +179,15 @@ export function SettingsPage() {
   const [showLog, setShowLog] = useState(false);
   const location = useLocation();
   const [tab, setTab] = useState<Tab>(() => tabFromHash(location.hash) ?? storedTab());
+  const [query, setQuery] = useState("");
   // A link to a group (e.g. /settings#hydrus from the status lights).
   useEffect(() => {
     const t = tabFromHash(location.hash);
-    if (t) setTab(t);
-  }, [location.hash]);
-  const [query, setQuery] = useState("");
+    if (!t) return;
+    setQuery("");
+    setTab(t);
+    document.querySelector("main.content")?.scrollTo({ top: 0 });
+  }, [location.hash, location.key]);
   const searching = !!query.trim();
   const show = (t: Tab) => searching || tab === t;
   const paneRef = useRef<HTMLDivElement>(null);
@@ -345,6 +350,12 @@ export function SettingsPage() {
   if (!s) return <div className="page muted">Loading…</div>;
   const dirty = !!saved.data && !sameValue(s, saved.data);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
+  const setBooru = (key: BooruKey, change: Partial<BooruAccount>) => setS((current) => {
+    if (!current) return current;
+    const { boorus } = current;
+    const account = boorus.sites[key];
+    return account ? { ...current, boorus: { ...boorus, sites: { ...boorus.sites, [key]: { ...account, ...change } } } } : current;
+  });
   const sep = s.downloadRoot.includes("\\") ? "\\" : "/";
   const preview = [
     s.downloadRoot,
@@ -568,7 +579,7 @@ export function SettingsPage() {
             <section className="card">
               <h2>Site favorites</h2>
               <p className="muted small">
-                Favorites and bookmarks are read from every site you're logged in to (Accounts page) and listed under My
+                Favorites and bookmarks are read from every site you’re logged in to (Settings → Accounts) and listed under My
                 creators → ★ Site favorites.
               </p>
               <label>
@@ -637,6 +648,17 @@ export function SettingsPage() {
               {s.reportBroken && <ReportsPanel />}
             </section>
               <PreviewPostsPanel />
+            </SettingsGroup>
+          )}
+          {show("accounts") && (
+            <SettingsGroup id="accounts" searching={searching}>
+              {searching ? (
+                <section className="card">
+                  <h2>Accounts</h2>
+                  <p className="muted small">Logins, passwords and API keys for enabled mirror sites, Boorus and file hosts.</p>
+                  <div><button className="btn small" onClick={() => { setQuery(""); pickTab("accounts"); }}>Open Accounts</button></div>
+                </section>
+              ) : <AccountsSettings draft={s} saved={saved.data} setBooru={setBooru} />}
             </SettingsGroup>
           )}
           {show("tags") && (

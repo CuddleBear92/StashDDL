@@ -1,53 +1,66 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, NEEDS_2FA, type AccountInfo, type HostAccountInfo, type SiteInfo } from "../lib/api";
+import { api, NEEDS_2FA, type AccountInfo, type BooruAccount, type BooruKey, type HostAccountInfo, type Settings, type SiteInfo } from "../lib/api";
 import { useSites } from "../lib/site";
 import { formatBytes, formatRelative } from "../lib/media";
 import { RememberBox, useSavedLogin } from "../components/SavedLogin";
 import { notify } from "../components/Toasts";
-import { LoginStatusList, useLoginStatus } from "../components/LoginStatus";
-import { Link } from "react-router-dom";
+import { loginBoorus, loginHosts, loginSites, useHostAccounts } from "../components/LoginStatus";
+import { BooruLoginCard, useBoorus } from "../components/Boorus";
 
-export function AccountsPage() {
+export function AccountsSettings({ draft, saved, setBooru }: {
+  draft: Settings;
+  saved?: Settings;
+  setBooru: (key: BooruKey, change: Partial<BooruAccount>) => void;
+}) {
   const sites = useSites();
   const accounts = useQuery({ queryKey: ["accounts"], queryFn: api.accounts });
-  const hosts = useQuery({ queryKey: ["hostAccounts"], queryFn: api.hostAccounts });
-  const status = useLoginStatus();
+  const hosts = useHostAccounts(draft);
+  const { sites: boorus } = useBoorus();
+  const mirrors = loginSites(sites.data ?? [], draft);
+  const fileHosts = loginHosts(hosts.data ?? [], draft);
+  const booruSites = loginBoorus(boorus, draft);
   return (
-    <div className="page">
-      <header className="page-head">
-        <h1>Accounts</h1>
-        <p className="muted">
-          Log in to import your site favorites as follows. With Remember password on, the password is kept
-          in the local database: the form is filled in, and when a session ends the app logs in again on its own (you're
-          only told if that fails).
-        </p>
-      </header>
-      <section className="card login-status-card">
-        <h2>Login status</h2>
-        <LoginStatusList rows={status} />
+    <>
+      <section className="card">
+        <h2>Accounts</h2>
         <p className="muted small">
-          Booru keys and logins are set in <Link to="/settings#boorus">Settings → Boorus</Link>; the mirror sites and
-          file hosts below.
+          Manage sign-ins for enabled sites and file hosts. If you choose Remember password,
+          it’s kept in the local database so the app can sign in again when a session ends.
         </p>
       </section>
-      <div className="cards">
-        {sites.data
-          ?.filter((s) => s.enabled && s.supportsLogin)
-          .map((s) => <AccountCard key={s.id} site={s} account={accounts.data?.find((a) => a.site === s.id)} />)}
-      </div>
-      <header className="page-head" style={{ marginTop: 28 }}>
-        <h2>File hosts</h2>
-        <p className="muted">
-          Links in posts to these hosts are downloaded with your account, so they use its plan and transfer quota
-          instead of the much smaller anonymous limits.
-        </p>
-      </header>
-      <div className="cards">
-        {hosts.data?.map((h) => <HostAccountCard key={h.host} account={h} />)}
-        {hosts.isLoading && <div className="muted">Loading…</div>}
-      </div>
-    </div>
+      {!!mirrors.length && (
+        <div className="account-group">
+          <h3>Mirror sites</h3>
+          <div className="cards">
+            {mirrors.map((site) => <AccountCard key={site.id} site={site} account={accounts.data?.find((a) => a.site === site.id)} />)}
+          </div>
+        </div>
+      )}
+      {!!booruSites.length && (
+        <div className="account-group">
+          <h3>Boorus</h3>
+          <p className="muted small">Use the Save button at the top of Settings to apply Booru logins and API key changes.</p>
+          <div className="cards">
+            {booruSites.map((site) => <BooruLoginCard key={site.key} site={site} account={draft.boorus.sites[site.key]!}
+              saved={saved?.boorus.sites[site.key]} set={(change) => setBooru(site.key, change)} />)}
+          </div>
+        </div>
+      )}
+      {!!fileHosts.length && (
+        <div className="account-group">
+          <h3>File hosts</h3>
+          <div className="cards">
+            {fileHosts.map((account) => <HostAccountCard key={account.host} account={account} />)}
+          </div>
+        </div>
+      )}
+      {draft.downloadExternalLinks && hosts.isLoading && <div className="muted">Loading file-host accounts…</div>}
+      {draft.downloadExternalLinks && hosts.isError && <div className="warn-text">Couldn’t load file-host accounts.</div>}
+      {!mirrors.length && !booruSites.length && !fileHosts.length && !hosts.isLoading && (
+        <div className="muted small">No enabled sites or services with sign-in options.</div>
+      )}
+    </>
   );
 }
 

@@ -282,12 +282,13 @@ a location you choose.
   the current search, and tags on a post page open the creator filtered by that tag. The Posts page
   has a tag filter with suggestions from the site's popular tags (Kemono, Coomer and cum.st;
   Pawchive's post feed can't be filtered by tag).
-- **Accounts**: log in to each site (Kemono, Coomer, cum.st and Pawchive).
-- **File host accounts** (Accounts → File hosts): log in to **MEGA** (email, password and the
+- **Settings → Accounts**: manage logins and API keys for enabled mirror sites, boorus and file hosts.
+  Home only shows enabled sign-ins that aren’t green, without account details.
+- **File host accounts** (Settings → Accounts → File hosts): log in to **MEGA** (email, password and the
   6-digit 2FA code if the account has one) and add a **Pixeldrain** API key, so links in posts
   download with your account's plan, transfer quota or credit instead of the anonymous limits. The
-  page shows each account's plan and transfer use. Only MEGA's session ID and the Pixeldrain key
-  are stored, never the MEGA password. MEGA logins need a short proof of work (MEGA's "hashcash"),
+  page shows each account's plan and transfer use when the host provides it. Choose Remember password
+  if you want supported accounts to sign in again automatically. MEGA logins need a short proof of work (MEGA's "hashcash"),
   which the bundled copy of the `mega` crate in `src-tauri/vendor/mega` adds.
 - **Site favorites** (My Creator → ★ Site favorites): favorite creators and posts from every site
   you're logged in to, in one list, re-read every few hours. Follow creators one at a time or all at
@@ -325,7 +326,7 @@ a location you choose.
   (`*.patreonusercontent.com`, while their signed link hasn't expired; pictures shown in the post text
   are left out, as the sites keep them as the post's files) are added to the post's files and downloaded with it,
   with resume (MEGA files are decrypted while downloading). In-app Gofile listings require a Premium API token
-  in Accounts; without one, open the original share link in your browser. Google Drive supports public blob
+  in Settings → Accounts; without one, open the original share link in your browser. Google Drive supports public blob
   files and public folder listings; permission prompts and quota blocks are not bypassed. A MEGA link posted without its key is
   joined up with the key written elsewhere in the post (when it's clear which key goes with which
   link), and passworded Gofile, Workupload, files.fm and Catbox Cloud links are opened with the post's passwords
@@ -631,7 +632,7 @@ cum.st API. `e2e_kemono_index_search` mirrors both Kemono creator lists and time
 ```
 src/                     React 19 + TypeScript UI (Vite, TanStack Query)
   lib/api.ts             typed wrappers for every Rust command
-  pages/                 Browse, Feed, Creator, Post, Following, Downloads, Accounts, Settings
+  pages/                 Browse, Feed, Creator, Post, Following, Downloads, Settings (including Accounts)
 src-tauri/src/
   sites/kemono.rs        Kemono API adapter (kemono.cr, coomer.st)
   sites/onlyhaven.rs     cum.st adapter
