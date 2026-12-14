@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
+import { startupPage } from "./lib/lastPage";
 import { initMediaBase, setRemoteThroughApp } from "./lib/media";
 import { api } from "./lib/api";
 import "./styles.css";
@@ -21,7 +22,13 @@ const queryClient = new QueryClient({
 
 await initMediaBase();
 try {
-  setRemoteThroughApp((await api.settings()).proxy?.mode === "manual");
+  const settings = await api.settings();
+  setRemoteThroughApp(settings.proxy?.mode === "manual");
+  queryClient.setQueryData(["settings"], settings);
+  if (["/", "/index.html"].includes(window.location.pathname) && !window.location.search && !window.location.hash) {
+    const page = startupPage(settings);
+    if (page) window.history.replaceState(window.history.state, "", page);
+  }
 } catch {
   /* direct */
 }

@@ -1,179 +1,160 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+import { Ring, type RingTone } from "./Ring";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { NavLink } from "react-router-dom";
-import { api, type BooruAccount } from "../lib/api";
+import { api, type BooruSite, type HostAccountInfo, type Settings, type SiteInfo } from "../lib/api";
 import { useSites } from "../lib/site";
-import { PASSWORD_LOGIN, booruIcon, useBoorus } from "./Boorus";
+import { PASSWORD_LOGIN, useBoorus } from "./Boorus";
 
-export type Light = "ok" | "err" | "off" | "wait";
+const CHECK_MS = 30 * 60_000;
+export type LoginStatus = { key: string; label: string; tone: RingTone; text: string };
+const byLabel = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label);
 
-export interface LoginRow {
-  group: "Mirror sites" | "Boorus" | "File hosts";
-  key: string;
-  label: string;
-  icon?: string | null;
-  light: Light;
-  text: string;
+export function loginSites(sites: SiteInfo[], s: Settings) {
+  return sites.filter((site) => site.supportsLogin && !s.disabledSites.includes(site.id)).sort(byLabel);
 }
 
-const NO_ACCOUNT: BooruAccount = { enabled: false, user: "", apiKey: "" };
-/** How long a login check is trusted before it's asked again. */
-const CHECK_MS = 30 * 60_000;
+export function loginBoorus(boorus: BooruSite[], s: Settings) {
+  return boorus.filter((b) => !b.noAccount && s.boorus.sites[b.key]?.enabled).sort(byLabel);
+}
 
-/**
- * Every login the app keeps (mirror sites, boorus, file hosts) and whether it
- * still works: green signed in, red needs attention (a login that stopped
- * working, a missing key), yellow checking, grey off or not logged in.
- */
-export function useLoginStatus(): LoginRow[] {
+export function loginHosts(hosts: HostAccountInfo[], s: Settings) {
+  return hosts.filter((h) => s.downloadExternalLinks && !s.disabledSources.includes(h.host)).sort(byLabel);
+}
+
+export function useHostAccounts(s?: Settings) {
+  return useQuery({
+    queryKey: ["hostAccounts"],
+    queryFn: api.hostAccounts,
+    enabled: !!s?.downloadExternalLinks,
+    staleTime: CHECK_MS,
+  });
+}
+
+/** Home never renders user names, account details or provider error messages. */
+export function useLoginStatuses(settings?: Settings): LoginStatus[] {
   const sites = useSites();
   const accounts = useQuery({ queryKey: ["accounts"], queryFn: api.accounts, staleTime: 60_000 });
-  const hosts = useQuery({ queryKey: ["hostAccounts"], queryFn: api.hostAccounts, staleTime: CHECK_MS });
+  const hosts = useHostAccounts(settings);
   const { sites: boorus } = useBoorus();
-  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
-
-  const mirror = (sites.data ?? []).filter((s) => s.enabled && s.supportsLogin);
-  const loggedIn = (id: string) => accounts.data?.find((a) => a.site === id)?.username ?? null;
-  // A logged-in site with favorites: reading them shows the session still works.
-  const favs = useQueries({
+  const mirror = settings ? loginSites(sites.data ?? [], settings) : [];
+  const enabledBoorus = settings ? loginBoorus(boorus, settings) : [];
+  const signedIn = (id: string) => !!accounts.data?.find((a) => a.site === id)?.username;
+  const favorites = useQueries({
     queries: mirror.map((s) => ({
       queryKey: ["favorites", s.id],
       queryFn: () => api.favorites(s.id),
-      enabled: !!loggedIn(s.id) && s.supportsFavorites,
+      enabled: signedIn(s.id) && s.supportsFavorites,
       staleTime: CHECK_MS,
       retry: false,
     })),
   });
-  const icons = useQueries({
-    queries: mirror.map((s) => ({ queryKey: ["siteIcon", s.id], queryFn: () => api.siteIcon(s.id), staleTime: Infinity })),
-  });
-
-  const acct = (k: string) => ({ ...NO_ACCOUNT, ...settings.data?.boorus.sites[k] });
-  const checked = (x: (typeof boorus)[number]) => {
-    const a = acct(x.key);
-    return a.enabled && !!a.user && !!a.apiKey && (x.family === "danbooru" || PASSWORD_LOGIN.has(x.family));
-  };
   const booruChecks = useQueries({
-    queries: boorus.map((x) => {
-      const a = acct(x.key);
+    queries: enabledBoorus.map((b) => {
+      const a = settings!.boorus.sites[b.key]!;
       return {
-        queryKey: ["booruAccount", x.key, a.user, a.apiKey],
-        queryFn: () => api.booruAccountInfo(x.key),
-        enabled: checked(x),
+        queryKey: ["booruAccount", b.key, a.user, a.apiKey],
+        queryFn: () => api.booruAccountInfo(b.key),
+        enabled: !!a.user && !!a.apiKey && (b.family === "danbooru" || PASSWORD_LOGIN.has(b.family)),
         staleTime: CHECK_MS,
         retry: false,
       };
     }),
   });
 
-  const rows: LoginRow[] = [];
+  const rows: LoginStatus[] = [];
+  const add = (key: string, label: string, tone: RingTone, text: string) => rows.push({ key, label, tone, text });
   mirror.forEach((s, i) => {
-    const user = loggedIn(s.id);
-    const f = favs[i];
-    let light: Light = "off";
-    let text = "Not logged in";
-    if (user) {
-      if (!s.supportsFavorites) [light, text] = ["ok", `Logged in as ${user}`];
-      else if (f.isLoading) [light, text] = ["wait", "Checking…"];
-      else if (f.error) [light, text] = ["err", `Login no longer works (${String(f.error)}): log in again`];
-      else [light, text] = ["ok", `Logged in as ${user}`];
-    }
-    rows.push({ group: "Mirror sites", key: s.id, label: s.label, icon: icons[i]?.data, light, text });
+    const key = `site:${s.id}`;
+    if (accounts.isError) add(key, s.label, "err", "Couldn’t check sign-in");
+    else if (accounts.isPending) add(key, s.label, "warn", "Checking…");
+    else if (!signedIn(s.id)) add(key, s.label, "warn", "Not signed in");
+    else if (s.supportsFavorites && favorites[i].isError) add(key, s.label, "err", "Couldn’t check sign-in");
+    else if (s.supportsFavorites && favorites[i].isLoading) add(key, s.label, "warn", "Checking…");
+    else add(key, s.label, "ok", "");
   });
-
-  boorus.forEach((x, i) => {
-    const a = acct(x.key);
-    const has = !!a.user && !!a.apiKey;
-    const q = booruChecks[i];
-    let light: Light = "off";
-    let text: string;
-    if (!a.enabled) text = "Off";
-    else if (x.noAccount) text = "No login needed";
-    else if (!has) {
-      light = x.needsAccount ? "err" : "off";
-      text = x.needsAccount ? "Needs the user id and API key" : PASSWORD_LOGIN.has(x.family) ? "Not logged in" : "Anonymous (no key)";
-    } else if (!checked(x)) [light, text] = ["ok", `Key set for ${a.user} (not checked)`];
-    else if (q.isLoading) [light, text] = ["wait", "Checking…"];
-    else if (q.error) [light, text] = ["err", `Login no longer works (${String(q.error)})`];
-    else {
-      const info = q.data;
-      [light, text] = ["ok", `Signed in as ${info?.name || a.user}${info?.levelName ? ` · ${info.levelName}` : ""}`];
-    }
-    rows.push({ group: "Boorus", key: x.key, label: x.label, icon: booruIcon(x.key, x.host), light, text });
+  enabledBoorus.forEach((b, i) => {
+    const a = settings!.boorus.sites[b.key]!;
+    const key = `booru:${b.key}`;
+    if (!a.user || !a.apiKey) {
+      if (b.needsAccount) add(key, b.label, "err", "Sign-in required");
+      else add(key, b.label, "warn", "Not signed in");
+    } else if (booruChecks[i].isError) add(key, b.label, "err", "Couldn’t check sign-in");
+    else if (booruChecks[i].isLoading) add(key, b.label, "warn", "Checking…");
+    else add(key, b.label, "ok", "");
   });
-
-  for (const h of hosts.data ?? []) {
-    let light: Light = "off";
-    let text = h.apiKey ? "No API key" : "Not logged in";
-    if (h.username) {
-      if (h.quotaError) [light, text] = ["err", `${h.quotaError}`];
-      else [light, text] = ["ok", `${h.apiKey ? "API key of" : "Logged in as"} ${h.username}`];
+  if (settings) {
+    for (const h of loginHosts(hosts.data ?? [], settings)) {
+      if (!h.username) add(`host:${h.host}`, h.label, "warn", h.apiKey ? "No API key" : "Not signed in");
+      else if (h.quotaError) add(`host:${h.host}`, h.label, "err", "Couldn’t check account");
+      else add(`host:${h.host}`, h.label, "ok", "");
     }
-    rows.push({ group: "File hosts", key: h.host, label: h.label, light, text });
   }
-  return rows;
+  return rows.sort(byLabel);
 }
 
-/** The status list, grouped. */
-export function LoginStatusList({ rows, compact }: { rows: LoginRow[]; compact?: boolean }) {
-  const groups = ["Mirror sites", "Boorus", "File hosts"] as const;
+/** One segment per enabled sign-in, the same status on Home and in the sidebar. */
+export function LoginStatusRing({ rows, compact }: { rows: LoginStatus[]; compact?: boolean }) {
+  const id = useId();
+  const [anchor, setAnchor] = useState<CSSProperties | null>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopHiding = () => { if (hideTimer.current) clearTimeout(hideTimer.current); };
+  const hideSoon = () => { stopHiding(); hideTimer.current = setTimeout(() => setAnchor(null), 180); };
+  useEffect(() => () => { if (hideTimer.current) clearTimeout(hideTimer.current); }, []);
+  if (!rows.length) return null;
+  const exceptions = rows.filter((r) => r.tone !== "ok");
+  const good = rows.length - exceptions.length;
+  const summary = `${good} of ${rows.length} sign-ins green`;
+  const segments = (["ok", "warn", "err"] as const).flatMap((tone) => rows.filter((r) => r.tone === tone).map(() => tone));
+  const show = (el: HTMLButtonElement) => {
+    stopHiding();
+    const rect = el.getBoundingClientRect();
+    const width = Math.min(310, window.innerWidth - 16);
+    const below = window.innerHeight - rect.bottom - 12;
+    const above = (compact ? rect.bottom : rect.top - 4) - 8;
+    const openBelow = !compact && below >= above;
+    setAnchor({
+      left: Math.max(8, Math.min(compact ? rect.right + 6 : rect.right - width, window.innerWidth - width - 8)),
+      top: openBelow ? rect.bottom + 4 : undefined,
+      bottom: openBelow ? undefined : window.innerHeight - above - 8,
+      maxHeight: Math.min(420, openBelow ? below : above),
+    });
+  };
   return (
-    <div className={`login-status${compact ? " compact" : ""}`}>
-      {groups.map((g) => {
-        const list = rows.filter((r) => r.group === g && (!compact || r.light !== "off"));
-        if (!list.length) return null;
-        return (
-          <div key={g} className="login-status-group">
-            <div className="login-status-head">{g}</div>
-            <div className="login-status-rows">
-              {list.map((r) => (
-                <div key={r.key} className={`login-status-row${r.light === "err" ? " bad" : ""}`}>
-                  <span className={`status-dot ${r.light}`} />
-                  {r.icon ? <img className="login-status-icon" src={r.icon} alt="" /> : <span className="login-status-icon" />}
-                  <b className="ellipsis">{r.label}</b>
-                  <span className={`small ${r.light === "err" ? "warn-text" : "muted"} ellipsis`} title={r.text}>
-                    {r.text}
-                  </span>
-                </div>
+    <>
+      <button
+        className={`login-ring${compact ? " compact" : ""}`}
+        type="button"
+        aria-label={`Sign-ins: ${summary}`}
+        aria-expanded={!!anchor}
+        aria-controls={anchor ? id : undefined}
+        onMouseEnter={(e) => show(e.currentTarget)}
+        onMouseLeave={(e) => { if (!e.currentTarget.matches(":focus-visible")) hideSoon(); }}
+        onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) show(e.currentTarget); }}
+        onBlur={() => setAnchor(null)}
+        onClick={(e) => show(e.currentTarget)}
+        onKeyDown={(e) => { if (e.key === "Escape" && anchor) { e.stopPropagation(); setAnchor(null); } }}
+      >
+        <Ring segments={segments} size={compact ? 16 : 28} />
+        <span>Sign-ins</span>
+      </button>
+      {anchor && createPortal(
+        <section id={id} aria-label="Sign-in details" className="login-ring-pop" style={anchor} onMouseEnter={stopHiding} onMouseLeave={hideSoon}>
+          <strong>Sign-in status</strong>
+          <div className="muted small">{summary}</div>
+          {!!exceptions.length && (
+            <ul>
+              {exceptions.map((r) => (
+                <li key={r.key}>
+                  <span className={`login-dot ${r.tone}`} aria-hidden="true" />
+                  <b>{r.label}</b>
+                  <span className="muted small">{r.text}</span>
+                </li>
               ))}
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-/** The sidebar's Accounts link: a warning when a login stopped working, and
- * the status list while hovered. */
-export function AccountsNav() {
-  const rows = useLoginStatus();
-  const bad = rows.filter((r) => r.light === "err").length;
-  // Fixed, beside the link: the sidebar scrolls and would clip it.
-  const [hover, setHover] = useState<{ left: number; top: number } | null>(null);
-  return (
-    <div
-      className="accounts-nav"
-      onMouseEnter={(e) => {
-        const r = e.currentTarget.getBoundingClientRect();
-        setHover({ left: r.right - 2, top: Math.max(8, Math.min(r.top - 8, window.innerHeight - 420)) });
-      }}
-      onMouseLeave={() => setHover(null)}
-    >
-      <NavLink to="/accounts">
-        Accounts
-        {bad > 0 && (
-          <span className="count err" title={`${bad} login${bad === 1 ? "" : "s"} need attention`}>
-            !
-          </span>
-        )}
-      </NavLink>
-      {hover && (
-        <div className="accounts-pop" style={hover}>
-          <LoginStatusList rows={rows} compact />
-          {!rows.some((r) => r.light !== "off") && <div className="muted small">No logins yet.</div>}
-        </div>
+            </ul>
+          )}
+        </section>, document.body,
       )}
-    </div>
+    </>
   );
 }

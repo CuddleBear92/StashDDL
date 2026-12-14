@@ -5,7 +5,7 @@ import DOMPurify from "dompurify";
  * inside a Tauri window that can call native commands, so they must be
  * sanitized: no scripts, no event handlers, no forms or frames.
  */
-export function sanitizePostHtml(html: string, baseUrl: string): string {
+export function sanitizePostHtml(html: string, baseUrl: string, showVideos = true): string {
   const clean = DOMPurify.sanitize(html, {
     FORBID_TAGS: ["style", "form", "input", "button", "iframe", "object", "embed", "script"],
     FORBID_ATTR: ["style", "srcset"],
@@ -30,6 +30,16 @@ export function sanitizePostHtml(html: string, baseUrl: string): string {
     } catch {
       img.remove();
     }
+  });
+  // Video in the post text is manual-only, separate from file previews.
+  clean.querySelectorAll("video").forEach((video) => {
+    if (!showVideos) {
+      video.remove();
+      return;
+    }
+    video.removeAttribute("autoplay");
+    video.setAttribute("preload", "none");
+    video.setAttribute("controls", "");
   });
   return clean.innerHTML;
 }

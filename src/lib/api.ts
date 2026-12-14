@@ -124,6 +124,8 @@ export interface BooruSettings {
   booruOrg?: string[];
   /** Slowly page through the boorus while idle to cache posts, MD5s and tags. */
   cacheFill?: boolean;
+  /** Find an exact copy of a saved hash mismatch when the booru is idle. */
+  verifyMismatches?: boolean;
 }
 
 export interface BooruPackFile {
@@ -345,6 +347,7 @@ export interface Post {
   html: string | null;
   published: number;
   added: number;
+  edited?: number;
   files: MediaFile[];
   tags: string[];
   isDetail: boolean;
@@ -574,6 +577,7 @@ export function externalHost(url: string): string | null {
   if (host.endsWith("dropbox.com") || host.endsWith("dropboxusercontent.com")) return "Dropbox";
   if (host.endsWith("redgifs.com")) return "RedGifs";
   if (host === "gofile.io") return "Gofile";
+  if (["filen.io", "app.filen.io", "drive.filen.io"].includes(host)) return "Filen";
   if (host === "mediafire.com") return "MediaFire";
   if (/^bunkrr?\.[a-z]+$/.test(host)) return "Bunkr";
   if (host === "krakenfiles.com") return "KrakenFiles";
@@ -690,7 +694,7 @@ export function isTextOnly(p: Post): boolean {
 
 /** Links of the file hosts that get downloaded with a post (as in external.rs). */
 const FILE_HOST_LINK =
-  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com|(?:v3\.|i\.|media\.)?redgifs\.com|gofile\.io|mediafire\.com|bunkrr?\.[a-z]+|krakenfiles\.com|(?:en\.)?workupload\.com|files\.fm|1drv\.ms|onedrive\.live\.com|(?:[a-z0-9-]+\.)+catbox\.cloud|(?:s1\.)?webmshare\.com|(?:[a-z0-9-]+\.)?pixhost\.to|(?:[a-z0-9-]+\.)?pornhub\.com(?=\/(?:view_video\.php|embed\/))|[a-z0-9-]+\.patreonusercontent\.com)\//i;
+  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com|(?:v3\.|i\.|media\.)?redgifs\.com|gofile\.io|(?:app\.|drive\.)?filen\.io|mediafire\.com|bunkrr?\.[a-z]+|krakenfiles\.com|(?:en\.)?workupload\.com|files\.fm|1drv\.ms|onedrive\.live\.com|(?:[a-z0-9-]+\.)+catbox\.cloud|(?:s1\.)?webmshare\.com|(?:[a-z0-9-]+\.)?pixhost\.to|(?:[a-z0-9-]+\.)?pornhub\.com(?=\/(?:view_video\.php|embed\/))|[a-z0-9-]+\.patreonusercontent\.com)\//i;
 
 export interface Page<T> {
   items: T[];
@@ -763,6 +767,7 @@ export interface Settings {
   shortcuts: Record<string, string>;
   boorus: BooruSettings;
   dateFormat: DateFormat;
+  rememberLastPage: boolean;
   maxConcurrentDownloads: number;
   paused: boolean;
   /** Hours after a followed creator's last check before it's checked again. */
@@ -792,6 +797,8 @@ export interface Settings {
   /** Downloaded videos play muted on post cards instead of the thumbnail. */
   cardVideos: boolean;
   cardVideosMax: number;
+  postVideos: boolean;
+  dragFileLimitMb: number;
   /** The sidebar status panel (speed, jobs, downloads, database). */
   statusPanel: boolean;
   /** Speeds in Mb/s instead of MB/s. */
@@ -812,7 +819,7 @@ export interface Settings {
   /** Put a stashddl:// link file in each post and creator folder. */
   writeLinkFiles: boolean;
   deleteArchivesAfterExtract: boolean;
-  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub and Patreon. */
+  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, Filen, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub and Patreon. */
   downloadExternalLinks: boolean;
   skipLowerResolutions: boolean;
   smallThumbOverMb: number;
@@ -1672,6 +1679,7 @@ export const api = {
   archiveLinks: (r: Ref, postId: string) => invoke<PostArchiveLinks>("archive_links", { ...r, postId }),
   localFiles: (r: Ref, postId: string) => invoke<LocalFile[]>("get_local_files", { ...r, postId }),
   openLocalFile: (id: number) => invoke<void>("open_local_file", { id }),
+  dragLibraryFiles: (ids: number[], maxBytes: number | null) => invoke<void>("drag_library_files", { ids, maxBytes }),
   openLocalFolder: (id: number) => invoke<void>("open_local_folder", { id }),
   openExtractedFolder: (id: number) => invoke<void>("open_extracted_folder", { id }),
   listExtracted: (id: number) => invoke<ExtractedListing>("list_extracted", { id }),
@@ -1703,12 +1711,16 @@ export const api = {
   refreshIndex: (siteId: SiteId) => invoke<number>("refresh_index", { siteId }),
 
   downloadPost: (r: Ref, postId: string) => invoke<number>("download_post", { ...r, postId }),
+  downloadPostSelection: (r: Ref, postId: string, allMirrors: boolean, urls: string[]) =>
+    invoke<number>("download_post_selection", { ...r, postId, allMirrors, urls }),
   /** Download a post from every site that has it, each file once. */
   downloadMergedPost: (r: Ref, postId: string) => invoke<number>("download_merged_post", { ...r, postId }),
   downloadCreator: (r: Ref) => invoke<void>("download_creator", r),
   downloads: (status?: DownloadStatus, limit = 300, offset = 0) =>
     invoke<DownloadRow[]>("list_downloads", { status: status ?? null, limit, offset }),
   downloadSummary: () => invoke<QueueSummary>("download_summary"),
+  downloadQueueSources: () => invoke<{ key: string; label: string; paused: boolean }[]>("download_queue_sources"),
+  setDownloadSourcePaused: (source: string, paused: boolean) => invoke<void>("set_download_source_paused", { source, paused }),
   statusSnapshot: (system: boolean) => invoke<StatusSnapshot>("status_snapshot", { system }),
   pauseDownload: (id: number) => invoke<void>("pause_download", { id }),
   resumeDownload: (id: number) => invoke<void>("resume_download", { id }),
@@ -1793,6 +1805,8 @@ export const api = {
   versionPreview: (r: Ref, rule: VersionRule) => invoke<VersionPreview>("version_preview", { ...r, rule }),
   deleteLowerVersions: (r: Ref) => invoke<VersionResult>("delete_lower_versions", r),
   lowerVersions: (r: Ref, postIds: string[]) => invoke<LowerVersion[]>("lower_versions", { ...r, postIds }),
+  versionPlaybackFallback: (r: Ref, postId: string) =>
+    invoke<{ site: SiteId; service: string; creatorId: string; postId: string; title: string } | null>("version_playback_fallback", { ...r, postId }),
   versionSuggestion: (r: Ref) => invoke<VersionSuggestion | null>("version_suggestion", r),
   versionCandidates: (r: Ref) => invoke<VersionSuggestion[]>("version_candidates", r),
   versionSuggestions: () => invoke<VersionSuggestion[]>("version_suggestions"),
@@ -1812,7 +1826,7 @@ export const api = {
   updateCancel: () => invoke<void>("update_cancel"),
   updateHoldingQueue: () => invoke<boolean>("update_holding_queue"),
   subscriptionStats: () => invoke<CreatorStats[]>("subscription_stats"),
-  creatorStats: (r: Ref) => invoke<CreatorStats>("creator_stats", r),
+  creatorStats: (r: Ref, merged = false) => invoke<CreatorStats>("creator_stats", { ...r, merged }),
   refreshCreatorPosts: (r: Ref) => invoke<void>("refresh_creator_posts", r),
   checkSite: (siteId: SiteId) => invoke<SiteCheck>("check_site", { siteId }),
   siteHealth: () => invoke<SiteHealth[]>("site_health"),
@@ -1848,6 +1862,7 @@ export const api = {
   /** A booru post's page on the booru, or null for an unknown booru. */
   /** The thumbnail of a post whose list left its file out, read from its page. */
   booruPageThumb: (booru: string, id: string) => invoke<string | null>("booru_page_thumb", { booru, id }),
+  rule34usFileName: (id: string, libraryId?: number) => invoke<string | null>("rule34us_file_name", { id, libraryId }),
   booruPostUrl: (booru: string, id: string) => invoke<string | null>("booru_post_url", { booru, id }),
   /** booru.org's boards (bundled from its Top list), most images first. */
   booruOrgDirectory: () => invoke<BooruOrgBoard[]>("booru_org_directory"),

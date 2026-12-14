@@ -414,6 +414,21 @@ pub async fn lower_versions(
 }
 
 #[tauri::command]
+pub async fn version_playback_fallback(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<Option<crate::versions::PlaybackFallback>> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| {
+        c.version_playback_fallback(s, &service, &creator_id, &post_id)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn version_suggestion(
     core: S<'_>,
     site_id: String,
@@ -521,6 +536,60 @@ pub async fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>
     app.opener()
         .open_path(dest, None::<&str>)
         .map_err(|e| crate::error::Error::other(e.to_string()))
+}
+
+/// Begin a copy-only native drag for an existing downloaded library file.
+#[tauri::command]
+pub async fn drag_library_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: i64) -> Result<()> {
+    drag_library_files(app, core, vec![id], None).await
+}
+
+/// Begin one copy-only native drag for a selection of existing library files.
+#[tauri::command]
+pub async fn drag_library_files(
+    app: tauri::AppHandle<crate::core::Rt>,
+    core: S<'_>,
+    ids: Vec<i64>,
+    max_bytes: Option<u64>,
+) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use crate::error::Error;
+        if ids.is_empty() || ids.len() > 500 {
+            return Err(Error::other("Select between 1 and 500 files to drag"));
+        }
+        let core = core.inner().clone();
+        let paths = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<std::path::PathBuf>> {
+            let mut seen = std::collections::HashSet::new();
+            let mut paths = Vec::new();
+            for id in ids.into_iter().filter(|id| seen.insert(*id)) {
+                let dest = crate::media::dest_for_id(&core, id).ok_or(Error::NotFound)?;
+                let path = std::path::absolute(dest)?;
+                let info = std::fs::metadata(&path)?;
+                if !info.is_file() {
+                    return Err(Error::NotFound);
+                }
+                if max_bytes.is_some_and(|limit| info.len() > limit) {
+                    return Err(Error::other("A selected file exceeds the per-file size limit"));
+                }
+                paths.push(path);
+            }
+            Ok(paths)
+        })
+        .await
+        .map_err(|e| Error::other(e.to_string()))??;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(crate::outbound_drag::copy_files(&paths).map_err(|e| Error::other(e.to_string())));
+        })
+        .map_err(|e| Error::other(e.to_string()))?;
+        rx.await.map_err(|e| Error::other(e.to_string()))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, core, ids, max_bytes);
+        Err(crate::error::Error::other("File dragging is available on Windows only"))
+    }
 }
 
 /// The files an archive was extracted into, read from disk.
@@ -934,6 +1003,13 @@ pub fn media_base(core: S<'_>) -> Vec<String> {
 }
 
 #[tauri::command]
+pub async fn library_video_still(core: S<'_>, id: i64, key: Option<String>, jpeg: Option<String>) -> Result<Option<crate::media::VideoStillStatus>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::media::library_video_still(&core, id, key.as_deref(), jpeg.as_deref()))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn get_index_status(core: S<'_>) -> Result<Vec<IndexStatus>> {
     core.index_status()
 }
@@ -955,6 +1031,19 @@ pub async fn download_post(
 ) -> Result<usize> {
     core.download_post(site(&site_id)?, &service, &creator_id, &post_id)
         .await
+}
+
+#[tauri::command]
+pub async fn download_post_selection(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    all_mirrors: bool,
+    urls: Vec<String>,
+) -> Result<usize> {
+    core.download_post_selection(site(&site_id)?, &service, &creator_id, &post_id, all_mirrors, urls)
 }
 
 #[tauri::command]
@@ -986,6 +1075,16 @@ pub async fn list_downloads(
 #[tauri::command]
 pub async fn download_summary(core: S<'_>) -> Result<QueueSummary> {
     download::summary(&core)
+}
+
+#[tauri::command]
+pub async fn download_queue_sources(core: S<'_>) -> Result<Vec<download::QueueSource>> {
+    download::queue_sources(&core)
+}
+
+#[tauri::command]
+pub async fn set_download_source_paused(core: S<'_>, source: String, paused: bool) -> Result<()> {
+    download::set_source_paused(&core, source, paused)
 }
 
 #[tauri::command]
@@ -1321,6 +1420,12 @@ pub fn booru_org_name(input: String) -> Option<String> {
     crate::boorus::board_name(&input)
 }
 
+/// Resolve the media type for a fileless Rule34.us listing, through the relay cache.
+#[tauri::command]
+pub async fn rule34us_file_name(core: S<'_>, id: String, library_id: Option<i64>) -> Result<Option<String>> {
+    Ok(crate::media::rule34us_file_name(&core, &id, library_id).await)
+}
+
 /// The thumbnail of a booru post whose list left its file out, read from
 /// its page.
 #[tauri::command]
@@ -1436,8 +1541,18 @@ pub async fn creator_stats(
     site_id: String,
     service: String,
     creator_id: String,
+    merged: Option<bool>,
 ) -> Result<CreatorStats> {
-    core.creator_stats(site(&site_id)?, &service, &creator_id)
+    let site = site(&site_id)?;
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if merged.unwrap_or(false) {
+            let copies = core.creator_copies(site, &service, &creator_id);
+            core.group_stats(&service, &copies)
+        } else {
+            core.creator_stats(site, &service, &creator_id)
+        }
+    }).await.map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
 #[tauri::command]
@@ -1906,7 +2021,10 @@ pub async fn dismiss_gif_suggestion(core: S<'_>, site_id: String, service: Strin
 #[tauri::command]
 pub async fn export_booru_cache(core: S<'_>, dir: String) -> Result<crate::booru_share::Manifest> {
     let core = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || core.export_booru_cache(std::path::Path::new(&dir)))
+    tauri::async_runtime::spawn_blocking(move || {
+        let _work = core.update_gate.begin_work().ok_or_else(|| crate::error::Error::other("an update is waiting"))?;
+        core.export_booru_cache(std::path::Path::new(&dir))
+    })
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }

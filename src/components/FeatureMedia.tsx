@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { cached, remote, thumbhashUrl } from "../lib/media";
 import { LoopVideo } from "./LoopVideo";
+import { VideoStill } from "./VideoStill";
 
 interface Props {
   /** Full-size image (images only); videos show their thumbnail. */
@@ -10,7 +11,7 @@ interface Props {
   width?: number | null;
   height?: number | null;
   video?: boolean;
-  /** For a video without a thumbnail: the video itself, showing an early frame. */
+  /** For a video without a thumbnail: a still from the video. */
   videoSrc?: string | null;
   /** Play `videoSrc` muted on a loop (a downloaded video). */
   play?: boolean;
@@ -71,16 +72,7 @@ export function FeatureMedia({ full, thumb, thumbhash, width, height, video, vid
         <LoopVideo src={remote(videoSrc)} poster={thumb && !thumb.startsWith("data:") ? cached(thumb) : thumb ?? undefined} onRatio={(x) => !ratio && setRatio(x)} />
       )}
       {video && videoSrc && !play && (
-        <video
-          src={`${remote(videoSrc)}#t=1`}
-          preload="metadata"
-          muted
-          playsInline
-          onLoadedMetadata={(e) => {
-            const v = e.currentTarget;
-            if (!ratio && v.videoWidth && v.videoHeight) setRatio(v.videoWidth / v.videoHeight);
-          }}
-        />
+        <VideoStill src={remote(videoSrc)} onRatio={(x) => !ratio && setRatio(x)} />
       )}
       {video && !play && <span className="feature-play">▶</span>}
       {children}

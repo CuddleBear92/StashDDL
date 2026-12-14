@@ -11,7 +11,7 @@
 //!   get a link to the release page.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use base64::Engine;
@@ -38,6 +38,27 @@ pub struct UpdateGate {
     /// Downloads are being moved or rearranged: an update waits for that,
     /// even with "Install now" (a restart would leave it half done).
     pub moving: AtomicBool,
+    /// Cache exports and individual cache pages or verification units.
+    active_work: AtomicUsize,
+}
+
+pub(crate) struct UpdateWork<'a>(&'a AtomicUsize);
+
+impl UpdateGate {
+    pub(crate) fn begin_work(&self) -> Option<UpdateWork<'_>> {
+        if self.draining.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.active_work.fetch_add(1, Ordering::SeqCst);
+        let work = UpdateWork(&self.active_work);
+        (!self.draining.load(Ordering::SeqCst)).then_some(work)
+    }
+}
+
+impl Drop for UpdateWork<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -361,29 +382,25 @@ pub async fn backup_now(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<crate::
         .ok_or_else(|| Error::other("the backup wasn't found after making it"))
 }
 
-/// Hold the queue and wait until running downloads have finished (their
-/// files are completed), unless the user says "install now" or cancels.
+/// Finish started cache work, and let downloads finish unless forced.
 async fn wait_for_idle(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
     let gate = &core.update_gate;
     gate.draining.store(true, Ordering::SeqCst);
     loop {
+        if gate.cancel.load(Ordering::SeqCst) {
+            return Err(Error::other("update cancelled"));
+        }
         if gate.moving.load(Ordering::SeqCst) {
-            if gate.cancel.load(Ordering::SeqCst) {
-                return Err(Error::other("update cancelled"));
-            }
             emit_state(app, "moving", 0);
             tokio::time::sleep(std::time::Duration::from_millis(750)).await;
             continue;
         }
         let active = core.active.lock().len();
-        if active == 0 || gate.force.load(Ordering::SeqCst) {
+        if gate.active_work.load(Ordering::SeqCst) == 0 && (active == 0 || gate.force.load(Ordering::SeqCst)) {
             if active > 0 {
                 log::info!("installing update now; {active} download(s) will resume after restart");
             }
             return Ok(());
-        }
-        if gate.cancel.load(Ordering::SeqCst) {
-            return Err(Error::other("update cancelled"));
         }
         emit_state(app, "waiting", active);
         tokio::time::sleep(std::time::Duration::from_millis(750)).await;
@@ -611,6 +628,7 @@ mod gate_tests {
             html: None,
             published: 0,
             added: 0,
+            edited: None,
             files: vec![file(port, "a.bin"), file(port, "b.bin")],
             tags: vec![],
             is_detail: true,
@@ -663,6 +681,20 @@ mod gate_tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn update_drain_rejects_new_cache_units_and_counts_finished_units() {
+        let gate = super::UpdateGate::default();
+        let first = gate.begin_work().unwrap();
+        let second = gate.begin_work().unwrap();
+        gate.draining.store(true, Ordering::SeqCst);
+        assert!(gate.begin_work().is_none());
+        assert_eq!(gate.active_work.load(Ordering::SeqCst), 2);
+        drop(first);
+        assert_eq!(gate.active_work.load(Ordering::SeqCst), 1);
+        drop(second);
+        assert_eq!(gate.active_work.load(Ordering::SeqCst), 0);
     }
 
     /// While downloads are being moved or rearranged, an update doesn't

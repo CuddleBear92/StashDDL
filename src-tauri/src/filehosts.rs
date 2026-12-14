@@ -180,13 +180,13 @@ fn attr(tag: &str, name: &str) -> Option<String> {
 
 /// A form on a page that holds `marker` (a field name): where it goes,
 /// whether it's a POST, and its fields with their values.
-struct PageForm {
-    action: Option<String>,
-    post: bool,
-    fields: Vec<(String, String)>,
+pub(crate) struct PageForm {
+    pub(crate) action: Option<String>,
+    pub(crate) post: bool,
+    pub(crate) fields: Vec<(String, String)>,
 }
 
-fn page_form(page: &str, marker: &str) -> Option<PageForm> {
+pub(crate) fn page_form(page: &str, marker: &str) -> Option<PageForm> {
     static FORM: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"(?is)(<form\b[^>]*>)(.*?)</form>"#).unwrap());
     static INPUT: LazyLock<Regex> =

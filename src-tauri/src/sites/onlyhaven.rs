@@ -207,6 +207,7 @@ fn parse_post(
         // No publish date on some posts: the date it was added stands in.
         published: i(v, "published").or_else(|| i(v, "added")).unwrap_or(0),
         added: i(v, "added").unwrap_or(0),
+        edited: None,
         files,
         tags,
         is_detail,

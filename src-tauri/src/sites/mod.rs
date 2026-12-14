@@ -277,6 +277,9 @@ pub struct Post {
     pub html: Option<String>,
     pub published: i64,
     pub added: i64,
+    /// The source's current post version timestamp, when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited: Option<i64>,
     pub files: Vec<MediaFile>,
     pub tags: Vec<String>,
     /// True when fetched from the post-detail endpoint (full text).

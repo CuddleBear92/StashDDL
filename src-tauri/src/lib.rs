@@ -6,6 +6,7 @@ mod archives;
 mod backup;
 mod booru_check;
 mod booru_fill;
+mod booru_verify;
 mod booru_share;
 mod boorus;
 mod filedetails;
@@ -16,6 +17,7 @@ mod blocks;
 mod ci;
 mod commands;
 mod core;
+mod creator_search;
 mod crosssite;
 mod db;
 mod deeplink;
@@ -25,6 +27,7 @@ mod devalue;
 mod download;
 mod error;
 mod external;
+mod filen;
 mod extract;
 mod fileinfo;
 mod filehosts;
@@ -40,6 +43,8 @@ mod linkscan;
 mod media;
 mod mirrors;
 mod ondisk;
+#[cfg(windows)]
+mod outbound_drag;
 mod passwords;
 mod paths;
 mod proxy;
@@ -311,6 +316,8 @@ pub fn run() {
             commands::get_post_download_states,
             commands::get_local_files,
             commands::open_local_file,
+            commands::drag_library_file,
+            commands::drag_library_files,
             commands::delete_library_file,
             commands::creator_filter,
             commands::filter_preview,
@@ -334,6 +341,7 @@ pub fn run() {
             commands::booru_sites,
             commands::booru_post_url,
             commands::booru_page_thumb,
+            commands::rule34us_file_name,
             commands::booru_org_directory,
             commands::booru_org_name,
             commands::booru_forget_misses,
@@ -392,6 +400,7 @@ pub fn run() {
             commands::cancel_library_check,
             commands::version_suggestion,
             commands::lower_versions,
+            commands::version_playback_fallback,
             commands::version_candidates,
             commands::version_suggestions,
             commands::check_version_suggestions,
@@ -413,6 +422,7 @@ pub fn run() {
             commands::creator_prefs,
             commands::set_creator_prefs,
             commands::media_base,
+            commands::library_video_still,
             commands::archive_links,
             commands::open_extracted_folder,
             commands::list_extracted,
@@ -482,9 +492,12 @@ pub fn run() {
             commands::get_index_status,
             commands::refresh_index,
             commands::download_post,
+            commands::download_post_selection,
             commands::download_creator,
             commands::list_downloads,
             commands::download_summary,
+            commands::download_queue_sources,
+            commands::set_download_source_paused,
             commands::pause_download,
             commands::resume_download,
             commands::remove_download,

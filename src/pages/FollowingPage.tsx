@@ -251,7 +251,7 @@ export function FollowingPage() {
       {!own && data.data && all.length === 0 && (
         <div className="empty">
           Nothing here yet. Follow a creator or download something, or import your favorites from the{" "}
-          <Link to="/accounts">Accounts</Link> page.
+          <Link to="/settings#accounts">Settings → Accounts</Link>.
         </div>
       )}
       {!own && rows.length > 0 && (

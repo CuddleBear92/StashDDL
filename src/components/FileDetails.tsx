@@ -262,6 +262,20 @@ export function LibraryFileRows({ booru, libraryId }: { booru?: BooruFileInfo; l
   const d = q.data ?? undefined;
   const lib = d?.library ?? null;
   const disk = d?.disk ?? null;
+  const lookupMd5 = libraryId == null ? (booru?.md5 ?? null) : null;
+  const booruPosts = useQuery({
+    queryKey: ["fileBooruPosts", libraryId ?? null, lookupMd5, null],
+    queryFn: () => api.fileBooruPosts(libraryId ?? null, lookupMd5, null),
+    enabled: libraryId != null || !!lookupMd5,
+    staleTime: 60_000,
+  });
+  const booruSites = useQuery({ queryKey: ["booruSites"], queryFn: api.booruSites, staleTime: Infinity });
+  const postLinks = new Map<string, { label: string; url: string; md5?: string | null }>();
+  if (booru) postLinks.set(booru.url, booru);
+  for (const p of booruPosts.data ?? []) {
+    const label = booruSites.data?.find((s) => s.key === p.booru)?.label ?? p.booru;
+    postLinks.set(p.url, { label, url: p.url, md5: p.md5 });
+  }
   const rows: [string, ReactNode][] = [];
   const add = (label: string, v: ReactNode) => {
     if (v != null && v !== false && v !== "") rows.push([label, v]);
@@ -278,17 +292,23 @@ export function LibraryFileRows({ booru, libraryId }: { booru?: BooruFileInfo; l
         : { text: "Not downloaded", tone: "" };
   add("Status", <span className={status.tone ? `fd-${status.tone}` : undefined}>{status.text}</span>);
   if (lib) add("Saved as", <Copyable value={lib.name} what="File name" mono={false} />);
-  if (booru)
-    add(
-      "Post",
-      <span className="fd-url">
-        <span className="badge">{booru.label}</span>
-        <Copyable value={booru.url} what="Post URL" />
-        <button className="link small" onClick={() => void openUrl(booru.url)} title="Open in the browser">
-          ↗
-        </button>
-      </span>,
-    );
+  add(
+    postLinks.size === 1 ? "Booru post" : "Booru posts",
+    postLinks.size > 0 ? (
+      <span className="fd-list">
+        {[...postLinks.values()].map((p) => (
+          <span key={p.url} className="fd-url">
+            <span className="badge">{p.label}</span>
+            <Copyable value={p.url} what="Post URL" />
+            <button className="link small" onClick={() => void openUrl(p.url)} title="Open in the browser">↗</button>
+            {lib?.md5 && p.md5 && lib.md5.toLowerCase() !== p.md5.toLowerCase() && (
+              <span className="fd-err small" title={`Advertised MD5: ${p.md5}`}>Different advertised MD5</span>
+            )}
+          </span>
+        ))}
+      </span>
+    ) : null,
+  );
   add("File URL", fileUrl && <Copyable value={fileUrl} what="File URL" />);
   const fileSize = disk?.size ?? lib?.size ?? null;
   add("Size", fileSize != null ? <>{formatBytes(fileSize)} <span className="muted">({fileSize.toLocaleString()} bytes)</span></> : null);

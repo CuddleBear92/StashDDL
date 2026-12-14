@@ -735,7 +735,8 @@ pub async fn precheck(
         .filter(|h| h.len() == 64)
         .map(str::to_ascii_lowercase);
     let md5 = md5.filter(|h| h.len() == 32).map(str::to_ascii_lowercase);
-    let url = url.filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+    let url = url.filter(|u| (u.starts_with("https://") || u.starts_with("http://"))
+        && crate::external::detect(u) != Some(crate::external::Host::Filen));
     if sha256.is_none() && md5.is_none() && url.is_none() {
         return None;
     }
@@ -1637,6 +1638,9 @@ async fn send_one(
     } else {
         Vec::new()
     };
+    if core.db.conn().ok().is_some_and(|conn| crate::boorus::stored_hash_mismatch(&conn, row.id)) {
+        tags.push(("booru mismatch", crate::boorus::HASH_MISMATCH_TAG.into()));
+    }
     for bp in &booru_posts {
         for t in &bp.tags {
             if !tags.iter().any(|(_, x)| x == t) {
@@ -1671,7 +1675,7 @@ async fn send_one(
     // Those of the kinds that can change under a file (tag rules, post
     // tags), to take back the ones no longer given.
     let changing: Vec<(&'static str, String)> =
-        tags.iter().filter(|(k, _)| matches!(*k, "tag rules" | "post tags")).cloned().collect();
+        tags.iter().filter(|(k, _)| matches!(*k, "tag rules" | "post tags" | "booru mismatch")).cloned().collect();
     let mut tracked: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let mut untracked: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for cfg in &configs {
@@ -1746,7 +1750,8 @@ async fn send_one(
             urls.push(bp.url.clone());
         }
     }
-    if row.url.starts_with("http://") || row.url.starts_with("https://") {
+    if (row.url.starts_with("http://") || row.url.starts_with("https://"))
+        && crate::external::detect(&row.url) != Some(crate::external::Host::Filen) {
         urls.push(row.url.clone());
     }
     urls.dedup();
@@ -2310,10 +2315,12 @@ fn read_members(conn: &r2d2_sqlite::rusqlite::Connection, archive_id: i64) -> Ve
 /// A library archive with this SHA-256 that was extracted (its files are
 /// known).
 fn extracted_twin(core: &Core, sha256: &str) -> Option<i64> {
-    core.db
-        .conn()
-        .ok()?
-        .query_row(
+    let conn = core.db.conn().ok()?;
+    extracted_twin_on(&conn, sha256)
+}
+
+fn extracted_twin_on(conn: &r2d2_sqlite::rusqlite::Connection, sha256: &str) -> Option<i64> {
+    conn.query_row(
             "SELECT l.id FROM library_files l
              WHERE l.sha256 = ?1 COLLATE NOCASE
                AND EXISTS (SELECT 1 FROM archive_files a WHERE a.archive_id = l.id)
@@ -2335,35 +2342,27 @@ pub(crate) fn archive_in_hydrus(core: &Core, sha256: &str, clients: &[String]) -
 }
 
 /// Whether any client set up now has every image and video of this archive.
-pub(crate) fn archive_in_any_client(core: &Core, sha256: &str) -> bool {
-    let ids: Vec<String> = core
-        .settings()
-        .hydrus
-        .clients
-        .into_iter()
-        .map(|c| c.id)
-        .collect();
-    !ids.is_empty()
-        && extracted_twin(core, sha256).is_some_and(|id| {
-            ids.iter()
-                .any(|c| media_archive_in_hydrus(core, id, std::slice::from_ref(c)))
-        })
+pub(crate) fn archive_in_any_client_on(
+    conn: &r2d2_sqlite::rusqlite::Connection,
+    clients: &[HydrusClient],
+    sha256: &str,
+) -> bool {
+    !clients.is_empty() && extracted_twin_on(conn, sha256).is_some_and(|id| {
+        clients.iter().any(|c| media_archive_in_hydrus_on(conn, id, std::slice::from_ref(&c.id)))
+    })
 }
 
 /// What sending a library file ran into, for the post page: a skip
 /// reason, the last error, or an archive's note.
-pub fn note_for(core: &Core, library_id: i64) -> Option<String> {
-    core.db
-        .conn()
-        .ok()?
-        .query_row(
-            "SELECT error FROM hydrus_sync
-             WHERE library_id = ?1 AND state IN ('skipped', 'retry', 'done') AND error IS NOT NULL
-             ORDER BY updated_at DESC LIMIT 1",
-            [library_id],
-            |r| r.get(0),
-        )
-        .ok()
+pub fn note_for_on(conn: &r2d2_sqlite::rusqlite::Connection, library_id: i64) -> Option<String> {
+    conn.prepare_cached(
+        "SELECT error FROM hydrus_sync
+         WHERE library_id = ?1 AND state IN ('skipped', 'retry', 'done') AND error IS NOT NULL
+         ORDER BY updated_at DESC LIMIT 1",
+    )
+    .ok()?
+    .query_row([library_id], |r| r.get(0))
+    .ok()
 }
 
 /// The same, for an extracted archive by library id.
@@ -2374,7 +2373,11 @@ fn media_archive_in_hydrus(core: &Core, id: i64, clients: &[String]) -> bool {
     let Ok(conn) = core.db.conn() else {
         return false;
     };
-    let contents = sort_members(read_members(&conn, id));
+    media_archive_in_hydrus_on(&conn, id, clients)
+}
+
+fn media_archive_in_hydrus_on(conn: &r2d2_sqlite::rusqlite::Connection, id: i64, clients: &[String]) -> bool {
+    let contents = sort_members(read_members(conn, id));
     if contents.media.is_empty() || !contents.other.is_empty() || !contents.nested.is_empty() {
         return false;
     }
@@ -2770,7 +2773,8 @@ pub async fn find_in_hydrus(core: &Arc<Core>, client_id: &str) -> Result<FoundIn
                 }
                 match f.sha256.as_deref().filter(|h| h.len() == 64) {
                     Some(h) => by_hash.push((post.clone(), i, h.to_ascii_lowercase())),
-                    None if f.url.starts_with("http") && by_url.len() < MAX_URLS => {
+                    None if f.url.starts_with("http") && by_url.len() < MAX_URLS
+                        && crate::external::detect(&f.url) != Some(crate::external::Host::Filen) => {
                         by_url.push((post.clone(), i))
                     }
                     None => {}
@@ -3365,6 +3369,15 @@ mod tests {
         );
         assert_eq!(r["ptr"], vec!["name:hello"]);
         assert_eq!(r["mine2"], vec!["filename:page 05"]);
+        let mismatch = [("booru mismatch", crate::boorus::HASH_MISMATCH_TAG.to_string())];
+        assert_eq!(route_tags(&c, &known, MY_TAGS, &mismatch)[MY_TAGS], vec![crate::boorus::HASH_MISMATCH_TAG]);
+        c.tag_rules.insert(
+            "booru mismatch".into(),
+            TagRule { services: Some(vec!["ptr".into(), "mine2".into()]), namespace: None },
+        );
+        let routed = route_tags(&c, &known, MY_TAGS, &mismatch);
+        assert!(!routed.contains_key("ptr"));
+        assert_eq!(routed["mine2"], vec![crate::boorus::HASH_MISMATCH_TAG]);
         // A service not known to be local gets objective kinds only.
         let r = route_tags(&HydrusClient::default(), &[], "unknown", &tags);
         assert_eq!(r["unknown"], vec!["patreon id:1", "title:hello", "page:5"]);
@@ -3634,7 +3647,7 @@ mod tests {
         let note = note.unwrap();
         assert!(note.contains("couldn't extract"), "{note}");
         assert_eq!(
-            note_for(&core, ids["broken.zip"])
+            note_for_on(&core.db.conn().unwrap(), ids["broken.zip"])
                 .as_deref()
                 .map(|n| n.starts_with("couldn't")),
             Some(true)
@@ -3665,7 +3678,7 @@ mod tests {
                 params![ids["media.zip"], "ab".repeat(32)],
             )
             .unwrap();
-        assert!(archive_in_any_client(&core, &"ab".repeat(32)));
+        assert!(archive_in_any_client_on(&core.db.conn().unwrap(), &core.settings().hydrus.clients, &"ab".repeat(32)));
         assert!(matches!(
             precheck(
                 &core,

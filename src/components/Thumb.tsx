@@ -4,6 +4,8 @@ import { cached, remote, thumbhashUrl } from "../lib/media";
 interface Props {
   /** The picture failed to load. */
   onError?: () => void;
+  /** Skip retries when the caller already has a fallback. */
+  retry?: boolean;
   url?: string | null;
   thumbhash?: string | null;
   alt?: string;
@@ -18,7 +20,7 @@ interface Props {
 const RETRY_MS = [2_000, 6_000, 20_000];
 
 /** Lazy image with a ThumbHash/blank placeholder, served through the thumb cache. */
-export function Thumb({ url, thumbhash, alt = "", className = "", direct, fallback, onError }: Props) {
+export function Thumb({ url, thumbhash, alt = "", className = "", direct, fallback, onError, retry = true }: Props) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [tries, setTries] = useState(0);
@@ -57,7 +59,7 @@ export function Thumb({ url, thumbhash, alt = "", className = "", direct, fallba
           className={loaded ? "loaded" : ""}
           onLoad={() => setLoaded(true)}
           onError={() => {
-            if (tries < RETRY_MS.length) {
+            if (retry && tries < RETRY_MS.length) {
               setWaiting(true);
               return;
             }

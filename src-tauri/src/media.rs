@@ -14,6 +14,7 @@
 //! `/<token>/r/<url>` streams a remote file through the app instead, for
 //! when a proxy is set: the webview's own connections don't use it.
 
+use base64::Engine as _;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::SeekFrom;
@@ -315,7 +316,13 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                 // A large picture: a small copy of it (made once, kept
                 // with the thumbnails).
                 match (id, found) {
-                    (Some(id), Some(path)) => Some(small_thumb(&core, id, path).await),
+                    (Some(id), Some(path)) => {
+                        let saved = video_still_path(&core, id, Path::new(&path)).filter(|p| p.is_file());
+                        match saved {
+                            Some(p) => Some(p.to_string_lossy().into_owned()),
+                            None => small_thumb(&core, id, path).await,
+                        }
+                    }
                     (_, found) => found,
                 }
             }
@@ -410,6 +417,21 @@ async fn sniff_image(file: &mut tokio::fs::File) -> &'static str {
         [b'G', b'I', b'F', ..] => "image/gif",
         _ => "image/jpeg",
     }
+}
+
+/// Rule34.us gallery results omit the filename/type. Resolve just the
+/// filename for the viewer; playback reuses the relay cache.
+pub async fn rule34us_file_name(core: &Core, id: &str, library_id: Option<i64>) -> Option<String> {
+    if !id.parse::<u64>().is_ok_and(|n| n > 0) || !id.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(path) = library_id.and_then(|id| dest_for_id(core, id)) {
+        return Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned());
+    }
+    let url = booru_file_url(core, "rule34us", id).await?;
+    let url = url::Url::parse(&url).ok()?;
+    let name = url.path_segments()?.next_back().filter(|name| !name.is_empty())?;
+    Some(urlencoding::decode(name).ok()?.into_owned())
 }
 
 /// A booru post's file URL, read from the booru once and kept a while (a
@@ -619,7 +641,7 @@ const SMALL_THUMB_PX: u32 = 640;
 
 /// Pictures being made small at once (decoding a large one takes a lot of
 /// memory and CPU).
-static SHRINKING: std::sync::LazyLock<tokio::sync::Semaphore> =
+pub(crate) static SHRINKING: std::sync::LazyLock<tokio::sync::Semaphore> =
     std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(2));
 
 /// Where the small copies are kept: with the app's data, not in the
@@ -629,28 +651,94 @@ pub(crate) fn library_thumbs_dir(core: &Core) -> std::path::PathBuf {
     core.dirs.data.join("library-thumbs")
 }
 
+/// Generated video stills live with the other persistent library thumbnails.
+fn video_still_path(core: &Core, id: i64, source: &Path) -> Option<std::path::PathBuf> {
+    if !mime_for(source).starts_with("video/") { return None; }
+    let meta = std::fs::metadata(source).ok()?;
+    if !meta.is_file() { return None; }
+    let stamp = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some(library_thumbs_dir(core).join(format!("{id}-{}-{stamp}-v30.jpg", meta.len())))
+}
+
+#[derive(serde::Serialize)]
+pub struct VideoStillStatus {
+    key: String,
+    ready: bool,
+}
+
+pub fn library_video_still(core: &Core, id: i64, key: Option<&str>, jpeg: Option<&str>) -> crate::error::Result<Option<VideoStillStatus>> {
+    let Some(source) = dest_for_id(core, id) else { return Ok(None) };
+    let Some(out) = video_still_path(core, id, Path::new(&source)) else { return Ok(None) };
+    let name = out.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+    if let Some(encoded) = jpeg.filter(|_| key == Some(name.as_str())) {
+        static WRITE_STILL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _lock = WRITE_STILL.lock();
+        if !out.is_file() {
+            let bytes = decode_video_still_jpeg(encoded)?;
+            let dir = library_thumbs_dir(core);
+            std::fs::create_dir_all(&dir)?;
+            let tmp = out.with_extension(format!("{}.part", std::process::id()));
+            {
+                use std::io::Write;
+                let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+                let result = f.write_all(&bytes);
+                drop(f);
+                if let Err(e) = result.and_then(|()| std::fs::rename(&tmp, &out)) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e.into());
+                }
+            }
+            // Drop only old generated video stills, not other cached thumbs.
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                let prefix = format!("{id}-");
+                for entry in entries.flatten() {
+                    let n = entry.file_name();
+                    let n = n.to_string_lossy();
+                    if n != name && n.starts_with(&prefix) && n.ends_with("-v30.jpg") {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(VideoStillStatus { key: name, ready: out.is_file() }))
+}
+
+fn decode_video_still_jpeg(encoded: &str) -> crate::error::Result<Vec<u8>> {
+    use crate::error::Error;
+    if encoded.len() > 1024 * 1024 { return Err(Error::other("Video still is too large")); }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|e| Error::other(e.to_string()))?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(SMALL_THUMB_PX);
+    limits.max_image_height = Some(SMALL_THUMB_PX);
+    limits.max_alloc = Some(8 << 20);
+    reader.limits(limits);
+    reader.decode().map_err(|e| Error::other(e.to_string()))?;
+    Ok(bytes)
+}
+
 /// The thumbnail to serve for a library file on disk: the file itself, or
 /// for a picture over the size setting a small copy of it (made once, kept
 /// for good, made again when the file changes).
-async fn small_thumb(core: &Core, id: i64, path: String) -> String {
-    let over = core.settings().small_thumb_over_mb;
-    if over <= 0.0 {
-        return path;
-    }
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return path;
-    };
-    if (meta.len() as f64) < over * 1_048_576.0 {
-        return path;
-    }
+async fn small_thumb(core: &Core, id: i64, path: String) -> Option<String> {
     let ext = Path::new(&path)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    // GIFs stay as they are (they move).
-    if !matches!(ext.as_str(), "jpg" | "jpeg" | "jfif" | "png" | "webp" | "bmp") {
-        return path;
+    let gif = ext == "gif";
+    let fallback = (!gif).then(|| path.clone());
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return fallback;
+    };
+    if !gif {
+        let over = core.settings().small_thumb_over_mb;
+        if over <= 0.0 || (meta.len() as f64) < over * 1_048_576.0
+            || !matches!(ext.as_str(), "jpg" | "jpeg" | "jfif" | "png" | "webp" | "bmp")
+        {
+            return fallback;
+        }
     }
     let stamp = meta
         .modified()
@@ -660,17 +748,17 @@ async fn small_thumb(core: &Core, id: i64, path: String) -> String {
     let dir = library_thumbs_dir(core);
     let out = dir.join(format!("{id}-{}-{stamp}.webp", meta.len()));
     if out.is_file() {
-        return out.to_string_lossy().into_owned();
+        return Some(out.to_string_lossy().into_owned());
     }
     let Ok(_turn) = SHRINKING.acquire().await else {
-        return path;
+        return fallback;
     };
     if out.is_file() {
-        return out.to_string_lossy().into_owned();
+        return Some(out.to_string_lossy().into_owned());
     }
     let (src, dst) = (path.clone(), out.clone());
     let made = tokio::task::spawn_blocking(move || {
-        let r = shrink(Path::new(&src), &dst);
+        let r = shrink(Path::new(&src), &dst, gif);
         if r.is_ok() {
             // An earlier copy, of the file before it changed.
             let prefix = format!("{id}-");
@@ -687,34 +775,30 @@ async fn small_thumb(core: &Core, id: i64, path: String) -> String {
     })
     .await;
     match made {
-        Ok(Ok(())) => out.to_string_lossy().into_owned(),
+        Ok(Ok(())) => Some(out.to_string_lossy().into_owned()),
         Ok(Err(e)) => {
-            log::info!("thumbnail of {path}: {e}; showing the file");
-            path
+            log::info!("thumbnail of {path}: {e}");
+            fallback
         }
-        Err(_) => path,
+        Err(_) => fallback,
     }
 }
 
 /// A WebP copy of the picture at most `SMALL_THUMB_PX` on its longest side
 /// (lossy, transparency kept).
-fn shrink(src: &Path, out: &Path) -> std::result::Result<(), String> {
+fn shrink(src: &Path, out: &Path, gif: bool) -> std::result::Result<(), String> {
     let mut r = image::ImageReader::open(src)
         .map_err(|e| e.to_string())?
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(2 << 30);
-    r.limits(limits);
-    let img = r.decode().map_err(|e| e.to_string())?;
-    let small = img.thumbnail(SMALL_THUMB_PX, SMALL_THUMB_PX);
-    let (w, h) = (small.width(), small.height());
-    let data = if small.color().has_alpha() {
-        let px = small.to_rgba8();
-        webp::Encoder::from_rgba(px.as_raw(), w, h).encode(80.0).to_vec()
+    let data = if gif {
+        gif_still(r)?
     } else {
-        let px = small.to_rgb8();
-        webp::Encoder::from_rgb(px.as_raw(), w, h).encode(80.0).to_vec()
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(2 << 30);
+        r.limits(limits);
+        let img = r.decode().map_err(|e| e.to_string())?;
+        encode_small(img)
     };
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -722,6 +806,37 @@ fn shrink(src: &Path, out: &Path) -> std::result::Result<(), String> {
     let tmp = out.with_extension("part");
     std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, out).map_err(|e| e.to_string())
+}
+
+// Decode only the first GIF frame, with bounded working dimensions. The
+// generated WebP is static; viewers still receive the original via /<id>.
+fn gif_still<R: std::io::BufRead + std::io::Seek>(mut reader: image::ImageReader<R>) -> std::result::Result<Vec<u8>, String> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(32 << 20);
+    reader.limits(limits);
+    reader.decode().map(encode_small).map_err(|e| e.to_string())
+}
+
+pub(crate) fn gif_thumb_bytes(bytes: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    gif_still(image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Gif))
+}
+
+fn encode_small(img: image::DynamicImage) -> Vec<u8> {
+    let small = if img.width().max(img.height()) > SMALL_THUMB_PX {
+        img.thumbnail(SMALL_THUMB_PX, SMALL_THUMB_PX)
+    } else {
+        img
+    };
+    let (w, h) = (small.width(), small.height());
+    if small.color().has_alpha() {
+        let px = small.to_rgba8();
+        webp::Encoder::from_rgba(px.as_raw(), w, h).encode(80.0).to_vec()
+    } else {
+        let px = small.to_rgb8();
+        webp::Encoder::from_rgb(px.as_raw(), w, h).encode(80.0).to_vec()
+    }
 }
 
 /// Small copies of files no longer in the library (deleted or moved out):
@@ -747,7 +862,72 @@ pub(crate) fn prune_library_thumbs(core: &Core) -> usize {
 }
 
 #[cfg(test)]
+mod video_still_tests {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn library_video_still_survives_lookup_without_replacing_source() {
+        use base64::Engine as _;
+        let tmp = std::env::temp_dir().join(format!("stashddl-video-still-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let source = tmp.join("synthetic.mp4");
+        std::fs::write(&source, b"original synthetic video bytes").unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = std::sync::Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let core = std::sync::Arc::new(crate::core::Core::new(app.handle().clone(), db, http,
+            crate::settings::Settings::default(), crate::storage::Dirs::for_test(&tmp)));
+        core.db.conn().unwrap().execute(
+            "INSERT INTO library_files (id,site,service,creator_id,post_id,url,dest,name,completed_at)
+             VALUES (7,'cumst','onlyfans','test','test','https://example.invalid',?1,'synthetic.mp4',1)",
+            [source.to_str().unwrap()],
+        ).unwrap();
+        assert_eq!(super::rule34us_file_name(&core, "123", Some(7)).await.as_deref(), Some("synthetic.mp4"));
+        assert!(super::rule34us_file_name(&core, "123/extra", Some(7)).await.is_none());
+        let before = super::library_video_still(&core, 7, None, None).unwrap().unwrap();
+        assert!(!before.ready);
+        let pixel = image::RgbImage::from_pixel(8, 4, image::Rgb([200u8, 20, 30]));
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(pixel).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        let jpeg = jpeg.into_inner();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+        assert!(super::library_video_still(&core, 7, Some(&before.key), Some("not JPEG")).is_err());
+        assert!(super::library_video_still(&core, 7, Some(&before.key), Some(&encoded)).unwrap().unwrap().ready);
+        assert!(super::library_thumbs_dir(&core).join(&before.key).is_file());
+        assert!(super::library_video_still(&core, 7, None, None).unwrap().unwrap().ready);
+        let bases = super::start(core.clone()).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client.get(format!("{}/t/7", bases[0])).send().await.unwrap();
+        assert_eq!(resp.headers()["content-type"], "image/jpeg");
+        assert_eq!(&resp.bytes().await.unwrap()[..], &jpeg[..]);
+        assert_eq!(std::fs::read(&source).unwrap(), b"original synthetic video bytes");
+        std::fs::write(&source, b"new version").unwrap();
+        let replaced = super::library_video_still(&core, 7, Some(&before.key), Some(&encoded)).unwrap().unwrap();
+        assert_ne!(replaced.key, before.key);
+        assert!(!replaced.ready);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
 mod shrink_tests {
+    #[test]
+    fn gif_gallery_thumbnail_keeps_only_the_first_frame() {
+        let frame = |rgb| image::Frame::new(image::RgbaImage::from_pixel(16, 8, image::Rgba(rgb)));
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            encoder.encode_frames([frame([240, 10, 10, 255]), frame([10, 240, 10, 255])]).unwrap();
+        }
+        let thumbnail = super::gif_thumb_bytes(&gif).unwrap();
+        let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&thumbnail)).unwrap();
+        assert!(!decoder.has_animation());
+        let img = image::load_from_memory_with_format(&thumbnail, image::ImageFormat::WebP).unwrap();
+        assert_eq!((img.width(), img.height()), (16, 8));
+        let pixel = img.to_rgba8().get_pixel(0, 0).0;
+        assert!(pixel[0] > pixel[1]); // red first frame, not the green second frame
+        assert!(super::gif_thumb_bytes(b"not a GIF").is_err());
+    }
+
     #[test]
     fn large_pictures_get_a_small_copy() {
         let dir = std::env::temp_dir().join(format!("stashddl-shrink-{}", std::process::id()));
@@ -756,13 +936,13 @@ mod shrink_tests {
         let src = dir.join("big.png");
         image::RgbImage::from_pixel(3000, 1500, image::Rgb([200, 30, 30])).save(&src).unwrap();
         let out = dir.join("t").join("1-2-3.webp");
-        super::shrink(&src, &out).unwrap();
+        super::shrink(&src, &out, false).unwrap();
         let small = image::open(&out).unwrap();
         assert_eq!((small.width(), small.height()), (640, 320));
         let src = dir.join("alpha.png");
         image::RgbaImage::from_pixel(1000, 2000, image::Rgba([0, 0, 0, 0])).save(&src).unwrap();
         let out = dir.join("t").join("4-5-6.webp");
-        super::shrink(&src, &out).unwrap();
+        super::shrink(&src, &out, false).unwrap();
         assert!(image::open(&out).unwrap().color().has_alpha());
         let _ = std::fs::remove_dir_all(&dir);
     }

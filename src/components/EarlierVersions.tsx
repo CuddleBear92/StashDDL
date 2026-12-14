@@ -18,6 +18,7 @@ export function EarlierVersions({
   creatorId,
   postId,
   baseUrl,
+  showVideos,
   local,
 }: {
   revisions: Revision[];
@@ -26,6 +27,7 @@ export function EarlierVersions({
   creatorId: string;
   postId: string;
   baseUrl: string;
+  showVideos: boolean;
   local: LocalFile[];
 }) {
   const [open, setOpen] = useState(false);
@@ -142,7 +144,7 @@ export function EarlierVersions({
                   {text === r.id && (
                     <div className="revision-text">
                       <PostBody
-                        html={r.html ? sanitizePostHtml(r.html, baseUrl) : null}
+                        html={r.html ? sanitizePostHtml(r.html, baseUrl, showVideos) : null}
                         text={r.text}
                         site={site}
                         creatorId={creatorId}

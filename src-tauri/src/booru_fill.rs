@@ -51,6 +51,42 @@ fn below(b: Booru, search: &str, id: &str) -> Option<String> {
     }
 }
 
+/// Resume from the saved floor, not a page number calculated using a
+/// different limit. Existing ID cursors switch sizes on their next request.
+fn fill_request(b: Booru, search: &str, cursor: Option<&str>) -> (String, Option<String>) {
+    match cursor {
+        Some(c) if c.starts_with("id:") => (below(b, search, &c[3..]).unwrap_or_else(|| search.to_string()), None),
+        Some(c) => (search.to_string(), Some(c.to_string())),
+        None => (search.to_string(), None),
+    }
+}
+
+fn fill_cursor_advances(previous: Option<&str>, next: Option<&str>) -> bool {
+    let id = |c: &str| c.strip_prefix("id:").and_then(|id| id.parse::<i64>().ok());
+    match (previous, next) {
+        (Some(p), Some(n)) => match (id(p), id(n)) {
+            (Some(p), Some(n)) => n < p,
+            _ => p != n,
+        },
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cache_checkpoints_survive_page_size_changes() {
+    let sakuga = Booru::parse("sakugabooru").unwrap();
+    let danbooru = Booru::parse("danbooru").unwrap();
+    let paheal = Booru::parse("paheal").unwrap();
+    assert_eq!(fill_request(sakuga, "landscape", Some("id:900")), ("landscape id:<900".into(), None));
+    assert_eq!(fill_request(danbooru, "", Some("b900")), ("".into(), Some("b900".into())));
+    assert_eq!(fill_request(paheal, "", Some("id:900")), ("id<900".into(), None));
+    assert!(fill_cursor_advances(Some("id:900"), Some("id:899")));
+    assert!(!fill_cursor_advances(Some("id:900"), Some("id:900")));
+    assert!(!fill_cursor_advances(Some("id:900"), Some("id:901")));
+    assert!(fill_cursor_advances(Some("b900"), None));
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FillStatus {
@@ -61,6 +97,17 @@ pub struct FillStatus {
     /// Booru posts in the cache.
     pub posts: i64,
     pub pages: i64,
+}
+
+// Only the current creator walk is transient. Completed totals use the same
+// persisted membership/index timestamp as an interactive gallery walk.
+struct CreatorWalk {
+    service: String,
+    id: String,
+    search: String,
+    checked_at: i64,
+    cursor: Option<String>,
+    pages: i64,
 }
 
 impl Core {
@@ -97,6 +144,82 @@ impl Core {
         Ok(out)
     }
 
+    /// Fill totals the Rule34.xyz API does not give us, within the idle cache's page budget.
+    async fn fill_creator_count_step(&self, b: Booru, walk: &mut Option<CreatorWalk>) -> Result<bool> {
+        if walk.is_none() {
+            *walk = self.db.conn()?.query_row(
+                "SELECT c.service, c.creator_id, c.search, c.checked_at FROM booru_creators c
+                 WHERE c.booru = ?1 AND c.count IS NULL AND c.indexed_at IS NULL AND COALESCE(c.search, '') <> ''
+                   AND (EXISTS (SELECT 1 FROM booru_follows f WHERE f.service = c.service AND f.creator_id = c.creator_id)
+                     OR EXISTS (SELECT 1 FROM subscriptions s WHERE s.site IN ('kemono','coomer','cumst','pawchive')
+                        AND s.service = c.service AND s.creator_id = c.creator_id AND s.enabled <> 0)
+                     OR EXISTS (SELECT 1 FROM library_files l WHERE l.site IN ('kemono','coomer','cumst','pawchive')
+                        AND l.service = c.service AND l.creator_id = c.creator_id))
+                 ORDER BY c.checked_at DESC, c.service, c.creator_id LIMIT 1",
+                [b.key()],
+                |r| Ok(CreatorWalk {
+                    service: r.get(0)?,
+                    id: r.get(1)?,
+                    search: r.get(2)?,
+                    checked_at: r.get(3)?,
+                    cursor: None,
+                    pages: 0,
+                }),
+            ).optional()?;
+        }
+        let Some(w) = walk.as_mut() else { return Ok(false) };
+        let acct = self.settings().boorus.account(b);
+        let (posts, next) = search_posts(&self.http, b, &acct, &w.search, w.cursor.as_deref()).await?;
+        if next.is_some() && next == w.cursor {
+            return Err(crate::error::Error::other("Rule34.xyz creator search did not advance"));
+        }
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
+        // A creator's search may have changed while the HTTP request was in flight.
+        let current: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM booru_creators WHERE service = ?1 AND creator_id = ?2 AND booru = ?3
+               AND search = ?4 AND checked_at = ?5 AND count IS NULL AND indexed_at IS NULL)",
+            params![w.service, w.id, b.key(), w.search, w.checked_at],
+            |r| r.get(0),
+        )?;
+        if !current {
+            *walk = None;
+            return Ok(true); // Already used this site's request slot.
+        }
+        let at = now();
+        {
+            let mut link = tx.prepare_cached(
+                "INSERT OR IGNORE INTO booru_creator_posts (service, creator_id, booru, post_id, seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for post in &posts {
+                crate::boorus::save_post(&tx, post, None)?;
+                link.execute(params![w.service, w.id, b.key(), post.id, at])?;
+            }
+        }
+        if next.is_none() {
+            tx.execute(
+                "UPDATE booru_creators SET indexed_at = ?4 WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
+                params![w.service, w.id, b.key(), at],
+            )?;
+            // The general cache got the same full walk, so don't request it again.
+            tx.execute(
+                "INSERT INTO booru_fill (booru, search, cursor, done_at, pages, updated_at) VALUES (?1, ?2, NULL, ?3, ?4, ?3)
+                 ON CONFLICT(booru, search) DO UPDATE SET cursor = NULL, done_at = excluded.done_at,
+                   pages = booru_fill.pages + excluded.pages, updated_at = excluded.updated_at",
+                params![b.key(), w.search, at, w.pages + 1],
+            )?;
+        }
+        tx.commit()?;
+        if next.is_none() {
+            *walk = None;
+        } else {
+            w.cursor = next;
+            w.pages += 1;
+        }
+        Ok(true)
+    }
+
     /// One page of the next search due on the booru. Returns whether it
     /// asked the booru.
     async fn fill_step(&self, b: Booru) -> Result<bool> {
@@ -131,39 +254,41 @@ impl Core {
         };
         let Some((search, cursor, recheck)) = due else { return Ok(false) };
         let acct = self.settings().boorus.account(b);
-        // The cursor: "id:<N>" (the lowest id seen) or the booru's own.
-        let (q, native) = match cursor.as_deref() {
-            Some(c) if c.starts_with("id:") => (below(b, &search, &c[3..]).unwrap_or_else(|| search.clone()), None),
-            Some(c) => (search.clone(), Some(c.to_string())),
-            None => (search.clone(), None),
-        };
+        let (q, native) = fill_request(b, &search, cursor.as_deref());
         let (posts, next) = search_posts(&self.http, b, &acct, &q, native.as_deref()).await?;
-        let conn = self.db.conn()?;
-        let mut known = 0;
-        {
-            let mut seen = conn.prepare_cached("SELECT 1 FROM booru_posts WHERE booru = ?1 AND post_id = ?2")?;
-            for p in &posts {
-                if seen.exists(params![b.key(), p.id])? {
-                    known += 1;
-                }
-                crate::boorus::save_post(&conn, p, None)?;
-            }
-        }
         let lowest = posts.iter().filter_map(|p| p.id.parse::<i64>().ok()).min();
         let next_cursor = match (below(b, &search, "0"), lowest) {
             _ if posts.is_empty() => None,
             (Some(_), Some(id)) => Some(format!("id:{id}")),
             _ => next,
         };
+        if !fill_cursor_advances(cursor.as_deref(), next_cursor.as_deref()) {
+            return Err(crate::error::Error::other(format!("{} cache fill did not advance", b.host())));
+        }
+        // Commit each fetched page and its resume cursor together. Don't
+        // keep one writer transaction open across requests or page gaps.
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
+        let mut known = 0;
+        {
+            let mut seen = tx.prepare_cached("SELECT 1 FROM booru_posts WHERE booru = ?1 AND post_id = ?2")?;
+            for p in &posts {
+                if seen.exists(params![b.key(), p.id])? {
+                    known += 1;
+                }
+                crate::boorus::save_post(&tx, p, None)?;
+            }
+        }
         // The end: nothing more, or (checking again) posts already cached.
         let end = next_cursor.is_none() || (recheck && known > 0);
-        conn.execute(
+        tx.execute(
             "INSERT INTO booru_fill (booru, search, cursor, done_at, pages, updated_at)
              VALUES (?1, ?2, ?3, ?4, 1, ?5)
              ON CONFLICT(booru, search) DO UPDATE SET cursor = excluded.cursor, done_at = excluded.done_at,
                pages = pages + 1, updated_at = excluded.updated_at",
             params![b.key(), search, if end { None } else { next_cursor }, end.then(now), now()],
         )?;
+        tx.commit()?;
         log::debug!("{}: cache fill “{}”: {} posts{}", b.host(), search, posts.len(), if end { ", done" } else { "" });
         Ok(true)
     }
@@ -174,6 +299,8 @@ pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(90)).await;
         let mut next: HashMap<Booru, Instant> = HashMap::new();
+        let mut next_verify = Instant::now();
+        let mut creator_walk = None;
         // Shown in the status panel while pages are being read.
         let mut job: Option<crate::activity::Running> = None;
         let mut last_page: Option<Instant> = None;
@@ -181,7 +308,20 @@ pub fn spawn(core: Arc<Core>) {
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let settings = core.settings().boorus;
+            if settings.verify_mismatches && Instant::now() >= next_verify {
+                let Some(_work) = core.update_gate.begin_work() else { continue };
+                let wait = match crate::booru_verify::step(&core, settings.active()).await {
+                    Ok(true) => Duration::from_secs(5 * 60),
+                    Ok(false) => Duration::from_secs(60),
+                    Err(e) => {
+                        log::warn!("idle booru verification paused: {e}");
+                        ERROR_WAIT
+                    }
+                };
+                next_verify = Instant::now() + wait;
+            }
             if !settings.cache_fill {
+                creator_walk = None;
                 next.clear();
                 job = None;
                 continue;
@@ -208,7 +348,16 @@ pub fn spawn(core: Arc<Core>) {
                     next.insert(b, Instant::now() + page_gap());
                     continue;
                 }
-                let wait = match core.fill_step(b).await {
+                let Some(_work) = core.update_gate.begin_work() else { break };
+                let step = if b.family() == Family::Rule34xyz {
+                    match core.fill_creator_count_step(b, &mut creator_walk).await {
+                        Ok(false) => core.fill_step(b).await,
+                        result => result,
+                    }
+                } else {
+                    core.fill_step(b).await
+                };
+                let wait = match step {
                     Ok(true) => {
                         last_page = Some(Instant::now());
                         let j = job.get_or_insert_with(|| {

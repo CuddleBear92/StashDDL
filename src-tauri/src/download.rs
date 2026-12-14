@@ -3,6 +3,7 @@
 //! `<dest>.part`, resume with HTTP Range, get a sha256 check when the site
 //! gives one, and are renamed into place when complete.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -288,6 +289,10 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
         // Sources on hold, or switched off in the settings.
         let mut skip = core.holds.held();
         skip.extend(s.disabled_sources.iter().cloned());
+        // Synchronize with the UI pause action: once it returns, no fresh
+        // claim can start on the paused source. Running downloads drain.
+        let paused = core.paused_download_sources.lock();
+        skip.extend(paused.iter().cloned());
         // External hosts with all their slots taken.
         skip.extend(
             core.site_slots
@@ -300,7 +305,7 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
             let w = Duration::from_secs((end - now()).max(1) as u64);
             wait = Some(wait.map_or(w, |x: Duration| x.min(w)));
         }
-        let Some(job) = claim_next(core, &blocked, &skip)? else {
+        let Some(job) = claim_next(core, &blocked, &skip, &paused)? else {
             break;
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -308,6 +313,7 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
         // The slot follows the file when it moves to another site's copy.
         let slot = Mutex::new(job.source());
         mark_slot(core, &slot.lock(), true);
+        drop(paused);
         let core = core.clone();
         tauri::async_runtime::spawn(async move {
             let id = job.id;
@@ -336,7 +342,12 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
 /// and files whose source is in `skip` (on hold or switched off). With load
 /// sharing, a site-hosted file can also come from the same post on the
 /// creator's other sites: the site with the most room is used.
-fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<Job>> {
+fn claim_next(
+    core: &Core,
+    blocked: &[&str],
+    skip: &[String],
+    paused: &HashSet<String>,
+) -> Result<Option<Job>> {
     let conn = core.db.conn()?;
     let s = core.settings();
     let share = s.share_download_load;
@@ -388,13 +399,20 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
     } else {
         format!(" AND dl_source(d.url, d.site) NOT IN ({})", quoted(&mut shut.iter().copied()))
     };
+    // Explicitly paused queues stay paused even if a mirror could serve
+    // their file. Other queues can still start from an unpaused mirror.
+    let exclude_paused = if share && !paused.is_empty() {
+        format!(" AND dl_source(d.url, d.site) NOT IN ({})", quoted(&mut paused.iter().map(String::as_str)))
+    } else {
+        String::new()
+    };
     // Candidates a page at a time until one can start somewhere.
     let page = 200;
     let mut offset = 0;
     let (id, via) = 'found: loop {
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT d.id, d.url, d.site, d.service, d.creator_id, d.post_id, d.sha256, d.name, d.md5 FROM downloads d
-             WHERE d.status = 'queued' AND d.next_attempt_at <= ?1{cond}
+             WHERE d.status = 'queued' AND d.next_attempt_at <= ?1{cond}{exclude_paused}
                -- The same file (another booru's post) being fetched now: wait
                -- for it, then link to it instead of fetching it again.
                AND NOT (d.md5 IS NOT NULL AND EXISTS (SELECT 1 FROM downloads r
@@ -1281,7 +1299,13 @@ async fn other_site_url(core: &Arc<Core>, job: &Job, slot: &Mutex<String>) -> Op
         .await?;
     // That site's servers failing too, or its slots all taken: wait for
     // the own site instead of holding a slot on a third.
-    if core.mirrors.is_bad(other) || !has_room(core, other.as_str()) {
+    let paused = core.paused_download_sources.lock();
+    if paused.contains(other.as_str())
+        || core.settings().disabled_sources.iter().any(|s| s == other.as_str())
+        || core.holds.held().iter().any(|s| s == other.as_str())
+        || core.mirrors.is_bad(other)
+        || !has_room(core, other.as_str())
+    {
         return None;
     }
     // The file now takes a slot on the other site's servers.
@@ -1397,7 +1421,7 @@ async fn booru_post_first(core: &Arc<Core>, job: &mut Job) -> Result<()> {
         Ok(None) => return Err(Error::NotFound),
         Err(e) => return Err(e),
     };
-    crate::boorus::save_post(&core.db.conn()?, &full, None)?;
+    crate::boorus::save_post(&**core.db.conn()?, &full, None)?;
     if full.file_url.is_none() && is_page {
         // Sankaku shows guests no file for some posts.
         return Err(Error::other(match full.hidden.as_deref() {
@@ -1483,8 +1507,10 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
     // lists leave its type out) and the tags (rule34.xyz lists leave them
     // out). Asked only now, once Hydrus and the library haven't got it.
     booru_post_first(core, job).await?;
-    if crate::external::detect(&job.url).is_some() {
-        return run_external(core, job, cancel).await;
+    match crate::external::detect(&job.url) {
+        Some(crate::external::Host::Filen) => return run_filen(core, job, cancel).await,
+        Some(_) => return run_external(core, job, cancel).await,
+        None => {}
     }
     let part = part_path(&job.dest);
     let mut hasher = Hashes::default();
@@ -1767,12 +1793,104 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
     }
 }
 
+/// Resumes don't need another plaintext password store. The existing post
+/// cache (including its earlier revisions and stored linked copies) has the
+/// same supplied candidates used when the attachment was first listed.
+fn protected_mega_passwords(core: &Core, job: &Job) -> Result<Vec<String>> {
+    let site = SiteId::parse(&job.site)?;
+    let group = core.creator_group(site, &job.service, &job.creator_id)?;
+    let conn = core.db.conn()?;
+    let mut passwords = Vec::new();
+    for (candidate_site, creator_id) in group {
+        let Some(p) = Core::cached_post_on(
+            &conn,
+            candidate_site,
+            &job.service,
+            &creator_id,
+            &job.post_id,
+        )?
+        else {
+            continue;
+        };
+        let names = p.files.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        for password in crate::passwords::find(p.html.as_deref(), &p.text, &names)
+            .into_iter()
+            .chain(p.passwords)
+            .chain(p.revisions.into_iter().flat_map(|r| r.passwords))
+        {
+            if !passwords.contains(&password) {
+                passwords.push(password);
+            }
+        }
+    }
+    Ok(passwords)
+}
+
+/// Filen URLs on queued files contain identity only. Pull the original
+/// share key from the local listing cache, not from an exported job URL.
+async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
+    let (prefix, child) = crate::filen::selection(&job.url)
+        .ok_or_else(|| Error::other("invalid Filen file selection"))?;
+    let original: String = core.db.conn()?.query_row(
+        "SELECT link FROM external_links WHERE link >= ?1 AND link < ?2
+         AND instr(files, ?3) > 0 ORDER BY fetched_at DESC LIMIT 1",
+        params![prefix, format!("{prefix}g"), job.url],
+        |row| row.get(0),
+    ).optional()?.ok_or_else(|| Error::other("Open the post again to refresh the Filen listing"))?;
+    let client = crate::filen::client(&core.http)?;
+    let file = crate::filen::selected(&client, &original, child).await?;
+    let total = i64::try_from(file.size()).map_err(|_| Error::other("Filen file too large"))?;
+    let part = part_path(&job.dest);
+    // Retries within this run only reuse verified bytes. Restart after a
+    // cancellation/app exit rather than trusting an unauthenticated part.
+    let mut out = tokio::fs::File::create(&part).await?;
+    core.db.conn()?.execute(
+        "UPDATE downloads SET total_bytes = ?2, done_bytes = 0, error = NULL WHERE id = ?1",
+        params![job.id, total],
+    )?;
+    let _ = core.app.emit("download-status", job.id);
+    let (mut done, mut last_done) = (0i64, 0i64);
+    let (mut emitted, mut saved) = (Instant::now(), Instant::now());
+    for index in 0..file.chunks() {
+        let bytes = file.chunk_retry(&client, index, cancel).await?;
+        core.throttle.take(bytes.len()).await;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::other("cancelled"));
+        }
+        out.write_all(&bytes).await?;
+        done += bytes.len() as i64;
+        if emitted.elapsed() >= Duration::from_millis(500) || done == total {
+            let speed = (done - last_done) as f64 / emitted.elapsed().as_secs_f64().max(0.001);
+            emitted = Instant::now();
+            last_done = done;
+            let _ = core.app.emit("download-progress", Progress {
+                id: job.id, done_bytes: done, total_bytes: Some(total), speed,
+            });
+        }
+        if saved.elapsed() >= Duration::from_secs(3) {
+            saved = Instant::now();
+            let _ = core.db.conn().map(|c| c.execute(
+                "UPDATE downloads SET done_bytes = ?2 WHERE id = ?1", params![job.id, done],
+            ));
+        }
+    }
+    out.flush().await?;
+    drop(out);
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::other("cancelled"));
+    }
+    finish_external(core, job, &part).await
+}
+
 /// A file on an external host (MEGA, Google Drive, ...): ask the host for a
 /// fresh direct link, then stream it like any other file, resuming where the
 /// .part file ends. MEGA data is decrypted on the way in.
 async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
     let part = part_path(&job.dest);
-    let mut src = crate::external::source(&core.http, &job.url).await?;
+    let protected = crate::external::mega_is_protected(&job.url);
+    let passwords = if protected { protected_mega_passwords(core, job)? } else { Vec::new() };
+    let resolve = || crate::external::source_with_passwords(&core.http, &job.url, &passwords);
+    let mut src = resolve().await?;
     let mut stalls: u32 = 0;
     let mut refreshed = false;
     loop {
@@ -1786,7 +1904,8 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
         if src.size.is_some_and(|s| s > 0 && start >= s) {
             return finish_external(core, job, &part).await;
         }
-        let resp = match src.request(&core.http, start).send().await {
+        let resp = match src.request(&core.http, start).send().await
+            .map_err(|e| if protected { e.without_url() } else { e }) {
             Ok(r) => r,
             Err(e) if stalls < RECONNECTS => {
                 stalls += 1;
@@ -1815,7 +1934,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             // Links from these hosts expire: get a fresh one once.
             if !refreshed {
                 refreshed = true;
-                src = crate::external::source(&core.http, &job.url).await?;
+                src = resolve().await?;
                 continue;
             }
             return Err(match status.as_u16() {
@@ -1880,7 +1999,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
                             prefix.extend_from_slice(&buf);
                         }
                         Some(Err(e)) => {
-                            dropped = Some(e.to_string());
+                            dropped = Some(if protected { e.without_url() } else { e }.to_string());
                             break;
                         }
                         None => break,
@@ -1918,7 +2037,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             let chunk = match chunk {
                 Ok(c) => c,
                 Err(e) => {
-                    dropped = Some(e.to_string());
+                    dropped = Some(if protected { e.without_url() } else { e }.to_string());
                     break;
                 }
             };
@@ -2268,12 +2387,16 @@ pub fn list(
     offset: i64,
 ) -> Result<Vec<DownloadRow>> {
     let conn = core.db.conn()?;
+    // A filtered list (especially Home's tiny active list) can use the status
+    // index. An OR with the unfiltered case makes SQLite scan all downloads.
+    let filter = if status.is_some() { "WHERE d.status = ?1" } else { "" };
     let order = match status {
         Some("done") | Some("failed") => "d.updated_at DESC",
-        _ => "CASE d.status WHEN 'active' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END, d.priority DESC, d.id",
+        Some(_) => "d.priority DESC, d.id",
+        None => "CASE d.status WHEN 'active' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END, d.priority DESC, d.id",
     };
     let sql = format!(
-        "SELECT {ROW_COLS} FROM downloads d WHERE (?1 IS NULL OR d.status = ?1) ORDER BY {order} LIMIT ?2 OFFSET ?3"
+        "SELECT {ROW_COLS} FROM downloads d {filter} ORDER BY {order} LIMIT ?2 OFFSET ?3"
     );
     let mut st = conn.prepare(&sql)?;
     let rows = st.query_map(params![status, limit, offset], |r| {
@@ -2330,6 +2453,52 @@ pub fn summary(core: &Core) -> Result<QueueSummary> {
         }
     }
     Ok(s)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueSource {
+    pub key: String,
+    pub label: String,
+    pub paused: bool,
+}
+
+pub fn queue_sources(core: &Core) -> Result<Vec<QueueSource>> {
+    let paused = core.paused_download_sources.lock().clone();
+    let mut keys = paused.clone();
+    let conn = core.db.conn()?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT CASE WHEN status = 'active' AND via IS NOT NULL THEN via
+                              ELSE dl_source(url, site) END
+         FROM downloads WHERE status IN ('active', 'queued', 'paused')",
+    )?;
+    for key in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        keys.insert(key?);
+    }
+    let mut sources: Vec<_> = keys.into_iter().map(|key| QueueSource {
+        label: crate::sources::label(&key),
+        paused: paused.contains(&key),
+        key,
+    }).collect();
+    sources.sort_unstable_by(|a, b| a.label.cmp(&b.label).then_with(|| a.key.cmp(&b.key)));
+    Ok(sources)
+}
+
+pub fn set_source_paused(core: &Core, source: String, pause: bool) -> Result<()> {
+    if !crate::sources::all().iter().any(|s| s.key == source) {
+        return Err(Error::other("Unknown download source"));
+    }
+    {
+        let mut paused = core.paused_download_sources.lock();
+        if pause {
+            paused.insert(source);
+        } else {
+            paused.remove(&source);
+        }
+    }
+    core.dl_wake.notify_one();
+    let _ = core.app.emit("downloads-changed", ());
+    Ok(())
 }
 
 fn cancel_active(core: &Core, id: i64) {
@@ -2543,6 +2712,7 @@ mod flaky_server_tests {
             html: None,
             published: 0,
             added: 0,
+            edited: None,
             files: vec![MediaFile {
                 alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
@@ -2630,6 +2800,7 @@ mod flaky_server_tests {
             html: None,
             published: 0,
             added: 0,
+            edited: None,
             files: vec![MediaFile {
                 alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
@@ -2727,6 +2898,7 @@ mod flaky_server_tests {
             html: None,
             published: 0,
             added: 0,
+            edited: None,
             files: vec![MediaFile {
                 alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
@@ -2853,6 +3025,7 @@ mod library_tests {
             html: None,
             published: 0,
             added: 0,
+            edited: None,
             files: files
                 .iter()
                 .map(|f| MediaFile {
@@ -2903,6 +3076,53 @@ mod library_tests {
             settings,
             crate::storage::Dirs::for_test(tmp),
         ))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pausing_one_queue_does_not_resume_other_holds() {
+        use super::{fill_slots, list, queue_sources, set_source_paused};
+
+        let port = server().await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-source-pause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(&tmp, &app);
+        let mut other = post(port, "other", &["other"]);
+        other.site = SiteId::Coomer;
+        core.enqueue_post(&other, "Tester", 0).unwrap();
+        core.enqueue_post(&post(port, "paused", &["paused"]), "Tester", 0).unwrap();
+
+        set_source_paused(&core, "cumst".into(), true).unwrap();
+        let sources = queue_sources(&core).unwrap();
+        assert!(sources.iter().any(|s| s.key == "cumst" && s.paused));
+        assert!(sources.iter().any(|s| s.key == "coomer" && !s.paused));
+        fill_slots(&core).unwrap();
+        assert_eq!(list(&core, Some("queued"), 10, 0).unwrap()[0].site, "cumst");
+        let start = Instant::now();
+        while list(&core, Some("done"), 10, 0).unwrap().is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        core.holds.hold("cumst", Some(60), "test");
+        set_source_paused(&core, "cumst".into(), false).unwrap();
+        fill_slots(&core).unwrap();
+        assert_eq!(list(&core, Some("queued"), 10, 0).unwrap().len(), 1);
+        assert!(core.holds.release("cumst"));
+
+        core.settings.write().paused = true;
+        fill_slots(&core).unwrap();
+        assert_eq!(list(&core, Some("queued"), 10, 0).unwrap().len(), 1);
+        core.settings.write().paused = false;
+        fill_slots(&core).unwrap();
+        assert!(list(&core, Some("queued"), 10, 0).unwrap().is_empty());
+        let start = Instant::now();
+        while list(&core, Some("done"), 10, 0).unwrap().len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// A site limited to one file at a time with a pause between files never
@@ -3198,6 +3418,75 @@ mod library_tests {
             let want: Vec<&str> = if id == "S" { vec!["cumst"] } else { vec!["coomer", "cumst"] };
             assert_eq!(sites, want, "post {id}");
         }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn downloaded_site_filter_finds_other_sources_for_the_same_file() {
+        use crate::core::LibraryQuery;
+        use r2d2_sqlite::rusqlite::params;
+
+        let tmp = std::env::temp_dir().join(format!("stashddl-library-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(&tmp, &app);
+        let search = |source: Option<&str>, q: &str, offset: i64| {
+            core.library_search(
+                &LibraryQuery {
+                    site: source.map(|s| format!("booru:{s}")),
+                    boorus: "only".into(),
+                    q: q.into(),
+                    ..Default::default()
+                },
+                offset,
+                1,
+            )
+            .unwrap()
+        };
+        let md5 = "a".repeat(32);
+        let sha256 = "b".repeat(64);
+        {
+            let file = tmp.join("cross-source.png");
+            std::fs::write(&file, b"synthetic fixture").unwrap();
+            core.db.conn().unwrap().execute(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest,
+                                            name, md5, sha256, size, completed_at)
+                 VALUES ('cumst', 'onlyfans', 'fixture', 'booru-gelbooru-101',
+                         'https://example.invalid/file', ?1, 'cross-source.png', ?2, ?3, 17, 1)",
+                params![file.to_string_lossy(), md5, sha256],
+            ).unwrap();
+        }
+        assert_eq!(search(Some("sankaku"), "", 0).total, Some(0));
+        {
+            let conn = core.db.conn().unwrap();
+            for (source, id, m, s, tags) in [
+                ("sankaku", "201", Some(md5.as_str()), None, r#"["cross-source-tag"]"#),
+                ("sankaku", "202", None, Some(sha256.as_str()), "[]"),
+                ("xbooru", "301", None, Some(sha256.as_str()), "[]"),
+                ("safebooru", "401", Some("different-file"), None, "[]"),
+            ] {
+                conn.execute(
+                    "INSERT INTO booru_posts
+                     (booru, post_id, url, md5, sha256, tags, sources, via_hydrus, fetched_at)
+                     VALUES (?1, ?2, 'https://example.invalid/post', ?3, ?4, ?5, '[]', 0, 1)",
+                    params![source, id, m, s, tags],
+                ).unwrap();
+            }
+        }
+        let choices = core.library_boorus().unwrap();
+        for source in ["gelbooru", "sankaku", "xbooru"] {
+            assert!(choices.contains(&crate::boorus::Booru::parse(source).unwrap()));
+            let page = search(Some(source), "", 0);
+            assert_eq!(page.total, Some(1), "{source}");
+            assert_eq!(page.items[0].post.id, "booru-gelbooru-101");
+            assert!(!page.has_more);
+        }
+        assert_eq!(search(Some("safebooru"), "", 0).total, Some(0));
+        assert_eq!(search(Some("sankaku"), "cross-source-tag", 0).total, Some(1));
+        assert!(search(Some("sankaku"), "", 1).items.is_empty());
+        assert_eq!(search(None, "", 0).total, Some(1));
+        drop(core);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -3594,6 +3883,7 @@ mod fallback_tests {
             html: None,
             published: 0,
             added: 0,
+            edited: None,
             files: vec![MediaFile {
                 alternates: vec![Alternate {
                     url: format!("http://127.0.0.1:{port}/720p.mp4"),

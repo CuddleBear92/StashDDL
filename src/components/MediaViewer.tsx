@@ -1,5 +1,6 @@
+import { ShareDrag } from "./ShareDrag";
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FileBooruTags } from "./BooruTags";
 import { useQuery } from "@tanstack/react-query";
@@ -11,7 +12,7 @@ import { SITE_LABELS } from "../lib/site";
 import { Thumb } from "./Thumb";
 import { notify } from "./Toasts";
 import { ask } from "../lib/ask";
-import { relayed, remote } from "../lib/media";
+import { kindFromName, relayed, remote } from "../lib/media";
 import { holdLoopVideos } from "./LoopVideo";
 import { PdfView, type PdfMode } from "./PdfView";
 import { FileDetailRows, LibraryFileRows, detailsFor, useFileDetails, type BooruFileInfo, type DetailsFile, type PostKey } from "./FileDetails";
@@ -21,6 +22,8 @@ import { inTextField, isKey, isWheel, useShortcuts, wheelBinding } from "../lib/
 export interface ViewerItem {
   /** What the player loads: a media:// URL for local files, else the remote URL. */
   src: string;
+  /** Rule34.us listing needs its actual file type when opened. */
+  rule34usPostId?: string;
   /** The file's name (shown in the details panel). */
   name: string;
   /** Its post on the booru or site, opened in the web browser from the bar. */
@@ -64,6 +67,8 @@ interface Props {
   onPrevPost?: () => void;
   /** Past the last file: the next (older) post, opened at its first file. */
   onNextPost?: () => void;
+  /** More files in the same gallery (not a different creator post). */
+  gallery?: { hasMore: boolean; loadedPages: number; fetchMore: () => Promise<number> };
   /** After a downloaded file was deleted from disk here. */
   onDeleted?: (item: ViewerItem) => void;
   /** The next (older) post's first files, loaded ahead near the end. */
@@ -86,7 +91,7 @@ const BEHIND = 1;
  * site serves directly (not host pages such as MEGA or RedGifs links).
  * Videos on disk start at once anyway. */
 function preloadable(it: ViewerItem): boolean {
-  if (it.kind !== "image" && it.kind !== "video") return false;
+  if (it.rule34usPostId || (it.kind !== "image" && it.kind !== "video")) return false;
   if (it.localId != null) return it.kind === "image";
   const host = externalHost(it.src);
   return !host || host === "catbox";
@@ -113,8 +118,18 @@ async function setFullscreen(on: boolean) {
 const NO_ZOOM = { s: 1, x: 0, y: 0 };
 
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
-export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked }: Props) {
-  const f = items[index];
+export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked }: Props) {
+  const item = items[index];
+  const rule34usPostId = item?.rule34usPostId;
+  const fileName = useQuery({
+    // The type belongs to the post even if a local copy arrives while open.
+    queryKey: ["rule34usFileName", rule34usPostId],
+    queryFn: () => api.rule34usFileName(rule34usPostId!, item?.localId),
+    enabled: !!rule34usPostId,
+    staleTime: 20 * 60_000,
+    retry: false,
+  });
+  const f = item && rule34usPostId && fileName.data ? { ...item, kind: kindFromName(fileName.data) } : item;
   const [blockMenu, setBlockMenu] = useState<FileBlockMenuState | null>(null);
   const open = !!f;
   // Card videos behind the viewer pause so the open file plays smoothly.
@@ -130,6 +145,25 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   const [zoom, setZoom] = useState(NO_ZOOM);
   const zoomRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const restoreViewerFocus = (e: Event) => {
+      const stage = stageRef.current;
+      const media = e.target;
+      // Chromium's native media controls can consume key presses before
+      // they reach the document. Reclaim focus after the control completes
+      // a seek or toggles playback, without intercepting the control itself.
+      if (media instanceof HTMLMediaElement && stage?.contains(media)) {
+        requestAnimationFrame(() => {
+          if (stage.isConnected && document.activeElement === media) stage.focus({ preventScroll: true });
+        });
+      }
+    };
+    const events = ["seeked", "play", "pause"];
+    for (const type of events) window.addEventListener(type, restoreViewerFocus, true);
+    return () => {
+      for (const type of events) window.removeEventListener(type, restoreViewerFocus, true);
+    };
+  }, []);
   const dragged = useRef(false);
   useEffect(() => setZoom(NO_ZOOM), [f?.src]);
   /** Zoom by `factor` keeping the point (cx, cy) on screen where it is
@@ -257,10 +291,46 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   // A video that announces itself but never sends anything (cum.st has
   // files stored empty) shows no error: give it a while to start.
   const [started, setStarted] = useState<string | null>(null);
-  // Switching to the other version of a file (V): the new video starts at
-  // the time (and play/pause) the old one was at.
+  // Save playback before a stream unmounts. Only carry it to a local copy
+  // of the same item, not to a video reached by navigating the viewer.
   const video = useRef<HTMLVideoElement>(null);
-  const carry = useRef<{ time: number; paused: boolean } | null>(null);
+  type Playback = { time: number; paused: boolean };
+  const carry = useRef<(Playback & { src?: string }) | null>(null);
+  const detachedStream = useRef<(Playback & { key: string; src: string }) | null>(null);
+  const itemKey = f?.details
+    ? JSON.stringify([index, f.details.post.site, f.details.post.service, f.details.post.creatorId, f.details.post.postId, f.details.file.file.url])
+    : f?.booru ? JSON.stringify([index, f.booru.url, f.booru.postId]) : null;
+  const local = f?.localId != null;
+  const attachVideo = useCallback((v: HTMLVideoElement | null) => {
+    if (!v || !src) return;
+    video.current = v;
+    const old = detachedStream.current;
+    detachedStream.current = null;
+    if (carry.current?.src && carry.current.src !== src) carry.current = null;
+    if (local && itemKey && old?.key === itemKey && old.src !== src) {
+      carry.current = { time: old.time, paused: old.paused, src };
+    }
+    return () => {
+      video.current = null;
+      if (!local && itemKey && v.readyState >= 1 && Number.isFinite(v.currentTime)) {
+        detachedStream.current = { key: itemKey, src, time: v.currentTime, paused: v.paused };
+      }
+    };
+  }, [itemKey, local, src]);
+  const restorePlayback = (v: HTMLVideoElement, url: string) => {
+    const c = carry.current;
+    if (v !== video.current || !c || (c.src && c.src !== url)) return;
+    carry.current = null;
+    v.currentTime = Math.min(c.time, Number.isFinite(v.duration) ? v.duration : c.time);
+    if (c.paused) v.pause();
+    else v.play().catch(() => {});
+  };
+  useLayoutEffect(() => {
+    if (!video.current) {
+      detachedStream.current = null;
+      if (carry.current?.src) carry.current = null;
+    }
+  }, [src, f?.kind]);
   // Versions already shown stay loaded (hidden, paused) while this file is
   // open, so flipping back is instant. Nothing is loaded before the first
   // flip.
@@ -279,14 +349,9 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   // carry the time over here.
   useEffect(() => {
     const v = video.current;
-    const c = carry.current;
     if (!v || !src || v.readyState < 1) return;
     setStarted(src);
-    if (!c) return;
-    carry.current = null;
-    v.currentTime = c.time;
-    if (c.paused) v.pause();
-    else v.play().catch(() => {});
+    restorePlayback(v, src);
   }, [src]);
   useEffect(() => {
     if (f?.kind !== "video" || !src || f.localId != null || started === src || failed[src]) return;
@@ -301,7 +366,50 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   const atStart = before < 0;
   const atEnd = after >= items.length;
   const prevFile = atStart ? onPrevPost : () => onIndex(before);
-  const nextFile = atEnd ? onNextPost : () => onIndex(after);
+  const galleryKey = JSON.stringify([index, f?.link?.url ?? f?.src]);
+  const pendingPage = useRef<object | null>(null);
+  const [pageMove, setPageMove] = useState<{ key: string; result: number | "error" | null } | null>(null);
+  const [pageNote, setPageNote] = useState<{ key: string; text: string } | null>(null);
+  const loadMore = () => {
+    if (!gallery?.hasMore || pendingPage.current) return;
+    const token = {};
+    pendingPage.current = token;
+    setPageNote(null);
+    setPageMove({ key: galleryKey, result: null });
+    void gallery.fetchMore().then(
+      (result) => {
+        if (pendingPage.current === token) setPageMove({ key: galleryKey, result });
+      },
+      () => {
+        if (pendingPage.current === token) setPageMove({ key: galleryKey, result: "error" });
+      },
+    );
+  };
+  // Wait until the shared gallery has rendered the fetched page. Leaving
+  // the current item cancels the advance, not the gallery's fetch.
+  useLayoutEffect(() => {
+    if (!pageMove) return;
+    const result = pageMove.result;
+    if (pageMove.key !== galleryKey || !gallery) {
+      pendingPage.current = null;
+      setPageMove(null);
+      return;
+    }
+    if (result == null || (typeof result === "number" && gallery.loadedPages < result)) return;
+    pendingPage.current = null;
+    setPageMove(null);
+    if (result === "error") {
+      setPageNote({ key: galleryKey, text: "Couldn't load the next page. Try Next again." });
+    } else if (after < items.length) {
+      onIndex(after);
+    } else {
+      setPageNote({ key: galleryKey, text: gallery.hasMore ? "No viewable files on this page." : "No more files." });
+    }
+  }, [pageMove, galleryKey, gallery, after, items.length, onIndex]);
+  useLayoutEffect(() => () => { pendingPage.current = null; }, []);
+  const nextFile = pageMove ? undefined : atEnd
+    ? (onNextPost ?? (gallery?.hasMore ? loadMore : undefined))
+    : () => onIndex(after);
   // A PDF: next / previous turn its pages first, then move on to the files
   // around it. Coming back to one from the file after it starts at its end.
   const pdf = !!f && f.kind === "pdf";
@@ -345,38 +453,28 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
       notify(String(e), "err");
     }
   };
-  // Backspace closes the viewer (before the page's own Backspace, and
-  // before a focused video player can swallow it).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!isKey(e, keys["viewer.close2"]) || inTextField(e)) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      close();
-    };
-    window.addEventListener("keydown", onKey, { capture: true });
-    return () => window.removeEventListener("keydown", onKey, { capture: true });
-  }, [onClose, keys["viewer.close2"]]);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (isKey(e, keys["viewer.close"])) {
-        // Leaves full screen first, then closes.
-        e.preventDefault();
-        if (fullscreen) {
-          void setFullscreen(false).then(() => setIsFull(false));
-        } else onClose();
-        return;
-      }
-      if (inTextField(e)) return;
+      if (e.defaultPrevented || e.isComposing) return;
       const act = (fn: () => void) => {
         e.preventDefault();
+        // A handled viewer binding belongs to this overlay, not the
+        // native media controls or the page beneath it.
+        e.stopImmediatePropagation();
         fn();
       };
+      if (isKey(e, keys["viewer.close"])) return act(() => {
+        // Leaves full screen first, then closes.
+        if (fullscreen) void setFullscreen(false).then(() => setIsFull(false));
+        else onClose();
+      });
+      if (inTextField(e) && !e.composedPath().some((node) => node instanceof HTMLMediaElement)) return;
+      if (isKey(e, keys["viewer.close2"])) return act(close);
       if (isKey(e, keys["viewer.version"]) && f?.version && onOtherVersion) return act(flipVersion);
       if (isKey(e, keys["viewer.details"]) && (f?.details || f?.hashes || f?.booru)) return act(() => setShowInfo(!showInfo));
       if (isKey(e, keys["viewer.fullscreen"])) return act(toggleFull);
-      if (isKey(e, keys["viewer.download"]) && onDownload) return e.repeat ? undefined : act(() => onDownload(index));
-      if (isKey(e, keys["viewer.delete"]) && canDelete) return e.repeat ? undefined : act(() => void remove());
+      if (isKey(e, keys["viewer.download"]) && onDownload) return act(() => { if (!e.repeat) onDownload(index); });
+      if (isKey(e, keys["viewer.delete"]) && canDelete) return act(() => { if (!e.repeat) void remove(); });
       if (f?.kind === "image") {
         if (isKey(e, keys["viewer.zoomIn"])) return act(() => zoomBy(1.25));
         if (isKey(e, keys["viewer.zoomOut"])) return act(() => zoomBy(0.8));
@@ -384,13 +482,14 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
       }
       const back = isKey(e, keys["viewer.prev"]);
       if (!back && !isKey(e, keys["viewer.next"])) return;
-      // Holding the key doesn't run on into the next post.
-      if (e.repeat && (back ? atStart : atEnd)) return;
-      e.preventDefault();
-      if (back) prev?.();
-      else next?.();
+      // Holding the key doesn't run on into the next post, or seek the
+      // media when the focused native controls would otherwise handle it.
+      act(() => {
+        if (e.repeat && (back ? atStart : atEnd)) return;
+        if (back) prev?.();
+        else next?.();
+      });
     };
-    // Capture phase: before a focused video player takes the arrows for seeking.
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   });
@@ -421,6 +520,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
       <div
         className="viewer-stage"
         ref={stageRef}
+        tabIndex={-1}
         onContextMenu={(e) => {
           // Block the file (and delete it, if downloaded) from here.
           const d = f.details;
@@ -447,7 +547,14 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           if (onEmptySpace(e)) close();
         }}
       >
-        {f.kind === "video" ? (
+        {rule34usPostId && !fileName.data ? (
+          <div className="viewer-note" role="status">
+            {fileName.isFetching ? "Finding the file…" : <>
+              Couldn't load this file from Rule34.us.{" "}
+              <button className="btn small" onClick={() => void fileName.refetch()}>Retry</button>
+            </>}
+          </div>
+        ) : f.kind === "video" ? (
           src &&
           (warm.includes(src) ? warm : [...warm, src]).map((s) =>
             s !== src ? (
@@ -455,20 +562,14 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
             ) : (
             <video
               key={src}
-              ref={video}
+              ref={attachVideo}
               src={remote(src)}
               controls
               autoPlay
               loop
               onLoadedMetadata={(e) => {
                 setStarted(src);
-                // The other version of a file picks up where this one was.
-                const c = carry.current;
-                if (c) {
-                  carry.current = null;
-                  e.currentTarget.currentTime = c.time;
-                  if (c.paused) e.currentTarget.pause();
-                }
+                restorePlayback(e.currentTarget, src);
               }}
               onError={() => fail(src)}
               controlsList="nofullscreen"
@@ -586,10 +687,17 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           {f.quality && <span className="badge warn" title="Only a lower-quality version could be downloaded">LQ {f.quality}</span>}
         </span>
         <button disabled={!next} onClick={() => next?.()}>
-          {pdf && pdfPage < pdfPages ? "Page ›" : atEnd && onNextPost ? "Older post ›" : "Next ›"}
+          {pdf && pdfPage < pdfPages ? "Page ›" : pageMove ? "Loading…" : atEnd && onNextPost ? "Older post ›" : "Next ›"}
         </button>
+        {pageNote?.key === galleryKey && <span className="muted" role="status">{pageNote.text}</span>}
         {actions?.(index)}
         {f.localId != null && <button onClick={() => api.openLocalFile(f.localId!)}>Open</button>}
+        <ShareDrag key={`${f.localId ?? ""}:${f.name}`} items={[{
+          id: f.hydrusOnly || f.unreachable ? null : f.localId,
+          size: f.details?.file.local?.size,
+          url: f.booru?.fileUrl ?? f.details?.file.file.url ?? (f.localId == null ? f.src : null),
+          page: f.booru?.url ?? f.link?.url,
+        }]} />
         {f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
         {canDelete && (
           <button className="danger" title="Delete from disk and never download it again (Delete key)" onClick={() => void remove()}>

@@ -84,27 +84,38 @@ pub async fn handle(core: Arc<Core>, req: Request<Vec<u8>>) -> Response<Vec<u8>>
         return respond(StatusCode::FORBIDDEN, b"host not allowed".to_vec());
     }
     let path = cache_path(&core.thumbs_dir, &url);
-    if let Ok(bytes) = tokio::fs::read(&path).await {
-        return respond(StatusCode::OK, bytes);
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) if sniff(&bytes) != "image/gif" => return respond(StatusCode::OK, bytes),
+        Ok(bytes) => bytes, // Convert cached copies from versions that played GIF thumbnails.
+        Err(_) => match fetch(&core, &url).await {
+            Ok(bytes) => bytes,
+            Err(code) => return respond(code, Vec::new()),
+        },
+    };
+    let mime = sniff(&bytes);
+    if !mime.starts_with("image/") {
+        return respond(StatusCode::BAD_GATEWAY, Vec::new());
     }
-    match fetch(&core, &url).await {
-        // Not a picture (a block or challenge page sent as 200): not kept.
-        Ok(bytes) if !sniff(&bytes).starts_with("image/") => {
-            log::debug!("thumbnail {url}: not a picture");
-            respond(StatusCode::BAD_GATEWAY, Vec::new())
+    let bytes = if mime == "image/gif" {
+        let Ok(_turn) = crate::media::SHRINKING.acquire().await else {
+            return respond(StatusCode::SERVICE_UNAVAILABLE, Vec::new());
+        };
+        match tokio::task::spawn_blocking(move || crate::media::gif_thumb_bytes(&bytes)).await {
+            Ok(Ok(still)) => still,
+            // Never serve the animation as a fallback in a gallery.
+            _ => return respond(StatusCode::UNPROCESSABLE_ENTITY, Vec::new()),
         }
-        Ok(bytes) => {
-            if let Some(dir) = path.parent() {
-                let _ = tokio::fs::create_dir_all(dir).await;
-            }
-            let tmp = path.with_extension("tmp");
-            if tokio::fs::write(&tmp, &bytes).await.is_ok() {
-                let _ = tokio::fs::rename(&tmp, &path).await;
-            }
-            respond(StatusCode::OK, bytes)
-        }
-        Err(code) => respond(code, Vec::new()),
+    } else {
+        bytes
+    };
+    if let Some(dir) = path.parent() {
+        let _ = tokio::fs::create_dir_all(dir).await;
     }
+    let tmp = path.with_extension("tmp");
+    if tokio::fs::write(&tmp, &bytes).await.is_ok() {
+        let _ = tokio::fs::rename(&tmp, &path).await;
+    }
+    respond(StatusCode::OK, bytes)
 }
 
 /// Thumbnails fetched at once from one booru: a page of 60 at once gets
@@ -138,9 +149,18 @@ async fn fetch(core: &Core, url: &str) -> Result<Vec<u8>, StatusCode> {
     if r.content_length().is_some_and(|l| l as usize > MAX_BYTES) {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    let bytes = r.bytes().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
-    crate::activity::received(bytes.len());
-    Ok(bytes.to_vec())
+    use futures_util::StreamExt;
+    let mut stream = r.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| StatusCode::BAD_GATEWAY)?;
+        crate::activity::received(chunk.len());
+        if chunk.len() > MAX_BYTES.saturating_sub(bytes.len()) {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /// Trim the cache to 80% of the cap, oldest files first.

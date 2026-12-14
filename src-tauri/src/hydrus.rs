@@ -209,6 +209,13 @@ pub const TAG_KINDS: &[TagKind] = &[
         example: "character:nami",
     },
     TagKind {
+        id: "booru mismatch",
+        label: "Booru file MD5 mismatch",
+        namespace: "stashddl",
+        public: false,
+        example: crate::boorus::HASH_MISMATCH_TAG,
+    },
+    TagKind {
         id: "filename",
         label: "Original filename",
         namespace: "filename",

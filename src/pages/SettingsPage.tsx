@@ -4,7 +4,7 @@ import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
-import { api, type CleanupPlan, type DiskUsage, type HydrusClient, type HydrusStatus, type MoveProgress, type Settings } from "../lib/api";
+import { api, type BooruAccount, type BooruKey, type CleanupPlan, type DiskUsage, type HydrusClient, type HydrusStatus, type MoveProgress, type Settings } from "../lib/api";
 import { HydrusDot, STATE_LABEL } from "../components/HydrusLights";
 import { HydrusPicker } from "../components/HydrusPicker";
 import { useSites } from "../lib/site";
@@ -24,12 +24,14 @@ import { LibraryCheckRow } from "../components/LibraryCheckRow";
 import { useLocation } from "react-router-dom";
 import hydrusLogo from "../assets/hydrus.svg";
 import { BoorusCard } from "../components/Boorus";
+import { AccountsSettings } from "./AccountsPage";
 
 const TABS = [
   { id: "library", label: "Library & files" },
   { id: "downloading", label: "Downloading" },
   { id: "following", label: "Following" },
   { id: "sites", label: "Sites & network" },
+  { id: "accounts", label: "Accounts" },
   { id: "tags", label: "Tag rules" },
   { id: "hydrus", label: "Hydrus Network", icon: hydrusLogo },
   { id: "boorus", label: "Boorus" },
@@ -177,12 +179,15 @@ export function SettingsPage() {
   const [showLog, setShowLog] = useState(false);
   const location = useLocation();
   const [tab, setTab] = useState<Tab>(() => tabFromHash(location.hash) ?? storedTab());
+  const [query, setQuery] = useState("");
   // A link to a group (e.g. /settings#hydrus from the status lights).
   useEffect(() => {
     const t = tabFromHash(location.hash);
-    if (t) setTab(t);
-  }, [location.hash]);
-  const [query, setQuery] = useState("");
+    if (!t) return;
+    setQuery("");
+    setTab(t);
+    document.querySelector("main.content")?.scrollTo({ top: 0 });
+  }, [location.hash, location.key]);
   const searching = !!query.trim();
   const show = (t: Tab) => searching || tab === t;
   const paneRef = useRef<HTMLDivElement>(null);
@@ -345,6 +350,12 @@ export function SettingsPage() {
   if (!s) return <div className="page muted">Loading…</div>;
   const dirty = !!saved.data && !sameValue(s, saved.data);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
+  const setBooru = (key: BooruKey, change: Partial<BooruAccount>) => setS((current) => {
+    if (!current) return current;
+    const { boorus } = current;
+    const account = boorus.sites[key];
+    return account ? { ...current, boorus: { ...boorus, sites: { ...boorus.sites, [key]: { ...account, ...change } } } } : current;
+  });
   const sep = s.downloadRoot.includes("\\") ? "\\" : "/";
   const preview = [
     s.downloadRoot,
@@ -527,7 +538,7 @@ export function SettingsPage() {
               </label>
               <label className="check">
                 <input type="checkbox" checked={s.downloadExternalLinks} onChange={(e) => set("downloadExternalLinks", e.target.checked)} />
-                Also download files a post links to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub (videos) and Patreon file links
+                Also download files a post links to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, Filen, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub (videos) and Patreon file links
               </label>
               <label className="check" title="Only when the file names are the same apart from the resolution (1080p, 4K, 720p, 2160p, UHD...) and the videos are the same length">
                 <input type="checkbox" checked={s.skipLowerResolutions} onChange={(e) => set("skipLowerResolutions", e.target.checked)} />
@@ -568,7 +579,7 @@ export function SettingsPage() {
             <section className="card">
               <h2>Site favorites</h2>
               <p className="muted small">
-                Favorites and bookmarks are read from every site you're logged in to (Accounts page) and listed under My
+                Favorites and bookmarks are read from every site you’re logged in to (Settings → Accounts) and listed under My
                 creators → ★ Site favorites.
               </p>
               <label>
@@ -639,6 +650,17 @@ export function SettingsPage() {
               <PreviewPostsPanel />
             </SettingsGroup>
           )}
+          {show("accounts") && (
+            <SettingsGroup id="accounts" searching={searching}>
+              {searching ? (
+                <section className="card">
+                  <h2>Accounts</h2>
+                  <p className="muted small">Logins, passwords and API keys for enabled mirror sites, Boorus and file hosts.</p>
+                  <div><button className="btn small" onClick={() => { setQuery(""); pickTab("accounts"); }}>Open Accounts</button></div>
+                </section>
+              ) : <AccountsSettings draft={s} saved={saved.data} setBooru={setBooru} />}
+            </SettingsGroup>
+          )}
           {show("tags") && (
             <SettingsGroup id="tags" searching={searching}>
             <TagRulesPanel />
@@ -658,6 +680,11 @@ export function SettingsPage() {
             <SettingsGroup id="display" searching={searching}>
             <section className="card">
               <h2>User Interface</h2>
+              <label className="check">
+                <input type="checkbox" checked={s.rememberLastPage ?? false} onChange={(e) => set("rememberLastPage", e.target.checked)} />
+                Remember last page
+              </label>
+              <p className="muted small">Reopen the last page at launch, including a creator or post. When off, StashDDL starts on Home.</p>
               <label>
                 Date format <span className="muted small">for every date shown in the app (folder names always use YYYY-MM-DD)</span>
                 <select value={s.dateFormat ?? "system"} onChange={(e) => set("dateFormat", e.target.value as DateFormat)}>
@@ -686,9 +713,25 @@ export function SettingsPage() {
                 />
               </label>
               <p className="muted small">
-                0 plays every video on screen. If playback stutters with many videos visible, set a number here: the
-                first ones to come into view play and the rest wait until one scrolls away. Also applies to the large
-                previews on post pages.
+                This limit applies to post cards and previews inside posts. 0 means no limit for videos on screen.
+                The first visible videos play, and the rest wait until one scrolls away.
+              </p>
+              <label className="check">
+                <input type="checkbox" checked={s.postVideos} onChange={(e) => set("postVideos", e.target.checked)} />
+                Show video previews inside posts
+              </label>
+              <p className="muted small">
+                Visible video previews use the limit above. Turn this off to show placeholders instead.
+                You can still click a video file to open it in the viewer.
+              </p>
+              <label>
+                Drag attachment limit (MiB per file)
+                <input type="number" min={0} max={100000}
+                  value={s.dragFileLimitMb}
+                  onChange={(e) => set("dragFileLimitMb", Math.min(100000, Math.max(0, Math.floor(+e.target.value || 0))))} />
+              </label>
+              <p className="muted small">
+                0 means no limit. Files over the limit can be dragged as links when a public URL is available.
               </p>
               <h3>Status panel</h3>
               <label className="check">
@@ -697,8 +740,8 @@ export function SettingsPage() {
               </label>
               <p className="muted small">
                 One short line per thing going on: the network speed (with a small live graph), downloads, background
-                jobs such as filling the booru cache or MD5 lookups, and the database when something holds it. Click its
-                top line to unfold it for every job and this session's traffic.
+                jobs such as filling the booru cache or MD5 lookups, and the database when something holds it. Hover
+                or focus the panel to read every job and see this session's traffic.
               </p>
               <label>
                 Speeds in
@@ -709,7 +752,7 @@ export function SettingsPage() {
               </label>
               <label className="check">
                 <input type="checkbox" checked={s.statusSystem} onChange={(e) => set("statusSystem", e.target.checked)} />
-                Show the app's CPU and memory use when the panel is unfolded
+                Show the app's CPU and memory use on Home and in the expanded status panel
               </label>
             </section>
             </SettingsGroup>
