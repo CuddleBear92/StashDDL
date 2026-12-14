@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SpeedGraph } from "../components/SpeedGraph";
 import { formatRate, useStatusSnapshot } from "../lib/status";
 import { ask } from "../lib/ask";
@@ -46,6 +46,16 @@ export function DownloadsPage() {
   const [viewing, setViewing] = useState<number | null>(null);
   const [siteMenuOpen, setSiteMenuOpen] = useState(false);
   const sourceSummary = useRef<HTMLElement>(null);
+  const sourceMenu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const menu = sourceMenu.current;
+    if (!siteMenuOpen || !menu) return;
+    const dismiss = (e: PointerEvent) => {
+      if (e.target instanceof Node && !menu.contains(e.target)) menu.open = false;
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    return () => document.removeEventListener("pointerdown", dismiss, true);
+  }, [siteMenuOpen]);
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const queueSources = useQuery({
     queryKey: ["downloadQueueSources"],
@@ -130,6 +140,7 @@ export function DownloadsPage() {
               {paused ? "▶ Resume all" : "❚❚ Pause all"}
             </button>
             <details
+              ref={sourceMenu}
               className="popover-anchor dl-source-dropdown"
               onToggle={(e) => setSiteMenuOpen(e.currentTarget.open)}
               onKeyDown={(e) => {
