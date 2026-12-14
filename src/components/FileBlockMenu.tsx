@@ -14,6 +14,7 @@ export interface FileBlockMenuState {
   /** The file is downloaded: blocking deletes it from disk too. */
   localId?: number;
   sha256?: string | null;
+  downloadUrls?: string[];
 }
 
 /** Right-click menu for a file of a post that isn't downloaded. */
@@ -23,12 +24,14 @@ export function FileBlockMenu({
   onClose,
   onChanged,
   onAllow,
+  onDownload,
 }: {
   at: FileBlockMenuState;
   post: { site: SiteId; service: string; creatorId: string; id: string };
   onClose: () => void;
   onChanged: () => void;
   onAllow: (url: string, name: string) => void;
+  onDownload?: (urls: string[]) => void;
 }) {
   useEffect(() => {
     const close = () => onClose();
@@ -47,6 +50,8 @@ export function FileBlockMenu({
     };
   }, [onClose]);
   const f = at.files[0];
+  const urls = at.downloadUrls ?? [];
+  const multi = urls.length > 1;
   const block = async () => {
     onClose();
     if (
@@ -72,8 +77,13 @@ export function FileBlockMenu({
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div className="context-title ellipsis">{f.name}</div>
-      {at.blocked ? (
+      <div className="context-title ellipsis">{multi ? `${urls.length} files selected` : f.name}</div>
+      {onDownload && urls.length > 0 && (
+        <button onClick={() => { onClose(); onDownload(urls); }}>
+          {multi ? `Download ${urls.length} selected files` : "Download this file"}
+        </button>
+      )}
+      {!multi && (at.blocked ? (
         <button
           onClick={() => {
             onClose();
@@ -86,7 +96,7 @@ export function FileBlockMenu({
         <button className="danger" onClick={() => void block()}>
           {at.localId != null ? "Delete and never download this file…" : "Never download this file…"}
         </button>
-      )}
+      ))}
     </div>,
     document.body,
   );

@@ -4005,10 +4005,13 @@ impl Core {
         }
         tx.commit()?;
         drop(conn);
-        self.mark_handled(std::slice::from_ref(post))?;
+        // Downloading a selected file doesn't handle the rest of its post.
+        if only.is_none() {
+            self.mark_handled(std::slice::from_ref(post))?;
+        }
         // Its files may be on the creator's other sites too: look there, so
         // the queue can spread them over the sites.
-        if s.share_download_load
+        if only.is_none() && s.share_download_load
             && post
                 .files
                 .iter()
@@ -4463,6 +4466,59 @@ impl Core {
         };
         // Manual single-post downloads jump the queue.
         self.enqueue_post(&post, &name, 10)
+    }
+
+    /// Queue only exact file URLs from the cached copies this post can show.
+    pub fn download_post_selection(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+        all_mirrors: bool,
+        urls: Vec<String>,
+    ) -> Result<usize> {
+        let mut pending: HashSet<String> = urls.into_iter().collect();
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let copies = if all_mirrors {
+            self.creator_copies(site, service, creator_id)
+        } else {
+            vec![(site, creator_id.to_owned())]
+        };
+        let mut total = 0;
+        for (source, cid) in copies {
+            let post = {
+                let conn = self.db.conn()?;
+                let Some(post) = Self::cached_post_on(&conn, source, service, &cid, post_id)? else {
+                    continue;
+                };
+                self.with_cached_extras(&conn, post)
+            };
+            let selected: Vec<String> = post
+                .files
+                .iter()
+                .filter(|f| pending.contains(&f.url))
+                .map(|f| f.url.clone())
+                .collect();
+            if selected.is_empty() {
+                continue;
+            }
+            let creator = match &post.creator_name {
+                Some(name) => name.clone(),
+                None => self.local_creator(source, service, &cid)?
+                    .map_or(cid, |creator| creator.name),
+            };
+            total += self.enqueue_post_files(&post, &creator, 10, Some(&selected))?;
+            for url in selected {
+                pending.remove(&url);
+            }
+            if pending.is_empty() {
+                break;
+            }
+        }
+        Ok(total)
     }
 
     /// Page through a creator's posts newest-first. With `stop_at_handled`,
@@ -7849,6 +7905,56 @@ mod favorites_tests {
         assert_eq!(core.block_hashes(&[h2.clone()], "hydrus:Main").unwrap(), 1);
         assert_eq!(reasons(&p), vec![(p.files[1].url.clone(), crate::blocks::BLOCKED_FILE.into())]);
         assert!(core.hash_blocked(&h2.to_uppercase()));
+    }
+
+    #[test]
+    fn selected_mega_child_does_not_queue_siblings_or_handle_the_post() {
+        use crate::external::{ExtFile, Host};
+
+        let tmp = std::env::temp_dir().join(format!("stashddl-select-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into_owned(),
+            download_external_links: true,
+            ..Default::default()
+        };
+        let core = Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(&tmp));
+        let link = "https://mega.nz/folder/ROOT#fixture-key";
+        let mut p = post("selection", "Fixture", 0);
+        p.text = link.into();
+        p.html = None;
+        p.creator_name = Some("Fixture Creator".into());
+        p.files.clear();
+        core.store_posts(std::slice::from_ref(&p)).unwrap();
+        let files: Vec<ExtFile> = ["a", "b", "c"].iter().map(|id| ExtFile {
+            url: format!("{link}/file/{id}"),
+            name: format!("{id}.png"),
+            size: Some(100),
+            host: Host::Mega,
+            sha256: None,
+            md5: None,
+            uploaded: None,
+        }).collect();
+        db.conn().unwrap().execute(
+            "INSERT INTO external_links (link, files, fetched_at) VALUES (?1, ?2, ?3)",
+            params![link, serde_json::to_string(&files).unwrap(), now()],
+        ).unwrap();
+
+        let select = |urls: Vec<String>| core.download_post_selection(p.site, &p.service, &p.creator_id, &p.id, false, urls);
+        let second = files[1].url.clone();
+        let third = files[2].url.clone();
+        assert_eq!(select(vec![second.clone(), second.clone(), format!("{link}/file/unknown")]).unwrap(), 1);
+        assert_eq!(select(vec![second.clone()]).unwrap(), 0);
+        assert_eq!(select(vec![third.clone()]).unwrap(), 1);
+        let conn = db.conn().unwrap();
+        let queued: Vec<String> = conn.prepare("SELECT url FROM downloads ORDER BY id").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(queued, [second, third]);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM handled_posts", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]

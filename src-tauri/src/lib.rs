@@ -489,6 +489,7 @@ pub fn run() {
             commands::get_index_status,
             commands::refresh_index,
             commands::download_post,
+            commands::download_post_selection,
             commands::download_creator,
             commands::list_downloads,
             commands::download_summary,

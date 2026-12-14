@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { usePersistent } from "../lib/usePersistent";
 import { ask } from "../lib/ask";
 import { ArchiveGlyph, FileIcon, FolderGlyph } from "../components/FileIcon";
@@ -52,6 +52,10 @@ interface FileGroup {
   /** Set when every source is skipped. */
   skipReason?: string;
 }
+
+// MEGA share URLs need the downloader's decryption; the viewer can't stream them.
+const remoteMega = (g: FileGroup) => (!g.local || g.local.unreachable) && externalHost(g.file.url) === "MEGA";
+const canView = (g: FileGroup) => inViewer(g.file) && !remoteMega(g);
 
 /** A tile holding two versions of a file: the main one (kept, shown first)
  * and the other (e.g. the one a twin line skips), switched on the tile. */
@@ -268,6 +272,13 @@ export function PostPage() {
   const keys = useShortcuts();
   const [showDetails, setShowDetails] = usePersistent("post-file-details", false);
   const [fileMenu, setFileMenu] = useState<FileBlockMenuState | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const selectionAnchor = useRef<string | null>(null);
+  useEffect(() => {
+    setSelected(new Set());
+    selectionAnchor.current = null;
+    setFileMenu(null);
+  }, [site, service, creatorId, postId]);
   // An extracted archive's files, shown over the page.
   const [browsing, setBrowsing] = useState<{ id: number; name: string } | null>(null);
   // Shapes of large previews learned from the pictures themselves (when the
@@ -368,6 +379,15 @@ export function PostPage() {
     onError: (e) => notify(String(e), "err"),
   });
 
+  const downloadSelection = useMutation({
+    mutationFn: (urls: string[]) => api.downloadPostSelection(r, postId, merged, urls),
+    onSuccess: (n, urls) => {
+      notify(n > 0 ? `Queued ${n} file${n === 1 ? "" : "s"}` : "No selected files needed queueing");
+      setSelected((old) => new Set([...old].filter((url) => !urls.includes(url))));
+      void states.refetch();
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
   const p = post.data;
   const html = useMemo(
     () => (p?.html ? sanitizePostHtml(p.html, info?.baseUrl ?? "", postVideos) : null),
@@ -465,13 +485,14 @@ export function PostPage() {
       ? {
           ...it,
           // The other version is a key press away: not passed over.
-          skipped: !inViewer(g.file),
+          skipped: !canView(g),
           version: { labels: [g.version.mainLabel, g.version.otherLabel], showingOther: g.version.showingOther },
         }
       : it;
   });
-  function viewerItem({ file: f, local: l, skipReason }: FileGroup): ViewerItem {
-    const skip = !!skipReason || !inViewer(f);
+  function viewerItem(g: FileGroup): ViewerItem {
+    const { file: f, local: l, skipReason } = g;
+    const skip = !!skipReason || !canView(g);
     return l && l.unreachable
       ? { src: f.url, name: f.name, kind: viewKind(f.kind, f.name), thumbhash: f.thumbhash, skipped: skip, inHydrus: true, hydrusOnly: true, unreachable: true }
       : l
@@ -481,6 +502,10 @@ export function PostPage() {
   // A file tile: pictures, videos and audio open in the viewer; anything
   // else (archives, documents) opens with its own app once downloaded.
   const openTile = (g: FileGroup, i: number) => {
+    if (remoteMega(g)) {
+      notify(g.skipReason ? "This MEGA file isn't available to view." : "MEGA files need to be downloaded first. Right-click to download.");
+      return;
+    }
     if (inViewer(g.file)) return setViewing(i);
     if (g.local) {
       api.openLocalFile(g.local.id).catch((e) => notify(String(e), "err"));
@@ -489,6 +514,52 @@ export function PostPage() {
     } else {
       notify(`${g.file.name} isn't downloaded yet; it opens with its own app once it is`);
     }
+  };
+  const canQueue = (g: FileGroup) => !g.local && !g.skipReason;
+  const onTileClick = (e: MouseEvent, g: FileGroup, i: number) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      if (!canQueue(g)) return;
+      const url = g.file.url;
+      const anchor = ordered.findIndex((entry) => entry.file.url === selectionAnchor.current);
+      if (e.shiftKey && anchor >= 0) {
+        const range = ordered.slice(Math.min(anchor, i), Math.max(anchor, i) + 1).filter(canQueue);
+        setSelected((old) => new Set([...(e.ctrlKey || e.metaKey ? old : []), ...range.map((f) => f.file.url)]));
+      } else {
+        selectionAnchor.current = url;
+        setSelected((old) => {
+          const next = new Set(old);
+          if (next.has(url)) next.delete(url);
+          else next.add(url);
+          return next;
+        });
+      }
+      return;
+    }
+    setSelected(new Set());
+    selectionAnchor.current = null;
+    openTile(g, i);
+  };
+  const onTileMenu = (e: MouseEvent, g: FileGroup) => {
+    if (g.local?.hydrusOnly || g.skipReason === BLOCKED_POST) return;
+    e.preventDefault();
+    const url = g.file.url;
+    const inSelection = selected.has(url);
+    const downloadUrls = !canQueue(g) ? [] : inSelection
+      ? ordered.filter((entry) => canQueue(entry) && selected.has(entry.file.url)).map((entry) => entry.file.url)
+      : [url];
+    if (!inSelection) {
+      setSelected(new Set());
+      selectionAnchor.current = null;
+    }
+    setFileMenu({
+      x: e.clientX,
+      y: e.clientY,
+      files: g.sources,
+      blocked: !g.local && isDeleted(g),
+      localId: g.local?.id,
+      sha256: g.local?.sha256,
+      downloadUrls,
+    });
   };
   const viewable = items.map((it, i) => (it.skipped ? -1 : i)).filter((i) => i >= 0);
   // What can show a file's picture without a thumbnail: the downloaded
@@ -698,7 +769,7 @@ export function PostPage() {
     const skips = new Map((q.skipped ?? []).map((x) => [x.url, x.reason]));
     const twinsAhead = new Map((q.skipped ?? []).filter((x) => x.twin).map((x) => [x.url, x.twin!]));
     return groupFiles(q.files, locals, skips, twinsAhead)
-      .wanted.filter((g) => inViewer(g.file))
+      .wanted.filter(canView)
       .map((g): ViewerItem => (g.local ? { src: localSrc(g.local.id), name: g.file.name, kind: viewKind(g.file.kind, g.file.name), localId: g.local.id } : { src: g.file.url, name: g.file.name, kind: viewKind(g.file.kind, g.file.name) }));
   }, [aheadPost.data, aheadLocal.data]);
 
@@ -744,22 +815,11 @@ export function PostPage() {
         key={g.version?.main.file.url ?? f.url}
         data-version={g.version?.main.file.url}
         data-post-video={previewKey(g, i)}
-        className={`gallery-item kind-${f.kind}${g.skipReason ? " skipped" : ""}`}
-        onClick={() => openTile(g, i)}
-        onContextMenu={(e) => {
-          // Files not downloaded: block (or allow again) from here.
-          if (g.local?.hydrusOnly || g.skipReason === BLOCKED_POST) return;
-          e.preventDefault();
-          setFileMenu({
-            x: e.clientX,
-            y: e.clientY,
-            files: g.sources,
-            blocked: !g.local && isDeleted(g),
-            localId: g.local?.id,
-            sha256: g.local?.sha256,
-          });
-        }}
-        title={g.skipReason}
+        className={`gallery-item kind-${f.kind}${g.skipReason ? " skipped" : ""}${remoteMega(g) ? " download-first" : ""}`}
+        aria-pressed={canQueue(g) ? selected.has(f.url) : undefined}
+        onClick={(e) => onTileClick(e, g, i)}
+        onContextMenu={(e) => onTileMenu(e, g)}
+        title={g.skipReason ?? (remoteMega(g) ? "Download first · Right-click for options" : undefined)}
       >
         <FileThumb
           f={thumbFile(g)}
@@ -798,6 +858,7 @@ export function PostPage() {
               Allow download again
             </span>
           )}
+          {remoteMega(g) && !g.skipReason && <span className="muted small">Download first</span>}
           <span className="muted small">
             {[formatDuration(f.durationMs), f.size ? formatBytes(f.size) : null, f.width && `${f.width}×${f.height}`]
               .filter(Boolean)
@@ -1073,9 +1134,11 @@ export function PostPage() {
                     key={g.version?.main.file.url ?? g.file.url}
                     data-version={g.version?.main.file.url}
                     data-post-video={previewKey(g, i)}
-                    className={`feature-item kind-${g.file.kind}${g.skipReason ? " skipped" : ""}`}
-                    onClick={() => setViewing(i)}
-                    title={g.file.name}
+                    className={`feature-item kind-${g.file.kind}${g.skipReason ? " skipped" : ""}${remoteMega(g) ? " download-first" : ""}`}
+                    aria-pressed={canQueue(g) ? selected.has(g.file.url) : undefined}
+                    onClick={(e) => onTileClick(e, g, i)}
+                    onContextMenu={(e) => onTileMenu(e, g)}
+                    title={remoteMega(g) ? `${g.file.name} · Download first · Right-click for options` : g.file.name}
                   >
                     <FeaturedFile
                       f={thumbFile(g)}
@@ -1087,6 +1150,7 @@ export function PostPage() {
                       onRatio={(r) => setLearnedRatio((m) => ({ ...m, [`${postId}:${i}`]: r }))}
                     >
                       {sourceBadge(g)}
+                      {remoteMega(g) && <span className="badge local-badge">Download first</span>}
                       {archiveBadge(g)}
                       {g.local && localBadge(g.local, showVia)}
                       {versionSwitch(g)}
@@ -1110,6 +1174,7 @@ export function PostPage() {
                 refreshLibrary(qc);
               }}
               onAllow={(url, name) => void restore(url, name)}
+              onDownload={(urls) => downloadSelection.mutate(urls)}
             />
           )}
 
@@ -1133,7 +1198,7 @@ export function PostPage() {
             <PostFileDetails
               post={{ site, service, creatorId, postId }}
               files={ordered}
-              onOpen={(i) => setViewing(i)}
+              onOpen={(i) => openTile(ordered[i], i)}
               thumb={(g) => (
                 <FileThumb
                   f={thumbFile(g as FileGroup)}

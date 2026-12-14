@@ -242,6 +242,12 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin-bottom: 20px; }
 .gallery-item { padding: 0; border: 1px solid var(--line); background: var(--bg-2); border-radius: var(--radius); overflow: hidden; cursor: pointer; text-align: left; }
 .gallery-item:hover { border-color: var(--accent); }
+.post-page [aria-pressed="true"].gallery-item, .post-page [aria-pressed="true"].feature-item {
+  outline: 2px solid var(--accent-2); outline-offset: 1px;
+}
+.post-page :is(.gallery-item, .feature-item).download-first { cursor: default; }
+.post-page .download-first.kind-video .thumb::after { content: none; }
+.post-page .download-first .feature-play { display: none; }
 .gallery-item .thumb { aspect-ratio: 1; }
 .gallery-item.kind-video .thumb::after { content: "▶"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 34px; color: #fff; text-shadow: 0 2px 8px #000; }
 .gallery-item { position: relative; }

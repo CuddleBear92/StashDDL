@@ -1002,6 +1002,19 @@ pub async fn download_post(
 }
 
 #[tauri::command]
+pub async fn download_post_selection(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    all_mirrors: bool,
+    urls: Vec<String>,
+) -> Result<usize> {
+    core.download_post_selection(site(&site_id)?, &service, &creator_id, &post_id, all_mirrors, urls)
+}
+
+#[tauri::command]
 pub async fn download_creator(
     core: S<'_>,
     site_id: String,
