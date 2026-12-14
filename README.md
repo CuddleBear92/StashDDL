@@ -3,10 +3,6 @@
 </p>
 
 <p align="center">
-  <a href="docs/images/stashddl-logo.svg">Editable SVG</a> · <a href="docs/images/stashddl-logo.png">PNG</a>
-</p>
-
-<p align="center">
   A desktop download manager and follow/sync tool for<br>
   <b>kemono.cr</b> · <b>coomer.st</b> · <b>cum.st</b> · <b>pawchive.pw</b>
 </p>
