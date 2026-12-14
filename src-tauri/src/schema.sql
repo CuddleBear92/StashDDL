@@ -439,6 +439,11 @@ CREATE TABLE IF NOT EXISTS hydrus_sync (
     PRIMARY KEY (client_id, library_id)
 );
 
+-- Library cards read the latest note across clients. Index notes only,
+-- without duplicating the ordinary successful sync rows.
+CREATE INDEX IF NOT EXISTS hydrus_sync_library_notes ON hydrus_sync (library_id, updated_at DESC)
+WHERE error IS NOT NULL;
+
 -- Hydrus Network: tags of the kinds that can be taken back (tag rules,
 -- post tags) as last sent for a library file, {service key: [tag]}.
 CREATE TABLE IF NOT EXISTS hydrus_sent_tags (

@@ -2313,10 +2313,12 @@ fn read_members(conn: &r2d2_sqlite::rusqlite::Connection, archive_id: i64) -> Ve
 /// A library archive with this SHA-256 that was extracted (its files are
 /// known).
 fn extracted_twin(core: &Core, sha256: &str) -> Option<i64> {
-    core.db
-        .conn()
-        .ok()?
-        .query_row(
+    let conn = core.db.conn().ok()?;
+    extracted_twin_on(&conn, sha256)
+}
+
+fn extracted_twin_on(conn: &r2d2_sqlite::rusqlite::Connection, sha256: &str) -> Option<i64> {
+    conn.query_row(
             "SELECT l.id FROM library_files l
              WHERE l.sha256 = ?1 COLLATE NOCASE
                AND EXISTS (SELECT 1 FROM archive_files a WHERE a.archive_id = l.id)
@@ -2338,35 +2340,27 @@ pub(crate) fn archive_in_hydrus(core: &Core, sha256: &str, clients: &[String]) -
 }
 
 /// Whether any client set up now has every image and video of this archive.
-pub(crate) fn archive_in_any_client(core: &Core, sha256: &str) -> bool {
-    let ids: Vec<String> = core
-        .settings()
-        .hydrus
-        .clients
-        .into_iter()
-        .map(|c| c.id)
-        .collect();
-    !ids.is_empty()
-        && extracted_twin(core, sha256).is_some_and(|id| {
-            ids.iter()
-                .any(|c| media_archive_in_hydrus(core, id, std::slice::from_ref(c)))
-        })
+pub(crate) fn archive_in_any_client_on(
+    conn: &r2d2_sqlite::rusqlite::Connection,
+    clients: &[HydrusClient],
+    sha256: &str,
+) -> bool {
+    !clients.is_empty() && extracted_twin_on(conn, sha256).is_some_and(|id| {
+        clients.iter().any(|c| media_archive_in_hydrus_on(conn, id, std::slice::from_ref(&c.id)))
+    })
 }
 
 /// What sending a library file ran into, for the post page: a skip
 /// reason, the last error, or an archive's note.
-pub fn note_for(core: &Core, library_id: i64) -> Option<String> {
-    core.db
-        .conn()
-        .ok()?
-        .query_row(
-            "SELECT error FROM hydrus_sync
-             WHERE library_id = ?1 AND state IN ('skipped', 'retry', 'done') AND error IS NOT NULL
-             ORDER BY updated_at DESC LIMIT 1",
-            [library_id],
-            |r| r.get(0),
-        )
-        .ok()
+pub fn note_for_on(conn: &r2d2_sqlite::rusqlite::Connection, library_id: i64) -> Option<String> {
+    conn.prepare_cached(
+        "SELECT error FROM hydrus_sync
+         WHERE library_id = ?1 AND state IN ('skipped', 'retry', 'done') AND error IS NOT NULL
+         ORDER BY updated_at DESC LIMIT 1",
+    )
+    .ok()?
+    .query_row([library_id], |r| r.get(0))
+    .ok()
 }
 
 /// The same, for an extracted archive by library id.
@@ -2377,7 +2371,11 @@ fn media_archive_in_hydrus(core: &Core, id: i64, clients: &[String]) -> bool {
     let Ok(conn) = core.db.conn() else {
         return false;
     };
-    let contents = sort_members(read_members(&conn, id));
+    media_archive_in_hydrus_on(&conn, id, clients)
+}
+
+fn media_archive_in_hydrus_on(conn: &r2d2_sqlite::rusqlite::Connection, id: i64, clients: &[String]) -> bool {
+    let contents = sort_members(read_members(conn, id));
     if contents.media.is_empty() || !contents.other.is_empty() || !contents.nested.is_empty() {
         return false;
     }
@@ -3646,7 +3644,7 @@ mod tests {
         let note = note.unwrap();
         assert!(note.contains("couldn't extract"), "{note}");
         assert_eq!(
-            note_for(&core, ids["broken.zip"])
+            note_for_on(&core.db.conn().unwrap(), ids["broken.zip"])
                 .as_deref()
                 .map(|n| n.starts_with("couldn't")),
             Some(true)
@@ -3677,7 +3675,7 @@ mod tests {
                 params![ids["media.zip"], "ab".repeat(32)],
             )
             .unwrap();
-        assert!(archive_in_any_client(&core, &"ab".repeat(32)));
+        assert!(archive_in_any_client_on(&core.db.conn().unwrap(), &core.settings().hydrus.clients, &"ab".repeat(32)));
         assert!(matches!(
             precheck(
                 &core,

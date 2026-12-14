@@ -2664,23 +2664,24 @@ impl Core {
                 via: None,
             }))
         })?;
+        let clients = self.settings().hydrus.clients;
         let mut out = Vec::new();
         for f in rows {
             // The library says whether it's on disk: the folder isn't read
             // (slow on a NAS, and a busy drive isn't a missing file).
             let (on_disk, mut f) = f?;
-            f.hydrus_note = crate::hydrus_push::note_for(self, f.id);
+            f.hydrus_note = crate::hydrus_push::note_for_on(conn, f.id);
             if on_disk {
                 f.in_hydrus = f.sha256.as_deref().is_some_and(|h| {
-                    crate::hydrus_store::known_in_hydrus(self, h)
+                    crate::hydrus_store::known_in_hydrus_on(conn, &clients, h)
                         || (f.extracted_to.is_some()
-                            && crate::hydrus_push::archive_in_any_client(self, h))
+                            && crate::hydrus_push::archive_in_any_client_on(conn, &clients, h))
                 });
                 out.push(f);
             } else if f
                 .sha256
                 .as_deref()
-                .is_some_and(|h| crate::hydrus_push::archive_in_any_client(self, h))
+                .is_some_and(|h| crate::hydrus_push::archive_in_any_client_on(conn, &clients, h))
             {
                 // An archive not downloaded (or deleted) because Hydrus
                 // has every image and video in it.
@@ -2690,17 +2691,19 @@ impl Core {
             } else if let Some(copy) = f
                 .sha256
                 .as_deref()
-                .and_then(|h| crate::hydrus_store::hydrus_copy(self, h))
+                .and_then(|h| crate::hydrus_store::hydrus_copy_on(conn, &clients, h))
             {
                 // Not in the download folder any more, but Hydrus has it:
                 // still downloaded, played from Hydrus's storage when its
                 // folder can be reached.
+                f.unreachable = copy.is_none()
+                    && f.sha256.as_deref().is_none_or(|h|
+                        crate::hydrus_store::api_source_for_hash_on(self, conn, h).is_none());
                 if let Some(path) = copy {
                     f.dest = path;
                 }
                 f.in_hydrus = true;
                 f.hydrus_only = true;
-                f.unreachable = crate::hydrus_store::unreachable(self, f.id);
                 out.push(f);
             }
         }
@@ -5255,18 +5258,22 @@ impl Core {
             Some(_) => None,
             None => q.site.as_deref().map(SiteId::parse).transpose()?,
         };
-        let mismatch_search = q.q.trim().eq_ignore_ascii_case(crate::boorus::HASH_MISMATCH_TAG);
-        let words: Vec<String> =
-            q.q.split_whitespace()
-                .map(|w| w.to_lowercase())
-                .take(12)
-                .collect();
+        let search = q.q.trim();
+        let mismatch_search = search.eq_ignore_ascii_case(crate::boorus::HASH_MISMATCH_TAG)
+            || search.eq_ignore_ascii_case("booru_md5_mismatch")
+            || search.eq_ignore_ascii_case("booru md5 mismatch");
+        let words: Vec<String> = if mismatch_search {
+            Vec::new()
+        } else {
+            search.split_whitespace().take(12).map(str::to_lowercase).collect()
+        };
         let include: HashSet<&str> = q.include.iter().map(String::as_str).collect();
         let exclude: HashSet<&str> = q.exclude.iter().map(String::as_str).collect();
         // The rest of a post (its stored data, files on disk, booru card) is
         // read for the page shown only, unless a filter or the order needs
         // it for every post.
-        let full = !words.is_empty()
+        let full = mismatch_search
+            || !words.is_empty()
             || !q.kinds.is_empty()
             || !q.hydrus.is_empty()
             || matches!(q.sort.as_str(), "size" | "duration");
@@ -5282,6 +5289,7 @@ impl Core {
         // A booru can learn about a file without a download changing. Give site
         // filters their own version so old cached lists don't hide new matches.
         let source_version: Option<(i64, i64)> = booru_key
+            .filter(|_| !mismatch_search)
             .map(|key| {
                 conn.query_row(
                     "SELECT COUNT(*), COALESCE(MAX(fetched_at), 0) FROM booru_posts WHERE booru = ?1",
@@ -5343,7 +5351,9 @@ impl Core {
                 kept = Some(list);
             }
         }
-        if let Some(kept) = full
+        // The mismatch status can change as the booru index fills without
+        // the library file counts changing.
+        if let Some(kept) = (full && !mismatch_search)
             .then(|| {
                 LIBRARY_FULL
             .lock()
@@ -5386,6 +5396,9 @@ impl Core {
                        )
                    ))
                    AND (?3 = '' OR (?3 = 'no' AND l.post_id NOT LIKE 'booru-%') OR (?3 = 'only' AND l.post_id LIKE 'booru-%'))
+                   AND (NOT ?5 OR EXISTS (
+                       SELECT 1 FROM booru_posts mismatch WHERE mismatch.sha256 = l.sha256 AND mismatch.md5 != l.md5
+                   ))
                  GROUP BY l.site, l.service, l.creator_id, l.post_id",
             )?;
             let rows: Vec<(
@@ -5397,7 +5410,7 @@ impl Core {
                 Option<String>,
                 Option<String>,
             )> = st
-                .query_map(params![site.map(|s| s.as_str()), booru, q.boorus.as_str(), booru_key], |r| {
+                .query_map(params![site.map(|s| s.as_str()), booru, q.boorus.as_str(), booru_key, mismatch_search], |r| {
                     Ok((
                         r.get(0)?,
                         r.get(1)?,
@@ -5648,7 +5661,9 @@ impl Core {
         let all: Vec<LibraryPost> = found.into_iter().map(|f| f.0).collect();
         let total = all.len() as i64;
         let items: Vec<LibraryPost> = all.iter().skip(offset.max(0) as usize).take(limit.max(0) as usize).cloned().collect();
-        keep_library_list(&mut LIBRARY_FULL.lock(), (cache_key, version, crate::db::now(), all), 2);
+        if !mismatch_search {
+            keep_library_list(&mut LIBRARY_FULL.lock(), (cache_key, version, crate::db::now(), all), 2);
+        }
         Ok(Page {
             has_more: offset + (items.len() as i64) < total,
             offset,
@@ -7461,6 +7476,41 @@ mod favorites_tests {
             revisions: Vec::new(),
             preview: None,
         }
+    }
+
+    #[test]
+    fn mismatch_library_query_uses_only_one_connection() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-mismatch-query-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        {
+            let app = tauri::test::mock_app();
+            let db = Db::open(&tmp.join("t.db")).unwrap();
+            let http = Arc::new(Http::new(db.clone()).unwrap());
+            let core = Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(&tmp));
+            db.conn().unwrap().execute_batch(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, md5, completed_at)
+                 VALUES ('kemono','booru','test','booru-xbooru-1','u1','fixture1','1.webm','sha1','actual',1),
+                        ('kemono','booru','test','booru-xbooru-2','u2','fixture2','2.webm','sha2','matching',2),
+                        ('kemono','booru','test','booru-xbooru-3','u3','fixture3','3.webm','sha3','actual',3);
+                 INSERT INTO booru_posts (booru, post_id, url, tags, fetched_at, md5, sha256)
+                 VALUES ('xbooru','1','u1','[]',1,'advertised','sha1'), ('xbooru','2','u2','[]',1,'matching','sha2');
+                 INSERT INTO hydrus_sync (client_id, library_id, state, error, updated_at)
+                 VALUES ('test', 1, 'retry', 'example note', 1);"
+            ).unwrap();
+            // Leave one of the 32 database connections available. Even the
+            // per-file Hydrus note lookup must reuse the listing connection.
+            let held = (0..31).map(|_| db.conn().unwrap()).collect::<Vec<_>>();
+            for term in ["booru_md5_mismatch", crate::boorus::HASH_MISMATCH_TAG] {
+                let q = super::LibraryQuery { q: term.into(), boorus: "only".into(), ..Default::default() };
+                let p = core.library_search(&q, 0, 60).unwrap();
+                assert_eq!(p.total, Some(1));
+                assert_eq!(p.items[0].post.id, "booru-xbooru-1");
+                assert!(p.items[0].post.tags.iter().any(|t| t == crate::boorus::HASH_MISMATCH_TAG));
+            }
+            drop(held);
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
