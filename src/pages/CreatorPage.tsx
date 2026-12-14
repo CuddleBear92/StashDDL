@@ -53,11 +53,6 @@ export function CreatorPage() {
     },
   });
   const creator = useQuery({ queryKey: ["creator", site, service, creatorId], queryFn: () => api.creator(r) });
-  const stats = useQuery({
-    queryKey: ["creatorStats", site, service, creatorId],
-    queryFn: () => api.creatorStats(r),
-    staleTime: 60_000,
-  });
   // The same person on other platforms (the sites' "Linked accounts").
   const accounts = useQuery({
     queryKey: ["linkedAccounts", service, creatorId],
@@ -127,6 +122,12 @@ export function CreatorPage() {
   const [onlyParam, setOnly] = useUrlState("only");
   const multi = (copies.data?.length ?? 0) > 1;
   const merged = multi && onlyParam !== "1" && !dms;
+  const stats = useQuery({
+    queryKey: ["creatorStats", site, service, creatorId, merged],
+    queryFn: () => api.creatorStats(r, merged),
+    enabled: copies.isFetched,
+    staleTime: 60_000,
+  });
   const postQuery = { q: search || undefined, mediaType: mediaType || undefined, dms, tag: tag || undefined };
   const posts = useInfiniteQuery({
     queryKey: ["creatorPosts", site, service, creatorId, search, mediaType, kind, tag],
@@ -298,7 +299,7 @@ export function CreatorPage() {
               className="avatar large"
               fallback={<span>{c?.name?.slice(0, 1).toUpperCase()}</span>}
             />
-            {!blacklisted.data && <FollowButton site={site} service={service} creatorId={creatorId} />}
+            {!blacklisted.data && <FollowButton site={site} service={service} creatorId={creatorId} merged={merged} countReady={copies.isFetched} />}
             {!blacklisted.data && cr && boorus.rows.some((b) => b.search) && (
               <BooruFollowButton site={site} service={service} creatorId={creatorId} creatorName={c?.displayName || c?.name || creatorId} />
             )}

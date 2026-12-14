@@ -1541,8 +1541,18 @@ pub async fn creator_stats(
     site_id: String,
     service: String,
     creator_id: String,
+    merged: Option<bool>,
 ) -> Result<CreatorStats> {
-    core.creator_stats(site(&site_id)?, &service, &creator_id)
+    let site = site(&site_id)?;
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if merged.unwrap_or(false) {
+            let copies = core.creator_copies(site, &service, &creator_id);
+            core.group_stats(&service, &copies)
+        } else {
+            core.creator_stats(site, &service, &creator_id)
+        }
+    }).await.map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
 #[tauri::command]

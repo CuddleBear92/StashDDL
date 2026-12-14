@@ -1825,7 +1825,7 @@ export const api = {
   updateCancel: () => invoke<void>("update_cancel"),
   updateHoldingQueue: () => invoke<boolean>("update_holding_queue"),
   subscriptionStats: () => invoke<CreatorStats[]>("subscription_stats"),
-  creatorStats: (r: Ref) => invoke<CreatorStats>("creator_stats", r),
+  creatorStats: (r: Ref, merged = false) => invoke<CreatorStats>("creator_stats", { ...r, merged }),
   refreshCreatorPosts: (r: Ref) => invoke<void>("refresh_creator_posts", r),
   checkSite: (siteId: SiteId) => invoke<SiteCheck>("check_site", { siteId }),
   siteHealth: () => invoke<SiteHealth[]>("site_health"),
