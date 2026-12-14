@@ -24,8 +24,9 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use r2d2_sqlite::rusqlite::params;
+use r2d2_sqlite::rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::boorus::Booru;
@@ -350,23 +351,36 @@ impl Core {
     }
 
     /// The published manifest, what's imported here, and the local cache.
-    pub async fn booru_share_status(&self) -> Result<ShareStatus> {
+    pub async fn booru_share_status(self: &Arc<Self>) -> Result<ShareStatus> {
         let mut out = ShareStatus::default();
         match self.fetch_manifest().await {
             Ok(m) => out.manifest = Some(m),
             Err(e) => out.error = Some(e.to_string()),
         }
-        let conn = self.db.conn()?;
-        let mut st = conn.prepare("SELECT booru, COUNT(*) FROM booru_posts GROUP BY booru")?;
-        out.local = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.flatten().collect();
-        if let Some(m) = &out.manifest {
-            for f in m.packs.iter().flat_map(|p| &p.files) {
-                if self.db.get_setting(&format!("booru_pack:{}", f.file))?.as_deref() == Some(f.sha256.as_str()) {
-                    out.installed.push(f.file.clone());
+        let core = self.clone();
+        // The local count scans the cache index. Don't block the async
+        // runtime or ask the pool for a second connection while holding one.
+        tauri::async_runtime::spawn_blocking(move || {
+            let conn = core.db.conn()?;
+            let mut counts = conn.prepare("SELECT booru, COUNT(*) FROM booru_posts GROUP BY booru")?;
+            out.local = counts
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            if let Some(m) = &out.manifest {
+                let mut installed = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
+                for f in m.packs.iter().flat_map(|p| &p.files) {
+                    let sha: Option<String> = installed
+                        .query_row([format!("booru_pack:{}", f.file)], |r| r.get(0))
+                        .optional()?;
+                    if sha.as_deref() == Some(f.sha256.as_str()) {
+                        out.installed.push(f.file.clone());
+                    }
                 }
             }
-        }
-        Ok(out)
+            Ok(out)
+        })
+        .await
+        .map_err(|e| Error::other(e.to_string()))?
     }
 
     async fn fetch_manifest(&self) -> Result<Manifest> {

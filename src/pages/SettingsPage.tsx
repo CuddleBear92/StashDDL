@@ -168,7 +168,6 @@ export function SettingsPage() {
   const qc = useQueryClient();
   const sites = useSites();
   const saved = useQuery({ queryKey: ["settings"], queryFn: api.settings });
-  const cache = useQuery({ queryKey: ["cacheInfo"], queryFn: api.cacheInfo });
   const version = useQuery({ queryKey: ["appVersion"], queryFn: getVersion, staleTime: Infinity });
   const storage = useQuery({ queryKey: ["storageInfo"], queryFn: api.storageInfo });
   const switchMode = useMutation({
@@ -190,6 +189,8 @@ export function SettingsPage() {
   }, [location.hash, location.key]);
   const searching = !!query.trim();
   const show = (t: Tab) => searching || tab === t;
+  // Checking cache sizes can scan a large database and thumbnail directory.
+  const cache = useQuery({ queryKey: ["cacheInfo"], queryFn: api.cacheInfo, enabled: show("storage") });
   const paneRef = useRef<HTMLDivElement>(null);
   const [hits, setHits] = useState<Partial<Record<Tab, number>> | null>(null);
   // After every render: cards load their data, so match again.
@@ -811,6 +812,8 @@ export function SettingsPage() {
 
             <section className="card">
               <h2>Cache</h2>
+              {cache.isLoading && <p className="muted small">Calculating cache usage…</p>}
+              {cache.isError && <p className="muted small">Could not calculate cache usage: {String(cache.error)}</p>}
               {cache.data && (
                 <div className="usage">
                   <UsageBar
