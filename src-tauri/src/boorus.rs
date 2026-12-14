@@ -2220,8 +2220,53 @@ fn merge_pages(pages: Vec<Vec<BooruListed>>) -> Vec<BooruListed> {
     }
 }
 
-/// Posts per page of a booru's search.
+/// Default API page size; keep it for unverified endpoints and old cursors.
 const PAGE: usize = 60;
+/// Maximum requested on the listing endpoints verified at this size.
+const VERIFIED_LISTING_CAP: usize = 100;
+const LARGE_PAGE_CURSOR: &str = "100:";
+
+/// Numbered pages depend on their size. Plain cursors were issued at 60;
+/// prefix the new ones so existing walks can finish without skipping rows.
+fn numbered_listing_page(key: &str, first: u32, cursor: Option<&str>) -> (u32, usize) {
+    let supports_larger = matches!(key, "sakugabooru" | "safebooruorg");
+    let larger_cursor = cursor.and_then(|c| c.strip_prefix(LARGE_PAGE_CURSOR));
+    let (page, size) = if supports_larger && (cursor.is_none() || larger_cursor.is_some()) {
+        (larger_cursor, VERIFIED_LISTING_CAP)
+    } else {
+        (cursor, PAGE)
+    };
+    (page.and_then(|p| p.parse().ok()).unwrap_or(first), size)
+}
+
+fn next_numbered_listing_page(page: u32, size: usize, received: usize) -> Option<String> {
+    if received < size {
+        return None;
+    }
+    let next = page.checked_add(1)?;
+    Some(if size == VERIFIED_LISTING_CAP {
+        format!("{LARGE_PAGE_CURSOR}{next}")
+    } else {
+        next.to_string()
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn numbered_listing_keeps_legacy_and_larger_walks_separate() {
+    for (key, first) in [("sakugabooru", 1), ("safebooruorg", 0)] {
+        for (initial, expected) in [(None, 100), (Some(first.to_string()), 60)] {
+            let (page, size) = numbered_listing_page(key, first, initial.as_deref());
+            assert_eq!((page, size), (first, expected));
+            let next = next_numbered_listing_page(page, size, size).unwrap();
+            assert_eq!(numbered_listing_page(key, first, Some(&next)), (first + 1, size));
+            assert_eq!(next_numbered_listing_page(page, size, size - 1), None);
+        }
+    }
+    assert_eq!(numbered_listing_page("xbooru", 0, None), (0, 60));
+    assert_eq!(numbered_listing_page("yandere", 1, Some("2")), (2, 60));
+}
+
 /// How long a creator's search and post count are kept before asking again.
 const CREATOR_RECHECK_SECS: i64 = 90 * 86_400;
 /// Artist-kind tags that aren't artists.
@@ -2591,7 +2636,8 @@ pub async fn search_posts(
         let more = html.contains(&format!("/{}\">Next<", n + 1)) || html.contains(&format!("/{}'>Next<", n + 1));
         return Ok((posts.clone(), (more && !posts.is_empty()).then(|| (n + 1).to_string())));
     }
-    let mut q = vec![("tags", search.to_string()), ("limit", PAGE.to_string())];
+    let mut q = vec![("tags", search.to_string())];
+    let mut page_size = PAGE;
     // Danbooru and e621 page by post id ("b123": before post 123), which
     // goes deep; the others by page number.
     let numbered = match b.family() {
@@ -2602,12 +2648,14 @@ pub async fn search_posts(
             None
         }
         Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku | Family::Gelbooru01 => {
-            let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(1);
+            let (n, size) = numbered_listing_page(b.key(), 1, cursor);
+            page_size = size;
             q.push(("page", n.to_string()));
             Some(n)
         }
         Family::Gelbooru => {
-            let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(0);
+            let (n, size) = numbered_listing_page(b.key(), 0, cursor);
+            page_size = size;
             q.extend([
                 ("page", "dapi".to_string()),
                 ("s", "post".to_string()),
@@ -2623,6 +2671,7 @@ pub async fn search_posts(
         Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku | Family::Gelbooru01 => format!("{base}/post.json"),
         Family::Gelbooru => format!("{base}/index.php"),
     };
+    q.push(("limit", page_size.to_string()));
     let v = get(http, b, acct, &url, &q).await?;
     let list = v.get("posts").or_else(|| v.get("post")).unwrap_or(&v).as_array().cloned().unwrap_or_default();
     let none = HashMap::new();
@@ -2639,13 +2688,12 @@ pub async fn search_posts(
             }
         })
         .collect();
-    let next = if list.len() < PAGE {
-        None
-    } else {
-        match numbered {
-            Some(n) => Some((n + 1).to_string()),
-            None => list.iter().filter_map(id_of).filter_map(|i| i.parse::<i64>().ok()).min().map(|i| format!("b{i}")),
+    let next = match numbered {
+        Some(n) => next_numbered_listing_page(n, page_size, list.len()),
+        None if list.len() >= page_size => {
+            list.iter().filter_map(id_of).filter_map(|i| i.parse::<i64>().ok()).min().map(|i| format!("b{i}"))
         }
+        None => None,
     };
     Ok((posts, next))
 }
