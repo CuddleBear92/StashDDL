@@ -262,21 +262,32 @@ jobs:
           set -euo pipefail
           mkdir dist
           find artifacts -type f -exec mv {} dist/ \;
-          # The newest release before this one (on a re-run, this one exists already).
-          # A testing build compares with the newest release of either kind.
-          if [ "$PRERELEASE" = "true" ]; then EXCL=""; else EXCL="--exclude-pre-releases"; fi
-          PREV=$(gh release list -R "$GITHUB_REPOSITORY" $EXCL --limit 5 --json tagName \
-            --jq "[.[].tagName | select(. != \"v${VERSION}\" and . != \"testing\")][0] // \"\"" || true)
+          # Compare with an older published version, not a newer build that
+          # may already exist when this job is re-run. Stable never uses testing as its base.
+          channel_args=()
+          if [ "$PRERELEASE" != "true" ]; then channel_args+=(--exclude-pre-releases); fi
+          PREV=$(gh release list -R "$GITHUB_REPOSITORY" "${channel_args[@]}" --limit 100 --json tagName |
+            jq -r --arg version "$VERSION" '
+              def parts: ltrimstr("v") | split(".") | map(tonumber);
+              ($version | parts) as $current
+              | map(.tagName | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")))
+              | map(select(parts < $current)) | sort_by(parts) | last // empty')
           {
             git log -1 --format='%s%n%n%b' | grep -v '^Claude-Session:'
             if [ -n "$PREV" ]; then
-              # Pushes whose own run was superseded are released here too.
-              OTHERS=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV}...${GITHUB_SHA}" \
-                --jq '.commits[:-1] | reverse | .[] | "- " + (.commit.message | split("\n")[0])' || true)
+              # Skipped builds have no release of their own, but their full
+              # commit notes belong in this one. The head is already above.
+              OTHERS=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/compare/${PREV}...${GITHUB_SHA}?per_page=100" |
+                jq -r --arg head "$GITHUB_SHA" '
+                  .commits[] | select(.sha != $head)
+                  | (.commit.message | split("\n") | map(select(startswith("Claude-Session:") | not))) as $lines
+                  | ($lines[1:] | join("\n") | sub("^\\n+"; "") | sub("\\n+$"; "")) as $body
+                  | "- " + $lines[0] + (if $body == "" then ""
+                      else "\n\n" + ($body | split("\n") | map("  " + .) | join("\n")) end)')
               if [ -n "$OTHERS" ]; then
                 echo
                 echo "**Also in this release:**"
-                echo "$OTHERS"
+                printf '%s\n' "$OTHERS"
               fi
               echo
               echo "**All changes:** https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...v${VERSION}"
