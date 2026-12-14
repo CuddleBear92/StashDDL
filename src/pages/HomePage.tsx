@@ -135,6 +135,14 @@ export function HomePage() {
             </dl>
           </div>
           <div>
+            <h3>Library storage</h3>
+            <dl className="home-metrics">
+              <Metric label="Files in download folder" value={disk?.libraryFiles} />
+              <Metric label="Library size" value={disk && formatBytes(disk.libraryBytes)} />
+              <Metric label="Free on drive" value={disk?.free == null ? null : formatBytes(disk.free)} />
+            </dl>
+          </div>
+          <div>
             <h3>Downloads{settings?.paused && <span className="muted small"> · Paused</span>}</h3>
             <dl className="home-metrics">
               <Metric label="Active" value={downloads?.active} />
@@ -142,14 +150,6 @@ export function HomePage() {
               <Metric label="Paused" value={downloads?.paused} />
               <Metric label="Failed" value={downloads?.failed} />
               <Metric label="Completed" value={downloads?.done} />
-            </dl>
-          </div>
-          <div>
-            <h3>Library storage</h3>
-            <dl className="home-metrics">
-              <Metric label="Files in download folder" value={disk?.libraryFiles} />
-              <Metric label="Library size" value={disk && formatBytes(disk.libraryBytes)} />
-              <Metric label="Free on drive" value={disk?.free == null ? null : formatBytes(disk.free)} />
             </dl>
           </div>
           <div>

@@ -95,6 +95,8 @@ pub struct Settings {
     pub card_videos: bool,
     /// Most card videos playing at once; 0 means no limit.
     pub card_videos_max: u32,
+    /// Allow inline video previews on post detail pages (at most one at a time).
+    pub post_videos: bool,
     /// The status panel in the sidebar: network speed, background jobs,
     /// downloads, database holds.
     pub status_panel: bool,
@@ -267,6 +269,7 @@ impl Default for Settings {
             update_backups_keep: 5,
             card_videos: false,
             card_videos_max: 0,
+            post_videos: true,
             status_panel: true,
             status_bits: false,
             status_system: true,

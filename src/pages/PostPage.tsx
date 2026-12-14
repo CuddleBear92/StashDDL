@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { usePersistent } from "../lib/usePersistent";
 import { ask } from "../lib/ask";
 import { ArchiveGlyph, FileIcon, FolderGlyph } from "../components/FileIcon";
@@ -261,6 +261,10 @@ export function PostPage() {
   usePageLink(info ? siteUrl(info, postPath(site, service, creatorId, postId)) : null);
   const nav = useNavigate();
   const [viewing, setViewing] = useState<number | null>(null);
+  const previewRoot = useRef<HTMLDivElement>(null);
+  const [activeVideo, setActiveVideo] = useState<string>();
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Infinity });
+  const postVideos = settings.data?.postVideos ?? false;
   const keys = useShortcuts();
   const [showDetails, setShowDetails] = usePersistent("post-file-details", false);
   const [fileMenu, setFileMenu] = useState<FileBlockMenuState | null>(null);
@@ -366,8 +370,8 @@ export function PostPage() {
 
   const p = post.data;
   const html = useMemo(
-    () => (p?.html ? sanitizePostHtml(p.html, info?.baseUrl ?? "") : null),
-    [p?.html, info?.baseUrl],
+    () => (p?.html ? sanitizePostHtml(p.html, info?.baseUrl ?? "", postVideos) : null),
+    [p?.html, info?.baseUrl, postVideos],
   );
   const st = states.data?.[0];
   // Match by URL, or by content hash when the site's URLs changed since.
@@ -558,6 +562,37 @@ export function PostPage() {
   // A post of one to three wanted pictures or videos shows them large
   // instead of as a grid of small thumbnails.
   const featured = wanted.length > 0 && wanted.length <= 3 && wanted.every((g) => g.file.kind === "image" || g.file.kind === "video");
+  // Only the first sufficiently visible tile mounts a raw video source.
+  const previewKey = (g: FileGroup, i: number) =>
+    postVideos && viewing == null && !browsing && !g.skipReason
+      && g.file.kind === "video" && !!previewSrc(g)
+      && ((g.local && !g.local.unreachable) || !thumbFile(g).thumbUrl)
+      ? `${postId}:${i}:${g.file.url}` : undefined;
+  const previewTargets = JSON.stringify(ordered.map(previewKey));
+  useEffect(() => {
+    const targets = Array.from(previewRoot.current?.querySelectorAll<HTMLElement>("[data-post-video]") ?? []);
+    if (!targets.length) {
+      setActiveVideo(undefined);
+      return;
+    }
+    const visible = new Set<Element>();
+    let live = true;
+    const observer = new IntersectionObserver((entries) => {
+      if (!live) return;
+      for (const entry of entries) {
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.25) visible.add(entry.target);
+        else visible.delete(entry.target);
+      }
+      setActiveVideo(targets.find((el) => visible.has(el))?.dataset.postVideo);
+    }, { threshold: 0.25 });
+    targets.forEach((el) => observer.observe(el));
+    return () => {
+      live = false;
+      observer.disconnect();
+    };
+  }, [previewTargets, featured]);
+  const loadPreviewVideo = (g: FileGroup, i: number) =>
+    activeVideo != null && previewKey(g, i) === activeVideo;
   const postLink = (id: string) => `/p/${site}/${service}/${encodeURIComponent(creatorId)}/${encodeURIComponent(id)}`;
   // Newer/older posts: from the list the creator page showed (its search
   // and filters) when it passed one, else the site's own order.
@@ -708,6 +743,7 @@ export function PostPage() {
       <button
         key={g.version?.main.file.url ?? f.url}
         data-version={g.version?.main.file.url}
+        data-post-video={previewKey(g, i)}
         className={`gallery-item kind-${f.kind}${g.skipReason ? " skipped" : ""}`}
         onClick={() => openTile(g, i)}
         onContextMenu={(e) => {
@@ -728,7 +764,9 @@ export function PostPage() {
         <FileThumb
           f={thumbFile(g)}
           src={previewSrc(g)}
-          play={!!g.local && !g.local.unreachable && g.file.kind === "video"}
+          play={!!g.local && !g.local.unreachable}
+          showVideos={postVideos}
+          loadVideo={loadPreviewVideo(g, i)}
           still={g.local?.hydrusOnly && !g.local.unreachable ? thumbSrc(g.local.id) : null}
         />
         {sourceBadge(g)}
@@ -771,7 +809,7 @@ export function PostPage() {
   };
 
   return (
-    <div className="page post-page">
+    <div className="page post-page" ref={previewRoot}>
       <div className="crumbs">
         <Link
           to={creatorPath}
@@ -1020,6 +1058,7 @@ export function PostPage() {
                   <button
                     key={g.version?.main.file.url ?? g.file.url}
                     data-version={g.version?.main.file.url}
+                    data-post-video={previewKey(g, i)}
                     className={`feature-item kind-${g.file.kind}${g.skipReason ? " skipped" : ""}`}
                     onClick={() => setViewing(i)}
                     title={g.file.name}
@@ -1027,7 +1066,9 @@ export function PostPage() {
                     <FeaturedFile
                       f={thumbFile(g)}
                       src={previewSrc(g)}
-                      play={!!g.local && g.file.kind === "video"}
+                      play={!!g.local && !g.local.unreachable}
+                      showVideos={postVideos}
+                      loadVideo={loadPreviewVideo(g, i)}
                       frameWidth={wanted.length > 1 ? width : undefined}
                       onRatio={(r) => setLearnedRatio((m) => ({ ...m, [`${postId}:${i}`]: r }))}
                     >
@@ -1083,6 +1124,7 @@ export function PostPage() {
                 <FileThumb
                   f={thumbFile(g as FileGroup)}
                   src={previewSrc(g as FileGroup)}
+                  showVideos={postVideos}
                   still={g.local && !g.local.unreachable && (g.file.kind !== "video" || g.local.hydrusOnly) ? thumbSrc(g.local.id) : null}
                   libraryId={g.local && !g.local.unreachable && !g.local.hydrusOnly ? g.local.id : undefined}
                 />
@@ -1127,6 +1169,7 @@ export function PostPage() {
             creatorId={creatorId}
             postId={postId}
             baseUrl={info?.baseUrl ?? ""}
+            showVideos={postVideos}
             local={local.data ?? []}
           />
           {p.tags.length > 0 && (
@@ -1176,6 +1219,8 @@ function FeaturedFile({
   f,
   src,
   play,
+  showVideos,
+  loadVideo,
   children,
   frameWidth,
   onRatio,
@@ -1183,18 +1228,21 @@ function FeaturedFile({
   f: MediaFile;
   src: string | null;
   play?: boolean;
+  showVideos: boolean;
+  loadVideo: boolean;
   children?: React.ReactNode;
   frameWidth?: number;
   onRatio?: (r: number) => void;
 }) {
-  const picture = useHostPicture(f, src);
+  const picture = useHostPicture(f, src, showVideos);
+  const showStill = f.kind !== "video" || showVideos;
   return (
     <FeatureMedia
       full={f.kind === "image" ? src : null}
-      videoSrc={f.kind === "video" && (play || !f.thumbUrl) ? src : null}
-      play={play}
-      thumb={f.thumbUrl ?? picture}
-      thumbhash={f.thumbhash}
+      videoSrc={f.kind === "video" && loadVideo && (play || !f.thumbUrl) ? src : null}
+      play={play && loadVideo}
+      thumb={showStill ? f.thumbUrl ?? picture : null}
+      thumbhash={showStill ? f.thumbhash : null}
       width={f.width}
       height={f.height}
       video={f.kind === "video"}
@@ -1208,8 +1256,8 @@ function FeaturedFile({
 
 /** The picture a file host keeps for a file (MEGA, RedGifs), for files with no
  * thumbnail on the site and no copy on disk yet. */
-function useHostPicture(f: MediaFile, src: string | null): string | null {
-  const want = !f.thumbUrl && !src && ["MEGA", "RedGifs"].includes(externalHost(f.url) ?? "") && (f.kind === "image" || f.kind === "video");
+function useHostPicture(f: MediaFile, src: string | null, showVideos: boolean): string | null {
+  const want = (f.kind !== "video" || showVideos) && !f.thumbUrl && !src && ["MEGA", "RedGifs"].includes(externalHost(f.url) ?? "") && (f.kind === "image" || f.kind === "video");
   const q = useQuery({
     queryKey: ["hostPicture", f.url],
     queryFn: () => api.externalPicture(f.url),
@@ -1222,11 +1270,15 @@ function useHostPicture(f: MediaFile, src: string | null): string | null {
 
 /** A gallery tile's picture: the site's thumbnail, else the file itself
  * (a video shows a frame from 30% in). */
-function FileThumb({ f, src, play, still, libraryId }: { f: MediaFile; src: string | null; play?: boolean; still?: string | null; libraryId?: number }) {
+function FileThumb({ f, src, play, showVideos, loadVideo, still, libraryId }: {
+  f: MediaFile; src: string | null; play?: boolean; showVideos: boolean; loadVideo?: boolean;
+  still?: string | null; libraryId?: number;
+}) {
   const icon = <FileIcon name={f.name} kind={f.kind} />;
-  const picture = useHostPicture(f, src);
-  // Downloaded videos play muted in the tile.
-  if (play && src)
+  const picture = useHostPicture(f, src, showVideos);
+  if (f.kind === "video" && !showVideos) return <Thumb url={null} fallback={icon} />;
+  // Downloaded videos play muted in the one selected tile.
+  if (f.kind === "video" && loadVideo && play && src)
     return (
       <div className="thumb playing">
         <LoopVideo src={remote(src)} poster={cached(f.thumbUrl) ?? still ?? undefined} />
@@ -1237,7 +1289,7 @@ function FileThumb({ f, src, play, still, libraryId }: { f: MediaFile; src: stri
   if (still) return <Thumb url={still} direct thumbhash={f.thumbhash} fallback={icon} />;
   if (picture) return <Thumb url={picture} direct thumbhash={f.thumbhash} fallback={icon} />;
   if (src && f.kind === "image") return <Thumb url={src} direct thumbhash={f.thumbhash} fallback={icon} />;
-  if (src && f.kind === "video")
+  if (src && f.kind === "video" && loadVideo)
     return (
       <div className="thumb">
         <VideoStill src={remote(src)} libraryId={libraryId} />

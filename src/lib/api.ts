@@ -795,6 +795,7 @@ export interface Settings {
   /** Downloaded videos play muted on post cards instead of the thumbnail. */
   cardVideos: boolean;
   cardVideosMax: number;
+  postVideos: boolean;
   /** The sidebar status panel (speed, jobs, downloads, database). */
   statusPanel: boolean;
   /** Speeds in Mb/s instead of MB/s. */
