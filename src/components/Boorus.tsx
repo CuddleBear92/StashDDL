@@ -175,6 +175,14 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
             </>
           )}
         </p>
+        <label className="check">
+          <input type="checkbox" checked={!!b.verifyMismatches} onChange={(e) => setB({ verifyMismatches: e.target.checked })} />
+          Find exact copies of booru hash mismatches while idle
+        </label>
+        <p className="small muted">
+          Checks one known post at a time, at least five minutes apart. Only a copy matching the listed MD5 is kept.
+          The existing file is never replaced. Files over 512 MiB are skipped.
+        </p>
         <BooruShare />
         <label className="check" title="Uses the Hydrus client and tag service set under Hydrus Network">
           <input type="checkbox" checked={b.sendToHydrus} onChange={(e) => setB({ sendToHydrus: e.target.checked })} />

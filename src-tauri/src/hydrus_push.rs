@@ -1637,6 +1637,9 @@ async fn send_one(
     } else {
         Vec::new()
     };
+    if core.db.conn().ok().is_some_and(|conn| crate::boorus::stored_hash_mismatch(&conn, row.id)) {
+        tags.push(("booru mismatch", crate::boorus::HASH_MISMATCH_TAG.into()));
+    }
     for bp in &booru_posts {
         for t in &bp.tags {
             if !tags.iter().any(|(_, x)| x == t) {
@@ -1671,7 +1674,7 @@ async fn send_one(
     // Those of the kinds that can change under a file (tag rules, post
     // tags), to take back the ones no longer given.
     let changing: Vec<(&'static str, String)> =
-        tags.iter().filter(|(k, _)| matches!(*k, "tag rules" | "post tags")).cloned().collect();
+        tags.iter().filter(|(k, _)| matches!(*k, "tag rules" | "post tags" | "booru mismatch")).cloned().collect();
     let mut tracked: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let mut untracked: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for cfg in &configs {
@@ -3365,6 +3368,15 @@ mod tests {
         );
         assert_eq!(r["ptr"], vec!["name:hello"]);
         assert_eq!(r["mine2"], vec!["filename:page 05"]);
+        let mismatch = [("booru mismatch", crate::boorus::HASH_MISMATCH_TAG.to_string())];
+        assert_eq!(route_tags(&c, &known, MY_TAGS, &mismatch)[MY_TAGS], vec![crate::boorus::HASH_MISMATCH_TAG]);
+        c.tag_rules.insert(
+            "booru mismatch".into(),
+            TagRule { services: Some(vec!["ptr".into(), "mine2".into()]), namespace: None },
+        );
+        let routed = route_tags(&c, &known, MY_TAGS, &mismatch);
+        assert!(!routed.contains_key("ptr"));
+        assert_eq!(routed["mine2"], vec![crate::boorus::HASH_MISMATCH_TAG]);
         // A service not known to be local gets objective kinds only.
         let r = route_tags(&HydrusClient::default(), &[], "unknown", &tags);
         assert_eq!(r["unknown"], vec!["patreon id:1", "title:hello", "page:5"]);

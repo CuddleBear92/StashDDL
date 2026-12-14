@@ -174,6 +174,7 @@ pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(90)).await;
         let mut next: HashMap<Booru, Instant> = HashMap::new();
+        let mut next_verify = Instant::now();
         // Shown in the status panel while pages are being read.
         let mut job: Option<crate::activity::Running> = None;
         let mut last_page: Option<Instant> = None;
@@ -181,6 +182,17 @@ pub fn spawn(core: Arc<Core>) {
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let settings = core.settings().boorus;
+            if settings.verify_mismatches && Instant::now() >= next_verify {
+                let wait = match crate::booru_verify::step(&core, settings.active()).await {
+                    Ok(true) => Duration::from_secs(5 * 60),
+                    Ok(false) => Duration::from_secs(60),
+                    Err(e) => {
+                        log::warn!("idle booru verification paused: {e}");
+                        ERROR_WAIT
+                    }
+                };
+                next_verify = Instant::now() + wait;
+            }
             if !settings.cache_fill {
                 next.clear();
                 job = None;

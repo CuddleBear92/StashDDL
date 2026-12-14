@@ -681,6 +681,17 @@ CREATE TABLE IF NOT EXISTS booru_fill (
     PRIMARY KEY (booru, search)
 ) WITHOUT ROWID;
 -- The posts a creator's booru search finds (as listed so far).
+-- Result and next attempt for an exact-byte background verification.
+CREATE TABLE IF NOT EXISTS booru_hash_checks (
+    md5     TEXT NOT NULL,
+    booru   TEXT NOT NULL,
+    post_id TEXT NOT NULL,
+    next_at INTEGER NOT NULL,
+    matched INTEGER NOT NULL,
+    sha256  TEXT,
+    PRIMARY KEY (md5, booru, post_id)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS booru_creator_posts (
     service    TEXT NOT NULL,
     creator_id TEXT NOT NULL,

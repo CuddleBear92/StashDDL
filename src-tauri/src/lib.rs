@@ -6,6 +6,7 @@ mod archives;
 mod backup;
 mod booru_check;
 mod booru_fill;
+mod booru_verify;
 mod booru_share;
 mod boorus;
 mod filedetails;

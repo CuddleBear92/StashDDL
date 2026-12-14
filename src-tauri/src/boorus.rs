@@ -462,6 +462,8 @@ pub struct BooruSettings {
     /// Page through My creators' booru searches, then the whole galleries,
     /// slowly while the boorus are idle, to cache posts, MD5s and tags.
     pub cache_fill: bool,
+    /// Look for exact copies of already-downloaded mismatches while idle.
+    pub verify_mismatches: bool,
 }
 
 impl BooruSettings {
@@ -1111,6 +1113,60 @@ fn shimmie_list(b: Booru, html: &str) -> Vec<BooruPost> {
 /// limited or refusing the account).
 static NEXT: Lazy<Mutex<HashMap<Booru, Instant>>> = Lazy::new(Default::default);
 
+// Ordinary booru calls have priority over an idle hash check.
+static REQUESTS: Lazy<Mutex<HashMap<Booru, (usize, Instant)>>> = Lazy::new(Default::default);
+tokio::task_local! { static VERIFYING: (); }
+
+struct ForegroundRequest(Booru);
+impl ForegroundRequest {
+    fn start(b: Booru) -> Option<Self> {
+        if VERIFYING.try_with(|_| ()).is_ok() { return None; }
+        let mut all = REQUESTS.lock();
+        let entry = all.entry(b).or_insert((0, Instant::now()));
+        entry.0 += 1;
+        Some(Self(b))
+    }
+}
+impl Drop for ForegroundRequest {
+    fn drop(&mut self) {
+        if let Some(entry) = REQUESTS.lock().get_mut(&self.0) {
+            entry.0 -= 1;
+            entry.1 = Instant::now();
+        }
+    }
+}
+
+pub(crate) const HASH_MISMATCH_TAG: &str = "stashddl:booru md5 mismatch";
+
+/// Match the stored bytes, not merely a newer copy of the same post.
+pub(crate) fn stored_hash_mismatch(conn: &r2d2_sqlite::rusqlite::Connection, id: i64) -> bool {
+    conn.prepare_cached(
+        "SELECT EXISTS (
+            SELECT 1 FROM library_files f CROSS JOIN booru_posts b ON b.sha256 = f.sha256
+            WHERE f.id = ?1 AND f.md5 IS NOT NULL AND b.md5 IS NOT NULL AND b.md5 != f.md5
+        )",
+    ).and_then(|mut st| st.query_row([id], |r| r.get(0))).unwrap_or(false)
+}
+
+pub(crate) fn idle_for(b: Booru, duration: Duration) -> bool {
+    !REQUESTS.lock().get(&b).is_some_and(|(active, at)| *active != 0 || at.elapsed() < duration)
+}
+
+/// Resolve the saved candidate ID, not a search hit or a stale CDN link.
+pub(crate) async fn verification_post(
+    http: &crate::http::Http, b: Booru, acct: &BooruAccount, id: &str,
+) -> Result<Option<BooruPost>> {
+    VERIFYING.scope((), async {
+        let post = if fetch_before_download(b) {
+            full_post(http, b, acct, id).await?
+        } else {
+            search_posts(http, b, acct, &format!("id:{id}"), None).await?.0
+                .into_iter().find(|p| p.id == id)
+        };
+        Ok(post.filter(|p| p.id == id))
+    }).await
+}
+
 /// Wait for the booru's turn.
 async fn turn(b: Booru) {
     loop {
@@ -1145,7 +1201,7 @@ pub fn wait_for_check(b: Booru) {
     );
 }
 
-fn rest(b: Booru, d: Duration, why: &str) {
+pub(crate) fn rest(b: Booru, d: Duration, why: &str) {
     NEXT.lock().insert(b, Instant::now() + d);
     WHY.lock().insert(b, why.to_string());
 }
@@ -1682,6 +1738,7 @@ fn without_session_cookie(cookies: &str) -> String {
 }
 
 async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str, query: &[(&str, String)]) -> Result<Value> {
+    let _foreground = ForegroundRequest::start(b);
     turn(b).await;
     let mut q: Vec<(&str, String)> = query.to_vec();
     let mut req = http.client().get(url);
@@ -1748,6 +1805,7 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
 
 /// rule34.xyz's API: a JSON body POSTed.
 async fn post_json(http: &crate::http::Http, b: Booru, url: &str, body: &Value) -> Result<Value> {
+    let _foreground = ForegroundRequest::start(b);
     turn(b).await;
     let req = http
         .client()
@@ -1779,7 +1837,7 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
         let had = crate::booru_check::session(b).is_some();
         crate::booru_check::forget(b);
         // Passed before: the window opens again for the user to pass it.
-        if had {
+        if had && VERIFYING.try_with(|_| ()).is_err() {
             crate::booru_check::reopen(b);
         }
         let msg = format!(
@@ -4669,6 +4727,24 @@ pub fn spawn(core: Arc<Core>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mismatch_tag_follows_the_bytes_not_the_post_id() {
+        let db = r2d2_sqlite::rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE library_files (id INTEGER PRIMARY KEY, post_id TEXT, sha256 TEXT, md5 TEXT);
+             CREATE TABLE booru_posts (sha256 TEXT, md5 TEXT);
+             INSERT INTO library_files VALUES
+                (1, 'booru-xbooru-417', 'changed-sha', 'changed-md5'),
+                (2, 'booru-xbooru-417', 'original-sha', 'original-md5'),
+                (3, 'booru-xbooru-418', 'unknown-sha', 'actual-md5');
+             INSERT INTO booru_posts VALUES
+                ('changed-sha', 'original-md5'), ('original-sha', 'original-md5'), ('unknown-sha', NULL);",
+        ).unwrap();
+        assert!(stored_hash_mismatch(&db, 1));
+        assert!(!stored_hash_mismatch(&db, 2));
+        assert!(!stored_hash_mismatch(&db, 3));
+    }
 
     #[test]
     fn api_key_goes_without_the_login_cookie() {

@@ -5062,6 +5062,7 @@ impl Core {
             Some(_) => None,
             None => q.site.as_deref().map(SiteId::parse).transpose()?,
         };
+        let mismatch_search = q.q.trim().eq_ignore_ascii_case(crate::boorus::HASH_MISMATCH_TAG);
         let words: Vec<String> =
             q.q.split_whitespace()
                 .map(|w| w.to_lowercase())
@@ -5352,6 +5353,11 @@ impl Core {
                 post.tags = tags;
                 card
             });
+            if mismatch_search || !full {
+                let mismatch = local.iter().any(|f| crate::boorus::stored_hash_mismatch(&conn, f.id));
+                if mismatch_search && !mismatch { return Ok(None); }
+                if mismatch { post.tags.push(crate::boorus::HASH_MISMATCH_TAG.into()); }
+            }
             if !words.is_empty() {
                 let hay = format!(
                     "{}\n{}\n{}\n{}\n{}",

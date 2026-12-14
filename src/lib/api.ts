@@ -124,6 +124,8 @@ export interface BooruSettings {
   booruOrg?: string[];
   /** Slowly page through the boorus while idle to cache posts, MD5s and tags. */
   cacheFill?: boolean;
+  /** Find an exact copy of a saved hash mismatch when the booru is idle. */
+  verifyMismatches?: boolean;
 }
 
 export interface BooruPackFile {

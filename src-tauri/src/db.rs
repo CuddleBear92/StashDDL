@@ -44,7 +44,7 @@ impl Drop for Conn {
 const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -313,6 +313,10 @@ impl Db {
         // Whether the booru's MD5 matched its file once downloaded (1), or not (0).
         add_column_if_missing(&conn, "booru_posts", "md5_ok")?;
         conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS booru_posts_hash_mismatches ON booru_posts (md5)
+             WHERE md5_ok = 0 AND sha256 IS NOT NULL AND md5 IS NOT NULL;"
+        )?;
+        conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS booru_blocked_md5 ON booru_blocked (md5);
              CREATE INDEX IF NOT EXISTS downloads_md5 ON downloads (md5);
              -- Files found by their SHA-256 (booru posts, the rings, Hydrus).
@@ -352,6 +356,16 @@ impl Db {
             // v19: files that file rules skip go on the blacklist; done once
             // for the rules saved before (see `sync_all_rule_blocks`).
             conn.execute_batch("CREATE TABLE IF NOT EXISTS rule_blocks_pending (x INTEGER); INSERT INTO rule_blocks_pending VALUES (1);")?;
+        }
+        if version < 20 {
+            // Only existing mismatches need new Hydrus metadata, not the whole library.
+            conn.execute_batch(
+                "UPDATE hydrus_sync SET meta_version = 0 WHERE state = 'done' AND library_id IN (
+                    SELECT f.id FROM booru_posts b CROSS JOIN library_files f ON f.sha256 = b.sha256
+                    WHERE b.md5_ok = 0 AND b.sha256 IS NOT NULL AND b.md5 IS NOT NULL
+                      AND f.md5 IS NOT NULL AND b.md5 != f.md5
+                 );"
+            )?;
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
