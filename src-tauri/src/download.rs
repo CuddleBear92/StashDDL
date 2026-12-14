@@ -2292,12 +2292,16 @@ pub fn list(
     offset: i64,
 ) -> Result<Vec<DownloadRow>> {
     let conn = core.db.conn()?;
+    // A filtered list (especially Home's tiny active list) can use the status
+    // index. An OR with the unfiltered case makes SQLite scan all downloads.
+    let filter = if status.is_some() { "WHERE d.status = ?1" } else { "" };
     let order = match status {
         Some("done") | Some("failed") => "d.updated_at DESC",
-        _ => "CASE d.status WHEN 'active' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END, d.priority DESC, d.id",
+        Some(_) => "d.priority DESC, d.id",
+        None => "CASE d.status WHEN 'active' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END, d.priority DESC, d.id",
     };
     let sql = format!(
-        "SELECT {ROW_COLS} FROM downloads d WHERE (?1 IS NULL OR d.status = ?1) ORDER BY {order} LIMIT ?2 OFFSET ?3"
+        "SELECT {ROW_COLS} FROM downloads d {filter} ORDER BY {order} LIMIT ?2 OFFSET ?3"
     );
     let mut st = conn.prepare(&sql)?;
     let rows = st.query_map(params![status, limit, offset], |r| {

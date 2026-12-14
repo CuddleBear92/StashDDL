@@ -942,7 +942,7 @@ video.kept-version {
 .dialog .input { width: 100%; box-sizing: border-box; }
 .link-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .link-section-head h4 { margin-bottom: 0; }
-.link-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.link-row { display: flex; align-items: center; gap: 10px; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .link-row:last-child { border-bottom: none; }
 .link-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .link-row-text .link-name { background: none; border: none; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1222,25 +1222,32 @@ video.kept-version {
 .reveal-header .hero-banner { transition: opacity .2s; }
 .reveal-header.is-stuck .hero-banner { opacity: 0; }
 
-/* Home: an at-a-glance view that remains useful while the client is idle. */
-.home-page { max-width: 1160px; }
+/* Home: a compact dashboard that still gives active jobs room for their names. */
+.home-page { max-width: 1160px; padding-top: 14px; }
 .home-intro {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 28px; padding: 12px 0 28px;
+  display: flex; align-items: center; gap: 12px 24px; padding: 4px 0 16px;
 }
-.home-intro > img { width: min(330px, 100%); height: auto; display: block; }
-.home-intro h1 { font-size: clamp(24px, 3vw, 35px); }
+.home-intro > img { width: min(235px, 27%); height: auto; flex: none; }
+.home-intro > div { min-width: 0; }
+.home-intro h1 { font-size: clamp(22px, 3vw, 35px); }
 .home-wordmark { width: 6.2em; max-width: 100%; height: auto; vertical-align: -0.1em; }
-.home-intro p { margin-bottom: 18px; }
-.home-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
-.home-cards .card { margin: 0; min-width: 0; }
-.home-metrics { display: flex; flex-wrap: wrap; gap: 10px 22px; margin: 14px 0 0; }
-.home-metrics dt { color: var(--muted); font-size: 12px; }
-.home-metrics dd { margin: 2px 0 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.home-transfer, .home-jobs { grid-column: 1 / -1; }
-.home-transfer-metrics { display: flex; flex-wrap: wrap; gap: 16px 36px; }
-.home-transfer-metrics h3 { margin: 0; font-size: 13px; }
-.home-transfer-metrics .home-metrics { margin-top: 8px; }
-.home-transfer .home-graph { width: 100%; height: 85px; margin-top: 6px; }
+.home-intro p { margin: 0 0 12px; }
+.home-page .card { padding: 12px 14px; gap: 6px; margin-bottom: 10px; }
+.home-page .card h2 { margin: 0; }
+.home-overview-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px; }
+.home-overview-grid h3 { margin: 0; font-size: 13px; }
+.home-metrics { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0 0; }
+.home-metrics dt { color: var(--muted); font-size: 11px; }
+.home-metrics dd { margin: 1px 0 0; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.home-overview .home-graph { width: 100%; height: 38px; }
+.home-active-list { list-style: none; padding: 0; margin: 0; }
+.home-active-download {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(50px, 16%) minmax(0, 170px);
+  align-items: center; gap: 10px; padding: 4px 0; border-bottom: 1px solid var(--line);
+}
+.home-active-download:last-child { border-bottom: 0; }
+.home-active-download progress { width: 100%; height: 7px; accent-color: var(--accent); }
+.home-active-download > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
 
 button.viewer-drag-file { cursor: grab; touch-action: none; }
 button.viewer-drag-file:active { cursor: grabbing; }
