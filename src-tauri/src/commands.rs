@@ -541,21 +541,53 @@ pub async fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>
 /// Begin a copy-only native drag for an existing downloaded library file.
 #[tauri::command]
 pub async fn drag_library_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: i64) -> Result<()> {
+    drag_library_files(app, core, vec![id], None).await
+}
+
+/// Begin one copy-only native drag for a selection of existing library files.
+#[tauri::command]
+pub async fn drag_library_files(
+    app: tauri::AppHandle<crate::core::Rt>,
+    core: S<'_>,
+    ids: Vec<i64>,
+    max_bytes: Option<u64>,
+) -> Result<()> {
     #[cfg(windows)]
     {
         use crate::error::Error;
-        let path = crate::media::dest_for_id(&core, id).ok_or(Error::NotFound)?;
-        let path = std::path::absolute(path)?;
+        if ids.is_empty() || ids.len() > 500 {
+            return Err(Error::other("Select between 1 and 500 files to drag"));
+        }
+        let core = core.inner().clone();
+        let paths = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<std::path::PathBuf>> {
+            let mut seen = std::collections::HashSet::new();
+            let mut paths = Vec::new();
+            for id in ids.into_iter().filter(|id| seen.insert(*id)) {
+                let dest = crate::media::dest_for_id(&core, id).ok_or(Error::NotFound)?;
+                let path = std::path::absolute(dest)?;
+                let info = std::fs::metadata(&path)?;
+                if !info.is_file() {
+                    return Err(Error::NotFound);
+                }
+                if max_bytes.is_some_and(|limit| info.len() > limit) {
+                    return Err(Error::other("A selected file exceeds the per-file size limit"));
+                }
+                paths.push(path);
+            }
+            Ok(paths)
+        })
+        .await
+        .map_err(|e| Error::other(e.to_string()))??;
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.run_on_main_thread(move || {
-            let _ = tx.send(crate::outbound_drag::copy_file(&path).map_err(|e| Error::other(e.to_string())));
+            let _ = tx.send(crate::outbound_drag::copy_files(&paths).map_err(|e| Error::other(e.to_string())));
         })
         .map_err(|e| Error::other(e.to_string()))?;
         rx.await.map_err(|e| Error::other(e.to_string()))?
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, core, id);
+        let _ = (app, core, ids, max_bytes);
         Err(crate::error::Error::other("File dragging is available on Windows only"))
     }
 }

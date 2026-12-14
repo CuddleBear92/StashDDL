@@ -1,3 +1,4 @@
+import { ShareDrag } from "./ShareDrag";
 import type React from "react";
 import { BooruError } from "./BooruError";
 import { TagInput } from "./TagInput";
@@ -894,6 +895,7 @@ export function BooruLibraryCard({
           <span className="post-title">{b.name || "Booru file"}</span>
         )}
         <div className="muted small row gap">
+          <ShareDrag compact items={[{ id: b.libraryId, size: lp.bytes, page: b.url }]} />
           {showCreator && post.service !== "booru" && post.creatorName && <Link to={creatorPath}>{post.creatorName}</Link>}
           {b.sitePost && post.service !== "booru" && (
             <Link to={`${creatorPath}?booru=${b.booru}`} title={`The creator's ${label(b.booru)} posts`}>
@@ -1607,6 +1609,7 @@ export function BooruPostGrid({
                   </Link>
                 )}
                 <span className="booru-card-actions">
+                  {!p.blocked && !p.tagBlocked && <ShareDrag compact items={[{ id: p.libraryId, url: p.fileUrl, page: p.url }]} />}
                   {canQueueBooru(p) && (
                     <button
                       className="btn ghost small"

@@ -797,6 +797,7 @@ export interface Settings {
   cardVideos: boolean;
   cardVideosMax: number;
   postVideos: boolean;
+  dragFileLimitMb: number;
   /** The sidebar status panel (speed, jobs, downloads, database). */
   statusPanel: boolean;
   /** Speeds in Mb/s instead of MB/s. */
@@ -1677,7 +1678,7 @@ export const api = {
   archiveLinks: (r: Ref, postId: string) => invoke<PostArchiveLinks>("archive_links", { ...r, postId }),
   localFiles: (r: Ref, postId: string) => invoke<LocalFile[]>("get_local_files", { ...r, postId }),
   openLocalFile: (id: number) => invoke<void>("open_local_file", { id }),
-  dragLibraryFile: (id: number) => invoke<void>("drag_library_file", { id }),
+  dragLibraryFiles: (ids: number[], maxBytes: number | null) => invoke<void>("drag_library_files", { ids, maxBytes }),
   openLocalFolder: (id: number) => invoke<void>("open_local_folder", { id }),
   openExtractedFolder: (id: number) => invoke<void>("open_extracted_folder", { id }),
   listExtracted: (id: number) => invoke<ExtractedListing>("list_extracted", { id }),

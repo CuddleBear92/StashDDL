@@ -22,6 +22,7 @@ import { VideoStill } from "../components/VideoStill";
 import { FeatureMedia } from "../components/FeatureMedia";
 import { PostHydrusPicker } from "../components/HydrusPicker";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
+import { ShareDrag } from "../components/ShareDrag";
 import { PostBody } from "../components/PostBody";
 import { EarlierVersions } from "../components/EarlierVersions";
 import { copyText, usePageLink } from "../lib/clipboard";
@@ -1148,6 +1149,11 @@ export function PostPage() {
                 </button>
               )}
               <PostHydrusPicker site={site} service={service} creatorId={creatorId} postId={postId} />
+              {!isDm(p.id) && wanted.length > 0 && <ShareDrag key={p.id} items={wanted.map((g) => ({
+                id: g.local?.hydrusOnly || g.local?.unreachable ? null : g.local?.id,
+                size: g.local?.size,
+                url: g.file.url,
+              }))} />}
             </div>
           </header>
 

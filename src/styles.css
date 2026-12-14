@@ -1269,8 +1269,11 @@ video.kept-version {
 .home-active-download progress { width: 100%; height: 7px; accent-color: var(--accent); }
 .home-active-download > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
 
-button.viewer-drag-file { cursor: grab; touch-action: none; }
-button.viewer-drag-file:active { cursor: grabbing; }
+.share-drag-file, .share-drag-link { cursor: grab; touch-action: none; }
+.share-drag-file:active, .share-drag-link:active { cursor: grabbing; }
+.share-drag:empty { display: none; }
+.share-drag.compact { display: inline-flex; }
+.share-drag.compact:empty { display: none; }
 
 .home-build-list { list-style: none; padding: 0; margin: 0; }
 .home-build {

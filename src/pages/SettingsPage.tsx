@@ -702,6 +702,15 @@ export function SettingsPage() {
                 At most one visible video preview loads at a time. Turn this off to show placeholders instead.
                 You can still click a video file to open it in the viewer.
               </p>
+              <label>
+                Drag attachment limit (MiB per file)
+                <input type="number" min={0} max={100000}
+                  value={s.dragFileLimitMb}
+                  onChange={(e) => set("dragFileLimitMb", Math.min(100000, Math.max(0, Math.floor(+e.target.value || 0))))} />
+              </label>
+              <p className="muted small">
+                0 means no limit. Files over the limit can be dragged as links when a public URL is available.
+              </p>
               <h3>Status panel</h3>
               <label className="check">
                 <input type="checkbox" checked={s.statusPanel} onChange={(e) => set("statusPanel", e.target.checked)} />

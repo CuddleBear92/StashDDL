@@ -315,6 +315,7 @@ pub fn run() {
             commands::get_local_files,
             commands::open_local_file,
             commands::drag_library_file,
+            commands::drag_library_files,
             commands::delete_library_file,
             commands::creator_filter,
             commands::filter_preview,

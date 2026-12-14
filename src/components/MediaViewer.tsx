@@ -1,3 +1,4 @@
+import { ShareDrag } from "./ShareDrag";
 import type React from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -117,25 +118,6 @@ async function setFullscreen(on: boolean) {
 const NO_ZOOM = { s: 1, x: 0, y: 0 };
 
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
-function FileDrag({ id }: { id: number }) {
-  const start = useRef<{ x: number; y: number } | null>(null);
-  return <button type="button" className="viewer-drag-file" title="Drag to Discord or another app to copy this downloaded file"
-    onPointerDown={(e) => {
-      if (e.button !== 0 || e.pointerType !== "mouse") return;
-      start.current = { x: e.clientX, y: e.clientY };
-      e.currentTarget.setPointerCapture(e.pointerId);
-    }}
-    onPointerMove={(e) => {
-      const at = start.current;
-      if (!at || !(e.buttons & 1) || Math.hypot(e.clientX - at.x, e.clientY - at.y) < 6) return;
-      start.current = null;
-      e.currentTarget.releasePointerCapture(e.pointerId);
-      void api.dragLibraryFile(id).catch((e) => notify(String(e), "err"));
-    }}
-    onLostPointerCapture={() => { start.current = null; }}
-  >Drag file</button>;
-}
-
 export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked }: Props) {
   const item = items[index];
   const rule34usPostId = item?.rule34usPostId;
@@ -710,7 +692,12 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         {pageNote?.key === galleryKey && <span className="muted" role="status">{pageNote.text}</span>}
         {actions?.(index)}
         {f.localId != null && <button onClick={() => api.openLocalFile(f.localId!)}>Open</button>}
-        {f.localId != null && !f.hydrusOnly && !f.unreachable && /Windows/i.test(navigator.userAgent) && <FileDrag key={f.localId} id={f.localId} />}
+        <ShareDrag key={`${f.localId ?? ""}:${f.name}`} items={[{
+          id: f.hydrusOnly || f.unreachable ? null : f.localId,
+          size: f.details?.file.local?.size,
+          url: f.booru?.fileUrl ?? f.details?.file.file.url ?? (f.localId == null ? f.src : null),
+          page: f.booru?.url ?? f.link?.url,
+        }]} />
         {f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
         {canDelete && (
           <button className="danger" title="Delete from disk and never download it again (Delete key)" onClick={() => void remove()}>
