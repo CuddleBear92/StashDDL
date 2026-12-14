@@ -4,6 +4,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Link } from "react-router-dom";
 import stashLogo from "../../docs/images/stashddl-logo.svg";
 import stashWordmark from "../assets/stashddl-wordmark.svg";
+import { AboutDialog } from "../components/AboutDialog";
 import { SpeedGraph } from "../components/SpeedGraph";
 import { StatusJobs } from "../components/StatusPanel";
 import { api, type ActivityJob, type Progress } from "../lib/api";
@@ -98,6 +99,7 @@ function HomeActivity({ jobs, active, bits }: { jobs?: ActivityJob[]; active: nu
 }
 
 export function HomePage() {
+  const about = useRef<HTMLDialogElement>(null);
   const { site } = useCurrentSite();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings }).data;
   const status = useStatusSnapshot(false).data;
@@ -120,9 +122,11 @@ export function HomePage() {
             <Link className="btn primary" to={`/browse/${site}`}>Browse creators</Link>
             <Link className="btn" to="/library">Downloaded</Link>
             <Link className="btn" to="/downloads">Downloads</Link>
+            <button className="btn ghost" type="button" aria-haspopup="dialog" onClick={() => about.current?.showModal()}>About</button>
           </div>
         </div>
       </header>
+      <AboutDialog dialogRef={about} version={version} channel={channel} />
       <section className="card home-overview" aria-labelledby="home-overview-title">
         <h2 id="home-overview-title">Overview</h2>
         <div className="home-overview-grid">
