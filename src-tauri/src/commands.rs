@@ -934,6 +934,13 @@ pub fn media_base(core: S<'_>) -> Vec<String> {
 }
 
 #[tauri::command]
+pub async fn library_video_still(core: S<'_>, id: i64, key: Option<String>, jpeg: Option<String>) -> Result<Option<crate::media::VideoStillStatus>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::media::library_video_still(&core, id, key.as_deref(), jpeg.as_deref()))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn get_index_status(core: S<'_>) -> Result<Vec<IndexStatus>> {
     core.index_status()
 }

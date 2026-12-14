@@ -414,6 +414,7 @@ pub fn run() {
             commands::creator_prefs,
             commands::set_creator_prefs,
             commands::media_base,
+            commands::library_video_still,
             commands::archive_links,
             commands::open_extracted_folder,
             commands::list_extracted,

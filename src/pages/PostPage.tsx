@@ -1070,7 +1070,8 @@ export function PostPage() {
                 <FileThumb
                   f={thumbFile(g as FileGroup)}
                   src={previewSrc(g as FileGroup)}
-                  still={g.local && !g.local.unreachable ? thumbSrc(g.local.id) : null}
+                  still={g.local && !g.local.unreachable && (g.file.kind !== "video" || g.local.hydrusOnly) ? thumbSrc(g.local.id) : null}
+                  libraryId={g.local && !g.local.unreachable && !g.local.hydrusOnly ? g.local.id : undefined}
                 />
               )}
             />
@@ -1208,7 +1209,7 @@ function useHostPicture(f: MediaFile, src: string | null): string | null {
 
 /** A gallery tile's picture: the site's thumbnail, else the file itself
  * (a video shows a frame from 30% in). */
-function FileThumb({ f, src, play, still }: { f: MediaFile; src: string | null; play?: boolean; still?: string | null }) {
+function FileThumb({ f, src, play, still, libraryId }: { f: MediaFile; src: string | null; play?: boolean; still?: string | null; libraryId?: number }) {
   const icon = <FileIcon name={f.name} kind={f.kind} />;
   const picture = useHostPicture(f, src);
   // Downloaded videos play muted in the tile.
@@ -1226,7 +1227,7 @@ function FileThumb({ f, src, play, still }: { f: MediaFile; src: string | null; 
   if (src && f.kind === "video")
     return (
       <div className="thumb">
-        <VideoStill src={remote(src)} />
+        <VideoStill src={remote(src)} libraryId={libraryId} />
       </div>
     );
   return <Thumb url={null} thumbhash={f.thumbhash} fallback={icon} />;
