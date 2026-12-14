@@ -138,15 +138,18 @@ impl Core {
             None => (search.clone(), None),
         };
         let (posts, next) = search_posts(&self.http, b, &acct, &q, native.as_deref()).await?;
-        let conn = self.db.conn()?;
+        // Commit each fetched page and its resume cursor together. Don't
+        // keep one writer transaction open across requests or page gaps.
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
         let mut known = 0;
         {
-            let mut seen = conn.prepare_cached("SELECT 1 FROM booru_posts WHERE booru = ?1 AND post_id = ?2")?;
+            let mut seen = tx.prepare_cached("SELECT 1 FROM booru_posts WHERE booru = ?1 AND post_id = ?2")?;
             for p in &posts {
                 if seen.exists(params![b.key(), p.id])? {
                     known += 1;
                 }
-                crate::boorus::save_post(&conn, p, None)?;
+                crate::boorus::save_post(&tx, p, None)?;
             }
         }
         let lowest = posts.iter().filter_map(|p| p.id.parse::<i64>().ok()).min();
@@ -157,13 +160,14 @@ impl Core {
         };
         // The end: nothing more, or (checking again) posts already cached.
         let end = next_cursor.is_none() || (recheck && known > 0);
-        conn.execute(
+        tx.execute(
             "INSERT INTO booru_fill (booru, search, cursor, done_at, pages, updated_at)
              VALUES (?1, ?2, ?3, ?4, 1, ?5)
              ON CONFLICT(booru, search) DO UPDATE SET cursor = excluded.cursor, done_at = excluded.done_at,
                pages = pages + 1, updated_at = excluded.updated_at",
             params![b.key(), search, if end { None } else { next_cursor }, end.then(now), now()],
         )?;
+        tx.commit()?;
         log::debug!("{}: cache fill “{}”: {} posts{}", b.host(), search, posts.len(), if end { ", done" } else { "" });
         Ok(true)
     }

@@ -29,6 +29,15 @@ impl std::ops::DerefMut for Conn {
     }
 }
 
+impl Conn {
+    /// For transactions that read before writing: take the write lock before
+    /// opening a snapshot. A deferred snapshot that becomes stale cannot
+    /// become a writer, regardless of busy_timeout.
+    pub(crate) fn write_transaction(&mut self) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+        self.inner.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+    }
+}
+
 impl Drop for Conn {
     fn drop(&mut self) {
         crate::activity::db_returned(self.hold);
@@ -143,17 +152,14 @@ impl Db {
     }
 
     /// Keep the log small while the app runs: what's in it is copied into
-    /// the database every few minutes, and the file is emptied every half
-    /// hour (when nothing's reading at that moment).
+    /// the database every few minutes without waiting for readers or
+    /// blocking writers. SQLite reuses checkpointed space; trim on exit.
     pub fn spawn_checkpoints(&self) {
         let db = self.clone();
         std::thread::spawn(move || {
-            let mut round = 0u64;
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(300));
-                round += 1;
-                let truncate = round % 6 == 0;
-                match db.checkpoint(truncate, if truncate { 2000 } else { 0 }) {
+                match db.checkpoint(false, 0) {
                     Ok((log, done)) => log::debug!("database checkpoint: {done}/{log} pages"),
                     Err(e) => log::info!("database checkpoint: {e}"),
                 }
@@ -420,20 +426,57 @@ impl Db {
     }
 
     pub fn cache_put(&self, key: &str, body: &[u8]) -> Result<()> {
-        self.conn()?
-            .prepare_cached(
+        // This cache is recoverable. A successful fetch must not wait
+        // behind a writer (or a full pool) just to keep a reusable copy.
+        let Some(c) = self.pool.try_get() else { return Ok(()) };
+        let timeout = c.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))?;
+        c.busy_timeout(std::time::Duration::ZERO)?;
+        let saved = (|| {
+            c.prepare_cached(
                 "INSERT INTO http_cache (key, body, fetched_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at",
             )?
-            .execute(params![key, body, now()])?;
-        Ok(())
+            .execute(params![key, body, now()])
+        })();
+        c.busy_timeout(std::time::Duration::from_millis(timeout as u64))?;
+        match saved {
+            Ok(_) => Ok(()),
+            Err(ref e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn cache_prune(&self, older_than_secs: i64) -> Result<usize> {
-        Ok(self.conn()?.execute(
-            "DELETE FROM http_cache WHERE fetched_at < ?1",
-            [now() - older_than_secs],
-        )?)
+        let cutoff = now() - older_than_secs;
+        let mut after: Option<String> = None;
+        let mut removed = 0;
+        loop {
+            let c = self.conn()?;
+            // Find a bounded batch without holding SQLite's write lock.
+            let keys = {
+                let mut st = c.prepare_cached(if after.is_some() {
+                    "SELECT key FROM http_cache WHERE fetched_at < ?1 AND key > ?2 ORDER BY key LIMIT 128"
+                } else {
+                    "SELECT key FROM http_cache WHERE fetched_at < ?1 ORDER BY key LIMIT 128"
+                })?;
+                let rows = if let Some(after) = &after {
+                    st.query_map(params![cutoff, after], |r| r.get::<_, String>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                } else {
+                    st.query_map([cutoff], |r| r.get::<_, String>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                rows
+            };
+            let Some(last) = keys.last() else { break };
+            // An entry refreshed since the scan must survive.
+            removed += c.execute(
+                "DELETE FROM http_cache WHERE key IN (SELECT value FROM json_each(?1)) AND fetched_at < ?2",
+                params![serde_json::to_string(&keys)?, cutoff],
+            )?;
+            after = Some(last.clone());
+        }
+        Ok(removed)
     }
 }
 
@@ -510,6 +553,72 @@ mod tests {
 
 #[cfg(test)]
 mod checkpoint_tests {
+    #[test]
+    fn read_before_write_uses_a_current_snapshot() {
+        let path = std::env::temp_dir().join(format!("stashddl-writer-{}.db", std::process::id()));
+        {
+            let db = super::Db::open(&path).unwrap();
+            let mut cache = db.conn().unwrap();
+            let mut follow = db.conn().unwrap();
+            cache.execute_batch("CREATE TABLE cache_probe (value INTEGER); INSERT INTO cache_probe VALUES (0);").unwrap();
+
+            // An unrelated follow write makes a deferred cache snapshot stale.
+            let stale = cache.transaction().unwrap();
+            assert_eq!(stale.query_row("SELECT value FROM cache_probe", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+            follow.execute(
+                "INSERT INTO subscriptions (site, service, creator_id, name, created_at)
+                 VALUES ('kemono', 'patreon', 'synthetic', 'Synthetic', 1)", [],
+            ).unwrap();
+            let err = stale.execute("UPDATE cache_probe SET value = 1", []).unwrap_err();
+            assert_eq!(err.sqlite_error().unwrap().extended_code, super::rusqlite::ffi::SQLITE_BUSY_SNAPSHOT);
+            stale.rollback().unwrap();
+
+            let fresh = cache.write_transaction().unwrap();
+            assert_eq!(fresh.query_row("SELECT COUNT(*) FROM subscriptions", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+            let reader = follow.transaction().unwrap();
+            assert_eq!(reader.query_row("SELECT value FROM cache_probe", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+            fresh.execute("UPDATE cache_probe SET value = 1", []).unwrap();
+            fresh.commit().unwrap(); // Readers do not have to finish first.
+            reader.commit().unwrap();
+            assert_eq!(follow.query_row("SELECT value FROM cache_probe", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn http_cache_does_not_fail_a_fetch_when_a_writer_is_busy() {
+        let path = std::env::temp_dir().join(format!("stashddl-cache-lock-{}.db", std::process::id()));
+        {
+            let db = super::Db::open(&path).unwrap();
+            db.cache_put("fixture", b"old").unwrap();
+            let mut c = db.conn().unwrap();
+            let writer = c.write_transaction().unwrap();
+            db.cache_put("fixture", b"new").unwrap();
+            assert_eq!(db.cache_get("fixture").unwrap().unwrap().0, b"old");
+            writer.commit().unwrap();
+            db.cache_put("fixture", b"new").unwrap();
+            assert_eq!(db.cache_get("fixture").unwrap().unwrap().0, b"new");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn http_cache_prune_removes_multiple_batches_without_touching_fresh_entries() {
+        let path = std::env::temp_dir().join(format!("stashddl-cache-prune-{}.db", std::process::id()));
+        {
+            let db = super::Db::open(&path).unwrap();
+            db.conn().unwrap().execute(
+                "WITH RECURSIVE rows(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM rows WHERE n < 299)
+                 INSERT INTO http_cache (key, body, fetched_at) SELECT printf('%03d', n), X'00', 0 FROM rows",
+                [],
+            ).unwrap();
+            db.cache_put("100-live", b"fresh").unwrap();
+            assert_eq!(db.cache_prune(60).unwrap(), 300);
+            assert_eq!(db.cache_get("100-live").unwrap().unwrap().0, b"fresh");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn checkpoint_empties_the_log() {
         let path = std::env::temp_dir().join(format!("stashddl-wal-{}.db", std::process::id()));

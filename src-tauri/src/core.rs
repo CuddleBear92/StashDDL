@@ -1044,7 +1044,7 @@ impl Core {
     }
 
     /// Download the site's full creator list into the local index.
-    pub async fn refresh_index(&self, site: SiteId) -> Result<usize> {
+    pub async fn refresh_index(self: &Arc<Self>, site: SiteId) -> Result<usize> {
         if !site.has_creator_index() {
             return self.load_creator_pages(site).await;
         }
@@ -1061,9 +1061,17 @@ impl Core {
         let result = async {
             let creators = kemono::creator_index(&self.http, site).await?;
             let n = creators.len();
-            self.upsert_creators(&creators)?;
-            self.db
-                .set_setting(&format!("index.{}.at", site.as_str()), &now().to_string())?;
+            let core = self.clone();
+            tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+                // Keep the writer available between batches. A partial refresh
+                // is safe to repeat; only record freshness after the last batch.
+                for batch in creators.chunks(500) {
+                    core.upsert_creators(batch)?;
+                }
+                core.db.set_setting(&format!("index.{}.at", site.as_str()), &now().to_string())
+            })
+            .await
+            .map_err(|e| Error::other(e.to_string()))??;
             Ok::<usize, Error>(n)
         }
         .await;
@@ -1421,8 +1429,19 @@ impl Core {
                 })
             })
             .collect();
+        let prepared = posts
+            .iter()
+            .zip(&kept)
+            .map(|(p, kept)| {
+                let p = kept.as_ref().unwrap_or(p);
+                Ok((p, serde_json::to_string(p)?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if prepared.is_empty() {
+            return Ok(());
+        }
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.write_transaction()?;
         {
             let mut st = tx.prepare_cached(
                 "INSERT INTO posts (site, service, creator_id, id, title, published, has_detail, data, fetched_at)
@@ -1444,8 +1463,7 @@ impl Core {
                  FROM posts p WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
             )?;
             let mut changed: HashSet<(SiteId, &str, &str)> = HashSet::new();
-            for (p, kept) in posts.iter().zip(&kept) {
-                let p = kept.as_ref().unwrap_or(p);
+            for (p, data) in prepared {
                 crate::mirrors::record(&tx, p)?;
                 let key = params![p.site.as_str(), p.service, p.creator_id, p.id];
                 let mut read_shape = || -> r2d2_sqlite::rusqlite::Result<Option<(i64, Option<String>)>> {
@@ -1460,7 +1478,7 @@ impl Core {
                     p.title,
                     p.best_date(),
                     p.is_detail as i64,
-                    serde_json::to_string(p)?,
+                    data,
                     now()
                 ])?;
                 let after = read_shape()?;
@@ -6467,16 +6485,23 @@ impl Core {
             ));
         }
         let name = self.creator_name(site, service, creator_id).await;
-        let inserted = self.db.conn()?.execute(
-            "INSERT OR IGNORE INTO subscriptions (site, service, creator_id, name, auto_download, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![site.as_str(), service, creator_id, name, auto_download, now()],
-        )?;
+        let db = self.db.clone();
+        let (service, creator_id) = (service.to_owned(), creator_id.to_owned());
+        let (inserted, service, creator_id, name) =
+            tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+                let inserted = db.conn()?.execute(
+                    "INSERT OR IGNORE INTO subscriptions (site, service, creator_id, name, auto_download, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![site.as_str(), service, creator_id, name, auto_download, now()],
+                )?;
+                Ok((inserted, service, creator_id, name))
+            })
+            .await
+            .map_err(|e| Error::other(e.to_string()))??;
         if inserted == 0 {
             return Ok(());
         }
         let me = self.clone();
-        let (service, creator_id) = (service.to_string(), creator_id.to_string());
         tauri::async_runtime::spawn(async move {
             if !backfill {
                 // Baseline: everything that exists now counts as handled.
@@ -6937,7 +6962,7 @@ impl Core {
             let posts = self.favorite_posts(site).await?;
             {
                 let mut conn = self.db.conn()?;
-                let tx = conn.transaction()?;
+                let tx = conn.write_transaction()?;
                 // When each was first seen, kept across refreshes.
                 let seen: HashMap<(String, String, String, String), i64> = {
                     let mut st = tx.prepare(

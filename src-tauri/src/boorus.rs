@@ -3021,16 +3021,24 @@ impl Core {
         }
         let acct = self.settings().boorus.account(b);
         let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
-        let conn = self.db.conn()?;
-        index_posts(&conn, service, creator_id, b, &posts)?;
-        if next.is_none() {
-            // Paged through to the end: every post is listed (and counted).
-            conn.execute(
-                "UPDATE booru_creators SET indexed_at = ?4 WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
-                params![service, creator_id, b.key(), now()],
-            )?;
-        }
-        let items = list_posts(&conn, posts, &self.tag_blacklist(service, creator_id))?;
+        let db = self.db.clone();
+        let tags = self.tag_blacklist(service, creator_id);
+        let (service, creator_id) = (service.to_owned(), creator_id.to_owned());
+        let finished = next.is_none();
+        let items = tauri::async_runtime::spawn_blocking(move || {
+            let mut conn = db.conn()?;
+            index_posts(&mut conn, &service, &creator_id, b, &posts)?;
+            if finished {
+                // Paged through to the end: every post is listed (and counted).
+                conn.execute(
+                    "UPDATE booru_creators SET indexed_at = ?4 WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
+                    params![service, creator_id, b.key(), now()],
+                )?;
+            }
+            list_posts(&conn, posts, &tags)
+        })
+        .await
+        .map_err(|e| Error::other(e.to_string()))??;
         Ok(BooruPage { items, next })
     }
 
@@ -3052,11 +3060,22 @@ impl Core {
                     return Err(Error::other(resting_text(b)));
                 }
                 let (posts, next) = search_posts(&self.http, b, &acct, search, at.as_deref()).await?;
-                let conn = self.db.conn()?;
-                for p in &posts {
-                    save_post(&conn, p, None)?;
-                }
-                Ok::<_, Error>((list_posts(&conn, posts, &tags)?, next))
+                let db = self.db.clone();
+                let tags = (*tags).clone();
+                let items = tauri::async_runtime::spawn_blocking(move || {
+                    let mut conn = db.conn()?;
+                    if !posts.is_empty() {
+                        let tx = conn.transaction()?;
+                        for p in &posts {
+                            save_post(&tx, p, None)?;
+                        }
+                        tx.commit()?;
+                    }
+                    list_posts(&conn, posts, &tags)
+                })
+                .await
+                .map_err(|e| Error::other(e.to_string()))??;
+                Ok::<_, Error>((items, next))
             }
         };
         if let Some(b) = only {
@@ -3198,7 +3217,7 @@ impl Core {
 /// and found by the file's MD5 (the booru's) or SHA-256 (once a copy is
 /// downloaded or matched). A post known only from Hydrus keeps the tags
 /// read from the booru.
-pub(crate) fn save_post(conn: &crate::db::Conn, p: &BooruPost, sha256: Option<&str>) -> Result<()> {
+pub(crate) fn save_post(conn: &r2d2_sqlite::rusqlite::Connection, p: &BooruPost, sha256: Option<&str>) -> Result<()> {
     conn.prepare_cached(
         "INSERT INTO booru_posts (booru, post_id, md5, url, tags, sources, file_url, width, height, via_hydrus, fetched_at,
                                   sha256, hidden, preview_url, sample_url)
@@ -3237,17 +3256,23 @@ pub(crate) fn save_post(conn: &crate::db::Conn, p: &BooruPost, sha256: Option<&s
 
 /// Keep a page of a creator's booru search and note the posts as theirs.
 /// Returns the ids not noted before.
-fn index_posts(conn: &crate::db::Conn, service: &str, creator_id: &str, b: Booru, posts: &[BooruPost]) -> Result<Vec<String>> {
-    let mut link = conn.prepare_cached(
+fn index_posts(conn: &mut crate::db::Conn, service: &str, creator_id: &str, b: Booru, posts: &[BooruPost]) -> Result<Vec<String>> {
+    if posts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tx = conn.transaction()?;
+    let mut link = tx.prepare_cached(
         "INSERT OR IGNORE INTO booru_creator_posts (service, creator_id, booru, post_id, seen_at) VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
     let mut new = Vec::new();
     for p in posts {
-        save_post(conn, p, None)?;
+        save_post(&tx, p, None)?;
         if link.execute(params![service, creator_id, b.key(), p.id, now()])? > 0 {
             new.push(p.id.clone());
         }
     }
+    drop(link);
+    tx.commit()?;
     Ok(new)
 }
 
@@ -3795,7 +3820,7 @@ impl Core {
         let tags = self.tag_blacklist(service, creator_id);
         let mut out = BooruQueued::default();
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.write_transaction()?;
         {
             // This booru post's file is downloaded already. (The same file
             // under another post is queued all the same: the download sees
@@ -3925,7 +3950,7 @@ impl Core {
                 )));
             }
             let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
-            let new = index_posts(&self.db.conn()?, service, creator_id, b, &posts)?;
+            let new = index_posts(&mut self.db.conn()?, service, creator_id, b, &posts)?;
             let take: Vec<BooruPost> = match how {
                 Walk::QueueAll => posts.clone(),
                 Walk::After(since) => posts.iter().filter(|p| post_num(p) > since).cloned().collect(),
@@ -3983,7 +4008,7 @@ impl Core {
             return Ok(None);
         };
         let (posts, _) = search_posts(&self.http, b, &self.settings().boorus.account(b), &search, None).await?;
-        index_posts(&self.db.conn()?, service, creator_id, b, &posts)?;
+        index_posts(&mut self.db.conn()?, service, creator_id, b, &posts)?;
         Ok(Some(posts.iter().map(post_num).max().unwrap_or(0)))
     }
 
@@ -5218,17 +5243,21 @@ fn kind_of_category(f: Family, n: i64) -> &'static str {
 }
 
 /// Tags of posts stored here that start with `prefix` (namespaces left
-/// out), most used first. Instant, no request.
+/// out), most used first. No network request.
 fn local_tag_suggestions(conn: &crate::db::Conn, prefix: &str, limit: usize) -> Result<Vec<TagSuggestion>> {
     let p = prefix.replace('_', " ").to_lowercase();
+    // Skip decoding JSON in rows that cannot match a plain ASCII prefix.
+    // Retain the exact tag checks, including for escaped or non-ASCII tags.
+    let prefilter = p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ').then_some(p.as_str());
     let mut st = conn.prepare_cached(
         "SELECT j.value, COUNT(*) AS n FROM booru_posts, json_each(booru_posts.tags) j
-         WHERE j.value LIKE ?1 ESCAPE '\\' OR j.value LIKE ?2 ESCAPE '\\'
+         WHERE (?4 IS NULL OR instr(lower(booru_posts.tags), ?4) > 0 OR instr(booru_posts.tags, char(92) || 'u') > 0)
+           AND (j.value LIKE ?1 ESCAPE '\\' OR j.value LIKE ?2 ESCAPE '\\')
          GROUP BY j.value ORDER BY n DESC LIMIT ?3",
     )?;
     let esc = p.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     let rows = st
-        .query_map(params![format!("{esc}%"), format!("%:{esc}%"), limit as i64 * 2], |r| {
+        .query_map(params![format!("{esc}%"), format!("%:{esc}%"), limit as i64 * 2, prefilter], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -5391,10 +5420,13 @@ impl Core {
         if prefix.chars().count() < 2 || prefix.ends_with(':') {
             return Ok(Vec::new());
         }
-        let local = {
-            let conn = self.db.conn()?;
-            local_tag_suggestions(&conn, &prefix, 10)?
-        };
+        let db = self.db.clone();
+        let local_prefix = prefix.clone();
+        let local = tauri::async_runtime::spawn_blocking(move || {
+            local_tag_suggestions(&db.conn()?, &local_prefix, 10)
+        })
+        .await
+        .map_err(|e| Error::other(e.to_string()))??;
         let settings = self.settings().boorus;
         let b = only.or_else(|| {
             settings
