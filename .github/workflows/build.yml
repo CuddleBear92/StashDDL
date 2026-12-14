@@ -95,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.version.outputs.prerelease == 'true' && '[{"name":"windows","runner":"windows-latest"},{"name":"linux","runner":"ubuntu-22.04"}]' || '[{"name":"windows","runner":"windows-latest"},{"name":"linux","runner":"ubuntu-22.04"},{"name":"macos","runner":"macos-latest"}]') }}
+        include: ${{ fromJSON(needs.version.outputs.release == 'true' && '[{"name":"windows","runner":"windows-latest"},{"name":"linux","runner":"ubuntu-22.04"}]' || '[{"name":"windows","runner":"windows-latest"},{"name":"linux","runner":"ubuntu-22.04"},{"name":"macos","runner":"macos-latest"}]') }}
     uses: ./.github/workflows/package-platform.yml
     with:
       platform: ${{ matrix.name }}
@@ -105,10 +105,10 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-  macos-testing:
-    name: Build (macos testing)
+  macos-release:
+    name: Build (macos release)
     needs: version
-    if: ${{ needs.version.outputs.prerelease == 'true' && needs.version.outputs.skip != 'true' }}
+    if: ${{ needs.version.outputs.release == 'true' && needs.version.outputs.skip != 'true' }}
     uses: ./.github/workflows/package-platform.yml
     with:
       platform: macos
@@ -118,7 +118,7 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-  # Testing publishes Windows/Linux without waiting for macOS. If the Mac
+  # Publish Windows/Linux without waiting for macOS on either channel. If the Mac
   # artifact is already ready, the same step can publish all platforms.
   release:
     name: Publish release
@@ -212,11 +212,7 @@ jobs:
             fi
             if [ "$MAC" != "true" ]; then
               echo
-              if [ "$PRERELEASE" = "true" ]; then
-                echo "_macOS is not available yet; if the build succeeds it will be added to this release._"
-              else
-                echo "_The macOS build isn't in this release yet (no Mac build machine was available); it is added when that build is re-run._"
-              fi
+              echo "_macOS is not available yet; if the build succeeds it will be added to this release._"
             fi
           } > notes.md
           node scripts/latest-json.mjs dist "$VERSION" "$GITHUB_REPOSITORY" notes.md \
@@ -280,9 +276,9 @@ jobs:
         run: gh release delete nightly -R "$GITHUB_REPOSITORY" -y --cleanup-tag || true
 
   attach-macos:
-    name: Add macOS to testing release
-    needs: [version, release, macos-testing]
-    if: ${{ needs.version.outputs.prerelease == 'true' }}
+    name: Add macOS to release
+    needs: [version, release, macos-release]
+    if: ${{ needs.version.outputs.release == 'true' }}
     runs-on: ubuntu-latest
     concurrency:
       group: stashddl-release-assets
