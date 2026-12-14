@@ -2603,10 +2603,14 @@ pub async fn search_posts(
             "includeTags": tags,
         });
         let v = post_json(http, b, &format!("{base}/api/v2/post/search/root"), &body).await?;
-        let items = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        let items = v.get("items").and_then(Value::as_array)
+            .ok_or_else(|| Error::other("Rule34.xyz response has no posts array"))?;
         let posts: Vec<BooruPost> = items.iter().filter_map(|p| parse_r34xyz(b, p)).collect();
         let more = v.get("hasMore").and_then(Value::as_bool).unwrap_or(items.len() as i64 >= R34XYZ_PAGE);
-        let next = (more && !items.is_empty()).then(|| format!("{}:", skip + items.len() as i64));
+        if posts.len() != items.len() || (more && items.is_empty()) {
+            return Err(Error::other("Rule34.xyz returned an incomplete search page"));
+        }
+        let next = more.then(|| format!("{}:", skip + items.len() as i64));
         return Ok((posts, next));
     }
     if b.family() == Family::Sankaku {

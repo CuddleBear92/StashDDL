@@ -63,6 +63,17 @@ pub struct FillStatus {
     pub pages: i64,
 }
 
+// Only the current creator walk is transient. Completed totals use the same
+// persisted membership/index timestamp as an interactive gallery walk.
+struct CreatorWalk {
+    service: String,
+    id: String,
+    search: String,
+    checked_at: i64,
+    cursor: Option<String>,
+    pages: i64,
+}
+
 impl Core {
     pub fn booru_fill_status(&self) -> Result<FillStatus> {
         let conn = self.db.conn()?;
@@ -95,6 +106,82 @@ impl Core {
         let mut out: Vec<String> = st.query_map([b.key()], |r| r.get(0))?.flatten().collect();
         out.push(String::new());
         Ok(out)
+    }
+
+    /// Fill totals the Rule34.xyz API does not give us, within the idle cache's page budget.
+    async fn fill_creator_count_step(&self, b: Booru, walk: &mut Option<CreatorWalk>) -> Result<bool> {
+        if walk.is_none() {
+            *walk = self.db.conn()?.query_row(
+                "SELECT c.service, c.creator_id, c.search, c.checked_at FROM booru_creators c
+                 WHERE c.booru = ?1 AND c.count IS NULL AND c.indexed_at IS NULL AND COALESCE(c.search, '') <> ''
+                   AND (EXISTS (SELECT 1 FROM booru_follows f WHERE f.service = c.service AND f.creator_id = c.creator_id)
+                     OR EXISTS (SELECT 1 FROM subscriptions s WHERE s.site IN ('kemono','coomer','cumst','pawchive')
+                        AND s.service = c.service AND s.creator_id = c.creator_id AND s.enabled <> 0)
+                     OR EXISTS (SELECT 1 FROM library_files l WHERE l.site IN ('kemono','coomer','cumst','pawchive')
+                        AND l.service = c.service AND l.creator_id = c.creator_id))
+                 ORDER BY c.checked_at DESC, c.service, c.creator_id LIMIT 1",
+                [b.key()],
+                |r| Ok(CreatorWalk {
+                    service: r.get(0)?,
+                    id: r.get(1)?,
+                    search: r.get(2)?,
+                    checked_at: r.get(3)?,
+                    cursor: None,
+                    pages: 0,
+                }),
+            ).optional()?;
+        }
+        let Some(w) = walk.as_mut() else { return Ok(false) };
+        let acct = self.settings().boorus.account(b);
+        let (posts, next) = search_posts(&self.http, b, &acct, &w.search, w.cursor.as_deref()).await?;
+        if next.is_some() && next == w.cursor {
+            return Err(crate::error::Error::other("Rule34.xyz creator search did not advance"));
+        }
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
+        // A creator's search may have changed while the HTTP request was in flight.
+        let current: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM booru_creators WHERE service = ?1 AND creator_id = ?2 AND booru = ?3
+               AND search = ?4 AND checked_at = ?5 AND count IS NULL AND indexed_at IS NULL)",
+            params![w.service, w.id, b.key(), w.search, w.checked_at],
+            |r| r.get(0),
+        )?;
+        if !current {
+            *walk = None;
+            return Ok(true); // Already used this site's request slot.
+        }
+        let at = now();
+        {
+            let mut link = tx.prepare_cached(
+                "INSERT OR IGNORE INTO booru_creator_posts (service, creator_id, booru, post_id, seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for post in &posts {
+                crate::boorus::save_post(&tx, post, None)?;
+                link.execute(params![w.service, w.id, b.key(), post.id, at])?;
+            }
+        }
+        if next.is_none() {
+            tx.execute(
+                "UPDATE booru_creators SET indexed_at = ?4 WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
+                params![w.service, w.id, b.key(), at],
+            )?;
+            // The general cache got the same full walk, so don't request it again.
+            tx.execute(
+                "INSERT INTO booru_fill (booru, search, cursor, done_at, pages, updated_at) VALUES (?1, ?2, NULL, ?3, ?4, ?3)
+                 ON CONFLICT(booru, search) DO UPDATE SET cursor = NULL, done_at = excluded.done_at,
+                   pages = booru_fill.pages + excluded.pages, updated_at = excluded.updated_at",
+                params![b.key(), w.search, at, w.pages + 1],
+            )?;
+        }
+        tx.commit()?;
+        if next.is_none() {
+            *walk = None;
+        } else {
+            w.cursor = next;
+            w.pages += 1;
+        }
+        Ok(true)
     }
 
     /// One page of the next search due on the booru. Returns whether it
@@ -179,6 +266,7 @@ pub fn spawn(core: Arc<Core>) {
         tokio::time::sleep(Duration::from_secs(90)).await;
         let mut next: HashMap<Booru, Instant> = HashMap::new();
         let mut next_verify = Instant::now();
+        let mut creator_walk = None;
         // Shown in the status panel while pages are being read.
         let mut job: Option<crate::activity::Running> = None;
         let mut last_page: Option<Instant> = None;
@@ -199,6 +287,7 @@ pub fn spawn(core: Arc<Core>) {
                 next_verify = Instant::now() + wait;
             }
             if !settings.cache_fill {
+                creator_walk = None;
                 next.clear();
                 job = None;
                 continue;
@@ -226,7 +315,15 @@ pub fn spawn(core: Arc<Core>) {
                     continue;
                 }
                 let Some(_work) = core.update_gate.begin_work() else { break };
-                let wait = match core.fill_step(b).await {
+                let step = if b.family() == Family::Rule34xyz {
+                    match core.fill_creator_count_step(b, &mut creator_walk).await {
+                        Ok(false) => core.fill_step(b).await,
+                        result => result,
+                    }
+                } else {
+                    core.fill_step(b).await
+                };
+                let wait = match step {
                     Ok(true) => {
                         last_page = Some(Instant::now());
                         let j = job.get_or_insert_with(|| {
