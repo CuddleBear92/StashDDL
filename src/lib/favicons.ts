@@ -44,6 +44,7 @@ const hostDomains: Record<string, string> = {
   dropbox: "www.dropbox.com",
   redgifs: "www.redgifs.com",
   gofile: "gofile.io",
+  filen: "filen.io",
   mediafire: "www.mediafire.com",
   bunkr: "bunkr.cr",
   krakenfiles: "krakenfiles.com",

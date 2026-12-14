@@ -92,9 +92,9 @@ interface FileGroup {
   skipReason?: string;
 }
 
-// MEGA share URLs need the downloader's decryption; the viewer can't stream them.
-const remoteMega = (g: FileGroup) => (!g.local || g.local.unreachable) && externalHost(g.file.url) === "MEGA";
-const canView = (g: FileGroup) => inViewer(g.file) && !remoteMega(g);
+// Encrypted share URLs need the downloader; the viewer can't stream them.
+const needsDownload = (g: FileGroup) => (!g.local || g.local.unreachable) && ["MEGA", "Filen"].includes(externalHost(g.file.url) ?? "");
+const canView = (g: FileGroup) => inViewer(g.file) && !needsDownload(g);
 
 /** A tile holding two versions of a file: the main one (kept, shown first)
  * and the other (e.g. the one a twin line skips), switched on the tile. */
@@ -553,8 +553,8 @@ export function PostPage() {
   // A file tile: pictures, videos and audio open in the viewer; anything
   // else (archives, documents) opens with its own app once downloaded.
   const openTile = (g: FileGroup, i: number) => {
-    if (remoteMega(g)) {
-      notify(g.skipReason ? "This MEGA file isn't available to view." : "MEGA files need to be downloaded first. Right-click to download.");
+    if (needsDownload(g)) {
+      notify(g.skipReason ? "This file isn't available to view." : "Download this file first. Right-click for download options.");
       return;
     }
     if (inViewer(g.file)) return setViewing(i);
@@ -866,11 +866,11 @@ export function PostPage() {
         key={g.version?.main.file.url ?? f.url}
         data-version={g.version?.main.file.url}
         data-post-video={previewKey(g, i)}
-        className={`gallery-item kind-${f.kind}${g.skipReason ? " skipped" : ""}${remoteMega(g) ? " download-first" : ""}`}
+        className={`gallery-item kind-${f.kind}${g.skipReason ? " skipped" : ""}${needsDownload(g) ? " download-first" : ""}`}
         aria-pressed={canQueue(g) ? selected.has(f.url) : undefined}
         onClick={(e) => onTileClick(e, g, i)}
         onContextMenu={(e) => onTileMenu(e, g)}
-        title={g.skipReason ?? (remoteMega(g) ? "Download first · Right-click for options" : undefined)}
+        title={g.skipReason ?? (needsDownload(g) ? "Download first · Right-click for options" : undefined)}
       >
         <FileThumb
           f={thumbFile(g)}
@@ -909,7 +909,7 @@ export function PostPage() {
               Allow download again
             </span>
           )}
-          {remoteMega(g) && !g.skipReason && <span className="muted small">Download first</span>}
+          {needsDownload(g) && !g.skipReason && <span className="muted small">Download first</span>}
           <span className="muted small">
             {[formatDuration(f.durationMs), f.size ? formatBytes(f.size) : null, f.width && `${f.width}×${f.height}`]
               .filter(Boolean)
@@ -1194,11 +1194,11 @@ export function PostPage() {
                     key={g.version?.main.file.url ?? g.file.url}
                     data-version={g.version?.main.file.url}
                     data-post-video={previewKey(g, i)}
-                    className={`feature-item kind-${g.file.kind}${g.skipReason ? " skipped" : ""}${remoteMega(g) ? " download-first" : ""}`}
+                    className={`feature-item kind-${g.file.kind}${g.skipReason ? " skipped" : ""}${needsDownload(g) ? " download-first" : ""}`}
                     aria-pressed={canQueue(g) ? selected.has(g.file.url) : undefined}
                     onClick={(e) => onTileClick(e, g, i)}
                     onContextMenu={(e) => onTileMenu(e, g)}
-                    title={remoteMega(g) ? `${g.file.name} · Download first · Right-click for options` : g.file.name}
+                    title={needsDownload(g) ? `${g.file.name} · Download first · Right-click for options` : g.file.name}
                   >
                     <FeaturedFile
                       f={thumbFile(g)}
@@ -1210,7 +1210,7 @@ export function PostPage() {
                       onRatio={(r) => setLearnedRatio((m) => ({ ...m, [`${postId}:${i}`]: r }))}
                     >
                       {sourceBadge(g)}
-                      {remoteMega(g) && <span className="badge local-badge">Download first</span>}
+                      {needsDownload(g) && <span className="badge local-badge">Download first</span>}
                       {archiveBadge(g)}
                       {g.local && localBadge(g.local, showVia)}
                       {versionSwitch(g)}

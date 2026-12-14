@@ -1507,8 +1507,10 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
     // lists leave its type out) and the tags (rule34.xyz lists leave them
     // out). Asked only now, once Hydrus and the library haven't got it.
     booru_post_first(core, job).await?;
-    if crate::external::detect(&job.url).is_some() {
-        return run_external(core, job, cancel).await;
+    match crate::external::detect(&job.url) {
+        Some(crate::external::Host::Filen) => return run_filen(core, job, cancel).await,
+        Some(_) => return run_external(core, job, cancel).await,
+        None => {}
     }
     let part = part_path(&job.dest);
     let mut hasher = Hashes::default();
@@ -1822,6 +1824,62 @@ fn protected_mega_passwords(core: &Core, job: &Job) -> Result<Vec<String>> {
         }
     }
     Ok(passwords)
+}
+
+/// Filen URLs on queued files contain identity only. Pull the original
+/// share key from the local listing cache, not from an exported job URL.
+async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
+    let (prefix, child) = crate::filen::selection(&job.url)
+        .ok_or_else(|| Error::other("invalid Filen file selection"))?;
+    let original: String = core.db.conn()?.query_row(
+        "SELECT link FROM external_links WHERE link >= ?1 AND link < ?2
+         AND instr(files, ?3) > 0 ORDER BY fetched_at DESC LIMIT 1",
+        params![prefix, format!("{prefix}g"), job.url],
+        |row| row.get(0),
+    ).optional()?.ok_or_else(|| Error::other("Open the post again to refresh the Filen listing"))?;
+    let client = crate::filen::client(&core.http)?;
+    let file = crate::filen::selected(&client, &original, child).await?;
+    let total = i64::try_from(file.size()).map_err(|_| Error::other("Filen file too large"))?;
+    let part = part_path(&job.dest);
+    // Retries within this run only reuse verified bytes. Restart after a
+    // cancellation/app exit rather than trusting an unauthenticated part.
+    let mut out = tokio::fs::File::create(&part).await?;
+    core.db.conn()?.execute(
+        "UPDATE downloads SET total_bytes = ?2, done_bytes = 0, error = NULL WHERE id = ?1",
+        params![job.id, total],
+    )?;
+    let _ = core.app.emit("download-status", job.id);
+    let (mut done, mut last_done) = (0i64, 0i64);
+    let (mut emitted, mut saved) = (Instant::now(), Instant::now());
+    for index in 0..file.chunks() {
+        let bytes = file.chunk_retry(&client, index, cancel).await?;
+        core.throttle.take(bytes.len()).await;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::other("cancelled"));
+        }
+        out.write_all(&bytes).await?;
+        done += bytes.len() as i64;
+        if emitted.elapsed() >= Duration::from_millis(500) || done == total {
+            let speed = (done - last_done) as f64 / emitted.elapsed().as_secs_f64().max(0.001);
+            emitted = Instant::now();
+            last_done = done;
+            let _ = core.app.emit("download-progress", Progress {
+                id: job.id, done_bytes: done, total_bytes: Some(total), speed,
+            });
+        }
+        if saved.elapsed() >= Duration::from_secs(3) {
+            saved = Instant::now();
+            let _ = core.db.conn().map(|c| c.execute(
+                "UPDATE downloads SET done_bytes = ?2 WHERE id = ?1", params![job.id, done],
+            ));
+        }
+    }
+    out.flush().await?;
+    drop(out);
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::other("cancelled"));
+    }
+    finish_external(core, job, &part).await
 }
 
 /// A file on an external host (MEGA, Google Drive, ...): ask the host for a

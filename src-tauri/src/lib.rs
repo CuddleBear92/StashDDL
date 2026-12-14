@@ -26,6 +26,7 @@ mod devalue;
 mod download;
 mod error;
 mod external;
+mod filen;
 mod extract;
 mod fileinfo;
 mod filehosts;

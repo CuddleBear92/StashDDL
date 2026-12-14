@@ -30,6 +30,7 @@ pub enum Host {
     Dropbox,
     Redgifs,
     Gofile,
+    Filen,
     Mediafire,
     Bunkr,
     Krakenfiles,
@@ -50,7 +51,7 @@ pub enum Host {
 }
 
 impl Host {
-    pub const ALL: [Host; 18] = [
+    pub const ALL: [Host; 19] = [
         Host::Mega,
         Host::GoogleDrive,
         Host::Pixeldrain,
@@ -58,6 +59,7 @@ impl Host {
         Host::Catbox,
         Host::Redgifs,
         Host::Gofile,
+        Host::Filen,
         Host::Mediafire,
         Host::Bunkr,
         Host::Krakenfiles,
@@ -81,6 +83,7 @@ impl Host {
             Host::Dropbox => "dropbox",
             Host::Redgifs => "redgifs",
             Host::Gofile => "gofile",
+            Host::Filen => "filen",
             Host::Mediafire => "mediafire",
             Host::Bunkr => "bunkr",
             Host::Krakenfiles => "krakenfiles",
@@ -104,6 +107,7 @@ impl Host {
             Host::Dropbox => "Dropbox",
             Host::Redgifs => "RedGifs",
             Host::Gofile => "Gofile",
+            Host::Filen => "Filen",
             Host::Mediafire => "MediaFire",
             Host::Bunkr => "Bunkr",
             Host::Krakenfiles => "KrakenFiles",
@@ -138,6 +142,7 @@ impl Host {
             Host::Pixeldrain => 2,
             Host::Dropbox => 3,
             Host::Gofile => 4,
+            Host::Filen => 13,
             Host::OneDrive => 5,
             Host::CatboxCloud => 6,
             Host::Mediafire => 6,
@@ -221,6 +226,7 @@ pub fn detect(url: &str) -> Option<Host> {
             Some(Host::Redgifs)
         }
         "gofile.io" => Some(Host::Gofile),
+        "filen.io" | "app.filen.io" | "drive.filen.io" => Some(Host::Filen),
         "mediafire.com" => Some(Host::Mediafire),
         "krakenfiles.com" => Some(Host::Krakenfiles),
         "workupload.com" | "en.workupload.com" => Some(Host::Workupload),
@@ -306,6 +312,7 @@ pub fn canonical(url: &str) -> Option<String> {
             Some(base.to_string())
         }
         Host::Redgifs => Some(format!("{REDGIFS_WATCH}{}", redgifs_id(&url)?)),
+        Host::Filen => crate::filen::canonical(&url),
         Host::Gofile => {
             let (id, file) = gofile_parts(&url)?;
             Some(match file {
@@ -533,6 +540,7 @@ async fn list_inner(
         }
         Host::Pixeldrain if link.contains("/l/") => pixeldrain_list(http, link).await?,
         Host::Pixeldrain => vec![pixeldrain_file(http, link).await?],
+        Host::Filen => crate::filen::list(http, link).await?,
         Host::Gofile => gofile_list(http, link, passwords, progress).await?,
         h @ (Host::Mediafire
         | Host::Bunkr
@@ -1352,6 +1360,7 @@ async fn source_inner(http: &Http, link: &str, passwords: &[String]) -> Result<S
                 ..plain(url)
             }
         }
+        Host::Filen => return Err(Error::other("Filen files need the chunk downloader")),
         h => crate::filehosts::source(http, h, link).await?,
     })
 }

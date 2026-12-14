@@ -735,7 +735,8 @@ pub async fn precheck(
         .filter(|h| h.len() == 64)
         .map(str::to_ascii_lowercase);
     let md5 = md5.filter(|h| h.len() == 32).map(str::to_ascii_lowercase);
-    let url = url.filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+    let url = url.filter(|u| (u.starts_with("https://") || u.starts_with("http://"))
+        && crate::external::detect(u) != Some(crate::external::Host::Filen));
     if sha256.is_none() && md5.is_none() && url.is_none() {
         return None;
     }
@@ -1749,7 +1750,8 @@ async fn send_one(
             urls.push(bp.url.clone());
         }
     }
-    if row.url.starts_with("http://") || row.url.starts_with("https://") {
+    if (row.url.starts_with("http://") || row.url.starts_with("https://"))
+        && crate::external::detect(&row.url) != Some(crate::external::Host::Filen) {
         urls.push(row.url.clone());
     }
     urls.dedup();
@@ -2771,7 +2773,8 @@ pub async fn find_in_hydrus(core: &Arc<Core>, client_id: &str) -> Result<FoundIn
                 }
                 match f.sha256.as_deref().filter(|h| h.len() == 64) {
                     Some(h) => by_hash.push((post.clone(), i, h.to_ascii_lowercase())),
-                    None if f.url.starts_with("http") && by_url.len() < MAX_URLS => {
+                    None if f.url.starts_with("http") && by_url.len() < MAX_URLS
+                        && crate::external::detect(&f.url) != Some(crate::external::Host::Filen) => {
                         by_url.push((post.clone(), i))
                     }
                     None => {}

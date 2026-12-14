@@ -577,6 +577,7 @@ export function externalHost(url: string): string | null {
   if (host.endsWith("dropbox.com") || host.endsWith("dropboxusercontent.com")) return "Dropbox";
   if (host.endsWith("redgifs.com")) return "RedGifs";
   if (host === "gofile.io") return "Gofile";
+  if (["filen.io", "app.filen.io", "drive.filen.io"].includes(host)) return "Filen";
   if (host === "mediafire.com") return "MediaFire";
   if (/^bunkrr?\.[a-z]+$/.test(host)) return "Bunkr";
   if (host === "krakenfiles.com") return "KrakenFiles";
@@ -693,7 +694,7 @@ export function isTextOnly(p: Post): boolean {
 
 /** Links of the file hosts that get downloaded with a post (as in external.rs). */
 const FILE_HOST_LINK =
-  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com|(?:v3\.|i\.|media\.)?redgifs\.com|gofile\.io|mediafire\.com|bunkrr?\.[a-z]+|krakenfiles\.com|(?:en\.)?workupload\.com|files\.fm|1drv\.ms|onedrive\.live\.com|(?:[a-z0-9-]+\.)+catbox\.cloud|(?:s1\.)?webmshare\.com|(?:[a-z0-9-]+\.)?pixhost\.to|(?:[a-z0-9-]+\.)?pornhub\.com(?=\/(?:view_video\.php|embed\/))|[a-z0-9-]+\.patreonusercontent\.com)\//i;
+  /https?:\/\/(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com|files\.catbox\.moe|litter\.catbox\.moe|pixeldrain\.(?:com|net)|dropbox\.com|dl\.dropboxusercontent\.com|(?:v3\.|i\.|media\.)?redgifs\.com|gofile\.io|(?:app\.|drive\.)?filen\.io|mediafire\.com|bunkrr?\.[a-z]+|krakenfiles\.com|(?:en\.)?workupload\.com|files\.fm|1drv\.ms|onedrive\.live\.com|(?:[a-z0-9-]+\.)+catbox\.cloud|(?:s1\.)?webmshare\.com|(?:[a-z0-9-]+\.)?pixhost\.to|(?:[a-z0-9-]+\.)?pornhub\.com(?=\/(?:view_video\.php|embed\/))|[a-z0-9-]+\.patreonusercontent\.com)\//i;
 
 export interface Page<T> {
   items: T[];
@@ -818,7 +819,7 @@ export interface Settings {
   /** Put a stashddl:// link file in each post and creator folder. */
   writeLinkFiles: boolean;
   deleteArchivesAfterExtract: boolean;
-  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub and Patreon. */
+  /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, Filen, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub and Patreon. */
   downloadExternalLinks: boolean;
   skipLowerResolutions: boolean;
   smallThumbOverMb: number;

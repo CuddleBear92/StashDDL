@@ -4924,6 +4924,7 @@ name = "stashddl"
 version = "0.2.0"
 dependencies = [
  "aes 0.8.4",
+ "aes-gcm",
  "anyhow",
  "base64 0.22.1",
  "chrono",
@@ -4938,6 +4939,8 @@ dependencies = [
  "mega",
  "minisign-verify 0.2.5",
  "parking_lot 0.13.0",
+ "pbkdf2 0.12.2",
+ "percent-encoding",
  "r2d2",
  "r2d2_sqlite",
  "regex",
@@ -4947,6 +4950,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sevenz-rust2",
+ "sha2 0.10.9",
  "sha2 0.11.3",
  "sysinfo",
  "tauri",

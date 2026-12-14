@@ -20,6 +20,7 @@ Patreon files reuse the Patreon service asset, and Catbox Cloud reuses Catbox. U
 | `hosts/bunkr` | [cached site favicon](https://t1.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=http://bunkr.cr&size=32) |
 | `hosts/catbox` | [published icon](https://catbox.moe/favicon.ico) |
 | `hosts/dropbox` | [published icon](https://cfl.dropboxstatic.com/static/metaserver/static/images/favicon.ico) |
+| `hosts/filen` | [published icon](https://drive.filen.io/favicon.ico) |
 | `hosts/files.fm` | [published icon](https://files.fm/favicon.ico) |
 | `hosts/gofile` | [published icon](https://gofile.io/favicon.ico) |
 | `hosts/google-drive` | [published icon](https://ssl.gstatic.com/images/branding/productlogos/drive_2026/v2/ico/drive_2026_32dp.ico) |

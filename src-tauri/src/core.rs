@@ -2006,7 +2006,7 @@ impl Core {
         let deadline = tokio::time::Instant::now() + EXTRAS_TIME_LIMIT;
         for link in links {
             let host = crate::external::detect(&link).filter(|h| {
-                matches!(h, crate::external::Host::Mega | crate::external::Host::Gofile)
+                matches!(h, crate::external::Host::Mega | crate::external::Host::Gofile | crate::external::Host::Filen)
             });
             let report = |phase: &str, count: usize| {
                 if let Some(host) = host {
@@ -2039,11 +2039,11 @@ impl Core {
                         "failed"
                     };
                     report(phase, 0);
-                    log::info!("{link}: {e}");
+                    log::info!("{}: {e}", crate::filen::log_label(&link));
                 }
                 Err(_) => {
                     report("timeout", 0);
-                    log::info!("{link}: no answer in time");
+                    log::info!("{}: no answer in time", crate::filen::log_label(&link));
                     let _ = self.db.conn().map(|c| {
                         c.execute(
                             "INSERT OR REPLACE INTO external_links (link, files, error, fetched_at) VALUES (?1, NULL, ?2, ?3)",
@@ -2064,7 +2064,7 @@ impl Core {
                     .await
                 {
                     Ok(Ok(files)) => found.extend(files),
-                    Ok(Err(e)) => log::info!("{link} (earlier version): {e}"),
+                    Ok(Err(e)) => log::info!("{} (earlier version): {e}", crate::filen::log_label(&link)),
                     Err(_) => break,
                 }
             }

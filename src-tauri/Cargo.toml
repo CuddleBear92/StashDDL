@@ -46,6 +46,10 @@ tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 mega = "0.8"
 aes = "0.8"
+aes-gcm = "0.10"
+pbkdf2 = "0.12"
+sha2-legacy = { package = "sha2", version = "0.10" }
+percent-encoding = "2"
 ctr = "0.9"
 regex = "1"
 unrar = "0.5"
