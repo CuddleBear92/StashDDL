@@ -317,6 +317,11 @@ export function PostPage() {
     queryKey: ["postStates", site, service, creatorId, "single", postId],
     queryFn: () => api.postStates(r, [postId]),
   });
+  const playbackFallback = useQuery({
+    queryKey: ["versionPlaybackFallback", site, service, creatorId, postId, post.dataUpdatedAt, states.data?.[0]?.failed, states.data?.[0]?.state],
+    queryFn: () => api.versionPlaybackFallback(r, postId),
+    enabled: !!post.data,
+  }).data;
   const local = useQuery({
     queryKey: ["localFiles", site, service, creatorId, postId],
     queryFn: () => api.localFiles(r, postId),
@@ -859,6 +864,14 @@ export function PostPage() {
                 </>
               )}
             </div>
+            {playbackFallback && (
+              <p className="muted">
+                The original isn’t available in full.{" "}
+                <Link to={`/p/${playbackFallback.site}/${playbackFallback.service}/${encodeURIComponent(playbackFallback.creatorId)}/${encodeURIComponent(playbackFallback.postId)}`}>
+                  Open lower version: {playbackFallback.title}
+                </Link>
+              </p>
+            )}
             <div className="row gap">
               <button
                 className={`btn ${st?.state === "complete" ? "" : "primary"}`}

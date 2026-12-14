@@ -97,6 +97,13 @@ const EXTRAS_TIME_LIMIT: Duration = Duration::from_secs(25);
 /// Stored for a link whose host didn't answer in time.
 const SLOW_HOST: &str = "the file host didn't answer in time";
 
+#[derive(Default)]
+pub(crate) struct ExternalAttachments {
+    pub(crate) missing: usize,
+    pub(crate) unavailable: bool,
+    files: Vec<crate::external::ExtFile>,
+}
+
 pub struct Core {
     pub app: AppHandle<Rt>,
     pub db: Db,
@@ -1884,9 +1891,14 @@ impl Core {
     /// What every copy of a post gets before it's shown: the creator's name,
     /// links' files, passwords, and the rules' skips and versions.
     async fn finish_post(&self, mut p: Post) -> Result<Post> {
-        let (site, service, creator_id, post_id) =
-            (p.site, p.service.clone(), p.creator_id.clone(), p.id.clone());
-        let (service, creator_id, post_id) = (service.as_str(), creator_id.as_str(), post_id.as_str());
+        let (site, service, creator_id, post_id) = (
+            p.site,
+            p.service.clone(),
+            p.creator_id.clone(),
+            p.id.clone(),
+        );
+        let (service, creator_id, post_id) =
+            (service.as_str(), creator_id.as_str(), post_id.as_str());
         if p.creator_name.is_none() {
             p.creator_name = self
                 .local_creator(site, service, creator_id)?
@@ -1903,16 +1915,28 @@ impl Core {
         // post (so it shows as incomplete until they're downloaded too);
         // skipped files don't.
         if let Ok(conn) = self.db.conn() {
+            let missing = Self::external_attachments_on(&conn, &p, &self.settings())?.missing;
+            let mut wanted = p.files.len().saturating_sub(p.skipped.len()) + missing;
+            if !p.skipped.is_empty()
+                && p.files
+                    .iter()
+                    .any(|f| crate::external::detect(&f.url).is_some())
+            {
+                // If a full file was found after its preview had been saved,
+                // that existing preview can't count in place of the new file.
+                let local = self.library_for_post(&conn, site, service, creator_id, post_id)?;
+                wanted += p
+                    .files
+                    .iter()
+                    .filter(|f| {
+                        p.skipped.iter().any(|x| x.url == f.url) && Self::file_in_library(&local, f)
+                    })
+                    .count();
+            }
             let _ = conn.execute(
                 "UPDATE library_posts SET file_count = ?5
                  WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
-                params![
-                    site.as_str(),
-                    service,
-                    creator_id,
-                    post_id,
-                    (p.files.len() - p.skipped.len()) as i64
-                ],
+                params![site.as_str(), service, creator_id, post_id, wanted as i64],
             );
         }
         Ok(p)
@@ -2370,6 +2394,70 @@ impl Core {
             params![link, files, error, now()],
         )?;
         result
+    }
+
+    fn required_external_links(post: &Post, settings: &Settings) -> Vec<String> {
+        if !settings.download_external_links {
+            return Vec::new();
+        }
+        let mut links = crate::external::post_links(post);
+        if links.is_empty() {
+            return links;
+        }
+        let represented: HashSet<_> = post
+            .files
+            .iter()
+            .flat_map(|f| {
+                std::iter::once(f.url.as_str()).chain(f.alternates.iter().map(|a| a.url.as_str()))
+            })
+            .filter_map(crate::external::canonical)
+            .collect();
+        links.retain(|url| {
+            !represented.contains(url)
+                && !settings
+                    .disabled_sources
+                    .contains(&crate::sources::source_of(url, post.site.as_str()))
+        });
+        links
+    }
+
+    /// One required share can be missing even though its preview attachment
+    /// is available. An untried link prevents a "complete" badge, but does
+    /// not make a better version unavailable until there is a lookup result.
+    pub(crate) fn external_attachments_on(
+        conn: &crate::db::Conn,
+        post: &Post,
+        settings: &Settings,
+    ) -> Result<ExternalAttachments> {
+        let mut out = ExternalAttachments::default();
+        let links = Self::required_external_links(post, settings);
+        if links.is_empty() {
+            return Ok(out);
+        }
+        let mut st =
+            conn.prepare_cached("SELECT files, error FROM external_links WHERE link = ?1")?;
+        for link in links {
+            let listing: Option<(Option<String>, Option<String>)> = st
+                .query_row([link], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            match listing {
+                Some((Some(json), _)) => {
+                    let files: Vec<crate::external::ExtFile> =
+                        serde_json::from_str(&json).unwrap_or_default();
+                    if files.is_empty() {
+                        out.missing += 1;
+                        out.unavailable = true;
+                    }
+                    out.files.extend(files);
+                }
+                Some((None, err)) => {
+                    out.missing += 1;
+                    out.unavailable |= err.is_some();
+                }
+                None => out.missing += 1,
+            }
+        }
+        Ok(out)
     }
 
     /// Download state for a batch of posts (for badges in grids). Based on the
@@ -3545,23 +3633,59 @@ impl Core {
         let Some(count) = count.filter(|c| *c > 0) else {
             return Ok(false);
         };
-        let full = self
-            .library_for_post(&conn, site, service, creator_id, post_id)?
+        let local = self.library_for_post(&conn, site, service, creator_id, post_id)?;
+        let full = local.iter().filter(|l| l.quality.is_none()).count() as i64;
+        if full < count {
+            return Ok(false);
+        }
+        let Some(mut post) = Self::cached_post_on(&conn, site, service, creator_id, post_id)?
+        else {
+            return Ok(true);
+        };
+        let external = Self::external_attachments_on(&conn, &post, &self.settings())?;
+        if external.missing > 0 {
+            return Ok(false);
+        }
+        merge_external_files(&mut post, external.files);
+        let missing_external: Vec<_> = post
+            .files
             .iter()
-            .filter(|l| l.quality.is_none())
-            .count() as i64;
-        Ok(full >= count)
+            .filter(|f| {
+                crate::external::detect(&f.url).is_some() && !Self::file_in_library(&local, f)
+            })
+            .collect();
+        if missing_external.is_empty() {
+            return Ok(true);
+        }
+        // Even a stale count of one must not confuse a saved GIF with the
+        // needed external video. Real skips still count as intentional.
+        let skip = self.skip_list(&post);
+        Ok(missing_external
+            .iter()
+            .all(|f| skip.iter().any(|x| x.url == f.url)))
     }
 
     /// True when every file of the post is downloaded and on disk.
     pub fn post_complete(&self, post: &Post) -> Result<bool> {
-        if post.files.is_empty() {
-            return Ok(true);
-        }
         let conn = self.db.conn()?;
+        let external = Self::external_attachments_on(&conn, post, &self.settings())?;
+        if external.missing > 0 {
+            return Ok(false);
+        }
         let local =
             self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
-        Ok(post.files.iter().all(|f| Self::file_in_library(&local, f)))
+        if !post.files.iter().all(|f| Self::file_in_library(&local, f)) {
+            return Ok(false);
+        }
+        if external.files.is_empty() {
+            return Ok(true);
+        }
+        let mut post = post.clone();
+        let before = post.files.len();
+        merge_external_files(&mut post, external.files);
+        Ok(post.files[before..]
+            .iter()
+            .all(|f| Self::file_in_library(&local, f)))
     }
 
     // ---- queueing downloads -----------------------------------------------------
@@ -3695,6 +3819,18 @@ impl Core {
         s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
             .to_string_lossy()
             .into_owned();
+        let external = {
+            let conn = self.db.conn()?;
+            Self::external_attachments_on(&conn, post, &s)?
+        };
+        let mut listed;
+        let post = if external.files.is_empty() {
+            post
+        } else {
+            listed = post.clone();
+            merge_external_files(&mut listed, external.files);
+            &listed
+        };
         let skip = self.skip_list(post);
         // Tagged now, from what's stored (a few ms), so the tags are there
         // when its files are.
@@ -3738,13 +3874,15 @@ impl Core {
             f.sha256.as_ref().is_some_and(|h| elsewhere.contains(h))
                 || (crate::external::detect(&f.url).is_some() && elsewhere.contains(&f.url))
         };
+        let local =
+            self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
+        let has_external = post.files.iter().any(|f| crate::external::detect(&f.url).is_some());
         let wanted = post
             .files
             .iter()
-            .filter(|f| !skip.iter().any(|x| x.url == f.url) && !on_other_site(f))
-            .count() as i64;
-        let local =
-            self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
+            .filter(|f| !on_other_site(f) && (!skip.iter().any(|x| x.url == f.url)
+                || (has_external && Self::file_in_library(&local, f))))
+            .count() as i64 + external.missing as i64;
         let tx = conn.transaction()?;
         let mut added = 0;
         {
@@ -3768,6 +3906,16 @@ impl Core {
                 "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0, error = NULL,
                    priority = MAX(priority, ?2), updated_at = ?3
                  WHERE dest = ?1 AND status IN ('failed', 'paused', 'done')",
+            )?;
+            let mut old_external = tx.prepare_cached(
+                "SELECT url FROM downloads WHERE dest = ?1 AND site = ?2 AND service = ?3
+                    AND creator_id = ?4 AND post_id = ?5 AND status = 'failed'
+                    AND revision IS NULL AND quality IS NULL",
+            )?;
+            let mut refresh_external = tx.prepare_cached(
+                "UPDATE downloads SET url = ?2, name = ?3, sha256 = ?4, total_bytes = ?5,
+                    md5 = ?6, uploaded = ?7, fallbacks = ?8, done_bytes = 0
+                 WHERE dest = ?1",
             )?;
             let count = post.files.len();
             for (idx, f) in post.files.iter().enumerate() {
@@ -3811,6 +3959,25 @@ impl Core {
                 if inserted > 0 {
                     added += 1;
                 } else {
+                    if crate::external::detect(&f.url).is_some() {
+                        let old: Option<String> = old_external.query_row(
+                            params![dest_s, post.site.as_str(), post.service, post.creator_id, post.id],
+                            |r| r.get(0),
+                        ).optional()?;
+                        if old.is_some_and(|url| url != f.url && crate::external::detect(&url).is_some()) {
+                            // A new share may hold different bytes. Do not append
+                            // them to a partial transfer from the old link.
+                            match std::fs::remove_file(crate::download::part_path(&dest)) {
+                                Ok(()) => {}
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                                Err(e) => return Err(e.into()),
+                            }
+                            refresh_external.execute(params![
+                                dest_s, f.url, f.name, f.sha256, f.size, f.md5, f.uploaded,
+                                (!f.alternates.is_empty()).then(|| serde_json::to_string(&f.alternates).unwrap_or_default()),
+                            ])?;
+                        }
+                    }
                     added += requeue.execute(params![dest_s, priority, now()])?;
                 }
             }
@@ -3829,9 +3996,10 @@ impl Core {
             self.mirrors
                 .want(post.site, &post.service, &post.creator_id, &post.id);
         }
-        // A better version with nothing to download after all: its lower
-        // versions were left out for it.
-        if post.files.is_empty() && post.is_detail && only.is_none() {
+        // The higher version may have a working thumbnail but a broken
+        // full file link. Resolve a lower version without changing the
+        // higher post's files, count or retry eligibility.
+        if only.is_none() && (external.unavailable || (post.files.is_empty() && post.is_detail)) {
             added += self.queue_version_backup(
                 post.site.as_str(),
                 &post.service,
@@ -4550,6 +4718,7 @@ impl Core {
                     // Some sites only give real file links in the post detail.
                     let detail;
                     // DM lists have no dates, so DMs get their detail too.
+                    let has_external = !Self::required_external_links(p, &me.settings()).is_empty();
                     let p = if (site.downloads_need_detail() || is_dm_id(&p.id)) && !p.is_detail {
                         if i % 10 == 0 {
                             me.emit_job(
@@ -4563,6 +4732,9 @@ impl Core {
                             .post(site, &service, &creator_id, &p.id)
                             .await
                             .unwrap_or_else(|_| p.clone());
+                        &detail
+                    } else if has_external {
+                        detail = me.finish_post(p.clone()).await?;
                         &detail
                     } else {
                         p

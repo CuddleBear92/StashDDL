@@ -1799,6 +1799,8 @@ export const api = {
   versionPreview: (r: Ref, rule: VersionRule) => invoke<VersionPreview>("version_preview", { ...r, rule }),
   deleteLowerVersions: (r: Ref) => invoke<VersionResult>("delete_lower_versions", r),
   lowerVersions: (r: Ref, postIds: string[]) => invoke<LowerVersion[]>("lower_versions", { ...r, postIds }),
+  versionPlaybackFallback: (r: Ref, postId: string) =>
+    invoke<{ site: SiteId; service: string; creatorId: string; postId: string; title: string } | null>("version_playback_fallback", { ...r, postId }),
   versionSuggestion: (r: Ref) => invoke<VersionSuggestion | null>("version_suggestion", r),
   versionCandidates: (r: Ref) => invoke<VersionSuggestion[]>("version_candidates", r),
   versionSuggestions: () => invoke<VersionSuggestion[]>("version_suggestions"),

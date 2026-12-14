@@ -397,6 +397,7 @@ pub fn run() {
             commands::cancel_library_check,
             commands::version_suggestion,
             commands::lower_versions,
+            commands::version_playback_fallback,
             commands::version_candidates,
             commands::version_suggestions,
             commands::check_version_suggestions,

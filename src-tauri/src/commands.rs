@@ -414,6 +414,21 @@ pub async fn lower_versions(
 }
 
 #[tauri::command]
+pub async fn version_playback_fallback(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<Option<crate::versions::PlaybackFallback>> {
+    let s = site(&site_id)?;
+    blocking(core, move |c| {
+        c.version_playback_fallback(s, &service, &creator_id, &post_id)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn version_suggestion(
     core: S<'_>,
     site_id: String,

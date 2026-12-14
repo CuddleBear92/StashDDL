@@ -659,6 +659,7 @@ fn presets() -> Vec<VersionRule> {
 
 /// The best usable version better than `rank` among `near`: (id, title).
 fn better_among(
+    core: &Core,
     m: &Matcher,
     id: &str,
     rank: usize,
@@ -670,7 +671,7 @@ fn better_among(
         .filter(|q| q.id != id)
         .filter_map(|q| {
             let (r, b) = m.classify(&q.id, &q.title)?;
-            (r < rank && same_base(&b, base) && Core::usable(q, failed)).then_some((r, q))
+            (r < rank && same_base(&b, base) && core.usable(q, failed)).then_some((r, q))
         })
         .min_by_key(|(r, _)| *r)
         .map(|(_, q)| (q.id.clone(), crate::paths::post_title(q)))
@@ -685,6 +686,16 @@ pub struct LowerVersion {
     pub post_id: String,
     pub better_id: String,
     pub better_title: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackFallback {
+    pub site: SiteId,
+    pub service: String,
+    pub creator_id: String,
+    pub post_id: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -951,13 +962,19 @@ impl Core {
     fn failed_posts(&self, group: &[(SiteId, String)], service: &str) -> Result<HashSet<String>> {
         let conn = self.db.conn()?;
         let mut st = conn.prepare_cached(
-            "SELECT DISTINCT post_id FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
-               AND status = 'failed'",
+            "SELECT DISTINCT post_id, url FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+               AND status = 'failed' AND revision IS NULL AND quality IS NULL",
         )?;
+        let disabled = self.settings().disabled_sources;
         let mut out = HashSet::new();
         for (s, id) in group {
-            for p in st.query_map(params![s.as_str(), service, id], |r| r.get::<_, String>(0))? {
-                out.insert(p?);
+            for row in st.query_map(params![s.as_str(), service, id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (post_id, url) = row?;
+                if !disabled.contains(&crate::sources::source_of(&url, s.as_str())) {
+                    out.insert(post_id);
+                }
             }
         }
         Ok(out)
@@ -966,12 +983,23 @@ impl Core {
     /// Whether a better version can stand in: it has something to download
     /// (or may have: a site's list can leave files out that the post's own
     /// page has) and none of its files failed for good.
-    fn usable(p: &Post, failed: &HashSet<String>) -> bool {
-        let something = !p.files.is_empty()
-            || !crate::external::post_links(p).is_empty()
-            || p.unlisted_files > 0
-            || !p.is_detail;
-        something && !failed.contains(&p.id)
+    fn usable(&self, p: &Post, failed: &HashSet<String>) -> bool {
+        let links = crate::external::post_links(p);
+        let something =
+            !p.files.is_empty() || !links.is_empty() || p.unlisted_files > 0 || !p.is_detail;
+        something
+            && (links.is_empty() || !self.external_share_unavailable(p))
+            && (!failed.contains(&p.id)
+                || self
+                    .library_says_complete(p.site, &p.service, &p.creator_id, &p.id)
+                    .unwrap_or(false))
+    }
+
+    fn external_share_unavailable(&self, post: &Post) -> bool {
+        self.db.conn().ok().is_some_and(|conn| {
+            Self::external_attachments_on(&conn, post, &self.settings())
+                .is_ok_and(|out| out.unavailable)
+        })
     }
 
     /// The better version of `post` that is downloaded instead, if the
@@ -1001,7 +1029,7 @@ impl Core {
             )
             .ok()?;
         let failed = self.failed_posts(&group, &post.service).ok()?;
-        better_among(&m, &post.id, rank, &base, &near, &failed)
+        better_among(self, &m, &post.id, rank, &base, &near, &failed)
     }
 
     /// Which of these posts (ids of the creator on `site`) are lower
@@ -1066,7 +1094,7 @@ impl Core {
                     .filter(|q| (q.published - published).abs() <= m.window)
                     .cloned()
                     .collect();
-                let (better_id, better_title) = better_among(&m, id, rank, &base, &close, &failed)?;
+                let (better_id, better_title) = better_among(self, &m, id, rank, &base, &close, &failed)?;
                 Some(LowerVersion {
                     post_id: id.clone(),
                     better_id,
@@ -1131,7 +1159,7 @@ impl Core {
         let skipped = |i: usize| {
             lower
                 .get(&i)
-                .is_some_and(|b| b.iter().any(|&j| Self::usable(&uniq[j], &failed)))
+                .is_some_and(|b| b.iter().any(|&j| self.usable(&uniq[j], &failed)))
         };
         let disk = self.on_disk_by_post(&group, service)?;
         let groups = version_groups(&m, &items);
@@ -1356,6 +1384,65 @@ impl Core {
         Ok(out)
     }
 
+    /// Offer the best usable lower tier when an original download or
+    /// external listing has failed. This doesn't leave the higher post or
+    /// mistake loading just its preview for a complete original.
+    pub fn version_playback_fallback(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+    ) -> Result<Option<PlaybackFallback>> {
+        let Some(rule) = self.version_rule(site, service, creator_id)? else {
+            return Ok(None);
+        };
+        let Some(post) = self.cached_post(site, service, creator_id, post_id)? else {
+            return Ok(None);
+        };
+        let group = self.creator_group(site, service, creator_id)?;
+        let failed = self.failed_posts(&group, service)?;
+        let unavailable = self.external_share_unavailable(&post);
+        if !unavailable
+            && (!failed.contains(post_id)
+                || self.library_says_complete(site, service, creator_id, post_id)?)
+        {
+            return Ok(None);
+        }
+        let window = rule.window_hours.max(1) * 3600;
+        let range = (post.published - window, post.published + window);
+        let m = self.matcher(&rule, &group, service, Some(range))?;
+        let Some((rank, base)) = m.classify(&post.id, &post.title) else {
+            return Ok(None);
+        };
+        let near = self.group_posts_between(&group, service, range.0, range.1)?;
+        // A complete copy from another mirror is already a full original.
+        if near.iter().any(|p| {
+            p.id == post.id
+                && p.site != site
+                && self
+                    .library_says_complete(p.site, &p.service, &p.creator_id, &p.id)
+                    .unwrap_or(false)
+        }) {
+            return Ok(None);
+        }
+        let best = near
+            .iter()
+            .filter_map(|p| {
+                let (r, b) = m.classify(&p.id, &p.title)?;
+                (r > rank && p.id != post.id && same_base(&b, &base) && self.usable(p, &failed))
+                    .then_some((r, p.site != site, p))
+            })
+            .min_by_key(|(r, mirror, _)| (*r, *mirror));
+        Ok(best.map(|(_, _, p)| PlaybackFallback {
+            site: p.site,
+            service: p.service.clone(),
+            creator_id: p.creator_id.clone(),
+            post_id: p.id.clone(),
+            title: crate::paths::post_title(p),
+        }))
+    }
+
     /// A file of `post_id` failed for good: queue the lower versions that
     /// were left out because of it.
     pub fn queue_version_backup(
@@ -1451,7 +1538,7 @@ impl Core {
             .iter()
             .filter(|(_, better)| {
                 better.iter().any(|&j| {
-                    Self::usable(&uniq[j], &failed) && disk.get(&uniq[j].id).is_some_and(|d| d.0 > 0)
+                    self.usable(&uniq[j], &failed) && disk.get(&uniq[j].id).is_some_and(|d| d.0 > 0)
                 })
             })
             .map(|(&i, _)| items[i].id.clone())
@@ -2270,6 +2357,99 @@ mod tests {
             .is_none());
         let checked = core.check_version_suggestions().unwrap();
         assert_eq!(checked.found, 0);
+
+        // A post has a preview but its external original can't be listed.
+        // No failed download row exists for the original yet.
+        let mut high = post("197366", "h", "Stars at night (HD)", 1000);
+        high.is_detail = true;
+        let dead = "https://mega.nz/file/ABCDEFGH#preview-test-key";
+        high.text = dead.into();
+        high.files[0].url = "https://example.com/stars-preview.gif".into();
+        high.files[0].name = "stars-preview.gif".into();
+        high.files[0].kind = MediaKind::Image;
+        let low = post("197366", "l", "Stars at night (SD)", 1000);
+        core.store_post_data(&high).unwrap();
+        core.store_post_data(&low).unwrap();
+        // Before the app has tried it, consider the original pending, not dead.
+        assert!(core.better_version(&low).is_some());
+        db.conn().unwrap().execute(
+            "INSERT INTO external_links (link, error, fetched_at) VALUES (?1, 'file removed', 1)",
+            [dead],
+        ).unwrap();
+        assert!(core.better_version(&low).is_none());
+        assert_eq!(
+            core.version_playback_fallback(SiteId::Cumst, "patreon", "197366", "h")
+                .unwrap()
+                .unwrap()
+                .post_id,
+            "l"
+        );
+        assert_eq!(core.enqueue_post(&high, "Creator", 0).unwrap(), 2);
+        assert!(urls().contains(&low.files[0].url));
+
+        // The local GIF is not enough to mark the original complete. A
+        // known alternate of a working attachment is not another missing file.
+        let saved = |p: &Post, label: &str| {
+            let dest = tmp.join(label);
+            std::fs::write(&dest, b"local fixture").unwrap();
+            db.conn().unwrap().execute(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, completed_at)
+                 VALUES ('cumst', 'patreon', '197366', ?1, ?2, ?3, ?4, 0)",
+                params![p.id, p.files[0].url, dest.to_string_lossy(), p.files[0].name],
+            ).unwrap();
+            dest
+        };
+        saved(&high, "saved-preview.gif");
+        let low_dest = saved(&low, "saved-lower.mp4");
+        assert!(!core.post_complete(&high).unwrap());
+        let st = &core
+            .post_download_states(SiteId::Cumst, "patreon", "197366", &["h".into()])
+            .unwrap()[0];
+        assert_eq!((st.state, st.done, st.total), ("partial", 1, 2));
+        assert_eq!(core.enqueue_post(&high, "Creator", 0).unwrap(), 0);
+        let mut known_mirror = high.clone();
+        known_mirror.files[0]
+            .alternates
+            .push(crate::sites::Alternate {
+                url: dead.into(),
+                label: "Mirror".into(),
+                size: None,
+            });
+        assert!(core.post_complete(&known_mirror).unwrap());
+
+        // A rescrape replaces a failed original URL with one that still
+        // maps to the same output name. Retry the new source, never append
+        // the old source's partial bytes or replace the usable lower copy.
+        let mut original = high.files[0].clone();
+        original.url = dead.into();
+        original.name = "original.mp4".into();
+        original.kind = MediaKind::Video;
+        high.files.push(original);
+        core.enqueue_post(&high, "Creator", 0).unwrap();
+        let dest: String = db.conn().unwrap().query_row(
+            "UPDATE downloads SET status = 'failed' WHERE post_id = 'h' AND url = ?1 RETURNING dest",
+            [dead], |r| r.get(0),
+        ).unwrap();
+        let part = crate::download::part_path(std::path::Path::new(&dest));
+        std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+        std::fs::write(&part, b"old partial").unwrap();
+        let recovered = "https://mega.nz/file/IJKLMNOP#new-share-test-key";
+        high.text = recovered.into();
+        high.files[1].url = recovered.into();
+        assert_eq!(core.enqueue_post(&high, "Creator", 0).unwrap(), 1);
+        assert!(urls().contains(&recovered.to_string()));
+        assert!(!part.exists());
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE library_posts SET file_count = 1 WHERE post_id = 'h'",
+                [],
+            )
+            .unwrap();
+        assert!(!core
+            .library_says_complete(SiteId::Cumst, "patreon", "197366", "h")
+            .unwrap());
+        assert_eq!(std::fs::read(low_dest).unwrap(), b"local fixture");
         drop(core);
         let _ = std::fs::remove_dir_all(&tmp);
     }
