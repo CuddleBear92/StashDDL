@@ -158,7 +158,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .creator-card-text { min-width: 0; padding-top: 28px; }
 .creator-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.post-card { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.post-card { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; cursor: pointer; }
 .post-card:hover { border-color: var(--accent); }
 .post-cover { display: block; position: relative; aspect-ratio: 4 / 5; }
 .post-cover .thumb { position: absolute; inset: 0; }

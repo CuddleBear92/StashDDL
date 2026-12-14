@@ -1,4 +1,4 @@
-import { ShareDrag } from "./ShareDrag";
+import { ShareCard } from "./ShareDrag";
 import type React from "react";
 import { BooruError } from "./BooruError";
 import { TagInput } from "./TagInput";
@@ -863,17 +863,22 @@ export function BooruLibraryCard({
   }
   const kind = b.name ? kindFromName(b.name) : "image";
   const creatorPath = `/c/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}`;
+  const creator = showCreator && post.service !== "booru" ? post.creatorName : null;
+  const openFile = () => b.libraryId != null && (onView ? onView() : setViewing(true));
   return (
-    <div className="post-card booru-card downloaded" onContextMenu={(e) => {
-      e.preventDefault();
-      const rect = e.currentTarget.getBoundingClientRect();
-      setMenu({ x: e.clientX || rect.left, y: e.clientY || rect.top });
-    }}>
+    <ShareCard className="post-card booru-card downloaded" items={[{ id: b.libraryId, size: lp.bytes, page: b.url }]}
+      onClick={openFile}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        const rect = e.currentTarget.getBoundingClientRect();
+        setMenu({ x: e.clientX || rect.left, y: e.clientY || rect.top });
+      }}
+    >
       <button
         type="button"
         className="post-cover"
         title={post.tags.slice(0, 30).join(", ")}
-        onClick={() => b.libraryId != null && (onView ? onView() : setViewing(true))}
+        aria-label={b.name ? `Open ${b.name}` : "Open saved file"}
       >
         {b.libraryId != null && kind === "video" ? (
           <VideoStill className="booru-card-video" src={localSrc(b.libraryId)} libraryId={b.libraryId} />
@@ -886,24 +891,11 @@ export function BooruLibraryCard({
           {kind === "video" && <span className="badge">▶ Video</span>}
         </span>
       </button>
-      <div className="post-meta">
-        {b.sitePost ? (
-          <Link to={sitePostPath(b.sitePost)} className="post-title" title={`${post.title} (the site's post with this file)`}>
-            {post.title}
-          </Link>
-        ) : (
-          <span className="post-title">{b.name || "Booru file"}</span>
-        )}
-        <div className="muted small row gap">
-          <ShareDrag compact items={[{ id: b.libraryId, size: lp.bytes, page: b.url }]} />
-          {showCreator && post.service !== "booru" && post.creatorName && <Link to={creatorPath}>{post.creatorName}</Link>}
-          {b.sitePost && post.service !== "booru" && (
-            <Link to={`${creatorPath}?booru=${b.booru}`} title={`The creator's ${label(b.booru)} posts`}>
-              Booru posts
-            </Link>
-          )}
+      {creator && (
+        <div className="post-meta muted small">
+          <Link to={creatorPath}>{creator}</Link>
         </div>
-      </div>
+      )}
       {menu && createPortal(
         <div
           className="context-menu booru-file-links"
@@ -931,7 +923,7 @@ export function BooruLibraryCard({
           onClose={() => setViewing(false)}
         />
       )}
-    </div>
+    </ShareCard>
   );
 }
 
@@ -1527,8 +1519,17 @@ export function BooruPostGrid({
           const video = p.fileType?.startsWith("video/") || (!!p.fileUrl && kindFromName(fileName(p.fileUrl)) === "video");
           const localVideoId = video ? p.libraryId ?? undefined : undefined;
           return (
-            <div
+            <ShareCard
               key={keyOf(p)}
+              items={p.blocked || p.tagBlocked ? [] : [{ id: p.libraryId, url: p.fileUrl, page: p.url }]}
+              onClick={(e) => {
+                if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                  e.preventDefault();
+                  pick(e, i);
+                } else if (selected.size) pick(e, i);
+                else if (at >= 0) setViewing(at);
+                else void openUrl(p.url);
+              }}
               className={`post-card booru-card${p.downloaded ? " downloaded" : ""}${p.blocked || p.tagBlocked ? " blocked" : ""}${!p.fileUrl && (p.hidden === "deleted" || p.hidden === "banned") ? " gone" : ""}${!p.fileUrl && p.hidden === "pending" ? " pending" : ""}${selected.has(keyOf(p)) ? " selected" : ""}`}
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -1540,14 +1541,6 @@ export function BooruPostGrid({
                 type="button"
                 className="post-cover"
                 title={at >= 0 || (!p.hidden && (PAGE_FILE_BOORUS.has(p.booru) || !!p.fileType)) ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
-                onClick={(e) => {
-                  if (e.ctrlKey || e.metaKey || e.shiftKey) {
-                    e.preventDefault();
-                    pick(e, i);
-                  } else if (selected.size) pick(e, i);
-                  else if (at >= 0) setViewing(at);
-                  else void openUrl(p.url);
-                }}
               >
                 {p.libraryId != null && !video ? (
                   // Downloaded: the file itself, from disk.
@@ -1609,7 +1602,6 @@ export function BooruPostGrid({
                   </Link>
                 )}
                 <span className="booru-card-actions">
-                  {!p.blocked && !p.tagBlocked && <ShareDrag compact items={[{ id: p.libraryId, url: p.fileUrl, page: p.url }]} />}
                   {canQueueBooru(p) && (
                     <button
                       className="btn ghost small"
@@ -1628,7 +1620,7 @@ export function BooruPostGrid({
                   </button>
                 </span>
               </div>
-            </div>
+            </ShareCard>
           );
         })}
       </div>
