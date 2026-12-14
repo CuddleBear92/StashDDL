@@ -13,6 +13,11 @@ static LABEL: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+// Explicit month labels sometimes omit both the colon and the word "is".
+static MONTHLY_CODE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)^password\s+for\s+this\s+month\b\s*(?:is\b\s*)?(?:[:：=–—-]\s*)?["'“‘]?([0-9]{4,12})["'”’]?[.!]?$"#).unwrap()
+});
+
 /// Words that follow "password" in prose rather than a password itself.
 const NOT_PASSWORDS: &[&str] = &[
     "is",
@@ -189,6 +194,13 @@ pub fn find(html: Option<&str>, text: &str, file_names: &[String]) -> Vec<String
     let lines: Vec<&str> = body.lines().map(str::trim).collect();
     let mut out: Vec<String> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
+        if let Some(c) = MONTHLY_CODE.captures(line) {
+            let code = c[1].to_string();
+            if !out.contains(&code) {
+                out.push(code);
+            }
+            continue;
+        }
         let Some(c) = LABEL.captures(line) else {
             continue;
         };
@@ -276,6 +288,16 @@ mod tests {
             find(None, "RAR Password = 【secretkey】", &[]),
             vec!["secretkey"]
         );
+    }
+
+    #[test]
+    fn numeric_monthly_password_without_separator() {
+        assert_eq!(find(None, "Password for this month 0427", &[]), vec!["0427"]);
+        assert_eq!(
+            find(Some("<p><strong>Password for this month</strong> is: 0427.</p>"), "", &[]),
+            vec!["0427"]
+        );
+        assert!(find(None, "Password for this month will be sent on 0427", &[]).is_empty());
     }
 
     #[test]

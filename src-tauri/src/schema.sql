@@ -439,6 +439,11 @@ CREATE TABLE IF NOT EXISTS hydrus_sync (
     PRIMARY KEY (client_id, library_id)
 );
 
+-- Library cards read the latest note across clients. Index notes only,
+-- without duplicating the ordinary successful sync rows.
+CREATE INDEX IF NOT EXISTS hydrus_sync_library_notes ON hydrus_sync (library_id, updated_at DESC)
+WHERE error IS NOT NULL;
+
 -- Hydrus Network: tags of the kinds that can be taken back (tag rules,
 -- post tags) as last sent for a library file, {service key: [tag]}.
 CREATE TABLE IF NOT EXISTS hydrus_sent_tags (
@@ -681,6 +686,17 @@ CREATE TABLE IF NOT EXISTS booru_fill (
     PRIMARY KEY (booru, search)
 ) WITHOUT ROWID;
 -- The posts a creator's booru search finds (as listed so far).
+-- Result and next attempt for an exact-byte background verification.
+CREATE TABLE IF NOT EXISTS booru_hash_checks (
+    md5     TEXT NOT NULL,
+    booru   TEXT NOT NULL,
+    post_id TEXT NOT NULL,
+    next_at INTEGER NOT NULL,
+    matched INTEGER NOT NULL,
+    sha256  TEXT,
+    PRIMARY KEY (md5, booru, post_id)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS booru_creator_posts (
     service    TEXT NOT NULL,
     creator_id TEXT NOT NULL,

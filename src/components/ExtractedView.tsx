@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { extractedSrc, formatBytes, kindFromName } from "../lib/media";
 import { FileIcon } from "./FileIcon";
+import { VideoStill } from "./VideoStill";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 
 const byPath = (a: { relPath: string }, b: { relPath: string }) =>
@@ -69,7 +70,7 @@ export function ExtractedView({ archiveId, name, onClose }: { archiveId: number;
                   {kind === "image" ? (
                     <img src={src} alt="" loading="lazy" draggable={false} onLoad={(e) => e.currentTarget.classList.add("loaded")} />
                   ) : kind === "video" ? (
-                    <video src={`${src}#t=1`} preload="metadata" muted playsInline />
+                    <VideoStill src={src} />
                   ) : (
                     <FileIcon name={f.name} kind={kind} />
                   )}

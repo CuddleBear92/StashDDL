@@ -30,6 +30,7 @@ pub enum Host {
     Dropbox,
     Redgifs,
     Gofile,
+    Filen,
     Mediafire,
     Bunkr,
     Krakenfiles,
@@ -50,7 +51,7 @@ pub enum Host {
 }
 
 impl Host {
-    pub const ALL: [Host; 18] = [
+    pub const ALL: [Host; 19] = [
         Host::Mega,
         Host::GoogleDrive,
         Host::Pixeldrain,
@@ -58,6 +59,7 @@ impl Host {
         Host::Catbox,
         Host::Redgifs,
         Host::Gofile,
+        Host::Filen,
         Host::Mediafire,
         Host::Bunkr,
         Host::Krakenfiles,
@@ -81,6 +83,7 @@ impl Host {
             Host::Dropbox => "dropbox",
             Host::Redgifs => "redgifs",
             Host::Gofile => "gofile",
+            Host::Filen => "filen",
             Host::Mediafire => "mediafire",
             Host::Bunkr => "bunkr",
             Host::Krakenfiles => "krakenfiles",
@@ -104,6 +107,7 @@ impl Host {
             Host::Dropbox => "Dropbox",
             Host::Redgifs => "RedGifs",
             Host::Gofile => "Gofile",
+            Host::Filen => "Filen",
             Host::Mediafire => "MediaFire",
             Host::Bunkr => "Bunkr",
             Host::Krakenfiles => "KrakenFiles",
@@ -138,6 +142,7 @@ impl Host {
             Host::Pixeldrain => 2,
             Host::Dropbox => 3,
             Host::Gofile => 4,
+            Host::Filen => 13,
             Host::OneDrive => 5,
             Host::CatboxCloud => 6,
             Host::Mediafire => 6,
@@ -221,6 +226,7 @@ pub fn detect(url: &str) -> Option<Host> {
             Some(Host::Redgifs)
         }
         "gofile.io" => Some(Host::Gofile),
+        "filen.io" | "app.filen.io" | "drive.filen.io" => Some(Host::Filen),
         "mediafire.com" => Some(Host::Mediafire),
         "krakenfiles.com" => Some(Host::Krakenfiles),
         "workupload.com" | "en.workupload.com" => Some(Host::Workupload),
@@ -250,10 +256,14 @@ pub fn canonical(url: &str) -> Option<String> {
     let url = html_unescape(url.trim().trim_end_matches(['.', ',', ')', ']']));
     match detect(&url)? {
         Host::Mega => {
-            let url = url
-                .replace("mega.co.nz", "mega.nz")
-                .replace("://www.", "://");
-            let after = url.split_once("mega.nz/")?.1;
+            let after = url.split_once("://")?.1.split_once('/')?.1;
+            if after.starts_with("#P!") {
+                let (payload, child) = mega_protected_parts(after)?;
+                return Some(match child {
+                    Some(child) => format!("{MEGA_PROTECTED}{payload}/file/{child}"),
+                    None => format!("{MEGA_PROTECTED}{payload}"),
+                });
+            }
             // Legacy forms: #!handle!key and #F!handle!key
             if let Some(rest) = after
                 .strip_prefix("#F!")
@@ -273,17 +283,9 @@ pub fn canonical(url: &str) -> Option<String> {
             Some(format!("https://mega.nz/{after}"))
         }
         Host::GoogleDrive => {
-            static FILE: LazyLock<Regex> =
-                LazyLock::new(|| Regex::new(r"/file/d/([\w-]{10,})").unwrap());
-            static FOLDER: LazyLock<Regex> =
-                LazyLock::new(|| Regex::new(r"/folders/([\w-]{10,})").unwrap());
-            static ID: LazyLock<Regex> =
-                LazyLock::new(|| Regex::new(r"[?&]id=([\w-]{10,})").unwrap());
-            if let Some(c) = FOLDER.captures(&url) {
-                return Some(format!("https://drive.google.com/drive/folders/{}", &c[1]));
-            }
-            let id = FILE.captures(&url).or_else(|| ID.captures(&url))?;
-            Some(format!("https://drive.google.com/file/d/{}", &id[1]))
+            let (folder, id, key) = gdrive_parts(&url)?;
+            let path = if folder { "drive/folders" } else { "file/d" };
+            Some(gdrive_with_key(&format!("https://drive.google.com/{path}/{id}"), key.as_deref()))
         }
         Host::Catbox => {
             let name = url.split('/').nth(3)?.split(['?', '#']).next()?;
@@ -310,6 +312,7 @@ pub fn canonical(url: &str) -> Option<String> {
             Some(base.to_string())
         }
         Host::Redgifs => Some(format!("{REDGIFS_WATCH}{}", redgifs_id(&url)?)),
+        Host::Filen => crate::filen::canonical(&url),
         Host::Gofile => {
             let (id, file) = gofile_parts(&url)?;
             Some(match file {
@@ -487,10 +490,23 @@ pub(crate) fn html_unescape(s: &str) -> String {
         .replace("&#x3D;", "=")
 }
 
-/// The files behind a link (several for folder links).
-/// `passwords` are the post's, tried on a passworded link (Gofile).
+#[derive(Clone, Copy)]
+pub enum ListingProgress {
+    TryingPassword,
+    Listing(usize),
+}
+
+#[cfg(test)]
 pub async fn list(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
-    guarded(list_inner(http, link, passwords)).await
+    list_with_progress(http, link, passwords, &|_| {}).await
+}
+
+/// The files behind a link, with optional UI updates for slow host listings.
+pub async fn list_with_progress(
+    http: &Http, link: &str, passwords: &[String],
+    progress: &(dyn Fn(ListingProgress) + Sync),
+) -> Result<Vec<ExtFile>> {
+    guarded(list_inner(http, link, passwords, progress)).await
 }
 
 /// Runs a host lookup so that a panic in a host's client (the MEGA crate
@@ -512,14 +528,20 @@ async fn guarded<T>(fut: impl std::future::Future<Output = Result<T>>) -> Result
     }
 }
 
-async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
+async fn list_inner(
+    http: &Http, link: &str, passwords: &[String],
+    progress: &(dyn Fn(ListingProgress) + Sync),
+) -> Result<Vec<ExtFile>> {
     let host = detect(link).ok_or_else(|| Error::other("not a supported file host"))?;
     let files = match host {
-        Host::Mega => mega_list(http, link).await?,
-        Host::GoogleDrive if link.contains("/folders/") => gdrive_folder(http, link, 0).await?,
+        Host::Mega => mega_list(http, link, passwords, progress).await?,
+        Host::GoogleDrive if gdrive_parts(link).is_some_and(|(folder, _, _)| folder) => {
+            gdrive_folder(http, link, 0).await?
+        }
         Host::Pixeldrain if link.contains("/l/") => pixeldrain_list(http, link).await?,
         Host::Pixeldrain => vec![pixeldrain_file(http, link).await?],
-        Host::Gofile => gofile_list(http, link, passwords).await?,
+        Host::Filen => crate::filen::list(http, link).await?,
+        Host::Gofile => gofile_list(http, link, passwords, progress).await?,
         h @ (Host::Mediafire
         | Host::Bunkr
         | Host::Krakenfiles
@@ -730,8 +752,8 @@ pub async fn redgifs_picture(http: &Http, link: &str) -> Result<Option<Vec<u8>>>
 
 const GOFILE_PAGE: &str = "https://gofile.io/d/";
 const GOFILE_API: &str = "https://api.gofile.io";
-/// The language sent to Gofile; it's part of the website token.
-const GOFILE_LANG: &str = "en-US";
+pub const GOFILE: &str = "gofile";
+const GOFILE_PREMIUM: &str = "Gofile requires a Premium API token for in-app downloads. Add it in Accounts, or open the original link in your browser.";
 
 /// The content id of a Gofile link (`gofile.io/d/{id}`), and the file in
 /// it when the link names one (`#{file id}`, as files are listed here).
@@ -743,17 +765,11 @@ fn gofile_parts(url: &str) -> Option<(String, Option<String>)> {
     Some((c[1].to_string(), c.get(2).map(|m| m.as_str().to_string())))
 }
 
-/// A guest account's token. Gofile only lists folders for an account, and
-/// its file servers want the same account's cookie. Kept across restarts:
-/// Gofile blocks addresses that make many accounts.
-static GOFILE_TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-/// When the last guest account was made (new ones at most every 10 minutes).
-static GOFILE_ACCOUNT_AT: AtomicI64 = AtomicI64::new(0);
-
 /// Gofile's API is called one request at a time, a couple of seconds apart,
 /// and not at all for a while after it asks to slow down (it blocks
 /// addresses that keep going, for the browser too).
-static GOFILE_GATE: tokio::sync::Mutex<Option<std::time::Instant>> = tokio::sync::Mutex::const_new(None);
+static GOFILE_GATE: tokio::sync::Mutex<Option<std::time::Instant>> =
+    tokio::sync::Mutex::const_new(None);
 const GOFILE_SPACING: std::time::Duration = std::time::Duration::from_millis(2000);
 /// Until when (unix time) Gofile isn't asked anything; and how long the
 /// last such pause was, doubled each time it asks again.
@@ -762,6 +778,7 @@ static GOFILE_COOLDOWN_LEN: AtomicI64 = AtomicI64::new(0);
 
 /// Wait for a turn to call Gofile's API; held until the guard drops.
 async fn gofile_turn() -> Result<tokio::sync::MutexGuard<'static, Option<std::time::Instant>>> {
+    let mut g = GOFILE_GATE.lock().await;
     let until = GOFILE_COOLDOWN_UNTIL.load(Ordering::Relaxed);
     let now = crate::db::now();
     if until > now {
@@ -770,7 +787,6 @@ async fn gofile_turn() -> Result<tokio::sync::MutexGuard<'static, Option<std::ti
             "Gofile asked StashDDL to slow down; it's left alone for a while",
         ));
     }
-    let mut g = GOFILE_GATE.lock().await;
     if let Some(t) = *g {
         let left = GOFILE_SPACING.saturating_sub(t.elapsed());
         if !left.is_zero() {
@@ -783,155 +799,133 @@ async fn gofile_turn() -> Result<tokio::sync::MutexGuard<'static, Option<std::ti
 
 /// Gofile asked to slow down: leave it alone for 15 minutes, then 30, 60,
 /// up to 4 hours while it keeps asking.
-fn gofile_back_off() -> Error {
-    let len = (GOFILE_COOLDOWN_LEN.load(Ordering::Relaxed) * 2).clamp(900, 4 * 3600);
+fn gofile_back_off(retry_after: Option<u64>) -> Error {
+    let len = GOFILE_COOLDOWN_LEN
+        .load(Ordering::Relaxed)
+        .saturating_mul(2)
+        .clamp(900, 4 * 3600);
+    let len = len.max(retry_after.unwrap_or(0).min(i64::MAX as u64) as i64);
     GOFILE_COOLDOWN_LEN.store(len, Ordering::Relaxed);
-    GOFILE_COOLDOWN_UNTIL.store(crate::db::now() + len, Ordering::Relaxed);
-    log::warn!("Gofile is limiting requests; pausing Gofile for {} minutes", len / 60);
-    gofile_err("error-rateLimit")
+    GOFILE_COOLDOWN_UNTIL.store(crate::db::now().saturating_add(len), Ordering::Relaxed);
+    Error::source_limit(Some(len as u64), "Gofile asked StashDDL to slow down")
 }
 
-fn gofile_ok() {
-    GOFILE_COOLDOWN_LEN.store(0, Ordering::Relaxed);
-}
-
-async fn gofile_token(http: &Http, fresh: bool) -> Result<String> {
-    if !fresh {
-        if let Some(t) = GOFILE_TOKEN.lock().unwrap().clone() {
-            return Ok(t);
-        }
-        if let Some(t) = http.stored("gofile_token").filter(|t| !t.is_empty()) {
-            *GOFILE_TOKEN.lock().unwrap() = Some(t.clone());
-            return Ok(t);
-        }
-    }
-    let last = GOFILE_ACCOUNT_AT.load(Ordering::Relaxed);
-    if fresh && crate::db::now() - last < 600 {
-        return Err(Error::source_limit(Some(600), "Gofile turned down its guest account; trying again later"));
-    }
+async fn gofile_api(
+    http: &Http,
+    path: &str,
+    token: &str,
+    query: &[(&str, String)],
+) -> Result<Value> {
     let _turn = gofile_turn().await?;
-    GOFILE_ACCOUNT_AT.store(crate::db::now(), Ordering::Relaxed);
     let resp = http
         .client()
-        .post(format!("{GOFILE_API}/accounts"))
-        .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
+        .get(format!("{GOFILE_API}/{path}"))
+        .query(query)
+        .bearer_auth(token)
         .send()
-        .await?;
-    if resp.status().as_u16() == 429 {
-        return Err(gofile_back_off());
+        .await
+        .map_err(reqwest::Error::without_url)?;
+    let status = resp.status().as_u16();
+    let retry_after = crate::sources::retry_after(resp.headers());
+    if status == 429 {
+        return Err(gofile_back_off(retry_after));
     }
-    let v: Value = resp.json().await?;
-    if v["status"] == "error-rateLimit" {
-        return Err(gofile_back_off());
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    let reply = v["status"].as_str().unwrap_or("");
+    if reply == "error-rateLimit" {
+        return Err(gofile_back_off(retry_after));
     }
-    if v["status"] != "ok" {
-        return Err(gofile_err(v["status"].as_str().unwrap_or("no answer")));
+    if status == 403 && reply.is_empty() {
+        return Err(gofile_back_off(retry_after));
     }
-    let t = v["data"]["token"]
-        .as_str()
-        .ok_or_else(|| Error::other("Gofile gave no account token"))?
-        .to_string();
-    *GOFILE_TOKEN.lock().unwrap() = Some(t.clone());
-    http.store("gofile_token", &t);
-    Ok(t)
+    if reply != "ok" || !(200..300).contains(&status) {
+        return Err(if reply.is_empty() {
+            if status == 401 {
+                Error::other("Gofile rejected the API token. Check it in Accounts.")
+            } else {
+                Error::other(format!("Gofile returned HTTP {status}"))
+            }
+        } else {
+            gofile_err(reply)
+        });
+    }
+    GOFILE_COOLDOWN_LEN.store(0, Ordering::Relaxed);
+    Ok(v)
 }
 
-/// Files seen in listings, by content id, with when: a download takes its
-/// link from here instead of asking Gofile again for each file.
+fn gofile_token(http: &Http) -> Result<String> {
+    http.host_session(GOFILE)
+        .ok_or_else(|| Error::other(GOFILE_PREMIUM))
+}
+
+pub async fn gofile_login(http: &Http, token: &str) -> Result<String> {
+    if token.is_empty()
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err(Error::other("Enter the Gofile API token from your profile"));
+    }
+    let account = gofile_api(http, "accounts/getid", token, &[]).await?;
+    if account["data"]["tier"] != "premium" {
+        return Err(Error::other(GOFILE_PREMIUM));
+    }
+    Ok(account["data"]["email"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Gofile Premium")
+        .to_string())
+}
+
+/// Cache direct links against the account that actually listed them. After
+/// logout or account changes another token cannot reuse a prior result.
 static GOFILE_SEEN: LazyLock<std::sync::Mutex<HashMap<String, (Value, i64)>>> =
     LazyLock::new(Default::default);
 
-fn gofile_remember(files: &[Value]) {
+fn gofile_seen_key(token: &str, id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{}:{id}", hex::encode(Sha256::digest(token.as_bytes())))
+}
+
+fn gofile_remember(token: &str, files: &[Value]) {
     let now = crate::db::now();
     let mut m = GOFILE_SEEN.lock().unwrap();
     m.retain(|_, (_, at)| now - *at < 3600);
     for f in files {
         if let (Some(id), Some(_)) = (f["id"].as_str(), f["link"].as_str()) {
-            m.insert(id.to_string(), (f.clone(), now));
+            m.insert(gofile_seen_key(token, id), (f.clone(), now));
         }
     }
 }
 
-fn gofile_seen(id: &str) -> Option<Value> {
+fn gofile_seen(token: &str, id: &str) -> Option<Value> {
     let m = GOFILE_SEEN.lock().unwrap();
-    m.get(id).filter(|(_, at)| crate::db::now() - at < 1800).map(|(v, _)| v.clone())
-}
-
-/// The secret of Gofile's website token, read from its own script. Gofile
-/// changes it now and then and bans addresses that keep using an old one,
-/// so it's read again every hour and never guessed.
-static GOFILE_SECRET: std::sync::Mutex<Option<(String, i64)>> = std::sync::Mutex::new(None);
-
-async fn gofile_secret(http: &Http, fresh: bool) -> Result<String> {
-    let now = crate::db::now();
-    if !fresh {
-        if let Some((s, at)) = GOFILE_SECRET.lock().unwrap().clone() {
-            if now - at < 3600 {
-                return Ok(s);
-            }
-        }
-    }
-    let _turn = gofile_turn().await?;
-    let js = http
-        .client()
-        .get("https://gofile.io/js/wt.obf.js")
-        .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
-    let s = gofile_secret_in(&js).ok_or_else(|| {
-        Error::other("Gofile changed its site; StashDDL needs an update to open Gofile links")
-    })?;
-    *GOFILE_SECRET.lock().unwrap() = Some((s.clone(), now));
-    Ok(s)
-}
-
-/// The secret in `wt.obf.js`: the one hex string that's the value of an
-/// object key (the script's other strings are in arrays, or not hex).
-/// None unless exactly one is found.
-fn gofile_secret_in(js: &str) -> Option<String> {
-    static PROP: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"['"](?:\\x[0-9a-fA-F]{2})+['"]\s*:\s*['"]((?:\\x[0-9a-fA-F]{2})+)['"]"#)
-            .unwrap()
-    });
-    let mut found: Vec<String> = PROP
-        .captures_iter(js)
-        .filter_map(|c| {
-            let bytes = hex::decode(c[1].replace("\\x", "")).ok()?;
-            String::from_utf8(bytes).ok()
-        })
-        .filter(|s| {
-            s.len() >= 8
-                && s.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                && s.bytes().any(|b| b.is_ascii_digit())
-        })
-        .collect();
-    found.dedup();
-    (found.len() == 1).then(|| found.remove(0))
-}
-
-/// Gofile's website token (`X-Website-Token`), as its site makes it:
-/// sha256 of user agent, language, account token, a 4-hour window and the
-/// secret.
-fn gofile_wt(user_agent: &str, lang: &str, token: &str, unix: i64, secret: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let input = format!("{user_agent}::{lang}::{token}::{}::{secret}", unix / 14400);
-    hex::encode(Sha256::digest(input.as_bytes()))
+    m.get(&gofile_seen_key(token, id))
+        .filter(|(_, at)| crate::db::now() - at < 1800)
+        .map(|(v, _)| v.clone())
 }
 
 fn gofile_err(status: &str) -> Error {
     match status {
+        "error-passwordRequired" | "error-passwordWrong" => Error::other(GOFILE_PASSWORD),
         "error-notFound" => Error::other("removed from Gofile"),
-        "error-rateLimit" => Error::source_limit(Some(60), "Gofile is limiting requests"),
-        "error-notPremium" => Error::other("Gofile only lets Premium accounts open this"),
+        "error-notPremium" => Error::other(GOFILE_PREMIUM),
+        "error-token" | "error-wrongToken" => {
+            Error::other("Gofile rejected the API token. Check it in Accounts.")
+        }
         s => Error::other(format!("Gofile: {s}")),
     }
 }
 
 const GOFILE_PASSWORD: &str = "this Gofile link has a password";
+const GOFILE_PASSWORD_MISMATCH: &str =
+    "this Gofile link has a password, and none of the post's passwords open it";
+
+/// Older versions cached provider statuses verbatim before recognizing them as challenges.
+pub(crate) fn gofile_cached_password_error(message: &str) -> bool {
+    matches!(message, GOFILE_PASSWORD | GOFILE_PASSWORD_MISMATCH |
+        "Gofile: error-passwordRequired" | "Gofile: error-passwordWrong")
+}
 
 fn gofile_needs_password(e: &Error) -> bool {
     matches!(e, Error::Other(m) if m == GOFILE_PASSWORD)
@@ -954,8 +948,12 @@ async fn gofile_open(
     id: &str,
     page: u32,
     passwords: &[String],
+    progress: &(dyn Fn(ListingProgress) + Sync),
 ) -> Result<(Value, u32)> {
     let known = http.link_password(&gofile_key(code));
+    if known.is_some() && id == code && page == 1 {
+        progress(ListingProgress::TryingPassword);
+    }
     match gofile_content(http, id, page, known.as_deref()).await {
         Err(e) if gofile_needs_password(&e) => {}
         r => return r,
@@ -966,6 +964,7 @@ async fn gofile_open(
         if pw.trim().is_empty() || tried.contains(&hash) {
             continue;
         }
+        progress(ListingProgress::TryingPassword);
         match gofile_content(http, id, page, Some(&hash)).await {
             Err(e) if gofile_needs_password(&e) => tried.push(hash),
             r => {
@@ -980,7 +979,7 @@ async fn gofile_open(
     Err(Error::other(if passwords.is_empty() {
         GOFILE_PASSWORD
     } else {
-        "this Gofile link has a password, and none of the post's passwords open it"
+        GOFILE_PASSWORD_MISMATCH
     }))
 }
 
@@ -997,79 +996,66 @@ async fn gofile_content(
     page: u32,
     password: Option<&str>,
 ) -> Result<(Value, u32)> {
-    let mut fresh = false;
-    loop {
-        let token = gofile_token(http, fresh).await?;
-        let secret = gofile_secret(http, fresh).await?;
-        let wt = gofile_wt(
-            crate::filehosts::BROWSER_UA,
-            GOFILE_LANG,
-            &token,
-            crate::db::now(),
-            &secret,
-        );
-        let mut query = vec![
-            ("page", page.to_string()),
-            ("pageSize", "100".to_string()),
-            ("sortField", "name".to_string()),
-            ("sortDirection", "1".to_string()),
-        ];
-        if let Some(pw) = password {
-            query.push(("password", pw.to_string()));
-        }
-        let turn = gofile_turn().await?;
-        let resp = http
-            .client()
-            .get(format!("{GOFILE_API}/contents/{id}"))
-            .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
-            .query(&query)
-            .bearer_auth(&token)
-            .header("X-Website-Token", wt)
-            .header("X-BL", GOFILE_LANG)
-            .send()
-            .await?;
-        let http_status = resp.status().as_u16();
-        let v: Value = resp.json().await.unwrap_or(Value::Null);
-        drop(turn);
-        let status = v["status"].as_str().unwrap_or("");
-        let refused = matches!(http_status, 401 | 403)
-            || matches!(
-                status,
-                "error-token" | "error-wrongToken" | "error-accountId"
-            );
-        if refused && status != "error-notPremium" && !fresh {
-            fresh = true;
-            continue;
-        }
-        if http_status == 429 || status == "error-rateLimit" {
-            return Err(gofile_back_off());
-        }
-        if status != "ok" {
-            return Err(gofile_err(if status.is_empty() {
-                "no answer"
-            } else {
-                status
-            }));
-        }
-        let data = v["data"].clone();
-        if data["canAccess"] == false {
-            return Err(Error::other(if data["password"] == true {
-                GOFILE_PASSWORD
-            } else if data["expire"].is_number() {
-                "this Gofile link has expired"
-            } else {
-                "this Gofile link isn't public"
-            }));
-        }
-        gofile_ok();
-        if data["type"] == "file" {
-            gofile_remember(std::slice::from_ref(&data));
-        } else {
-            gofile_remember(&gofile_kids(&data));
-        }
-        let pages = v["metadata"]["totalPages"].as_u64().unwrap_or(1) as u32;
-        return Ok((data, pages));
+    let token = gofile_token(http)?;
+    // IDs come either from a share URL or from Gofile's folder data.
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(Error::other("Gofile gave an invalid file or folder ID"));
     }
+    let mut query = vec![
+        ("page", page.to_string()),
+        ("pageSize", "100".to_string()),
+        ("maxdepth", "6".to_string()),
+        ("sortField", "name".to_string()),
+        ("sortDirection", "1".to_string()),
+    ];
+    if let Some(pw) = password {
+        query.push(("password", pw.to_string()));
+    }
+    let v = gofile_api(http, &format!("contents/{id}"), &token, &query).await?;
+    let data = v["data"].clone();
+    if let Some(err) = gofile_data_access_error(&data) {
+        return Err(err);
+    }
+    match data["type"].as_str() {
+        Some("file") => gofile_remember(&token, std::slice::from_ref(&data)),
+        Some("folder") => {
+            let mut kids = gofile_kids(&data);
+            let mut files = Vec::new();
+            while let Some(k) = kids.pop() {
+                match k["type"].as_str() {
+                    Some("folder") if k["canAccess"] != false => kids.extend(gofile_kids(&k)),
+                    Some("file") => files.push(k),
+                    _ => {}
+                }
+            }
+            gofile_remember(&token, &files);
+        }
+        _ => {
+            return Err(Error::other(
+                "Gofile did not return file or folder metadata",
+            ))
+        }
+    }
+    let pages = v["metadata"]["totalPages"].as_u64().unwrap_or(1).min(20) as u32;
+    Ok((data, pages))
+}
+
+/// Successful API envelopes can still report a password challenge in data.
+fn gofile_data_access_error(data: &Value) -> Option<Error> {
+    if matches!(
+        data["passwordStatus"].as_str(),
+        Some("passwordRequired" | "passwordWrong")
+    ) || (data["canAccess"] == false && data["password"] == true)
+    {
+        return Some(Error::other(GOFILE_PASSWORD));
+    }
+    (data["canAccess"] == false).then(|| {
+        Error::other(if data["expire"].is_number() {
+            "this Gofile link has expired"
+        } else {
+            "this Gofile link isn't public"
+        })
+    })
 }
 
 /// The children of a folder, every page of them.
@@ -1078,11 +1064,15 @@ async fn gofile_children(
     code: &str,
     id: &str,
     passwords: &[String],
+    progress: &(dyn Fn(ListingProgress) + Sync),
+    listed: usize,
 ) -> Result<(Value, Vec<Value>)> {
-    let (first, pages) = gofile_open(http, code, id, 1, passwords).await?;
+    let (first, pages) = gofile_open(http, code, id, 1, passwords, progress).await?;
+    progress(ListingProgress::Listing(listed));
     let mut kids: Vec<Value> = gofile_kids(&first);
     for page in 2..=pages.min(20) {
-        let (more, _) = gofile_open(http, code, id, page, passwords).await?;
+        let (more, _) = gofile_open(http, code, id, page, passwords, progress).await?;
+        progress(ListingProgress::Listing(listed));
         kids.extend(gofile_kids(&more));
     }
     Ok((first, kids))
@@ -1116,33 +1106,82 @@ fn gofile_file(code: &str, f: &Value) -> Option<ExtFile> {
 
 /// The files of a Gofile link: a folder (with its subfolders, a few levels
 /// deep) or one file. `passwords` are the post's, for a passworded link.
-async fn gofile_list(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
+async fn gofile_list(
+    http: &Http, link: &str, passwords: &[String],
+    progress: &(dyn Fn(ListingProgress) + Sync),
+) -> Result<Vec<ExtFile>> {
     let (id, file) = gofile_parts(link).ok_or_else(|| Error::other("not a Gofile link"))?;
     if let Some(f) = file {
-        let (data, _) = gofile_open(http, &id, &f, 1, passwords).await?;
+        let (data, _) = gofile_open(http, &id, &f, 1, passwords, progress).await?;
         return Ok(gofile_file(&id, &data).into_iter().collect());
     }
+    gofile_walk(&id, |folder, listed| {
+        let code = id.as_str();
+        async move { gofile_children(http, code, &folder, passwords, progress, listed).await }
+    })
+    .await
+}
+
+async fn gofile_walk<F, Fut>(code: &str, mut children: F) -> Result<Vec<ExtFile>>
+where
+    F: FnMut(String, usize) -> Fut,
+    Fut: std::future::Future<Output = Result<(Value, Vec<Value>)>>,
+{
     let mut out = Vec::new();
-    let mut folders = vec![(id.clone(), 0u8)];
-    while let Some((folder, depth)) = folders.pop() {
-        let (data, kids) = gofile_children(http, &id, &folder, passwords).await?;
-        if data["type"] == "file" {
-            out.extend(gofile_file(&id, &data));
+    let mut seen_files = std::collections::HashSet::new();
+    let mut seen_folders = std::collections::HashSet::new();
+    let mut folders = vec![(code.to_string(), 0u8, None)];
+    const MAX_FILES: usize = 1000;
+    const MAX_FOLDERS: usize = 100;
+    while let Some((folder, depth, embedded)) = folders.pop() {
+        if !seen_folders.insert(folder.clone()) {
             continue;
         }
-        for k in kids {
+        if seen_folders.len() > MAX_FOLDERS {
+            return Err(Error::other(
+                "Gofile folder listing exceeded 100 folders; open a subfolder separately",
+            ));
+        }
+        let (data, kids) = match embedded {
+            Some(data) => {
+                let kids = gofile_kids(&data);
+                (data, kids)
+            }
+            None => children(folder, out.len()).await?,
+        };
+        let entries = if data["type"] == "file" {
+            vec![data]
+        } else {
+            kids
+        };
+        for k in entries {
             match k["type"].as_str() {
                 Some("folder") if depth < 5 => {
                     if let Some(sub) = k["id"].as_str() {
-                        folders.push((sub.to_string(), depth + 1));
+                        // Only trust an inlined folder known to be complete.
+                        // Missing/truncated children are paged normally.
+                        let embedded = k["children"]
+                            .as_object()
+                            .filter(|kids| {
+                                k["canAccess"] != false
+                                    && k["childrenCount"].as_u64() == Some(kids.len() as u64)
+                            })
+                            .map(|_| k.clone());
+                        folders.push((sub.to_string(), depth + 1, embedded));
                     }
                 }
-                Some("file") => out.extend(gofile_file(&id, &k)),
+                Some("file") => {
+                    if let Some(file) = gofile_file(code, &k) {
+                        if seen_files.insert(file.url.clone()) {
+                            out.push(file);
+                            if out.len() == MAX_FILES {
+                                return Ok(out);
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
-        }
-        if out.len() >= 1000 {
-            break;
         }
     }
     Ok(out)
@@ -1150,12 +1189,17 @@ async fn gofile_list(http: &Http, link: &str, passwords: &[String]) -> Result<Ve
 
 /// A file's download URL and the account token its server wants as a
 /// cookie (the listing's own account).
-async fn gofile_direct(http: &Http, link: &str) -> Result<(String, String)> {
+async fn gofile_direct(http: &Http, link: &str) -> Result<(String, String, Option<u64>)> {
     let (id, file) = gofile_parts(link).ok_or_else(|| Error::other("not a Gofile link"))?;
-    let seen = file.as_deref().and_then(gofile_seen);
+    let token = gofile_token(http)?;
+    let seen = file.as_deref().and_then(|id| gofile_seen(&token, id));
     let data = match seen {
         Some(f) => f,
-        None => gofile_open(http, &id, file.as_deref().unwrap_or(&id), 1, &[]).await?.0,
+        None => {
+            gofile_open(http, &id, file.as_deref().unwrap_or(&id), 1, &[], &|_| {})
+                .await?
+                .0
+        }
     };
     let f = if data["type"] == "file" {
         data
@@ -1183,14 +1227,24 @@ async fn gofile_direct(http: &Http, link: &str) -> Result<(String, String)> {
     }
     let url = f["link"]
         .as_str()
-        .ok_or_else(|| Error::other("Gofile gave no download link"))?
-        .to_string();
-    let token = GOFILE_TOKEN
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or_else(|| Error::other("Gofile gave no account token"))?;
-    Ok((url, token))
+        .and_then(gofile_download_link)
+        .ok_or_else(|| Error::other("Gofile gave no valid download link"))?;
+    if gofile_token(http)? != token {
+        return Err(Error::other("Gofile account changed; retry the download"));
+    }
+    Ok((url.into(), token, f["size"].as_u64()))
+}
+
+fn gofile_download_link(link: &str) -> Option<&str> {
+    let url = url::Url::parse(link).ok()?;
+    // The account token must never leave Gofile's HTTPS hosts.
+    (url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url.host_str().is_some_and(|h| h.ends_with(".gofile.io"))
+        && url.path().starts_with("/download/"))
+    .then_some(link)
 }
 
 // ---- downloading ---------------------------------------------------------------
@@ -1264,10 +1318,18 @@ impl Source {
 
 /// A fresh direct download for an external file link.
 pub async fn source(http: &Http, link: &str) -> Result<Source> {
-    guarded(source_inner(http, link)).await
+    source_with_passwords(http, link, &[]).await
 }
 
-async fn source_inner(http: &Http, link: &str) -> Result<Source> {
+pub(crate) async fn source_with_passwords(
+    http: &Http,
+    link: &str,
+    passwords: &[String],
+) -> Result<Source> {
+    guarded(source_inner(http, link, passwords)).await
+}
+
+async fn source_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Source> {
     let host = detect(link).ok_or_else(|| Error::other("not a supported file host"))?;
     let plain = |url: String| Source {
         url,
@@ -1278,7 +1340,7 @@ async fn source_inner(http: &Http, link: &str) -> Result<Source> {
         headers: Vec::new(),
     };
     Ok(match host {
-        Host::Mega => mega_source(http, link).await?,
+        Host::Mega => mega_source(http, link, passwords).await?,
         Host::GoogleDrive => plain(gdrive_download_url(http, link).await?),
         Host::Catbox => plain(link.to_string()),
         Host::Pixeldrain => {
@@ -1291,15 +1353,14 @@ async fn source_inner(http: &Http, link: &str) -> Result<Source> {
         Host::Dropbox => plain(dropbox_direct(link)),
         Host::Redgifs => plain(redgifs_gif(http, link).await?.0),
         Host::Gofile => {
-            let (url, token) = gofile_direct(http, link).await?;
+            let (url, token, size) = gofile_direct(http, link).await?;
             Source {
-                headers: vec![
-                    ("Cookie", format!("accountToken={token}")),
-                    ("User-Agent", crate::filehosts::BROWSER_UA.to_string()),
-                ],
+                size,
+                headers: vec![("Cookie", format!("accountToken={token}"))],
                 ..plain(url)
             }
         }
+        Host::Filen => return Err(Error::other("Filen files need the chunk downloader")),
         h => crate::filehosts::source(http, h, link).await?,
     })
 }
@@ -1372,25 +1433,87 @@ pub fn disposition_name(v: &str) -> Option<String> {
 
 // ---- Google Drive ------------------------------------------------------------------
 
-fn gdrive_id(link: &str) -> Option<&str> {
-    link.split("/d/")
-        .nth(1)
-        .or_else(|| link.split("/folders/").nth(1))
-        .map(|r| r.split(['/', '?', '#']).next().unwrap_or(r))
+/// The resource key is part of the authorization of a public shared link;
+/// stripping it breaks links subject to Google's security update.
+fn gdrive_parts(link: &str) -> Option<(bool, String, Option<String>)> {
+    let url = url::Url::parse(link).ok()?;
+    let path: Vec<_> = url.path_segments()?.collect();
+    let query_id = || {
+        url.query_pairs()
+            .find(|(k, _)| k == "id")
+            .map(|(_, v)| v.into_owned())
+    };
+    let (folder, id) = match path.as_slice() {
+        ["file", "d", id, ..] | ["file", "u", _, "d", id, ..] => (false, id.to_string()),
+        ["drive", "folders", id, ..]
+        | ["drive", "u", _, "folders", id, ..]
+        | ["folders", id, ..] => (true, id.to_string()),
+        ["open" | "uc" | "download"] => (false, query_id()?),
+        ["embeddedfolderview"] => (true, query_id()?),
+        _ => return None,
+    };
+    let valid = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    };
+    if id.len() < 10 || !valid(&id) {
+        return None;
+    }
+    let key = url
+        .query_pairs()
+        .find(|(k, _)| k.eq_ignore_ascii_case("resourcekey"))
+        .map(|(_, v)| v.into_owned())
+        .filter(|k| valid(k));
+    Some((folder, id, key))
 }
 
-/// The usercontent download URL. Large files first show a "can't scan for
-/// viruses" page whose form carries the real download parameters.
+fn gdrive_with_key(url: &str, key: Option<&str>) -> String {
+    match key {
+        Some(key) => {
+            let mut url = url::Url::parse(url).expect("fixed Google Drive URL");
+            url.query_pairs_mut().append_pair("resourcekey", key);
+            url.to_string()
+        }
+        None => url.to_string(),
+    }
+}
+
+fn gdrive_availability(resp: &reqwest::Response) -> Result<()> {
+    match resp.status().as_u16() {
+        429 | 509 => Err(Error::source_limit(crate::sources::retry_after(resp.headers()),
+            "Google Drive asked StashDDL to wait before trying again")),
+        401 | 403 | 404 => Err(Error::other(
+            "Google Drive didn't give access to this file or folder. Check the original link in your browser.",
+        )),
+        _ => {
+            resp.error_for_status_ref()?;
+            Ok(())
+        }
+    }
+}
+
+/// Ask for a single byte. Follow a confirmation form only when Drive
+/// provides one and it still points at the same file's download endpoint.
 async fn gdrive_download_url(http: &Http, link: &str) -> Result<String> {
-    let id = gdrive_id(link).ok_or_else(|| Error::other("not a Google Drive file link"))?;
-    let url =
-        format!("https://drive.usercontent.google.com/download?id={id}&export=download&confirm=t");
+    let (folder, id, key) =
+        gdrive_parts(link).ok_or_else(|| Error::other("not a Google Drive file link"))?;
+    if folder {
+        return Err(Error::other(
+            "a Google Drive folder must be listed before downloading",
+        ));
+    }
+    let url = gdrive_with_key(
+        &format!("https://drive.usercontent.google.com/download?id={id}&export=download"),
+        key.as_deref(),
+    );
     let resp = http
         .dl_client()
         .get(&url)
         .header(RANGE, "bytes=0-0")
         .send()
         .await?;
+    gdrive_availability(&resp)?;
     let html = resp
         .headers()
         .get(CONTENT_TYPE)
@@ -1399,34 +1522,59 @@ async fn gdrive_download_url(http: &Http, link: &str) -> Result<String> {
     if !html {
         return Ok(url);
     }
-    let page = resp.text().await.unwrap_or_default();
-    match gdrive_form_url(&page) {
+    if resp.url().host_str() != Some("drive.usercontent.google.com") {
+        return Err(Error::other(
+            "Google Drive didn't return a public download; open the original link to check access",
+        ));
+    }
+    let page = resp.text().await?;
+    match gdrive_form_url(&page, &id, key.as_deref()) {
         Some(u) => Ok(u),
-        None if page.contains("Quota exceeded") || page.contains("quota") => Err(Error::other(
-            "Google Drive: this file's download quota is used up for now; try again later",
-        )),
+        None if page.contains("Quota exceeded") || page.contains("download quota") => Err(
+            Error::source_limit(None, "Google Drive: this file's download quota is used up for now")
+        ),
         None => Err(Error::other(
-            "Google Drive didn't give the file (it may not be shared publicly)",
+            "Google Drive didn't give the file. Check whether the original link allows public downloads.",
         )),
     }
 }
 
-/// The download URL from the hidden inputs of Google's confirmation form.
-fn gdrive_form_url(page: &str) -> Option<String> {
-    static INPUT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"<input[^>]+name="([^"]+)"[^>]+value="([^"]*)""#).unwrap());
-    let form = page.split("<form").nth(1)?;
-    let action = form
-        .split("action=\"")
-        .nth(1)?
-        .split('"')
-        .next()?
-        .replace("&amp;", "&");
-    let fields: Vec<String> = INPUT
-        .captures_iter(form)
-        .map(|c| format!("{}={}", &c[1], urlencoding::encode(&html_unescape(&c[2]))))
-        .collect();
-    (!fields.is_empty()).then(|| format!("{action}?{}", fields.join("&")))
+fn gdrive_form_url(page: &str, id: &str, key: Option<&str>) -> Option<String> {
+    let form = crate::filehosts::page_form(page, "download-form")?;
+    let mut url = url::Url::parse("https://drive.usercontent.google.com/download")
+        .ok()?
+        .join(&form.action?)
+        .ok()?;
+    if form.post
+        || url.scheme() != "https"
+        || url.host_str() != Some("drive.usercontent.google.com")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.path() != "/download"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !form
+            .fields
+            .iter()
+            .any(|(k, v)| k == "confirm" && !v.is_empty())
+        || !form.fields.iter().any(|(k, v)| k == "id" && v == id)
+    {
+        return None;
+    }
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("id", id);
+        for (k, v) in form.fields {
+            if matches!(k.as_str(), "export" | "confirm" | "uuid") {
+                query.append_pair(&k, &v);
+            }
+        }
+        if let Some(key) = key {
+            query.append_pair("resourcekey", key);
+        }
+    }
+    Some(url.to_string())
 }
 
 /// Files of a public Drive folder (and its subfolders, a few levels deep).
@@ -1436,31 +1584,36 @@ fn gdrive_folder<'a>(
     depth: u8,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<ExtFile>>> + Send + 'a>> {
     Box::pin(async move {
-        let id = gdrive_id(link).ok_or_else(|| Error::other("not a Google Drive folder link"))?;
-        let page = http
-            .client()
-            .get(format!(
-                "https://drive.google.com/embeddedfolderview?id={id}"
-            ))
-            .send()
-            .await?
-            .error_for_status()?
-            .text()
-            .await?;
+        let (folder, id, key) =
+            gdrive_parts(link).ok_or_else(|| Error::other("not a Google Drive folder link"))?;
+        if !folder {
+            return Err(Error::other("not a Google Drive folder link"));
+        }
+        let url = gdrive_with_key(
+            &format!("https://drive.google.com/embeddedfolderview?id={id}"),
+            key.as_deref(),
+        );
+        let resp = http.client().get(&url).send().await?;
+        gdrive_availability(&resp)?;
+        if resp.url().host_str() != Some("drive.google.com") {
+            return Err(Error::other("Google Drive requires access to this folder; open the original link to check sharing"));
+        }
+        let page = resp.text().await?;
+        let entries = gdrive_folder_entries(&page);
+        if entries.is_empty() && !page.contains("flip-entries") {
+            return Err(Error::other(
+                "Google Drive didn't return a public folder listing; check the original link",
+            ));
+        }
         let mut out = Vec::new();
-        for (kind, eid, name) in gdrive_folder_entries(&page) {
-            if kind == "folder" {
+        for (folder, url, name) in entries {
+            if folder {
                 if depth < 3 {
-                    let sub = format!("https://drive.google.com/drive/folders/{eid}");
-                    out.extend(
-                        gdrive_folder(http, &sub, depth + 1)
-                            .await
-                            .unwrap_or_default(),
-                    );
+                    out.extend(gdrive_folder(http, &url, depth + 1).await?);
                 }
             } else {
                 out.push(ExtFile {
-                    url: format!("https://drive.google.com/file/d/{eid}"),
+                    url,
                     name,
                     size: None,
                     host: Host::GoogleDrive,
@@ -1474,20 +1627,27 @@ fn gdrive_folder<'a>(
     })
 }
 
-/// (kind, id, name) for each entry of an embedded folder view page.
-fn gdrive_folder_entries(page: &str) -> Vec<(&'static str, String, String)> {
-    static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?s)href="https://drive\.google\.com/(file/d|drive/folders)/([\w-]+)[^"]*".*?flip-entry-title">([^<]+)<"#)
-            .unwrap()
+/// Keep each entry's own key (a child may require a different one).
+fn gdrive_folder_entries(page: &str) -> Vec<(bool, String, String)> {
+    static TITLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)class=["'][^"']*\bflip-entry-title\b[^"']*["'][^>]*>([^<]+)<"#).unwrap()
     });
-    ENTRY
+    let base = url::Url::parse("https://drive.google.com/").expect("fixed Google Drive URL");
+    let mut seen = std::collections::HashSet::new();
+    ANCHOR
         .captures_iter(page)
-        .map(|c| {
-            (
-                if &c[1] == "file/d" { "file" } else { "folder" },
-                c[2].to_string(),
-                html_unescape(c[3].trim()),
-            )
+        .filter_map(|c| {
+            let href = base.join(&html_unescape(&c[1])).ok()?;
+            let url = canonical(href.as_str())?;
+            let (folder, _, _) = (detect(&url) == Some(Host::GoogleDrive))
+                .then(|| gdrive_parts(&url))
+                .flatten()?;
+            let title = TITLE.captures(&c[2])?;
+            let name = html_unescape(title[1].trim());
+            if name.is_empty() || !seen.insert(url.clone()) {
+                return None;
+            }
+            Some((folder, url, name))
         })
         .collect()
 }
@@ -1674,8 +1834,42 @@ fn mega_client(http: &Http) -> Result<mega::Client> {
         .map_err(|e| Error::other(format!("MEGA: {e}")))
 }
 
+const MEGA_PROTECTED: &str = "https://mega.nz/#P!";
+
+pub(crate) fn mega_is_protected(link: &str) -> bool {
+    link.starts_with(MEGA_PROTECTED)
+}
+
+/// The protected base64 envelope, followed by a StashDDL-only child
+/// selector when a folder listing made this link. The unlocked URL is
+/// never used as a MediaFile's URL.
+fn mega_protected_parts(fragment: &str) -> Option<(&str, Option<&str>)> {
+    let fragment = fragment.strip_prefix("#P!")?;
+    let (payload, child) = match fragment.split_once("/file/") {
+        Some((payload, child)) => (payload, Some(child)),
+        None => (fragment, None),
+    };
+    let valid = |text: &str| {
+        text.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    (matches!(payload.len(), 118 | 139)
+        && valid(payload)
+        && child.is_none_or(|id| id.len() == 8 && valid(id)))
+    .then_some((payload, child))
+}
+
 /// (link to fetch nodes with, the file's handle inside a folder link)
 fn mega_parts(link: &str) -> (String, Option<String>) {
+    if let Some((payload, child)) = link
+        .strip_prefix("https://mega.nz/")
+        .and_then(mega_protected_parts)
+    {
+        return (
+            format!("{MEGA_PROTECTED}{payload}"),
+            child.map(str::to_owned),
+        );
+    }
     // https://mega.nz/folder/ROOT#KEY/file/CHILD
     match link.split_once('#') {
         Some((head, frag)) if head.contains("/folder/") => match frag.split_once("/file/") {
@@ -1693,21 +1887,82 @@ fn mega_err(e: mega::Error) -> Error {
     Error::other(format!("MEGA: {e}"))
 }
 
-async fn mega_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+/// Try provided passwords locally. Only a matching password gets one API
+/// request, and an API error never causes more password attempts.
+async fn mega_nodes(
+    client: &mega::Client,
+    root: &str,
+    passwords: &[String],
+) -> Result<(mega::Nodes, bool)> {
+    if !mega_is_protected(root) {
+        return Ok((
+            client.fetch_public_nodes(root).await.map_err(mega_err)?,
+            root.contains("/folder/"),
+        ));
+    }
+    if passwords.is_empty() {
+        return Err(Error::other("MEGA: this share needs its link password"));
+    }
+    let root = root.to_owned();
+    let passwords = passwords.to_vec();
+    let unlocked = tokio::task::spawn_blocking(move || {
+        let mut tried = std::collections::HashSet::new();
+        for supplied in &passwords {
+            if supplied.is_empty() || !tried.insert(supplied) {
+                continue;
+            }
+            match mega::ProtectedLink::unlock(&root, supplied) {
+                Ok(unlocked) => return Ok(unlocked),
+                Err(mega::Error::HmacMismatch { .. }) => {}
+                Err(e) => return Err(mega_err(e)),
+            }
+        }
+        Err(Error::other(
+            "MEGA: none of the post’s passwords unlocked this share",
+        ))
+    })
+    .await
+    .map_err(|_| Error::other("MEGA: could not check the link password"))??;
+    let folder = unlocked.is_folder();
+    Ok((
+        client
+            .fetch_unlocked_nodes(&unlocked)
+            .await
+            .map_err(mega_err)?,
+        folder,
+    ))
+}
+
+fn mega_file_url(root: &str, folder: bool, child: &str) -> String {
+    if folder {
+        format!("{root}/file/{child}")
+    } else {
+        root.to_owned()
+    }
+}
+
+async fn mega_list(
+    http: &Http,
+    link: &str,
+    passwords: &[String],
+    progress: &(dyn Fn(ListingProgress) + Sync),
+) -> Result<Vec<ExtFile>> {
     let client = mega_client(http)?;
     let (root, child) = mega_parts(link);
-    let nodes = client.fetch_public_nodes(&root).await.map_err(mega_err)?;
+    if mega_is_protected(&root) && passwords.iter().any(|pw| !pw.is_empty()) {
+        progress(ListingProgress::TryingPassword);
+    }
+    let (nodes, folder) = mega_nodes(&client, &root, passwords).await?;
+    if child.is_some() && !folder {
+        return Err(Error::other("MEGA: this file link has no folder children"));
+    }
+    progress(ListingProgress::Listing(0));
     let mut out = Vec::new();
     for n in nodes.iter().filter(|n| n.kind() == mega::NodeKind::File) {
         if child.as_deref().is_some_and(|c| c != n.handle()) {
             continue;
         }
-        let url = if root.contains("/folder/") {
-            let (head, key) = root.split_once('#').unwrap_or((&root, ""));
-            format!("{head}#{key}/file/{}", n.handle())
-        } else {
-            root.clone()
-        };
+        let url = mega_file_url(&root, folder, n.handle());
         out.push(ExtFile {
             url,
             name: n.name().to_string(),
@@ -1724,12 +1979,15 @@ async fn mega_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
     Ok(out)
 }
 
-async fn mega_source(http: &Http, link: &str) -> Result<Source> {
+async fn mega_source(http: &Http, link: &str, passwords: &[String]) -> Result<Source> {
     let client = mega_client(http)?;
     let (root, child) = mega_parts(link);
-    let nodes = client.fetch_public_nodes(&root).await.map_err(mega_err)?;
+    let (nodes, folder) = mega_nodes(&client, &root, passwords).await?;
     let node = match &child {
-        Some(c) => nodes.get_node_by_handle(c),
+        Some(c) if folder => nodes
+            .get_node_by_handle(c)
+            .filter(|n| n.kind() == mega::NodeKind::File),
+        Some(_) => None,
         None => nodes.iter().find(|n| n.kind() == mega::NodeKind::File),
     }
     .ok_or_else(|| Error::other("MEGA: the file isn't in that link any more"))?;
@@ -1904,6 +2162,9 @@ pub async fn mega_logout(http: &Http, sid: &str) {
 /// one, else the small thumbnail), as JPEG bytes. MEGA makes these for
 /// images and videos when they're uploaded from its apps.
 pub async fn mega_picture(http: &Http, link: &str) -> Result<Option<Vec<u8>>> {
+    // File thumbnails can be requested without a post or any passwords.
+    // Leave protected files on the normal placeholder until saved locally.
+    if mega_is_protected(link) { return Ok(None) }
     guarded(mega_picture_inner(http, link)).await
 }
 
@@ -2161,26 +2422,115 @@ mod tests {
     }
 
     #[test]
+    fn mega_protected_children_keep_the_encrypted_share_url() {
+        let parent = "https://mega.nz/#P!AgBBQkNERUYAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH4byjifJKpKsmYI5nm5vzCHU1xfnSrkWMrzFwkzrzm1XqGTjh4qGaCULjdJUnuhl2w";
+        let child = mega_file_url(parent, true, "abcdefgh");
+        assert_eq!(mega_parts(&child), (parent.into(), Some("abcdefgh".into())));
+        assert_eq!(canonical(&child).as_deref(), Some(child.as_str()));
+        assert_eq!(
+            canonical(&child.replace("mega.nz", "mega.io")).as_deref(),
+            Some(child.as_str())
+        );
+        assert_eq!(find_links("", parent), [parent]);
+        assert_eq!(mega_file_url(parent, false, "unused"), parent);
+        assert!(canonical("https://mega.nz/#P!invalid").is_none());
+        assert!(canonical(&format!("{parent}/file/bad!child")).is_none());
+    }
+
+    #[tokio::test]
+    async fn mega_protected_passwords_are_checked_before_listing_and_child_resolution() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin =
+            url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            // Exactly one provider request for the completed list attempt;
+            // the wrong password must not trigger a network request.
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            while !req.ends_with(b"\r\n\r\n") {
+                req.push(sock.read_u8().await.unwrap());
+            }
+            let first = String::from_utf8_lossy(&req);
+            assert!(first.lines().next().unwrap().contains("n=QUJDREVG"));
+            let len = first.lines().find_map(|line| {
+                let (key, len) = line.split_once(':')?;
+                key.eq_ignore_ascii_case("content-length").then(|| len.trim().parse::<usize>().ok()).flatten()
+            }).unwrap_or(0);
+            if len > 0 {
+                sock.read_exact(&mut vec![0; len]).await.unwrap();
+            }
+            let body = r#"[{"sn":"example","f":[{"t":0,"a":"S8ooXwq7l4nTm1fc1UAUTjlK8u3AIz6r7omtY_A6360","h":"abcdefgh","p":"QUJDREVG","ts":0,"u":"TEST-OWNER","k":"QUJDREVG:NMM7fxT9U9zqJeAaAuFnJ9choPGUIxgi85hwbdH_8rc","s":12}]}]"#;
+            sock.write_all(format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            ).as_bytes()).await.unwrap();
+        });
+        let client = mega::Client::builder()
+            .origin(origin)
+            .max_retries(1)
+            .timeout(Some(std::time::Duration::from_secs(3)))
+            .build(reqwest::Client::builder().no_proxy().build().unwrap())
+            .unwrap();
+        let share = "https://mega.nz/#P!AgBBQkNERUYAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH4byjifJKpKsmYI5nm5vzCHU1xfnSrkWMrzFwkzrzm1XqGTjh4qGaCULjdJUnuhl2w";
+        let wrong = mega_nodes(&client, share, &["wrong test password".into()]).await;
+        assert!(matches!(wrong, Err(e) if e.to_string().contains("none of the post")));
+        let (nodes, folder) = mega_nodes(
+            &client,
+            share,
+            &["wrong test password".into(), "synthetic test".into()],
+        )
+        .await
+        .unwrap();
+        assert!(folder);
+        let file = nodes.get_node_by_handle("abcdefgh").unwrap();
+        assert_eq!(file.name(), "example.txt");
+        assert_eq!(file.size(), 12);
+        assert_eq!(file.download_id(), Some("QUJDREVG"));
+        let child_link = mega_file_url(share, folder, file.handle());
+        let (root, child) = mega_parts(&child_link);
+        assert_eq!(root, share);
+        assert_eq!(child.as_deref(), Some("abcdefgh"));
+        server.await.unwrap();
+    }
+
+    #[test]
     fn google_pages() {
         let form = r#"<html><form id="download-form" action="https://drive.usercontent.google.com/download" method="get">
             <input type="hidden" name="id" value="1Dau"><input type="hidden" name="export" value="download">
             <input type="hidden" name="confirm" value="t"><input type="hidden" name="uuid" value="ab-12"></form>"#;
         assert_eq!(
-            gdrive_form_url(form).as_deref(),
-            Some("https://drive.usercontent.google.com/download?id=1Dau&export=download&confirm=t&uuid=ab-12")
+            gdrive_form_url(form, "1Dau", Some("0-test_key")).as_deref(),
+            Some("https://drive.usercontent.google.com/download?id=1Dau&export=download&confirm=t&uuid=ab-12&resourcekey=0-test_key")
         );
-        let folder = r#"<div class="flip-entry"><a href="https://drive.google.com/file/d/FILEID1234/view?usp=drive_web" target="_blank">
+        assert!(gdrive_form_url(form, "different", None).is_none());
+        assert!(gdrive_form_url(
+            &form.replace("drive.usercontent.google.com", "example.test"),
+            "1Dau",
+            None
+        )
+        .is_none());
+        let folder = r#"<div class="flip-entry"><a href="https://drive.google.com/file/d/FILEID1234/view?usp=drive_web&amp;resourcekey=0-Hi" target="_blank">
             <div class="flip-entry-info"><div class="flip-entry-title">Part 1.rar</div></div></a></div>
-            <div class="flip-entry"><a href="https://drive.google.com/drive/folders/SUBFOLDER12" target="_blank">
+            <div class="flip-entry"><a href="/drive/folders/SUBFOLDER12" target="_blank">
             <div class="flip-entry-title">Extras</div></a></div>"#;
         let entries = gdrive_folder_entries(folder);
         assert_eq!(
             entries[0],
-            ("file", "FILEID1234".to_string(), "Part 1.rar".to_string())
+            (
+                false,
+                "https://drive.google.com/file/d/FILEID1234?resourcekey=0-Hi".to_string(),
+                "Part 1.rar".to_string()
+            )
         );
         assert_eq!(
             entries[1],
-            ("folder", "SUBFOLDER12".to_string(), "Extras".to_string())
+            (
+                true,
+                "https://drive.google.com/drive/folders/SUBFOLDER12".to_string(),
+                "Extras".to_string()
+            )
         );
         assert_eq!(
             disposition_name(
@@ -2208,48 +2558,163 @@ mod tests {
     }
 
     #[test]
-    fn gofile_website_token() {
-        // As gofile.io's own script makes it (worked out by hand).
-        assert_eq!(
-            gofile_wt(
-                "Mozilla/5.0",
-                "en-US",
-                "abc123",
-                1_700_000_000,
-                "12af056dacea0b"
-            ),
-            "f923c115ed6cc5900c38b0acb236e694a9e1abf966ec4675cc2f0e5cf8bfda59"
+    fn gofile_password_challenges_retry_only_password_errors() {
+        use serde_json::json;
+
+        for status in ["error-passwordRequired", "error-passwordWrong"] {
+            assert!(gofile_needs_password(&gofile_err(status)));
+        }
+        for status in [
+            "error-notPremium",
+            "error-token",
+            "error-wrongToken",
+            "error-notFound",
+            "error-rateLimit",
+            "error-accountId",
+            "error-forbidden",
+        ] {
+            assert!(!gofile_needs_password(&gofile_err(status)));
+        }
+        for data in [
+            json!({"passwordStatus": "passwordRequired"}),
+            json!({"password": true, "canAccess": false, "passwordStatus": "passwordWrong"}),
+            json!({"password": true, "canAccess": false}),
+        ] {
+            assert!(gofile_needs_password(&gofile_data_access_error(&data).unwrap()));
+        }
+        for data in [
+            json!({"canAccess": false, "expire": 1234}),
+            json!({"canAccess": false, "public": false}),
+        ] {
+            assert!(!gofile_needs_password(&gofile_data_access_error(&data).unwrap()));
+        }
+        assert!(gofile_data_access_error(&json!({"canAccess": true, "password": true})).is_none());
+    }
+
+    #[test]
+    fn gofile_only_sends_credentials_to_its_https_download_hosts() {
+        assert!(
+            gofile_download_link("https://store-1.gofile.io/download/web/file/a.zip").is_some()
         );
-        // The secret is the hex value of an object key; hex-looking strings
-        // in arrays and keyed non-hex values aren't it.
-        let js = escape_hex(
-            "var a=['@k8olocic','@deadbeef12'];\
-             var o={'@jqGWY':function(a,b){return a+b;},'@yjTyp':'@12af056dacea0b','@hCknM':'@k8olocic9'};",
+        for url in [
+            "https://store-1.gofile.io.evil.test/download/web/file/a.zip",
+            "https://store-1.gofile.io:9443/download/web/file/a.zip",
+            "https://store-1.gofile.io@evil.test/download/web/file/a.zip",
+            "http://store-1.gofile.io/download/web/file/a.zip",
+            "https://store-1.gofile.io/other",
+        ] {
+            assert_eq!(gofile_download_link(url), None, "{url}");
+        }
+        assert_ne!(
+            gofile_seen_key("abc", "file"),
+            gofile_seen_key("def", "file")
         );
-        assert_eq!(gofile_secret_in(&js).as_deref(), Some("12af056dacea0b"));
-        // Passwords go as their SHA-256, like gofile.io sends a typed one.
         assert_eq!(
             gofile_password_hash("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        // Two candidates: don't guess.
-        let two = format!(
-            "{js}var p={{{}:{}}};",
-            escape_hex("'@zz'"),
-            escape_hex("'@abcdef0123'")
-        );
-        assert_eq!(gofile_secret_in(&two), None);
     }
 
-    /// `@word` becomes the word in `\xNN` escapes, as the obfuscated script has it.
-    fn escape_hex(s: &str) -> String {
-        static AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@(\w+)").unwrap());
-        AT.replace_all(s, |c: &regex::Captures| {
-            c[1].bytes()
-                .map(|b| format!("\\x{b:02x}"))
-                .collect::<String>()
+    #[tokio::test]
+    async fn gofile_walk_handles_large_nested_lists_without_duplicates_or_cycles() {
+        use serde_json::json;
+        let files =
+            gofile_walk("ROOT", |folder, _listed| async move {
+                let mut entries: Vec<_> = (0..120).map(|i| json!({
+                "id": format!("{folder}-{i}"), "type": "file", "name": "test.txt", "size": 2
+            })).collect();
+                entries.push(entries[0].clone());
+                entries.push(json!({"id": "ROOT", "type": "folder"}));
+                if folder == "ROOT" {
+                    entries.extend((1..12).map(|i| {
+                        json!({
+                            "id": format!("child-{i}"), "type": "folder"
+                        })
+                    }));
+                }
+                Ok((json!({"type": "folder"}), entries))
+            })
+            .await
+            .unwrap();
+        assert_eq!(files.len(), 1000);
+        assert_eq!(
+            files
+                .iter()
+                .map(|f| &f.url)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            1000
+        );
+        assert_eq!(
+            gofile_parts(&files[0].url),
+            Some(("ROOT".into(), Some("ROOT-0".into())))
+        );
+        assert_eq!(files[0].size, Some(2));
+    }
+
+    #[tokio::test]
+    async fn gofile_walk_reuses_complete_inlined_children_and_fetches_partial_ones() {
+        use serde_json::json;
+        let result = gofile_walk("ROOT", |folder, _listed| async move {
+            let entries = match folder.as_str() {
+                "ROOT" => vec![
+                    json!({"id": "embedded", "type": "folder", "childrenCount": 1, "children": {
+                        "first": {"id": "first", "type": "file", "name": "first.txt"}
+                    }}),
+                    json!({"id": "partial", "type": "folder", "childrenCount": 2, "children": {}}),
+                ],
+                "partial" => vec![json!({"id": "second", "type": "file", "name": "second.txt"})],
+                _ => panic!("complete inlined folder fetched again"),
+            };
+            Ok((json!({"type": "folder"}), entries))
         })
-        .into_owned()
+        .await
+        .unwrap();
+        assert_eq!(
+            result.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["second.txt", "first.txt"]
+        );
+    }
+
+    #[tokio::test]
+    async fn gofile_walk_propagates_provider_cooldown_without_retrying() {
+        let calls = std::cell::Cell::new(0);
+        let result = gofile_walk("ROOT", |_, _listed| {
+            calls.set(calls.get() + 1);
+            async { Err(Error::source_limit(Some(1200), "test limit")) }
+        })
+        .await;
+        assert_eq!(calls.get(), 1);
+        assert!(matches!(
+            result,
+            Err(Error::SourceLimit {
+                wait: Some(1200),
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn gofile_listing_supplies_a_resumable_download_request_without_another_lookup() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("stashddl-gofile-source-{}.db", std::process::id()));
+        let http = Http::new(crate::db::Db::open(&path).unwrap()).unwrap();
+        let token = "local-fixture-token";
+        http.set_host_session(GOFILE, Some(token.to_string()));
+        let data = serde_json::json!({
+            "id": "test-file", "type": "file", "name": "sample.txt", "size": 10,
+            "link": "https://store-1.gofile.io/download/web/test-file/sample.txt",
+        });
+        gofile_remember(token, std::slice::from_ref(&data));
+        let file = gofile_file("TEST", &data).unwrap();
+        let source = source(&http, &file.url).await.unwrap();
+        assert_eq!(source.size, Some(10));
+        let request = source.request(&http, 3).build().unwrap();
+        assert_eq!(request.url().host_str(), Some("store-1.gofile.io"));
+        assert_eq!(request.headers()[RANGE], "bytes=3-");
+        assert_eq!(request.headers()["cookie"], "accountToken=local-fixture-token");
+        drop(http);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

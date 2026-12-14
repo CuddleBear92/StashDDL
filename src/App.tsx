@@ -1,21 +1,22 @@
 import { useEffect, useState } from "react";
+import stashLogo from "../docs/images/stashddl-logo.svg";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "./lib/api";
+import { api, type Settings } from "./lib/api";
 import { setDateFormat } from "./lib/media";
 import { CurrentSiteContext, isSiteId, isSource, useCurrentSite, useEnabledSites, useSites, type Source } from "./lib/site";
 import { useTauriEvent } from "./lib/events";
 import { BooruCheckOverlay, BooruCheckWaiting } from "./components/BooruCheckWaiting";
 import { Notifier, Toasts, notify } from "./components/Toasts";
 import { currentPageLink, urlIn } from "./lib/clipboard";
+import { LoginStatusRing, useLoginStatuses, type LoginStatus } from "./components/LoginStatus";
+import { HomePage } from "./pages/HomePage";
 import { BrowsePage } from "./pages/BrowsePage";
 import { FeedPage } from "./pages/FeedPage";
 import { CreatorPage } from "./pages/CreatorPage";
 import { PostPage } from "./pages/PostPage";
 import { FollowingPage } from "./pages/FollowingPage";
 import { DownloadsPage } from "./pages/DownloadsPage";
-import { AccountsPage } from "./pages/AccountsPage";
-import { AccountsNav } from "./components/LoginStatus";
 import { SettingsPage } from "./pages/SettingsPage";
 import { BlacklistPage } from "./pages/BlacklistPage";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -31,6 +32,7 @@ import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { AllSitesIcon, SiteDot } from "./components/CreatorSites";
 import { usePersistent } from "./lib/usePersistent";
 import { place, reopen } from "./lib/nav";
+import { rememberPage, routeSite } from "./lib/lastPage";
 import { canGoBack, useBackspace } from "./lib/useBackspace";
 import { boundAnywhere, mouseBinding, useShortcuts } from "./lib/shortcuts";
 import { useSuggestionCount } from "./components/VersionSuggestionsView";
@@ -65,7 +67,7 @@ function LoginWatcher() {
   });
   useTauriEvent<{ label: string; error: string }>("login-failed", (f) => {
     qc.invalidateQueries({ queryKey: ["savedLogin"] });
-    notify(`Couldn't log in to ${f.label} again with the saved password (${f.error}): log in on the Accounts page`, "err");
+    notify(`Couldn't log in to ${f.label} again with the saved password (${f.error}): log in under Settings → Accounts`, "err");
   });
   return null;
 }
@@ -82,7 +84,10 @@ function MouseKeys() {
       e.preventDefault();
       if (e.type !== "mousedown") return;
       const name = b.split("+").pop()!;
-      window.dispatchEvent(
+      // Dispatch below window, like a real key press. At the window target,
+      // the page's earlier Back listener can run before the viewer's capture listener.
+      const target = e.target instanceof Element && e.target.isConnected ? e.target : document.body;
+      target.dispatchEvent(
         new KeyboardEvent("keydown", { key: name, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, bubbles: true, cancelable: true }),
       );
     };
@@ -161,6 +166,8 @@ function ClipboardLinks() {
 }
 
 function loadSite(): Source {
+  const fromRoute = routeSite(window.location.pathname);
+  if (fromRoute) return fromRoute;
   try {
     const s = localStorage.getItem("site") ?? undefined;
     return isSource(s) ? s : "kemono";
@@ -169,10 +176,19 @@ function loadSite(): Source {
   }
 }
 
+function RememberLastPage({ settings }: { settings: Settings | undefined }) {
+  const { pathname, search, hash } = useLocation();
+  useEffect(() => {
+    if (settings) rememberPage(pathname + search + hash, settings);
+  }, [pathname, search, hash, settings]);
+  return null;
+}
+
 export function App() {
   const [site, setSiteState] = useState<Source>(loadSite);
   // Dates everywhere follow the setting; pages are drawn again when it changes.
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const signIns = useLoginStatuses(settings.data);
   const dateFormat = settings.data?.dateFormat ?? "system";
   setDateFormat(dateFormat);
   const setSite = (s: Source) => {
@@ -188,8 +204,9 @@ export function App() {
       <BrowserRouter>
         <CreatorMenuProvider>
         <div className="shell">
-          <Sidebar />
+          <Sidebar signIns={settings.data?.statusPanel ? signIns : []} />
           <LinkOpener />
+          <RememberLastPage settings={settings.data} />
           <ClipboardLinks />
           <BackKey />
           <LoginWatcher />
@@ -198,14 +215,14 @@ export function App() {
           <main className="content" key={dateFormat}>
             <PageErrorBoundary>
             <Routes>
-              <Route path="/" element={<Navigate to={`/browse/${site}`} replace />} />
+              <Route path="/" element={<HomePage signIns={signIns} />} />
               <Route path="/browse/:site" element={<BrowsePage />} />
               <Route path="/feed/:site" element={<FeedPage />} />
               <Route path="/c/:site/:service/:id" element={<CreatorPage />} />
               <Route path="/p/:site/:service/:creatorId/:postId" element={<PostPage />} />
               <Route path="/following" element={<FollowingPage />} />
               <Route path="/downloads" element={<DownloadsPage />} />
-              <Route path="/accounts" element={<AccountsPage />} />
+              <Route path="/accounts" element={<Navigate to="/settings#accounts" replace />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/blacklist" element={<BlacklistPage />} />
               <Route path="/library" element={<LibraryPage />} />
@@ -251,7 +268,7 @@ function MemLink({ section, to, fresh, children }: { section: string; to: string
 }
 
 /** Overlapping circles: every site at once. */
-function Sidebar() {
+function Sidebar({ signIns }: { signIns: LoginStatus[] }) {
   const { site, setSite } = useCurrentSite();
   const sites = useSites();
   const enabled = useEnabledSites();
@@ -272,9 +289,9 @@ function Sidebar() {
 
   return (
     <nav className="sidebar">
-      <div className="brand">
-        Stash<span>DDL</span>
-      </div>
+      <NavLink to="/" end className="brand" aria-label="StashDDL Home" title="Home">
+        <img src={stashLogo} alt="" width={150} height={100} />
+      </NavLink>
       <div className="site-switch">
         {/* With two or more sites on: all of them merged, as one more source. */}
         {(enabled.length > 1 ? (["all", ...enabled] as Source[]) : enabled)
@@ -339,15 +356,21 @@ function Sidebar() {
         {s && s.failed > 0 && <span className="count err">{s.failed}</span>}
       </NavLink>
       <NavLink to="/blacklist">Blacklist</NavLink>
-      <div className="nav-group">App</div>
-      <AccountsNav />
-      <NavLink to="/settings">Settings</NavLink>
       <div className="grow" />
       <StatusPanel />
+      <LoginStatusRing rows={signIns} compact />
       <HydrusLights />
       <BuildTracker />
       <UpdateBanner />
-      <VersionBadge />
+      <div className="sidebar-footer">
+        <NavLink className="sidebar-settings" to="/settings" title="Settings" aria-label="Settings">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M9.7 3h4.6l.5 2.3 1.7 1 2.3-.7 2.3 4-1.7 1.6v1.9l1.7 1.6-2.3 4-2.3-.7-1.7 1-.5 2.3H9.7l-.5-2.3-1.7-1-2.3.7-2.3-4 1.7-1.6v-1.9L2.9 9.6l2.3-4 2.3.7 1.7-1L9.7 3Z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        </NavLink>
+        <VersionBadge />
+      </div>
     </nav>
   );
 }

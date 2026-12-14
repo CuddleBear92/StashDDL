@@ -462,6 +462,8 @@ pub struct BooruSettings {
     /// Page through My creators' booru searches, then the whole galleries,
     /// slowly while the boorus are idle, to cache posts, MD5s and tags.
     pub cache_fill: bool,
+    /// Look for exact copies of already-downloaded mismatches while idle.
+    pub verify_mismatches: bool,
 }
 
 impl BooruSettings {
@@ -1111,6 +1113,60 @@ fn shimmie_list(b: Booru, html: &str) -> Vec<BooruPost> {
 /// limited or refusing the account).
 static NEXT: Lazy<Mutex<HashMap<Booru, Instant>>> = Lazy::new(Default::default);
 
+// Ordinary booru calls have priority over an idle hash check.
+static REQUESTS: Lazy<Mutex<HashMap<Booru, (usize, Instant)>>> = Lazy::new(Default::default);
+tokio::task_local! { static VERIFYING: (); }
+
+struct ForegroundRequest(Booru);
+impl ForegroundRequest {
+    fn start(b: Booru) -> Option<Self> {
+        if VERIFYING.try_with(|_| ()).is_ok() { return None; }
+        let mut all = REQUESTS.lock();
+        let entry = all.entry(b).or_insert((0, Instant::now()));
+        entry.0 += 1;
+        Some(Self(b))
+    }
+}
+impl Drop for ForegroundRequest {
+    fn drop(&mut self) {
+        if let Some(entry) = REQUESTS.lock().get_mut(&self.0) {
+            entry.0 -= 1;
+            entry.1 = Instant::now();
+        }
+    }
+}
+
+pub(crate) const HASH_MISMATCH_TAG: &str = "stashddl:booru md5 mismatch";
+
+/// Match the stored bytes, not merely a newer copy of the same post.
+pub(crate) fn stored_hash_mismatch(conn: &r2d2_sqlite::rusqlite::Connection, id: i64) -> bool {
+    conn.prepare_cached(
+        "SELECT EXISTS (
+            SELECT 1 FROM library_files f CROSS JOIN booru_posts b ON b.sha256 = f.sha256
+            WHERE f.id = ?1 AND f.md5 IS NOT NULL AND b.md5 IS NOT NULL AND b.md5 != f.md5
+        )",
+    ).and_then(|mut st| st.query_row([id], |r| r.get(0))).unwrap_or(false)
+}
+
+pub(crate) fn idle_for(b: Booru, duration: Duration) -> bool {
+    !REQUESTS.lock().get(&b).is_some_and(|(active, at)| *active != 0 || at.elapsed() < duration)
+}
+
+/// Resolve the saved candidate ID, not a search hit or a stale CDN link.
+pub(crate) async fn verification_post(
+    http: &crate::http::Http, b: Booru, acct: &BooruAccount, id: &str,
+) -> Result<Option<BooruPost>> {
+    VERIFYING.scope((), async {
+        let post = if fetch_before_download(b) {
+            full_post(http, b, acct, id).await?
+        } else {
+            search_posts(http, b, acct, &format!("id:{id}"), None).await?.0
+                .into_iter().find(|p| p.id == id)
+        };
+        Ok(post.filter(|p| p.id == id))
+    }).await
+}
+
 /// Wait for the booru's turn.
 async fn turn(b: Booru) {
     loop {
@@ -1145,7 +1201,7 @@ pub fn wait_for_check(b: Booru) {
     );
 }
 
-fn rest(b: Booru, d: Duration, why: &str) {
+pub(crate) fn rest(b: Booru, d: Duration, why: &str) {
     NEXT.lock().insert(b, Instant::now() + d);
     WHY.lock().insert(b, why.to_string());
 }
@@ -1682,6 +1738,7 @@ fn without_session_cookie(cookies: &str) -> String {
 }
 
 async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str, query: &[(&str, String)]) -> Result<Value> {
+    let _foreground = ForegroundRequest::start(b);
     turn(b).await;
     let mut q: Vec<(&str, String)> = query.to_vec();
     let mut req = http.client().get(url);
@@ -1748,6 +1805,7 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
 
 /// rule34.xyz's API: a JSON body POSTed.
 async fn post_json(http: &crate::http::Http, b: Booru, url: &str, body: &Value) -> Result<Value> {
+    let _foreground = ForegroundRequest::start(b);
     turn(b).await;
     let req = http
         .client()
@@ -1779,7 +1837,7 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
         let had = crate::booru_check::session(b).is_some();
         crate::booru_check::forget(b);
         // Passed before: the window opens again for the user to pass it.
-        if had {
+        if had && VERIFYING.try_with(|_| ()).is_err() {
             crate::booru_check::reopen(b);
         }
         let msg = format!(
@@ -1806,7 +1864,7 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
                 crate::logins::lost(crate::logins::BOORU, b.key());
             }
             let msg = format!(
-                "{} refused the request ({status}): check the account in Settings → Boorus{}",
+                "{} refused the request ({status}): check the account in Settings → Accounts{}",
                 b.host(),
                 // Danbooru's own words (e.g. a wrong API key).
                 serde_json::from_str::<Value>(&body)
@@ -2162,8 +2220,91 @@ fn merge_pages(pages: Vec<Vec<BooruListed>>) -> Vec<BooruListed> {
     }
 }
 
-/// Posts per page of a booru's search.
+/// Legacy numbered page size, and the default for unchanged endpoints.
 const PAGE: usize = 60;
+
+fn listing_page_size(key: &str) -> usize {
+    match key {
+        "sakugabooru" | "konachan" | "yandere" => 250,
+        "danbooru" | "atfbooru" => 200,
+        "e621" => 320,
+        "safebooruorg" => 100,
+        _ => PAGE,
+    }
+}
+
+/// Moebooru gives a limit metatag precedence over the URL. Use the
+/// client's size on both fresh and resumed numbered pages.
+fn listing_tags(key: &str, search: &str) -> String {
+    if matches!(key, "sakugabooru" | "konachan" | "yandere") {
+        search.split_whitespace().filter(|tag| {
+            !tag.split_once(':').is_some_and(|(name, _)| name.eq_ignore_ascii_case("limit"))
+        }).collect::<Vec<_>>().join(" ")
+    } else {
+        search.to_string()
+    }
+}
+
+/// Numbered pages depend on their size. Keep older walks at the size they
+/// started with. The idle cache's ID checkpoints don't carry a page size.
+fn numbered_listing_page(key: &str, first: u32, cursor: Option<&str>) -> (u32, usize) {
+    let current = listing_page_size(key);
+    match cursor {
+        None => (first, current),
+        Some(c) => {
+            if let Some((size, page)) = c.split_once(':') {
+                if let (Ok(size), Ok(page)) = (size.parse::<usize>(), page.parse::<u32>()) {
+                    if size == current || (size == 100 && key == "sakugabooru") {
+                        return (page, size);
+                    }
+                }
+            }
+            (c.parse().unwrap_or(first), PAGE)
+        }
+    }
+}
+
+fn next_numbered_listing_page(page: u32, size: usize, received: usize) -> Option<String> {
+    // Sites may silently clamp a large limit. Don't mistake a shorter
+    // nonempty response for the end; one empty request confirms it.
+    if received == 0 || (size <= 100 && received < size) {
+        return None;
+    }
+    let next = page.checked_add(1)?;
+    Some(if size == PAGE { next.to_string() } else { format!("{size}:{next}") })
+}
+
+fn next_id_listing_page(lowest: i64, previous: Option<&str>) -> Option<String> {
+    let before = previous.and_then(|c| c.strip_prefix('b')).and_then(|id| id.parse::<i64>().ok());
+    if before.is_some_and(|bound| lowest >= bound) {
+        return None;
+    }
+    Some(format!("b{lowest}"))
+}
+
+#[cfg(test)]
+#[test]
+fn listing_sizes_and_cursors() {
+    for (key, size) in [("sakugabooru", 250), ("konachan", 250), ("yandere", 250),
+        ("danbooru", 200), ("atfbooru", 200), ("e621", 320), ("safebooruorg", 100),
+        ("paheal", 60), ("e926", 60), ("bleachbooru", 60)] {
+        assert_eq!(listing_page_size(key), size);
+    }
+    assert_eq!(listing_tags("konachan", "boats LIMIT:5 id:<900"), "boats id:<900");
+    assert_eq!(listing_tags("xbooru", "boats limit:5"), "boats limit:5");
+    assert_eq!(numbered_listing_page("sakugabooru", 1, None), (1, 250));
+    assert_eq!(numbered_listing_page("sakugabooru", 1, Some("100:2")), (2, 100));
+    assert_eq!(numbered_listing_page("sakugabooru", 1, Some("2")), (2, 60));
+    assert_eq!(numbered_listing_page("safebooruorg", 0, Some("100:4")), (4, 100));
+    assert_eq!(numbered_listing_page("konachan", 1, Some("250:2")), (2, 250));
+    assert_eq!(next_numbered_listing_page(1, 250, 100).as_deref(), Some("250:2"));
+    assert_eq!(next_numbered_listing_page(2, 250, 0), None);
+    assert_eq!(next_numbered_listing_page(2, 100, 99), None);
+    assert_eq!(next_numbered_listing_page(2, 60, 60).as_deref(), Some("3"));
+    assert_eq!(next_id_listing_page(995, Some("b1000")).as_deref(), Some("b995"));
+    assert_eq!(next_id_listing_page(1000, Some("b1000")), None);
+}
+
 /// How long a creator's search and post count are kept before asking again.
 const CREATOR_RECHECK_SECS: i64 = 90 * 86_400;
 /// Artist-kind tags that aren't artists.
@@ -2454,7 +2595,8 @@ pub async fn search_posts(
 ) -> Result<(Vec<BooruPost>, Option<String>)> {
     let base = b.api_base();
     // One post by its id (a pasted post link), where the search can't say it.
-    if let Some(id) = search.trim().strip_prefix("id:").filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_alphanumeric())) {
+    let exact_id = search.trim().strip_prefix("id:").filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_alphanumeric()));
+    if let Some(id) = exact_id {
         match b.family() {
             Family::Sankaku | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01 => {
                 if cursor.is_some() {
@@ -2500,10 +2642,14 @@ pub async fn search_posts(
             "includeTags": tags,
         });
         let v = post_json(http, b, &format!("{base}/api/v2/post/search/root"), &body).await?;
-        let items = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        let items = v.get("items").and_then(Value::as_array)
+            .ok_or_else(|| Error::other("Rule34.xyz response has no posts array"))?;
         let posts: Vec<BooruPost> = items.iter().filter_map(|p| parse_r34xyz(b, p)).collect();
         let more = v.get("hasMore").and_then(Value::as_bool).unwrap_or(items.len() as i64 >= R34XYZ_PAGE);
-        let next = (more && !items.is_empty()).then(|| format!("{}:", skip + items.len() as i64));
+        if posts.len() != items.len() || (more && items.is_empty()) {
+            return Err(Error::other("Rule34.xyz returned an incomplete search page"));
+        }
+        let next = more.then(|| format!("{}:", skip + items.len() as i64));
         return Ok((posts, next));
     }
     if b.family() == Family::Sankaku {
@@ -2533,7 +2679,8 @@ pub async fn search_posts(
         let more = html.contains(&format!("/{}\">Next<", n + 1)) || html.contains(&format!("/{}'>Next<", n + 1));
         return Ok((posts.clone(), (more && !posts.is_empty()).then(|| (n + 1).to_string())));
     }
-    let mut q = vec![("tags", search.to_string()), ("limit", PAGE.to_string())];
+    let mut q = vec![("tags", listing_tags(b.key(), search))];
+    let mut page_size = listing_page_size(b.key());
     // Danbooru and e621 page by post id ("b123": before post 123), which
     // goes deep; the others by page number.
     let numbered = match b.family() {
@@ -2544,12 +2691,14 @@ pub async fn search_posts(
             None
         }
         Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku | Family::Gelbooru01 => {
-            let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(1);
+            let (n, size) = numbered_listing_page(b.key(), 1, cursor);
+            page_size = size;
             q.push(("page", n.to_string()));
             Some(n)
         }
         Family::Gelbooru => {
-            let n: u32 = cursor.and_then(|c| c.parse().ok()).unwrap_or(0);
+            let (n, size) = numbered_listing_page(b.key(), 0, cursor);
+            page_size = size;
             q.extend([
                 ("page", "dapi".to_string()),
                 ("s", "post".to_string()),
@@ -2565,8 +2714,13 @@ pub async fn search_posts(
         Family::Moebooru | Family::Shimmie | Family::Rule34us | Family::Rule34xyz | Family::Sankaku | Family::Gelbooru01 => format!("{base}/post.json"),
         Family::Gelbooru => format!("{base}/index.php"),
     };
+    q.push(("limit", page_size.to_string()));
     let v = get(http, b, acct, &url, &q).await?;
-    let list = v.get("posts").or_else(|| v.get("post")).unwrap_or(&v).as_array().cloned().unwrap_or_default();
+    let list = match v.get("posts").or_else(|| v.get("post")).unwrap_or(&v).as_array() {
+        Some(list) => list.as_slice(),
+        None if page_size > 100 => return Err(Error::other(format!("{} returned no JSON posts array", b.host()))),
+        None => &[],
+    };
     let none = HashMap::new();
     let posts: Vec<BooruPost> = list
         .iter()
@@ -2581,13 +2735,17 @@ pub async fn search_posts(
             }
         })
         .collect();
-    let next = if list.len() < PAGE {
-        None
-    } else {
-        match numbered {
-            Some(n) => Some((n + 1).to_string()),
-            None => list.iter().filter_map(id_of).filter_map(|i| i.parse::<i64>().ok()).min().map(|i| format!("b{i}")),
+    let next = match numbered {
+        Some(n) => next_numbered_listing_page(n, page_size, list.len()),
+        None if exact_id.is_none() && (list.len() >= page_size || (page_size > 100 && !list.is_empty())) => {
+            let lowest = list.iter().filter_map(id_of).filter_map(|i| i.parse::<i64>().ok()).min();
+            let next = lowest.and_then(|id| next_id_listing_page(id, cursor));
+            if next.is_none() && page_size > 100 {
+                return Err(Error::other(format!("{} returned a listing that did not advance", b.host())));
+            }
+            next
         }
+        None => None,
     };
     Ok((posts, next))
 }
@@ -2963,16 +3121,24 @@ impl Core {
         }
         let acct = self.settings().boorus.account(b);
         let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
-        let conn = self.db.conn()?;
-        index_posts(&conn, service, creator_id, b, &posts)?;
-        if next.is_none() {
-            // Paged through to the end: every post is listed (and counted).
-            conn.execute(
-                "UPDATE booru_creators SET indexed_at = ?4 WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
-                params![service, creator_id, b.key(), now()],
-            )?;
-        }
-        let items = list_posts(&conn, posts, &self.tag_blacklist(service, creator_id))?;
+        let db = self.db.clone();
+        let tags = self.tag_blacklist(service, creator_id);
+        let (service, creator_id) = (service.to_owned(), creator_id.to_owned());
+        let finished = next.is_none();
+        let items = tauri::async_runtime::spawn_blocking(move || {
+            let mut conn = db.conn()?;
+            index_posts(&mut conn, &service, &creator_id, b, &posts)?;
+            if finished {
+                // Paged through to the end: every post is listed (and counted).
+                conn.execute(
+                    "UPDATE booru_creators SET indexed_at = ?4 WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
+                    params![service, creator_id, b.key(), now()],
+                )?;
+            }
+            list_posts(&conn, posts, &tags)
+        })
+        .await
+        .map_err(|e| Error::other(e.to_string()))??;
         Ok(BooruPage { items, next })
     }
 
@@ -2994,11 +3160,22 @@ impl Core {
                     return Err(Error::other(resting_text(b)));
                 }
                 let (posts, next) = search_posts(&self.http, b, &acct, search, at.as_deref()).await?;
-                let conn = self.db.conn()?;
-                for p in &posts {
-                    save_post(&conn, p, None)?;
-                }
-                Ok::<_, Error>((list_posts(&conn, posts, &tags)?, next))
+                let db = self.db.clone();
+                let tags = (*tags).clone();
+                let items = tauri::async_runtime::spawn_blocking(move || {
+                    let mut conn = db.conn()?;
+                    if !posts.is_empty() {
+                        let tx = conn.transaction()?;
+                        for p in &posts {
+                            save_post(&tx, p, None)?;
+                        }
+                        tx.commit()?;
+                    }
+                    list_posts(&conn, posts, &tags)
+                })
+                .await
+                .map_err(|e| Error::other(e.to_string()))??;
+                Ok::<_, Error>((items, next))
             }
         };
         if let Some(b) = only {
@@ -3140,7 +3317,7 @@ impl Core {
 /// and found by the file's MD5 (the booru's) or SHA-256 (once a copy is
 /// downloaded or matched). A post known only from Hydrus keeps the tags
 /// read from the booru.
-pub(crate) fn save_post(conn: &crate::db::Conn, p: &BooruPost, sha256: Option<&str>) -> Result<()> {
+pub(crate) fn save_post(conn: &r2d2_sqlite::rusqlite::Connection, p: &BooruPost, sha256: Option<&str>) -> Result<()> {
     conn.prepare_cached(
         "INSERT INTO booru_posts (booru, post_id, md5, url, tags, sources, file_url, width, height, via_hydrus, fetched_at,
                                   sha256, hidden, preview_url, sample_url)
@@ -3179,17 +3356,23 @@ pub(crate) fn save_post(conn: &crate::db::Conn, p: &BooruPost, sha256: Option<&s
 
 /// Keep a page of a creator's booru search and note the posts as theirs.
 /// Returns the ids not noted before.
-fn index_posts(conn: &crate::db::Conn, service: &str, creator_id: &str, b: Booru, posts: &[BooruPost]) -> Result<Vec<String>> {
-    let mut link = conn.prepare_cached(
+fn index_posts(conn: &mut crate::db::Conn, service: &str, creator_id: &str, b: Booru, posts: &[BooruPost]) -> Result<Vec<String>> {
+    if posts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tx = conn.transaction()?;
+    let mut link = tx.prepare_cached(
         "INSERT OR IGNORE INTO booru_creator_posts (service, creator_id, booru, post_id, seen_at) VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
     let mut new = Vec::new();
     for p in posts {
-        save_post(conn, p, None)?;
+        save_post(&tx, p, None)?;
         if link.execute(params![service, creator_id, b.key(), p.id, now()])? > 0 {
             new.push(p.id.clone());
         }
     }
+    drop(link);
+    tx.commit()?;
     Ok(new)
 }
 
@@ -3276,7 +3459,7 @@ pub(crate) fn posts_by_hash(conn: &r2d2_sqlite::rusqlite::Connection, md5: Optio
             booru: b,
             url: row.2.unwrap_or_else(|| b.post_url(&id)),
             id,
-            md5: row.12.or_else(|| md5.clone()),
+            md5: row.12,
             tags: row.3.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
             sources: row.4.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
             file_url: row.5,
@@ -3737,7 +3920,7 @@ impl Core {
         let tags = self.tag_blacklist(service, creator_id);
         let mut out = BooruQueued::default();
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.write_transaction()?;
         {
             // This booru post's file is downloaded already. (The same file
             // under another post is queued all the same: the download sees
@@ -3867,7 +4050,7 @@ impl Core {
                 )));
             }
             let (posts, next) = search_posts(&self.http, b, &acct, &search, cursor.as_deref()).await?;
-            let new = index_posts(&self.db.conn()?, service, creator_id, b, &posts)?;
+            let new = index_posts(&mut self.db.conn()?, service, creator_id, b, &posts)?;
             let take: Vec<BooruPost> = match how {
                 Walk::QueueAll => posts.clone(),
                 Walk::After(since) => posts.iter().filter(|p| post_num(p) > since).cloned().collect(),
@@ -3925,7 +4108,7 @@ impl Core {
             return Ok(None);
         };
         let (posts, _) = search_posts(&self.http, b, &self.settings().boorus.account(b), &search, None).await?;
-        index_posts(&self.db.conn()?, service, creator_id, b, &posts)?;
+        index_posts(&mut self.db.conn()?, service, creator_id, b, &posts)?;
         Ok(Some(posts.iter().map(post_num).max().unwrap_or(0)))
     }
 
@@ -4346,7 +4529,7 @@ impl Core {
                 created: None,
                 file_type: None,
             };
-            save_post(&self.db.conn()?, &p, sha256)?;
+            save_post(&**self.db.conn()?, &p, sha256)?;
             if let Some(m) = md5 {
                 self.save_check(m, *b, Some(id), "hydrus")?;
             }
@@ -4466,7 +4649,7 @@ impl Core {
                 }
                 match lookup_md5(&self.http, b, &settings.account(b), &md5).await {
                     Ok(Some(p)) => {
-                        save_post(&self.db.conn()?, &p, c.sha256.as_deref())?;
+                        save_post(&**self.db.conn()?, &p, c.sha256.as_deref())?;
                         self.save_check(&md5, b, Some(&p.id), "api")?;
                         log::info!("{} has {} as post {}", b.host(), c.dest, p.id);
                         found += 1;
@@ -4538,6 +4721,21 @@ impl Core {
             .flatten()
             .filter_map(|p| parse_queue_post_id(&p).map(|(b, _)| b))
             .collect();
+        // Rows without hashes still contribute their original source above.
+        // Index matches add the other sources for booru downloads, without
+        // affecting which files are in the unfiltered library.
+        let mut st = conn.prepare(
+            "SELECT DISTINCT b.booru FROM library_files l JOIN booru_posts b ON b.md5 = lower(l.md5)
+             WHERE l.post_id LIKE 'booru-%' AND l.missing_at IS NULL
+             UNION
+             SELECT DISTINCT b.booru FROM library_files l JOIN booru_posts b ON b.sha256 = lower(l.sha256)
+             WHERE l.post_id LIKE 'booru-%' AND l.missing_at IS NULL",
+        )?;
+        for key in st.query_map([], |r| r.get::<_, String>(0))? {
+            if let Some(b) = Booru::parse(&key?) {
+                out.push(b);
+            }
+        }
         out.sort_by_key(|b| Booru::all().iter().position(|x| x == b));
         out.dedup();
         Ok(out)
@@ -4654,6 +4852,24 @@ pub fn spawn(core: Arc<Core>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mismatch_tag_follows_the_bytes_not_the_post_id() {
+        let db = r2d2_sqlite::rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE library_files (id INTEGER PRIMARY KEY, post_id TEXT, sha256 TEXT, md5 TEXT);
+             CREATE TABLE booru_posts (sha256 TEXT, md5 TEXT);
+             INSERT INTO library_files VALUES
+                (1, 'booru-xbooru-417', 'changed-sha', 'changed-md5'),
+                (2, 'booru-xbooru-417', 'original-sha', 'original-md5'),
+                (3, 'booru-xbooru-418', 'unknown-sha', 'actual-md5');
+             INSERT INTO booru_posts VALUES
+                ('changed-sha', 'original-md5'), ('original-sha', 'original-md5'), ('unknown-sha', NULL);",
+        ).unwrap();
+        assert!(stored_hash_mismatch(&db, 1));
+        assert!(!stored_hash_mismatch(&db, 2));
+        assert!(!stored_hash_mismatch(&db, 3));
+    }
 
     #[test]
     fn api_key_goes_without_the_login_cookie() {
@@ -5127,17 +5343,21 @@ fn kind_of_category(f: Family, n: i64) -> &'static str {
 }
 
 /// Tags of posts stored here that start with `prefix` (namespaces left
-/// out), most used first. Instant, no request.
+/// out), most used first. No network request.
 fn local_tag_suggestions(conn: &crate::db::Conn, prefix: &str, limit: usize) -> Result<Vec<TagSuggestion>> {
     let p = prefix.replace('_', " ").to_lowercase();
+    // Skip decoding JSON in rows that cannot match a plain ASCII prefix.
+    // Retain the exact tag checks, including for escaped or non-ASCII tags.
+    let prefilter = p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ').then_some(p.as_str());
     let mut st = conn.prepare_cached(
         "SELECT j.value, COUNT(*) AS n FROM booru_posts, json_each(booru_posts.tags) j
-         WHERE j.value LIKE ?1 ESCAPE '\\' OR j.value LIKE ?2 ESCAPE '\\'
+         WHERE (?4 IS NULL OR instr(lower(booru_posts.tags), ?4) > 0 OR instr(booru_posts.tags, char(92) || 'u') > 0)
+           AND (j.value LIKE ?1 ESCAPE '\\' OR j.value LIKE ?2 ESCAPE '\\')
          GROUP BY j.value ORDER BY n DESC LIMIT ?3",
     )?;
     let esc = p.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     let rows = st
-        .query_map(params![format!("{esc}%"), format!("%:{esc}%"), limit as i64 * 2], |r| {
+        .query_map(params![format!("{esc}%"), format!("%:{esc}%"), limit as i64 * 2, prefilter], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -5300,10 +5520,13 @@ impl Core {
         if prefix.chars().count() < 2 || prefix.ends_with(':') {
             return Ok(Vec::new());
         }
-        let local = {
-            let conn = self.db.conn()?;
-            local_tag_suggestions(&conn, &prefix, 10)?
-        };
+        let db = self.db.clone();
+        let local_prefix = prefix.clone();
+        let local = tauri::async_runtime::spawn_blocking(move || {
+            local_tag_suggestions(&db.conn()?, &local_prefix, 10)
+        })
+        .await
+        .map_err(|e| Error::other(e.to_string()))??;
         let settings = self.settings().boorus;
         let b = only.or_else(|| {
             settings

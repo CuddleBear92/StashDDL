@@ -138,7 +138,7 @@ export function FavoritesView() {
           <div className="small">
             {loggedIn.length === 0 ? (
               <span>
-                Log in on the <Link className="link" to="/accounts">Accounts</Link> page to read your favorites and bookmarks from each site.
+                Log in on the <Link className="link" to="/settings#accounts">Settings → Accounts</Link> to read your favorites and bookmarks from each site.
               </span>
             ) : (
               st.map((s) => (

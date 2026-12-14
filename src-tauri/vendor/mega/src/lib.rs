@@ -42,6 +42,98 @@ use crate::utils::rsa::RsaPrivateKey;
 
 pub(crate) const DEFAULT_API_ORIGIN: &str = "https://g.api.mega.co.nz/";
 
+/// A password-protected MEGA share after local HMAC authentication.
+/// The decrypted bearer URL stays private and isn't serialized or logged.
+pub struct ProtectedLink {
+    url: String,
+    folder: bool,
+}
+
+impl ProtectedLink {
+    /// Authenticate and unlock a protected share locally, without an API call.
+    pub fn unlock(url: &str, password: &str) -> Result<Self> {
+        let decoded_full = BASE64_URL_SAFE_NO_PAD.decode(
+            url.strip_prefix("https://mega.nz/#P!")
+                .ok_or(Error::InvalidUrlFormat)?,
+        )?;
+
+        if decoded_full.len() < 2 {
+            return Err(Error::UrlTooShort);
+        }
+
+        let (&algorithm, rest) = decoded_full.split_first().unwrap();
+        if !matches!(algorithm, 1 | 2) {
+            return Err(Error::InvalidAlgorithmVersion { version: algorithm });
+        }
+        let (&kind, rest) = rest.split_first().unwrap();
+
+        let (key_size, is_folder) = match kind {
+            0 => (FOLDER_KEY_SIZE, true),
+            1 => (FILE_KEY_SIZE, false),
+            _ => {
+                return Err(Error::InvalidUrlFormat);
+            }
+        };
+
+        if decoded_full.len() < 72 + key_size {
+            return Err(Error::UrlTooShort);
+        }
+
+        if decoded_full.len() != 72 + key_size {
+            return Err(Error::InvalidUrlFormat);
+        }
+        let (handle, rest) = rest.split_at(6);
+        let (salt, rest) = rest.split_at(32);
+        let (key, mac) = rest.split_at(key_size);
+
+        let dec_key = pbkdf2_hmac_array::<Sha512, 64>(password.as_bytes(), salt, 100_000);
+
+        match algorithm {
+            1 => {
+                // It's fine to unwrap here, HMAC can take keys of any size.
+                let mut hmac: Hmac<Sha256> =
+                    Mac::new_from_slice(&decoded_full[..40 + key_size]).unwrap();
+                hmac.update(&dec_key[32..64]);
+                hmac.verify_slice(mac)?;
+            }
+            2 => {
+                // It's fine to unwrap here, HMAC can take keys of any size.
+                let mut hmac: Hmac<Sha256> = Mac::new_from_slice(&dec_key[32..64]).unwrap();
+                hmac.update(&decoded_full[..40 + key_size]);
+                hmac.verify_slice(mac)?;
+            }
+            version => {
+                return Err(Error::InvalidAlgorithmVersion { version });
+            }
+        }
+
+        let handle = BASE64_URL_SAFE_NO_PAD.encode(handle);
+        let kind = if is_folder { "folder" } else { "file" };
+
+        let derived_key = {
+            let derived_key: Vec<u8> = key
+                .iter()
+                .copied()
+                .zip(dec_key.into_iter())
+                .map(|(a, b)| a ^ b)
+                .collect();
+
+            BASE64_URL_SAFE_NO_PAD.encode(&derived_key)
+        };
+
+        let url = format!("https://mega.nz/{kind}/{handle}#{derived_key}");
+        Ok(Self {
+            url,
+            folder: is_folder,
+        })
+    }
+
+    /// Whether this share opens a folder rather than a single file.
+    pub fn is_folder(&self) -> bool {
+        self.folder
+    }
+}
+
 /// A builder to initialize a [`Client`] instance.
 pub struct ClientBuilder {
     /// The API's origin.
@@ -1036,79 +1128,14 @@ impl Client {
         }
     }
 
-    /// Fetches all nodes from a password-protected MEGA link.
-    ///
-    /// Supported URL formats:
-    /// - https://mega.nz/#P!{payload}
-    #[allow(rustdoc::bare_urls)]
+    /// Fetches all nodes from a password-protected MEGA share.
     pub async fn fetch_protected_nodes(&self, url: &str, password: &str) -> Result<Nodes> {
-        let decoded_full = match url.split_at(19) {
-            ("https://mega.nz/#P!", payload) => BASE64_URL_SAFE_NO_PAD.decode(payload)?,
-            _ => {
-                return Err(Error::InvalidUrlFormat);
-            }
-        };
+        self.fetch_unlocked_nodes(&ProtectedLink::unlock(url, password)?).await
+    }
 
-        if decoded_full.len() < 2 {
-            return Err(Error::UrlTooShort);
-        }
-
-        let (&algorithm, rest) = decoded_full.split_first().unwrap();
-        let (&kind, rest) = rest.split_first().unwrap();
-
-        let (key_size, is_folder) = match kind {
-            0 => (FOLDER_KEY_SIZE, true),
-            1 => (FILE_KEY_SIZE, false),
-            _ => {
-                return Err(Error::InvalidUrlFormat);
-            }
-        };
-
-        if decoded_full.len() < 72 + key_size {
-            return Err(Error::UrlTooShort);
-        }
-
-        let (handle, rest) = rest.split_at(6);
-        let (salt, rest) = rest.split_at(32);
-        let (key, mac) = rest.split_at(key_size);
-
-        let dec_key = pbkdf2_hmac_array::<Sha512, 64>(password.as_bytes(), salt, 100_000);
-
-        match algorithm {
-            1 => {
-                // It's fine to unwrap here, HMAC can take keys of any size.
-                let mut hmac: Hmac<Sha256> =
-                    Mac::new_from_slice(&decoded_full[..40 + key_size]).unwrap();
-                hmac.update(&dec_key[32..64]);
-                hmac.verify_slice(mac)?;
-            }
-            2 => {
-                // It's fine to unwrap here, HMAC can take keys of any size.
-                let mut hmac: Hmac<Sha256> = Mac::new_from_slice(&dec_key[32..64]).unwrap();
-                hmac.update(&decoded_full[..40 + key_size]);
-                hmac.verify_slice(mac)?;
-            }
-            version => {
-                return Err(Error::InvalidAlgorithmVersion { version });
-            }
-        }
-
-        let handle = BASE64_URL_SAFE_NO_PAD.encode(handle);
-        let kind = if is_folder { "folder" } else { "file" };
-
-        let derived_key = {
-            let derived_key: Vec<u8> = key
-                .iter()
-                .copied()
-                .zip(dec_key.into_iter())
-                .map(|(a, b)| a ^ b)
-                .collect();
-
-            BASE64_URL_SAFE_NO_PAD.encode(&derived_key)
-        };
-
-        let url = format!("https://mega.nz/{kind}/{handle}#{derived_key}");
-        self.fetch_public_nodes(&url).await
+    /// Fetches the nodes of an already authenticated protected link.
+    pub async fn fetch_unlocked_nodes(&self, link: &ProtectedLink) -> Result<Nodes> {
+        self.fetch_public_nodes(&link.url).await
     }
 
     /// Returns the status of the current storage quotas.

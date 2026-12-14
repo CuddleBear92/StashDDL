@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { usePersistent } from "../lib/usePersistent";
 import { ask } from "../lib/ask";
 import { ArchiveGlyph, FileIcon, FolderGlyph } from "../components/FileIcon";
@@ -9,18 +9,20 @@ import { useOverlayClose } from "../lib/overlay";
 import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type TwinPair } from "../lib/api";
+import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
-import { cached, formatBytes, formatDate, formatDuration, localSrc, remote, thumbSrc, viewKind } from "../lib/media";
+import { cached, formatBytes, formatDate, formatDateTime, formatDuration, localSrc, remote, thumbSrc, viewKind } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
 import { JustifiedRows } from "../components/JustifiedRows";
 import { ExtractedView } from "../components/ExtractedView";
 import { useTauriEvent } from "../lib/events";
 import { sanitizePostHtml } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
+import { VideoStill } from "../components/VideoStill";
 import { FeatureMedia } from "../components/FeatureMedia";
 import { PostHydrusPicker } from "../components/HydrusPicker";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
+import { ShareDrag } from "../components/ShareDrag";
 import { PostBody } from "../components/PostBody";
 import { EarlierVersions } from "../components/EarlierVersions";
 import { copyText, usePageLink } from "../lib/clipboard";
@@ -34,6 +36,44 @@ import { PostFileDetails } from "../components/FileDetails";
 import { PostBoorus } from "../components/Boorus";
 import { inTextField, isKey, useShortcuts } from "../lib/shortcuts";
 
+
+interface PostLinkProgress {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  host: string;
+  phase: "checking" | "password" | "listing" | "found" | "locked" | "timeout" | "rate-limit" | "failed";
+  count: number;
+}
+
+function LinkLookupStatus({ links }: { links: PostLinkProgress[] }) {
+  if (!links.length) return null;
+  const description = (link: PostLinkProgress) => {
+    switch (link.phase) {
+      case "checking": return "Checking link…";
+      case "password": return "Trying a password from the post…";
+      case "listing": return link.count ? `Listing files… ${link.count.toLocaleString()} found so far` : "Link opened. Listing files…";
+      case "found": return link.count ? `Listed ${link.count.toLocaleString()} file${link.count === 1 ? "" : "s"}` : "Link opened, but no files were listed";
+      case "locked": return "The post’s passwords didn’t open this link";
+      case "timeout": return "Listing timed out. Try Refresh in a few minutes";
+      case "rate-limit": return "The host asked StashDDL to slow down";
+      case "failed": return "Couldn’t open this link";
+    }
+  };
+  return (
+    <section className="card stack" aria-label="External link lookup" aria-live="polite">
+      {links.map((link) => (
+        <div className="row gap wrap small" key={`${link.site}:${link.host}`}>
+          {["checking", "password", "listing"].includes(link.phase) && <span aria-hidden="true" className="spinner" />}
+          <b>{link.host}</b>
+          <span className="muted">{SITE_LABELS[link.site]}</span>
+          <span>{description(link)}</span>
+        </div>
+      ))}
+    </section>
+  );
+}
 
 /** The skip reason the backend gives files the user deleted by hand. */
 const DELETED = "deleted by you";
@@ -51,6 +91,10 @@ interface FileGroup {
   /** Set when every source is skipped. */
   skipReason?: string;
 }
+
+// Encrypted share URLs need the downloader; the viewer can't stream them.
+const needsDownload = (g: FileGroup) => (!g.local || g.local.unreachable) && ["MEGA", "Filen"].includes(externalHost(g.file.url) ?? "");
+const canView = (g: FileGroup) => inViewer(g.file) && !needsDownload(g);
 
 /** A tile holding two versions of a file: the main one (kept, shown first)
  * and the other (e.g. the one a twin line skips), switched on the tile. */
@@ -260,9 +304,21 @@ export function PostPage() {
   usePageLink(info ? siteUrl(info, postPath(site, service, creatorId, postId)) : null);
   const nav = useNavigate();
   const [viewing, setViewing] = useState<number | null>(null);
+  const previewRoot = useRef<HTMLDivElement>(null);
+  const [visibleVideos, setVisibleVideos] = useState<string[]>([]);
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Infinity });
+  const postVideos = settings.data?.postVideos ?? false;
+  const videoLimit = settings.data?.cardVideosMax ?? 0;
   const keys = useShortcuts();
   const [showDetails, setShowDetails] = usePersistent("post-file-details", false);
   const [fileMenu, setFileMenu] = useState<FileBlockMenuState | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const selectionAnchor = useRef<string | null>(null);
+  useEffect(() => {
+    setSelected(new Set());
+    selectionAnchor.current = null;
+    setFileMenu(null);
+  }, [site, service, creatorId, postId]);
   // An extracted archive's files, shown over the page.
   const [browsing, setBrowsing] = useState<{ id: number; name: string } | null>(null);
   // Shapes of large previews learned from the pictures themselves (when the
@@ -290,6 +346,18 @@ export function PostPage() {
   const opened = useLocation().state as { only?: boolean; postNav?: PostNav } | null;
   const copies = useQuery({ queryKey: ["creatorCopies", site, service, creatorId], queryFn: () => api.creatorCopies(r), staleTime: 300_000 });
   const merged = (copies.data?.length ?? 0) > 1 && !(opened?.only ?? opened?.postNav?.only);
+  const [linkLookups, setLinkLookups] = useState<Record<string, PostLinkProgress>>({});
+  useEffect(() => setLinkLookups({}), [site, service, creatorId, postId, merged]);
+  useTauriEvent<PostLinkProgress>("post-link-progress", (ev) => {
+    if (ev.service !== service || ev.postId !== postId) return;
+    const own = ev.site === site && ev.creatorId === creatorId;
+    if (!own && !(merged && copies.data?.some(([s, id]) => s === ev.site && id === ev.creatorId))) return;
+    const key = `${ev.site}:${ev.host}`;
+    setLinkLookups((old) => {
+      const last = old[key];
+      return last?.phase === ev.phase && last.count === ev.count ? old : { ...old, [key]: ev };
+    });
+  });
   const ready = copies.isSuccess || copies.isError;
   const postKey = (id: string | null) => ["post", site, service, creatorId, id, merged ? "all" : "one"];
   const fetchPost = (id: string): Promise<Post> => (merged ? api.mergedPost(r, id) : api.post(r, id));
@@ -316,6 +384,11 @@ export function PostPage() {
     queryKey: ["postStates", site, service, creatorId, "single", postId],
     queryFn: () => api.postStates(r, [postId]),
   });
+  const playbackFallback = useQuery({
+    queryKey: ["versionPlaybackFallback", site, service, creatorId, postId, post.dataUpdatedAt, states.data?.[0]?.failed, states.data?.[0]?.state],
+    queryFn: () => api.versionPlaybackFallback(r, postId),
+    enabled: !!post.data,
+  }).data;
   const local = useQuery({
     queryKey: ["localFiles", site, service, creatorId, postId],
     queryFn: () => api.localFiles(r, postId),
@@ -358,10 +431,19 @@ export function PostPage() {
     onError: (e) => notify(String(e), "err"),
   });
 
+  const downloadSelection = useMutation({
+    mutationFn: (urls: string[]) => api.downloadPostSelection(r, postId, merged, urls),
+    onSuccess: (n, urls) => {
+      notify(n > 0 ? `Queued ${n} file${n === 1 ? "" : "s"}` : "No selected files needed queueing");
+      setSelected((old) => new Set([...old].filter((url) => !urls.includes(url))));
+      void states.refetch();
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
   const p = post.data;
   const html = useMemo(
-    () => (p?.html ? sanitizePostHtml(p.html, info?.baseUrl ?? "") : null),
-    [p?.html, info?.baseUrl],
+    () => (p?.html ? sanitizePostHtml(p.html, info?.baseUrl ?? "", postVideos) : null),
+    [p?.html, info?.baseUrl, postVideos],
   );
   const st = states.data?.[0];
   // Match by URL, or by content hash when the site's URLs changed since.
@@ -455,13 +537,14 @@ export function PostPage() {
       ? {
           ...it,
           // The other version is a key press away: not passed over.
-          skipped: !inViewer(g.file),
+          skipped: !canView(g),
           version: { labels: [g.version.mainLabel, g.version.otherLabel], showingOther: g.version.showingOther },
         }
       : it;
   });
-  function viewerItem({ file: f, local: l, skipReason }: FileGroup): ViewerItem {
-    const skip = !!skipReason || !inViewer(f);
+  function viewerItem(g: FileGroup): ViewerItem {
+    const { file: f, local: l, skipReason } = g;
+    const skip = !!skipReason || !canView(g);
     return l && l.unreachable
       ? { src: f.url, name: f.name, kind: viewKind(f.kind, f.name), thumbhash: f.thumbhash, skipped: skip, inHydrus: true, hydrusOnly: true, unreachable: true }
       : l
@@ -471,6 +554,10 @@ export function PostPage() {
   // A file tile: pictures, videos and audio open in the viewer; anything
   // else (archives, documents) opens with its own app once downloaded.
   const openTile = (g: FileGroup, i: number) => {
+    if (needsDownload(g)) {
+      notify(g.skipReason ? "This file isn't available to view." : "Download this file first. Right-click for download options.");
+      return;
+    }
     if (inViewer(g.file)) return setViewing(i);
     if (g.local) {
       api.openLocalFile(g.local.id).catch((e) => notify(String(e), "err"));
@@ -479,6 +566,52 @@ export function PostPage() {
     } else {
       notify(`${g.file.name} isn't downloaded yet; it opens with its own app once it is`);
     }
+  };
+  const canQueue = (g: FileGroup) => !g.local && !g.skipReason;
+  const onTileClick = (e: MouseEvent, g: FileGroup, i: number) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      if (!canQueue(g)) return;
+      const url = g.file.url;
+      const anchor = ordered.findIndex((entry) => entry.file.url === selectionAnchor.current);
+      if (e.shiftKey && anchor >= 0) {
+        const range = ordered.slice(Math.min(anchor, i), Math.max(anchor, i) + 1).filter(canQueue);
+        setSelected((old) => new Set([...(e.ctrlKey || e.metaKey ? old : []), ...range.map((f) => f.file.url)]));
+      } else {
+        selectionAnchor.current = url;
+        setSelected((old) => {
+          const next = new Set(old);
+          if (next.has(url)) next.delete(url);
+          else next.add(url);
+          return next;
+        });
+      }
+      return;
+    }
+    setSelected(new Set());
+    selectionAnchor.current = null;
+    openTile(g, i);
+  };
+  const onTileMenu = (e: MouseEvent, g: FileGroup) => {
+    if (g.local?.hydrusOnly || g.skipReason === BLOCKED_POST) return;
+    e.preventDefault();
+    const url = g.file.url;
+    const inSelection = selected.has(url);
+    const downloadUrls = !canQueue(g) ? [] : inSelection
+      ? ordered.filter((entry) => canQueue(entry) && selected.has(entry.file.url)).map((entry) => entry.file.url)
+      : [url];
+    if (!inSelection) {
+      setSelected(new Set());
+      selectionAnchor.current = null;
+    }
+    setFileMenu({
+      x: e.clientX,
+      y: e.clientY,
+      files: g.sources,
+      blocked: !g.local && isDeleted(g),
+      localId: g.local?.id,
+      sha256: g.local?.sha256,
+      downloadUrls,
+    });
   };
   const viewable = items.map((it, i) => (it.skipped ? -1 : i)).filter((i) => i >= 0);
   // What can show a file's picture without a thumbnail: the downloaded
@@ -552,6 +685,58 @@ export function PostPage() {
   // A post of one to three wanted pictures or videos shows them large
   // instead of as a grid of small thumbnails.
   const featured = wanted.length > 0 && wanted.length <= 3 && wanted.every((g) => g.file.kind === "image" || g.file.kind === "video");
+  // Mount raw sources only for visible previews with a slot under the video limit.
+  const previewKey = (g: FileGroup, i: number) =>
+    postVideos && viewing == null && !browsing && !g.skipReason
+      && g.file.kind === "video" && !!previewSrc(g)
+      && ((g.local && !g.local.unreachable) || !thumbFile(g).thumbUrl)
+      ? `${postId}:${i}:${g.file.url}` : undefined;
+  const previewTargets = JSON.stringify(ordered.map(previewKey).filter(Boolean));
+  useEffect(() => {
+    const root = previewRoot.current;
+    setVisibleVideos([]);
+    if (!root || previewTargets === "[]") return;
+    const observed = new Set<HTMLElement>();
+    const visible = new Set<HTMLElement>();
+    const update = () => setVisibleVideos(Array.from(visible, (el) => el.dataset.postVideo!));
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement;
+        if (!observed.has(el)) continue;
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.25) visible.add(el);
+        else visible.delete(el);
+      }
+      update();
+    }, { threshold: 0.25 });
+    const collect = () => {
+      const tiles = new Set(root.querySelectorAll<HTMLElement>("[data-post-video]"));
+      let removed = false;
+      for (const el of observed) {
+        if (tiles.has(el)) continue;
+        removed = visible.delete(el) || removed;
+        observer.unobserve(el);
+        observed.delete(el);
+      }
+      for (const el of tiles) {
+        if (observed.has(el)) continue;
+        observed.add(el);
+        observer.observe(el);
+      }
+      if (removed) update();
+    };
+    // Featured rows mount after their width is measured and can move tiles
+    // between rows on resize. Observe those tiles when they actually mount.
+    const mounts = new MutationObserver(collect);
+    mounts.observe(root, { childList: true, subtree: true });
+    collect();
+    return () => {
+      mounts.disconnect();
+      observer.disconnect();
+      observed.clear();
+    };
+  }, [previewTargets, featured]);
+  const activeVideos = new Set(videoLimit > 0 ? visibleVideos.slice(0, videoLimit) : visibleVideos);
+  const loadPreviewVideo = (g: FileGroup, i: number) => activeVideos.has(previewKey(g, i) ?? "");
   const postLink = (id: string) => `/p/${site}/${service}/${encodeURIComponent(creatorId)}/${encodeURIComponent(id)}`;
   // Newer/older posts: from the list the creator page showed (its search
   // and filters) when it passed one, else the site's own order.
@@ -657,7 +842,7 @@ export function PostPage() {
     const skips = new Map((q.skipped ?? []).map((x) => [x.url, x.reason]));
     const twinsAhead = new Map((q.skipped ?? []).filter((x) => x.twin).map((x) => [x.url, x.twin!]));
     return groupFiles(q.files, locals, skips, twinsAhead)
-      .wanted.filter((g) => inViewer(g.file))
+      .wanted.filter(canView)
       .map((g): ViewerItem => (g.local ? { src: localSrc(g.local.id), name: g.file.name, kind: viewKind(g.file.kind, g.file.name), localId: g.local.id } : { src: g.file.url, name: g.file.name, kind: viewKind(g.file.kind, g.file.name) }));
   }, [aheadPost.data, aheadLocal.data]);
 
@@ -702,27 +887,19 @@ export function PostPage() {
       <button
         key={g.version?.main.file.url ?? f.url}
         data-version={g.version?.main.file.url}
-        className={`gallery-item kind-${f.kind}${g.skipReason ? " skipped" : ""}`}
-        onClick={() => openTile(g, i)}
-        onContextMenu={(e) => {
-          // Files not downloaded: block (or allow again) from here.
-          if (g.local?.hydrusOnly || g.skipReason === BLOCKED_POST) return;
-          e.preventDefault();
-          setFileMenu({
-            x: e.clientX,
-            y: e.clientY,
-            files: g.sources,
-            blocked: !g.local && isDeleted(g),
-            localId: g.local?.id,
-            sha256: g.local?.sha256,
-          });
-        }}
-        title={g.skipReason}
+        data-post-video={previewKey(g, i)}
+        className={`gallery-item kind-${f.kind}${g.skipReason ? " skipped" : ""}${needsDownload(g) ? " download-first" : ""}`}
+        aria-pressed={canQueue(g) ? selected.has(f.url) : undefined}
+        onClick={(e) => onTileClick(e, g, i)}
+        onContextMenu={(e) => onTileMenu(e, g)}
+        title={g.skipReason ?? (needsDownload(g) ? "Download first · Right-click for options" : undefined)}
       >
         <FileThumb
           f={thumbFile(g)}
           src={previewSrc(g)}
-          play={!!g.local && !g.local.unreachable && g.file.kind === "video"}
+          play={!!g.local && !g.local.unreachable}
+          showVideos={postVideos}
+          loadVideo={loadPreviewVideo(g, i)}
           still={g.local?.hydrusOnly && !g.local.unreachable ? thumbSrc(g.local.id) : null}
         />
         {sourceBadge(g)}
@@ -754,6 +931,7 @@ export function PostPage() {
               Allow download again
             </span>
           )}
+          {needsDownload(g) && !g.skipReason && <span className="muted small">Download first</span>}
           <span className="muted small">
             {[formatDuration(f.durationMs), f.size ? formatBytes(f.size) : null, f.width && `${f.width}×${f.height}`]
               .filter(Boolean)
@@ -765,7 +943,7 @@ export function PostPage() {
   };
 
   return (
-    <div className="page post-page">
+    <div className="page post-page" ref={previewRoot}>
       <div className="crumbs">
         <Link
           to={creatorPath}
@@ -806,6 +984,7 @@ export function PostPage() {
             title={merged ? "Read this post again from every site that has it" : "Read this post again from the site"}
             onClick={async () => {
               setRefreshing(true);
+              setLinkLookups({});
               try {
                 const fresh = merged ? await api.mergedPost(r, postId, true) : await api.post(r, postId, true);
                 qc.setQueryData(postKey(postId), fresh);
@@ -822,6 +1001,7 @@ export function PostPage() {
           </button>
         </div>
       </div>
+      <LinkLookupStatus links={Object.values(linkLookups)} />
       {post.isLoading && <div className="muted pad"><span className="spinner" /> Loading…</div>}
       {post.isError && <div className="error">{String(post.error)}</div>}
       {p && (
@@ -832,7 +1012,9 @@ export function PostPage() {
               {postDisplayTitle(p)}
             </h1>
             <div className="muted">
-              {formatDate(p.published)} · {ordered.length} file{ordered.length === 1 ? "" : "s"}
+              {formatDate(p.published)}
+              {!!p.edited && <> · Updated on {SITE_LABELS[(p as Partial<MergedPostDetail>).textFrom ?? p.site]}: {formatDateTime(p.edited)}</>}
+              {" "}· {ordered.length} file{ordered.length === 1 ? "" : "s"}
               {paired > 0 && ` (+${paired} other version${paired === 1 ? "" : "s"})`}
               {skippedGroups.length > 0 && (
                 <span title={skippedGroups.map((g) => `${g.file.name}: ${g.skipReason}`).join("\n")}>
@@ -858,7 +1040,29 @@ export function PostPage() {
                 </>
               )}
             </div>
-            <div className="row gap">
+            {p.tags.length > 0 && (
+              <div className="tags post-source-tags" role="group" aria-label="Source tags">
+                {p.tags.map((t) => (
+                  <Link
+                    key={t}
+                    className="badge tag-link"
+                    title={`${p.creatorName ?? "This creator"}'s posts tagged “${t}”`}
+                    to={`/c/${site}/${service}/${encodeURIComponent(creatorId)}?tag=${encodeURIComponent(t)}`}
+                  >
+                    #{t}
+                  </Link>
+                ))}
+              </div>
+            )}
+            {playbackFallback && (
+              <p className="muted">
+                The original isn’t available in full.{" "}
+                <Link to={`/p/${playbackFallback.site}/${playbackFallback.service}/${encodeURIComponent(playbackFallback.creatorId)}/${encodeURIComponent(playbackFallback.postId)}`}>
+                  Open lower version: {playbackFallback.title}
+                </Link>
+              </p>
+            )}
+            <div className="row gap wrap">
               <button
                 className={`btn ${st?.state === "complete" ? "" : "primary"}`}
                 onClick={() => dl.mutate()}
@@ -967,6 +1171,11 @@ export function PostPage() {
                 </button>
               )}
               <PostHydrusPicker site={site} service={service} creatorId={creatorId} postId={postId} />
+              {!isDm(p.id) && wanted.length > 0 && <ShareDrag key={p.id} items={wanted.map((g) => ({
+                id: g.local?.hydrusOnly || g.local?.unreachable ? null : g.local?.id,
+                size: g.local?.size,
+                url: g.file.url,
+              }))} />}
             </div>
           </header>
 
@@ -1006,18 +1215,24 @@ export function PostPage() {
                   <button
                     key={g.version?.main.file.url ?? g.file.url}
                     data-version={g.version?.main.file.url}
-                    className={`feature-item kind-${g.file.kind}${g.skipReason ? " skipped" : ""}`}
-                    onClick={() => setViewing(i)}
-                    title={g.file.name}
+                    data-post-video={previewKey(g, i)}
+                    className={`feature-item kind-${g.file.kind}${g.skipReason ? " skipped" : ""}${needsDownload(g) ? " download-first" : ""}`}
+                    aria-pressed={canQueue(g) ? selected.has(g.file.url) : undefined}
+                    onClick={(e) => onTileClick(e, g, i)}
+                    onContextMenu={(e) => onTileMenu(e, g)}
+                    title={needsDownload(g) ? `${g.file.name} · Download first · Right-click for options` : g.file.name}
                   >
                     <FeaturedFile
                       f={thumbFile(g)}
                       src={previewSrc(g)}
-                      play={!!g.local && g.file.kind === "video"}
+                      play={!!g.local && !g.local.unreachable}
+                      showVideos={postVideos}
+                      loadVideo={loadPreviewVideo(g, i)}
                       frameWidth={wanted.length > 1 ? width : undefined}
                       onRatio={(r) => setLearnedRatio((m) => ({ ...m, [`${postId}:${i}`]: r }))}
                     >
                       {sourceBadge(g)}
+                      {needsDownload(g) && <span className="badge local-badge">Download first</span>}
                       {archiveBadge(g)}
                       {g.local && localBadge(g.local, showVia)}
                       {versionSwitch(g)}
@@ -1041,6 +1256,7 @@ export function PostPage() {
                 refreshLibrary(qc);
               }}
               onAllow={(url, name) => void restore(url, name)}
+              onDownload={(urls) => downloadSelection.mutate(urls)}
             />
           )}
 
@@ -1064,12 +1280,14 @@ export function PostPage() {
             <PostFileDetails
               post={{ site, service, creatorId, postId }}
               files={ordered}
-              onOpen={(i) => setViewing(i)}
+              onOpen={(i) => openTile(ordered[i], i)}
               thumb={(g) => (
                 <FileThumb
                   f={thumbFile(g as FileGroup)}
                   src={previewSrc(g as FileGroup)}
-                  still={g.local && !g.local.unreachable ? thumbSrc(g.local.id) : null}
+                  showVideos={postVideos}
+                  still={g.local && !g.local.unreachable && (g.file.kind !== "video" || g.local.hydrusOnly) ? thumbSrc(g.local.id) : null}
+                  libraryId={g.local && !g.local.unreachable && !g.local.hydrusOnly ? g.local.id : undefined}
                 />
               )}
             />
@@ -1112,22 +1330,9 @@ export function PostPage() {
             creatorId={creatorId}
             postId={postId}
             baseUrl={info?.baseUrl ?? ""}
+            showVideos={postVideos}
             local={local.data ?? []}
           />
-          {p.tags.length > 0 && (
-            <div className="tags">
-              {p.tags.map((t) => (
-                <Link
-                  key={t}
-                  className="badge tag-link"
-                  title={`${p.creatorName ?? "This creator"}'s posts tagged “${t}”`}
-                  to={`/c/${site}/${service}/${encodeURIComponent(creatorId)}?tag=${encodeURIComponent(t)}`}
-                >
-                  #{t}
-                </Link>
-              ))}
-            </div>
-          )}
           {p.autoTags && <AutoTagRow tags={p.autoTags} files={p.files} />}
         </>
       )}
@@ -1161,6 +1366,8 @@ function FeaturedFile({
   f,
   src,
   play,
+  showVideos,
+  loadVideo,
   children,
   frameWidth,
   onRatio,
@@ -1168,18 +1375,21 @@ function FeaturedFile({
   f: MediaFile;
   src: string | null;
   play?: boolean;
+  showVideos: boolean;
+  loadVideo: boolean;
   children?: React.ReactNode;
   frameWidth?: number;
   onRatio?: (r: number) => void;
 }) {
-  const picture = useHostPicture(f, src);
+  const picture = useHostPicture(f, src, showVideos);
+  const showStill = f.kind !== "video" || showVideos;
   return (
     <FeatureMedia
       full={f.kind === "image" ? src : null}
-      videoSrc={f.kind === "video" && (play || !f.thumbUrl) ? src : null}
-      play={play}
-      thumb={f.thumbUrl ?? picture}
-      thumbhash={f.thumbhash}
+      videoSrc={f.kind === "video" && loadVideo && (play || !f.thumbUrl) ? src : null}
+      play={play && loadVideo}
+      thumb={showStill ? f.thumbUrl ?? picture : null}
+      thumbhash={showStill ? f.thumbhash : null}
       width={f.width}
       height={f.height}
       video={f.kind === "video"}
@@ -1193,8 +1403,8 @@ function FeaturedFile({
 
 /** The picture a file host keeps for a file (MEGA, RedGifs), for files with no
  * thumbnail on the site and no copy on disk yet. */
-function useHostPicture(f: MediaFile, src: string | null): string | null {
-  const want = !f.thumbUrl && !src && ["MEGA", "RedGifs"].includes(externalHost(f.url) ?? "") && (f.kind === "image" || f.kind === "video");
+function useHostPicture(f: MediaFile, src: string | null, showVideos: boolean): string | null {
+  const want = (f.kind !== "video" || showVideos) && !f.thumbUrl && !src && ["MEGA", "RedGifs"].includes(externalHost(f.url) ?? "") && (f.kind === "image" || f.kind === "video");
   const q = useQuery({
     queryKey: ["hostPicture", f.url],
     queryFn: () => api.externalPicture(f.url),
@@ -1206,12 +1416,16 @@ function useHostPicture(f: MediaFile, src: string | null): string | null {
 }
 
 /** A gallery tile's picture: the site's thumbnail, else the file itself
- * (a video shows a frame from near its start). */
-function FileThumb({ f, src, play, still }: { f: MediaFile; src: string | null; play?: boolean; still?: string | null }) {
+ * (a video shows a frame from 30% in). */
+function FileThumb({ f, src, play, showVideos, loadVideo, still, libraryId }: {
+  f: MediaFile; src: string | null; play?: boolean; showVideos: boolean; loadVideo?: boolean;
+  still?: string | null; libraryId?: number;
+}) {
   const icon = <FileIcon name={f.name} kind={f.kind} />;
-  const picture = useHostPicture(f, src);
-  // Downloaded videos play muted in the tile.
-  if (play && src)
+  const picture = useHostPicture(f, src, showVideos);
+  if (f.kind === "video" && !showVideos) return <Thumb url={null} fallback={icon} />;
+  // Downloaded videos with a preview slot play muted.
+  if (f.kind === "video" && loadVideo && play && src)
     return (
       <div className="thumb playing">
         <LoopVideo src={remote(src)} poster={cached(f.thumbUrl) ?? still ?? undefined} />
@@ -1222,10 +1436,10 @@ function FileThumb({ f, src, play, still }: { f: MediaFile; src: string | null; 
   if (still) return <Thumb url={still} direct thumbhash={f.thumbhash} fallback={icon} />;
   if (picture) return <Thumb url={picture} direct thumbhash={f.thumbhash} fallback={icon} />;
   if (src && f.kind === "image") return <Thumb url={src} direct thumbhash={f.thumbhash} fallback={icon} />;
-  if (src && f.kind === "video")
+  if (src && f.kind === "video" && loadVideo)
     return (
       <div className="thumb">
-        <video src={`${remote(src)}#t=1`} preload="metadata" muted playsInline />
+        <VideoStill src={remote(src)} libraryId={libraryId} />
       </div>
     );
   return <Thumb url={null} thumbhash={f.thumbhash} fallback={icon} />;

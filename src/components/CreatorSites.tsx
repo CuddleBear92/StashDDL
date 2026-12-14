@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMirrorIcon, usePlatformIcon } from "../lib/favicons";
 import { useNavigate } from "react-router-dom";
-import { api, type Creator, type LinkedAccount, type PostCopy, type SiteId } from "../lib/api";
-import { cached, formatRelative } from "../lib/media";
+import { type Creator, type LinkedAccount, type PostCopy, type SiteId } from "../lib/api";
+import { formatRelative } from "../lib/media";
 import { SITE_IDS, SITE_LABELS, useSites } from "../lib/site";
 
 /** The "All sites" mark: two overlapping rings. */
@@ -19,7 +19,7 @@ export function AllSitesIcon() {
 function SiteCircle({ site, active, title, onClick }: { site: SiteId; active: boolean; title: string; onClick?: () => void }) {
   const sites = useSites();
   const [failed, setFailed] = useState(false);
-  const icon = useQuery({ queryKey: ["siteIcon", site], queryFn: () => api.siteIcon(site), staleTime: Infinity });
+  const icon = useMirrorIcon(site);
   const label = sites.data?.find((s) => s.id === site)?.label ?? site;
   return (
     <button
@@ -30,8 +30,8 @@ function SiteCircle({ site, active, title, onClick }: { site: SiteId; active: bo
       aria-pressed={active}
       onClick={onClick}
     >
-      {icon.data && !failed ? (
-        <img src={cached(icon.data)} alt="" draggable={false} onError={() => setFailed(true)} />
+      {icon && !failed ? (
+        <img src={icon} alt="" draggable={false} onError={() => setFailed(true)} />
       ) : (
         <span>{label.slice(0, 1).toUpperCase()}</span>
       )}
@@ -42,7 +42,7 @@ function SiteCircle({ site, active, title, onClick }: { site: SiteId; active: bo
 /** A platform's icon (Patreon, Fanbox…) in a round button. */
 export function ServiceCircle({ service, active, title, onClick }: { service: string; active: boolean; title: string; onClick?: () => void }) {
   const [failed, setFailed] = useState(false);
-  const icon = useQuery({ queryKey: ["serviceIcon", service], queryFn: () => api.serviceIcon(service), staleTime: Infinity });
+  const icon = usePlatformIcon(service);
   return (
     <button
       type="button"
@@ -52,8 +52,8 @@ export function ServiceCircle({ service, active, title, onClick }: { service: st
       aria-pressed={active}
       onClick={onClick}
     >
-      {icon.data && !failed ? (
-        <img src={cached(icon.data)} alt="" draggable={false} onError={() => setFailed(true)} />
+      {icon && !failed ? (
+        <img src={icon} alt="" draggable={false} onError={() => setFailed(true)} />
       ) : (
         <span>{service.slice(0, 1).toUpperCase()}</span>
       )}
@@ -212,9 +212,9 @@ export function PostSites({
 /** A site's favicon, small, for cards. */
 export function SiteDot({ site }: { site: SiteId }) {
   const [failed, setFailed] = useState(false);
-  const icon = useQuery({ queryKey: ["siteIcon", site], queryFn: () => api.siteIcon(site), staleTime: Infinity });
-  return icon.data && !failed ? (
-    <img className="site-dot" src={cached(icon.data)} alt="" draggable={false} onError={() => setFailed(true)} />
+  const icon = useMirrorIcon(site);
+  return icon && !failed ? (
+    <img className="site-dot" src={icon} alt="" draggable={false} onError={() => setFailed(true)} />
   ) : (
     <span className="site-dot">{SITE_LABELS[site].slice(0, 1)}</span>
   );

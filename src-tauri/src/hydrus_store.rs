@@ -208,10 +208,19 @@ pub async fn rebuild(core: &Arc<Core>, c: &HydrusClient) -> Result<(i64, i64)> {
 /// reachable right now.
 pub fn file_in_client(core: &Core, client_id: &str, sha256: &str) -> Option<PathBuf> {
     let conn = core.db.conn().ok()?;
+    file_in_client_on(&conn, client_id, sha256)
+}
+
+fn file_in_client_on(
+    conn: &r2d2_sqlite::rusqlite::Connection,
+    client_id: &str,
+    sha256: &str,
+) -> Option<PathBuf> {
+    let hash = sha256.to_ascii_lowercase();
     let ext: Option<String> = conn
+        .prepare_cached("SELECT ext FROM hydrus_files WHERE client_id = ?1 AND sha256 = ?2 AND state IN ('present', 'trashed')").ok()?
         .query_row(
-            "SELECT ext FROM hydrus_files WHERE client_id = ?1 AND sha256 = ?2 AND state IN ('present', 'trashed')",
-            params![client_id, sha256.to_ascii_lowercase()],
+            params![client_id, hash],
             |r| r.get(0),
         )
         .optional()
@@ -219,25 +228,15 @@ pub fn file_in_client(core: &Core, client_id: &str, sha256: &str) -> Option<Path
         .flatten()
         .flatten();
     let ext = ext?;
-    let map = folder_map(core, client_id).ok()?;
-    let dir = dir_for(&map, sha256)?;
-    let path = Path::new(dir).join(format!("{}{ext}", sha256.to_ascii_lowercase()));
+    let dir: String = conn.prepare_cached(
+        "SELECT dir FROM hydrus_folders WHERE client_id = ?1 AND prefix IN (?2, ?3)
+         ORDER BY prefix DESC LIMIT 1",
+    ).ok()?.query_row(params![client_id, hash.get(..3).unwrap_or(""), hash.get(..2).unwrap_or("")], |r| r.get(0)).ok()?;
+    let path = Path::new(&dir).join(format!("{hash}{ext}"));
     path.is_file().then_some(path)
 }
 
-/// Whether any configured Hydrus client has this file (from lookups).
-pub fn known_in_hydrus(core: &Core, sha256: &str) -> bool {
-    let clients = core.settings().hydrus.clients;
-    if clients.is_empty() {
-        return false;
-    }
-    let Ok(conn) = core.db.conn() else {
-        return false;
-    };
-    known_in_hydrus_on(&conn, &clients, sha256)
-}
-
-/// `known_in_hydrus` on a connection the caller already holds.
+/// Whether a configured Hydrus client has this file (from lookups).
 pub fn known_in_hydrus_on(
     conn: &r2d2_sqlite::rusqlite::Connection,
     clients: &[crate::hydrus::HydrusClient],
@@ -246,46 +245,33 @@ pub fn known_in_hydrus_on(
     if clients.is_empty() {
         return false;
     }
+    let sha = sha256.to_ascii_lowercase();
     let Ok(mut st) = conn.prepare_cached(
-        "SELECT client_id FROM hydrus_files WHERE sha256 = ?1 AND state = 'present'",
+        "SELECT 1 FROM hydrus_files WHERE client_id = ?1 AND sha256 = ?2 AND state = 'present'",
     ) else {
         return false;
     };
-    let Ok(rows) = st.query_map([sha256.to_ascii_lowercase()], |r| r.get::<_, String>(0)) else {
-        return false;
-    };
-    #[allow(clippy::let_and_return)]
-    let has = rows.flatten().any(|id| clients.iter().any(|c| c.id == id));
-    has
+    clients.iter().any(|c| st.exists(params![c.id, sha]).unwrap_or(false))
 }
 
 /// Whether any Hydrus client has this file: `Some(path)` with the path
 /// when its storage folder can be reached right now, `Some(None)` when it
 /// has it but the folder can't be reached (drive unplugged, never mapped).
-pub fn hydrus_copy(core: &Core, sha256: &str) -> Option<Option<String>> {
-    let clients = core.settings().hydrus.clients;
+pub fn hydrus_copy_on(
+    conn: &r2d2_sqlite::rusqlite::Connection,
+    clients: &[HydrusClient],
+    sha256: &str,
+) -> Option<Option<String>> {
     if clients.is_empty() {
         return None;
     }
     if let Some(p) = clients
         .iter()
-        .find_map(|c| file_in_client(core, &c.id, sha256))
+        .find_map(|c| file_in_client_on(conn, &c.id, sha256))
     {
         return Some(Some(p.to_string_lossy().into_owned()));
     }
-    let ids: Vec<&str> = clients.iter().map(|c| c.id.as_str()).collect();
-    let conn = core.db.conn().ok()?;
-    let mut st = conn
-        .prepare_cached(
-            "SELECT client_id FROM hydrus_files WHERE sha256 = ?1 AND state = 'present'",
-        )
-        .ok()?;
-    let has = st
-        .query_map([sha256.to_ascii_lowercase()], |r| r.get::<_, String>(0))
-        .ok()?
-        .flatten()
-        .any(|id| ids.contains(&id.as_str()));
-    has.then_some(None)
+    known_in_hydrus_on(conn, clients, sha256).then_some(None)
 }
 
 /// A library file's copy in any Hydrus client (first in settings order),
@@ -332,7 +318,8 @@ pub fn library_thumb_in_hydrus(core: &Core, library_id: i64) -> Option<String> {
 
 /// A file only Hydrus has, that can't be read now: its storage folder
 /// can't be reached and no client that has it is online.
-pub fn unreachable(core: &Core, library_id: i64) -> bool {
+#[cfg(test)]
+fn unreachable(core: &Core, library_id: i64) -> bool {
     library_file_in_hydrus(core, library_id).is_none()
         && api_source_for_library(core, library_id).is_none()
 }
@@ -353,20 +340,26 @@ pub fn api_source_for_library(
         .optional()
         .ok()
         .flatten()
-        .flatten()?
-        .to_ascii_lowercase();
-    let mut st = conn
-        .prepare_cached(
-            "SELECT client_id FROM hydrus_files WHERE sha256 = ?1 AND state = 'present'",
-        )
-        .ok()?;
-    let ids: Vec<String> = st.query_map([&sha], |r| r.get(0)).ok()?.flatten().collect();
+        .flatten()?;
+    api_source_for_hash_on(core, &conn, &sha)
+}
+
+pub(crate) fn api_source_for_hash_on(
+    core: &Core,
+    conn: &r2d2_sqlite::rusqlite::Connection,
+    sha256: &str,
+) -> Option<(Api, String)> {
+    let sha = sha256.to_ascii_lowercase();
+    let mut st = conn.prepare_cached(
+        "SELECT 1 FROM hydrus_files WHERE client_id = ?1 AND sha256 = ?2 AND state = 'present'",
+    ).ok()?;
     let c = core
         .settings()
         .hydrus
         .clients
         .into_iter()
-        .find(|c| c.enabled && ids.contains(&c.id) && core.hydrus.is_online(&c.id))?;
+        .find(|c| c.enabled && core.hydrus.is_online(&c.id)
+            && st.exists(params![c.id, sha]).unwrap_or(false))?;
     Some((crate::hydrus::Api::new(&c).ok()?, sha))
 }
 

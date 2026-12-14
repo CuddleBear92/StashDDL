@@ -16,6 +16,18 @@ import { InfiniteSentinel } from "../components/InfiniteSentinel";
 
 type Tab = "creators" | "posts" | "boorus";
 
+// An IPC call already running can't be aborted. Let it finish, but don't
+// send superseded searches to SQLite or run several scans at once.
+let libraryRead: Promise<unknown> = Promise.resolve();
+function loadLibraryPosts(query: LibraryQuery, offset: number, signal: AbortSignal) {
+  const next = libraryRead.then(() => {
+    signal.throwIfAborted();
+    return api.libraryPosts(query, offset);
+  });
+  libraryRead = next.catch(() => undefined);
+  return next;
+}
+
 function useDebounced<T>(v: T, ms = 250): T {
   const [d, setD] = useState(v);
   useEffect(() => {
@@ -106,7 +118,7 @@ export function LibraryPage() {
   });
   const posts = useInfiniteQuery({
     queryKey: ["libraryPosts", query],
-    queryFn: ({ pageParam }) => api.libraryPosts(query, pageParam),
+    queryFn: ({ pageParam, signal }) => loadLibraryPosts(query, pageParam, signal),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
     enabled: tab !== "creators",
@@ -127,10 +139,12 @@ export function LibraryPage() {
     };
   });
   const [viewing, setViewing] = useState<number | null>(null);
+  const galleryKey = JSON.stringify(query);
+  useEffect(() => setViewing(null), [galleryKey]);
   const viewAt = (i: number) => {
     setViewing(i);
     // Near the end: the next page, so the viewer can go on.
-    if (i >= viewerItems.length - 3 && posts.hasNextPage && !posts.isFetchingNextPage) void posts.fetchNextPage();
+    if (i >= viewerItems.length - 3 && posts.hasNextPage && !posts.isFetchingNextPage) void posts.fetchNextPage({ cancelRefetch: false });
   };
   const list = creators.data ?? [];
   const totals = list.reduce((a, c) => ({ bytes: a.bytes + c.bytes, files: a.files + c.files, posts: a.posts + c.posts }), {
@@ -160,6 +174,7 @@ export function LibraryPage() {
         <div className="toolbar">
           <input
             className="search"
+            list={tab === "boorus" ? "downloaded-booru-local-tags" : undefined}
             placeholder={
               tab === "creators"
                 ? "Search downloaded creators…"
@@ -170,6 +185,11 @@ export function LibraryPage() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
+          {tab === "boorus" && (
+            <datalist id="downloaded-booru-local-tags">
+              <option value="booru_md5_mismatch" label="Files with a Booru MD5 mismatch" />
+            </datalist>
+          )}
           {tab === "boorus" ? (
             <select value={booruSite} onChange={(e) => setBooruSite(e.target.value)}>
               <option value="all">All boorus</option>
@@ -342,11 +362,22 @@ export function LibraryPage() {
             )}
           </div>
           <InfiniteSentinel
-            onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage()}
+            onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage({ cancelRefetch: false })}
             disabled={!posts.hasNextPage}
           />
           {viewing != null && viewerItems[viewing] && (
-            <MediaViewer items={viewerItems} index={viewing} onIndex={viewAt} onClose={() => setViewing(null)} />
+            <MediaViewer
+              key={galleryKey}
+              items={viewerItems}
+              index={viewing}
+              onIndex={setViewing}
+              onClose={() => setViewing(null)}
+              gallery={{
+                hasMore: posts.hasNextPage,
+                loadedPages: posts.data?.pages.length ?? 0,
+                fetchMore: async () => (await posts.fetchNextPage({ cancelRefetch: false, throwOnError: true })).data?.pages.length ?? 0,
+              }}
+            />
           )}
         </>
       )}

@@ -9,7 +9,9 @@ import { notify } from "./Toasts";
  * spins in right after following), then how many of the creator's posts
  * with files are downloaded. Hovering offers to unfollow.
  */
-export function FollowButton({ site, service, creatorId }: { site: SiteId; service: string; creatorId: string }) {
+export function FollowButton({ site, service, creatorId, merged, countReady }: {
+  site: SiteId; service: string; creatorId: string; merged: boolean; countReady: boolean;
+}) {
   const r = ref(site, service, creatorId);
   const qc = useQueryClient();
   const [asking, setAsking] = useState(false);
@@ -17,9 +19,9 @@ export function FollowButton({ site, service, creatorId }: { site: SiteId; servi
   const [justFollowed, setJustFollowed] = useState(false);
   const followed = useQuery({ queryKey: ["followed", site, service, creatorId], queryFn: () => api.isSubscribed(r) });
   const stats = useQuery({
-    queryKey: ["creatorStats", site, service, creatorId],
-    queryFn: () => api.creatorStats(r),
-    enabled: !!followed.data,
+    queryKey: ["creatorStats", site, service, creatorId, merged],
+    queryFn: () => api.creatorStats(r, merged),
+    enabled: !!followed.data && countReady,
     refetchInterval: 15_000,
   });
   useEffect(() => {
@@ -53,7 +55,7 @@ export function FollowButton({ site, service, creatorId }: { site: SiteId; servi
   });
 
   if (followed.data) {
-    const s = stats.data;
+    const s = countReady ? stats.data : undefined;
     const total = s ? s.postsWithFiles : 0;
     const showStats = !justFollowed && s && total > 0;
     const complete = !!s && total > 0 && s.completePosts >= total;
@@ -62,7 +64,7 @@ export function FollowButton({ site, service, creatorId }: { site: SiteId; servi
         className={`follow-badge following${justFollowed ? " just" : ""}${complete ? " complete" : ""}`}
         title={
           s && total > 0
-            ? `Following. Downloaded posts: ${s.completePosts.toLocaleString()} of ${total.toLocaleString()} posts with files${
+            ? `Following. Downloaded posts: ${s.completePosts.toLocaleString()} of ${total.toLocaleString()} posts with files ${merged ? "across linked mirrors" : "on this mirror"}${
                 s.partialPosts ? ` (${s.partialPosts.toLocaleString()} partly)` : ""
               }. Click to unfollow.`
             : "Following. Click to unfollow."

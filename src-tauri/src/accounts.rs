@@ -154,7 +154,7 @@ impl Core {
         fresh: bool,
     ) -> Result<()> {
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.write_transaction()?;
         {
             let own_name: Option<String> = tx
                 .query_row(
@@ -432,7 +432,7 @@ impl Core {
         if !missing {
             return Ok(());
         }
-        let tx = conn.transaction()?;
+        let tx = conn.write_transaction()?;
         let starts: Vec<(String, String)> = {
             let mut st = tx.prepare("SELECT DISTINCT service, creator_id FROM linked_accounts")?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;

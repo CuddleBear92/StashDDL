@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::{Mutex, RwLock};
-use r2d2_sqlite::rusqlite::{params, OptionalExtension, Row};
+use r2d2_sqlite::rusqlite::{params, params_from_iter, OptionalExtension, Row};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
@@ -97,6 +97,13 @@ const EXTRAS_TIME_LIMIT: Duration = Duration::from_secs(25);
 /// Stored for a link whose host didn't answer in time.
 const SLOW_HOST: &str = "the file host didn't answer in time";
 
+#[derive(Default)]
+pub(crate) struct ExternalAttachments {
+    pub(crate) missing: usize,
+    pub(crate) unavailable: bool,
+    files: Vec<crate::external::ExtFile>,
+}
+
 pub struct Core {
     pub app: AppHandle<Rt>,
     pub db: Db,
@@ -106,6 +113,8 @@ pub struct Core {
     pub dirs: Dirs,
     /// Download ids currently running -> cancel flag.
     pub active: Mutex<HashMap<i64, Arc<AtomicBool>>>,
+    /// Sources the user paused for this session, independent of rate holds.
+    pub paused_download_sources: Mutex<HashSet<String>>,
     /// Per-site download slots: (files running, earliest next start).
     pub site_slots: Mutex<HashMap<String, (usize, std::time::Instant)>>,
     /// Kept group stats (My creators), by service and members.
@@ -600,6 +609,7 @@ impl Core {
             thumbs_dir: dirs.thumbs.clone(),
             dirs,
             active: Mutex::new(HashMap::new()),
+            paused_download_sources: Mutex::new(HashSet::new()),
             site_slots: Mutex::new(HashMap::new()),
             group_stats_kept: Mutex::new(HashMap::new()),
             dl_wake: Notify::new(),
@@ -1034,7 +1044,7 @@ impl Core {
     }
 
     /// Download the site's full creator list into the local index.
-    pub async fn refresh_index(&self, site: SiteId) -> Result<usize> {
+    pub async fn refresh_index(self: &Arc<Self>, site: SiteId) -> Result<usize> {
         if !site.has_creator_index() {
             return self.load_creator_pages(site).await;
         }
@@ -1051,9 +1061,17 @@ impl Core {
         let result = async {
             let creators = kemono::creator_index(&self.http, site).await?;
             let n = creators.len();
-            self.upsert_creators(&creators)?;
-            self.db
-                .set_setting(&format!("index.{}.at", site.as_str()), &now().to_string())?;
+            let core = self.clone();
+            tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+                // Keep the writer available between batches. A partial refresh
+                // is safe to repeat; only record freshness after the last batch.
+                for batch in creators.chunks(500) {
+                    core.upsert_creators(batch)?;
+                }
+                core.db.set_setting(&format!("index.{}.at", site.as_str()), &now().to_string())
+            })
+            .await
+            .map_err(|e| Error::other(e.to_string()))??;
             Ok::<usize, Error>(n)
         }
         .await;
@@ -1277,30 +1295,15 @@ impl Core {
             .as_deref()
             .filter(|s| !s.is_empty() && *s != "all");
 
-        // Every branch narrows to a rowid set first so SQLite can use the
-        // FTS/NOCASE indexes instead of scanning the whole site.
-        let (filter, term_param, upper): (&str, String, String) = if term.chars().count() >= 3 {
-            (
-                "c.rowid IN (SELECT rowid FROM creators_fts WHERE creators_fts MATCH ?3
-                             UNION ALL SELECT rowid FROM creators WHERE id = ?4) AND ?5 = ?5",
-                format!("\"{}\"", term.replace('"', "\"\"")),
-                String::new(),
-            )
-        } else if !term.is_empty() {
-            (
-                "c.rowid IN (SELECT rowid FROM creators WHERE site = ?1
-                               AND name COLLATE NOCASE >= ?3 AND name COLLATE NOCASE < ?5
-                             UNION ALL SELECT rowid FROM creators WHERE id = ?4)",
-                term.to_string(),
-                format!("{term}\u{10FFFF}"),
-            )
+        let mut args = vec![site.as_str().to_string()];
+        let service_sql = if let Some(service) = service {
+            args.push(service.to_string());
+            " AND c.service = ?2"
         } else {
-            (
-                "(?3 = ?3 AND ?4 = ?4 AND ?5 = ?5)",
-                String::new(),
-                String::new(),
-            )
+            ""
         };
+        let term_index = args.len() + 1;
+        let filter = crate::creator_search::name_filter(term, &mut args, "site = ?1");
         let hidden: Vec<String> = site
             .services()
             .iter()
@@ -1318,39 +1321,31 @@ impl Core {
             format!(" AND c.service NOT IN ({})", hidden.join(","))
         };
         let where_ = format!(
-            "c.site = ?1 AND (?2 IS NULL OR c.service = ?2){hidden_sql} AND {filter}
+            "c.site = ?1{service_sql}{hidden_sql} AND {filter}
              AND NOT EXISTS (SELECT 1 FROM blacklist b
                              WHERE b.site = c.site AND b.service = c.service AND b.creator_id = c.id)"
         );
         let rank = if term.is_empty() {
             String::new()
         } else {
-            "(lower(c.name) = lower(?4)) DESC, ".into()
+            format!("(lower(c.name) = lower(?{term_index})) DESC, ")
         };
         let conn = self.db.conn()?;
         let total: i64 = conn.query_row(
             &format!("SELECT COUNT(*) FROM creators c WHERE {where_}"),
-            params![site.as_str(), service, term_param, term, upper],
+            params_from_iter(args.iter()),
             |r| r.get(0),
         )?;
         let sql = format!(
             "SELECT {CREATOR_COLS} FROM creators c WHERE {where_}
-             ORDER BY {rank}{order} LIMIT ?6 OFFSET ?7"
+             ORDER BY {rank}{order}, c.rowid LIMIT ?{} OFFSET ?{}",
+            args.len() + 1,
+            args.len() + 2,
         );
+        args.extend([limit.to_string(), q.offset.to_string()]);
         let mut st = conn.prepare(&sql)?;
         let items = st
-            .query_map(
-                params![
-                    site.as_str(),
-                    service,
-                    term_param,
-                    term,
-                    upper,
-                    limit,
-                    q.offset
-                ],
-                |r| self.row_to_creator(r),
-            )?
+            .query_map(params_from_iter(args.iter()), |r| self.row_to_creator(r))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(Page {
             has_more: q.offset + (items.len() as i64) < total,
@@ -1411,8 +1406,19 @@ impl Core {
                 })
             })
             .collect();
+        let prepared = posts
+            .iter()
+            .zip(&kept)
+            .map(|(p, kept)| {
+                let p = kept.as_ref().unwrap_or(p);
+                Ok((p, serde_json::to_string(p)?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if prepared.is_empty() {
+            return Ok(());
+        }
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.write_transaction()?;
         {
             let mut st = tx.prepare_cached(
                 "INSERT INTO posts (site, service, creator_id, id, title, published, has_detail, data, fetched_at)
@@ -1434,8 +1440,7 @@ impl Core {
                  FROM posts p WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
             )?;
             let mut changed: HashSet<(SiteId, &str, &str)> = HashSet::new();
-            for (p, kept) in posts.iter().zip(&kept) {
-                let p = kept.as_ref().unwrap_or(p);
+            for (p, data) in prepared {
                 crate::mirrors::record(&tx, p)?;
                 let key = params![p.site.as_str(), p.service, p.creator_id, p.id];
                 let mut read_shape = || -> r2d2_sqlite::rusqlite::Result<Option<(i64, Option<String>)>> {
@@ -1450,7 +1455,7 @@ impl Core {
                     p.title,
                     p.best_date(),
                     p.is_detail as i64,
-                    serde_json::to_string(p)?,
+                    data,
                     now()
                 ])?;
                 let after = read_shape()?;
@@ -1881,9 +1886,14 @@ impl Core {
     /// What every copy of a post gets before it's shown: the creator's name,
     /// links' files, passwords, and the rules' skips and versions.
     async fn finish_post(&self, mut p: Post) -> Result<Post> {
-        let (site, service, creator_id, post_id) =
-            (p.site, p.service.clone(), p.creator_id.clone(), p.id.clone());
-        let (service, creator_id, post_id) = (service.as_str(), creator_id.as_str(), post_id.as_str());
+        let (site, service, creator_id, post_id) = (
+            p.site,
+            p.service.clone(),
+            p.creator_id.clone(),
+            p.id.clone(),
+        );
+        let (service, creator_id, post_id) =
+            (service.as_str(), creator_id.as_str(), post_id.as_str());
         if p.creator_name.is_none() {
             p.creator_name = self
                 .local_creator(site, service, creator_id)?
@@ -1900,16 +1910,28 @@ impl Core {
         // post (so it shows as incomplete until they're downloaded too);
         // skipped files don't.
         if let Ok(conn) = self.db.conn() {
+            let missing = Self::external_attachments_on(&conn, &p, &self.settings())?.missing;
+            let mut wanted = p.files.len().saturating_sub(p.skipped.len()) + missing;
+            if !p.skipped.is_empty()
+                && p.files
+                    .iter()
+                    .any(|f| crate::external::detect(&f.url).is_some())
+            {
+                // If a full file was found after its preview had been saved,
+                // that existing preview can't count in place of the new file.
+                let local = self.library_for_post(&conn, site, service, creator_id, post_id)?;
+                wanted += p
+                    .files
+                    .iter()
+                    .filter(|f| {
+                        p.skipped.iter().any(|x| x.url == f.url) && Self::file_in_library(&local, f)
+                    })
+                    .count();
+            }
             let _ = conn.execute(
                 "UPDATE library_posts SET file_count = ?5
                  WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
-                params![
-                    site.as_str(),
-                    service,
-                    creator_id,
-                    post_id,
-                    (p.files.len() - p.skipped.len()) as i64
-                ],
+                params![site.as_str(), service, creator_id, post_id, wanted as i64],
             );
         }
         Ok(p)
@@ -1960,12 +1982,45 @@ impl Core {
         // a host that's too slow is tried again a little later.
         let deadline = tokio::time::Instant::now() + EXTRAS_TIME_LIMIT;
         for link in links {
-            match tokio::time::timeout_at(deadline, self.external_files(&link, &p.passwords)).await
+            let host = crate::external::detect(&link).filter(|h| {
+                matches!(h, crate::external::Host::Mega | crate::external::Host::Gofile | crate::external::Host::Filen)
+            });
+            let report = |phase: &str, count: usize| {
+                if let Some(host) = host {
+                    // Do not put the share URL, host errors or passwords in UI events.
+                    let _ = self.app.emit("post-link-progress", serde_json::json!({
+                        "site": p.site, "service": p.service, "creatorId": p.creator_id,
+                        "postId": p.id, "host": host.label(), "phase": phase, "count": count,
+                    }));
+                }
+            };
+            let progress = |event| match event {
+                crate::external::ListingProgress::TryingPassword => report("password", 0),
+                crate::external::ListingProgress::Listing(n) => report("listing", n),
+            };
+            report("checking", 0);
+            match tokio::time::timeout_at(deadline, self.external_files(&link, &p.passwords, &progress)).await
             {
-                Ok(Ok(files)) => found.extend(files),
-                Ok(Err(e)) => log::info!("{link}: {e}"),
+                Ok(Ok(files)) => {
+                    report("found", files.len());
+                    found.extend(files);
+                }
+                Ok(Err(e)) => {
+                    let phase = if matches!(e, Error::SourceLimit { .. }) {
+                        "rate-limit"
+                    } else if e.to_string() == SLOW_HOST {
+                        "timeout"
+                    } else if crate::external::gofile_cached_password_error(&e.to_string()) {
+                        "locked"
+                    } else {
+                        "failed"
+                    };
+                    report(phase, 0);
+                    log::info!("{}: {e}", crate::filen::log_label(&link));
+                }
                 Err(_) => {
-                    log::info!("{link}: no answer in time");
+                    report("timeout", 0);
+                    log::info!("{}: no answer in time", crate::filen::log_label(&link));
                     let _ = self.db.conn().map(|c| {
                         c.execute(
                             "INSERT OR REPLACE INTO external_links (link, files, error, fetched_at) VALUES (?1, NULL, ?2, ?3)",
@@ -1982,11 +2037,11 @@ impl Core {
             let links = p.revisions[ri].links.clone();
             let mut found = Vec::new();
             for link in links {
-                match tokio::time::timeout_at(deadline, self.external_files(&link, &p.passwords))
+                match tokio::time::timeout_at(deadline, self.external_files(&link, &p.passwords, &|_| {}))
                     .await
                 {
                     Ok(Ok(files)) => found.extend(files),
-                    Ok(Err(e)) => log::info!("{link} (earlier version): {e}"),
+                    Ok(Err(e)) => log::info!("{} (earlier version): {e}", crate::filen::log_label(&link)),
                     Err(_) => break,
                 }
             }
@@ -2331,6 +2386,7 @@ impl Core {
         &self,
         link: &str,
         passwords: &[String],
+        progress: &(dyn Fn(crate::external::ListingProgress) + Sync),
     ) -> Result<Vec<crate::external::ExtFile>> {
         let cached: Option<(Option<String>, Option<String>, i64)> = self
             .db
@@ -2347,13 +2403,22 @@ impl Core {
                 (Some(f), _) if age < 7 * 24 * 3600 => {
                     return Ok(serde_json::from_str(&f).unwrap_or_default())
                 }
-                // Too slow last time: try again after a few minutes.
-                (_, Some(e)) if e == SLOW_HOST && age < 300 => return Err(Error::other(e)),
-                (_, Some(e)) if e != SLOW_HOST && age < 6 * 3600 => return Err(Error::other(e)),
+                (_, Some(e)) => {
+                    // A password can be added or corrected in the post; don't keep
+                    // a cached failure for six hours. Stay polite to the provider.
+                    let ttl = if e == SLOW_HOST || crate::external::gofile_cached_password_error(&e) {
+                        300
+                    } else {
+                        6 * 3600
+                    };
+                    if age < ttl {
+                        return Err(Error::other(e));
+                    }
+                }
                 _ => {}
             }
         }
-        let result = crate::external::list(&self.http, link, passwords).await;
+        let result = crate::external::list_with_progress(&self.http, link, passwords, progress).await;
         // A host asking to slow down says nothing about the link: not kept.
         if matches!(result, Err(Error::SourceLimit { .. })) {
             return result;
@@ -2367,6 +2432,70 @@ impl Core {
             params![link, files, error, now()],
         )?;
         result
+    }
+
+    fn required_external_links(post: &Post, settings: &Settings) -> Vec<String> {
+        if !settings.download_external_links {
+            return Vec::new();
+        }
+        let mut links = crate::external::post_links(post);
+        if links.is_empty() {
+            return links;
+        }
+        let represented: HashSet<_> = post
+            .files
+            .iter()
+            .flat_map(|f| {
+                std::iter::once(f.url.as_str()).chain(f.alternates.iter().map(|a| a.url.as_str()))
+            })
+            .filter_map(crate::external::canonical)
+            .collect();
+        links.retain(|url| {
+            !represented.contains(url)
+                && !settings
+                    .disabled_sources
+                    .contains(&crate::sources::source_of(url, post.site.as_str()))
+        });
+        links
+    }
+
+    /// One required share can be missing even though its preview attachment
+    /// is available. An untried link prevents a "complete" badge, but does
+    /// not make a better version unavailable until there is a lookup result.
+    pub(crate) fn external_attachments_on(
+        conn: &crate::db::Conn,
+        post: &Post,
+        settings: &Settings,
+    ) -> Result<ExternalAttachments> {
+        let mut out = ExternalAttachments::default();
+        let links = Self::required_external_links(post, settings);
+        if links.is_empty() {
+            return Ok(out);
+        }
+        let mut st =
+            conn.prepare_cached("SELECT files, error FROM external_links WHERE link = ?1")?;
+        for link in links {
+            let listing: Option<(Option<String>, Option<String>)> = st
+                .query_row([link], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            match listing {
+                Some((Some(json), _)) => {
+                    let files: Vec<crate::external::ExtFile> =
+                        serde_json::from_str(&json).unwrap_or_default();
+                    if files.is_empty() {
+                        out.missing += 1;
+                        out.unavailable = true;
+                    }
+                    out.files.extend(files);
+                }
+                Some((None, err)) => {
+                    out.missing += 1;
+                    out.unavailable |= err.is_some();
+                }
+                None => out.missing += 1,
+            }
+        }
+        Ok(out)
     }
 
     /// Download state for a batch of posts (for badges in grids). Based on the
@@ -2555,23 +2684,24 @@ impl Core {
                 via: None,
             }))
         })?;
+        let clients = self.settings().hydrus.clients;
         let mut out = Vec::new();
         for f in rows {
             // The library says whether it's on disk: the folder isn't read
             // (slow on a NAS, and a busy drive isn't a missing file).
             let (on_disk, mut f) = f?;
-            f.hydrus_note = crate::hydrus_push::note_for(self, f.id);
+            f.hydrus_note = crate::hydrus_push::note_for_on(conn, f.id);
             if on_disk {
                 f.in_hydrus = f.sha256.as_deref().is_some_and(|h| {
-                    crate::hydrus_store::known_in_hydrus(self, h)
+                    crate::hydrus_store::known_in_hydrus_on(conn, &clients, h)
                         || (f.extracted_to.is_some()
-                            && crate::hydrus_push::archive_in_any_client(self, h))
+                            && crate::hydrus_push::archive_in_any_client_on(conn, &clients, h))
                 });
                 out.push(f);
             } else if f
                 .sha256
                 .as_deref()
-                .is_some_and(|h| crate::hydrus_push::archive_in_any_client(self, h))
+                .is_some_and(|h| crate::hydrus_push::archive_in_any_client_on(conn, &clients, h))
             {
                 // An archive not downloaded (or deleted) because Hydrus
                 // has every image and video in it.
@@ -2581,17 +2711,19 @@ impl Core {
             } else if let Some(copy) = f
                 .sha256
                 .as_deref()
-                .and_then(|h| crate::hydrus_store::hydrus_copy(self, h))
+                .and_then(|h| crate::hydrus_store::hydrus_copy_on(conn, &clients, h))
             {
                 // Not in the download folder any more, but Hydrus has it:
                 // still downloaded, played from Hydrus's storage when its
                 // folder can be reached.
+                f.unreachable = copy.is_none()
+                    && f.sha256.as_deref().is_none_or(|h|
+                        crate::hydrus_store::api_source_for_hash_on(self, conn, h).is_none());
                 if let Some(path) = copy {
                     f.dest = path;
                 }
                 f.in_hydrus = true;
                 f.hydrus_only = true;
-                f.unreachable = crate::hydrus_store::unreachable(self, f.id);
                 out.push(f);
             }
         }
@@ -3542,23 +3674,59 @@ impl Core {
         let Some(count) = count.filter(|c| *c > 0) else {
             return Ok(false);
         };
-        let full = self
-            .library_for_post(&conn, site, service, creator_id, post_id)?
+        let local = self.library_for_post(&conn, site, service, creator_id, post_id)?;
+        let full = local.iter().filter(|l| l.quality.is_none()).count() as i64;
+        if full < count {
+            return Ok(false);
+        }
+        let Some(mut post) = Self::cached_post_on(&conn, site, service, creator_id, post_id)?
+        else {
+            return Ok(true);
+        };
+        let external = Self::external_attachments_on(&conn, &post, &self.settings())?;
+        if external.missing > 0 {
+            return Ok(false);
+        }
+        merge_external_files(&mut post, external.files);
+        let missing_external: Vec<_> = post
+            .files
             .iter()
-            .filter(|l| l.quality.is_none())
-            .count() as i64;
-        Ok(full >= count)
+            .filter(|f| {
+                crate::external::detect(&f.url).is_some() && !Self::file_in_library(&local, f)
+            })
+            .collect();
+        if missing_external.is_empty() {
+            return Ok(true);
+        }
+        // Even a stale count of one must not confuse a saved GIF with the
+        // needed external video. Real skips still count as intentional.
+        let skip = self.skip_list(&post);
+        Ok(missing_external
+            .iter()
+            .all(|f| skip.iter().any(|x| x.url == f.url)))
     }
 
     /// True when every file of the post is downloaded and on disk.
     pub fn post_complete(&self, post: &Post) -> Result<bool> {
-        if post.files.is_empty() {
-            return Ok(true);
-        }
         let conn = self.db.conn()?;
+        let external = Self::external_attachments_on(&conn, post, &self.settings())?;
+        if external.missing > 0 {
+            return Ok(false);
+        }
         let local =
             self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
-        Ok(post.files.iter().all(|f| Self::file_in_library(&local, f)))
+        if !post.files.iter().all(|f| Self::file_in_library(&local, f)) {
+            return Ok(false);
+        }
+        if external.files.is_empty() {
+            return Ok(true);
+        }
+        let mut post = post.clone();
+        let before = post.files.len();
+        merge_external_files(&mut post, external.files);
+        Ok(post.files[before..]
+            .iter()
+            .all(|f| Self::file_in_library(&local, f)))
     }
 
     // ---- queueing downloads -----------------------------------------------------
@@ -3692,6 +3860,18 @@ impl Core {
         s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
             .to_string_lossy()
             .into_owned();
+        let external = {
+            let conn = self.db.conn()?;
+            Self::external_attachments_on(&conn, post, &s)?
+        };
+        let mut listed;
+        let post = if external.files.is_empty() {
+            post
+        } else {
+            listed = post.clone();
+            merge_external_files(&mut listed, external.files);
+            &listed
+        };
         let skip = self.skip_list(post);
         // Tagged now, from what's stored (a few ms), so the tags are there
         // when its files are.
@@ -3735,13 +3915,15 @@ impl Core {
             f.sha256.as_ref().is_some_and(|h| elsewhere.contains(h))
                 || (crate::external::detect(&f.url).is_some() && elsewhere.contains(&f.url))
         };
+        let local =
+            self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
+        let has_external = post.files.iter().any(|f| crate::external::detect(&f.url).is_some());
         let wanted = post
             .files
             .iter()
-            .filter(|f| !skip.iter().any(|x| x.url == f.url) && !on_other_site(f))
-            .count() as i64;
-        let local =
-            self.library_for_post(&conn, post.site, &post.service, &post.creator_id, &post.id)?;
+            .filter(|f| !on_other_site(f) && (!skip.iter().any(|x| x.url == f.url)
+                || (has_external && Self::file_in_library(&local, f))))
+            .count() as i64 + external.missing as i64;
         let tx = conn.transaction()?;
         let mut added = 0;
         {
@@ -3765,6 +3947,16 @@ impl Core {
                 "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0, error = NULL,
                    priority = MAX(priority, ?2), updated_at = ?3
                  WHERE dest = ?1 AND status IN ('failed', 'paused', 'done')",
+            )?;
+            let mut old_external = tx.prepare_cached(
+                "SELECT url FROM downloads WHERE dest = ?1 AND site = ?2 AND service = ?3
+                    AND creator_id = ?4 AND post_id = ?5 AND status = 'failed'
+                    AND revision IS NULL AND quality IS NULL",
+            )?;
+            let mut refresh_external = tx.prepare_cached(
+                "UPDATE downloads SET url = ?2, name = ?3, sha256 = ?4, total_bytes = ?5,
+                    md5 = ?6, uploaded = ?7, fallbacks = ?8, done_bytes = 0
+                 WHERE dest = ?1",
             )?;
             let count = post.files.len();
             for (idx, f) in post.files.iter().enumerate() {
@@ -3808,16 +4000,38 @@ impl Core {
                 if inserted > 0 {
                     added += 1;
                 } else {
+                    if crate::external::detect(&f.url).is_some() {
+                        let old: Option<String> = old_external.query_row(
+                            params![dest_s, post.site.as_str(), post.service, post.creator_id, post.id],
+                            |r| r.get(0),
+                        ).optional()?;
+                        if old.is_some_and(|url| url != f.url && crate::external::detect(&url).is_some()) {
+                            // A new share may hold different bytes. Do not append
+                            // them to a partial transfer from the old link.
+                            match std::fs::remove_file(crate::download::part_path(&dest)) {
+                                Ok(()) => {}
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                                Err(e) => return Err(e.into()),
+                            }
+                            refresh_external.execute(params![
+                                dest_s, f.url, f.name, f.sha256, f.size, f.md5, f.uploaded,
+                                (!f.alternates.is_empty()).then(|| serde_json::to_string(&f.alternates).unwrap_or_default()),
+                            ])?;
+                        }
+                    }
                     added += requeue.execute(params![dest_s, priority, now()])?;
                 }
             }
         }
         tx.commit()?;
         drop(conn);
-        self.mark_handled(std::slice::from_ref(post))?;
+        // Downloading a selected file doesn't handle the rest of its post.
+        if only.is_none() {
+            self.mark_handled(std::slice::from_ref(post))?;
+        }
         // Its files may be on the creator's other sites too: look there, so
         // the queue can spread them over the sites.
-        if s.share_download_load
+        if only.is_none() && s.share_download_load
             && post
                 .files
                 .iter()
@@ -3826,9 +4040,10 @@ impl Core {
             self.mirrors
                 .want(post.site, &post.service, &post.creator_id, &post.id);
         }
-        // A better version with nothing to download after all: its lower
-        // versions were left out for it.
-        if post.files.is_empty() && post.is_detail && only.is_none() {
+        // The higher version may have a working thumbnail but a broken
+        // full file link. Resolve a lower version without changing the
+        // higher post's files, count or retry eligibility.
+        if only.is_none() && (external.unavailable || (post.files.is_empty() && post.is_detail)) {
             added += self.queue_version_backup(
                 post.site.as_str(),
                 &post.service,
@@ -4273,6 +4488,59 @@ impl Core {
         self.enqueue_post(&post, &name, 10)
     }
 
+    /// Queue only exact file URLs from the cached copies this post can show.
+    pub fn download_post_selection(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+        all_mirrors: bool,
+        urls: Vec<String>,
+    ) -> Result<usize> {
+        let mut pending: HashSet<String> = urls.into_iter().collect();
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let copies = if all_mirrors {
+            self.creator_copies(site, service, creator_id)
+        } else {
+            vec![(site, creator_id.to_owned())]
+        };
+        let mut total = 0;
+        for (source, cid) in copies {
+            let post = {
+                let conn = self.db.conn()?;
+                let Some(post) = Self::cached_post_on(&conn, source, service, &cid, post_id)? else {
+                    continue;
+                };
+                self.with_cached_extras(&conn, post)
+            };
+            let selected: Vec<String> = post
+                .files
+                .iter()
+                .filter(|f| pending.contains(&f.url))
+                .map(|f| f.url.clone())
+                .collect();
+            if selected.is_empty() {
+                continue;
+            }
+            let creator = match &post.creator_name {
+                Some(name) => name.clone(),
+                None => self.local_creator(source, service, &cid)?
+                    .map_or(cid, |creator| creator.name),
+            };
+            total += self.enqueue_post_files(&post, &creator, 10, Some(&selected))?;
+            for url in selected {
+                pending.remove(&url);
+            }
+            if pending.is_empty() {
+                break;
+            }
+        }
+        Ok(total)
+    }
+
     /// Page through a creator's posts newest-first. With `stop_at_handled`,
     /// paging stops at the first page made up entirely of handled posts and
     /// only unhandled posts are returned.
@@ -4547,6 +4815,7 @@ impl Core {
                     // Some sites only give real file links in the post detail.
                     let detail;
                     // DM lists have no dates, so DMs get their detail too.
+                    let has_external = !Self::required_external_links(p, &me.settings()).is_empty();
                     let p = if (site.downloads_need_detail() || is_dm_id(&p.id)) && !p.is_detail {
                         if i % 10 == 0 {
                             me.emit_job(
@@ -4560,6 +4829,9 @@ impl Core {
                             .post(site, &service, &creator_id, &p.id)
                             .await
                             .unwrap_or_else(|_| p.clone());
+                        &detail
+                    } else if has_external {
+                        detail = me.finish_post(p.clone()).await?;
                         &detail
                     } else {
                         p
@@ -4931,7 +5203,7 @@ impl Core {
         let mut st = conn.prepare(
             "SELECT site, service, creator_id, post_id, dest, size, quality IS NOT NULL, completed_at, sha256,
                missing_at IS NULL
-             FROM library_files WHERE (?1 IS NULL OR site = ?1)",
+             FROM library_files WHERE service <> 'booru' AND (?1 IS NULL OR site = ?1)",
         )?;
         #[derive(Default)]
         struct Acc {
@@ -5056,22 +5328,28 @@ impl Core {
     ) -> Result<Page<LibraryPost>> {
         let conn = self.db.conn()?;
         // "booru:<key>": that booru's downloads (of any creator).
-        let booru = q.site.as_deref().and_then(|s| s.strip_prefix("booru:")).map(|k| format!("booru-{k}-%"));
+        let booru_key = q.site.as_deref().and_then(|s| s.strip_prefix("booru:"));
+        let booru = booru_key.map(|key| format!("booru-{key}-%"));
         let site = match booru {
             Some(_) => None,
             None => q.site.as_deref().map(SiteId::parse).transpose()?,
         };
-        let words: Vec<String> =
-            q.q.split_whitespace()
-                .map(|w| w.to_lowercase())
-                .take(12)
-                .collect();
+        let search = q.q.trim();
+        let mismatch_search = search.eq_ignore_ascii_case(crate::boorus::HASH_MISMATCH_TAG)
+            || search.eq_ignore_ascii_case("booru_md5_mismatch")
+            || search.eq_ignore_ascii_case("booru md5 mismatch");
+        let words: Vec<String> = if mismatch_search {
+            Vec::new()
+        } else {
+            search.split_whitespace().take(12).map(str::to_lowercase).collect()
+        };
         let include: HashSet<&str> = q.include.iter().map(String::as_str).collect();
         let exclude: HashSet<&str> = q.exclude.iter().map(String::as_str).collect();
         // The rest of a post (its stored data, files on disk, booru card) is
         // read for the page shown only, unless a filter or the order needs
         // it for every post.
-        let full = !words.is_empty()
+        let full = mismatch_search
+            || !words.is_empty()
             || !q.kinds.is_empty()
             || !q.hydrus.is_empty()
             || matches!(q.sort.as_str(), "size" | "duration");
@@ -5084,7 +5362,22 @@ impl Core {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        let cache_key = format!("{q:?}");
+        // A booru can learn about a file without a download changing. Give site
+        // filters their own version so old cached lists don't hide new matches.
+        let source_version: Option<(i64, i64)> = booru_key
+            .filter(|_| !mismatch_search)
+            .map(|key| {
+                conn.query_row(
+                    "SELECT COUNT(*), COALESCE(MAX(fetched_at), 0) FROM booru_posts WHERE booru = ?1",
+                    [key],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .transpose()?;
+        let cache_key = match source_version {
+            Some(version) => format!("{q:?} source-v2 {version:?}"),
+            None => format!("{q:?}"),
+        };
         // The sorted list (without the posts in full) reads the library's
         // files and posts and the downloads: kept, also in the database,
         // until any of them changes.
@@ -5134,7 +5427,9 @@ impl Core {
                 kept = Some(list);
             }
         }
-        if let Some(kept) = full
+        // The mismatch status can change as the booru index fills without
+        // the library file counts changing.
+        if let Some(kept) = (full && !mismatch_search)
             .then(|| {
                 LIBRARY_FULL
             .lock()
@@ -5163,8 +5458,23 @@ impl Core {
                  FROM library_files l
                  LEFT JOIN downloads d ON d.dest = l.dest
                  WHERE (?1 IS NULL OR (l.site = ?1 AND l.post_id NOT LIKE 'booru-%'))
-                   AND (?2 IS NULL OR l.post_id LIKE ?2)
+                   AND (?2 IS NULL OR l.post_id LIKE ?2 OR (
+                       l.post_id LIKE 'booru-%' AND l.missing_at IS NULL AND (
+                           EXISTS (SELECT 1 FROM booru_posts bp
+                                   WHERE bp.booru = ?4 AND bp.md5 = lower(l.md5))
+                           OR EXISTS (SELECT 1 FROM booru_posts bp
+                                      WHERE bp.booru = ?4 AND bp.sha256 = lower(l.sha256))
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM library_files direct
+                           WHERE direct.missing_at IS NULL AND direct.post_id LIKE ?2
+                             AND (direct.md5 = lower(l.md5) OR direct.sha256 = lower(l.sha256))
+                       )
+                   ))
                    AND (?3 = '' OR (?3 = 'no' AND l.post_id NOT LIKE 'booru-%') OR (?3 = 'only' AND l.post_id LIKE 'booru-%'))
+                   AND (NOT ?5 OR EXISTS (
+                       SELECT 1 FROM booru_posts mismatch WHERE mismatch.sha256 = l.sha256 AND mismatch.md5 != l.md5
+                   ))
                  GROUP BY l.site, l.service, l.creator_id, l.post_id",
             )?;
             let rows: Vec<(
@@ -5176,7 +5486,7 @@ impl Core {
                 Option<String>,
                 Option<String>,
             )> = st
-                .query_map(params![site.map(|s| s.as_str()), booru, q.boorus.as_str()], |r| {
+                .query_map(params![site.map(|s| s.as_str()), booru, q.boorus.as_str(), booru_key, mismatch_search], |r| {
                     Ok((
                         r.get(0)?,
                         r.get(1)?,
@@ -5298,6 +5608,7 @@ impl Core {
                     html: None,
                     published: 0,
                     added: 0,
+                    edited: None,
                     files: vec![],
                     tags: vec![],
                     is_detail: false,
@@ -5325,6 +5636,11 @@ impl Core {
                 post.tags = tags;
                 card
             });
+            if mismatch_search || !full {
+                let mismatch = local.iter().any(|f| crate::boorus::stored_hash_mismatch(&conn, f.id));
+                if mismatch_search && !mismatch { return Ok(None); }
+                if mismatch { post.tags.push(crate::boorus::HASH_MISMATCH_TAG.into()); }
+            }
             if !words.is_empty() {
                 let hay = format!(
                     "{}\n{}\n{}\n{}\n{}",
@@ -5335,6 +5651,25 @@ impl Core {
                     post.id
                 )
                 .to_lowercase();
+                let mut hay = hay;
+                if let Some(key) = booru_key.filter(|_| !words.iter().all(|w| hay.contains(w.as_str()))) {
+                    let mut st = conn.prepare_cached(
+                        "SELECT bp.tags FROM library_files l
+                         JOIN booru_posts bp ON bp.booru = ?5
+                           AND (bp.md5 = lower(l.md5) OR bp.sha256 = lower(l.sha256))
+                         WHERE l.site = ?1 AND l.service = ?2 AND l.creator_id = ?3
+                           AND l.post_id = ?4 AND l.missing_at IS NULL",
+                    )?;
+                    let tags = st.query_map(params![site.as_str(), service, cid, pid, key], |r| {
+                        r.get::<_, Option<String>>(0)
+                    })?;
+                    for tags in tags {
+                        if let Some(tags) = tags?.and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok()) {
+                            hay.push('\n');
+                            hay.push_str(&tags.join(" ").to_lowercase());
+                        }
+                    }
+                }
                 if !words.iter().all(|w| hay.contains(w.as_str())) {
                     return Ok(None);
                 }
@@ -5403,7 +5738,9 @@ impl Core {
         let all: Vec<LibraryPost> = found.into_iter().map(|f| f.0).collect();
         let total = all.len() as i64;
         let items: Vec<LibraryPost> = all.iter().skip(offset.max(0) as usize).take(limit.max(0) as usize).cloned().collect();
-        keep_library_list(&mut LIBRARY_FULL.lock(), (cache_key, version, crate::db::now(), all), 2);
+        if !mismatch_search {
+            keep_library_list(&mut LIBRARY_FULL.lock(), (cache_key, version, crate::db::now(), all), 2);
+        }
         Ok(Page {
             has_more: offset + (items.len() as i64) < total,
             offset,
@@ -5487,6 +5824,7 @@ impl Core {
                     html: None,
                     published: 0,
                     added: 0,
+                    edited: None,
                     files: vec![],
                     tags: vec![],
                     is_detail: false,
@@ -5555,6 +5893,7 @@ impl Core {
         let subs = self.subscriptions()?;
         let mut keys: Vec<(SiteId, String, String)> = subs
             .iter()
+            .filter(|s| s.service != "booru")
             .map(|s| (s.site, s.service.clone(), s.creator_id.clone()))
             .collect();
         let mut seen: HashSet<(SiteId, String, String)> = keys.iter().cloned().collect();
@@ -5564,7 +5903,7 @@ impl Core {
                 conn.prepare(
                 // Most files first: of a creator downloaded from several
                 // sites, that site's copy heads the row.
-                "SELECT site, service, creator_id FROM library_files GROUP BY 1, 2, 3 ORDER BY COUNT(*) DESC",
+                "SELECT site, service, creator_id FROM library_files WHERE service <> 'booru' GROUP BY 1, 2, 3 ORDER BY COUNT(*) DESC",
             )?;
             for row in st.query_map([], |r| {
                 Ok((
@@ -5582,7 +5921,7 @@ impl Core {
                 }
             }
             // Followed on the boorus only.
-            let mut st = conn.prepare("SELECT site, service, creator_id FROM booru_follows ORDER BY followed_at")?;
+            let mut st = conn.prepare("SELECT site, service, creator_id FROM booru_follows WHERE service <> 'booru' ORDER BY followed_at")?;
             for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
                 let (site, service, id) = row?;
                 if let Ok(site) = SiteId::parse(&site) {
@@ -6239,16 +6578,23 @@ impl Core {
             ));
         }
         let name = self.creator_name(site, service, creator_id).await;
-        let inserted = self.db.conn()?.execute(
-            "INSERT OR IGNORE INTO subscriptions (site, service, creator_id, name, auto_download, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![site.as_str(), service, creator_id, name, auto_download, now()],
-        )?;
+        let db = self.db.clone();
+        let (service, creator_id) = (service.to_owned(), creator_id.to_owned());
+        let (inserted, service, creator_id, name) =
+            tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+                let inserted = db.conn()?.execute(
+                    "INSERT OR IGNORE INTO subscriptions (site, service, creator_id, name, auto_download, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![site.as_str(), service, creator_id, name, auto_download, now()],
+                )?;
+                Ok((inserted, service, creator_id, name))
+            })
+            .await
+            .map_err(|e| Error::other(e.to_string()))??;
         if inserted == 0 {
             return Ok(());
         }
         let me = self.clone();
-        let (service, creator_id) = (service.to_string(), creator_id.to_string());
         tauri::async_runtime::spawn(async move {
             if !backfill {
                 // Baseline: everything that exists now counts as handled.
@@ -6563,9 +6909,9 @@ impl Core {
     // ---- file host accounts (MEGA, ...) --------------------------------------------
 
     pub async fn host_accounts(&self) -> Result<Vec<HostAccountInfo>> {
-        use crate::external::{MEGA, PIXELDRAIN};
+        use crate::external::{GOFILE, MEGA, PIXELDRAIN};
         let mut out = Vec::new();
-        for (host, label, api_key) in [(MEGA, "MEGA", false), (PIXELDRAIN, "Pixeldrain", true)] {
+        for (host, label, api_key) in [(MEGA, "MEGA", false), (PIXELDRAIN, "Pixeldrain", true), (GOFILE, "Gofile", true)] {
             let row: Option<(String, i64, String)> = self
                 .db
                 .conn()?
@@ -6587,6 +6933,10 @@ impl Core {
             if let Some((user, at, session)) = row {
                 info.username = Some(user);
                 info.logged_in_at = Some(at);
+                if host == GOFILE {
+                    out.push(info);
+                    continue;
+                }
                 let quota = if host == MEGA {
                     crate::external::mega_quota(&self.http, &session).await
                 } else {
@@ -6613,13 +6963,14 @@ impl Core {
             crate::external::MEGA => {
                 crate::external::mega_login(&self.http, username, password, code).await?
             }
-            crate::external::PIXELDRAIN => password.trim().to_string(),
+            crate::external::PIXELDRAIN | crate::external::GOFILE => password.trim().to_string(),
             h => return Err(Error::other(format!("no login for {h}"))),
         };
         let username = match host {
             crate::external::PIXELDRAIN => {
                 crate::external::pixeldrain_login(&self.http, &session).await?
             }
+            crate::external::GOFILE => crate::external::gofile_login(&self.http, &session).await?,
             _ => username.trim().to_string(),
         };
         self.db.conn()?.execute(
@@ -6629,6 +6980,7 @@ impl Core {
             params![host, username, session, now()],
         )?;
         self.http.set_host_session(host, Some(session));
+        self.clear_gofile_listings(host)?;
         Ok(())
     }
 
@@ -6642,6 +6994,17 @@ impl Core {
             .conn()?
             .execute("DELETE FROM host_accounts WHERE host = ?1", [host])?;
         self.http.set_host_session(host, None);
+        self.clear_gofile_listings(host)?;
+        Ok(())
+    }
+
+    fn clear_gofile_listings(&self, host: &str) -> Result<()> {
+        if host == crate::external::GOFILE {
+            self.db.conn()?.execute(
+                "DELETE FROM external_links WHERE link LIKE 'https://gofile.io/d/%'",
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -6692,7 +7055,7 @@ impl Core {
             let posts = self.favorite_posts(site).await?;
             {
                 let mut conn = self.db.conn()?;
-                let tx = conn.transaction()?;
+                let tx = conn.write_transaction()?;
                 // When each was first seen, kept across refreshes.
                 let seen: HashMap<(String, String, String, String), i64> = {
                     let mut st = tx.prepare(
@@ -7175,6 +7538,7 @@ mod favorites_tests {
             html: None,
             published,
             added: 0,
+            edited: None,
             files: vec![],
             tags: vec![],
             is_detail: false,
@@ -7191,6 +7555,41 @@ mod favorites_tests {
             revisions: Vec::new(),
             preview: None,
         }
+    }
+
+    #[test]
+    fn mismatch_library_query_uses_only_one_connection() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-mismatch-query-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        {
+            let app = tauri::test::mock_app();
+            let db = Db::open(&tmp.join("t.db")).unwrap();
+            let http = Arc::new(Http::new(db.clone()).unwrap());
+            let core = Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(&tmp));
+            db.conn().unwrap().execute_batch(
+                "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, md5, completed_at)
+                 VALUES ('kemono','booru','test','booru-xbooru-1','u1','fixture1','1.webm','sha1','actual',1),
+                        ('kemono','booru','test','booru-xbooru-2','u2','fixture2','2.webm','sha2','matching',2),
+                        ('kemono','booru','test','booru-xbooru-3','u3','fixture3','3.webm','sha3','actual',3);
+                 INSERT INTO booru_posts (booru, post_id, url, tags, fetched_at, md5, sha256)
+                 VALUES ('xbooru','1','u1','[]',1,'advertised','sha1'), ('xbooru','2','u2','[]',1,'matching','sha2');
+                 INSERT INTO hydrus_sync (client_id, library_id, state, error, updated_at)
+                 VALUES ('test', 1, 'retry', 'example note', 1);"
+            ).unwrap();
+            // Leave one of the 32 database connections available. Even the
+            // per-file Hydrus note lookup must reuse the listing connection.
+            let held = (0..31).map(|_| db.conn().unwrap()).collect::<Vec<_>>();
+            for term in ["booru_md5_mismatch", crate::boorus::HASH_MISMATCH_TAG] {
+                let q = super::LibraryQuery { q: term.into(), boorus: "only".into(), ..Default::default() };
+                let p = core.library_search(&q, 0, 60).unwrap();
+                assert_eq!(p.total, Some(1));
+                assert_eq!(p.items[0].post.id, "booru-xbooru-1");
+                assert!(p.items[0].post.tags.iter().any(|t| t == crate::boorus::HASH_MISMATCH_TAG));
+            }
+            drop(held);
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -7529,6 +7928,56 @@ mod favorites_tests {
         assert_eq!(core.block_hashes(&[h2.clone()], "hydrus:Main").unwrap(), 1);
         assert_eq!(reasons(&p), vec![(p.files[1].url.clone(), crate::blocks::BLOCKED_FILE.into())]);
         assert!(core.hash_blocked(&h2.to_uppercase()));
+    }
+
+    #[test]
+    fn selected_mega_child_does_not_queue_siblings_or_handle_the_post() {
+        use crate::external::{ExtFile, Host};
+
+        let tmp = std::env::temp_dir().join(format!("stashddl-select-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let settings = Settings {
+            download_root: tmp.join("dl").to_string_lossy().into_owned(),
+            download_external_links: true,
+            ..Default::default()
+        };
+        let core = Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(&tmp));
+        let link = "https://mega.nz/folder/ROOT#fixture-key";
+        let mut p = post("selection", "Fixture", 0);
+        p.text = link.into();
+        p.html = None;
+        p.creator_name = Some("Fixture Creator".into());
+        p.files.clear();
+        core.store_posts(std::slice::from_ref(&p)).unwrap();
+        let files: Vec<ExtFile> = ["a", "b", "c"].iter().map(|id| ExtFile {
+            url: format!("{link}/file/{id}"),
+            name: format!("{id}.png"),
+            size: Some(100),
+            host: Host::Mega,
+            sha256: None,
+            md5: None,
+            uploaded: None,
+        }).collect();
+        db.conn().unwrap().execute(
+            "INSERT INTO external_links (link, files, fetched_at) VALUES (?1, ?2, ?3)",
+            params![link, serde_json::to_string(&files).unwrap(), now()],
+        ).unwrap();
+
+        let select = |urls: Vec<String>| core.download_post_selection(p.site, &p.service, &p.creator_id, &p.id, false, urls);
+        let second = files[1].url.clone();
+        let third = files[2].url.clone();
+        assert_eq!(select(vec![second.clone(), second.clone(), format!("{link}/file/unknown")]).unwrap(), 1);
+        assert_eq!(select(vec![second.clone()]).unwrap(), 0);
+        assert_eq!(select(vec![third.clone()]).unwrap(), 1);
+        let conn = db.conn().unwrap();
+        let queued: Vec<String> = conn.prepare("SELECT url FROM downloads ORDER BY id").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(queued, [second, third]);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM handled_posts", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]

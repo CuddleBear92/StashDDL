@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { PostMenu, type PostMenuState } from "./PostMenu";
 import { SITE_LABELS } from "../lib/site";
 import { useLinkState } from "../lib/nav";
-import { api, isDm, postDisplayTitle, type LowerVersion, type Post, type PostDownloadState, type PostNav, type SiteId } from "../lib/api";
+import { ShareCard } from "./ShareDrag";
+import { api, isDm, ref, postDisplayTitle, type LowerVersion, type Post, type PostDownloadState, type PostNav, type SiteId } from "../lib/api";
 import { SiteDots } from "./CreatorSites";
 import { useQuery } from "@tanstack/react-query";
 import { cached, formatDate, formatDuration, localSrc } from "../lib/media";
@@ -25,6 +26,7 @@ interface Props {
 }
 
 export function PostCard({ post, state, showCreator, onDownload, postNav, sites, lower }: Props) {
+  const navigate = useNavigate();
   const linkState = useLinkState({ ...(postNav ? { postNav } : {}), ...(sites ? { merged: true } : {}) });
   const cover = post.files.find((f) => f.thumbUrl || f.thumbhash) ?? post.files[0];
   const images = post.files.filter((f) => f.kind === "image").length;
@@ -39,7 +41,23 @@ export function PostCard({ post, state, showCreator, onDownload, postNav, sites,
   const [menu, setMenu] = useState<PostMenuState | null>(null);
   const link = `/p/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}/${encodeURIComponent(post.id)}`;
   return (
-    <div
+    <ShareCard
+      key={link}
+      items={isDm(post.id) ? [] : post.files.map((f) => ({ url: f.url }))}
+      lookup={!isDm(post.id) && state?.done ? async () => {
+        const local = (await api.localFiles(ref(post.site, post.service, post.creatorId), post.id))
+          .filter((f) => !f.hydrusOnly && !f.unreachable && !f.revision);
+        const byUrl = new Map(local.map((f) => [f.url, f]));
+        const shown = new Set(post.files.map((f) => f.url));
+        return [
+          ...post.files.map((f) => ({ id: byUrl.get(f.url)?.id, size: byUrl.get(f.url)?.size, url: f.url })),
+          ...local.filter((f) => !shown.has(f.url)).map((f) => ({ id: f.id, size: f.size, url: f.url })),
+        ];
+      } : undefined}
+      onClick={(e) => {
+        // Cover and title links handle their own navigation and modifiers.
+        if (!(e.target as Element).closest("a")) void navigate(link, { state: linkState });
+      }}
       className={`post-card${lower && !state?.done && !state?.queued ? " lower-version" : ""}`}
       title={lower ? `Skipped: a better version of this post is downloaded instead (“${lower.betterTitle}”)` : undefined}
       onContextMenu={(e) => {
@@ -105,7 +123,7 @@ export function PostCard({ post, state, showCreator, onDownload, postNav, sites,
           {sites && <SiteDots sites={sites} />}
         </div>
       </div>
-    </div>
+    </ShareCard>
   );
 }
 

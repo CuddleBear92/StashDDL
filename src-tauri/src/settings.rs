@@ -39,6 +39,8 @@ pub struct Settings {
     /// mdy | mon-d-y | d-mon-y. Display only: folder and file names keep
     /// `{date}` as YYYY-MM-DD.
     pub date_format: String,
+    /// Reopen the last internal page at launch instead of Home.
+    pub remember_last_page: bool,
     pub max_concurrent_downloads: usize,
     pub paused: bool,
     /// How long after its last check a followed creator is checked again
@@ -82,7 +84,7 @@ pub struct Settings {
     /// running downloads finish), e.g. while away from the computer.
     pub auto_install_updates: bool,
     /// "stable" (releases) or "testing" (test builds of feature/testing, and
-    /// releases). Empty until first loaded: testing builds start on testing.
+    /// releases). Testing is opt-in, even on a testing build.
     pub update_channel: String,
     /// Back up the database before installing an update.
     pub update_backups: bool,
@@ -93,6 +95,10 @@ pub struct Settings {
     pub card_videos: bool,
     /// Most card videos playing at once; 0 means no limit.
     pub card_videos_max: u32,
+    /// Allow inline video previews on post detail pages (at most one at a time).
+    pub post_videos: bool,
+    /// Per-file attachment limit for drag-and-drop, in MiB. Zero is unlimited.
+    pub drag_file_limit_mb: u32,
     /// The status panel in the sidebar: network speed, background jobs,
     /// downloads, database holds.
     pub status_panel: bool,
@@ -244,6 +250,7 @@ impl Default for Settings {
             shortcuts: Default::default(),
             boorus: Default::default(),
             date_format: "system".into(),
+            remember_last_page: false,
             max_concurrent_downloads: 3,
             paused: false,
             check_interval_hours: 24,
@@ -259,11 +266,13 @@ impl Default for Settings {
             base_urls: HashMap::new(),
             auto_check_updates: true,
             auto_install_updates: false,
-            update_channel: String::new(),
+            update_channel: "stable".into(),
             update_backups: true,
             update_backups_keep: 5,
             card_videos: false,
             card_videos_max: 0,
+            post_videos: true,
+            drag_file_limit_mb: 0,
             status_panel: true,
             status_bits: false,
             status_system: true,
@@ -379,12 +388,8 @@ impl Settings {
         s.hydrus.normalize();
         s.update_backups_keep = s.update_backups_keep.clamp(1, 50);
         if s.update_channel != "stable" && s.update_channel != "testing" {
-            let fresh = s.update_channel.is_empty();
-            s.update_channel = if crate::updates::is_testing_build() { "testing" } else { "stable" }.into();
-            if fresh {
-                // Kept from now on, also once a release replaces this build.
-                s.save(db)?;
-            }
+            s.update_channel = "stable".into();
+            s.save(db)?;
         }
         Ok(s)
     }
