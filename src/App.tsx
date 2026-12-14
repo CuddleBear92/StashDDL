@@ -85,7 +85,10 @@ function MouseKeys() {
       e.preventDefault();
       if (e.type !== "mousedown") return;
       const name = b.split("+").pop()!;
-      window.dispatchEvent(
+      // Dispatch below window, like a real key press. At the window target,
+      // the page's earlier Back listener can run before the viewer's capture listener.
+      const target = e.target instanceof Element && e.target.isConnected ? e.target : document.body;
+      target.dispatchEvent(
         new KeyboardEvent("keydown", { key: name, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, bubbles: true, cancelable: true }),
       );
     };
