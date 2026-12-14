@@ -286,10 +286,9 @@ function Sidebar() {
 
   return (
     <nav className="sidebar">
-      <div className="brand">
-        <img src={stashLogo} alt="StashDDL" width={150} height={100} />
-      </div>
-      <NavLink to="/" end>Home</NavLink>
+      <NavLink to="/" end className="brand" aria-label="StashDDL Home" title="Home">
+        <img src={stashLogo} alt="" width={150} height={100} />
+      </NavLink>
       <div className="site-switch">
         {/* With two or more sites on: all of them merged, as one more source. */}
         {(enabled.length > 1 ? (["all", ...enabled] as Source[]) : enabled)

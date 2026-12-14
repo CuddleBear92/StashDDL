@@ -68,6 +68,17 @@ pub fn setup(app: &tauri::App<Rt>) -> tauri::Result<()> {
     let quiet = take_quiet_start();
     if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main") {
         let mut b = WebviewWindowBuilder::from_config(app.handle(), cfg)?;
+        // The Windows caption is tiny; use a readable face instead of
+        // shrinking the full mascot badge. Keep the tray and bundle icons.
+        #[cfg(windows)]
+        match image::load_from_memory(include_bytes!("../icons/window-face.png")) {
+            Ok(icon) => {
+                let icon = icon.into_rgba8();
+                let (width, height) = icon.dimensions();
+                b = b.icon(tauri::image::Image::new_owned(icon.into_raw(), width, height))?;
+            }
+            Err(e) => log::warn!("could not decode the window icon: {e}"),
+        }
         if quiet {
             log::info!("restarted after an update: staying in the tray");
             b = b.visible(false).focused(false);

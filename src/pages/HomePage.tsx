@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getVersion } from "@tauri-apps/api/app";
 import { Link } from "react-router-dom";
 import stashLogo from "../../docs/images/stashddl-logo.svg";
+import stashWordmark from "../assets/stashddl-wordmark.svg";
 import { SpeedGraph } from "../components/SpeedGraph";
 import { StatusJobs } from "../components/StatusPanel";
 import { api } from "../lib/api";
@@ -30,7 +31,7 @@ export function HomePage() {
       <header className="home-intro">
         <img src={stashLogo} alt="" width="330" height="220" />
         <div>
-          <h1>Welcome to StashDDL</h1>
+          <h1>Welcome to <img className="home-wordmark" src={stashWordmark} alt="StashDDL" width="1232" height="190" /></h1>
           <p className="muted">Browse, pick up your downloads, or watch what the app is doing.</p>
           <div className="row gap wrap">
             <Link className="btn primary" to={`/browse/${site}`}>Browse creators</Link>
@@ -40,24 +41,29 @@ export function HomePage() {
         </div>
       </header>
       <div className="home-cards">
-        <section className="card home-network">
-          <h2>Network this session</h2>
-          <dl className="home-metrics">
-            <Metric label="Current" value={status && formatRate(status.net.rate, bits)} />
-            <Metric label="Peak" value={status && formatRate(status.net.peak, bits)} />
-            <Metric label="Data received" value={status && formatBytes(status.net.total)} />
-          </dl>
+        <section className="card home-transfer" aria-labelledby="home-transfer-title">
+          <h2 id="home-transfer-title">Network &amp; downloads</h2>
+          <div className="home-transfer-metrics">
+            <div>
+              <h3>Network this session</h3>
+              <dl className="home-metrics">
+                <Metric label="Current" value={status && formatRate(status.net.rate, bits)} />
+                <Metric label="Peak" value={status && formatRate(status.net.peak, bits)} />
+                <Metric label="Data received" value={status && formatBytes(status.net.total)} />
+              </dl>
+            </div>
+            <div>
+              <h3>Downloads{settings?.paused && <span className="muted small"> · Paused</span>}</h3>
+              <dl className="home-metrics">
+                <Metric label="Active" value={downloads?.active} />
+                <Metric label="Queued" value={downloads?.queued} />
+                <Metric label="Paused" value={downloads?.paused} />
+                <Metric label="Failed" value={downloads?.failed} />
+                <Metric label="Completed" value={downloads?.done} />
+              </dl>
+            </div>
+          </div>
           {status && <SpeedGraph history={status.net.history} className="home-graph" />}
-        </section>
-        <section className="card">
-          <h2>Downloads{settings?.paused && <span className="muted small"> · Paused</span>}</h2>
-          <dl className="home-metrics">
-            <Metric label="Active" value={downloads?.active} />
-            <Metric label="Queued" value={downloads?.queued} />
-            <Metric label="Paused" value={downloads?.paused} />
-            <Metric label="Failed" value={downloads?.failed} />
-            <Metric label="Completed" value={downloads?.done} />
-          </dl>
         </section>
         <section className="card">
           <h2>Library storage</h2>

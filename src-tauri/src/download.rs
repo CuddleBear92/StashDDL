@@ -1421,7 +1421,7 @@ async fn booru_post_first(core: &Arc<Core>, job: &mut Job) -> Result<()> {
         Ok(None) => return Err(Error::NotFound),
         Err(e) => return Err(e),
     };
-    crate::boorus::save_post(&core.db.conn()?, &full, None)?;
+    crate::boorus::save_post(&**core.db.conn()?, &full, None)?;
     if full.file_url.is_none() && is_page {
         // Sankaku shows guests no file for some posts.
         return Err(Error::other(match full.hidden.as_deref() {

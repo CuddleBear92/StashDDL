@@ -4429,7 +4429,7 @@ impl Core {
                 created: None,
                 file_type: None,
             };
-            save_post(&self.db.conn()?, &p, sha256)?;
+            save_post(&**self.db.conn()?, &p, sha256)?;
             if let Some(m) = md5 {
                 self.save_check(m, *b, Some(id), "hydrus")?;
             }
@@ -4549,7 +4549,7 @@ impl Core {
                 }
                 match lookup_md5(&self.http, b, &settings.account(b), &md5).await {
                     Ok(Some(p)) => {
-                        save_post(&self.db.conn()?, &p, c.sha256.as_deref())?;
+                        save_post(&**self.db.conn()?, &p, c.sha256.as_deref())?;
                         self.save_check(&md5, b, Some(&p.id), "api")?;
                         log::info!("{} has {} as post {}", b.host(), c.dest, p.id);
                         found += 1;
