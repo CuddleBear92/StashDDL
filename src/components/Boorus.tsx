@@ -1,3 +1,5 @@
+import { booruIcon } from "../lib/favicons";
+import { AccountIcon } from "./AccountIcon";
 import { ShareCard } from "./ShareDrag";
 import type React from "react";
 import { BooruError } from "./BooruError";
@@ -26,7 +28,7 @@ import {
   type SiteId,
 } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
-import { booruFileSrc, cached, kindFromName, localSrc, relayed, thumbSrc } from "../lib/media";
+import { booruFileSrc, kindFromName, localSrc, relayed, thumbSrc } from "../lib/media";
 import { notify } from "./Toasts";
 import { Thumb } from "./Thumb";
 import { VideoStill } from "./VideoStill";
@@ -39,17 +41,7 @@ import { BooruOrgDialog } from "./BooruOrgDialog";
 import { BooruShare } from "./BooruShare";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 
-// Booru favicons shipped with the app (src/assets/boorus/<key>.ico or .png); a
-// booru without one has its own fetched once and kept in the cache.
-const BUNDLED_ICONS: Record<string, string> = Object.fromEntries(
-  Object.entries(import.meta.glob("../assets/boorus/*.{ico,png}", { eager: true, query: "?url", import: "default" })).map(
-    ([path, url]) => [path.split("/").pop()!.replace(/\.(ico|png)$/, ""), url as string],
-  ),
-);
-
-/** A booru's favicon: bundled, else the booru's own (cached). */
-export const booruIcon = (key: BooruKey, host?: string) =>
-  BUNDLED_ICONS[key] ?? (host ? cached(`https://${host}/favicon.ico`) : undefined);
+export { booruIcon };
 
 /** A sort key for boorus: the order set in Settings → Boorus, then the
  * built-in order. */
@@ -308,35 +300,44 @@ export function BooruLoginCard({ site: x, account: a, saved, set }: {
 }) {
   const persisted = !!saved?.enabled && saved.user === a.user && saved.apiKey === a.apiKey;
   return (
-    <section className="card">
-      <h2>{x.label}</h2>
-      <div className="muted small">{x.host}</div>
-      {PASSWORD_LOGIN.has(x.family) ? (
-        <PasswordLogin booru={x.key} host={x.host} help={x.keyHelp} a={a} persisted={persisted} set={set} />
-      ) : (
-        <div className="row gap wrap">
-          <input
-            aria-label={x.userLabel ?? "User name"}
-            placeholder={(x.userLabel ?? "User name") + (x.needsAccount ? "" : " (optional)")}
-            value={a.user}
-            onChange={(e) => set({ user: e.target.value.trim() })}
-          />
-          <input
-            type="password"
-            aria-label="API key"
-            placeholder={"API key" + (x.needsAccount ? "" : " (optional)")}
-            title={x.keyHelp ?? undefined}
-            value={a.apiKey}
-            onChange={(e) => set({ apiKey: e.target.value.trim() })}
-          />
-          {(!a.user || !a.apiKey) && (
-            <a href="#" className="small" title="Your user id and API key are on this page once you're logged in" onClick={(e) => { e.preventDefault(); void openUrl(accountPage(x.family, x.host)); }}>
-              Get them on {x.host} ↗
-            </a>
-          )}
+    <section className="card account-row">
+      <div className="account-name">
+        <div className="account-label">
+          <AccountIcon src={booruIcon(x.key, x.host)} label={x.label} />
+          <h2>{x.label}</h2>
         </div>
-      )}
-      {persisted && x.family === "danbooru" && <BooruAccountLine booru={x.key} a={a} />}
+        <a href="#" className="muted small" title={x.host} onClick={(e) => { e.preventDefault(); void openUrl(accountPage(x.family, x.host)); }}>
+          {x.host} ↗
+        </a>
+      </div>
+      <div className="account-row-body">
+        {PASSWORD_LOGIN.has(x.family) ? (
+          <PasswordLogin booru={x.key} help={x.keyHelp} a={a} persisted={persisted} set={set} />
+        ) : (
+          <div className="row gap wrap">
+            <input
+              aria-label={x.userLabel ?? "User name"}
+              placeholder={(x.userLabel ?? "User name") + (x.needsAccount ? "" : " (optional)")}
+              value={a.user}
+              onChange={(e) => set({ user: e.target.value.trim() })}
+            />
+            <input
+              type="password"
+              aria-label="API key"
+              placeholder={"API key" + (x.needsAccount ? "" : " (optional)")}
+              title={x.keyHelp ?? undefined}
+              value={a.apiKey}
+              onChange={(e) => set({ apiKey: e.target.value.trim() })}
+            />
+            {(!a.user || !a.apiKey) && (
+              <a href="#" className="small link" onClick={(e) => { e.preventDefault(); void openUrl(accountPage(x.family, x.host)); }}>
+                Find API key ↗
+              </a>
+            )}
+          </div>
+        )}
+        {persisted && x.family === "danbooru" && <BooruAccountLine booru={x.key} a={a} />}
+      </div>
     </section>
   );
 }
@@ -355,7 +356,7 @@ function accountPage(family: string, host: string) {
 export const PASSWORD_LOGIN: ReadonlySet<string> = new Set(["shimmie", "sankaku"]);
 
 /** Shimmie2 (Rule34Hentai, Paheal), Sankaku: log in with the password; the session or token is used, and the password is kept when remembered. */
-function PasswordLogin({ booru, host, help, a, persisted, set }: { booru: BooruKey; host: string; help: string | null; a: BooruAccount; persisted: boolean; set: (v: Partial<BooruAccount>) => void }) {
+function PasswordLogin({ booru, help, a, persisted, set }: { booru: BooruKey; help: string | null; a: BooruAccount; persisted: boolean; set: (v: Partial<BooruAccount>) => void }) {
   const [user, setUser] = useState(a.user);
   const [pass, setPass] = useState("");
   const saved = useSavedLogin("booru", booru, setUser, setPass);
@@ -402,16 +403,12 @@ function PasswordLogin({ booru, host, help, a, persisted, set }: { booru: BooruK
         }}
       >
         <input placeholder="User name" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="username" />
-        <input type="password" placeholder="Password" value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="current-password" />
+        <input type="password" placeholder="Password" title={help ?? undefined} value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="current-password" />
         <button className="btn small" type="submit" disabled={!user.trim() || !pass || login.isPending}>
           {login.isPending ? "Logging in…" : "Log in"}
         </button>
-        <a href="#" className="small" onClick={(e) => { e.preventDefault(); void openUrl(`https://${host}/`); }}>
-          {host} ↗
-        </a>
+        <RememberBox login={saved} />
       </form>
-      <RememberBox login={saved} />
-      <div className="small muted">{help}</div>
       {login.error && <div className="small warn-text">{String(login.error)}</div>}
     </>
   );

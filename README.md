@@ -629,6 +629,8 @@ cum.st API. `e2e_kemono_index_search` mirrors both Kemono creator lists and time
 
 ## Architecture
 
+Adding a site, platform, Booru or download host? See the [provider icon checklist](docs/PROVIDER-ICONS.md).
+
 ```
 src/                     React 19 + TypeScript UI (Vite, TanStack Query)
   lib/api.ts             typed wrappers for every Rust command

@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, NEEDS_2FA, type AccountInfo, type BooruAccount, type BooruKey, type HostAccountInfo, type Settings, type SiteInfo } from "../lib/api";
+import { fileHostIcon } from "../lib/favicons";
+import { SiteDot } from "../components/CreatorSites";
+import { AccountIcon } from "../components/AccountIcon";
 import { useSites } from "../lib/site";
 import { formatBytes, formatRelative } from "../lib/media";
 import { RememberBox, useSavedLogin } from "../components/SavedLogin";
@@ -22,16 +25,16 @@ export function AccountsSettings({ draft, saved, setBooru }: {
   const booruSites = loginBoorus(boorus, draft);
   return (
     <>
-      <section className="card">
+      <header className="accounts-intro">
         <h2>Accounts</h2>
-        <p className="muted small">
-          Manage sign-ins for enabled sites and file hosts. If you choose Remember password,
-          it’s kept in the local database so the app can sign in again when a session ends.
-        </p>
-      </section>
+        <p className="muted small">Enabled sites and file hosts. Remembered passwords are stored locally for automatic sign-in.</p>
+      </header>
       {!!mirrors.length && (
         <div className="account-group">
-          <h3>Mirror sites</h3>
+          <div className="row gap wrap account-group-title">
+            <h3>Mirror sites</h3>
+            <span className="muted small">Favorites appear under My Creator → ★ Site favorites.</span>
+          </div>
           <div className="cards">
             {mirrors.map((site) => <AccountCard key={site.id} site={site} account={accounts.data?.find((a) => a.site === site.id)} />)}
           </div>
@@ -39,8 +42,10 @@ export function AccountsSettings({ draft, saved, setBooru }: {
       )}
       {!!booruSites.length && (
         <div className="account-group">
-          <h3>Boorus</h3>
-          <p className="muted small">Use the Save button at the top of Settings to apply Booru logins and API key changes.</p>
+          <div className="row gap wrap account-group-title">
+            <h3>Boorus</h3>
+            <span className="muted small">Use Save to apply Booru credential changes.</span>
+          </div>
           <div className="cards">
             {booruSites.map((site) => <BooruLoginCard key={site.key} site={site} account={draft.boorus.sites[site.key]!}
               saved={saved?.boorus.sites[site.key]} set={(change) => setBooru(site.key, change)} />)}
@@ -49,7 +54,7 @@ export function AccountsSettings({ draft, saved, setBooru }: {
       )}
       {!!fileHosts.length && (
         <div className="account-group">
-          <h3>File hosts</h3>
+          <h3 className="account-group-title">File hosts</h3>
           <div className="cards">
             {fileHosts.map((account) => <HostAccountCard key={account.host} account={account} />)}
           </div>
@@ -97,58 +102,57 @@ function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo 
   });
 
   return (
-    <section className="card">
-      <h2>{site.label}</h2>
-      <div className="muted small">{site.baseUrl}</div>
-      {account?.username ? (
-        <>
-          <p>
-            Logged in as <b>{account.username}</b> ({formatRelative(account.loggedInAt ?? 0)})
-          </p>
-          {site.supportsFavorites ? (
-            <div className="stack">
-              <div className="muted small">
-                {favs.isLoading ? "Loading favorites…" : favs.isError ? String(favs.error) : `${favs.data?.length ?? 0} favorite creators on the site`}
-              </div>
-              <label className="check">
-                <input type="checkbox" checked={backfill} onChange={(e) => setBackfill(e.target.checked)} />
-                Also download their existing posts (can be very large)
-              </label>
-              <button className="btn primary" onClick={() => importFavs.mutate()} disabled={importFavs.isPending || !favs.data?.length}>
-                Follow all favorites
-              </button>
+    <section className="card account-row">
+      <div className="account-name">
+        <div className="account-label"><SiteDot site={site.id} /><h2>{site.label}</h2></div>
+        <div className="muted small" title={site.baseUrl}>{site.baseUrl.replace(/^https?:[/][/]/, "")}</div>
+      </div>
+      <div className="account-row-body">
+        {account?.username ? (
+          <>
+            <div className="row gap wrap">
+              <span>Logged in as <b>{account.username}</b> <span className="muted">({formatRelative(account.loggedInAt ?? 0)})</span></span>
+              <button className="btn ghost small" onClick={() => logout.mutate()}>Log out</button>
             </div>
-          ) : null}
-          <p className="muted small">
-            All favorites, creators and posts, are listed under <b>My Creator → ★ Site favorites</b>.
-            {site.id === "cumst" && " Reading cum.st bookmarks is experimental."}
-          </p>
-          <button className="btn ghost" onClick={() => logout.mutate()}>
-            Log out
-          </button>
-        </>
-      ) : (
-        <form
-          className="stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            login.mutate();
-          }}
-        >
-          <input placeholder="Username" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="username" />
-          <input
-            placeholder="Password"
-            type="password"
-            value={pass}
-            onChange={(e) => setPass(e.target.value)}
-            autoComplete="current-password"
-          />
-          <RememberBox login={saved} />
-          <button className="btn primary" disabled={!user || !pass || login.isPending}>
-            {login.isPending ? "Logging in…" : "Log in"}
-          </button>
-        </form>
-      )}
+            {site.supportsFavorites ? (
+              <div className="row gap wrap">
+                <div className="muted small">
+                  {favs.isLoading ? "Loading favorites…" : favs.isError ? String(favs.error) : `${favs.data?.length ?? 0} favorite creator${favs.data?.length === 1 ? "" : "s"} on the site`}
+                </div>
+                <label className="check small">
+                  <input type="checkbox" checked={backfill} onChange={(e) => setBackfill(e.target.checked)} />
+                  Also download their existing posts (can be very large)
+                </label>
+                <button className="btn small" onClick={() => importFavs.mutate()} disabled={importFavs.isPending || !favs.data?.length}>
+                  Follow all favorites
+                </button>
+              </div>
+            ) : null}
+            {site.id === "cumst" && <div className="muted small">Reading cum.st bookmarks is experimental.</div>}
+          </>
+        ) : (
+          <form
+            className="row gap wrap"
+            onSubmit={(e) => {
+              e.preventDefault();
+              login.mutate();
+            }}
+          >
+            <input placeholder="Username" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="username" />
+            <input
+              placeholder="Password"
+              type="password"
+              value={pass}
+              onChange={(e) => setPass(e.target.value)}
+              autoComplete="current-password"
+            />
+            <RememberBox login={saved} />
+            <button className="btn primary small" disabled={!user || !pass || login.isPending}>
+              {login.isPending ? "Logging in…" : "Log in"}
+            </button>
+          </form>
+        )}
+      </div>
     </section>
   );
 }
@@ -183,105 +187,106 @@ function HostAccountCard({ account }: { account: HostAccountInfo }) {
   const logout = useMutation({ mutationFn: () => api.hostLogout(account.host), onSuccess: refresh });
   const q = account.quota;
   return (
-    <section className="card">
-      <h2>{account.label}</h2>
-      {account.username ? (
-        <>
-          <p>
-            {account.apiKey ? "Using the API key of" : "Logged in as"} <b>{account.username}</b> (
-            {formatRelative(account.loggedInAt ?? 0)})
-          </p>
-          {q && (
-            <div className="muted small">
-              {q.plan} plan
-              {q.limit != null && ` · ${formatBytes(q.used ?? 0)} of ${formatBytes(q.limit)} transfer used`}
-              {q.note && ` · ${q.note}`}
-            </div>
-          )}
-          {account.quotaError && <div className="small err">{account.quotaError}</div>}
-          <button className="btn ghost" onClick={() => logout.mutate()} disabled={logout.isPending}>
-            {account.apiKey ? "Remove key" : "Log out"}
-          </button>
-        </>
-      ) : (
-        <form
-          className="stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            login.mutate();
-          }}
-        >
-          {account.apiKey ? (
-            <>
-              <input
-                placeholder="API key"
-                type="password"
-                value={pass}
-                onChange={(e) => setPass(e.target.value)}
-                autoComplete="off"
-              />
+    <section className="card account-row">
+      <div className="account-name account-label">
+        <AccountIcon src={fileHostIcon(account.host)} label={account.label} />
+        <h2>{account.label}</h2>
+      </div>
+      <div className="account-row-body">
+        {account.username ? (
+          <div className="row gap wrap">
+            <span>
+              {account.apiKey ? "Using the API key of" : "Logged in as"} <b>{account.username}</b> (
+              {formatRelative(account.loggedInAt ?? 0)})
+            </span>
+            {q && (
               <div className="muted small">
-                {account.host === "gofile"
-                  ? "Copy the API token from your Gofile Premium profile. It grants access to that account, so keep it private. Free links can still be opened in your browser."
-                  : "Make one at pixeldrain.com → Account → API keys. Downloads then use your account's plan and credit."}
+                {q.plan} plan
+                {q.limit != null && ` · ${formatBytes(q.used ?? 0)} of ${formatBytes(q.limit)} transfer used`}
+                {q.note && ` · ${q.note}`}
               </div>
-            </>
-          ) : (
-            <>
-              <input
-                placeholder="Email"
-                value={user}
-                onChange={(e) => setUser(e.target.value)}
-                autoComplete="username"
-                disabled={needsCode}
-              />
-              <input
-                placeholder="Password"
-                type="password"
-                value={pass}
-                onChange={(e) => setPass(e.target.value)}
-                autoComplete="current-password"
-                disabled={needsCode}
-              />
-              {needsCode && (
-                <input
-                  placeholder="6-digit code from your authenticator app"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  autoFocus
-                />
-              )}
-              <RememberBox login={saved} />
-              <div className="muted small">
-                Logging in can take a few seconds (MEGA asks for a proof of work). With two-step login on, the app can't
-                log in again on its own: you're told when it needs the code.
-              </div>
-            </>
-          )}
-          <button
-            className="btn primary"
-            disabled={
-              login.isPending || !pass || (!account.apiKey && !user) || (needsCode && code.length !== 6)
-            }
-          >
-            {login.isPending ? "Checking…" : account.apiKey ? "Save key" : needsCode ? "Verify code" : "Log in"}
-          </button>
-          {needsCode && (
-            <button
-              type="button"
-              className="btn ghost"
-              onClick={() => {
-                setNeedsCode(false);
-                setCode("");
-              }}
-            >
-              Cancel
+            )}
+            {account.quotaError && <div className="small err">{account.quotaError}</div>}
+            <button className="btn ghost small" onClick={() => logout.mutate()} disabled={logout.isPending}>
+              {account.apiKey ? "Remove key" : "Log out"}
             </button>
-          )}
-        </form>
-      )}
+          </div>
+        ) : (
+          <form
+            className="row gap wrap"
+            onSubmit={(e) => {
+              e.preventDefault();
+              login.mutate();
+            }}
+          >
+            {account.apiKey ? (
+              <>
+                <input
+                  placeholder="API key"
+                  type="password"
+                  value={pass}
+                  onChange={(e) => setPass(e.target.value)}
+                  autoComplete="off"
+                />
+              </>
+            ) : (
+              <>
+                <input
+                  placeholder="Email"
+                  value={user}
+                  onChange={(e) => setUser(e.target.value)}
+                  autoComplete="username"
+                  disabled={needsCode}
+                />
+                <input
+                  placeholder="Password"
+                  type="password"
+                  value={pass}
+                  onChange={(e) => setPass(e.target.value)}
+                  autoComplete="current-password"
+                  disabled={needsCode}
+                />
+                {needsCode && (
+                  <input
+                    placeholder="6-digit code from your authenticator app"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoFocus
+                  />
+                )}
+                <RememberBox login={saved} />
+              </>
+            )}
+            <button
+              className="btn primary small"
+              disabled={
+                login.isPending || !pass || (!account.apiKey && !user) || (needsCode && code.length !== 6)
+              }
+            >
+              {login.isPending ? "Checking…" : account.apiKey ? "Save key" : needsCode ? "Verify code" : "Log in"}
+            </button>
+            {needsCode && (
+              <button
+                type="button"
+                className="btn ghost small"
+                onClick={() => {
+                  setNeedsCode(false);
+                  setCode("");
+                }}
+              >
+                Cancel
+              </button>
+            )}
+            <span className="muted small account-hint">
+              {account.host === "gofile" ? "Use the token from your Gofile Premium profile and keep it private; free links can still open in your browser."
+                : account.apiKey ? "Create a key at pixeldrain.com → Account → API keys."
+                  : "MEGA can take a few seconds to sign in. Two-step login requires a fresh code."}
+            </span>
+          </form>
+        )}
+      </div>
     </section>
   );
 }
