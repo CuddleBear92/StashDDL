@@ -2,13 +2,14 @@ import { useEffect, useState } from "react";
 import stashLogo from "../docs/images/stashddl-logo.svg";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "./lib/api";
+import { api, type Settings } from "./lib/api";
 import { setDateFormat } from "./lib/media";
 import { CurrentSiteContext, isSiteId, isSource, useCurrentSite, useEnabledSites, useSites, type Source } from "./lib/site";
 import { useTauriEvent } from "./lib/events";
 import { BooruCheckOverlay, BooruCheckWaiting } from "./components/BooruCheckWaiting";
 import { Notifier, Toasts, notify } from "./components/Toasts";
 import { currentPageLink, urlIn } from "./lib/clipboard";
+import { HomePage } from "./pages/HomePage";
 import { BrowsePage } from "./pages/BrowsePage";
 import { FeedPage } from "./pages/FeedPage";
 import { CreatorPage } from "./pages/CreatorPage";
@@ -32,6 +33,7 @@ import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { AllSitesIcon, SiteDot } from "./components/CreatorSites";
 import { usePersistent } from "./lib/usePersistent";
 import { place, reopen } from "./lib/nav";
+import { rememberPage, routeSite } from "./lib/lastPage";
 import { canGoBack, useBackspace } from "./lib/useBackspace";
 import { boundAnywhere, mouseBinding, useShortcuts } from "./lib/shortcuts";
 import { useSuggestionCount } from "./components/VersionSuggestionsView";
@@ -162,12 +164,22 @@ function ClipboardLinks() {
 }
 
 function loadSite(): Source {
+  const fromRoute = routeSite(window.location.pathname);
+  if (fromRoute) return fromRoute;
   try {
     const s = localStorage.getItem("site") ?? undefined;
     return isSource(s) ? s : "kemono";
   } catch {
     return "kemono";
   }
+}
+
+function RememberLastPage({ settings }: { settings: Settings | undefined }) {
+  const { pathname, search, hash } = useLocation();
+  useEffect(() => {
+    if (settings) rememberPage(pathname + search + hash, settings);
+  }, [pathname, search, hash, settings]);
+  return null;
 }
 
 export function App() {
@@ -191,6 +203,7 @@ export function App() {
         <div className="shell">
           <Sidebar />
           <LinkOpener />
+          <RememberLastPage settings={settings.data} />
           <ClipboardLinks />
           <BackKey />
           <LoginWatcher />
@@ -199,7 +212,7 @@ export function App() {
           <main className="content" key={dateFormat}>
             <PageErrorBoundary>
             <Routes>
-              <Route path="/" element={<Navigate to={`/browse/${site}`} replace />} />
+              <Route path="/" element={<HomePage />} />
               <Route path="/browse/:site" element={<BrowsePage />} />
               <Route path="/feed/:site" element={<FeedPage />} />
               <Route path="/c/:site/:service/:id" element={<CreatorPage />} />
@@ -276,6 +289,7 @@ function Sidebar() {
       <div className="brand">
         <img src={stashLogo} alt="StashDDL" width={150} height={100} />
       </div>
+      <NavLink to="/" end>Home</NavLink>
       <div className="site-switch">
         {/* With two or more sites on: all of them merged, as one more source. */}
         {(enabled.length > 1 ? (["all", ...enabled] as Source[]) : enabled)

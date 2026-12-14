@@ -208,7 +208,9 @@ function HostAccountCard({ account }: { account: HostAccountInfo }) {
                 autoComplete="off"
               />
               <div className="muted small">
-                Make one at pixeldrain.com → Account → API keys. Downloads then use your account's plan and credit.
+                {account.host === "gofile"
+                  ? "Copy the API token from your Gofile Premium profile. It grants access to that account, so keep it private. Free links can still be opened in your browser."
+                  : "Make one at pixeldrain.com → Account → API keys. Downloads then use your account's plan and credit."}
               </div>
             </>
           ) : (

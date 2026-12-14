@@ -44,7 +44,15 @@ export function DownloadsPage() {
   const [tab, setTab] = useState<DownloadStatus | undefined>(undefined);
   const [progress, setProgress] = useState<Record<number, Progress>>({});
   const [viewing, setViewing] = useState<number | null>(null);
+  const [siteMenuOpen, setSiteMenuOpen] = useState(false);
+  const sourceSummary = useRef<HTMLElement>(null);
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const queueSources = useQuery({
+    queryKey: ["downloadQueueSources"],
+    queryFn: api.downloadQueueSources,
+    enabled: siteMenuOpen,
+    refetchInterval: siteMenuOpen ? 4000 : false,
+  });
   const holding = useQuery({ queryKey: ["updateHolding"], queryFn: api.updateHoldingQueue, refetchInterval: 2000 });
   const summary = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, refetchInterval: 3000 });
   const holds = useQuery({ queryKey: ["downloadHolds"], queryFn: api.downloadHolds, refetchInterval: 5000 });
@@ -60,6 +68,7 @@ export function DownloadsPage() {
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["downloads"] });
     qc.invalidateQueries({ queryKey: ["dlSummary"] });
+    qc.invalidateQueries({ queryKey: ["downloadQueueSources"] });
   };
   useTauriEvent("download-status", refresh);
   useTauriEvent("downloads-changed", refresh);
@@ -71,6 +80,11 @@ export function DownloadsPage() {
     onSuccess: (s) => qc.setQueryData(["settings"], s),
   });
 
+  const toggleSource = useMutation({
+    mutationFn: ({ key, paused }: { key: string; paused: boolean }) => api.setDownloadSourcePaused(key, !paused),
+    onSettled: refresh,
+    onError: (e) => notify(`Couldn't change the site's queue: ${e}`, "err"),
+  });
   const list = rows.data ?? [];
   const parent = useRef<HTMLDivElement>(null);
   const virt = useVirtualizer({ count: list.length, getScrollElement: () => parent.current, estimateSize: () => 58, overscan: 12 });
@@ -115,6 +129,39 @@ export function DownloadsPage() {
             <button className={`btn ${paused ? "primary" : ""}`} onClick={() => togglePause.mutate()}>
               {paused ? "▶ Resume all" : "❚❚ Pause all"}
             </button>
+            <details
+              className="popover-anchor dl-source-dropdown"
+              onToggle={(e) => setSiteMenuOpen(e.currentTarget.open)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && e.currentTarget.open) {
+                  e.currentTarget.open = false;
+                  sourceSummary.current?.focus();
+                }
+              }}
+            >
+              <summary className="btn" ref={sourceSummary}>Pause by site ▾</summary>
+              <div className="popover dl-source-popover">
+                <p className="small muted">
+                  Pausing a site stops new downloads there for this session. Running downloads finish.
+                </p>
+                {queueSources.isPending ? <p>Loading sites…</p> :
+                  queueSources.isError ? <p className="err">Couldn’t load the queue’s sites.</p> :
+                  !queueSources.data?.length ? <p className="muted">No sites with queued work.</p> :
+                  queueSources.data.map((source) => (
+                    <button
+                      key={source.key}
+                      className={`btn row gap ${source.paused ? "primary" : ""}`}
+                      disabled={toggleSource.isPending}
+                      onClick={() => toggleSource.mutate(source)}
+                      aria-label={`${source.paused ? "Resume" : "Pause"} ${source.label} downloads`}
+                    >
+                      <span aria-hidden="true">{source.paused ? "▶" : "❚❚"}</span>
+                      {source.label}
+                      {source.paused && <span className="small">· Paused</span>}
+                    </button>
+                  ))}
+              </div>
+            </details>
             <button className="btn" onClick={() => act.mutate(api.retryFailed)} disabled={!s?.failed}>
               Retry failed
             </button>
@@ -175,8 +222,8 @@ export function DownloadsPage() {
         ))}
         {holding.data && (
           <div className="notice">
-            An update is waiting for the running downloads to finish, so no new downloads start until it's installed.
-            See the sidebar to install now or cancel.
+            An update is waiting for running downloads and booru cache work. New downloads are on hold.
+            See the sidebar to manage the update.
           </div>
         )}
         <div className="tabs">

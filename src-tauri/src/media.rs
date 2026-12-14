@@ -318,10 +318,10 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                 match (id, found) {
                     (Some(id), Some(path)) => {
                         let saved = video_still_path(&core, id, Path::new(&path)).filter(|p| p.is_file());
-                        Some(match saved {
-                            Some(p) => p.to_string_lossy().into_owned(),
+                        match saved {
+                            Some(p) => Some(p.to_string_lossy().into_owned()),
                             None => small_thumb(&core, id, path).await,
-                        })
+                        }
                     }
                     (_, found) => found,
                 }
@@ -626,7 +626,7 @@ const SMALL_THUMB_PX: u32 = 640;
 
 /// Pictures being made small at once (decoding a large one takes a lot of
 /// memory and CPU).
-static SHRINKING: std::sync::LazyLock<tokio::sync::Semaphore> =
+pub(crate) static SHRINKING: std::sync::LazyLock<tokio::sync::Semaphore> =
     std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(2));
 
 /// Where the small copies are kept: with the app's data, not in the
@@ -706,25 +706,24 @@ fn decode_video_still_jpeg(encoded: &str) -> crate::error::Result<Vec<u8>> {
 /// The thumbnail to serve for a library file on disk: the file itself, or
 /// for a picture over the size setting a small copy of it (made once, kept
 /// for good, made again when the file changes).
-async fn small_thumb(core: &Core, id: i64, path: String) -> String {
-    let over = core.settings().small_thumb_over_mb;
-    if over <= 0.0 {
-        return path;
-    }
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return path;
-    };
-    if (meta.len() as f64) < over * 1_048_576.0 {
-        return path;
-    }
+async fn small_thumb(core: &Core, id: i64, path: String) -> Option<String> {
     let ext = Path::new(&path)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    // GIFs stay as they are (they move).
-    if !matches!(ext.as_str(), "jpg" | "jpeg" | "jfif" | "png" | "webp" | "bmp") {
-        return path;
+    let gif = ext == "gif";
+    let fallback = (!gif).then(|| path.clone());
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return fallback;
+    };
+    if !gif {
+        let over = core.settings().small_thumb_over_mb;
+        if over <= 0.0 || (meta.len() as f64) < over * 1_048_576.0
+            || !matches!(ext.as_str(), "jpg" | "jpeg" | "jfif" | "png" | "webp" | "bmp")
+        {
+            return fallback;
+        }
     }
     let stamp = meta
         .modified()
@@ -734,17 +733,17 @@ async fn small_thumb(core: &Core, id: i64, path: String) -> String {
     let dir = library_thumbs_dir(core);
     let out = dir.join(format!("{id}-{}-{stamp}.webp", meta.len()));
     if out.is_file() {
-        return out.to_string_lossy().into_owned();
+        return Some(out.to_string_lossy().into_owned());
     }
     let Ok(_turn) = SHRINKING.acquire().await else {
-        return path;
+        return fallback;
     };
     if out.is_file() {
-        return out.to_string_lossy().into_owned();
+        return Some(out.to_string_lossy().into_owned());
     }
     let (src, dst) = (path.clone(), out.clone());
     let made = tokio::task::spawn_blocking(move || {
-        let r = shrink(Path::new(&src), &dst);
+        let r = shrink(Path::new(&src), &dst, gif);
         if r.is_ok() {
             // An earlier copy, of the file before it changed.
             let prefix = format!("{id}-");
@@ -761,34 +760,30 @@ async fn small_thumb(core: &Core, id: i64, path: String) -> String {
     })
     .await;
     match made {
-        Ok(Ok(())) => out.to_string_lossy().into_owned(),
+        Ok(Ok(())) => Some(out.to_string_lossy().into_owned()),
         Ok(Err(e)) => {
-            log::info!("thumbnail of {path}: {e}; showing the file");
-            path
+            log::info!("thumbnail of {path}: {e}");
+            fallback
         }
-        Err(_) => path,
+        Err(_) => fallback,
     }
 }
 
 /// A WebP copy of the picture at most `SMALL_THUMB_PX` on its longest side
 /// (lossy, transparency kept).
-fn shrink(src: &Path, out: &Path) -> std::result::Result<(), String> {
+fn shrink(src: &Path, out: &Path, gif: bool) -> std::result::Result<(), String> {
     let mut r = image::ImageReader::open(src)
         .map_err(|e| e.to_string())?
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(2 << 30);
-    r.limits(limits);
-    let img = r.decode().map_err(|e| e.to_string())?;
-    let small = img.thumbnail(SMALL_THUMB_PX, SMALL_THUMB_PX);
-    let (w, h) = (small.width(), small.height());
-    let data = if small.color().has_alpha() {
-        let px = small.to_rgba8();
-        webp::Encoder::from_rgba(px.as_raw(), w, h).encode(80.0).to_vec()
+    let data = if gif {
+        gif_still(r)?
     } else {
-        let px = small.to_rgb8();
-        webp::Encoder::from_rgb(px.as_raw(), w, h).encode(80.0).to_vec()
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(2 << 30);
+        r.limits(limits);
+        let img = r.decode().map_err(|e| e.to_string())?;
+        encode_small(img)
     };
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -796,6 +791,37 @@ fn shrink(src: &Path, out: &Path) -> std::result::Result<(), String> {
     let tmp = out.with_extension("part");
     std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, out).map_err(|e| e.to_string())
+}
+
+// Decode only the first GIF frame, with bounded working dimensions. The
+// generated WebP is static; viewers still receive the original via /<id>.
+fn gif_still<R: std::io::BufRead + std::io::Seek>(mut reader: image::ImageReader<R>) -> std::result::Result<Vec<u8>, String> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(32 << 20);
+    reader.limits(limits);
+    reader.decode().map(encode_small).map_err(|e| e.to_string())
+}
+
+pub(crate) fn gif_thumb_bytes(bytes: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    gif_still(image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Gif))
+}
+
+fn encode_small(img: image::DynamicImage) -> Vec<u8> {
+    let small = if img.width().max(img.height()) > SMALL_THUMB_PX {
+        img.thumbnail(SMALL_THUMB_PX, SMALL_THUMB_PX)
+    } else {
+        img
+    };
+    let (w, h) = (small.width(), small.height());
+    if small.color().has_alpha() {
+        let px = small.to_rgba8();
+        webp::Encoder::from_rgba(px.as_raw(), w, h).encode(80.0).to_vec()
+    } else {
+        let px = small.to_rgb8();
+        webp::Encoder::from_rgb(px.as_raw(), w, h).encode(80.0).to_vec()
+    }
 }
 
 /// Small copies of files no longer in the library (deleted or moved out):
@@ -868,6 +894,24 @@ mod video_still_tests {
 #[cfg(test)]
 mod shrink_tests {
     #[test]
+    fn gif_gallery_thumbnail_keeps_only_the_first_frame() {
+        let frame = |rgb| image::Frame::new(image::RgbaImage::from_pixel(16, 8, image::Rgba(rgb)));
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            encoder.encode_frames([frame([240, 10, 10, 255]), frame([10, 240, 10, 255])]).unwrap();
+        }
+        let thumbnail = super::gif_thumb_bytes(&gif).unwrap();
+        let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&thumbnail)).unwrap();
+        assert!(!decoder.has_animation());
+        let img = image::load_from_memory_with_format(&thumbnail, image::ImageFormat::WebP).unwrap();
+        assert_eq!((img.width(), img.height()), (16, 8));
+        let pixel = img.to_rgba8().get_pixel(0, 0).0;
+        assert!(pixel[0] > pixel[1]); // red first frame, not the green second frame
+        assert!(super::gif_thumb_bytes(b"not a GIF").is_err());
+    }
+
+    #[test]
     fn large_pictures_get_a_small_copy() {
         let dir = std::env::temp_dir().join(format!("stashddl-shrink-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -875,13 +919,13 @@ mod shrink_tests {
         let src = dir.join("big.png");
         image::RgbImage::from_pixel(3000, 1500, image::Rgb([200, 30, 30])).save(&src).unwrap();
         let out = dir.join("t").join("1-2-3.webp");
-        super::shrink(&src, &out).unwrap();
+        super::shrink(&src, &out, false).unwrap();
         let small = image::open(&out).unwrap();
         assert_eq!((small.width(), small.height()), (640, 320));
         let src = dir.join("alpha.png");
         image::RgbaImage::from_pixel(1000, 2000, image::Rgba([0, 0, 0, 0])).save(&src).unwrap();
         let out = dir.join("t").join("4-5-6.webp");
-        super::shrink(&src, &out).unwrap();
+        super::shrink(&src, &out, false).unwrap();
         assert!(image::open(&out).unwrap().color().has_alpha());
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -765,6 +765,7 @@ export interface Settings {
   shortcuts: Record<string, string>;
   boorus: BooruSettings;
   dateFormat: DateFormat;
+  rememberLastPage: boolean;
   maxConcurrentDownloads: number;
   paused: boolean;
   /** Hours after a followed creator's last check before it's checked again. */
@@ -1674,6 +1675,7 @@ export const api = {
   archiveLinks: (r: Ref, postId: string) => invoke<PostArchiveLinks>("archive_links", { ...r, postId }),
   localFiles: (r: Ref, postId: string) => invoke<LocalFile[]>("get_local_files", { ...r, postId }),
   openLocalFile: (id: number) => invoke<void>("open_local_file", { id }),
+  dragLibraryFile: (id: number) => invoke<void>("drag_library_file", { id }),
   openLocalFolder: (id: number) => invoke<void>("open_local_folder", { id }),
   openExtractedFolder: (id: number) => invoke<void>("open_extracted_folder", { id }),
   listExtracted: (id: number) => invoke<ExtractedListing>("list_extracted", { id }),
@@ -1711,6 +1713,8 @@ export const api = {
   downloads: (status?: DownloadStatus, limit = 300, offset = 0) =>
     invoke<DownloadRow[]>("list_downloads", { status: status ?? null, limit, offset }),
   downloadSummary: () => invoke<QueueSummary>("download_summary"),
+  downloadQueueSources: () => invoke<{ key: string; label: string; paused: boolean }[]>("download_queue_sources"),
+  setDownloadSourcePaused: (source: string, paused: boolean) => invoke<void>("set_download_source_paused", { source, paused }),
   statusSnapshot: (system: boolean) => invoke<StatusSnapshot>("status_snapshot", { system }),
   pauseDownload: (id: number) => invoke<void>("pause_download", { id }),
   resumeDownload: (id: number) => invoke<void>("resume_download", { id }),

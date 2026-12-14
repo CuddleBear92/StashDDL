@@ -358,6 +358,9 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .context-menu button:disabled { opacity: .45; cursor: default; }
 .context-menu button.danger { color: var(--err); }
 .context-menu hr { border: none; border-top: 1px solid var(--line); margin: 4px 0; width: 100%; }
+.booru-file-links { max-height: min(240px, 60vh); overflow-y: auto; }
+.booru-file-links summary { cursor: pointer; padding: 7px 10px; }
+.booru-file-links details > div { display: flex; flex-direction: column; }
 .booru-select { position: relative; }
 .booru-select-btn { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 150px; white-space: nowrap; height: 100%; padding: 6px 10px; background: var(--bg-2); color: inherit; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font: inherit; }
 .booru-select-menu { position: absolute; left: 0; top: calc(100% + 4px); overflow: visible; }
@@ -408,7 +411,7 @@ button.status-line:hover { background: var(--bg-3); }
 .status-top > :not(.status-graph) { position: relative; }
 .status-graph { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 70%; pointer-events: none; opacity: .7; }
 .status-top { text-shadow: 0 1px 4px rgba(0,0,0,.9); }
-.status-top .fold-arrow { font-size: 10px; color: var(--muted); }
+.status-expand { margin-left: auto; color: var(--muted); }
 .status-rate { font-variant-numeric: tabular-nums; font-weight: 600; }
 .status-count { flex: none; font-variant-numeric: tabular-nums; }
 .status-dot-mini { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
@@ -416,15 +419,23 @@ button.status-line:hover { background: var(--bg-3); }
 .status-dot-mini.job { background: var(--ok); animation: status-pulse 1.6s ease-in-out infinite; }
 .status-dot-mini.db { background: var(--warn); }
 @keyframes status-pulse { 50% { opacity: .35; } }
-.status-top .fold-arrow { transition: transform .15s; }
-.status-top .fold-arrow.folded { transform: rotate(-90deg); }
+/* Fixed beside the sidebar, so its overflow does not clip the details. */
+.status-pop {
+  position: fixed; z-index: 50; width: min(420px, calc(100vw - 24px)); max-width: calc(100vw - 200px);
+  max-height: min(70vh, 480px); overflow: auto;
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.45);
+}
+.status-pop .status-line { padding-inline: 2px; }
+.status-job-full > span:nth-child(2) { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.status-job-full { align-items: baseline; }
 .speed-graph { display: block; }
 /* Downloads page: the live speed graph behind the title and speeds, the
    buttons on a plain strip under it. */
-.dl-hero { overflow: hidden; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); }
+.dl-hero { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); }
 .dl-hero-top {
   position: relative; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;
-  min-height: 110px; padding: 14px 16px;
+  min-height: 110px; padding: 14px 16px; border-radius: 9px 9px 0 0; overflow: hidden;
   background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 7%, var(--bg-2)), var(--bg-2));
 }
 .dl-hero-top > :not(.dl-hero-graph) { position: relative; }
@@ -434,6 +445,9 @@ button.status-line:hover { background: var(--bg-3); }
 .dl-hero-stats span { display: block; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .dl-hero-stats b { font-size: 18px; font-variant-numeric: tabular-nums; text-shadow: 0 1px 8px rgba(0,0,0,.8); }
 .dl-hero-bar { padding: 10px 16px; border-top: 1px solid var(--line); background: var(--bg-2); align-items: center; }
+.dl-source-dropdown summary { list-style: none; }
+.dl-source-dropdown summary::-webkit-details-marker { display: none; }
+.dl-source-popover { left: 0; right: auto; width: min(300px, 60vw); max-height: 45vh; overflow: auto; }
 .update-banner {
   margin-top: 12px; background: var(--bg-3); border: 1px solid var(--accent); border-radius: 8px; padding: 10px;
   display: flex; flex-direction: column; gap: 8px;
@@ -1206,3 +1220,22 @@ video.kept-version {
 /* The creator page: the banner stays hidden when the header comes back. */
 .reveal-header .hero-banner { transition: opacity .2s; }
 .reveal-header.is-stuck .hero-banner { opacity: 0; }
+
+/* Home: an at-a-glance view that remains useful while the client is idle. */
+.home-page { max-width: 1160px; }
+.home-intro {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 28px; padding: 12px 0 28px;
+}
+.home-intro img { width: min(330px, 100%); height: auto; display: block; }
+.home-intro h1 { font-size: clamp(24px, 3vw, 35px); }
+.home-intro p { margin-bottom: 18px; }
+.home-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+.home-cards .card { margin: 0; min-width: 0; }
+.home-metrics { display: flex; flex-wrap: wrap; gap: 10px 22px; margin: 14px 0 0; }
+.home-metrics dt { color: var(--muted); font-size: 12px; }
+.home-metrics dd { margin: 2px 0 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.home-network .home-graph { width: 100%; height: 85px; margin-top: 12px; }
+.home-jobs { grid-column: 1 / -1; }
+
+button.viewer-drag-file { cursor: grab; touch-action: none; }
+button.viewer-drag-file:active { cursor: grabbing; }

@@ -56,7 +56,6 @@ fn idle(core: &Core, b: Booru) -> bool {
     s.boorus.verify_mismatches
         && s.boorus.account(b).enabled
         && !s.paused
-        && !core.update_gate.draining.load(Ordering::SeqCst)
         && !crate::tray::in_use(&core.app)
         && !core.holds.disk_full()
         && !s.disabled_sources.contains(&source)

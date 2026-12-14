@@ -106,6 +106,8 @@ pub struct Core {
     pub dirs: Dirs,
     /// Download ids currently running -> cancel flag.
     pub active: Mutex<HashMap<i64, Arc<AtomicBool>>>,
+    /// Sources the user paused for this session, independent of rate holds.
+    pub paused_download_sources: Mutex<HashSet<String>>,
     /// Per-site download slots: (files running, earliest next start).
     pub site_slots: Mutex<HashMap<String, (usize, std::time::Instant)>>,
     /// Kept group stats (My creators), by service and members.
@@ -600,6 +602,7 @@ impl Core {
             thumbs_dir: dirs.thumbs.clone(),
             dirs,
             active: Mutex::new(HashMap::new()),
+            paused_download_sources: Mutex::new(HashSet::new()),
             site_slots: Mutex::new(HashMap::new()),
             group_stats_kept: Mutex::new(HashMap::new()),
             dl_wake: Notify::new(),
@@ -4931,7 +4934,7 @@ impl Core {
         let mut st = conn.prepare(
             "SELECT site, service, creator_id, post_id, dest, size, quality IS NOT NULL, completed_at, sha256,
                missing_at IS NULL
-             FROM library_files WHERE (?1 IS NULL OR site = ?1)",
+             FROM library_files WHERE service <> 'booru' AND (?1 IS NULL OR site = ?1)",
         )?;
         #[derive(Default)]
         struct Acc {
@@ -5607,6 +5610,7 @@ impl Core {
         let subs = self.subscriptions()?;
         let mut keys: Vec<(SiteId, String, String)> = subs
             .iter()
+            .filter(|s| s.service != "booru")
             .map(|s| (s.site, s.service.clone(), s.creator_id.clone()))
             .collect();
         let mut seen: HashSet<(SiteId, String, String)> = keys.iter().cloned().collect();
@@ -5616,7 +5620,7 @@ impl Core {
                 conn.prepare(
                 // Most files first: of a creator downloaded from several
                 // sites, that site's copy heads the row.
-                "SELECT site, service, creator_id FROM library_files GROUP BY 1, 2, 3 ORDER BY COUNT(*) DESC",
+                "SELECT site, service, creator_id FROM library_files WHERE service <> 'booru' GROUP BY 1, 2, 3 ORDER BY COUNT(*) DESC",
             )?;
             for row in st.query_map([], |r| {
                 Ok((
@@ -5634,7 +5638,7 @@ impl Core {
                 }
             }
             // Followed on the boorus only.
-            let mut st = conn.prepare("SELECT site, service, creator_id FROM booru_follows ORDER BY followed_at")?;
+            let mut st = conn.prepare("SELECT site, service, creator_id FROM booru_follows WHERE service <> 'booru' ORDER BY followed_at")?;
             for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
                 let (site, service, id) = row?;
                 if let Ok(site) = SiteId::parse(&site) {
@@ -6615,9 +6619,9 @@ impl Core {
     // ---- file host accounts (MEGA, ...) --------------------------------------------
 
     pub async fn host_accounts(&self) -> Result<Vec<HostAccountInfo>> {
-        use crate::external::{MEGA, PIXELDRAIN};
+        use crate::external::{GOFILE, MEGA, PIXELDRAIN};
         let mut out = Vec::new();
-        for (host, label, api_key) in [(MEGA, "MEGA", false), (PIXELDRAIN, "Pixeldrain", true)] {
+        for (host, label, api_key) in [(MEGA, "MEGA", false), (PIXELDRAIN, "Pixeldrain", true), (GOFILE, "Gofile", true)] {
             let row: Option<(String, i64, String)> = self
                 .db
                 .conn()?
@@ -6639,6 +6643,10 @@ impl Core {
             if let Some((user, at, session)) = row {
                 info.username = Some(user);
                 info.logged_in_at = Some(at);
+                if host == GOFILE {
+                    out.push(info);
+                    continue;
+                }
                 let quota = if host == MEGA {
                     crate::external::mega_quota(&self.http, &session).await
                 } else {
@@ -6665,13 +6673,14 @@ impl Core {
             crate::external::MEGA => {
                 crate::external::mega_login(&self.http, username, password, code).await?
             }
-            crate::external::PIXELDRAIN => password.trim().to_string(),
+            crate::external::PIXELDRAIN | crate::external::GOFILE => password.trim().to_string(),
             h => return Err(Error::other(format!("no login for {h}"))),
         };
         let username = match host {
             crate::external::PIXELDRAIN => {
                 crate::external::pixeldrain_login(&self.http, &session).await?
             }
+            crate::external::GOFILE => crate::external::gofile_login(&self.http, &session).await?,
             _ => username.trim().to_string(),
         };
         self.db.conn()?.execute(
@@ -6681,6 +6690,7 @@ impl Core {
             params![host, username, session, now()],
         )?;
         self.http.set_host_session(host, Some(session));
+        self.clear_gofile_listings(host)?;
         Ok(())
     }
 
@@ -6694,6 +6704,17 @@ impl Core {
             .conn()?
             .execute("DELETE FROM host_accounts WHERE host = ?1", [host])?;
         self.http.set_host_session(host, None);
+        self.clear_gofile_listings(host)?;
+        Ok(())
+    }
+
+    fn clear_gofile_listings(&self, host: &str) -> Result<()> {
+        if host == crate::external::GOFILE {
+            self.db.conn()?.execute(
+                "DELETE FROM external_links WHERE link LIKE 'https://gofile.io/d/%'",
+                [],
+            )?;
+        }
         Ok(())
     }
 

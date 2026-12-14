@@ -523,6 +523,28 @@ pub async fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>
         .map_err(|e| crate::error::Error::other(e.to_string()))
 }
 
+/// Begin a copy-only native drag for an existing downloaded library file.
+#[tauri::command]
+pub async fn drag_library_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: i64) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use crate::error::Error;
+        let path = crate::media::dest_for_id(&core, id).ok_or(Error::NotFound)?;
+        let path = std::path::absolute(path)?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(crate::outbound_drag::copy_file(&path).map_err(|e| Error::other(e.to_string())));
+        })
+        .map_err(|e| Error::other(e.to_string()))?;
+        rx.await.map_err(|e| Error::other(e.to_string()))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, core, id);
+        Err(crate::error::Error::other("File dragging is available on Windows only"))
+    }
+}
+
 /// The files an archive was extracted into, read from disk.
 #[tauri::command]
 pub async fn list_extracted(core: S<'_>, id: i64) -> Result<crate::archives::ExtractedListing> {
@@ -993,6 +1015,16 @@ pub async fn list_downloads(
 #[tauri::command]
 pub async fn download_summary(core: S<'_>) -> Result<QueueSummary> {
     download::summary(&core)
+}
+
+#[tauri::command]
+pub async fn download_queue_sources(core: S<'_>) -> Result<Vec<download::QueueSource>> {
+    download::queue_sources(&core)
+}
+
+#[tauri::command]
+pub async fn set_download_source_paused(core: S<'_>, source: String, paused: bool) -> Result<()> {
+    download::set_source_paused(&core, source, paused)
 }
 
 #[tauri::command]
@@ -1913,7 +1945,10 @@ pub async fn dismiss_gif_suggestion(core: S<'_>, site_id: String, service: Strin
 #[tauri::command]
 pub async fn export_booru_cache(core: S<'_>, dir: String) -> Result<crate::booru_share::Manifest> {
     let core = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || core.export_booru_cache(std::path::Path::new(&dir)))
+    tauri::async_runtime::spawn_blocking(move || {
+        let _work = core.update_gate.begin_work().ok_or_else(|| crate::error::Error::other("an update is waiting"))?;
+        core.export_booru_cache(std::path::Path::new(&dir))
+    })
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }

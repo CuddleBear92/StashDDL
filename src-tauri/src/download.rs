@@ -3,6 +3,7 @@
 //! `<dest>.part`, resume with HTTP Range, get a sha256 check when the site
 //! gives one, and are renamed into place when complete.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -288,6 +289,10 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
         // Sources on hold, or switched off in the settings.
         let mut skip = core.holds.held();
         skip.extend(s.disabled_sources.iter().cloned());
+        // Synchronize with the UI pause action: once it returns, no fresh
+        // claim can start on the paused source. Running downloads drain.
+        let paused = core.paused_download_sources.lock();
+        skip.extend(paused.iter().cloned());
         // External hosts with all their slots taken.
         skip.extend(
             core.site_slots
@@ -300,7 +305,7 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
             let w = Duration::from_secs((end - now()).max(1) as u64);
             wait = Some(wait.map_or(w, |x: Duration| x.min(w)));
         }
-        let Some(job) = claim_next(core, &blocked, &skip)? else {
+        let Some(job) = claim_next(core, &blocked, &skip, &paused)? else {
             break;
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -308,6 +313,7 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
         // The slot follows the file when it moves to another site's copy.
         let slot = Mutex::new(job.source());
         mark_slot(core, &slot.lock(), true);
+        drop(paused);
         let core = core.clone();
         tauri::async_runtime::spawn(async move {
             let id = job.id;
@@ -336,7 +342,12 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
 /// and files whose source is in `skip` (on hold or switched off). With load
 /// sharing, a site-hosted file can also come from the same post on the
 /// creator's other sites: the site with the most room is used.
-fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<Job>> {
+fn claim_next(
+    core: &Core,
+    blocked: &[&str],
+    skip: &[String],
+    paused: &HashSet<String>,
+) -> Result<Option<Job>> {
     let conn = core.db.conn()?;
     let s = core.settings();
     let share = s.share_download_load;
@@ -388,13 +399,20 @@ fn claim_next(core: &Core, blocked: &[&str], skip: &[String]) -> Result<Option<J
     } else {
         format!(" AND dl_source(d.url, d.site) NOT IN ({})", quoted(&mut shut.iter().copied()))
     };
+    // Explicitly paused queues stay paused even if a mirror could serve
+    // their file. Other queues can still start from an unpaused mirror.
+    let exclude_paused = if share && !paused.is_empty() {
+        format!(" AND dl_source(d.url, d.site) NOT IN ({})", quoted(&mut paused.iter().map(String::as_str)))
+    } else {
+        String::new()
+    };
     // Candidates a page at a time until one can start somewhere.
     let page = 200;
     let mut offset = 0;
     let (id, via) = 'found: loop {
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT d.id, d.url, d.site, d.service, d.creator_id, d.post_id, d.sha256, d.name, d.md5 FROM downloads d
-             WHERE d.status = 'queued' AND d.next_attempt_at <= ?1{cond}
+             WHERE d.status = 'queued' AND d.next_attempt_at <= ?1{cond}{exclude_paused}
                -- The same file (another booru's post) being fetched now: wait
                -- for it, then link to it instead of fetching it again.
                AND NOT (d.md5 IS NOT NULL AND EXISTS (SELECT 1 FROM downloads r
@@ -1281,7 +1299,13 @@ async fn other_site_url(core: &Arc<Core>, job: &Job, slot: &Mutex<String>) -> Op
         .await?;
     // That site's servers failing too, or its slots all taken: wait for
     // the own site instead of holding a slot on a third.
-    if core.mirrors.is_bad(other) || !has_room(core, other.as_str()) {
+    let paused = core.paused_download_sources.lock();
+    if paused.contains(other.as_str())
+        || core.settings().disabled_sources.iter().any(|s| s == other.as_str())
+        || core.holds.held().iter().any(|s| s == other.as_str())
+        || core.mirrors.is_bad(other)
+        || !has_room(core, other.as_str())
+    {
         return None;
     }
     // The file now takes a slot on the other site's servers.
@@ -2332,6 +2356,52 @@ pub fn summary(core: &Core) -> Result<QueueSummary> {
     Ok(s)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueSource {
+    pub key: String,
+    pub label: String,
+    pub paused: bool,
+}
+
+pub fn queue_sources(core: &Core) -> Result<Vec<QueueSource>> {
+    let paused = core.paused_download_sources.lock().clone();
+    let mut keys = paused.clone();
+    let conn = core.db.conn()?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT CASE WHEN status = 'active' AND via IS NOT NULL THEN via
+                              ELSE dl_source(url, site) END
+         FROM downloads WHERE status IN ('active', 'queued', 'paused')",
+    )?;
+    for key in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        keys.insert(key?);
+    }
+    let mut sources: Vec<_> = keys.into_iter().map(|key| QueueSource {
+        label: crate::sources::label(&key),
+        paused: paused.contains(&key),
+        key,
+    }).collect();
+    sources.sort_unstable_by(|a, b| a.label.cmp(&b.label).then_with(|| a.key.cmp(&b.key)));
+    Ok(sources)
+}
+
+pub fn set_source_paused(core: &Core, source: String, pause: bool) -> Result<()> {
+    if !crate::sources::all().iter().any(|s| s.key == source) {
+        return Err(Error::other("Unknown download source"));
+    }
+    {
+        let mut paused = core.paused_download_sources.lock();
+        if pause {
+            paused.insert(source);
+        } else {
+            paused.remove(&source);
+        }
+    }
+    core.dl_wake.notify_one();
+    let _ = core.app.emit("downloads-changed", ());
+    Ok(())
+}
+
 fn cancel_active(core: &Core, id: i64) {
     if let Some(flag) = core.active.lock().get(&id) {
         flag.store(true, Ordering::Relaxed);
@@ -2903,6 +2973,53 @@ mod library_tests {
             settings,
             crate::storage::Dirs::for_test(tmp),
         ))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pausing_one_queue_does_not_resume_other_holds() {
+        use super::{fill_slots, list, queue_sources, set_source_paused};
+
+        let port = server().await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-source-pause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(&tmp, &app);
+        let mut other = post(port, "other", &["other"]);
+        other.site = SiteId::Coomer;
+        core.enqueue_post(&other, "Tester", 0).unwrap();
+        core.enqueue_post(&post(port, "paused", &["paused"]), "Tester", 0).unwrap();
+
+        set_source_paused(&core, "cumst".into(), true).unwrap();
+        let sources = queue_sources(&core).unwrap();
+        assert!(sources.iter().any(|s| s.key == "cumst" && s.paused));
+        assert!(sources.iter().any(|s| s.key == "coomer" && !s.paused));
+        fill_slots(&core).unwrap();
+        assert_eq!(list(&core, Some("queued"), 10, 0).unwrap()[0].site, "cumst");
+        let start = Instant::now();
+        while list(&core, Some("done"), 10, 0).unwrap().is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        core.holds.hold("cumst", Some(60), "test");
+        set_source_paused(&core, "cumst".into(), false).unwrap();
+        fill_slots(&core).unwrap();
+        assert_eq!(list(&core, Some("queued"), 10, 0).unwrap().len(), 1);
+        assert!(core.holds.release("cumst"));
+
+        core.settings.write().paused = true;
+        fill_slots(&core).unwrap();
+        assert_eq!(list(&core, Some("queued"), 10, 0).unwrap().len(), 1);
+        core.settings.write().paused = false;
+        fill_slots(&core).unwrap();
+        assert!(list(&core, Some("queued"), 10, 0).unwrap().is_empty());
+        let start = Instant::now();
+        while list(&core, Some("done"), 10, 0).unwrap().len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// A site limited to one file at a time with a pause between files never

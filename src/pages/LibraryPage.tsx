@@ -127,10 +127,12 @@ export function LibraryPage() {
     };
   });
   const [viewing, setViewing] = useState<number | null>(null);
+  const galleryKey = JSON.stringify(query);
+  useEffect(() => setViewing(null), [galleryKey]);
   const viewAt = (i: number) => {
     setViewing(i);
     // Near the end: the next page, so the viewer can go on.
-    if (i >= viewerItems.length - 3 && posts.hasNextPage && !posts.isFetchingNextPage) void posts.fetchNextPage();
+    if (i >= viewerItems.length - 3 && posts.hasNextPage && !posts.isFetchingNextPage) void posts.fetchNextPage({ cancelRefetch: false });
   };
   const list = creators.data ?? [];
   const totals = list.reduce((a, c) => ({ bytes: a.bytes + c.bytes, files: a.files + c.files, posts: a.posts + c.posts }), {
@@ -342,11 +344,22 @@ export function LibraryPage() {
             )}
           </div>
           <InfiniteSentinel
-            onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage()}
+            onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage({ cancelRefetch: false })}
             disabled={!posts.hasNextPage}
           />
           {viewing != null && viewerItems[viewing] && (
-            <MediaViewer items={viewerItems} index={viewing} onIndex={viewAt} onClose={() => setViewing(null)} />
+            <MediaViewer
+              key={galleryKey}
+              items={viewerItems}
+              index={viewing}
+              onIndex={setViewing}
+              onClose={() => setViewing(null)}
+              gallery={{
+                hasMore: posts.hasNextPage,
+                loadedPages: posts.data?.pages.length ?? 0,
+                fetchMore: async () => (await posts.fetchNextPage({ cancelRefetch: false, throwOnError: true })).data?.pages.length ?? 0,
+              }}
+            />
           )}
         </>
       )}

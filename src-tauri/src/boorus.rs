@@ -3334,7 +3334,7 @@ pub(crate) fn posts_by_hash(conn: &r2d2_sqlite::rusqlite::Connection, md5: Optio
             booru: b,
             url: row.2.unwrap_or_else(|| b.post_url(&id)),
             id,
-            md5: row.12.or_else(|| md5.clone()),
+            md5: row.12,
             tags: row.3.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
             sources: row.4.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
             file_url: row.5,

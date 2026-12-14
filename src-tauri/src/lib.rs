@@ -41,6 +41,8 @@ mod linkscan;
 mod media;
 mod mirrors;
 mod ondisk;
+#[cfg(windows)]
+mod outbound_drag;
 mod passwords;
 mod paths;
 mod proxy;
@@ -312,6 +314,7 @@ pub fn run() {
             commands::get_post_download_states,
             commands::get_local_files,
             commands::open_local_file,
+            commands::drag_library_file,
             commands::delete_library_file,
             commands::creator_filter,
             commands::filter_preview,
@@ -487,6 +490,8 @@ pub fn run() {
             commands::download_creator,
             commands::list_downloads,
             commands::download_summary,
+            commands::download_queue_sources,
+            commands::set_download_source_paused,
             commands::pause_download,
             commands::resume_download,
             commands::remove_download,

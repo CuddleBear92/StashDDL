@@ -183,6 +183,7 @@ pub fn spawn(core: Arc<Core>) {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let settings = core.settings().boorus;
             if settings.verify_mismatches && Instant::now() >= next_verify {
+                let Some(_work) = core.update_gate.begin_work() else { continue };
                 let wait = match crate::booru_verify::step(&core, settings.active()).await {
                     Ok(true) => Duration::from_secs(5 * 60),
                     Ok(false) => Duration::from_secs(60),
@@ -220,6 +221,7 @@ pub fn spawn(core: Arc<Core>) {
                     next.insert(b, Instant::now() + page_gap());
                     continue;
                 }
+                let Some(_work) = core.update_gate.begin_work() else { break };
                 let wait = match core.fill_step(b).await {
                     Ok(true) => {
                         last_page = Some(Instant::now());

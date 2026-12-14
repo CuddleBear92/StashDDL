@@ -74,10 +74,10 @@ export function UpdateBanner() {
       ) : running && phase.phase === "waiting" ? (
         <>
           <div className="small">
-            Waiting for {phase.active} download{phase.active === 1 ? "" : "s"} to finish. New downloads are on hold.
+            Waiting for running downloads and booru cache work to finish. New downloads are on hold.
           </div>
           <div className="row gap wrap">
-            <button className="btn small primary" title="Interrupted downloads resume after the restart" onClick={() => api.updateInstallNow()}>
+            <button className="btn small primary" disabled={phase.active === 0} title="Interrupt downloads, but still wait for cache work"  onClick={() => api.updateInstallNow()}>
               Install now
             </button>
             <button className="btn small" onClick={() => api.updateCancel()}>

@@ -658,6 +658,11 @@ export function SettingsPage() {
             <SettingsGroup id="display" searching={searching}>
             <section className="card">
               <h2>User Interface</h2>
+              <label className="check">
+                <input type="checkbox" checked={s.rememberLastPage ?? false} onChange={(e) => set("rememberLastPage", e.target.checked)} />
+                Remember last page
+              </label>
+              <p className="muted small">Reopen the last page at launch, including a creator or post. When off, StashDDL starts on Home.</p>
               <label>
                 Date format <span className="muted small">for every date shown in the app (folder names always use YYYY-MM-DD)</span>
                 <select value={s.dateFormat ?? "system"} onChange={(e) => set("dateFormat", e.target.value as DateFormat)}>
@@ -697,8 +702,8 @@ export function SettingsPage() {
               </label>
               <p className="muted small">
                 One short line per thing going on: the network speed (with a small live graph), downloads, background
-                jobs such as filling the booru cache or MD5 lookups, and the database when something holds it. Click its
-                top line to unfold it for every job and this session's traffic.
+                jobs such as filling the booru cache or MD5 lookups, and the database when something holds it. Hover
+                or focus the panel to read every job and see this session's traffic.
               </p>
               <label>
                 Speeds in
@@ -709,7 +714,7 @@ export function SettingsPage() {
               </label>
               <label className="check">
                 <input type="checkbox" checked={s.statusSystem} onChange={(e) => set("statusSystem", e.target.checked)} />
-                Show the app's CPU and memory use when the panel is unfolded
+                Show the app's CPU and memory use on Home and in the expanded status panel
               </label>
             </section>
             </SettingsGroup>

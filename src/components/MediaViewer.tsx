@@ -64,6 +64,8 @@ interface Props {
   onPrevPost?: () => void;
   /** Past the last file: the next (older) post, opened at its first file. */
   onNextPost?: () => void;
+  /** More files in the same gallery (not a different creator post). */
+  gallery?: { hasMore: boolean; loadedPages: number; fetchMore: () => Promise<number> };
   /** After a downloaded file was deleted from disk here. */
   onDeleted?: (item: ViewerItem) => void;
   /** The next (older) post's first files, loaded ahead near the end. */
@@ -113,7 +115,26 @@ async function setFullscreen(on: boolean) {
 const NO_ZOOM = { s: 1, x: 0, y: 0 };
 
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
-export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked }: Props) {
+function FileDrag({ id }: { id: number }) {
+  const start = useRef<{ x: number; y: number } | null>(null);
+  return <button type="button" className="viewer-drag-file" title="Drag to Discord or another app to copy this downloaded file"
+    onPointerDown={(e) => {
+      if (e.button !== 0 || e.pointerType !== "mouse") return;
+      start.current = { x: e.clientX, y: e.clientY };
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }}
+    onPointerMove={(e) => {
+      const at = start.current;
+      if (!at || !(e.buttons & 1) || Math.hypot(e.clientX - at.x, e.clientY - at.y) < 6) return;
+      start.current = null;
+      e.currentTarget.releasePointerCapture(e.pointerId);
+      void api.dragLibraryFile(id).catch((e) => notify(String(e), "err"));
+    }}
+    onLostPointerCapture={() => { start.current = null; }}
+  >Drag file</button>;
+}
+
+export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked }: Props) {
   const f = items[index];
   const [blockMenu, setBlockMenu] = useState<FileBlockMenuState | null>(null);
   const open = !!f;
@@ -332,7 +353,50 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   const atStart = before < 0;
   const atEnd = after >= items.length;
   const prevFile = atStart ? onPrevPost : () => onIndex(before);
-  const nextFile = atEnd ? onNextPost : () => onIndex(after);
+  const galleryKey = JSON.stringify([index, f?.link?.url ?? f?.src]);
+  const pendingPage = useRef<object | null>(null);
+  const [pageMove, setPageMove] = useState<{ key: string; result: number | "error" | null } | null>(null);
+  const [pageNote, setPageNote] = useState<{ key: string; text: string } | null>(null);
+  const loadMore = () => {
+    if (!gallery?.hasMore || pendingPage.current) return;
+    const token = {};
+    pendingPage.current = token;
+    setPageNote(null);
+    setPageMove({ key: galleryKey, result: null });
+    void gallery.fetchMore().then(
+      (result) => {
+        if (pendingPage.current === token) setPageMove({ key: galleryKey, result });
+      },
+      () => {
+        if (pendingPage.current === token) setPageMove({ key: galleryKey, result: "error" });
+      },
+    );
+  };
+  // Wait until the shared gallery has rendered the fetched page. Leaving
+  // the current item cancels the advance, not the gallery's fetch.
+  useLayoutEffect(() => {
+    if (!pageMove) return;
+    const result = pageMove.result;
+    if (pageMove.key !== galleryKey || !gallery) {
+      pendingPage.current = null;
+      setPageMove(null);
+      return;
+    }
+    if (result == null || (typeof result === "number" && gallery.loadedPages < result)) return;
+    pendingPage.current = null;
+    setPageMove(null);
+    if (result === "error") {
+      setPageNote({ key: galleryKey, text: "Couldn't load the next page. Try Next again." });
+    } else if (after < items.length) {
+      onIndex(after);
+    } else {
+      setPageNote({ key: galleryKey, text: gallery.hasMore ? "No viewable files on this page." : "No more files." });
+    }
+  }, [pageMove, galleryKey, gallery, after, items.length, onIndex]);
+  useLayoutEffect(() => () => { pendingPage.current = null; }, []);
+  const nextFile = pageMove ? undefined : atEnd
+    ? (onNextPost ?? (gallery?.hasMore ? loadMore : undefined))
+    : () => onIndex(after);
   // A PDF: next / previous turn its pages first, then move on to the files
   // around it. Coming back to one from the file after it starts at its end.
   const pdf = !!f && f.kind === "pdf";
@@ -611,10 +675,12 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           {f.quality && <span className="badge warn" title="Only a lower-quality version could be downloaded">LQ {f.quality}</span>}
         </span>
         <button disabled={!next} onClick={() => next?.()}>
-          {pdf && pdfPage < pdfPages ? "Page ›" : atEnd && onNextPost ? "Older post ›" : "Next ›"}
+          {pdf && pdfPage < pdfPages ? "Page ›" : pageMove ? "Loading…" : atEnd && onNextPost ? "Older post ›" : "Next ›"}
         </button>
+        {pageNote?.key === galleryKey && <span className="muted" role="status">{pageNote.text}</span>}
         {actions?.(index)}
         {f.localId != null && <button onClick={() => api.openLocalFile(f.localId!)}>Open</button>}
+        {f.localId != null && !f.hydrusOnly && !f.unreachable && /Windows/i.test(navigator.userAgent) && <FileDrag key={f.localId} id={f.localId} />}
         {f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
         {canDelete && (
           <button className="danger" title="Delete from disk and never download it again (Delete key)" onClick={() => void remove()}>

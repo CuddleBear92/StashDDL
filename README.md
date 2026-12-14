@@ -337,7 +337,9 @@ a location you choose.
   (video pages only; other Pornhub links stay in the unsupported list) and Patreon's own file links
   (`*.patreonusercontent.com`, while their signed link hasn't expired; pictures shown in the post text
   are left out, as the sites keep them as the post's files) are added to the post's files and downloaded with it,
-  with resume (MEGA files are decrypted while downloading). A MEGA link posted without its key is
+  with resume (MEGA files are decrypted while downloading). In-app Gofile listings require a Premium API token
+  in Accounts; without one, open the original share link in your browser. Google Drive supports public blob
+  files and public folder listings; permission prompts and quota blocks are not bypassed. A MEGA link posted without its key is
   joined up with the key written elsewhere in the post (when it's clear which key goes with which
   link), and passworded Gofile, Workupload, files.fm and Catbox Cloud links are opened with the post's passwords
   (the password that worked is remembered for the link's downloads). The same file linked on several hosts
