@@ -305,9 +305,10 @@ export function PostPage() {
   const nav = useNavigate();
   const [viewing, setViewing] = useState<number | null>(null);
   const previewRoot = useRef<HTMLDivElement>(null);
-  const [activeVideo, setActiveVideo] = useState<string>();
+  const [visibleVideos, setVisibleVideos] = useState<string[]>([]);
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Infinity });
   const postVideos = settings.data?.postVideos ?? false;
+  const videoLimit = settings.data?.cardVideosMax ?? 0;
   const keys = useShortcuts();
   const [showDetails, setShowDetails] = usePersistent("post-file-details", false);
   const [fileMenu, setFileMenu] = useState<FileBlockMenuState | null>(null);
@@ -684,37 +685,58 @@ export function PostPage() {
   // A post of one to three wanted pictures or videos shows them large
   // instead of as a grid of small thumbnails.
   const featured = wanted.length > 0 && wanted.length <= 3 && wanted.every((g) => g.file.kind === "image" || g.file.kind === "video");
-  // Only the first sufficiently visible tile mounts a raw video source.
+  // Mount raw sources only for visible previews with a slot under the video limit.
   const previewKey = (g: FileGroup, i: number) =>
     postVideos && viewing == null && !browsing && !g.skipReason
       && g.file.kind === "video" && !!previewSrc(g)
       && ((g.local && !g.local.unreachable) || !thumbFile(g).thumbUrl)
       ? `${postId}:${i}:${g.file.url}` : undefined;
-  const previewTargets = JSON.stringify(ordered.map(previewKey));
+  const previewTargets = JSON.stringify(ordered.map(previewKey).filter(Boolean));
   useEffect(() => {
-    const targets = Array.from(previewRoot.current?.querySelectorAll<HTMLElement>("[data-post-video]") ?? []);
-    if (!targets.length) {
-      setActiveVideo(undefined);
-      return;
-    }
-    const visible = new Set<Element>();
-    let live = true;
+    const root = previewRoot.current;
+    setVisibleVideos([]);
+    if (!root || previewTargets === "[]") return;
+    const observed = new Set<HTMLElement>();
+    const visible = new Set<HTMLElement>();
+    const update = () => setVisibleVideos(Array.from(visible, (el) => el.dataset.postVideo!));
     const observer = new IntersectionObserver((entries) => {
-      if (!live) return;
       for (const entry of entries) {
-        if (entry.isIntersecting && entry.intersectionRatio >= 0.25) visible.add(entry.target);
-        else visible.delete(entry.target);
+        const el = entry.target as HTMLElement;
+        if (!observed.has(el)) continue;
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.25) visible.add(el);
+        else visible.delete(el);
       }
-      setActiveVideo(targets.find((el) => visible.has(el))?.dataset.postVideo);
+      update();
     }, { threshold: 0.25 });
-    targets.forEach((el) => observer.observe(el));
+    const collect = () => {
+      const tiles = new Set(root.querySelectorAll<HTMLElement>("[data-post-video]"));
+      let removed = false;
+      for (const el of observed) {
+        if (tiles.has(el)) continue;
+        removed = visible.delete(el) || removed;
+        observer.unobserve(el);
+        observed.delete(el);
+      }
+      for (const el of tiles) {
+        if (observed.has(el)) continue;
+        observed.add(el);
+        observer.observe(el);
+      }
+      if (removed) update();
+    };
+    // Featured rows mount after their width is measured and can move tiles
+    // between rows on resize. Observe those tiles when they actually mount.
+    const mounts = new MutationObserver(collect);
+    mounts.observe(root, { childList: true, subtree: true });
+    collect();
     return () => {
-      live = false;
+      mounts.disconnect();
       observer.disconnect();
+      observed.clear();
     };
   }, [previewTargets, featured]);
-  const loadPreviewVideo = (g: FileGroup, i: number) =>
-    activeVideo != null && previewKey(g, i) === activeVideo;
+  const activeVideos = new Set(videoLimit > 0 ? visibleVideos.slice(0, videoLimit) : visibleVideos);
+  const loadPreviewVideo = (g: FileGroup, i: number) => activeVideos.has(previewKey(g, i) ?? "");
   const postLink = (id: string) => `/p/${site}/${service}/${encodeURIComponent(creatorId)}/${encodeURIComponent(id)}`;
   // Newer/older posts: from the list the creator page showed (its search
   // and filters) when it passed one, else the site's own order.
@@ -1402,7 +1424,7 @@ function FileThumb({ f, src, play, showVideos, loadVideo, still, libraryId }: {
   const icon = <FileIcon name={f.name} kind={f.kind} />;
   const picture = useHostPicture(f, src, showVideos);
   if (f.kind === "video" && !showVideos) return <Thumb url={null} fallback={icon} />;
-  // Downloaded videos play muted in the one selected tile.
+  // Downloaded videos with a preview slot play muted.
   if (f.kind === "video" && loadVideo && play && src)
     return (
       <div className="thumb playing">

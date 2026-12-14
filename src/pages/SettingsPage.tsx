@@ -713,15 +713,15 @@ export function SettingsPage() {
                 />
               </label>
               <p className="muted small">
-                0 plays every video on screen. If playback stutters with many videos visible, set a number here: the
-                first ones to come into view play and the rest wait until one scrolls away.
+                This limit applies to post cards and previews inside posts. 0 means no limit for videos on screen.
+                The first visible videos play, and the rest wait until one scrolls away.
               </p>
               <label className="check">
                 <input type="checkbox" checked={s.postVideos} onChange={(e) => set("postVideos", e.target.checked)} />
                 Show video previews inside posts
               </label>
               <p className="muted small">
-                At most one visible video preview loads at a time. Turn this off to show placeholders instead.
+                Visible video previews use the limit above. Turn this off to show placeholders instead.
                 You can still click a video file to open it in the viewer.
               </p>
               <label>
