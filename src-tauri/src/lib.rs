@@ -17,6 +17,7 @@ mod blocks;
 mod ci;
 mod commands;
 mod core;
+mod creator_search;
 mod crosssite;
 mod db;
 mod deeplink;

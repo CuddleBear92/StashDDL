@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::{Mutex, RwLock};
-use r2d2_sqlite::rusqlite::{params, OptionalExtension, Row};
+use r2d2_sqlite::rusqlite::{params, params_from_iter, OptionalExtension, Row};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
@@ -1295,30 +1295,15 @@ impl Core {
             .as_deref()
             .filter(|s| !s.is_empty() && *s != "all");
 
-        // Every branch narrows to a rowid set first so SQLite can use the
-        // FTS/NOCASE indexes instead of scanning the whole site.
-        let (filter, term_param, upper): (&str, String, String) = if term.chars().count() >= 3 {
-            (
-                "c.rowid IN (SELECT rowid FROM creators_fts WHERE creators_fts MATCH ?3
-                             UNION ALL SELECT rowid FROM creators WHERE id = ?4) AND ?5 = ?5",
-                format!("\"{}\"", term.replace('"', "\"\"")),
-                String::new(),
-            )
-        } else if !term.is_empty() {
-            (
-                "c.rowid IN (SELECT rowid FROM creators WHERE site = ?1
-                               AND name COLLATE NOCASE >= ?3 AND name COLLATE NOCASE < ?5
-                             UNION ALL SELECT rowid FROM creators WHERE id = ?4)",
-                term.to_string(),
-                format!("{term}\u{10FFFF}"),
-            )
+        let mut args = vec![site.as_str().to_string()];
+        let service_sql = if let Some(service) = service {
+            args.push(service.to_string());
+            " AND c.service = ?2"
         } else {
-            (
-                "(?3 = ?3 AND ?4 = ?4 AND ?5 = ?5)",
-                String::new(),
-                String::new(),
-            )
+            ""
         };
+        let term_index = args.len() + 1;
+        let filter = crate::creator_search::name_filter(term, &mut args, "site = ?1");
         let hidden: Vec<String> = site
             .services()
             .iter()
@@ -1336,39 +1321,31 @@ impl Core {
             format!(" AND c.service NOT IN ({})", hidden.join(","))
         };
         let where_ = format!(
-            "c.site = ?1 AND (?2 IS NULL OR c.service = ?2){hidden_sql} AND {filter}
+            "c.site = ?1{service_sql}{hidden_sql} AND {filter}
              AND NOT EXISTS (SELECT 1 FROM blacklist b
                              WHERE b.site = c.site AND b.service = c.service AND b.creator_id = c.id)"
         );
         let rank = if term.is_empty() {
             String::new()
         } else {
-            "(lower(c.name) = lower(?4)) DESC, ".into()
+            format!("(lower(c.name) = lower(?{term_index})) DESC, ")
         };
         let conn = self.db.conn()?;
         let total: i64 = conn.query_row(
             &format!("SELECT COUNT(*) FROM creators c WHERE {where_}"),
-            params![site.as_str(), service, term_param, term, upper],
+            params_from_iter(args.iter()),
             |r| r.get(0),
         )?;
         let sql = format!(
             "SELECT {CREATOR_COLS} FROM creators c WHERE {where_}
-             ORDER BY {rank}{order} LIMIT ?6 OFFSET ?7"
+             ORDER BY {rank}{order}, c.rowid LIMIT ?{} OFFSET ?{}",
+            args.len() + 1,
+            args.len() + 2,
         );
+        args.extend([limit.to_string(), q.offset.to_string()]);
         let mut st = conn.prepare(&sql)?;
         let items = st
-            .query_map(
-                params![
-                    site.as_str(),
-                    service,
-                    term_param,
-                    term,
-                    upper,
-                    limit,
-                    q.offset
-                ],
-                |r| self.row_to_creator(r),
-            )?
+            .query_map(params_from_iter(args.iter()), |r| self.row_to_creator(r))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(Page {
             has_more: q.offset + (items.len() as i64) < total,

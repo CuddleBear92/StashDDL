@@ -812,27 +812,15 @@ impl Core {
             args.push(sv.to_string());
             filter.push_str(&format!(" AND c.service = ?{}", args.len()));
         }
-        let mut rank = String::new();
-        if term.chars().count() >= 3 {
-            args.push(format!("\"{}\"", term.replace('"', "\"\"")));
-            let m = args.len();
-            args.push(term.to_string());
-            let t = args.len();
-            filter.push_str(&format!(
-                " AND c.rowid IN (SELECT rowid FROM creators_fts WHERE creators_fts MATCH ?{m}
-                                  UNION ALL SELECT rowid FROM creators WHERE id = ?{t})"
-            ));
-            rank = format!("MAX(lower(c.name) = lower(?{t})) DESC, ");
-        } else if !term.is_empty() {
-            args.push(term.to_string());
-            let t = args.len();
-            args.push(format!("{term}\u{10FFFF}"));
-            let u = args.len();
-            filter.push_str(&format!(
-                " AND ((c.name COLLATE NOCASE >= ?{t} AND c.name COLLATE NOCASE < ?{u}) OR c.id = ?{t})"
-            ));
-            rank = format!("MAX(lower(c.name) = lower(?{t})) DESC, ");
-        }
+        let term_index = args.len() + 1;
+        let rank = if term.is_empty() {
+            String::new()
+        } else {
+            let site_scope = format!("site IN ({site_list})");
+            let names = crate::creator_search::name_filter(term, &mut args, &site_scope);
+            filter.push_str(&format!(" AND {names}"));
+            format!("MAX(lower(c.name) = lower(?{term_index})) DESC, ")
+        };
         if !hidden.is_empty() {
             filter.push_str(&format!(" AND NOT ({})", hidden.join(" OR ")));
         }
