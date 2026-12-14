@@ -419,6 +419,21 @@ async fn sniff_image(file: &mut tokio::fs::File) -> &'static str {
     }
 }
 
+/// Rule34.us gallery results omit the filename/type. Resolve just the
+/// filename for the viewer; playback reuses the relay cache.
+pub async fn rule34us_file_name(core: &Core, id: &str, library_id: Option<i64>) -> Option<String> {
+    if !id.parse::<u64>().is_ok_and(|n| n > 0) || !id.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(path) = library_id.and_then(|id| dest_for_id(core, id)) {
+        return Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned());
+    }
+    let url = booru_file_url(core, "rule34us", id).await?;
+    let url = url::Url::parse(&url).ok()?;
+    let name = url.path_segments()?.next_back().filter(|name| !name.is_empty())?;
+    Some(urlencoding::decode(name).ok()?.into_owned())
+}
+
 /// A booru post's file URL, read from the booru once and kept a while (a
 /// video asks again for every seek; the booru's links expire).
 async fn booru_file_url(core: &Core, key: &str, id: &str) -> Option<String> {
@@ -866,6 +881,8 @@ mod video_still_tests {
              VALUES (7,'cumst','onlyfans','test','test','https://example.invalid',?1,'synthetic.mp4',1)",
             [source.to_str().unwrap()],
         ).unwrap();
+        assert_eq!(super::rule34us_file_name(&core, "123", Some(7)).await.as_deref(), Some("synthetic.mp4"));
+        assert!(super::rule34us_file_name(&core, "123/extra", Some(7)).await.is_none());
         let before = super::library_video_still(&core, 7, None, None).unwrap().unwrap();
         assert!(!before.ready);
         let pixel = image::RgbImage::from_pixel(8, 4, image::Rgb([200u8, 20, 30]));

@@ -1175,8 +1175,8 @@ export function MergedBooruGallery({
 /** Boorus whose search results have no file link: the file is read from the
  * post page when it downloads. */
 const PAGE_FILE_BOORUS = { has: (k: string) => k === "rule34us" || k.startsWith("borg-") };
-/** A file the list left out but the booru gives when asked (Idol Complex). */
-const fetchedApart = (p: BooruPost) => !p.fileUrl && !p.hidden && !!p.fileType;
+/** A file the list left out but the booru gives when asked. */
+const fetchedApart = (p: BooruPost) => !p.fileUrl && !p.hidden && (p.booru === "rule34us" || !!p.fileType);
 
 /** Whether a listed booru post can be queued for download. */
 /** Only open a local video while its fallback thumbnail is on screen. */
@@ -1403,6 +1403,7 @@ export function BooruPostGrid({
     return {
       src: p.libraryId != null ? localSrc(p.libraryId) : p.fileUrl ? relayed(p.fileUrl) : booruFileSrc(p.booru, p.id),
       localId: p.libraryId ?? undefined,
+      rule34usPostId: p.booru === "rule34us" && !p.fileUrl ? p.id : undefined,
       name: file || `${label(p.booru)} ${p.id}`,
       link: { label: `${label(p.booru)} #${p.id}`, url: p.url },
       kind: file ? kindFromName(file) : p.fileType?.startsWith("video/") ? "video" : "image",

@@ -1360,6 +1360,12 @@ pub fn booru_org_name(input: String) -> Option<String> {
     crate::boorus::board_name(&input)
 }
 
+/// Resolve the media type for a fileless Rule34.us listing, through the relay cache.
+#[tauri::command]
+pub async fn rule34us_file_name(core: S<'_>, id: String, library_id: Option<i64>) -> Option<String> {
+    crate::media::rule34us_file_name(&core, &id, library_id).await
+}
+
 /// The thumbnail of a booru post whose list left its file out, read from
 /// its page.
 #[tauri::command]
