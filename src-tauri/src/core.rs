@@ -2005,11 +2005,44 @@ impl Core {
         // a host that's too slow is tried again a little later.
         let deadline = tokio::time::Instant::now() + EXTRAS_TIME_LIMIT;
         for link in links {
-            match tokio::time::timeout_at(deadline, self.external_files(&link, &p.passwords)).await
+            let host = crate::external::detect(&link).filter(|h| {
+                matches!(h, crate::external::Host::Mega | crate::external::Host::Gofile)
+            });
+            let report = |phase: &str, count: usize| {
+                if let Some(host) = host {
+                    // Do not put the share URL, host errors or passwords in UI events.
+                    let _ = self.app.emit("post-link-progress", serde_json::json!({
+                        "site": p.site, "service": p.service, "creatorId": p.creator_id,
+                        "postId": p.id, "host": host.label(), "phase": phase, "count": count,
+                    }));
+                }
+            };
+            let progress = |event| match event {
+                crate::external::ListingProgress::TryingPassword => report("password", 0),
+                crate::external::ListingProgress::Listing(n) => report("listing", n),
+            };
+            report("checking", 0);
+            match tokio::time::timeout_at(deadline, self.external_files(&link, &p.passwords, &progress)).await
             {
-                Ok(Ok(files)) => found.extend(files),
-                Ok(Err(e)) => log::info!("{link}: {e}"),
+                Ok(Ok(files)) => {
+                    report("found", files.len());
+                    found.extend(files);
+                }
+                Ok(Err(e)) => {
+                    let phase = if matches!(e, Error::SourceLimit { .. }) {
+                        "rate-limit"
+                    } else if e.to_string() == SLOW_HOST {
+                        "timeout"
+                    } else if crate::external::gofile_cached_password_error(&e.to_string()) {
+                        "locked"
+                    } else {
+                        "failed"
+                    };
+                    report(phase, 0);
+                    log::info!("{link}: {e}");
+                }
                 Err(_) => {
+                    report("timeout", 0);
                     log::info!("{link}: no answer in time");
                     let _ = self.db.conn().map(|c| {
                         c.execute(
@@ -2027,7 +2060,7 @@ impl Core {
             let links = p.revisions[ri].links.clone();
             let mut found = Vec::new();
             for link in links {
-                match tokio::time::timeout_at(deadline, self.external_files(&link, &p.passwords))
+                match tokio::time::timeout_at(deadline, self.external_files(&link, &p.passwords, &|_| {}))
                     .await
                 {
                     Ok(Ok(files)) => found.extend(files),
@@ -2376,6 +2409,7 @@ impl Core {
         &self,
         link: &str,
         passwords: &[String],
+        progress: &(dyn Fn(crate::external::ListingProgress) + Sync),
     ) -> Result<Vec<crate::external::ExtFile>> {
         let cached: Option<(Option<String>, Option<String>, i64)> = self
             .db
@@ -2407,7 +2441,7 @@ impl Core {
                 _ => {}
             }
         }
-        let result = crate::external::list(&self.http, link, passwords).await;
+        let result = crate::external::list_with_progress(&self.http, link, passwords, progress).await;
         // A host asking to slow down says nothing about the link: not kept.
         if matches!(result, Err(Error::SourceLimit { .. })) {
             return result;

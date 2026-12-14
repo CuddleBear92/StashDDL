@@ -9,7 +9,7 @@ import { useOverlayClose } from "../lib/overlay";
 import { useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type TwinPair } from "../lib/api";
+import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDuration, localSrc, remote, thumbSrc, viewKind } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
@@ -35,6 +35,44 @@ import { PostFileDetails } from "../components/FileDetails";
 import { PostBoorus } from "../components/Boorus";
 import { inTextField, isKey, useShortcuts } from "../lib/shortcuts";
 
+
+interface PostLinkProgress {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  host: string;
+  phase: "checking" | "password" | "listing" | "found" | "locked" | "timeout" | "rate-limit" | "failed";
+  count: number;
+}
+
+function LinkLookupStatus({ links }: { links: PostLinkProgress[] }) {
+  if (!links.length) return null;
+  const description = (link: PostLinkProgress) => {
+    switch (link.phase) {
+      case "checking": return "Checking link…";
+      case "password": return "Trying a password from the post…";
+      case "listing": return link.count ? `Listing files… ${link.count.toLocaleString()} found so far` : "Link opened. Listing files…";
+      case "found": return link.count ? `Listed ${link.count.toLocaleString()} file${link.count === 1 ? "" : "s"}` : "Link opened, but no files were listed";
+      case "locked": return "The post’s passwords didn’t open this link";
+      case "timeout": return "Listing timed out. Try Refresh in a few minutes";
+      case "rate-limit": return "The host asked StashDDL to slow down";
+      case "failed": return "Couldn’t open this link";
+    }
+  };
+  return (
+    <section className="card stack" aria-label="External link lookup" aria-live="polite">
+      {links.map((link) => (
+        <div className="row gap wrap small" key={`${link.site}:${link.host}`}>
+          {["checking", "password", "listing"].includes(link.phase) && <span aria-hidden="true" className="spinner" />}
+          <b>{link.host}</b>
+          <span className="muted">{SITE_LABELS[link.site]}</span>
+          <span>{description(link)}</span>
+        </div>
+      ))}
+    </section>
+  );
+}
 
 /** The skip reason the backend gives files the user deleted by hand. */
 const DELETED = "deleted by you";
@@ -306,6 +344,18 @@ export function PostPage() {
   const opened = useLocation().state as { only?: boolean; postNav?: PostNav } | null;
   const copies = useQuery({ queryKey: ["creatorCopies", site, service, creatorId], queryFn: () => api.creatorCopies(r), staleTime: 300_000 });
   const merged = (copies.data?.length ?? 0) > 1 && !(opened?.only ?? opened?.postNav?.only);
+  const [linkLookups, setLinkLookups] = useState<Record<string, PostLinkProgress>>({});
+  useEffect(() => setLinkLookups({}), [site, service, creatorId, postId, merged]);
+  useTauriEvent<PostLinkProgress>("post-link-progress", (ev) => {
+    if (ev.service !== service || ev.postId !== postId) return;
+    const own = ev.site === site && ev.creatorId === creatorId;
+    if (!own && !(merged && copies.data?.some(([s, id]) => s === ev.site && id === ev.creatorId))) return;
+    const key = `${ev.site}:${ev.host}`;
+    setLinkLookups((old) => {
+      const last = old[key];
+      return last?.phase === ev.phase && last.count === ev.count ? old : { ...old, [key]: ev };
+    });
+  });
   const ready = copies.isSuccess || copies.isError;
   const postKey = (id: string | null) => ["post", site, service, creatorId, id, merged ? "all" : "one"];
   const fetchPost = (id: string): Promise<Post> => (merged ? api.mergedPost(r, id) : api.post(r, id));
@@ -911,6 +961,7 @@ export function PostPage() {
             title={merged ? "Read this post again from every site that has it" : "Read this post again from the site"}
             onClick={async () => {
               setRefreshing(true);
+              setLinkLookups({});
               try {
                 const fresh = merged ? await api.mergedPost(r, postId, true) : await api.post(r, postId, true);
                 qc.setQueryData(postKey(postId), fresh);
@@ -927,6 +978,7 @@ export function PostPage() {
           </button>
         </div>
       </div>
+      <LinkLookupStatus links={Object.values(linkLookups)} />
       {post.isLoading && <div className="muted pad"><span className="spinner" /> Loading…</div>}
       {post.isError && <div className="error">{String(post.error)}</div>}
       {p && (

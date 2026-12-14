@@ -479,10 +479,23 @@ pub(crate) fn html_unescape(s: &str) -> String {
         .replace("&#x3D;", "=")
 }
 
-/// The files behind a link (several for folder links).
-/// `passwords` are the post's, tried on a passworded link (Gofile).
+#[derive(Clone, Copy)]
+pub enum ListingProgress {
+    TryingPassword,
+    Listing(usize),
+}
+
+#[cfg(test)]
 pub async fn list(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
-    guarded(list_inner(http, link, passwords)).await
+    list_with_progress(http, link, passwords, &|_| {}).await
+}
+
+/// The files behind a link, with optional UI updates for slow host listings.
+pub async fn list_with_progress(
+    http: &Http, link: &str, passwords: &[String],
+    progress: &(dyn Fn(ListingProgress) + Sync),
+) -> Result<Vec<ExtFile>> {
+    guarded(list_inner(http, link, passwords, progress)).await
 }
 
 /// Runs a host lookup so that a panic in a host's client (the MEGA crate
@@ -504,16 +517,19 @@ async fn guarded<T>(fut: impl std::future::Future<Output = Result<T>>) -> Result
     }
 }
 
-async fn list_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
+async fn list_inner(
+    http: &Http, link: &str, passwords: &[String],
+    progress: &(dyn Fn(ListingProgress) + Sync),
+) -> Result<Vec<ExtFile>> {
     let host = detect(link).ok_or_else(|| Error::other("not a supported file host"))?;
     let files = match host {
-        Host::Mega => mega_list(http, link).await?,
+        Host::Mega => mega_list(http, link, progress).await?,
         Host::GoogleDrive if gdrive_parts(link).is_some_and(|(folder, _, _)| folder) => {
             gdrive_folder(http, link, 0).await?
         }
         Host::Pixeldrain if link.contains("/l/") => pixeldrain_list(http, link).await?,
         Host::Pixeldrain => vec![pixeldrain_file(http, link).await?],
-        Host::Gofile => gofile_list(http, link, passwords).await?,
+        Host::Gofile => gofile_list(http, link, passwords, progress).await?,
         h @ (Host::Mediafire
         | Host::Bunkr
         | Host::Krakenfiles
@@ -920,8 +936,12 @@ async fn gofile_open(
     id: &str,
     page: u32,
     passwords: &[String],
+    progress: &(dyn Fn(ListingProgress) + Sync),
 ) -> Result<(Value, u32)> {
     let known = http.link_password(&gofile_key(code));
+    if known.is_some() && id == code && page == 1 {
+        progress(ListingProgress::TryingPassword);
+    }
     match gofile_content(http, id, page, known.as_deref()).await {
         Err(e) if gofile_needs_password(&e) => {}
         r => return r,
@@ -932,6 +952,7 @@ async fn gofile_open(
         if pw.trim().is_empty() || tried.contains(&hash) {
             continue;
         }
+        progress(ListingProgress::TryingPassword);
         match gofile_content(http, id, page, Some(&hash)).await {
             Err(e) if gofile_needs_password(&e) => tried.push(hash),
             r => {
@@ -1031,11 +1052,15 @@ async fn gofile_children(
     code: &str,
     id: &str,
     passwords: &[String],
+    progress: &(dyn Fn(ListingProgress) + Sync),
+    listed: usize,
 ) -> Result<(Value, Vec<Value>)> {
-    let (first, pages) = gofile_open(http, code, id, 1, passwords).await?;
+    let (first, pages) = gofile_open(http, code, id, 1, passwords, progress).await?;
+    progress(ListingProgress::Listing(listed));
     let mut kids: Vec<Value> = gofile_kids(&first);
     for page in 2..=pages.min(20) {
-        let (more, _) = gofile_open(http, code, id, page, passwords).await?;
+        let (more, _) = gofile_open(http, code, id, page, passwords, progress).await?;
+        progress(ListingProgress::Listing(listed));
         kids.extend(gofile_kids(&more));
     }
     Ok((first, kids))
@@ -1069,22 +1094,25 @@ fn gofile_file(code: &str, f: &Value) -> Option<ExtFile> {
 
 /// The files of a Gofile link: a folder (with its subfolders, a few levels
 /// deep) or one file. `passwords` are the post's, for a passworded link.
-async fn gofile_list(http: &Http, link: &str, passwords: &[String]) -> Result<Vec<ExtFile>> {
+async fn gofile_list(
+    http: &Http, link: &str, passwords: &[String],
+    progress: &(dyn Fn(ListingProgress) + Sync),
+) -> Result<Vec<ExtFile>> {
     let (id, file) = gofile_parts(link).ok_or_else(|| Error::other("not a Gofile link"))?;
     if let Some(f) = file {
-        let (data, _) = gofile_open(http, &id, &f, 1, passwords).await?;
+        let (data, _) = gofile_open(http, &id, &f, 1, passwords, progress).await?;
         return Ok(gofile_file(&id, &data).into_iter().collect());
     }
-    gofile_walk(&id, |folder| {
+    gofile_walk(&id, |folder, listed| {
         let code = id.as_str();
-        async move { gofile_children(http, code, &folder, passwords).await }
+        async move { gofile_children(http, code, &folder, passwords, progress, listed).await }
     })
     .await
 }
 
 async fn gofile_walk<F, Fut>(code: &str, mut children: F) -> Result<Vec<ExtFile>>
 where
-    F: FnMut(String) -> Fut,
+    F: FnMut(String, usize) -> Fut,
     Fut: std::future::Future<Output = Result<(Value, Vec<Value>)>>,
 {
     let mut out = Vec::new();
@@ -1107,7 +1135,7 @@ where
                 let kids = gofile_kids(&data);
                 (data, kids)
             }
-            None => children(folder).await?,
+            None => children(folder, out.len()).await?,
         };
         let entries = if data["type"] == "file" {
             vec![data]
@@ -1156,7 +1184,7 @@ async fn gofile_direct(http: &Http, link: &str) -> Result<(String, String, Optio
     let data = match seen {
         Some(f) => f,
         None => {
-            gofile_open(http, &id, file.as_deref().unwrap_or(&id), 1, &[])
+            gofile_open(http, &id, file.as_deref().unwrap_or(&id), 1, &[], &|_| {})
                 .await?
                 .0
         }
@@ -1804,10 +1832,14 @@ fn mega_err(e: mega::Error) -> Error {
     Error::other(format!("MEGA: {e}"))
 }
 
-async fn mega_list(http: &Http, link: &str) -> Result<Vec<ExtFile>> {
+async fn mega_list(
+    http: &Http, link: &str,
+    progress: &(dyn Fn(ListingProgress) + Sync),
+) -> Result<Vec<ExtFile>> {
     let client = mega_client(http)?;
     let (root, child) = mega_parts(link);
     let nodes = client.fetch_public_nodes(&root).await.map_err(mega_err)?;
+    progress(ListingProgress::Listing(0));
     let mut out = Vec::new();
     for n in nodes.iter().filter(|n| n.kind() == mega::NodeKind::File) {
         if child.as_deref().is_some_and(|c| c != n.handle()) {
@@ -2395,7 +2427,7 @@ mod tests {
     async fn gofile_walk_handles_large_nested_lists_without_duplicates_or_cycles() {
         use serde_json::json;
         let files =
-            gofile_walk("ROOT", |folder| async move {
+            gofile_walk("ROOT", |folder, _listed| async move {
                 let mut entries: Vec<_> = (0..120).map(|i| json!({
                 "id": format!("{folder}-{i}"), "type": "file", "name": "test.txt", "size": 2
             })).collect();
@@ -2431,7 +2463,7 @@ mod tests {
     #[tokio::test]
     async fn gofile_walk_reuses_complete_inlined_children_and_fetches_partial_ones() {
         use serde_json::json;
-        let result = gofile_walk("ROOT", |folder| async move {
+        let result = gofile_walk("ROOT", |folder, _listed| async move {
             let entries = match folder.as_str() {
                 "ROOT" => vec![
                     json!({"id": "embedded", "type": "folder", "childrenCount": 1, "children": {
@@ -2455,7 +2487,7 @@ mod tests {
     #[tokio::test]
     async fn gofile_walk_propagates_provider_cooldown_without_retrying() {
         let calls = std::cell::Cell::new(0);
-        let result = gofile_walk("ROOT", |_| {
+        let result = gofile_walk("ROOT", |_, _listed| {
             calls.set(calls.get() + 1);
             async { Err(Error::source_limit(Some(1200), "test limit")) }
         })
