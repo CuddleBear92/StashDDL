@@ -484,7 +484,7 @@ impl Core {
                 let conn = self.db.conn()?;
                 let mut st = conn.prepare(
                     "SELECT booru, post_id, COALESCE(md5, ''), COALESCE(file_url, ''), width, height, tags
-                     FROM booru_posts WHERE booru = ?1 AND via_hydrus = 0
+                     FROM booru_posts_read WHERE booru = ?1 AND via_hydrus = 0
                      ORDER BY CAST(post_id AS INTEGER), post_id",
                 )?;
                 let mapped = st.query_map([key], |r| {

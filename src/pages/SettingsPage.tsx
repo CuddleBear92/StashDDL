@@ -954,6 +954,20 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
     onSuccess: (b) => notify(`Database backed up (${formatBytes(b.size)})`),
     onError: (e) => notify(String(e), "err"),
   });
+  const copy = useMutation({
+    mutationFn: async (legacy: boolean) => {
+      const path = await saveDialog({
+        title: legacy ? "Save a legacy database copy" : "Save a compact database copy",
+        defaultPath: legacy ? "stashddl-legacy.db" : "stashddl-compact.db",
+        filters: [{ name: "SQLite database", extensions: ["db"] }],
+      });
+      return path ? api.exportDatabaseCopy(path, legacy) : null;
+    },
+    onSuccess: (out) => {
+      if (out) notify(`Database copy saved: ${formatBytes(out.bytes)} · ${out.urls.toLocaleString()} URL references processed`);
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
   const restore = async (name: string, version: string) => {
     if (
       !(await ask(
@@ -999,6 +1013,18 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
           Open folder
         </button>
       </div>
+      <div className="row gap wrap" style={{ marginTop: 8 }}>
+        <button className="btn small" disabled={copy.isPending} onClick={() => copy.mutate(false)}>
+          {copy.isPending && !copy.variables ? "Making copy…" : "Save compact database copy…"}
+        </button>
+        <button className="btn small" disabled={copy.isPending} onClick={() => copy.mutate(true)}>
+          {copy.isPending && copy.variables ? "Making copy…" : "Save legacy database copy…"}
+        </button>
+      </div>
+      <p className="muted small">
+        Testing only. These save a separate SQLite file and don't replace your database. Use the legacy copy with older
+        StashDDL builds. Database copies include local settings and sign-ins, so keep them private.
+      </p>
       {backups.length > 0 && (
         <table className="table small" style={{ marginTop: 8 }}>
           <tbody>

@@ -1466,6 +1466,16 @@ pub fn backups_list(core: S<'_>) -> Vec<crate::backup::Backup> {
     crate::backup::list(&core.dirs.data)
 }
 
+/// Save a compact or legacy-compatible SQLite copy without touching the live database.
+#[tauri::command]
+pub async fn export_database_copy(core: S<'_>, path: String, legacy: bool) -> Result<crate::booru_url_store::OptimizedCopy> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _work = core.update_gate.begin_work().ok_or_else(|| crate::error::Error::other("an update is waiting"))?;
+        crate::booru_url_store::export_copy(&core.db, std::path::Path::new(&path), legacy)
+    }).await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
 /// Back up the database now; progress comes as `backup-progress` (0–100).
 #[tauri::command]
 pub async fn backup_now(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>) -> Result<crate::backup::Backup> {

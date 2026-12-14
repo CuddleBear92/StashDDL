@@ -3429,7 +3429,7 @@ pub(crate) fn posts_by_hash(conn: &r2d2_sqlite::rusqlite::Connection, md5: Optio
     }
     let mut st = conn.prepare_cached(
         "SELECT booru, post_id, url, tags, sources, file_url, width, height, via_hydrus, hidden, preview_url, sample_url, md5
-         FROM booru_posts WHERE (?1 IS NOT NULL AND md5 = ?1) OR (?2 IS NOT NULL AND sha256 = ?2)",
+         FROM booru_posts_read WHERE (?1 IS NOT NULL AND md5 = ?1) OR (?2 IS NOT NULL AND sha256 = ?2)",
     )?;
     let rows = st.query_map(params![md5, sha], |r| {
         Ok((
@@ -3516,7 +3516,7 @@ pub fn booru_card(
         .flatten();
     let indexed: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT url, tags, md5, sha256 FROM booru_posts WHERE booru = ?1 AND post_id = ?2",
+            "SELECT url, tags, md5, sha256 FROM booru_posts_read WHERE booru = ?1 AND post_id = ?2",
             params![b.key(), id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )

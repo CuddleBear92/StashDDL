@@ -8,6 +8,7 @@ mod booru_check;
 mod booru_fill;
 mod booru_verify;
 mod booru_share;
+mod booru_url_store;
 mod boorus;
 mod filedetails;
 mod logfile;
@@ -446,6 +447,7 @@ pub fn run() {
             commands::check_update,
             commands::backups_list,
             commands::backup_now,
+            commands::export_database_copy,
             commands::backup_restore,
             commands::backups_open_folder,
             commands::build_channel,

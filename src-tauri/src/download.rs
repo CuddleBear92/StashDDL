@@ -583,7 +583,7 @@ fn other_booru_copy(
     let active = core.settings().boorus.active();
     let mut st = conn
         .prepare_cached(
-            "SELECT booru, file_url FROM booru_posts
+            "SELECT booru, file_url FROM booru_posts_read
              WHERE md5 = ?1 AND file_url LIKE 'http%' AND hidden IS NULL AND COALESCE(md5_ok, 1) = 1",
         )
         .ok()?;
@@ -2369,7 +2369,12 @@ fn note_booru_md5(core: &Core, job: &Job, md5: &str) {
 fn mark_bad_copy(core: &Core, job: &Job) {
     if job.via.is_some() && on_booru(&job.url) {
         if let Ok(conn) = core.db.conn() {
-            let _ = conn.execute("UPDATE booru_posts SET md5_ok = 0 WHERE file_url = ?1", [&job.url]);
+            let _ = conn.execute(
+                "UPDATE booru_posts SET md5_ok = 0 WHERE file_url = ?1 OR rowid IN (
+                    SELECT rowid FROM booru_posts_read WHERE md5 = ?2 AND file_url = ?1
+                )",
+                params![job.url, job.md5],
+            );
         }
     }
 }

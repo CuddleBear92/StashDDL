@@ -296,6 +296,24 @@ and "B" when followed there. "Booru followed" filters to those.
   overwrite local progress. Removing a row from a pack does not delete a
   cached local row.
 
+### Testing compact database copies
+
+**Settings → Updates & log → Database backups → Save compact database
+copy…** exports a new SQLite file without changing the running database.
+Repeated Booru permalink and media URL prefixes, suffixes and hash
+sharding layouts are stored once; only exact layouts are packed. Signed,
+custom and unrecognized URLs remain plain text. Booru browsing, download
+sharing and pack export read the reconstructed URLs. If a Booru hash is
+corrected, its old links are expanded before they could use the wrong hash.
+
+Use the copy only with this or a newer build, ideally in a separate
+portable test folder with the normal app closed. Never share it: like
+regular backups, it includes credentials and local paths. To go back to
+an older build after testing, export a **legacy database copy** from the
+newer build; the original database is also unchanged. The pilot compacts
+the snapshot, not the live cache. Later additions can be compacted by
+exporting a fresh copy.
+
 ## Planned
 
 - Tags as ids: `booru_posts.tags` is a JSON list of strings. On a copy of
