@@ -490,6 +490,7 @@ pub fn run() {
             commands::refresh_creator_posts,
             commands::install_update,
             commands::update_install_now,
+            commands::update_skip_backup,
             commands::update_cancel,
             commands::update_holding_queue,
             commands::get_index_status,

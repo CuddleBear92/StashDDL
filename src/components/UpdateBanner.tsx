@@ -8,6 +8,7 @@ import { notify } from "./Toasts";
 import { ChangelogOverlay } from "./ChangelogOverlay";
 
 type Phase = "idle" | "downloading" | "waiting" | "moving" | "backup" | "installing";
+type UpdateState = { phase: Phase; active: number; backupAttempt?: number | null };
 
 /**
  * Offers a new release and runs the update: download it, hold the queue so
@@ -24,10 +25,14 @@ export function UpdateBanner() {
     retry: false,
   });
   const [progress, setProgress] = useState<{ downloaded: number; total: number | null } | null>(null);
-  const [phase, setPhase] = useState<{ phase: Phase; active: number }>({ phase: "idle", active: 0 });
+  const [phase, setPhase] = useState<UpdateState>({ phase: "idle", active: 0 });
   const [changelog, setChangelog] = useState(false);
   useTauriEvent<{ downloaded: number; total: number | null }>("update-progress", setProgress);
-  useTauriEvent<{ phase: Phase; active: number }>("update-state", setPhase);
+  useTauriEvent<UpdateState>("update-state", setPhase);
+  const skipBackup = useMutation({
+    mutationFn: api.updateSkipBackup,
+    onError: (e) => notify(String(e), "err"),
+  });
   const install = useMutation({
     mutationFn: api.installUpdate,
     onError: (e) => {
@@ -50,6 +55,9 @@ export function UpdateBanner() {
   if (!u?.available) return null;
 
   const running = install.isPending;
+  const backupAttempt = phase.phase === "backup" ? phase.backupAttempt : null;
+  const stoppingBackup = backupAttempt != null && skipBackup.variables === backupAttempt
+    && (skipBackup.isPending || skipBackup.data === true);
   return (
     <div className="update-banner">
       <div>
@@ -85,6 +93,19 @@ export function UpdateBanner() {
             </button>
           </div>
         </>
+      ) : running && backupAttempt != null ? (
+        <div className="row gap wrap small">
+          <span><span className="spinner" /> {stoppingBackup ? "Stopping the database backup…" : `Backing up the database… ${phase.active}%`}</span>
+          {!stoppingBackup && (
+            <button
+              className="btn small"
+              title="Install this update without a new database backup. Future updates still back up as usual."
+              onClick={() => skipBackup.mutate(backupAttempt)}
+            >
+              Skip database backup
+            </button>
+          )}
+        </div>
       ) : running ? (
         <div className="small">
           <span className="spinner" />{" "}

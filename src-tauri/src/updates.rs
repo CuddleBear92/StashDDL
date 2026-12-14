@@ -40,11 +40,42 @@ pub struct UpdateGate {
     pub moving: AtomicBool,
     /// Cache exports and individual cache pages or verification units.
     active_work: AtomicUsize,
+    backup_attempt: parking_lot::Mutex<BackupAttempt>,
 }
 
 pub(crate) struct UpdateWork<'a>(&'a AtomicUsize);
 
+#[derive(Default)]
+struct BackupAttempt {
+    id: u32,
+    skip: Option<Arc<AtomicBool>>,
+}
+
+impl BackupAttempt {
+    fn start(&mut self) -> (u32, Arc<AtomicBool>) {
+        self.id = self.id.wrapping_add(1);
+        let skip = Arc::new(AtomicBool::new(false));
+        self.skip = Some(skip.clone());
+        (self.id, skip)
+    }
+
+    fn request_skip(&self, id: u32) -> bool {
+        if self.id != id {
+            return false;
+        }
+        let Some(skip) = &self.skip else {
+            return false;
+        };
+        skip.store(true, Ordering::SeqCst);
+        true
+    }
+}
+
 impl UpdateGate {
+    pub(crate) fn skip_backup(&self, attempt: u32) -> bool {
+        self.backup_attempt.lock().request_skip(attempt)
+    }
+
     pub(crate) fn begin_work(&self) -> Option<UpdateWork<'_>> {
         if self.draining.load(Ordering::SeqCst) {
             return None;
@@ -322,16 +353,25 @@ struct UpdateState<'a> {
     /// Downloads still running while waiting; the percent done while
     /// backing up.
     active: usize,
+    backup_attempt: Option<u32>,
 }
 
 fn emit_state(app: &AppHandle<Rt>, phase: &str, active: usize) {
-    let _ = app.emit("update-state", UpdateState { phase, active });
+    let _ = app.emit("update-state", UpdateState { phase, active, backup_attempt: None });
+}
+
+fn emit_backup_state(app: &AppHandle<Rt>, attempt: u32, active: u8) {
+    let _ = app.emit("update-state", UpdateState {
+        phase: "backup",
+        active: active as usize,
+        backup_attempt: Some(attempt),
+    });
 }
 
 /// Back up the database (named after the running version) before the
 /// install. Runs while the queue is on hold; uses half the cores when the
 /// user is elsewhere (a game). A failed backup stops the update, unless the
-/// user said "Install now" meanwhile.
+/// user skipped it explicitly or used the existing "Install now" option.
 async fn backup_before(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
     let settings = core.settings();
     if !settings.update_backups {
@@ -340,18 +380,32 @@ async fn backup_before(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
     let version = app.package_info().version.to_string();
     let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
     let threads = if crate::tray::in_use(app) { cores } else { (cores / 2).max(1) };
-    emit_state(app, "backup", 0);
+    let (attempt, skip) = core.update_gate.backup_attempt.lock().start();
+    emit_backup_state(app, attempt, 0);
     let started = std::time::Instant::now();
     let (db, data, app2) = (core.db.clone(), core.dirs.data.clone(), app.clone());
     let keep = settings.update_backups_keep as usize;
+    let skip_worker = skip.clone();
     let made = tokio::task::spawn_blocking(move || {
-        crate::backup::create(&db, &data, &version, keep, threads, |p| emit_state(&app2, "backup", p as usize))
+        crate::backup::create_with_skip(
+            &db,
+            &data,
+            &version,
+            keep,
+            threads,
+            |p| emit_backup_state(&app2, attempt, p),
+            Some(skip_worker),
+        )
     })
-    .await
-    .map_err(|e| Error::other(e.to_string()))?;
-    match made {
+    .await;
+    core.update_gate.backup_attempt.lock().skip = None;
+    match made.map_err(|e| Error::other(e.to_string()))? {
         Ok(path) => {
             log::info!("database backed up to {} in {:.0} s", path.display(), started.elapsed().as_secs_f64());
+            Ok(())
+        }
+        Err(_) if skip.load(Ordering::SeqCst) => {
+            log::info!("database backup skipped for this update");
             Ok(())
         }
         Err(e) if core.update_gate.force.load(Ordering::SeqCst) => {
@@ -681,6 +735,23 @@ mod gate_tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn backup_skip_only_applies_to_the_active_attempt() {
+        let gate = super::UpdateGate::default();
+        assert!(!gate.skip_backup(0));
+        let (first, first_skip) = gate.backup_attempt.lock().start();
+        assert!(gate.skip_backup(first));
+        assert!(first_skip.load(Ordering::SeqCst));
+        gate.backup_attempt.lock().skip = None;
+        assert!(!gate.skip_backup(first));
+        let (second, second_skip) = gate.backup_attempt.lock().start();
+        assert_ne!(first, second);
+        assert!(!gate.skip_backup(first));
+        assert!(!second_skip.load(Ordering::SeqCst));
+        assert!(!gate.force.load(Ordering::SeqCst));
+        assert!(!gate.cancel.load(Ordering::SeqCst));
     }
 
     #[test]

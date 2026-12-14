@@ -1825,6 +1825,7 @@ export const api = {
   backupRestore: (name: string) => invoke<void>("backup_restore", { name }),
   backupsOpenFolder: () => invoke<void>("backups_open_folder"),
   updateInstallNow: () => invoke<void>("update_install_now"),
+  updateSkipBackup: (attempt: number) => invoke<boolean>("update_skip_backup", { attempt }),
   updateCancel: () => invoke<void>("update_cancel"),
   updateHoldingQueue: () => invoke<boolean>("update_holding_queue"),
   subscriptionStats: () => invoke<CreatorStats[]>("subscription_stats"),

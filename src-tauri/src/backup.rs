@@ -12,6 +12,8 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use serde::Serialize;
 
@@ -74,10 +76,14 @@ struct Counting<R, F> {
     inner: R,
     read: u64,
     on_read: F,
+    skip: Option<Arc<AtomicBool>>,
 }
 
 impl<R: Read, F: FnMut(u64)> Read for Counting<R, F> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if skipping(self.skip.as_deref()) {
+            return Err(std::io::Error::other("database backup skipped"));
+        }
         let n = self.inner.read(buf)?;
         self.read += n as u64;
         (self.on_read)(self.read);
@@ -94,12 +100,30 @@ pub fn create(
     version: &str,
     keep: usize,
     threads: u32,
+    progress: impl FnMut(u8),
+) -> Result<PathBuf> {
+    create_with_skip(db, data, version, keep, threads, progress, None)
+}
+
+fn skipping(skip: Option<&AtomicBool>) -> bool {
+    skip.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
+
+pub(crate) fn create_with_skip(
+    db: &Db,
+    data: &Path,
+    version: &str,
+    keep: usize,
+    threads: u32,
     mut progress: impl FnMut(u8),
+    skip: Option<Arc<AtomicBool>>,
 ) -> Result<PathBuf> {
     let dir = dir(data);
     std::fs::create_dir_all(&dir)?;
-    let snapshot = dir.join(".snapshot.db");
-    let _ = std::fs::remove_file(&snapshot);
+    // A manual backup can run at the same time; clean up only our own files.
+    static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
+    let temp = format!("{}-{}", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed));
+    let snapshot = dir.join(format!(".snapshot-{temp}.db"));
     let db_size = std::fs::metadata(data.join(crate::storage::DB_FILE)).map(|m| m.len()).unwrap_or(0)
         + std::fs::metadata(data.join(format!("{}-wal", crate::storage::DB_FILE))).map(|m| m.len()).unwrap_or(0);
     // Room for the copy and the packed file (about a fifth of it).
@@ -118,9 +142,18 @@ pub fn create(
     let copy = {
         let db = db.clone();
         let snapshot = snapshot.clone();
+        let skip = skip.clone();
         std::thread::spawn(move || -> Result<()> {
-            let conn = db.conn()?;
-            conn.execute("VACUUM INTO ?1", [snapshot.to_string_lossy().as_ref()])?;
+            let mut conn = db.conn()?;
+            if let Some(flag) = skip {
+                conn.progress_handler(1_000, Some(move || skipping(Some(&flag))))?;
+                let copied = conn.execute("VACUUM INTO ?1", [snapshot.to_string_lossy().as_ref()]);
+                // The connection is pooled; do not leave this callback on it.
+                conn.progress_handler(0, None::<fn() -> bool>)?;
+                copied?;
+            } else {
+                conn.execute("VACUUM INTO ?1", [snapshot.to_string_lossy().as_ref()])?;
+            }
             Ok(())
         })
     };
@@ -145,8 +178,11 @@ pub fn create(
     // 2. Pack it (40–100 %).
     let stamp = chrono::Local::now().format("%Y-%m-%d_%H%M");
     let name = format!("{PREFIX}{version}-{stamp}{EXT}");
-    let part = dir.join(format!("{name}.part"));
+    let part = dir.join(format!("{name}.{temp}.part"));
     let packed = (|| -> Result<()> {
+        if skipping(skip.as_deref()) {
+            return Err(Error::other("database backup skipped"));
+        }
         use sevenz_rust2::encoder_options::Lzma2Options;
         use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration};
         let total = std::fs::metadata(&snapshot)?.len().max(1);
@@ -160,6 +196,7 @@ pub fn create(
         let reader = Counting {
             inner: std::fs::File::open(&snapshot)?,
             read: 0,
+            skip: skip.clone(),
             on_read: |n: u64| {
                 let p = 40 + ((n.min(total) * 60) / total) as u8;
                 if p != last {
@@ -171,6 +208,9 @@ pub fn create(
         w.push_archive_entry(ArchiveEntry::from_path(&snapshot, ENTRY.to_string()), Some(reader))
             .map_err(|e| Error::other(e.to_string()))?;
         w.finish().map_err(|e| Error::other(e.to_string()))?;
+        if skipping(skip.as_deref()) {
+            return Err(Error::other("database backup skipped"));
+        }
         Ok(())
     })();
     let _ = std::fs::remove_file(&snapshot);
@@ -179,7 +219,10 @@ pub fn create(
         return Err(Error::other(format!("database backup failed: {e}")));
     }
     let path = dir.join(&name);
-    std::fs::rename(&part, &path)?;
+    if let Err(e) = std::fs::rename(&part, &path) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e.into());
+    }
     progress(100);
     rotate(data, keep);
     Ok(path)
@@ -246,6 +289,36 @@ fn restore(data: &Path, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipping_update_backup_cleans_its_files_and_leaves_next_backup_enabled() {
+        let data = std::env::temp_dir().join(format!("stashddl-skip-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        let db = Db::open(&data.join(crate::storage::DB_FILE)).unwrap();
+        db.set_setting("probe", "unchanged").unwrap();
+        db.conn().unwrap().execute_batch(
+            "CREATE TABLE sample (data BLOB);
+             INSERT INTO sample VALUES (randomblob(1048576));",
+        ).unwrap();
+        let old = create(&db, &data, "0.2.1", 2, 1, |_| {}).unwrap();
+        for threshold in [0, 41] {
+            let skip = Arc::new(AtomicBool::new(false));
+            let result = create_with_skip(&db, &data, "0.2.2", 2, 1, |progress| {
+                if progress >= threshold {
+                    skip.store(true, Ordering::SeqCst);
+                }
+            }, Some(skip.clone()));
+            assert!(skip.load(Ordering::SeqCst));
+            assert!(result.is_err());
+            assert_eq!(std::fs::read_dir(dir(&data)).unwrap().count(), 1);
+            assert!(old.is_file());
+            assert_eq!(db.get_setting("probe").unwrap().as_deref(), Some("unchanged"));
+        }
+        assert!(create(&db, &data, "0.2.2", 2, 1, |_| {}).unwrap().is_file());
+        assert_eq!(list(&data).len(), 2);
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     #[test]
     fn backup_rotate_and_restore() {
