@@ -250,10 +250,14 @@ pub fn canonical(url: &str) -> Option<String> {
     let url = html_unescape(url.trim().trim_end_matches(['.', ',', ')', ']']));
     match detect(&url)? {
         Host::Mega => {
-            let url = url
-                .replace("mega.co.nz", "mega.nz")
-                .replace("://www.", "://");
-            let after = url.split_once("mega.nz/")?.1;
+            let after = url.split_once("://")?.1.split_once('/')?.1;
+            if after.starts_with("#P!") {
+                let (payload, child) = mega_protected_parts(after)?;
+                return Some(match child {
+                    Some(child) => format!("{MEGA_PROTECTED}{payload}/file/{child}"),
+                    None => format!("{MEGA_PROTECTED}{payload}"),
+                });
+            }
             // Legacy forms: #!handle!key and #F!handle!key
             if let Some(rest) = after
                 .strip_prefix("#F!")
@@ -523,7 +527,7 @@ async fn list_inner(
 ) -> Result<Vec<ExtFile>> {
     let host = detect(link).ok_or_else(|| Error::other("not a supported file host"))?;
     let files = match host {
-        Host::Mega => mega_list(http, link, progress).await?,
+        Host::Mega => mega_list(http, link, passwords, progress).await?,
         Host::GoogleDrive if gdrive_parts(link).is_some_and(|(folder, _, _)| folder) => {
             gdrive_folder(http, link, 0).await?
         }
@@ -1306,10 +1310,18 @@ impl Source {
 
 /// A fresh direct download for an external file link.
 pub async fn source(http: &Http, link: &str) -> Result<Source> {
-    guarded(source_inner(http, link)).await
+    source_with_passwords(http, link, &[]).await
 }
 
-async fn source_inner(http: &Http, link: &str) -> Result<Source> {
+pub(crate) async fn source_with_passwords(
+    http: &Http,
+    link: &str,
+    passwords: &[String],
+) -> Result<Source> {
+    guarded(source_inner(http, link, passwords)).await
+}
+
+async fn source_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Source> {
     let host = detect(link).ok_or_else(|| Error::other("not a supported file host"))?;
     let plain = |url: String| Source {
         url,
@@ -1320,7 +1332,7 @@ async fn source_inner(http: &Http, link: &str) -> Result<Source> {
         headers: Vec::new(),
     };
     Ok(match host {
-        Host::Mega => mega_source(http, link).await?,
+        Host::Mega => mega_source(http, link, passwords).await?,
         Host::GoogleDrive => plain(gdrive_download_url(http, link).await?),
         Host::Catbox => plain(link.to_string()),
         Host::Pixeldrain => {
@@ -1813,8 +1825,42 @@ fn mega_client(http: &Http) -> Result<mega::Client> {
         .map_err(|e| Error::other(format!("MEGA: {e}")))
 }
 
+const MEGA_PROTECTED: &str = "https://mega.nz/#P!";
+
+pub(crate) fn mega_is_protected(link: &str) -> bool {
+    link.starts_with(MEGA_PROTECTED)
+}
+
+/// The protected base64 envelope, followed by a StashDDL-only child
+/// selector when a folder listing made this link. The unlocked URL is
+/// never used as a MediaFile's URL.
+fn mega_protected_parts(fragment: &str) -> Option<(&str, Option<&str>)> {
+    let fragment = fragment.strip_prefix("#P!")?;
+    let (payload, child) = match fragment.split_once("/file/") {
+        Some((payload, child)) => (payload, Some(child)),
+        None => (fragment, None),
+    };
+    let valid = |text: &str| {
+        text.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    (matches!(payload.len(), 118 | 139)
+        && valid(payload)
+        && child.is_none_or(|id| id.len() == 8 && valid(id)))
+    .then_some((payload, child))
+}
+
 /// (link to fetch nodes with, the file's handle inside a folder link)
 fn mega_parts(link: &str) -> (String, Option<String>) {
+    if let Some((payload, child)) = link
+        .strip_prefix("https://mega.nz/")
+        .and_then(mega_protected_parts)
+    {
+        return (
+            format!("{MEGA_PROTECTED}{payload}"),
+            child.map(str::to_owned),
+        );
+    }
     // https://mega.nz/folder/ROOT#KEY/file/CHILD
     match link.split_once('#') {
         Some((head, frag)) if head.contains("/folder/") => match frag.split_once("/file/") {
@@ -1832,25 +1878,82 @@ fn mega_err(e: mega::Error) -> Error {
     Error::other(format!("MEGA: {e}"))
 }
 
+/// Try provided passwords locally. Only a matching password gets one API
+/// request, and an API error never causes more password attempts.
+async fn mega_nodes(
+    client: &mega::Client,
+    root: &str,
+    passwords: &[String],
+) -> Result<(mega::Nodes, bool)> {
+    if !mega_is_protected(root) {
+        return Ok((
+            client.fetch_public_nodes(root).await.map_err(mega_err)?,
+            root.contains("/folder/"),
+        ));
+    }
+    if passwords.is_empty() {
+        return Err(Error::other("MEGA: this share needs its link password"));
+    }
+    let root = root.to_owned();
+    let passwords = passwords.to_vec();
+    let unlocked = tokio::task::spawn_blocking(move || {
+        let mut tried = std::collections::HashSet::new();
+        for supplied in &passwords {
+            if supplied.is_empty() || !tried.insert(supplied) {
+                continue;
+            }
+            match mega::ProtectedLink::unlock(&root, supplied) {
+                Ok(unlocked) => return Ok(unlocked),
+                Err(mega::Error::HmacMismatch { .. }) => {}
+                Err(e) => return Err(mega_err(e)),
+            }
+        }
+        Err(Error::other(
+            "MEGA: none of the post’s passwords unlocked this share",
+        ))
+    })
+    .await
+    .map_err(|_| Error::other("MEGA: could not check the link password"))??;
+    let folder = unlocked.is_folder();
+    Ok((
+        client
+            .fetch_unlocked_nodes(&unlocked)
+            .await
+            .map_err(mega_err)?,
+        folder,
+    ))
+}
+
+fn mega_file_url(root: &str, folder: bool, child: &str) -> String {
+    if folder {
+        format!("{root}/file/{child}")
+    } else {
+        root.to_owned()
+    }
+}
+
 async fn mega_list(
-    http: &Http, link: &str,
+    http: &Http,
+    link: &str,
+    passwords: &[String],
     progress: &(dyn Fn(ListingProgress) + Sync),
 ) -> Result<Vec<ExtFile>> {
     let client = mega_client(http)?;
     let (root, child) = mega_parts(link);
-    let nodes = client.fetch_public_nodes(&root).await.map_err(mega_err)?;
+    if mega_is_protected(&root) && passwords.iter().any(|pw| !pw.is_empty()) {
+        progress(ListingProgress::TryingPassword);
+    }
+    let (nodes, folder) = mega_nodes(&client, &root, passwords).await?;
+    if child.is_some() && !folder {
+        return Err(Error::other("MEGA: this file link has no folder children"));
+    }
     progress(ListingProgress::Listing(0));
     let mut out = Vec::new();
     for n in nodes.iter().filter(|n| n.kind() == mega::NodeKind::File) {
         if child.as_deref().is_some_and(|c| c != n.handle()) {
             continue;
         }
-        let url = if root.contains("/folder/") {
-            let (head, key) = root.split_once('#').unwrap_or((&root, ""));
-            format!("{head}#{key}/file/{}", n.handle())
-        } else {
-            root.clone()
-        };
+        let url = mega_file_url(&root, folder, n.handle());
         out.push(ExtFile {
             url,
             name: n.name().to_string(),
@@ -1867,12 +1970,15 @@ async fn mega_list(
     Ok(out)
 }
 
-async fn mega_source(http: &Http, link: &str) -> Result<Source> {
+async fn mega_source(http: &Http, link: &str, passwords: &[String]) -> Result<Source> {
     let client = mega_client(http)?;
     let (root, child) = mega_parts(link);
-    let nodes = client.fetch_public_nodes(&root).await.map_err(mega_err)?;
+    let (nodes, folder) = mega_nodes(&client, &root, passwords).await?;
     let node = match &child {
-        Some(c) => nodes.get_node_by_handle(c),
+        Some(c) if folder => nodes
+            .get_node_by_handle(c)
+            .filter(|n| n.kind() == mega::NodeKind::File),
+        Some(_) => None,
         None => nodes.iter().find(|n| n.kind() == mega::NodeKind::File),
     }
     .ok_or_else(|| Error::other("MEGA: the file isn't in that link any more"))?;
@@ -2047,6 +2153,9 @@ pub async fn mega_logout(http: &Http, sid: &str) {
 /// one, else the small thumbnail), as JPEG bytes. MEGA makes these for
 /// images and videos when they're uploaded from its apps.
 pub async fn mega_picture(http: &Http, link: &str) -> Result<Option<Vec<u8>>> {
+    // File thumbnails can be requested without a post or any passwords.
+    // Leave protected files on the normal placeholder until saved locally.
+    if mega_is_protected(link) { return Ok(None) }
     guarded(mega_picture_inner(http, link)).await
 }
 
@@ -2301,6 +2410,80 @@ mod tests {
         ]);
         let urls: Vec<&str> = two.iter().map(|f| f.url.as_str()).collect();
         assert_eq!(urls, vec!["https://pixeldrain.com/u/w", "https://mega.nz/file/k#2"]);
+    }
+
+    #[test]
+    fn mega_protected_children_keep_the_encrypted_share_url() {
+        let parent = "https://mega.nz/#P!AgBBQkNERUYAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH4byjifJKpKsmYI5nm5vzCHU1xfnSrkWMrzFwkzrzm1XqGTjh4qGaCULjdJUnuhl2w";
+        let child = mega_file_url(parent, true, "abcdefgh");
+        assert_eq!(mega_parts(&child), (parent.into(), Some("abcdefgh".into())));
+        assert_eq!(canonical(&child).as_deref(), Some(child.as_str()));
+        assert_eq!(
+            canonical(&child.replace("mega.nz", "mega.io")).as_deref(),
+            Some(child.as_str())
+        );
+        assert_eq!(find_links("", parent), [parent]);
+        assert_eq!(mega_file_url(parent, false, "unused"), parent);
+        assert!(canonical("https://mega.nz/#P!invalid").is_none());
+        assert!(canonical(&format!("{parent}/file/bad!child")).is_none());
+    }
+
+    #[tokio::test]
+    async fn mega_protected_passwords_are_checked_before_listing_and_child_resolution() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin =
+            url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            // Exactly one provider request for the completed list attempt;
+            // the wrong password must not trigger a network request.
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            while !req.ends_with(b"\r\n\r\n") {
+                req.push(sock.read_u8().await.unwrap());
+            }
+            let first = String::from_utf8_lossy(&req);
+            assert!(first.lines().next().unwrap().contains("n=QUJDREVG"));
+            let len = first.lines().find_map(|line| {
+                let (key, len) = line.split_once(':')?;
+                key.eq_ignore_ascii_case("content-length").then(|| len.trim().parse::<usize>().ok()).flatten()
+            }).unwrap_or(0);
+            if len > 0 {
+                sock.read_exact(&mut vec![0; len]).await.unwrap();
+            }
+            let body = r#"[{"sn":"example","f":[{"t":0,"a":"S8ooXwq7l4nTm1fc1UAUTjlK8u3AIz6r7omtY_A6360","h":"abcdefgh","p":"QUJDREVG","ts":0,"u":"TEST-OWNER","k":"QUJDREVG:NMM7fxT9U9zqJeAaAuFnJ9choPGUIxgi85hwbdH_8rc","s":12}]}]"#;
+            sock.write_all(format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            ).as_bytes()).await.unwrap();
+        });
+        let client = mega::Client::builder()
+            .origin(origin)
+            .max_retries(1)
+            .timeout(Some(std::time::Duration::from_secs(3)))
+            .build(reqwest::Client::builder().no_proxy().build().unwrap())
+            .unwrap();
+        let share = "https://mega.nz/#P!AgBBQkNERUYAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH4byjifJKpKsmYI5nm5vzCHU1xfnSrkWMrzFwkzrzm1XqGTjh4qGaCULjdJUnuhl2w";
+        let wrong = mega_nodes(&client, share, &["wrong test password".into()]).await;
+        assert!(matches!(wrong, Err(e) if e.to_string().contains("none of the post")));
+        let (nodes, folder) = mega_nodes(
+            &client,
+            share,
+            &["wrong test password".into(), "synthetic test".into()],
+        )
+        .await
+        .unwrap();
+        assert!(folder);
+        let file = nodes.get_node_by_handle("abcdefgh").unwrap();
+        assert_eq!(file.name(), "example.txt");
+        assert_eq!(file.size(), 12);
+        assert_eq!(file.download_id(), Some("QUJDREVG"));
+        let child_link = mega_file_url(share, folder, file.handle());
+        let (root, child) = mega_parts(&child_link);
+        assert_eq!(root, share);
+        assert_eq!(child.as_deref(), Some("abcdefgh"));
+        server.await.unwrap();
     }
 
     #[test]

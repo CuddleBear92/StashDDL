@@ -1791,12 +1791,48 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
     }
 }
 
+/// Resumes don't need another plaintext password store. The existing post
+/// cache (including its earlier revisions and stored linked copies) has the
+/// same supplied candidates used when the attachment was first listed.
+fn protected_mega_passwords(core: &Core, job: &Job) -> Result<Vec<String>> {
+    let site = SiteId::parse(&job.site)?;
+    let group = core.creator_group(site, &job.service, &job.creator_id)?;
+    let conn = core.db.conn()?;
+    let mut passwords = Vec::new();
+    for (candidate_site, creator_id) in group {
+        let Some(p) = Core::cached_post_on(
+            &conn,
+            candidate_site,
+            &job.service,
+            &creator_id,
+            &job.post_id,
+        )?
+        else {
+            continue;
+        };
+        let names = p.files.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        for password in crate::passwords::find(p.html.as_deref(), &p.text, &names)
+            .into_iter()
+            .chain(p.passwords)
+            .chain(p.revisions.into_iter().flat_map(|r| r.passwords))
+        {
+            if !passwords.contains(&password) {
+                passwords.push(password);
+            }
+        }
+    }
+    Ok(passwords)
+}
+
 /// A file on an external host (MEGA, Google Drive, ...): ask the host for a
 /// fresh direct link, then stream it like any other file, resuming where the
 /// .part file ends. MEGA data is decrypted on the way in.
 async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
     let part = part_path(&job.dest);
-    let mut src = crate::external::source(&core.http, &job.url).await?;
+    let protected = crate::external::mega_is_protected(&job.url);
+    let passwords = if protected { protected_mega_passwords(core, job)? } else { Vec::new() };
+    let resolve = || crate::external::source_with_passwords(&core.http, &job.url, &passwords);
+    let mut src = resolve().await?;
     let mut stalls: u32 = 0;
     let mut refreshed = false;
     loop {
@@ -1810,7 +1846,8 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
         if src.size.is_some_and(|s| s > 0 && start >= s) {
             return finish_external(core, job, &part).await;
         }
-        let resp = match src.request(&core.http, start).send().await {
+        let resp = match src.request(&core.http, start).send().await
+            .map_err(|e| if protected { e.without_url() } else { e }) {
             Ok(r) => r,
             Err(e) if stalls < RECONNECTS => {
                 stalls += 1;
@@ -1839,7 +1876,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             // Links from these hosts expire: get a fresh one once.
             if !refreshed {
                 refreshed = true;
-                src = crate::external::source(&core.http, &job.url).await?;
+                src = resolve().await?;
                 continue;
             }
             return Err(match status.as_u16() {
@@ -1904,7 +1941,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
                             prefix.extend_from_slice(&buf);
                         }
                         Some(Err(e)) => {
-                            dropped = Some(e.to_string());
+                            dropped = Some(if protected { e.without_url() } else { e }.to_string());
                             break;
                         }
                         None => break,
@@ -1942,7 +1979,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             let chunk = match chunk {
                 Ok(c) => c,
                 Err(e) => {
-                    dropped = Some(e.to_string());
+                    dropped = Some(if protected { e.without_url() } else { e }.to_string());
                     break;
                 }
             };
