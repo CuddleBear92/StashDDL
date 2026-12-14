@@ -2392,9 +2392,18 @@ impl Core {
                 (Some(f), _) if age < 7 * 24 * 3600 => {
                     return Ok(serde_json::from_str(&f).unwrap_or_default())
                 }
-                // Too slow last time: try again after a few minutes.
-                (_, Some(e)) if e == SLOW_HOST && age < 300 => return Err(Error::other(e)),
-                (_, Some(e)) if e != SLOW_HOST && age < 6 * 3600 => return Err(Error::other(e)),
+                (_, Some(e)) => {
+                    // A password can be added or corrected in the post; don't keep
+                    // a cached failure for six hours. Stay polite to the provider.
+                    let ttl = if e == SLOW_HOST || crate::external::gofile_cached_password_error(&e) {
+                        300
+                    } else {
+                        6 * 3600
+                    };
+                    if age < ttl {
+                        return Err(Error::other(e));
+                    }
+                }
                 _ => {}
             }
         }

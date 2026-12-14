@@ -879,6 +879,7 @@ fn gofile_seen(token: &str, id: &str) -> Option<Value> {
 
 fn gofile_err(status: &str) -> Error {
     match status {
+        "error-passwordRequired" | "error-passwordWrong" => Error::other(GOFILE_PASSWORD),
         "error-notFound" => Error::other("removed from Gofile"),
         "error-notPremium" => Error::other(GOFILE_PREMIUM),
         "error-token" | "error-wrongToken" => {
@@ -889,6 +890,14 @@ fn gofile_err(status: &str) -> Error {
 }
 
 const GOFILE_PASSWORD: &str = "this Gofile link has a password";
+const GOFILE_PASSWORD_MISMATCH: &str =
+    "this Gofile link has a password, and none of the post's passwords open it";
+
+/// Older versions cached provider statuses verbatim before recognizing them as challenges.
+pub(crate) fn gofile_cached_password_error(message: &str) -> bool {
+    matches!(message, GOFILE_PASSWORD | GOFILE_PASSWORD_MISMATCH |
+        "Gofile: error-passwordRequired" | "Gofile: error-passwordWrong")
+}
 
 fn gofile_needs_password(e: &Error) -> bool {
     matches!(e, Error::Other(m) if m == GOFILE_PASSWORD)
@@ -937,7 +946,7 @@ async fn gofile_open(
     Err(Error::other(if passwords.is_empty() {
         GOFILE_PASSWORD
     } else {
-        "this Gofile link has a password, and none of the post's passwords open it"
+        GOFILE_PASSWORD_MISMATCH
     }))
 }
 
@@ -971,14 +980,8 @@ async fn gofile_content(
     }
     let v = gofile_api(http, &format!("contents/{id}"), &token, &query).await?;
     let data = v["data"].clone();
-    if data["canAccess"] == false {
-        return Err(Error::other(if data["password"] == true {
-            GOFILE_PASSWORD
-        } else if data["expire"].is_number() {
-            "this Gofile link has expired"
-        } else {
-            "this Gofile link isn't public"
-        }));
+    if let Some(err) = gofile_data_access_error(&data) {
+        return Err(err);
     }
     match data["type"].as_str() {
         Some("file") => gofile_remember(&token, std::slice::from_ref(&data)),
@@ -1002,6 +1005,24 @@ async fn gofile_content(
     }
     let pages = v["metadata"]["totalPages"].as_u64().unwrap_or(1).min(20) as u32;
     Ok((data, pages))
+}
+
+/// Successful API envelopes can still report a password challenge in data.
+fn gofile_data_access_error(data: &Value) -> Option<Error> {
+    if matches!(
+        data["passwordStatus"].as_str(),
+        Some("passwordRequired" | "passwordWrong")
+    ) || (data["canAccess"] == false && data["password"] == true)
+    {
+        return Some(Error::other(GOFILE_PASSWORD));
+    }
+    (data["canAccess"] == false).then(|| {
+        Error::other(if data["expire"].is_number() {
+            "this Gofile link has expired"
+        } else {
+            "this Gofile link isn't public"
+        })
+    })
 }
 
 /// The children of a folder, every page of them.
@@ -2310,6 +2331,40 @@ mod tests {
         assert_eq!(canonical("https://gofile.io/premium"), None);
         let html = r#"<a href="https://gofile.io/d/Xy9">mirror</a>"#;
         assert_eq!(find_links(html, ""), vec!["https://gofile.io/d/Xy9"]);
+    }
+
+    #[test]
+    fn gofile_password_challenges_retry_only_password_errors() {
+        use serde_json::json;
+
+        for status in ["error-passwordRequired", "error-passwordWrong"] {
+            assert!(gofile_needs_password(&gofile_err(status)));
+        }
+        for status in [
+            "error-notPremium",
+            "error-token",
+            "error-wrongToken",
+            "error-notFound",
+            "error-rateLimit",
+            "error-accountId",
+            "error-forbidden",
+        ] {
+            assert!(!gofile_needs_password(&gofile_err(status)));
+        }
+        for data in [
+            json!({"passwordStatus": "passwordRequired"}),
+            json!({"password": true, "canAccess": false, "passwordStatus": "passwordWrong"}),
+            json!({"password": true, "canAccess": false}),
+        ] {
+            assert!(gofile_needs_password(&gofile_data_access_error(&data).unwrap()));
+        }
+        for data in [
+            json!({"canAccess": false, "expire": 1234}),
+            json!({"canAccess": false, "public": false}),
+        ] {
+            assert!(!gofile_needs_password(&gofile_data_access_error(&data).unwrap()));
+        }
+        assert!(gofile_data_access_error(&json!({"canAccess": true, "password": true})).is_none());
     }
 
     #[test]
