@@ -2654,6 +2654,7 @@ mod flaky_server_tests {
             html: None,
             published: 0,
             added: 0,
+            edited: None,
             files: vec![MediaFile {
                 alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
@@ -2741,6 +2742,7 @@ mod flaky_server_tests {
             html: None,
             published: 0,
             added: 0,
+            edited: None,
             files: vec![MediaFile {
                 alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
@@ -2838,6 +2840,7 @@ mod flaky_server_tests {
             html: None,
             published: 0,
             added: 0,
+            edited: None,
             files: vec![MediaFile {
                 alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
@@ -2964,6 +2967,7 @@ mod library_tests {
             html: None,
             published: 0,
             added: 0,
+            edited: None,
             files: files
                 .iter()
                 .map(|f| MediaFile {
@@ -3821,6 +3825,7 @@ mod fallback_tests {
             html: None,
             published: 0,
             added: 0,
+            edited: None,
             files: vec![MediaFile {
                 alternates: vec![Alternate {
                     url: format!("http://127.0.0.1:{port}/720p.mp4"),

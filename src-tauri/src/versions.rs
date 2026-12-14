@@ -2210,6 +2210,7 @@ mod tests {
             html: None,
             published: 1_700_000_000 + h * 3600,
             added: 0,
+            edited: None,
             files: vec![MediaFile {
                 kind: MediaKind::Video,
                 url: format!("https://example.com/{id}.mp4"),

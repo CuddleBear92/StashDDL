@@ -347,6 +347,7 @@ export interface Post {
   html: string | null;
   published: number;
   added: number;
+  edited?: number;
   files: MediaFile[];
   tags: string[];
   isDetail: boolean;

@@ -243,6 +243,7 @@ pub(crate) mod tests {
             html: None,
             published: 1767806452,
             added: 0,
+            edited: None,
             files: vec![],
             tags: vec![],
             is_detail: false,

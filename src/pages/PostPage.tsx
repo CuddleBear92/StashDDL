@@ -11,7 +11,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
-import { cached, formatBytes, formatDate, formatDuration, localSrc, remote, thumbSrc, viewKind } from "../lib/media";
+import { cached, formatBytes, formatDate, formatDateTime, formatDuration, localSrc, remote, thumbSrc, viewKind } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
 import { JustifiedRows } from "../components/JustifiedRows";
 import { ExtractedView } from "../components/ExtractedView";
@@ -989,7 +989,9 @@ export function PostPage() {
               {postDisplayTitle(p)}
             </h1>
             <div className="muted">
-              {formatDate(p.published)} · {ordered.length} file{ordered.length === 1 ? "" : "s"}
+              {formatDate(p.published)}
+              {!!p.edited && <> · Updated on {SITE_LABELS[(p as Partial<MergedPostDetail>).textFrom ?? p.site]}: {formatDateTime(p.edited)}</>}
+              {" "}· {ordered.length} file{ordered.length === 1 ? "" : "s"}
               {paired > 0 && ` (+${paired} other version${paired === 1 ? "" : "s"})`}
               {skippedGroups.length > 0 && (
                 <span title={skippedGroups.map((g) => `${g.file.name}: ${g.skipReason}`).join("\n")}>

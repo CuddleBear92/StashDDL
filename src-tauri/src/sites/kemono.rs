@@ -362,6 +362,7 @@ fn parse_post(http: &Http, site: SiteId, v: &Value, is_detail: bool) -> Option<P
             ts(v, "added")
         },
         added: ts(v, "added"),
+        edited: Some(ts(v, "edited")).filter(|&timestamp| timestamp > 0),
         files,
         tags,
         is_detail,
@@ -892,6 +893,7 @@ mod tests {
         let b = "63495e5ed142309357bfb6619ed7965dedd1f07e8330556aceae2219f6553599";
         let v = serde_json::json!({
             "id": "147744452", "user": "77270334", "service": "patreon", "title": "Update",
+            "edited": "2026-10-01T01:02:03",
             "content": format!(
                 "<p>Hey</p><img src=\"/af/e4/{a}.gif\"><p><img alt=x src='https://kemono.cr/63/49/{b}.gif'></p>\
                  <img src=\"/30/6b/{a}.gif\"><img src=\"https://example.com/x.png\">"
@@ -900,6 +902,8 @@ mod tests {
             "attachments": [],
         });
         let p = super::parse_post(&http, SiteId::Kemono, &v, true).unwrap();
+        let pawchive = super::parse_post(&http, SiteId::Pawchive, &v, true).unwrap();
+        assert_eq!(pawchive.edited, Some(1790816523));
         let names: Vec<_> = p.files.iter().map(|f| f.name.as_str()).collect();
         // The file, then the first inline image; the second inline image is
         // the same file as the post's own (same hash), and other sites' images

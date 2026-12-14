@@ -341,24 +341,28 @@ pub(crate) fn text_picture_twins(copies: &[&Post]) -> std::collections::HashSet<
 /// Merge the copies of one post (in the user's site order). `frame` is the
 /// site the page was opened on: its copy keeps its place (site, creator,
 /// neighbours, revisions) when it has the post.
-fn merge_post_copies(frame: SiteId, found: Vec<(SiteId, String, Post)>) -> Option<MergedPostDetail> {
+fn merge_post_copies(
+    frame: SiteId,
+    preferred: Option<SiteId>,
+    found: Vec<(SiteId, String, Post)>,
+) -> Option<MergedPostDetail> {
     let fi = found.iter().position(|(s, _, _)| *s == frame).unwrap_or(0);
-    // The copy updated last speaks for the post (title, text, tags); the
-    // first in order on a tie. A copy from a post list (text maybe
-    // shortened) only when no full one is there.
-    let ti = found
-        .iter()
-        .enumerate()
-        .max_by(|(i, a), (j, b)| {
-            (a.2.is_detail, a.2.added).cmp(&(b.2.is_detail, b.2.added)).then(j.cmp(i))
-        })
-        .map(|(i, _)| i)?;
+    let ti = found.iter().position(|(s, _, post)| preferred == Some(*s) && post.is_detail)
+        .or_else(|| {
+            // Full copies beat teasers. For automatic selection use the source's
+            // edit date when present, then archive-added time; order breaks ties.
+            let rank = |p: &Post| (p.is_detail, p.edited.unwrap_or(p.added));
+            found.iter().enumerate()
+                .max_by(|(i, a), (j, b)| rank(&a.2).cmp(&rank(&b.2)).then(j.cmp(i)))
+                .map(|(i, _)| i)
+        })?;
     let mut post = found.get(fi)?.2.clone();
     let text = &found[ti].2;
     if ti != fi {
         post.title = text.title.clone();
         post.text = text.text.clone();
         post.html = text.html.clone();
+        post.edited = text.edited;
         post.tags = text.tags.clone();
         if text.embed.is_some() {
             post.embed = text.embed.clone();
@@ -451,8 +455,9 @@ impl Core {
     /// The site this creator's files should come from first, if one was
     /// chosen (on any linked site).
     pub fn preferred_site(&self, site: SiteId, service: &str, creator_id: &str) -> Option<SiteId> {
+        let group = self.creator_group(site, service, creator_id).ok()?;
         let conn = self.db.conn().ok()?;
-        for (s, id) in self.creator_group(site, service, creator_id).ok()? {
+        for (s, id) in group {
             let p: Option<String> = conn
                 .query_row(
                     "SELECT preferred FROM creator_preferred_site WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
@@ -584,7 +589,8 @@ impl Core {
                 }
             }
         }
-        let Some(mut m) = merge_post_copies(site, found) else {
+        let preferred = self.preferred_site(site, service, creator_id);
+        let Some(mut m) = merge_post_copies(site, preferred, found) else {
             return Err(first_err.unwrap_or_else(|| crate::error::Error::NotFound));
         };
         // Rules apply to the files of all the copies together.
@@ -1113,6 +1119,7 @@ mod tests {
         ];
         let m = merge_post_copies(
             SiteId::Cumst,
+            None,
             vec![(SiteId::Cumst, "c".into(), cum), (SiteId::Pawchive, "p".into(), paw)],
         )
         .unwrap();
@@ -1125,6 +1132,31 @@ mod tests {
         let urls: Vec<&str> = m.post.files.iter().map(|f| f.url.as_str()).collect();
         assert_eq!(urls, vec!["https://cum/a", "https://mega.nz/x", "https://paw/b"]);
         assert_eq!(m.copies.len(), 2);
+    }
+
+    #[test]
+    fn current_edit_date_wins_in_auto_but_a_full_preferred_copy_can_override() {
+        let mut kem = post(SiteId::Kemono, "9", 250, 0);
+        kem.is_detail = true;
+        let mut paw = post(SiteId::Pawchive, "9", 100, 0);
+        paw.is_detail = true;
+        paw.edited = Some(390);
+        let merge = |kem: &Post, preferred| {
+            merge_post_copies(
+                SiteId::Kemono,
+                preferred,
+                vec![(kem.site, "k".into(), kem.clone()), (paw.site, "p".into(), paw.clone())],
+            ).unwrap()
+        };
+        let auto = merge(&kem, None);
+        assert_eq!(auto.text_from, SiteId::Pawchive);
+        assert_eq!(auto.post.edited, Some(390));
+        let pinned = merge(&kem, Some(SiteId::Kemono));
+        assert_eq!(pinned.text_from, SiteId::Kemono);
+        assert_eq!(pinned.post.edited, None);
+        kem.is_detail = false;
+        kem.edited = Some(999);
+        assert_eq!(merge(&kem, Some(SiteId::Kemono)).text_from, SiteId::Pawchive);
     }
 
     #[test]
@@ -1142,6 +1174,7 @@ mod tests {
         paw.files = vec![pic("p1", "Peach-AB.jpg"), pic("p2", "Peach-CD.jpg"), pic("p3", "Peach-EF.jpg")];
         let m = merge_post_copies(
             SiteId::Kemono,
+            None,
             vec![(SiteId::Kemono, "k".into(), kem.clone()), (SiteId::Pawchive, "p".into(), paw.clone())],
         )
         .unwrap();
@@ -1156,6 +1189,7 @@ mod tests {
         paw.files = vec![pic("p1", "chloe-29.PNG")];
         let m = merge_post_copies(
             SiteId::Cumst,
+            None,
             vec![(SiteId::Pawchive, "p".into(), paw), (SiteId::Cumst, "c".into(), cum)],
         )
         .unwrap();
@@ -1190,6 +1224,7 @@ mod tests {
             html: None,
             published: 0,
             added,
+            edited: None,
             files: vec![file; files],
             tags: vec![],
             is_detail: false,

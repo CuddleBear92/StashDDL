@@ -628,6 +628,7 @@ mod gate_tests {
             html: None,
             published: 0,
             added: 0,
+            edited: None,
             files: vec![file(port, "a.bin"), file(port, "b.bin")],
             tags: vec![],
             is_detail: true,
