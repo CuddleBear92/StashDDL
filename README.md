@@ -1,8 +1,9 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
-    <img src="docs/images/logo-light.svg" alt="StashDDL" width="360">
-  </picture>
+  <img src="docs/images/stashddl-logo.png" alt="StashDDL" width="420">
+</p>
+
+<p align="center">
+  <a href="docs/images/stashddl-logo.svg">Editable SVG</a> · <a href="docs/images/stashddl-logo.png">PNG</a>
 </p>
 
 <p align="center">

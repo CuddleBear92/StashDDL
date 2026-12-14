@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import stashLogo from "../docs/images/stashddl-logo.svg";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./lib/api";
@@ -273,7 +274,7 @@ function Sidebar() {
   return (
     <nav className="sidebar">
       <div className="brand">
-        Stash<span>DDL</span>
+        <img src={stashLogo} alt="StashDDL" width={150} height={100} />
       </div>
       <div className="site-switch">
         {/* With two or more sites on: all of them merged, as one more source. */}

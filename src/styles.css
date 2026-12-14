@@ -97,8 +97,8 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   width: 210px; flex-shrink: 0; background: var(--bg-2); border-right: 1px solid var(--line);
   display: flex; flex-direction: column; padding: 16px 10px; gap: 2px; overflow-y: auto;
 }
-.brand { font-weight: 800; font-size: 20px; padding: 0 8px 14px; letter-spacing: -.02em; }
-.brand span { color: var(--accent); }
+.brand { display: flex; justify-content: center; padding: 0 8px 14px; }
+.brand img { display: block; max-width: 100%; height: auto; border-radius: 8px; }
 .site-switch { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
 .site-switch button {
   text-align: left; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 7px 10px; cursor: pointer;
