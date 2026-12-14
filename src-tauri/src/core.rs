@@ -5654,7 +5654,7 @@ impl Core {
                 let mut hay = hay;
                 if let Some(key) = booru_key.filter(|_| !words.iter().all(|w| hay.contains(w.as_str()))) {
                     let mut st = conn.prepare_cached(
-                        "SELECT bp.tags FROM library_files l
+                        "SELECT (SELECT tags FROM booru_post_tags_read t WHERE t.booru = bp.booru AND t.post_id = bp.post_id) FROM library_files l
                          JOIN booru_posts bp ON bp.booru = ?5
                            AND (bp.md5 = lower(l.md5) OR bp.sha256 = lower(l.sha256))
                          WHERE l.site = ?1 AND l.service = ?2 AND l.creator_id = ?3

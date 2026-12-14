@@ -286,6 +286,17 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
             "Packing repeat URLs"
         });
         let urls = repack(&mut conn, expand, |done, total| job.progress(done, total))?;
+        job.detail(if expand {
+            "Restoring full tags"
+        } else {
+            "Packing the tag dictionary"
+        });
+        job.progress(0, 0);
+        crate::booru_tag_store::repack(&conn, expand).map_err(|e| {
+            Error::other(format!(
+                "Couldn't prepare the Booru tag data: {e}. The original database was not changed."
+            ))
+        })?;
         job.detail("Reclaiming disk space and checking the copy");
         job.progress(0, 0);
         conn.execute_batch("VACUUM")?;
@@ -360,6 +371,11 @@ mod tests {
             )
             .unwrap();
         }
+        let tags = r#"["creator:例","b","b"]"#;
+        db.conn()
+            .unwrap()
+            .execute("UPDATE booru_posts SET tags=?1", [tags])
+            .unwrap();
         let exact = urls(&db.conn().unwrap(), "booru_posts");
         assert_eq!(export_copy(&db, &packed, false).unwrap().urls, 3);
         assert!(export_copy(&db, &packed, false).is_err());
@@ -368,6 +384,18 @@ mod tests {
         let compact_db = crate::db::Db::open(&packed).unwrap();
         {
             let conn = compact_db.conn().unwrap();
+            assert_eq!(
+                conn.query_row("SELECT tags FROM booru_post_tags_read", [], |r| r
+                    .get::<_, String>(0))
+                    .unwrap(),
+                tags
+            );
+            assert_eq!(
+                conn.query_row("SELECT tags FROM booru_posts", [], |r| r
+                    .get::<_, String>(0))
+                    .unwrap(),
+                "[]"
+            );
             assert_eq!(urls(&conn, "booru_posts_read"), exact);
             let stored: (String,String,String,String) = conn.query_row(
                 "SELECT typeof(url),typeof(file_url),typeof(preview_url),typeof(sample_url) FROM booru_posts",
@@ -385,6 +413,13 @@ mod tests {
         }
         assert_eq!(export_copy(&compact_db, &legacy, true).unwrap().urls, 1);
         let legacy_conn = Connection::open(&legacy).unwrap();
+        assert_eq!(
+            legacy_conn
+                .query_row("SELECT tags FROM booru_posts", [], |r| r
+                    .get::<_, String>(0))
+                .unwrap(),
+            tags
+        );
         assert_eq!(urls(&legacy_conn, "booru_posts"), exact);
         assert_eq!(
             legacy_conn

@@ -2870,7 +2870,7 @@ impl Core {
         let mut st = conn.prepare_cached(
             "SELECT DISTINCT p.booru, p.post_id, p.tags FROM library_files l
              JOIN booru_checks c ON c.md5 = lower(l.md5) AND c.post_id IS NOT NULL
-             JOIN booru_posts p ON p.booru = c.booru AND p.post_id = c.post_id
+             JOIN booru_post_tags_read p ON p.booru = c.booru AND p.post_id = c.post_id
              WHERE l.service = ?1 AND l.creator_id = ?2 AND l.md5 IS NOT NULL",
         )?;
         let mut per: HashMap<Booru, HashMap<String, usize>> = HashMap::new();
@@ -3325,6 +3325,7 @@ pub(crate) fn save_post(conn: &r2d2_sqlite::rusqlite::Connection, p: &BooruPost,
          ON CONFLICT(booru, post_id) DO UPDATE SET
            md5 = COALESCE(excluded.md5, md5), url = excluded.url,
            tags = CASE WHEN excluded.via_hydrus THEN tags ELSE excluded.tags END,
+           tags_ids = CASE WHEN excluded.via_hydrus THEN tags_ids ELSE NULL END,
            sources = CASE WHEN excluded.via_hydrus THEN sources ELSE excluded.sources END,
            file_url = CASE WHEN excluded.via_hydrus THEN file_url ELSE excluded.file_url END,
            width = COALESCE(excluded.width, width), height = COALESCE(excluded.height, height),
@@ -3428,8 +3429,10 @@ pub(crate) fn posts_by_hash(conn: &r2d2_sqlite::rusqlite::Connection, md5: Optio
         return Ok(posts);
     }
     let mut st = conn.prepare_cached(
-        "SELECT booru, post_id, url, tags, sources, file_url, width, height, via_hydrus, hidden, preview_url, sample_url, md5
-         FROM booru_posts_read WHERE (?1 IS NOT NULL AND md5 = ?1) OR (?2 IS NOT NULL AND sha256 = ?2)",
+        "SELECT booru, post_id, url,
+           (SELECT tags FROM booru_post_tags_read t WHERE t.booru = p.booru AND t.post_id = p.post_id),
+           sources, file_url, width, height, via_hydrus, hidden, preview_url, sample_url, md5
+         FROM booru_posts_read p WHERE (?1 IS NOT NULL AND md5 = ?1) OR (?2 IS NOT NULL AND sha256 = ?2)",
     )?;
     let rows = st.query_map(params![md5, sha], |r| {
         Ok((
@@ -3516,7 +3519,8 @@ pub fn booru_card(
         .flatten();
     let indexed: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT url, tags, md5, sha256 FROM booru_posts_read WHERE booru = ?1 AND post_id = ?2",
+            "SELECT url, (SELECT tags FROM booru_post_tags_read t WHERE t.booru = p.booru AND t.post_id = p.post_id),
+                    md5, sha256 FROM booru_posts_read p WHERE booru = ?1 AND post_id = ?2",
             params![b.key(), id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
@@ -5349,12 +5353,20 @@ fn local_tag_suggestions(conn: &crate::db::Conn, prefix: &str, limit: usize) -> 
     // Skip decoding JSON in rows that cannot match a plain ASCII prefix.
     // Retain the exact tag checks, including for escaped or non-ASCII tags.
     let prefilter = p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ').then_some(p.as_str());
-    let mut st = conn.prepare_cached(
+    let packed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM booru_tag_storage)", [], |r| r.get(0),
+    )?;
+    let sql = if packed {
+        "SELECT name, uses FROM booru_tag_names
+         WHERE uses > 0 AND (name LIKE ?1 ESCAPE '\\' OR name LIKE ?2 ESCAPE '\\')
+           AND ?4 IS ?4 ORDER BY uses DESC, name LIMIT ?3"
+    } else {
         "SELECT j.value, COUNT(*) AS n FROM booru_posts, json_each(booru_posts.tags) j
          WHERE (?4 IS NULL OR instr(lower(booru_posts.tags), ?4) > 0 OR instr(booru_posts.tags, char(92) || 'u') > 0)
            AND (j.value LIKE ?1 ESCAPE '\\' OR j.value LIKE ?2 ESCAPE '\\')
-         GROUP BY j.value ORDER BY n DESC LIMIT ?3",
-    )?;
+         GROUP BY j.value ORDER BY n DESC, j.value LIMIT ?3"
+    };
+    let mut st = conn.prepare_cached(sql)?;
     let esc = p.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     let rows = st
         .query_map(params![format!("{esc}%"), format!("%:{esc}%"), limit as i64 * 2, prefilter], |r| {

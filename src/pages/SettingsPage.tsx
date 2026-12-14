@@ -1022,7 +1022,7 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
         </button>
       </div>
       <p className="muted small">
-        Testing only. These save a separate SQLite file and don't replace your database. Use the legacy copy with older
+        Testing only. The compact copy stores Booru URLs and tags more efficiently without replacing your database. Use the legacy copy with older
         StashDDL builds. Database copies include local settings and sign-ins, so keep them private.
       </p>
       {backups.length > 0 && (

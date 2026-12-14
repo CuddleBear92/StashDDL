@@ -280,7 +280,9 @@ and "B" when followed there. "Booru followed" filters to those.
   the same folder on subsequent exports: fixed post-ID ranges keep older
   files stable, and the exporter verifies and reuses unchanged archives.
   "Every booru" references those same files rather than storing a second
-  copy. The activity panel shows the current site and export stage.
+  copy. Shards split further if needed to stay at or below 48 MB, below
+  GitHub's warning threshold. The activity panel shows the current site
+  and export stage.
 - Each archive keeps its own tag dictionary. Recognized MD5 filenames can
   be reconstructed from their original host, directory pattern and
   extension; nonmatching and signed URLs are retained as-is. Downloads'
@@ -303,7 +305,10 @@ copy…** exports a new SQLite file without changing the running database.
 Repeated Booru permalink and media URL prefixes, suffixes and hash
 sharding layouts are stored once; only exact layouts are packed. Signed,
 custom and unrecognized URLs remain plain text. Booru browsing, download
-sharing and pack export read the reconstructed URLs. If a Booru hash is
+sharing and pack export read the reconstructed URLs. The tag dictionary
+keeps the exact order and duplicates while storing each name once.
+Autocomplete uses precomputed counts, and new tags in a compact copy are
+packed as they are saved. If a Booru hash is
 corrected, its old links are expanded before they could use the wrong hash.
 
 Use the copy only with this or a newer build, ideally in a separate
@@ -316,14 +321,6 @@ exporting a fresh copy.
 
 ## Planned
 
-- Tags as ids: `booru_posts.tags` is a JSON list of strings. On a copy of
-  a real database (December 2026): 26,233 booru posts, 689,065 tag uses of
-  25,106 distinct tags, 9.1 MB (about 13 bytes per use). With the cache
-  fill, galleries of millions of posts make that hundreds of MB. Plan: a
-  `tags (id INTEGER PRIMARY KEY, name TEXT UNIQUE)` table and each post's
-  tags as a packed list of ids (varints in a BLOB, 2–3 bytes per use), or a
-  `(post, tag_id)` table if tag searches in SQL are wanted. Readers go
-  through one function, so the change stays in the storage layer.
 - Hydrus hash cache, in the same way: fill a local cache of the hashes
   (SHA-256, and MD5 where Hydrus has it) of the files in the Hydrus clients,
   slowly in the background and off by default, so "Hydrus has it already"

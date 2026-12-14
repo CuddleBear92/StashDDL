@@ -8,6 +8,7 @@ mod booru_check;
 mod booru_fill;
 mod booru_verify;
 mod booru_share;
+mod booru_tag_store;
 mod booru_url_store;
 mod boorus;
 mod filedetails;

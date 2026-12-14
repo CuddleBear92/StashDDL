@@ -32,6 +32,8 @@ const MANIFEST: &str = "manifest.json";
 const MANIFEST_V2: &str = "manifest-v2.json";
 const PACK_V2: u32 = 2;
 const SHARD_ID_SPAN: i64 = 64_000;
+// Stay below GitHub’s 50 MiB large-file warning, with some headroom.
+const MAX_SHARD_BYTES: u64 = 48_000_000;
 type FillCursor = (String, String, Option<String>, Option<i64>);
 /// Where the published packs are.
 pub const BASE_URL: &str =
@@ -286,46 +288,54 @@ fn safe_pack_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
 }
 
-fn write_shard(
+fn write_shards(
     dir: &Path,
     key: &str,
     meta: &PackMeta,
     rows: &[Row],
     previous: &HashMap<String, PackFile>,
-) -> Result<(usize, PackFile)> {
+    max_bytes: u64,
+) -> Result<(usize, Vec<PackFile>)> {
     let (tags, entries) = encode_pack(meta, rows)?;
     let content = content_hash(&entries);
     if let Some(file) = previous.get(&content) {
-        if safe_pack_name(&file.file) {
+        if file.bytes <= max_bytes && safe_pack_name(&file.file) {
             let path = dir.join(&file.file);
             if path.metadata().is_ok_and(|m| m.len() == file.bytes)
                 && sha256_file(&path).is_ok_and(|hash| hash == file.sha256)
             {
-                return Ok((tags, file.clone()));
+                return Ok((tags, vec![file.clone()]));
             }
         }
     }
     let temp = dir.join("stashddl-shard.7z.part");
     write_archive(&temp, entries)?;
     let bytes = std::fs::metadata(&temp)?.len();
-    if bytes >= 100_000_000 {
+    if bytes > max_bytes {
         let _ = std::fs::remove_file(&temp);
-        return Err(Error::other(
-            "a shared cache shard exceeds GitHub's file size limit",
-        ));
+        if rows.len() < 2 {
+            return Err(Error::other(
+                "one Booru post is too large for a shared cache file",
+            ));
+        }
+        let (left, right) = rows.split_at(rows.len() / 2);
+        let (left_tags, mut left_files) = write_shards(dir, key, meta, left, previous, max_bytes)?;
+        let (right_tags, right_files) = write_shards(dir, key, meta, right, previous, max_bytes)?;
+        left_files.extend(right_files);
+        return Ok((left_tags + right_tags, left_files));
     }
     let sha256 = sha256_file(&temp)?;
     let file = format!("v2-{key}-{sha256}.7z");
     std::fs::rename(temp, dir.join(&file))?;
     Ok((
         tags,
-        PackFile {
+        vec![PackFile {
             file,
             bytes,
             sha256,
             posts: rows.len(),
             content: Some(content),
-        },
+        }],
     ))
 }
 
@@ -483,8 +493,9 @@ impl Core {
             let rows = {
                 let conn = self.db.conn()?;
                 let mut st = conn.prepare(
-                    "SELECT booru, post_id, COALESCE(md5, ''), COALESCE(file_url, ''), width, height, tags
-                     FROM booru_posts_read WHERE booru = ?1 AND via_hydrus = 0
+                    "SELECT booru, post_id, COALESCE(md5, ''), COALESCE(file_url, ''), width, height,
+                       (SELECT tags FROM booru_post_tags_read t WHERE t.booru = p.booru AND t.post_id = p.post_id)
+                     FROM booru_posts_read p WHERE booru = ?1 AND via_hydrus = 0
                      ORDER BY CAST(post_id AS INTEGER), post_id",
                 )?;
                 let mapped = st.query_map([key], |r| {
@@ -522,9 +533,10 @@ impl Core {
                 for window in rows.chunk_by(|a, b| bucket(a) == bucket(b)) {
                     for chunk in window.chunks(SHARD_ID_SPAN as usize) {
                         job.detail(format!("Packing {label} · file {}", files.len() + 1));
-                        let (n, file) = write_shard(dir, key, &meta, chunk, &previous)?;
+                        let (n, chunk_files) =
+                            write_shards(dir, key, &meta, chunk, &previous, MAX_SHARD_BYTES)?;
                         tags += n;
-                        files.push(file);
+                        files.extend(chunk_files);
                     }
                 }
                 packs.push(PackInfo {
@@ -577,7 +589,7 @@ impl Core {
                    md5 = COALESCE(md5, excluded.md5),
                    file_url = COALESCE(file_url, excluded.file_url),
                    width = COALESCE(width, excluded.width), height = COALESCE(height, excluded.height),
-                   tags = CASE WHEN tags = '[]' THEN excluded.tags ELSE tags END",
+                   tags = CASE WHEN tags_ids IS NULL AND tags = '[]' THEN excluded.tags ELSE tags END",
             )?;
             let mut known =
                 tx.prepare("SELECT 1 FROM booru_posts WHERE booru = ?1 AND post_id = ?2")?;
@@ -847,25 +859,84 @@ mod tests {
     fn stable_shards_reuse_only_intact_archives() {
         let dir = test_dir("reuse");
         let rows = [row("10", format!("https://files.example/{MD5}.jpg"))];
-        let (_, first) =
-            write_shard(&dir.0, "danbooru", &meta(PACK_V2), &rows, &HashMap::new()).unwrap();
+        let make = |rows: &[Row], previous: &HashMap<_, _>| {
+            write_shards(
+                &dir.0,
+                "danbooru",
+                &meta(PACK_V2),
+                rows,
+                previous,
+                MAX_SHARD_BYTES,
+            )
+            .unwrap()
+            .1
+            .remove(0)
+        };
+        let first = make(&rows, &HashMap::new());
         let previous = HashMap::from([(first.content.clone().unwrap(), first.clone())]);
-        let (_, reused) =
-            write_shard(&dir.0, "danbooru", &meta(PACK_V2), &rows, &previous).unwrap();
+        let reused = make(&rows, &previous);
         assert_eq!(first.file, reused.file);
         let changed = [row("10", format!("https://files.example/{MD5}.png"))];
-        let (_, second) =
-            write_shard(&dir.0, "danbooru", &meta(PACK_V2), &changed, &previous).unwrap();
+        let second = make(&changed, &previous);
         assert_ne!(first.file, second.file);
         std::fs::write(dir.0.join(&first.file), b"not a valid archive").unwrap();
-        let (_, fixed) = write_shard(&dir.0, "danbooru", &meta(PACK_V2), &rows, &previous).unwrap();
+        let fixed = make(&rows, &previous);
+        assert_eq!(fixed.sha256, sha256_file(&dir.0.join(&fixed.file)).unwrap());
         assert_eq!(
-            fixed.sha256,
-            sha256_file(&&dir.0.join(&fixed.file)).unwrap()
-        );
-        assert_eq!(
-            read_pack(&&dir.0.join(&fixed.file)).unwrap().1[0].file_url,
+            read_pack(&dir.0.join(&fixed.file)).unwrap().1[0].file_url,
             rows[0].file_url
+        );
+    }
+
+    #[test]
+    fn large_archive_splits_without_losing_posts() {
+        use sha2::Digest;
+        let dir = test_dir("split");
+        let rows: Vec<_> = (0..8)
+            .map(|i| {
+                let mut row = row(&i.to_string(), format!("https://files.example/{MD5}.jpg"));
+                row.tags = (0..30)
+                    .map(|j| hex::encode(sha2::Sha256::digest(format!("{i}-{j}"))))
+                    .collect();
+                row
+            })
+            .collect();
+        let mut previous = HashMap::new();
+        let full = write_shards(
+            &dir.0,
+            "danbooru",
+            &meta(PACK_V2),
+            &rows,
+            &previous,
+            MAX_SHARD_BYTES,
+        )
+        .unwrap()
+        .1
+        .remove(0);
+        previous.insert(full.content.clone().unwrap(), full.clone());
+        let single = write_shards(
+            &dir.0,
+            "danbooru",
+            &meta(PACK_V2),
+            &rows[..1],
+            &previous,
+            MAX_SHARD_BYTES,
+        )
+        .unwrap()
+        .1
+        .remove(0);
+        let limit = (full.bytes + single.bytes) / 2;
+        let parts = write_shards(&dir.0, "danbooru", &meta(PACK_V2), &rows, &previous, limit)
+            .unwrap()
+            .1;
+        assert!(parts.len() > 1 && parts.iter().all(|f| f.bytes <= limit));
+        let roundtrip = parts
+            .iter()
+            .flat_map(|f| read_pack(&dir.0.join(&f.file)).unwrap().1)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            roundtrip.iter().map(|r| &r.tags).collect::<Vec<_>>(),
+            rows.iter().map(|r| &r.tags).collect::<Vec<_>>()
         );
     }
 }
