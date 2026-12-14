@@ -162,12 +162,17 @@ fn record(conn: &Connection, b: Booru, c: &Candidate, wait: i64, hash: Option<&s
     Ok(())
 }
 
+fn record_deferred(core: &Core, b: Booru, c: &Candidate, delay: i64) -> Result<()> {
+    let conn = core.db.conn()?;
+    record(&conn, b, c, delay, None)
+}
+
 /// The existing variant is never modified. The on-disk create and library
 /// insertion both avoid replacing an existing copy or a provenance row.
 fn keep(core: &Core, b: Booru, c: &Candidate, v: Verified) -> Result<()> {
     let post_id = format!("booru-{}-{}", b.key(), c.post);
     let creator_id = format!("hash-verified-{}", b.key());
-    if core.md5_blocked(&c.md5) || core.hash_blocked_for(&v.sha, &("kemono", "booru", &creator_id)) {
+    if core.md5_blocked(&c.md5) || core.hash_blocked_for(&v.sha, ("kemono", "booru", creator_id.as_str())) {
         return Err(Error::other("The verified file is blacklisted"));
     }
     let path = boorus::booru_file_path(&v.root.to_string_lossy(), &v.sha, &v.ext);
@@ -243,15 +248,15 @@ pub(crate) async fn step(core: &Arc<Core>, boorus: Vec<Booru>) -> Result<bool> {
                     .await.map_err(|e| Error::other(e.to_string()))?;
                 if let Err(e) = result {
                     log::warn!("{} #{}: could not keep the verified copy: {e}", b.key(), c.post);
-                    record(&core.db.conn()?, b, &c, RETRY_SECS, None)?;
+                    record_deferred(core, b, &c, RETRY_SECS)?;
                 } else {
                     log::info!("{} #{}: found a file matching the advertised MD5", b.key(), c.post);
                 }
             }
-            Ok(None) => record(&core.db.conn()?, b, &c, MISMATCH_SECS, None)?,
+            Ok(None) => record_deferred(core, b, &c, MISMATCH_SECS)?,
             Err(e) => {
                 log::info!("{} #{}: verification paused: {e}", b.key(), c.post);
-                record(&core.db.conn()?, b, &c, RETRY_SECS, None)?;
+                record_deferred(core, b, &c, RETRY_SECS)?;
             }
         }
         return Ok(true);
