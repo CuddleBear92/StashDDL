@@ -1271,3 +1271,14 @@ video.kept-version {
 
 button.viewer-drag-file { cursor: grab; touch-action: none; }
 button.viewer-drag-file:active { cursor: grabbing; }
+
+.home-build-list { list-style: none; padding: 0; margin: 0; }
+.home-build {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px; row-gap: 2px; padding: 4px 0;
+}
+.home-build + .home-build { border-top: 1px solid var(--line); }
+.home-build-name { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
+.home-build-name b, .home-build-name button { flex: none; }
+.home-build-state { grid-row: 2; }
+.home-build progress { align-self: center; grid-column: 2; grid-row: 1 / span 2; width: 92px; height: 7px; accent-color: var(--accent); }

@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import stashLogo from "../../docs/images/stashddl-logo.svg";
 import stashWordmark from "../assets/stashddl-wordmark.svg";
 import { AboutDialog } from "../components/AboutDialog";
+import { BuildActivity, useBuildActivity } from "../components/BuildTracker";
 import { SpeedGraph } from "../components/SpeedGraph";
 import { StatusJobs } from "../components/StatusPanel";
 import { api, type ActivityJob, type Progress } from "../lib/api";
@@ -20,7 +21,8 @@ function Metric({ label, value }: { label: string; value?: string | number | nul
   return <div><dt>{label}</dt><dd>{typeof value === "number" ? value.toLocaleString() : value ?? "—"}</dd></div>;
 }
 
-function HomeActivity({ jobs, active, bits }: { jobs?: ActivityJob[]; active: number; bits: boolean }) {
+function HomeActivity({ jobs, active, bits, trackBuilds }: { jobs?: ActivityJob[]; active: number; bits: boolean; trackBuilds: boolean }) {
+  const builds = useBuildActivity(trackBuilds);
   const qc = useQueryClient();
   const running = useQuery({
     queryKey: ACTIVE_KEY,
@@ -93,7 +95,8 @@ function HomeActivity({ jobs, active, bits }: { jobs?: ActivityJob[]; active: nu
         </div>
       )}
       {!!jobs?.length && <StatusJobs jobs={jobs} />}
-      {active === 0 && !jobs?.length && <div className="muted small">{jobs ? "No downloads or background jobs running." : "Activity unavailable."}</div>}
+      <BuildActivity {...builds} />
+      {active === 0 && !jobs?.length && !builds.building.length && <div className="muted small">{jobs ? "No downloads or background jobs running." : "Activity unavailable."}</div>}
     </section>
   );
 }
@@ -172,7 +175,7 @@ export function HomePage() {
         </div>
         {status && <SpeedGraph history={status.net.history} className="home-graph" />}
       </section>
-      <HomeActivity jobs={status?.jobs} active={downloads?.active ?? 0} bits={bits} />
+      <HomeActivity jobs={status?.jobs} active={downloads?.active ?? 0} bits={bits} trackBuilds={settings?.autoCheckUpdates ?? false} />
     </div>
   );
 }
