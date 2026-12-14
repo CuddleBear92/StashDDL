@@ -902,6 +902,20 @@ export function PostPage() {
                 </>
               )}
             </div>
+            {p.tags.length > 0 && (
+              <div className="tags post-source-tags" role="group" aria-label="Source tags">
+                {p.tags.map((t) => (
+                  <Link
+                    key={t}
+                    className="badge tag-link"
+                    title={`${p.creatorName ?? "This creator"}'s posts tagged “${t}”`}
+                    to={`/c/${site}/${service}/${encodeURIComponent(creatorId)}?tag=${encodeURIComponent(t)}`}
+                  >
+                    #{t}
+                  </Link>
+                ))}
+              </div>
+            )}
             {playbackFallback && (
               <p className="muted">
                 The original isn’t available in full.{" "}
@@ -910,7 +924,7 @@ export function PostPage() {
                 </Link>
               </p>
             )}
-            <div className="row gap">
+            <div className="row gap wrap">
               <button
                 className={`btn ${st?.state === "complete" ? "" : "primary"}`}
                 onClick={() => dl.mutate()}
@@ -1172,20 +1186,6 @@ export function PostPage() {
             showVideos={postVideos}
             local={local.data ?? []}
           />
-          {p.tags.length > 0 && (
-            <div className="tags">
-              {p.tags.map((t) => (
-                <Link
-                  key={t}
-                  className="badge tag-link"
-                  title={`${p.creatorName ?? "This creator"}'s posts tagged “${t}”`}
-                  to={`/c/${site}/${service}/${encodeURIComponent(creatorId)}?tag=${encodeURIComponent(t)}`}
-                >
-                  #{t}
-                </Link>
-              ))}
-            </div>
-          )}
           {p.autoTags && <AutoTagRow tags={p.autoTags} files={p.files} />}
         </>
       )}

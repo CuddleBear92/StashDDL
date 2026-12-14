@@ -126,6 +126,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .page { padding: 24px 28px 60px; margin: 0 auto; }
 /* Grids fill the window; a post page stays readable. */
 .post-page { max-width: 1800px; }
+.post-page .post-source-tags { margin-top: 0; }
 .page-head { margin-bottom: 16px; display: flex; flex-direction: column; gap: 10px; }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
 .search { min-width: 280px; flex: 1; max-width: 520px; }
