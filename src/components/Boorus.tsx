@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { type InfiniteData, type UseInfiniteQueryResult, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { ask } from "../lib/ask";
 import {
   api,
@@ -1089,7 +1089,7 @@ export function BooruGallery({
           <span className="spinner" /> Loading {name}…
         </div>
       )}
-      {row.search && <BooruPostGrid site={site} service={service} creatorId={creatorId} creatorName={creatorName} postsKey={postsKey} posts={posts} />}
+      {row.search && <BooruPostGrid site={site} service={service} creatorId={creatorId} creatorName={creatorName} creatorBooru={row.booru} postsKey={postsKey} posts={posts} />}
     </>
   );
 }
@@ -1275,6 +1275,7 @@ export function BooruPostGrid({
   service,
   creatorId,
   creatorName,
+  creatorBooru,
   queue,
   postsKey,
   posts,
@@ -1283,6 +1284,8 @@ export function BooruPostGrid({
   service?: string;
   creatorId?: string;
   creatorName?: string;
+  /** A single-site creator gallery does not need to repeat the active site's icon. */
+  creatorBooru?: BooruKey;
   /** How posts are queued (instead of under the creator above). */
   queue?: (ps: BooruListed[]) => Promise<BooruQueued>;
   postsKey: readonly unknown[];
@@ -1538,6 +1541,11 @@ export function BooruPostGrid({
           const at = viewable.indexOf(p);
           const video = p.fileType?.startsWith("video/") || (!!p.fileUrl && kindFromName(fileName(p.fileUrl)) === "video");
           const localVideoId = video ? p.libraryId ?? undefined : undefined;
+          const sources = filtering
+            ? p.also ?? []
+            : [p, ...(p.also ?? [])]
+              .filter((source, i, all) => source.booru !== creatorBooru && all.findIndex((x) => x.booru === source.booru) === i)
+              .slice(0, 4);
           return (
             <ShareCard
               key={keyOf(p)}
@@ -1593,26 +1601,26 @@ export function BooruPostGrid({
                   )}
                 </span>
               </button>
-              <div className="post-meta small row gap">
-                <button className="link" onClick={() => openUrl(p.url)} title={`Open on ${label(p.booru)}`}>
-                  {p.also?.length ? `${label(p.booru)} ` : ""}#{p.id}
-                </button>
-                {p.width && p.height ? (
-                  <span className="muted">
-                    {p.width}×{p.height}
-                  </span>
-                ) : null}
-                {p.also?.map((x) => (
-                  <button
-                    key={`${x.booru}:${x.id}`}
-                    className="link booru-also"
-                    onClick={() => openUrl(x.url)}
-                    title={`Also on ${label(x.booru)}: #${x.id}`}
-                  >
-                    <img src={booruIcon(x.booru, sites.find((y) => y.key === x.booru)?.host)} alt={label(x.booru)} />
-                  </button>
-                ))}
-                {p.sitePost && (
+              <div className={`post-meta small row gap${filtering ? "" : " booru-creator-meta"}`}>
+                {filtering && (
+                  <>
+                    <button type="button" className="link" onClick={() => void openUrl(p.url)} title={`Open on ${label(p.booru)}`}>
+                      {p.also?.length ? `${label(p.booru)} ` : ""}#{p.id}
+                    </button>
+                    {p.width && p.height ? <span className="muted">{p.width}×{p.height}</span> : null}
+                  </>
+                )}
+                {sources.map((source) => {
+                  const name = label(source.booru);
+                  const title = filtering ? `Also on ${name}: #${source.id}` : `Open on ${name}`;
+                  return (
+                    <button key={`${source.booru}:${source.id}`} type="button" className="link booru-also"
+                      onClick={() => void openUrl(source.url)} title={title} aria-label={title}>
+                      <AccountIcon src={booruIcon(source.booru, sites.find((x) => x.key === source.booru)?.host)} label={name} />
+                    </button>
+                  );
+                })}
+                {filtering && p.sitePost && (
                   <Link
                     to={sitePostPath(p.sitePost)}
                     className="booru-site-post"
@@ -1622,7 +1630,7 @@ export function BooruPostGrid({
                   </Link>
                 )}
                 <span className="booru-card-actions">
-                  {canQueueBooru(p) && (
+                  {filtering && canQueueBooru(p) && (
                     <button
                       className="btn ghost small"
                       onClick={() => download([p])}
@@ -1635,6 +1643,7 @@ export function BooruPostGrid({
                     className="btn ghost small"
                     onClick={() => block.mutate({ p, on: !p.blocked })}
                     title={p.blocked ? "Take off the blacklist" : "Blacklist: never download this file (on any booru)"}
+                    aria-label={p.blocked ? "Take off the blacklist" : "Blacklist this file"}
                   >
                     {p.blocked ? "Unblock" : "⛔"}
                   </button>
@@ -1722,6 +1731,7 @@ function BooruMenu({
   onBlock: (on: boolean) => void;
   onSelect: () => void;
 }) {
+  const navigate = useNavigate();
   useEffect(() => {
     const close = () => onClose();
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -1758,6 +1768,7 @@ function BooruMenu({
         {one && !n ? (one.downloaded ? " (downloaded)" : one.queued ? " (queued)" : "") : ""}
       </button>
       {one && <button onClick={run(() => void openUrl(one.url))}>Open on {label(one.booru)} ↗</button>}
+      {one?.sitePost && <button onClick={run(() => one.sitePost && navigate(sitePostPath(one.sitePost)))}>Open matching mirror post</button>}
       {one && <button onClick={run(() => void navigator.clipboard.writeText(one.url))}>Copy link</button>}
       {one && <button onClick={run(onSelect)}>Select</button>}
       <hr />
