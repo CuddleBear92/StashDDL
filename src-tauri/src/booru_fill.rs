@@ -51,6 +51,42 @@ fn below(b: Booru, search: &str, id: &str) -> Option<String> {
     }
 }
 
+/// Resume from the saved floor, not a page number calculated using a
+/// different limit. Existing ID cursors switch sizes on their next request.
+fn fill_request(b: Booru, search: &str, cursor: Option<&str>) -> (String, Option<String>) {
+    match cursor {
+        Some(c) if c.starts_with("id:") => (below(b, search, &c[3..]).unwrap_or_else(|| search.to_string()), None),
+        Some(c) => (search.to_string(), Some(c.to_string())),
+        None => (search.to_string(), None),
+    }
+}
+
+fn fill_cursor_advances(previous: Option<&str>, next: Option<&str>) -> bool {
+    let id = |c: &str| c.strip_prefix("id:").and_then(|id| id.parse::<i64>().ok());
+    match (previous, next) {
+        (Some(p), Some(n)) => match (id(p), id(n)) {
+            (Some(p), Some(n)) => n < p,
+            _ => p != n,
+        },
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cache_checkpoints_survive_page_size_changes() {
+    let sakuga = Booru::parse("sakugabooru").unwrap();
+    let danbooru = Booru::parse("danbooru").unwrap();
+    let paheal = Booru::parse("paheal").unwrap();
+    assert_eq!(fill_request(sakuga, "landscape", Some("id:900")), ("landscape id:<900".into(), None));
+    assert_eq!(fill_request(danbooru, "", Some("b900")), ("".into(), Some("b900".into())));
+    assert_eq!(fill_request(paheal, "", Some("id:900")), ("id<900".into(), None));
+    assert!(fill_cursor_advances(Some("id:900"), Some("id:899")));
+    assert!(!fill_cursor_advances(Some("id:900"), Some("id:900")));
+    assert!(!fill_cursor_advances(Some("id:900"), Some("id:901")));
+    assert!(fill_cursor_advances(Some("b900"), None));
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FillStatus {
@@ -218,13 +254,17 @@ impl Core {
         };
         let Some((search, cursor, recheck)) = due else { return Ok(false) };
         let acct = self.settings().boorus.account(b);
-        // The cursor: "id:<N>" (the lowest id seen) or the booru's own.
-        let (q, native) = match cursor.as_deref() {
-            Some(c) if c.starts_with("id:") => (below(b, &search, &c[3..]).unwrap_or_else(|| search.clone()), None),
-            Some(c) => (search.clone(), Some(c.to_string())),
-            None => (search.clone(), None),
-        };
+        let (q, native) = fill_request(b, &search, cursor.as_deref());
         let (posts, next) = search_posts(&self.http, b, &acct, &q, native.as_deref()).await?;
+        let lowest = posts.iter().filter_map(|p| p.id.parse::<i64>().ok()).min();
+        let next_cursor = match (below(b, &search, "0"), lowest) {
+            _ if posts.is_empty() => None,
+            (Some(_), Some(id)) => Some(format!("id:{id}")),
+            _ => next,
+        };
+        if !fill_cursor_advances(cursor.as_deref(), next_cursor.as_deref()) {
+            return Err(crate::error::Error::other(format!("{} cache fill did not advance", b.host())));
+        }
         // Commit each fetched page and its resume cursor together. Don't
         // keep one writer transaction open across requests or page gaps.
         let mut conn = self.db.conn()?;
@@ -239,12 +279,6 @@ impl Core {
                 crate::boorus::save_post(&tx, p, None)?;
             }
         }
-        let lowest = posts.iter().filter_map(|p| p.id.parse::<i64>().ok()).min();
-        let next_cursor = match (below(b, &search, "0"), lowest) {
-            _ if posts.is_empty() => None,
-            (Some(_), Some(id)) => Some(format!("id:{id}")),
-            _ => next,
-        };
         // The end: nothing more, or (checking again) posts already cached.
         let end = next_cursor.is_none() || (recheck && known > 0);
         tx.execute(

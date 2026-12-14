@@ -1864,7 +1864,7 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
                 crate::logins::lost(crate::logins::BOORU, b.key());
             }
             let msg = format!(
-                "{} refused the request ({status}): check the account in Settings → Boorus{}",
+                "{} refused the request ({status}): check the account in Settings → Accounts{}",
                 b.host(),
                 // Danbooru's own words (e.g. a wrong API key).
                 serde_json::from_str::<Value>(&body)
@@ -2220,51 +2220,89 @@ fn merge_pages(pages: Vec<Vec<BooruListed>>) -> Vec<BooruListed> {
     }
 }
 
-/// Default API page size; keep it for unverified endpoints and old cursors.
+/// Legacy numbered page size, and the default for unchanged endpoints.
 const PAGE: usize = 60;
-/// Maximum requested on the listing endpoints verified at this size.
-const VERIFIED_LISTING_CAP: usize = 100;
-const LARGE_PAGE_CURSOR: &str = "100:";
 
-/// Numbered pages depend on their size. Plain cursors were issued at 60;
-/// prefix the new ones so existing walks can finish without skipping rows.
-fn numbered_listing_page(key: &str, first: u32, cursor: Option<&str>) -> (u32, usize) {
-    let supports_larger = matches!(key, "sakugabooru" | "safebooruorg");
-    let larger_cursor = cursor.and_then(|c| c.strip_prefix(LARGE_PAGE_CURSOR));
-    let (page, size) = if supports_larger && (cursor.is_none() || larger_cursor.is_some()) {
-        (larger_cursor, VERIFIED_LISTING_CAP)
+fn listing_page_size(key: &str) -> usize {
+    match key {
+        "sakugabooru" | "konachan" | "yandere" => 250,
+        "danbooru" | "atfbooru" => 200,
+        "e621" => 320,
+        "safebooruorg" => 100,
+        _ => PAGE,
+    }
+}
+
+/// Moebooru gives a limit metatag precedence over the URL. Use the
+/// client's size on both fresh and resumed numbered pages.
+fn listing_tags(key: &str, search: &str) -> String {
+    if matches!(key, "sakugabooru" | "konachan" | "yandere") {
+        search.split_whitespace().filter(|tag| {
+            !tag.split_once(':').is_some_and(|(name, _)| name.eq_ignore_ascii_case("limit"))
+        }).collect::<Vec<_>>().join(" ")
     } else {
-        (cursor, PAGE)
-    };
-    (page.and_then(|p| p.parse().ok()).unwrap_or(first), size)
+        search.to_string()
+    }
+}
+
+/// Numbered pages depend on their size. Keep older walks at the size they
+/// started with. The idle cache's ID checkpoints don't carry a page size.
+fn numbered_listing_page(key: &str, first: u32, cursor: Option<&str>) -> (u32, usize) {
+    let current = listing_page_size(key);
+    match cursor {
+        None => (first, current),
+        Some(c) => {
+            if let Some((size, page)) = c.split_once(':') {
+                if let (Ok(size), Ok(page)) = (size.parse::<usize>(), page.parse::<u32>()) {
+                    if size == current || (size == 100 && key == "sakugabooru") {
+                        return (page, size);
+                    }
+                }
+            }
+            (c.parse().unwrap_or(first), PAGE)
+        }
+    }
 }
 
 fn next_numbered_listing_page(page: u32, size: usize, received: usize) -> Option<String> {
-    if received < size {
+    // Sites may silently clamp a large limit. Don't mistake a shorter
+    // nonempty response for the end; one empty request confirms it.
+    if received == 0 || (size <= 100 && received < size) {
         return None;
     }
     let next = page.checked_add(1)?;
-    Some(if size == VERIFIED_LISTING_CAP {
-        format!("{LARGE_PAGE_CURSOR}{next}")
-    } else {
-        next.to_string()
-    })
+    Some(if size == PAGE { next.to_string() } else { format!("{size}:{next}") })
+}
+
+fn next_id_listing_page(lowest: i64, previous: Option<&str>) -> Option<String> {
+    let before = previous.and_then(|c| c.strip_prefix('b')).and_then(|id| id.parse::<i64>().ok());
+    if before.is_some_and(|bound| lowest >= bound) {
+        return None;
+    }
+    Some(format!("b{lowest}"))
 }
 
 #[cfg(test)]
 #[test]
-fn numbered_listing_keeps_legacy_and_larger_walks_separate() {
-    for (key, first) in [("sakugabooru", 1), ("safebooruorg", 0)] {
-        for (initial, expected) in [(None, 100), (Some(first.to_string()), 60)] {
-            let (page, size) = numbered_listing_page(key, first, initial.as_deref());
-            assert_eq!((page, size), (first, expected));
-            let next = next_numbered_listing_page(page, size, size).unwrap();
-            assert_eq!(numbered_listing_page(key, first, Some(&next)), (first + 1, size));
-            assert_eq!(next_numbered_listing_page(page, size, size - 1), None);
-        }
+fn listing_sizes_and_cursors() {
+    for (key, size) in [("sakugabooru", 250), ("konachan", 250), ("yandere", 250),
+        ("danbooru", 200), ("atfbooru", 200), ("e621", 320), ("safebooruorg", 100),
+        ("paheal", 60), ("e926", 60), ("bleachbooru", 60)] {
+        assert_eq!(listing_page_size(key), size);
     }
-    assert_eq!(numbered_listing_page("xbooru", 0, None), (0, 60));
-    assert_eq!(numbered_listing_page("yandere", 1, Some("2")), (2, 60));
+    assert_eq!(listing_tags("konachan", "boats LIMIT:5 id:<900"), "boats id:<900");
+    assert_eq!(listing_tags("xbooru", "boats limit:5"), "boats limit:5");
+    assert_eq!(numbered_listing_page("sakugabooru", 1, None), (1, 250));
+    assert_eq!(numbered_listing_page("sakugabooru", 1, Some("100:2")), (2, 100));
+    assert_eq!(numbered_listing_page("sakugabooru", 1, Some("2")), (2, 60));
+    assert_eq!(numbered_listing_page("safebooruorg", 0, Some("100:4")), (4, 100));
+    assert_eq!(numbered_listing_page("konachan", 1, Some("250:2")), (2, 250));
+    assert_eq!(next_numbered_listing_page(1, 250, 100).as_deref(), Some("250:2"));
+    assert_eq!(next_numbered_listing_page(2, 250, 0), None);
+    assert_eq!(next_numbered_listing_page(2, 100, 99), None);
+    assert_eq!(next_numbered_listing_page(2, 60, 60).as_deref(), Some("3"));
+    assert_eq!(next_id_listing_page(995, Some("b1000")).as_deref(), Some("b995"));
+    assert_eq!(next_id_listing_page(1000, Some("b1000")), None);
 }
 
 /// How long a creator's search and post count are kept before asking again.
@@ -2557,7 +2595,8 @@ pub async fn search_posts(
 ) -> Result<(Vec<BooruPost>, Option<String>)> {
     let base = b.api_base();
     // One post by its id (a pasted post link), where the search can't say it.
-    if let Some(id) = search.trim().strip_prefix("id:").filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_alphanumeric())) {
+    let exact_id = search.trim().strip_prefix("id:").filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_alphanumeric()));
+    if let Some(id) = exact_id {
         match b.family() {
             Family::Sankaku | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01 => {
                 if cursor.is_some() {
@@ -2640,8 +2679,8 @@ pub async fn search_posts(
         let more = html.contains(&format!("/{}\">Next<", n + 1)) || html.contains(&format!("/{}'>Next<", n + 1));
         return Ok((posts.clone(), (more && !posts.is_empty()).then(|| (n + 1).to_string())));
     }
-    let mut q = vec![("tags", search.to_string())];
-    let mut page_size = PAGE;
+    let mut q = vec![("tags", listing_tags(b.key(), search))];
+    let mut page_size = listing_page_size(b.key());
     // Danbooru and e621 page by post id ("b123": before post 123), which
     // goes deep; the others by page number.
     let numbered = match b.family() {
@@ -2677,7 +2716,11 @@ pub async fn search_posts(
     };
     q.push(("limit", page_size.to_string()));
     let v = get(http, b, acct, &url, &q).await?;
-    let list = v.get("posts").or_else(|| v.get("post")).unwrap_or(&v).as_array().cloned().unwrap_or_default();
+    let list = match v.get("posts").or_else(|| v.get("post")).unwrap_or(&v).as_array() {
+        Some(list) => list.as_slice(),
+        None if page_size > 100 => return Err(Error::other(format!("{} returned no JSON posts array", b.host()))),
+        None => &[],
+    };
     let none = HashMap::new();
     let posts: Vec<BooruPost> = list
         .iter()
@@ -2694,8 +2737,13 @@ pub async fn search_posts(
         .collect();
     let next = match numbered {
         Some(n) => next_numbered_listing_page(n, page_size, list.len()),
-        None if list.len() >= page_size => {
-            list.iter().filter_map(id_of).filter_map(|i| i.parse::<i64>().ok()).min().map(|i| format!("b{i}"))
+        None if exact_id.is_none() && (list.len() >= page_size || (page_size > 100 && !list.is_empty())) => {
+            let lowest = list.iter().filter_map(id_of).filter_map(|i| i.parse::<i64>().ok()).min();
+            let next = lowest.and_then(|id| next_id_listing_page(id, cursor));
+            if next.is_none() && page_size > 100 {
+                return Err(Error::other(format!("{} returned a listing that did not advance", b.host())));
+            }
+            next
         }
         None => None,
     };
