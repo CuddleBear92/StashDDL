@@ -391,7 +391,7 @@ fn claim_next(
                  JOIN creator_links l ON l.other_site = m.site AND l.other_id = m.creator_id
                  WHERE l.site = d.site AND l.service = d.service AND l.creator_id = d.creator_id
                    AND m.service = d.service AND m.post_id = d.post_id
-                   AND m.file_key = COALESCE(lower(d.sha256), 'name:' || lower(trim(d.name)))
+                   AND m.file_key IN (COALESCE(lower(d.sha256), 'name:' || lower(trim(d.name))), unhex(lower(d.sha256)))
                    AND m.site IN ({o})))",
             b = quoted(&mut shut.iter().copied()),
             o = list(&mut open.iter().copied())

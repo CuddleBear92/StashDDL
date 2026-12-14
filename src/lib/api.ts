@@ -1820,7 +1820,7 @@ export const api = {
   installUpdate: () => invoke<void>("install_update"),
   backupsList: () => invoke<DbBackup[]>("backups_list"),
   exportDatabaseCopy: (path: string, legacy: boolean) =>
-    invoke<{ bytes: number; urls: number }>("export_database_copy", { path, legacy }),
+    invoke<{ bytes: number; urls: number; mirrorValues: number }>("export_database_copy", { path, legacy }),
   backupNow: () => invoke<DbBackup>("backup_now"),
   backupRestore: (name: string) => invoke<void>("backup_restore", { name }),
   backupsOpenFolder: () => invoke<void>("backups_open_folder"),

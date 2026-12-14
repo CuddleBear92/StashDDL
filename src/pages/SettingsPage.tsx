@@ -964,7 +964,7 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
       return path ? api.exportDatabaseCopy(path, legacy) : null;
     },
     onSuccess: (out) => {
-      if (out) notify(`Database copy saved: ${formatBytes(out.bytes)} · ${out.urls.toLocaleString()} URL references processed`);
+      if (out) notify(`Database copy saved: ${formatBytes(out.bytes)} · ${out.urls.toLocaleString()} Booru URLs and ${out.mirrorValues.toLocaleString()} mirror values processed`);
     },
     onError: (e) => notify(String(e), "err"),
   });
@@ -1022,7 +1022,7 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
         </button>
       </div>
       <p className="muted small">
-        Testing only. The compact copy stores Booru URLs and tags more efficiently without replacing your database. Use the legacy copy with older
+        Testing only. The compact copy packs Booru URLs, tags and mirror lookups without replacing your database. Use the legacy copy with older
         StashDDL builds. Database copies include local settings and sign-ins, so keep them private.
       </p>
       {backups.length > 0 && (

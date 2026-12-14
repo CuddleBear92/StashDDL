@@ -121,12 +121,7 @@ pub fn keys(sha256: Option<&str>, name: &str) -> Vec<String> {
 
 /// Note where the post's site-hosted files are.
 pub fn record(conn: &r2d2_sqlite::rusqlite::Connection, p: &Post) -> Result<()> {
-    let mut st = conn.prepare_cached(
-        "INSERT INTO file_mirrors (file_key, site, service, creator_id, post_id, url, seen_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(file_key, site, service, post_id) DO UPDATE SET
-           url = excluded.url, creator_id = excluded.creator_id, seen_at = excluded.seen_at",
-    )?;
+    let mut st = conn.prepare_cached(crate::mirror_store::RECORD)?;
     let own: Vec<_> = p
         .files
         .iter()
@@ -168,12 +163,7 @@ pub fn mirrors_of(
     sha256: Option<&str>,
     name: &str,
 ) -> Result<Vec<(SiteId, String)>> {
-    let mut st = conn.prepare_cached(
-        "SELECT m.site, m.url FROM file_mirrors m
-         JOIN creator_links l ON l.other_site = m.site AND l.other_id = m.creator_id
-         WHERE l.site = ?1 AND l.service = ?2 AND l.creator_id = ?3
-           AND m.service = ?2 AND m.post_id = ?4 AND m.file_key = ?5 AND m.site != ?1",
-    )?;
+    let mut st = conn.prepare_cached(crate::mirror_store::LOOKUP)?;
     let mut out: Vec<(SiteId, String)> = Vec::new();
     // A file whose hash is known is only taken from a copy with the same
     // hash: one of the same name may be another (smaller) encoding.
@@ -201,7 +191,7 @@ pub fn mirrors_of(
 /// A copy that didn't work (removed, or not the same file after all).
 pub fn forget(conn: &r2d2_sqlite::rusqlite::Connection, url: &str, site: &str, post_id: &str) {
     let _ = conn.execute(
-        "DELETE FROM file_mirrors WHERE url = ?1 AND site = ?2 AND post_id = ?3",
+        crate::mirror_store::FORGET,
         params![url, site, post_id],
     );
 }

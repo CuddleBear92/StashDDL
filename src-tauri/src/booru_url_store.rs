@@ -227,6 +227,7 @@ fn repack(conn: &mut Connection, expand: bool, mut progress: impl FnMut(u64, u64
 pub struct OptimizedCopy {
     pub bytes: u64,
     pub urls: u64,
+    pub mirror_values: usize,
 }
 
 struct TempFile(PathBuf);
@@ -276,7 +277,7 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
         }
         conn.execute("VACUUM INTO ?1", [temp.0.to_string_lossy().as_ref()])?;
     }
-    let urls = {
+    let (urls, mirror_values) = {
         let mut conn = Connection::open(&temp.0)?;
         conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA foreign_keys=ON")?;
         install(&conn)?;
@@ -297,6 +298,12 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
                 "Couldn't prepare the Booru tag data: {e}. The original database was not changed."
             ))
         })?;
+        job.detail(if expand {
+            "Restoring mirror links and hashes"
+        } else {
+            "Packing repeated mirror links and hashes"
+        });
+        let mirror_values = crate::mirror_store::repack(&conn, expand)?;
         job.detail("Reclaiming disk space and checking the copy");
         job.progress(0, 0);
         conn.execute_batch("VACUUM")?;
@@ -306,7 +313,7 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
                 "SQLite reported a problem with the database copy.",
             ));
         }
-        urls
+        (urls, mirror_values)
     };
     let bytes = temp.0.metadata()?.len();
     // A hard link publishes the finished file atomically without clobbering
@@ -323,7 +330,11 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
             return Err(e.into());
         }
     }
-    Ok(OptimizedCopy { bytes, urls })
+    Ok(OptimizedCopy {
+        bytes,
+        urls,
+        mirror_values,
+    })
 }
 
 #[cfg(test)]

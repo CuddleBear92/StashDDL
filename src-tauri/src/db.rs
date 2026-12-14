@@ -320,6 +320,7 @@ impl Db {
         add_column_if_missing(&conn, "blocked_files", "md5")?;
         // Whether the booru's MD5 matched its file once downloaded (1), or not (0).
         add_column_if_missing(&conn, "booru_posts", "md5_ok")?;
+        conn.execute_batch(crate::mirror_store::SCHEMA)?;
         crate::booru_url_store::install(&conn)?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS booru_posts_hash_mismatches ON booru_posts (md5)

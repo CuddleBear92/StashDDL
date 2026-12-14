@@ -43,6 +43,7 @@ mod hydrus_store;
 mod links;
 mod linkscan;
 mod media;
+mod mirror_store;
 mod mirrors;
 mod ondisk;
 #[cfg(windows)]
