@@ -73,3 +73,21 @@ These are fixture results, not a forecast for an existing installation.
 - Add more indexes only for measured query paths. SQLite's
   [WITHOUT ROWID guidance](https://sqlite.org/withoutrowid.html) is useful
   for small composite-key mappings, not a blanket change for wide rows.
+
+### Mirror-post page layout
+
+The v0.2.356 database-copy measurements showed that wide mirror-post
+records can waste substantial space in overflow pages even after
+VACUUM. The opt-in compact copy now rebuilds only the mirror `posts`
+table as an ordinary SQLite table, retaining the same composite primary
+key, columns, indexes and triggers. This permits more JSON bytes to stay
+on each table page at the cost of a separate primary-key index. The
+running database is not migrated. Already-converted copies skip this
+step, and the newer layout uses the same columns for older readers.
+
+On 160,000 synthetic mirror posts, the table plus indexes went from
+566.5 MB to 395.3 MB (30.2% smaller). Warm batches of 12,000 exact post reads
+and 800 creator listings improved from 121 to 66 ms and 112 to 41 ms
+respectively. The service/post-ID lookup batch took 59 ms versus 45 ms
+(about 1.2 microseconds more per lookup). This is a storage-layout fixture,
+not a prediction for an existing library.

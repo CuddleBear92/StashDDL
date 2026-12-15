@@ -222,6 +222,59 @@ fn repack(conn: &mut Connection, expand: bool, mut progress: impl FnMut(u64, u64
     Ok(changed)
 }
 
+/// Rebuild only the unpublished copy. The wide JSON records in an index
+/// B-tree (WITHOUT ROWID) start spilling off 4 KiB pages at roughly 1 KiB.
+/// An ordinary table keeps more inline; the same logical key stays unique.
+fn repack_post_pages(conn: &mut Connection) -> Result<()> {
+    let original: String = conn.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='posts'",
+        [],
+        |row| row.get(0),
+    )?;
+    let Some(definition) = original.strip_suffix(" WITHOUT ROWID") else {
+        return Ok(());
+    };
+    let Some(columns) = definition.strip_prefix("CREATE TABLE posts ") else {
+        return Err(Error::other(
+            "Unrecognized mirror-post table in database copy.",
+        ));
+    };
+
+    let tx = conn.transaction()?;
+    // DROP TABLE must not cascade to another table, even in a custom copy.
+    let referenced: bool = tx.query_row(
+        r#"SELECT EXISTS(SELECT 1 FROM sqlite_schema AS t
+          CROSS JOIN pragma_foreign_key_list(t.name) AS k
+         WHERE t.type='table' AND k."table" = 'posts' COLLATE NOCASE)"#,
+        [],
+        |row| row.get(0),
+    )?;
+    if referenced {
+        return Err(Error::other(
+            "Mirror posts are referenced by another table; layout unchanged.",
+        ));
+    }
+    let definitions = {
+        let mut stmt = tx.prepare(
+            "SELECT sql FROM sqlite_schema WHERE tbl_name='posts'
+             AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type,name",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    tx.execute_batch(&format!(
+        "CREATE TABLE compact_posts_new {columns};
+         INSERT INTO compact_posts_new SELECT * FROM posts;
+         DROP TABLE posts;
+         ALTER TABLE compact_posts_new RENAME TO posts;"
+    ))?;
+    for sql in definitions {
+        tx.execute_batch(&sql)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptimizedCopy {
@@ -304,6 +357,11 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
             "Packing repeated mirror links and hashes"
         });
         let mirror_values = crate::mirror_store::repack(&conn, expand)?;
+        if !expand {
+            job.detail("Repacking mirror post storage");
+            job.progress(0, 0);
+            repack_post_pages(&mut conn)?;
+        }
         job.detail("Reclaiming disk space and checking the copy");
         job.progress(0, 0);
         conn.execute_batch("VACUUM")?;
@@ -341,6 +399,95 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
 mod tests {
     use super::*;
     const MD5: &str = "abcd0000000011111111222222223333";
+
+    #[test]
+    fn mirror_post_repack_keeps_rows_keys_and_schema_behaviour() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE fixture_log (id TEXT);
+             CREATE TRIGGER fixture_post_update AFTER UPDATE ON posts
+               BEGIN INSERT INTO fixture_log VALUES (new.id); END;
+             INSERT INTO posts VALUES ('pawchive','patreon','42','7',NULL,5,1,'{}',20);
+             INSERT INTO posts VALUES ('kemono','patreon','42','7','different copy',1,0,'{}',21);",
+        )
+        .unwrap();
+        let values = |c: &Connection| {
+            let mut stmt = c
+                .prepare("SELECT * FROM posts ORDER BY site, service, creator_id, id")
+                .unwrap();
+            stmt.query_map([], |r| {
+                (0..9)
+                    .map(|i| r.get::<_, Value>(i))
+                    .collect::<std::result::Result<Vec<_>, _>>()
+            })
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap()
+        };
+        let expected = values(&conn);
+        repack_post_pages(&mut conn).unwrap();
+        repack_post_pages(&mut conn).unwrap(); // Already compacted.
+        assert_eq!(expected, values(&conn));
+        assert_eq!(
+            conn.query_row(
+                "SELECT wr FROM pragma_table_list WHERE name='posts'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('posts_by_creator','posts_by_id','fixture_post_update')",
+            [], |r| r.get::<_, i64>(0)
+        ).unwrap(), 3);
+        conn.execute_batch(
+            "INSERT INTO posts VALUES ('pawchive','patreon','42','7',NULL,5,1,'{}',22)
+             ON CONFLICT(site,service,creator_id,id) DO UPDATE SET fetched_at=excluded.fetched_at;",
+        )
+        .unwrap();
+        assert_eq!(
+            conn.query_row("SELECT id FROM fixture_log", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "7"
+        );
+        assert_eq!(
+            conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+    }
+
+    #[test]
+    fn mirror_post_repack_refuses_to_cascade_through_extra_foreign_keys() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE custom_ref (s TEXT,v TEXT,c TEXT,p TEXT,
+               FOREIGN KEY(s,v,c,p) REFERENCES posts(site,service,creator_id,id) ON DELETE CASCADE);
+             INSERT INTO posts VALUES ('pawchive','patreon','42','7',NULL,5,1,'{}',20);
+             INSERT INTO custom_ref VALUES ('pawchive','patreon','42','7');",
+        )
+        .unwrap();
+        assert!(repack_post_pages(&mut conn).is_err());
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM custom_ref", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT wr FROM pragma_table_list WHERE name='posts'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+    }
 
     fn urls(conn: &Connection, table: &str) -> (String, String, String, String) {
         conn.query_row(
@@ -381,6 +528,11 @@ mod tests {
                 [],
             )
             .unwrap();
+            conn.execute(
+                "INSERT INTO posts VALUES ('pawchive','patreon','42','7',NULL,5,1,?1,20)",
+                [r#"{"revisions":[{"id":1}],"content":"例"}"#],
+            )
+            .unwrap();
         }
         let tags = r#"["creator:例","b","b"]"#;
         db.conn()
@@ -391,10 +543,25 @@ mod tests {
         assert_eq!(export_copy(&db, &packed, false).unwrap().urls, 3);
         assert!(export_copy(&db, &packed, false).is_err());
         assert_eq!(urls(&db.conn().unwrap(), "booru_posts"), exact);
+        let post_layout = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT wr FROM pragma_table_list WHERE name='posts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(post_layout(&db.conn().unwrap()), 1);
 
         let compact_db = crate::db::Db::open(&packed).unwrap();
         {
             let conn = compact_db.conn().unwrap();
+            assert_eq!(post_layout(&conn), 0);
+            assert_eq!(
+                conn.query_row("SELECT data FROM posts", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                r#"{"revisions":[{"id":1}],"content":"例"}"#
+            );
             assert_eq!(
                 conn.query_row("SELECT tags FROM booru_post_tags_read", [], |r| r
                     .get::<_, String>(0))
@@ -432,6 +599,12 @@ mod tests {
             tags
         );
         assert_eq!(urls(&legacy_conn, "booru_posts"), exact);
+        assert_eq!(
+            legacy_conn
+                .query_row("SELECT data FROM posts", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            r#"{"revisions":[{"id":1}],"content":"例"}"#
+        );
         assert_eq!(
             legacy_conn
                 .query_row("SELECT value FROM settings WHERE key='fixture'", [], |r| {
