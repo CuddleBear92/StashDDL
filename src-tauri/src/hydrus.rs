@@ -763,7 +763,7 @@ impl Api {
             if e.is_connect() || e.is_timeout() {
                 Error::Unreachable(format!("{} can't be reached at {}", self.name, self.base))
             } else {
-                Error::Http(e)
+                Error::from(e)
             }
         })?;
         let status = resp.status();

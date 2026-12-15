@@ -159,6 +159,7 @@ pub fn run() {
                     "installed"
                 }
             );
+            backup::clean_abandoned(&dirs.data);
             // A backup chosen in Settings → Updates replaces the database.
             if db_optimization::start(app.handle(), &dirs.data)? {
                 return Ok(());

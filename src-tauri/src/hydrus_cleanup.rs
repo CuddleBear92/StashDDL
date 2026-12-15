@@ -35,6 +35,7 @@ struct Candidate {
     sha: String,
     size: i64,
     post_id: String,
+    service: String,
     clients: Vec<String>,
 }
 
@@ -155,6 +156,7 @@ fn candidates(core: &Core) -> Result<Vec<Candidate>> {
             sha,
             size: size.unwrap_or(meta.len() as i64),
             post_id,
+            service,
             clients: targets.into_iter().map(|c| c.id).collect(),
         });
     }
@@ -253,7 +255,7 @@ pub async fn run(core: &Arc<Core>) -> Result<CleanupResult> {
     }
 
     let root = core.download_root();
-    let mut dirs: HashMap<PathBuf, BTreeSet<String>> = HashMap::new();
+    let mut dirs: HashMap<PathBuf, BTreeSet<(String, String)>> = HashMap::new();
     for c in cands {
         let ok = c
             .clients
@@ -294,7 +296,7 @@ pub async fn run(core: &Arc<Core>) -> Result<CleanupResult> {
                 out.files += 1;
                 out.bytes += c.size;
                 if let Some(dir) = Path::new(&c.dest).parent() {
-                    dirs.entry(dir.to_path_buf()).or_default().insert(c.post_id);
+                    dirs.entry(dir.to_path_buf()).or_default().insert((c.service, c.post_id));
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -304,8 +306,19 @@ pub async fn run(core: &Arc<Core>) -> Result<CleanupResult> {
             }
         }
     }
-    for (dir, post_ids) in dirs {
-        out.folders += tidy(&dir, &root, &post_ids);
+    if !dirs.is_empty() {
+        // Read after Hydrus requests and file checks, not from the earlier
+        // candidate snapshot. If the queue cannot be read, keep metadata.
+        let pending = core.db.conn().and_then(|conn| Pending::load(&conn, &root));
+        match pending {
+            Ok(pending) => for (dir, posts) in dirs {
+                if posts.is_disjoint(&pending.posts) {
+                    let post_ids = posts.into_iter().map(|(_, id)| id).collect();
+                    out.folders += tidy(&dir, &root, &post_ids, &pending.folders);
+                }
+            },
+            Err(e) => log::warn!("clean-up: kept post metadata because the queue could not be read: {e}"),
+        }
     }
     if out.files > 0 {
         log::info!(
@@ -341,13 +354,38 @@ fn only_leftovers(dir: &Path, post_ids: &BTreeSet<String>) -> Option<Vec<PathBuf
     Some(files)
 }
 
+#[derive(Default)]
+struct Pending {
+    posts: BTreeSet<(String, String)>,
+    folders: HashSet<PathBuf>,
+}
+
+impl Pending {
+    fn load(conn: &r2d2_sqlite::rusqlite::Connection, root: &Path) -> Result<Self> {
+        let mut pending = Self::default();
+        let mut stmt = conn.prepare("SELECT service, post_id, dest FROM downloads WHERE status != 'done'")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            pending.posts.insert((row.get(0)?, row.get(1)?));
+            let dest: String = row.get(2)?;
+            // A custom path template can put different posts in the same
+            // folder. Keep that folder and any parent containing its queue.
+            let path = Path::new(&dest);
+            for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(root) && *d != root) {
+                pending.folders.insert(dir.to_owned());
+            }
+        }
+        Ok(pending)
+    }
+}
+
 /// Remove `dir` and the folders above it (up to `root`) when only link
 /// files and post metadata are left. Returns folders removed.
-fn tidy(dir: &Path, root: &Path, post_ids: &BTreeSet<String>) -> i64 {
+fn tidy(dir: &Path, root: &Path, post_ids: &BTreeSet<String>, pending: &HashSet<PathBuf>) -> i64 {
     let mut removed = 0;
     let mut d = dir.to_path_buf();
     let mut ids = post_ids.clone();
-    while d.starts_with(root) && d != root {
+    while d.starts_with(root) && d != root && !pending.contains(&d) {
         let Some(files) = only_leftovers(&d, &ids) else {
             break;
         };
@@ -387,19 +425,48 @@ mod tests {
         std::fs::write(creator.join("Name.url"), "x").unwrap();
         let ids: BTreeSet<String> = ["123".to_string()].into();
         // The post folder goes; the creator folder stays (another post is in it).
-        assert_eq!(tidy(&post, &tmp, &ids), 1);
+        assert_eq!(tidy(&post, &tmp, &ids, &HashSet::new()), 1);
         assert!(!post.exists());
         assert!(creator.join("Name.url").exists());
         // Once the other post is gone too, the creator folder goes, but never the root.
         std::fs::remove_file(other.join("keep.png")).unwrap();
-        assert_eq!(tidy(&other, &tmp, &BTreeSet::new()), 2);
+        assert_eq!(tidy(&other, &tmp, &BTreeSet::new(), &HashSet::new()), 2);
         assert!(!creator.exists());
         assert!(tmp.exists());
         // A folder with other files stays.
         let p2 = tmp.join("p2");
         std::fs::create_dir_all(&p2).unwrap();
         std::fs::write(p2.join("notes.txt"), "x").unwrap();
-        assert_eq!(tidy(&p2, &tmp, &BTreeSet::new()), 0);
+        assert_eq!(tidy(&p2, &tmp, &BTreeSet::new(), &HashSet::new()), 0);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn keeps_metadata_until_the_last_queued_file_finishes() {
+        let tmp = std::env::temp_dir().join(format!("stashddl-pending-tidy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let post = tmp.join("creator").join("post");
+        std::fs::create_dir_all(&post).unwrap();
+        std::fs::write(post.join("post.json"), r#"{"password":"fixture"}"#).unwrap();
+        std::fs::write(post.join("123.url"), "fixture link").unwrap();
+        let db = r2d2_sqlite::rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute(
+            "INSERT INTO downloads (site, service, creator_id, creator_name, post_id, url,
+                                    dest, name, created_at, updated_at)
+             VALUES ('cumst', 'patreon', 'creator', 'Creator', '123', 'file', ?1, 'later.mp4', 0, 0)",
+            [post.join("later.mp4").to_string_lossy().as_ref()],
+        ).unwrap();
+        let ids = ["123".to_string()].into();
+        let pending = Pending::load(&db, &tmp).unwrap();
+        assert!(pending.posts.contains(&("patreon".into(), "123".into())));
+        assert_eq!(tidy(&post, &tmp, &ids, &pending.folders), 0);
+        assert!(post.join("post.json").exists());
+        assert!(post.join("123.url").exists());
+        db.execute("UPDATE downloads SET status = 'done'", []).unwrap();
+        let pending = Pending::load(&db, &tmp).unwrap();
+        assert!(pending.posts.is_empty());
+        assert_eq!(tidy(&post, &tmp, &ids, &pending.folders), 2);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

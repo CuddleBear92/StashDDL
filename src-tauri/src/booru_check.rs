@@ -376,16 +376,21 @@ pub(crate) fn close_for_network_pause(app: &tauri::AppHandle<Rt>) -> Result<()> 
     if let Some((_, finished)) = OVERLAY.lock().take() {
         finished.store(true, Ordering::SeqCst);
     }
+    let mut error = None;
     if let Some(view) = app.get_webview(OVERLAY_LABEL) {
-        view.close().map_err(|e| Error::other(e.to_string()))?;
+        if let Err(e) = view.close() {
+            error = Some(e);
+        }
     }
     for (label, window) in app.webview_windows() {
         if label.starts_with("booru-check-") {
-            window.destroy().map_err(|e| Error::other(e.to_string()))?;
+            if let Err(e) = window.destroy() {
+                error = Some(e);
+            }
         }
     }
     let _ = app.emit("booru-check-overlay-closed", ());
-    Ok(())
+    error.map_or(Ok(()), |e| Err(Error::other(e.to_string())))
 }
 
 /// The window's cookies for the booru, as a Cookie header.

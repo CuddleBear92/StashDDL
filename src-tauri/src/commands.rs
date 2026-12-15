@@ -49,20 +49,38 @@ pub async fn set_network_status(
     paused: Option<bool>,
     allow_local_hydrus: Option<bool>,
 ) -> Result<crate::http::NetworkPrefs> {
-    let prefs = core.http.set_network_prefs(paused, allow_local_hydrus)?;
+    let _change = core.http.network_change.lock().await;
+    let wanted = core.http.prepare_network_prefs(paused, allow_local_hydrus);
+    let prefs = core.http.network_prefs();
+    let mut closed = Ok(());
     if prefs.paused {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let handle = app.clone();
-        app.run_on_main_thread(move || {
+        closed = match app.run_on_main_thread(move || {
             let _ = tx.send(crate::booru_check::close_for_network_pause(&handle));
-        }).map_err(|e| crate::error::Error::other(e.to_string()))?;
-        rx.await.map_err(|e| crate::error::Error::other(e.to_string()))??;
+        }) {
+            Ok(()) => rx.await.map_err(|e| crate::error::Error::other(e.to_string())).and_then(|r| r),
+            Err(e) => Err(crate::error::Error::other(e.to_string())),
+        };
         core.http.network.wait_for_idle().await;
         if !prefs.allow_local_hydrus {
             core.http.local_hydrus_network.wait_for_idle().await;
         }
-    } else {
+    }
+    // Save off the IPC thread after the pause has taken effect. Reporting the
+    // session-only pause does not claim it will survive the next restart.
+    let http = core.http.clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || http.persist_network_prefs(wanted))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?;
+    closed?;
+    if let Err(e) = saved {
+        let state = if prefs.paused { "Network stays paused for this session." } else { "Network remains on." };
+        return Err(crate::error::Error::other(format!("Could not save network settings. {state} {e}")));
+    }
+    if !wanted.paused {
         core.dl_wake.notify_one();
+        crate::logins::wake_pending();
     }
     Ok(core.http.network_prefs())
 }

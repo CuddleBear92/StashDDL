@@ -176,7 +176,7 @@ pub(crate) fn repoint(core: &Core, old: &Path, new: &Path) -> Result<()> {
             let rel = &dest[prefix.len()..];
             let moved = new.join(rel);
             // Still in the old place (a conflict): leave it pointing there.
-            if Path::new(&dest).exists() && !moved.exists() {
+            if Path::new(&dest).exists() {
                 continue;
             }
             tx.execute(
@@ -456,6 +456,16 @@ mod tests {
             .query_row("SELECT dest FROM downloads", [], |r| r.get(0))
             .unwrap();
         assert_eq!(dest, moved.join("02 b.mp4").to_string_lossy());
+        drop(conn);
+        // If the original still exists alongside the candidate, the candidate
+        // could be another file. Repointing must leave the old path alone.
+        std::fs::create_dir_all(&post).unwrap();
+        std::fs::write(post.join("01 a.mp4"), b"original").unwrap();
+        db.conn().unwrap().execute("UPDATE library_files SET dest = ?1", params![a]).unwrap();
+        super::repoint(&core, &old, &new).unwrap();
+        let dest: String = db.conn().unwrap()
+            .query_row("SELECT dest FROM library_files", [], |r| r.get(0)).unwrap();
+        assert_eq!(dest, a);
         assert_eq!(core.settings().download_root, new.to_string_lossy());
         assert!(!core
             .update_gate

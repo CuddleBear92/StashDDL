@@ -1862,14 +1862,10 @@ async fn send(http: &crate::http::Http, b: Booru, req: reqwest::RequestBuilder) 
             if matches!(b.family(), Family::Shimmie | Family::Sankaku) {
                 crate::logins::lost(crate::logins::BOORU, b.key());
             }
+            // Server error bodies can echo the URL, including credentials.
             let msg = format!(
-                "{} refused the request ({status}): check the account in Settings → Accounts{}",
-                b.host(),
-                // Danbooru's own words (e.g. a wrong API key).
-                serde_json::from_str::<Value>(&body)
-                    .ok()
-                    .and_then(|v| v.get("message").and_then(Value::as_str).map(|m| format!(" ({m})")))
-                    .unwrap_or_default()
+                "{} refused the request ({status}): check the account in Settings → Accounts",
+                b.host()
             );
             rest(b, Duration::from_secs(60 * 60), &msg);
             // Behind a browser check: the refusal may be the check's
@@ -1881,9 +1877,8 @@ async fn send(http: &crate::http::Http, b: Booru, req: reqwest::RequestBuilder) 
         }
         _ => {
             return Err(Error::other(format!(
-                "{} answered {status}: {}",
-                b.host(),
-                body.chars().take(200).collect::<String>()
+                "{} answered with HTTP {status}",
+                b.host()
             )))
         }
     }
@@ -1911,10 +1906,11 @@ fn html_tag_kinds(html: &str) -> Kinds {
     out
 }
 
-async fn page_tag_kinds(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str) -> Kinds {
+async fn page_tag_kinds(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str) -> Result<Kinds> {
     match get(http, b, acct, url, &[]).await {
-        Ok(Value::String(html)) => html_tag_kinds(&html),
-        _ => HashMap::new(),
+        Ok(Value::String(html)) => Ok(html_tag_kinds(&html)),
+        Err(Error::NetworkPaused) => Err(Error::NetworkPaused),
+        _ => Ok(HashMap::new()),
     }
 }
 
@@ -1965,7 +1961,11 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
             let mut kinds = HashMap::new();
             for chunk in flat.chunks(100) {
                 let q = [("search[name]", chunk.join(",")), ("limit", "320".to_string())];
-                let Ok(t) = get(http, b, acct, &format!("{base}/tags.json"), &q).await else { break };
+                let t = match get(http, b, acct, &format!("{base}/tags.json"), &q).await {
+                    Ok(tags) => tags,
+                    Err(Error::NetworkPaused) => return Err(Error::NetworkPaused),
+                    Err(_) => break,
+                };
                 for x in t.as_array().into_iter().flatten() {
                     if let (Some(n), Some(k)) = (text(x, "name"), int(x, "category")) {
                         kinds.insert(n, k.to_string());
@@ -2000,7 +2000,11 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
                 return Ok(None);
             };
             // The post page has the file and the tags' kinds.
-            Some(full_post(http, b, acct, &found.id).await.ok().flatten().unwrap_or(found))
+            match full_post(http, b, acct, &found.id).await {
+                Ok(post) => post.or(Some(found)),
+                Err(Error::NetworkPaused) => return Err(Error::NetworkPaused),
+                Err(_) => Some(found),
+            }
         }
         // rule34.xyz gives no hashes (and re-encodes its files); booru.org
         // names its files by SHA-1 and has no md5: search.
@@ -2012,7 +2016,7 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
                 return Ok(None);
             };
             // The API leaves out the tags' kinds; the post page has them.
-            let kinds = page_tag_kinds(http, b, acct, &found.url).await;
+            let kinds = page_tag_kinds(http, b, acct, &found.url).await?;
             if kinds.is_empty() {
                 Some(found)
             } else {
@@ -2064,7 +2068,7 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
                 parse_gelbooru(b, &v, &kinds, &fam.tag_types)
             } else {
                 // safebooru.org ignores the names asked for: read the post page.
-                let kinds = page_tag_kinds(http, b, acct, &found.url).await;
+                let kinds = page_tag_kinds(http, b, acct, &found.url).await?;
                 if kinds.is_empty() {
                     Some(found)
                 } else {

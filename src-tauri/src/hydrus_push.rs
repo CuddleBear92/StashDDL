@@ -429,12 +429,6 @@ fn domains_of(configs: &[HydrusClient]) -> Vec<String> {
     out
 }
 
-/// A row's file domains in this client.
-fn row_domains(core: &Core, c: &HydrusClient, row: &Row) -> Vec<String> {
-    let own = creator_tags(core, &row.site, &row.service, &row.creator_id);
-    domains_of(&configs_for(c, &own, &row.site, &row.service))
-}
-
 pub fn creator_tags(core: &Core, site: &str, service: &str, creator_id: &str) -> CreatorTags {
     let Ok(conn) = core.db.conn() else {
         return CreatorTags::default();
@@ -1386,8 +1380,6 @@ struct Session {
     no_app_links: bool,
     /// This Hydrus can't set modified times (too old for the API call).
     no_times: bool,
-    /// This Hydrus can't choose file domains (too old).
-    no_domains: bool,
     /// This Hydrus (or its API key) can't set file relationships.
     no_relationships: bool,
     /// This Hydrus (or its API key) can't manage pages.
@@ -1446,28 +1438,16 @@ async fn show_in_pages(api: &Api, c: &HydrusClient, session: &mut Session, confi
     }
 }
 
-/// Put files Hydrus already has into the client's chosen file domains too
-/// (it ignores ones they're in already).
-async fn into_domains(
-    api: &Api,
-    c: &HydrusClient,
-    session: &mut Session,
-    present: &[String],
-    domains: &[String],
-) {
-    if session.no_domains || domains.is_empty() || present.is_empty() {
-        return;
-    }
-    match api.migrate_files(present, domains).await {
-        Ok(()) => {}
-        Err(Error::Api {
-            status, message, ..
-        }) if status == 404 || status == 400 => {
-            log::info!("hydrus {}: can't choose file domains ({message})", c.name);
-            session.no_domains = true;
-        }
-        Err(e) => log::warn!("hydrus {}: adding files to its file domains: {e}", c.name),
-    }
+/// Confirm placement before allowing a local copy to be cleaned up. Older
+/// clients remain usable with their default domain, but do not silently
+/// substitute it when the user requested a particular service.
+async fn confirm_domains(api: &Api, sha: &str, domains: &[String]) -> Result<()> {
+    api.migrate_files(&[sha.to_owned()], domains).await.map_err(|e| match e {
+        Error::Api { status: 404, .. } => Error::other(
+            "Hydrus cannot confirm the selected file domains. Update Hydrus or clear the file domain selection to use its default.",
+        ),
+        e => e,
+    })
 }
 
 /// Upload a file as a stream (it can be several GB).
@@ -1556,26 +1536,13 @@ async fn send_one(
     // and config in this client, and extra tags.
     let own = creator_tags(core, &row.site, &row.service, &row.creator_id);
     let configs = configs_for(c, &own, &row.site, &row.service);
-    let all_domains = domains_of(&configs);
-    let domains: &[String] = if session.no_domains { &[] } else { &all_domains };
+    let domains = domains_of(&configs);
     let file_name = extra.name.as_deref().unwrap_or(&row.name);
     match known.map(|k| k.state) {
         Some("deleted") | Some("trashed") => return Ok("deleted"),
         Some("present") => {}
         _ => {
-            let r = match import(api, c, path, domains).await {
-                // Too old for file domains: import into its default.
-                Err(Error::Api {
-                    status: 400,
-                    message,
-                    ..
-                }) if !domains.is_empty() => {
-                    log::info!("hydrus {}: can't choose file domains ({message})", c.name);
-                    session.no_domains = true;
-                    import(api, c, path, &[]).await?
-                }
-                r => r?,
-            };
+            let r = import(api, c, path, &domains).await?;
             match r.status {
                 1 | 2 => {}
                 3 => return Ok("deleted"),
@@ -1603,6 +1570,7 @@ async fn send_one(
             show_in_pages(api, c, session, &configs, r.hash.as_deref().unwrap_or(sha)).await;
         }
     }
+    confirm_domains(api, sha, &domains).await?;
     let site = SiteId::parse(&row.site).ok();
     // A booru post's file (queued for a creator, or from Browse): no post
     // of the site's, so no site post, link or app link; its tags and link
@@ -1806,7 +1774,7 @@ async fn send_one(
                     session.no_times = true;
                     break;
                 }
-                Err(e @ (Error::Unreachable(_) | Error::Unauthorized(_))) => return Err(e),
+                Err(e @ (Error::NetworkPaused | Error::Unreachable(_) | Error::Unauthorized(_))) => return Err(e),
                 Err(e) => {
                     log::warn!(
                         "hydrus {}: {}: setting the {domain} time: {e}",
@@ -2096,6 +2064,7 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
                     drop_media_archive(core, row);
                 }
             }
+            Err(e @ Error::NetworkPaused) => return Err(e),
             Err(e @ Error::Unreachable(_)) => {
                 core.hydrus.lost(&c.id, "Stopped answering");
                 return Err(e);
@@ -2139,22 +2108,6 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
     } else {
         api.modified_times(&present).await.unwrap_or_default()
     };
-    // Into each file's domains (they depend on its config).
-    {
-        let mut by_domains: HashMap<Vec<String>, Vec<String>> = HashMap::new();
-        for (row, sha) in &ready {
-            if known.get(sha).is_some_and(|k| k.state == "present") {
-                let list = by_domains.entry(row_domains(core, c, row)).or_default();
-                if !list.contains(sha) {
-                    list.push(sha.clone());
-                }
-            }
-        }
-        for (domains, hashes) in by_domains {
-            into_domains(&api, c, session, &hashes, &domains).await;
-        }
-    }
-
     let mut imported: Vec<String> = Vec::new();
     let mut left = counts(core, &c.id).map(|x| x.0).unwrap_or(0);
     for (row, sha) in &ready {
@@ -2180,6 +2133,7 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
                     imported.push(sha.clone());
                 }
             }
+            Err(e @ Error::NetworkPaused) => return Err(e),
             Err(e @ Error::Unreachable(_)) => {
                 core.hydrus.lost(&c.id, "Stopped answering");
                 return Err(e);
@@ -2510,7 +2464,6 @@ async fn send_archive(
         if !session.no_times && !present.is_empty() {
             times.extend(api.modified_times(&present).await.unwrap_or_default());
         }
-        into_domains(api, c, session, &present, &row_domains(core, c, row)).await;
         known.extend(states.into_iter().map(|s| (s.hash.clone(), s)));
     }
 
@@ -2561,7 +2514,7 @@ async fn send_archive(
                     }
                 }
             }
-            Err(e @ (Error::Unreachable(_) | Error::Unauthorized(_))) => return Err(e),
+            Err(e @ (Error::NetworkPaused | Error::Unreachable(_) | Error::Unauthorized(_))) => return Err(e),
             Err(e) => {
                 log::warn!("hydrus {}: {} in {}: {e}", c.name, m.rel, row.name);
                 failed.push(m.rel.clone());
@@ -3892,6 +3845,9 @@ mod tests {
                                         .to_string(),
                                 )
                             }
+                            "/add_files/migrate_files" if body.contains("invalid-domain") => {
+                                (400, r#"{"error":"unknown file service"}"#.to_string())
+                            }
                             "/add_urls/associate_url" if body.contains("stashddl://") => {
                                 (400, r#"{"error": "unrecognised url"}"#.to_string())
                             }
@@ -4066,8 +4022,8 @@ mod tests {
         let mut session = Session::default();
         while round(&core, &c, &mut session).await.unwrap() {}
         println!(
-            "session: no_app_links {} no_times {} no_domains {}",
-            session.no_app_links, session.no_times, session.no_domains
+            "session: no_app_links {} no_times {}",
+            session.no_app_links, session.no_times
         );
         let sync: Vec<(i64, String, Option<String>)> = {
             let conn = core.db.conn().unwrap();
@@ -4219,6 +4175,21 @@ mod tests {
         assert_eq!(dates.get("kemono.su"), None);
         drop(core);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn domain_rejection_does_not_change_following_requests() {
+        let fake = fake_hydrus(std::path::PathBuf::new(), Vec::new(), Vec::new()).await;
+        let api = Api::new(&HydrusClient { url: fake.url, access_key: "k".into(), ..Default::default() }).unwrap();
+        let sha = "a".repeat(64);
+        assert!(matches!(
+            confirm_domains(&api, &sha, &["invalid-domain".into()]).await,
+            Err(Error::Api { status: 400, .. })
+        ));
+        confirm_domains(&api, &sha, &["valid-domain".into()]).await.unwrap();
+        assert!(fake.log.lock().iter().any(|(path, body)| {
+            path == "/add_files/migrate_files" && body.contains("valid-domain") && !body.contains("invalid-domain")
+        }));
     }
 
     #[tokio::test]

@@ -238,6 +238,50 @@ fn rotate(data: &Path, keep: usize) {
     }
 }
 
+fn scratch_pid(name: &str) -> Option<u32> {
+    let stamp = if let Some(snapshot) = name.strip_prefix(".snapshot-") {
+        snapshot.strip_suffix(".db")?
+    } else {
+        let (archive, stamp) = name.strip_prefix(PREFIX)?.strip_suffix(".part")?.rsplit_once(".7z.")?;
+        if archive.is_empty() {
+            return None;
+        }
+        stamp
+    };
+    let (pid, nonce) = stamp.split_once('-')?;
+    nonce.parse::<usize>().ok()?;
+    pid.parse::<u32>().ok().filter(|pid| *pid != 0)
+}
+
+/// Only recognize our exact scratch names and require evidence that the
+/// owning process is no longer running. A reused PID is left alone.
+pub(crate) fn clean_abandoned(data: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir(data)) else { return };
+    let scratch: Vec<_> = entries.flatten().filter_map(|entry| {
+        let pid = scratch_pid(entry.file_name().to_str()?)?;
+        (pid != std::process::id() && entry.file_type().ok()?.is_file())
+            .then_some((entry.path(), sysinfo::Pid::from_u32(pid)))
+    }).collect();
+    if scratch.is_empty() {
+        return;
+    }
+    let mut processes = sysinfo::System::new();
+    processes.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing(),
+    );
+    // If process enumeration is unavailable, do not clean anything.
+    if processes.process(sysinfo::Pid::from_u32(std::process::id())).is_none() {
+        return;
+    }
+    for (path, pid) in scratch {
+        if processes.process(pid).is_none() {
+            if let Err(e) = std::fs::remove_file(&path) {
+                log::warn!("could not remove abandoned backup scratch file: {e}");
+            }
+        }
+    }
+}
+
 /// Restore `name` at the next start.
 pub fn mark_restore(data: &Path, name: &str) -> Result<()> {
     if version_of(name).is_none() || name.contains(['/', '\\']) || !dir(data).join(name).is_file() {
@@ -262,27 +306,59 @@ pub fn apply_pending(data: &Path) {
     }
 }
 
+/// Never replace the open database or delete its SQLite sidecars.
 fn restore(data: &Path, name: &str) -> Result<()> {
+    if version_of(name).is_none() || name.contains(['/', '\\']) {
+        return Err(Error::other("invalid backup name"));
+    }
     let archive = dir(data).join(name);
-    let tmp = dir(data).join(".restore");
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp)?;
-    sevenz_rust2::decompress_file(&archive, &tmp).map_err(|e| Error::other(e.to_string()))?;
-    let restored = tmp.join(ENTRY);
+    let tmp = tempfile::Builder::new().prefix(".restore-").tempdir_in(data)?;
+    sevenz_rust2::decompress_file(&archive, tmp.path()).map_err(|e| Error::other(e.to_string()))?;
+    let restored = tmp.path().join(ENTRY);
     if !restored.is_file() {
         return Err(Error::other("the backup holds no database"));
     }
+    {
+        let conn = rusqlite::Connection::open_with_flags(
+            &restored, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        crate::db::add_functions(&conn)?;
+        let readout: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        conn.prepare("SELECT key, value FROM settings LIMIT 1")?;
+        if readout != "ok" {
+            return Err(Error::other("the backup database did not pass verification"));
+        }
+    }
     let db = data.join(crate::storage::DB_FILE);
     let before = data.join(format!("{}.before-restore", crate::storage::DB_FILE));
-    let _ = std::fs::remove_file(&before);
-    if db.exists() {
-        std::fs::rename(&db, &before)?;
+    if db.try_exists()? {
+        let old = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        crate::db::add_functions(&old)?;
+        old.busy_timeout(std::time::Duration::from_secs(5))?;
+        let (busy, log, copied): (i64, i64, i64) = old.query_row(
+            "PRAGMA wal_checkpoint(TRUNCATE)", [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if busy != 0 || log != copied {
+            return Err(Error::other("database is still in use"));
+        }
+        drop(old);
+        // A last closed SQLite connection normally removes both sidecars.
+        // Never replace while an active writer or non-empty WAL remains.
+        for ext in ["-wal", "-shm"] {
+            if data.join(format!("{}{ext}", crate::storage::DB_FILE)).try_exists()? {
+                return Err(Error::other(format!("database sidecar {ext} is still in use")));
+            }
+        }
+        let saved = tmp.path().join("previous.db");
+        std::fs::copy(&db, &saved)?;
+        std::fs::File::options().write(true).open(&saved)?.sync_all()?;
+        std::fs::rename(&saved, &before)?;
     }
-    for ext in ["-wal", "-shm"] {
-        let _ = std::fs::remove_file(data.join(format!("{}{ext}", crate::storage::DB_FILE)));
-    }
+    // A failure to publish, including a Windows sharing violation, leaves
+    // the existing database at its original path.
+    std::fs::File::options().write(true).open(&restored)?.sync_all()?;
     std::fs::rename(&restored, &db)?;
-    let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
 }
 
@@ -321,6 +397,23 @@ mod tests {
     }
 
     #[test]
+    fn cleans_only_recognized_scratch_from_dead_processes() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = dir(data.path());
+        std::fs::create_dir(&dir).unwrap();
+        let stale = [".snapshot-999999999-0.db", "stashddl-v0.2.1.7z.999999999-0.part"];
+        let current = format!(".snapshot-{}-0.db", std::process::id());
+        for name in stale.into_iter().chain([current.as_str(), "unrelated.part", "stashddl-v0.2.1.7z"]) {
+            std::fs::write(dir.join(name), "test").unwrap();
+        }
+        clean_abandoned(data.path());
+        assert!(stale.iter().all(|name| !dir.join(name).exists()));
+        assert!(dir.join(current).is_file());
+        assert!(dir.join("unrelated.part").is_file());
+        assert!(dir.join("stashddl-v0.2.1.7z").is_file());
+    }
+
+    #[test]
     fn backup_rotate_and_restore() {
         let data = std::env::temp_dir().join(format!("stashddl-backup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
@@ -344,12 +437,13 @@ mod tests {
 
         db.set_setting("probe", "two").unwrap();
         let name = list(&data)[0].name.clone();
-        mark_restore(&data, &name).unwrap();
         drop(db);
-        apply_pending(&data);
+        restore(&data, &name).unwrap();
         let db = Db::open(&data.join(crate::storage::DB_FILE)).unwrap();
         assert_eq!(db.get_setting("probe").unwrap().as_deref(), Some("one"));
-        assert!(data.join(format!("{}.before-restore", crate::storage::DB_FILE)).exists());
+        let previous = Db::open(&data.join(format!("{}.before-restore", crate::storage::DB_FILE))).unwrap();
+        assert_eq!(previous.get_setting("probe").unwrap().as_deref(), Some("two"));
+        drop(previous);
         assert!(!dir(&data).join(PENDING).exists());
         let _ = std::fs::remove_dir_all(&data);
     }

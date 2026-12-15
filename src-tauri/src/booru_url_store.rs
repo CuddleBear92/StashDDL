@@ -2,7 +2,7 @@
 //! altered. BLOBs are internal dictionary IDs, not URLs; all media-facing
 //! queries use the reading view. Keep custom and signed URLs verbatim.
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use r2d2_sqlite::rusqlite::{params, types::Value, Connection};
 use serde::Serialize;
@@ -304,18 +304,10 @@ pub struct OptimizedCopy {
     pub mirror_values: usize,
 }
 
-struct TempFile(PathBuf);
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 /// The output is a standalone SQLite file. Never replace the live DB or
 /// any existing output (including through an alias or symlink).
 pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Result<OptimizedCopy> {
-    use std::fs::{File, OpenOptions};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::fs::File;
 
     if !path.is_absolute() || path.exists() {
         return Err(Error::other(
@@ -325,18 +317,11 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
     let parent = path
         .parent()
         .ok_or_else(|| Error::other("Choose an output folder."))?;
-    let temp = {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let scratch = parent.join(format!(".stashddl-{}-{stamp}.db.part", std::process::id()));
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&scratch)?;
-        TempFile(scratch)
-    };
+    let temp = tempfile::Builder::new()
+        .prefix(".stashddl-")
+        .suffix(".db.part")
+        .tempfile_in(parent)?
+        .into_temp_path();
     let job = crate::activity::start("booru-export", "Exporting database copy");
     job.detail("Making a consistent copy");
     {
@@ -349,10 +334,10 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
         if fs4::statvfs(parent).is_ok_and(|stat| stat.available_space() < bytes.saturating_mul(3)) {
             return Err(Error::other("Not enough free space to safely build a compact copy (allow up to three database sizes)."));
         }
-        conn.execute("VACUUM INTO ?1", [temp.0.to_string_lossy().as_ref()])?;
+        conn.execute("VACUUM INTO ?1", [temp.to_string_lossy().as_ref()])?;
     }
     let (urls, mirror_values) = {
-        let mut conn = Connection::open(&temp.0)?;
+        let mut conn = Connection::open(&temp)?;
         conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA foreign_keys=ON")?;
         install(&conn)?;
         job.detail(if expand {
@@ -397,21 +382,13 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
         }
         (urls, mirror_values)
     };
-    let bytes = temp.0.metadata()?.len();
-    // A hard link publishes the finished file atomically without clobbering
-    // any path. Filesystems without hard links fall back to create_new.
-    if std::fs::hard_link(&temp.0, path).is_err() {
-        let mut output = OpenOptions::new().write(true).create_new(true).open(path)?;
-        let result = (|| -> std::io::Result<()> {
-            std::io::copy(&mut File::open(&temp.0)?, &mut output)?;
-            output.sync_all()
-        })();
-        drop(output);
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(path);
-            return Err(e.into());
-        }
-    }
+    let file = File::options().write(true).open(&temp)?;
+    let bytes = file.metadata()?.len();
+    file.sync_all()?;
+    drop(file);
+    // Atomic no-overwrite rename where supported, or an atomic hard link.
+    // Never stream into the final name, even on volumes without hard links.
+    temp.persist_noclobber(path).map_err(|e| e.error)?;
     Ok(OptimizedCopy {
         bytes,
         urls,

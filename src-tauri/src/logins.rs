@@ -184,6 +184,7 @@ async fn renew(core: &Arc<Core>, kind: &str, target: &str) -> Result<bool> {
             let _ = core.app.emit("logins-changed", ());
             Ok(true)
         }
+        Err(Error::NetworkPaused) => Err(Error::NetworkPaused),
         Err(e) => {
             let error = e.to_string();
             log::warn!("logging in to {name} again with the saved password failed: {error}");
@@ -198,6 +199,10 @@ async fn renew(core: &Arc<Core>, kind: &str, target: &str) -> Result<bool> {
             Ok(false)
         }
     }
+}
+
+pub(crate) fn wake_pending() {
+    WAKE.notify_one();
 }
 
 /// Renews the logins whose sessions were found to have stopped working.

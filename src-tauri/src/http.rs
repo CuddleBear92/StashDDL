@@ -34,6 +34,7 @@ pub struct Http {
     pub(crate) network: Arc<NetworkGate>,
     pub(crate) local_hydrus_network: Arc<NetworkGate>,
     network_prefs: parking_lot::Mutex<NetworkPrefs>,
+    pub(crate) network_change: tokio::sync::Mutex<()>,
     /// Both clients are rebuilt when the proxy setting changes.
     clients: RwLock<Clients>,
     proxy: RwLock<crate::settings::ProxySettings>,
@@ -115,29 +116,38 @@ impl Http {
         *self.network_prefs.lock()
     }
 
-    pub(crate) fn set_network_prefs(&self, blocked: Option<bool>, allow: Option<bool>) -> Result<NetworkPrefs> {
-        let mut old = self.network_prefs.lock();
+    // Call while holding network_change: restrictive changes take effect
+    // before closing native browser windows or trying to save to SQLite.
+    pub(crate) fn prepare_network_prefs(&self, blocked: Option<bool>, allow: Option<bool>) -> NetworkPrefs {
+        let old = self.network_prefs();
         let prefs = NetworkPrefs {
             paused: blocked.unwrap_or(old.paused),
             allow_local_hydrus: allow.unwrap_or(old.allow_local_hydrus),
         };
-        // Close admission immediately on pause. Never open it again until
-        // the persisted resume has succeeded.
-        if prefs.paused {
-            self.network.set_paused(true);
-        }
-        if prefs.paused && !prefs.allow_local_hydrus {
-            self.local_hydrus_network.set_paused(true);
-        }
-        if let Err(error) = self.db.set_setting(NETWORK_PREFS, &serde_json::to_string(&prefs)?) {
-            self.network.set_paused(old.paused);
-            self.local_hydrus_network.set_paused(old.paused && !old.allow_local_hydrus);
-            return Err(error);
-        }
+        self.apply_network_prefs(NetworkPrefs {
+            paused: old.paused || prefs.paused,
+            allow_local_hydrus: old.allow_local_hydrus && prefs.allow_local_hydrus,
+        });
+        prefs
+    }
+
+    pub(crate) fn persist_network_prefs(&self, prefs: NetworkPrefs) -> Result<NetworkPrefs> {
+        // An unwritable DB may keep the pause session-only, but never grants
+        // a resume or a new local-Hydrus exception that was not saved.
+        self.db.set_setting(NETWORK_PREFS, &serde_json::to_string(&prefs)?)?;
+        self.apply_network_prefs(prefs);
+        Ok(prefs)
+    }
+
+    fn apply_network_prefs(&self, prefs: NetworkPrefs) {
         self.network.set_paused(prefs.paused);
         self.local_hydrus_network.set_paused(prefs.paused && !prefs.allow_local_hydrus);
-        *old = prefs;
-        Ok(prefs)
+        *self.network_prefs.lock() = prefs;
+    }
+
+    #[cfg(test)]
+    fn set_network_prefs(&self, blocked: Option<bool>, allow: Option<bool>) -> Result<NetworkPrefs> {
+        self.persist_network_prefs(self.prepare_network_prefs(blocked, allow))
     }
 
     /// The client for API requests and pages.
@@ -190,6 +200,7 @@ impl Http {
             network: Arc::new(NetworkGate::new(prefs.paused)),
             local_hydrus_network: Arc::new(NetworkGate::new(prefs.paused && !prefs.allow_local_hydrus)),
             network_prefs: parking_lot::Mutex::new(prefs),
+            network_change: Default::default(),
             clients: RwLock::new(clients),
             proxy: RwLock::new(proxy),
             db,
@@ -561,6 +572,30 @@ async fn api_error(site: SiteId, r: Response) -> Error {
 mod network_tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn failed_settings_writes_never_open_network_gates() {
+        let path = std::env::temp_dir().join(format!("stashddl-network-persistence-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path).unwrap();
+        let http = Http::new(db.clone()).unwrap();
+        db.conn().unwrap().execute_batch(
+            "CREATE TRIGGER reject_network_prefs BEFORE INSERT ON settings
+             WHEN NEW.key = 'network_pause.v1' BEGIN SELECT RAISE(FAIL, 'test write error'); END;"
+        ).unwrap();
+        assert!(http.set_network_prefs(Some(true), None).is_err());
+        assert!(http.network_prefs().paused);
+        assert!(http.network.enter().is_err());
+        assert!(http.set_network_prefs(None, Some(true)).is_err());
+        assert!(!http.network_prefs().allow_local_hydrus);
+        assert!(http.local_hydrus_network.enter().is_err());
+        assert!(http.set_network_prefs(Some(false), None).is_err());
+        assert!(http.network_prefs().paused);
+        assert!(http.network.enter().is_err());
+        drop(http);
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[tokio::test]
     async fn pause_cancels_body_blocks_new_requests_and_survives_restart() {

@@ -69,7 +69,7 @@ const PRAGMAS: &str = "
 /// SQL functions the queries use. `dl_source(url, site)`: where a queued
 /// file downloads from: an external host ("mega"), a booru, or the post's
 /// site's own servers (see `sources::source_of`).
-fn add_functions(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+pub(crate) fn add_functions(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;
     c.create_scalar_function(
         "dl_source",

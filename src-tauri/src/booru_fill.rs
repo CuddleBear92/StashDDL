@@ -21,7 +21,7 @@ use serde::Serialize;
 use crate::boorus::{search_posts, Booru, Family};
 use crate::core::Core;
 use crate::db::now;
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// A search listed to its end is checked for new posts after this long.
 const RECHECK_SECS: i64 = 7 * 86400;
@@ -317,6 +317,7 @@ pub fn spawn(core: Arc<Core>) {
                 let wait = match crate::booru_verify::step(&core, settings.active()).await {
                     Ok(true) => Duration::from_secs(5 * 60),
                     Ok(false) => Duration::from_secs(60),
+                    Err(Error::NetworkPaused) => Duration::ZERO,
                     Err(e) => {
                         log::warn!("idle booru verification paused: {e}");
                         ERROR_WAIT
@@ -373,6 +374,7 @@ pub fn spawn(core: Arc<Core>) {
                     }
                     // Everything listed: look again in an hour.
                     Ok(false) => Duration::from_secs(3600),
+                    Err(Error::NetworkPaused) => Duration::ZERO,
                     Err(e) => {
                         log::info!("{}: cache fill paused: {e}", b.host());
                         ERROR_WAIT

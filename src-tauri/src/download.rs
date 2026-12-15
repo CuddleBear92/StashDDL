@@ -319,8 +319,6 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
             let id = job.id;
             let mut job = job;
             let result = run(&core, &mut job, &cancel, &slot).await;
-            core.active.lock().remove(&id);
-            mark_slot(&core, &slot.lock(), false);
             if let Err(e) = finish(&core, &job, result, cancel.load(Ordering::Relaxed)) {
                 log::error!("download {id}: could not record result: {e}");
             }
@@ -332,6 +330,9 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
             if done == Some(true) {
                 crate::fileinfo::file_saved(&core, &job.site, &job.service, &job.creator_id, &job.post_id);
             }
+            // Keep ownership of the .part file and its row through finish().
+            mark_slot(&core, &slot.lock(), false);
+            core.active.lock().remove(&id);
             core.dl_wake.notify_one();
         });
     }
@@ -446,6 +447,10 @@ fn claim_next(
             })?
             .collect::<std::result::Result<_, _>>()?;
         for (id, url, site, service, creator_id, post_id, sha, name, md5) in &rows {
+            // Resume queues the row before its cancelled worker has exited.
+            if core.active.lock().contains_key(id) {
+                continue;
+            }
             let Ok(own) = SiteId::parse(site) else {
                 continue;
             };
@@ -610,7 +615,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
         Ok(()) => blocked_after(core, job.id).map_or(Ok(()), |sha| Err(Error::Blocked(sha))),
         other => other,
     };
-    let conn = core.db.conn()?;
+    let mut conn = core.db.conn()?;
     match result {
         Ok(()) => {
             // Record the real size of the finished file, then add it to the library.
@@ -634,6 +639,10 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 }
             }
             core.record_in_library(job.id)?;
+        }
+        // Paused or removed by the user: the command already set the status.
+        Err(_) if cancelled => {
+            record_partial(&conn, job);
         }
         // Hydrus has the file: it counts as downloaded (played from
         // Hydrus's storage), and its tags, URLs and notes still go out.
@@ -713,10 +722,6 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             );
             core.record_duplicate(job.id, &existing)?;
         }
-        // Paused or removed by the user: the command already set the status.
-        Err(_) if cancelled => {
-            record_partial(&conn, job);
-        }
         Err(Error::NetworkPaused) => {
             record_partial(&conn, job);
             conn.execute(
@@ -731,7 +736,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             let source = job.source();
             let until = core.holds.hold(&source, wait, &message);
             conn.execute(
-                "UPDATE downloads SET status = 'queued', error = ?2, next_attempt_at = ?3, updated_at = ?4 WHERE id = ?1",
+                "UPDATE downloads SET status = 'queued', error = ?2, next_attempt_at = ?3, updated_at = ?4 WHERE id = ?1 AND status = 'active'",
                 params![job.id, format!("{message}; all {} downloads wait until it's over.", crate::sources::label(&source)), until, now()],
             )?;
             let _ = core.app.emit("download-holds", ());
@@ -752,7 +757,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             core.holds
                 .hold_disk(root, crate::sources::space_needed(remaining));
             conn.execute(
-                "UPDATE downloads SET status = 'queued', error = ?2, updated_at = ?3 WHERE id = ?1",
+                "UPDATE downloads SET status = 'queued', error = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'active'",
                 params![
                     job.id,
                     "The download drive is full; downloads start again once there's space.",
@@ -783,7 +788,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 job.id
             );
             conn.execute(
-                "UPDATE downloads SET status = 'queued', error = ?2, via = NULL, next_attempt_at = 0, updated_at = ?3 WHERE id = ?1",
+                "UPDATE downloads SET status = 'queued', error = ?2, via = NULL, next_attempt_at = 0, updated_at = ?3 WHERE id = ?1 AND status = 'active'",
                 params![job.id, format!("{label}'s copy failed ({e}); trying elsewhere."), now()],
             )?;
         }
@@ -816,7 +821,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 let delay = (60 * 2i64.pow((attempts as u32 - 1).min(6))).min(3600); // 1m … 1h
                 conn.execute(
                     "UPDATE downloads SET status = 'queued', error = ?2, attempts = ?3, next_attempt_at = ?4, updated_at = ?5
-                     WHERE id = ?1",
+                     WHERE id = ?1 AND status = 'active'",
                     params![
                         job.id,
                         format!("{e} MEGA files are waited for until they download; trying again automatically."),
@@ -847,23 +852,25 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 };
                 conn.execute(
                     "UPDATE downloads SET status = 'queued', error = ?2, attempts = ?3, next_attempt_at = ?4, updated_at = ?5
-                     WHERE id = ?1",
+                     WHERE id = ?1 AND status = 'active'",
                     params![job.id, format!("{e} Retrying automatically."), attempts, now() + delay, now()],
                 )?;
             } else if (attempts >= MAX_ATTEMPTS && !outage
                 || permanent
                 || attempts >= MAX_OUTAGE_ATTEMPTS)
-                && switch_to_fallback(core, &conn, job, &e)?
+                && switch_to_fallback(core, &mut conn, job, &e)?
             {
                 // The original can't be had: a lower-quality version is queued instead.
             } else if attempts >= MAX_ATTEMPTS && !outage
                 || permanent
                 || attempts >= MAX_OUTAGE_ATTEMPTS
             {
-                conn.execute(
-                    "UPDATE downloads SET status = 'failed', error = ?2, attempts = ?3, updated_at = ?4 WHERE id = ?1",
+                if conn.execute(
+                    "UPDATE downloads SET status = 'failed', error = ?2, attempts = ?3, updated_at = ?4 WHERE id = ?1 AND status = 'active'",
                     params![job.id, e.to_string(), attempts, now()],
-                )?;
+                )? == 0 {
+                    return Ok(());
+                }
                 // Hand this connection back first (queueing takes others).
                 drop(conn);
                 // A booru file is no post of the site's: nothing to report
@@ -935,7 +942,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 let delay = 30 * 2i64.pow(attempts as u32 - 1); // 30s, 1m, 2m, 4m, 8m
                 conn.execute(
                     "UPDATE downloads SET status = 'queued', error = ?2, attempts = ?3, next_attempt_at = ?4, updated_at = ?5
-                     WHERE id = ?1",
+                     WHERE id = ?1 AND status = 'active'",
                     params![job.id, e.to_string(), attempts, now() + delay, now()],
                 )?;
             }
@@ -976,12 +983,13 @@ pub fn lowq_path(dest: &Path, label: &str) -> PathBuf {
 
 /// The original failed for good: queue the next lower-quality version, if
 /// the site offered one. Returns false when there's nothing to fall back to.
-fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Error) -> Result<bool> {
-    let (fallbacks, original_url): (Option<String>, Option<String>) = conn.query_row(
-        "SELECT fallbacks, COALESCE(original_url, url) FROM downloads WHERE id = ?1",
+fn switch_to_fallback(core: &Core, conn: &mut crate::db::Conn, job: &Job, err: &Error) -> Result<bool> {
+    let tx = conn.write_transaction()?;
+    let Some((fallbacks, original_url)): Option<(Option<String>, Option<String>)> = tx.query_row(
+        "SELECT fallbacks, COALESCE(original_url, url) FROM downloads WHERE id = ?1 AND status = 'active'",
         [job.id],
         |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    ).optional()? else { return Ok(false) };
     let mut alts: Vec<crate::sites::Alternate> = fallbacks
         .and_then(|f| serde_json::from_str(&f).ok())
         .unwrap_or_default();
@@ -990,7 +998,7 @@ fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Erro
     }
     let next = alts.remove(0);
     // Work out the original destination (job.dest may already be a fallback).
-    let (orig_dest, prev_label): (String, Option<String>) = conn.query_row(
+    let (orig_dest, prev_label): (String, Option<String>) = tx.query_row(
         "SELECT dest, quality FROM downloads WHERE id = ?1",
         [job.id],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1004,12 +1012,11 @@ fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Erro
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let _ = std::fs::remove_file(part_path(&job.dest));
-    conn.execute(
+    tx.execute(
         "DELETE FROM downloads WHERE dest = ?1 AND id != ?2",
         params![new_dest.to_string_lossy(), job.id],
     )?;
-    conn.execute(
+    tx.execute(
         "UPDATE downloads SET url = ?2, dest = ?3, name = ?4, quality = ?5, original_url = ?6, fallbacks = ?7,
            sha256 = NULL, total_bytes = ?8, done_bytes = 0, attempts = 0, next_attempt_at = 0, status = 'queued',
            error = ?9, updated_at = ?10
@@ -1027,6 +1034,8 @@ fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Erro
             now()
         ],
     )?;
+    tx.commit()?;
+    let _ = std::fs::remove_file(part_path(&job.dest));
     log::info!(
         "download {}: original failed, falling back to {}",
         job.id,
@@ -2537,21 +2546,26 @@ fn cancel_active(core: &Core, id: i64) {
 }
 
 pub fn pause(core: &Core, id: i64) -> Result<()> {
+    // Serialize with fill_slots' claim and worker registration.
+    let dispatch = core.paused_download_sources.lock();
     core.db.conn()?.execute(
         "UPDATE downloads SET status = 'paused', updated_at = ?2 WHERE id = ?1 AND status IN ('queued', 'active')",
         params![id, now()],
     )?;
     cancel_active(core, id);
+    drop(dispatch);
     emit_status(core, id);
     Ok(())
 }
 
 pub fn resume(core: &Core, id: i64) -> Result<()> {
+    let dispatch = core.paused_download_sources.lock();
     core.db.conn()?.execute(
         "UPDATE downloads SET status = 'queued', next_attempt_at = 0, attempts = CASE WHEN status = 'failed' THEN 0 ELSE attempts END,
            updated_at = ?2 WHERE id = ?1 AND status IN ('paused', 'failed')",
         params![id, now()],
     )?;
+    drop(dispatch);
     core.dl_wake.notify_one();
     emit_status(core, id);
     Ok(())
@@ -3148,6 +3162,40 @@ mod library_tests {
         assert!(list(&core, Some("queued"), 10, 0).unwrap().is_empty());
         let start = Instant::now();
         while list(&core, Some("done"), 10, 0).unwrap().len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resumed_download_waits_for_its_previous_worker() {
+        use super::{fill_slots, list, pause, resume};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let port = server().await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-rapid-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(&tmp, &app);
+        core.enqueue_post(&post(port, "resumed", &["resumed"]), "Tester", 0).unwrap();
+        let id = list(&core, Some("queued"), 10, 0).unwrap()[0].id;
+        core.db.conn().unwrap().execute("UPDATE downloads SET status = 'active' WHERE id = ?1", [id]).unwrap();
+        // Model a stalled worker that hasn't yet observed its cancellation.
+        let previous = Arc::new(AtomicBool::new(false));
+        core.active.lock().insert(id, previous.clone());
+        pause(&core, id).unwrap();
+        resume(&core, id).unwrap();
+        assert!(previous.load(Ordering::Relaxed));
+        fill_slots(&core).unwrap();
+        assert_eq!(list(&core, Some("queued"), 10, 0).unwrap().len(), 1);
+        assert!(Arc::ptr_eq(core.active.lock().get(&id).unwrap(), &previous));
+
+        core.active.lock().remove(&id);
+        fill_slots(&core).unwrap();
+        let start = Instant::now();
+        while list(&core, Some("done"), 10, 0).unwrap().is_empty() {
             assert!(start.elapsed() < Duration::from_secs(10));
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

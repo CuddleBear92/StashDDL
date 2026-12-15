@@ -3417,7 +3417,8 @@ impl Core {
     /// `by_user`: deleted by the user (goes to Hydrus's trash too, when
     /// that's on), not a smaller copy cleaned up.
     fn delete_library_file_as(&self, id: i64, by_user: bool) -> Result<String> {
-        let conn = self.db.conn()?;
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
         type Row = (
             String,
             String,
@@ -3428,7 +3429,7 @@ impl Core {
             String,
             Option<String>,
         );
-        let row: Option<Row> = conn
+        let row: Option<Row> = tx
             .query_row(
                 // A lower-quality copy ("[LQ 720p]") is the original's
                 // stand-in: deleting it means not wanting that file. A GIF
@@ -3455,39 +3456,62 @@ impl Core {
         let Some((site, service, creator_id, post_id, url, dest, name, sha)) = row else {
             return Err(Error::NotFound);
         };
-        match std::fs::remove_file(&dest) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(Error::other(format!("could not delete {dest}: {e}"))),
+        let shared: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM library_files WHERE dest = ?1 AND NOT
+               (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5
+                AND (id = ?6 OR url = ?7 OR COALESCE(original_url = ?7, 0))))",
+            params![dest, site, service, creator_id, post_id, id, url],
+            |r| r.get(0),
+        )?;
+        if !shared {
+            match std::fs::remove_file(&dest) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::other(format!("could not delete {dest}: {e}"))),
+            }
         }
         let sha = sha.or_else(|| crate::download::sha_in_path(&url));
-        conn.execute(
+        tx.execute(
             "INSERT OR REPLACE INTO deleted_files
                (site, service, creator_id, post_id, url, name, sha256, deleted_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![site, service, creator_id, post_id, url, name, sha, now()],
         )?;
         // Every copy of it from this post (an LQ stand-in and its original).
-        conn.execute(
+        tx.execute(
             "DELETE FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3
                AND post_id = ?4 AND (id = ?5 OR url = ?6 OR original_url = ?6)",
             params![site, service, creator_id, post_id, id, url],
         )?;
-        conn.execute(
-            "DELETE FROM downloads WHERE dest = ?1
-               OR (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5 AND url = ?6)",
-            params![dest, site, service, creator_id, post_id, url],
+        tx.execute(
+            "DELETE FROM downloads WHERE (dest = ?1 AND NOT ?7)
+               OR (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5
+                   AND (url = ?6 OR dest = ?1))",
+            params![dest, site, service, creator_id, post_id, url, shared],
         )?;
         // The post is complete with one file fewer.
-        conn.execute(
+        tx.execute(
             "UPDATE library_posts SET file_count = MAX(0, file_count - 1)
              WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
             params![site, service, creator_id, post_id],
         )?;
-        if let Some(h) = sha.as_ref().filter(|_| by_user) {
+        let trash = if by_user && !shared {
+            match sha.as_ref() {
+                Some(h) => !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM library_files WHERE sha256 IN (lower(?1), upper(?1)))",
+                    [h], |r| r.get::<_, bool>(0),
+                )?,
+                None => false,
+            }
+        } else {
+            false
+        };
+        tx.commit()?;
+        drop(conn);
+        if let Some(h) = sha.as_ref().filter(|_| trash) {
             self.queue_hydrus_trash(std::slice::from_ref(h));
         }
-        log::info!("deleted {dest} by hand; it won't be downloaded again");
+        log::info!("removed library entry for {dest} (shared file kept: {shared})");
         Ok(name)
     }
 
@@ -8395,6 +8419,45 @@ fn hydrus_relevant(p: &Post) -> (String, Vec<String>, String, i64, i64, usize, O
         p.revisions.len(),
         p.creator_name.clone(),
     )
+}
+
+#[cfg(test)]
+#[test]
+fn deleting_one_library_entry_preserves_another_sites_shared_file() {
+    let tmp = std::env::temp_dir().join(format!("stashddl-shared-delete-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let dest = tmp.join("shared.png");
+    std::fs::write(&dest, b"keep this").unwrap();
+    let app = tauri::test::mock_app();
+    let db = Db::open(&tmp.join("test.db")).unwrap();
+    let http = Arc::new(Http::new(db.clone()).unwrap());
+    let core = Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(&tmp));
+    let conn = db.conn().unwrap();
+    for (site, url) in [("kemono", "one"), ("pawchive", "two")] {
+        conn.execute(
+            "INSERT INTO library_files (site,service,creator_id,post_id,url,dest,name,size,completed_at)
+             VALUES (?1,'patreon','creator','post',?2,?3,'shared.png',9,0)",
+            params![site, url, dest.to_string_lossy()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO downloads (site,service,creator_id,creator_name,post_id,url,dest,name,status,created_at,updated_at)
+             VALUES (?1,'patreon','creator','Creator','post',?2,?3,'shared.png','done',0,0)",
+            params![site, url, if site == "pawchive" { dest.clone() } else { tmp.join("alternate.png") }.to_string_lossy()],
+        ).unwrap();
+    }
+    let id: i64 = conn.query_row("SELECT id FROM library_files WHERE site='kemono'", [], |r| r.get(0)).unwrap();
+    core.delete_library_file(id).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"keep this");
+    for table in ["library_files", "downloads"] {
+        let remaining: String = conn.query_row(&format!("SELECT site FROM {table}"), [], |r| r.get(0)).unwrap();
+        assert_eq!(remaining, "pawchive");
+        let n: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+    drop(conn);
+    drop(core);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[cfg(test)]
