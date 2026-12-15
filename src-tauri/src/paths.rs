@@ -7,6 +7,16 @@ use crate::settings::Settings;
 use crate::sites::{MediaFile, Post};
 
 const MAX_COMPONENT: usize = 150;
+// Leave space below the common 255-byte filesystem limit for suffixes (.part).
+const MAX_COMPONENT_BYTES: usize = 240;
+
+fn truncate_bytes(value: &mut String, bytes: usize) {
+    let mut end = bytes.min(value.len());
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value.truncate(end);
+}
 
 /// Make a string safe as a single path component on Windows, macOS and Linux.
 pub fn sanitize(input: &str) -> String {
@@ -22,6 +32,7 @@ pub fn sanitize(input: &str) -> String {
     if out.chars().count() > MAX_COMPONENT {
         out = out.chars().take(MAX_COMPONENT).collect();
     }
+    truncate_bytes(&mut out, MAX_COMPONENT_BYTES - 1); // reserve the leading underscore for device names
     let out = out.trim().trim_end_matches(['.', ' ']).to_string();
     let upper = out.split('.').next().unwrap_or("").to_ascii_uppercase();
     let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
@@ -194,7 +205,9 @@ pub fn file_name(
 ) -> String {
     let (date, _, _) = date_parts(post.published);
     let (stem, ext) = match file.name.rsplit_once('.') {
-        Some((st, ex)) if !st.is_empty() && ex.len() <= 8 => (st.to_string(), ex.to_string()),
+        Some((st, ex)) if !st.is_empty()
+            && (1..=8).contains(&ex.len()) && ex.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+            (st.to_string(), ex.to_string()),
         _ => (file.name.clone(), String::new()),
     };
     let width = count.to_string().len().max(2);
@@ -216,12 +229,20 @@ pub fn file_name(
     if name.trim_matches(['_', ' ', '.']).is_empty() {
         name = sanitize(&file.name);
     }
-    if !ext.is_empty()
-        && !name
-            .to_ascii_lowercase()
-            .ends_with(&format!(".{}", ext.to_ascii_lowercase()))
-    {
-        name = format!("{name}.{ext}");
+    if !ext.is_empty() {
+        let suffix = format!(".{ext}");
+        if name.to_ascii_lowercase().ends_with(&suffix.to_ascii_lowercase()) {
+            name.truncate(name.len() - suffix.len());
+        }
+        truncate_bytes(&mut name, MAX_COMPONENT_BYTES - suffix.len());
+        name = name.trim_end_matches(['.', ' ']).to_owned();
+        if name.is_empty() {
+            name.push('_');
+        }
+        name.push_str(&suffix);
+    } else {
+        truncate_bytes(&mut name, MAX_COMPONENT_BYTES);
+        name = name.trim_end_matches(['.', ' ']).to_owned();
     }
     name
 }
@@ -268,6 +289,7 @@ pub(crate) mod tests {
         assert_eq!(sanitize("CON"), "_CON");
         assert_eq!(sanitize("  trailing.  "), "trailing");
         assert_eq!(sanitize(""), "_");
+        assert!(sanitize(&"あ".repeat(200)).len() <= MAX_COMPONENT_BYTES);
     }
 
     #[test]
@@ -297,6 +319,14 @@ pub(crate) mod tests {
             duration_ms: None,
         };
         assert_eq!(file_name(&s, &post(), &f, 0, 3), "01 image.PNG");
+        let mut unusual = f.clone();
+        unusual.name = format!("{}.PNG", "あ".repeat(200));
+        let name = file_name(&s, &post(), &unusual, 0, 3);
+        assert!(name.len() <= MAX_COMPONENT_BYTES && name.ends_with(".PNG"));
+        unusual.name = "image.jpg?x".into();
+        assert!(!file_name(&s, &post(), &unusual, 0, 3).contains('?'));
+        unusual.name = "image.jp/g".into();
+        assert!(!file_name(&s, &post(), &unusual, 0, 3).contains('/'));
         let s2 = Settings {
             file_template: "{hash}".into(),
             ..s

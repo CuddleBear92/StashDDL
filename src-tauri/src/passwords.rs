@@ -153,11 +153,21 @@ fn split_labeled(line: &str, labels: &[String]) -> Vec<String> {
         if i < segs.len() - 1 {
             // Strip the next value's label off the end.
             let lower = v.to_lowercase();
-            if let Some(l) = labels
-                .iter()
-                .find(|l| lower.ends_with(l.as_str()) && lower.len() > l.len())
-            {
-                v.truncate(v.len() - l.len());
+            let boundary = labels.iter().find_map(|label| {
+                if !lower.ends_with(label) || lower.len() <= label.len() {
+                    return None;
+                }
+                let mut lowered_bytes = 0;
+                for (i, c) in v.char_indices().rev() {
+                    lowered_bytes += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+                    if lowered_bytes >= label.len() {
+                        return (lowered_bytes == label.len()).then_some(i);
+                    }
+                }
+                None
+            });
+            if let Some(i) = boundary {
+                v.truncate(i);
             } else if let Some(m) = TAIL_WORD.find(&v) {
                 if m.start() > 0 {
                     v.truncate(m.start());
@@ -298,6 +308,14 @@ mod tests {
             vec!["0427"]
         );
         assert!(find(None, "Password for this month will be sent on 0427", &[]).is_empty());
+    }
+
+    #[test]
+    fn labels_with_case_expansion_do_not_split_the_previous_password() {
+        assert_eq!(
+            split_labeled("Set: caféİmage: secret", &["i\u{307}mage".into()]),
+            ["café", "secret"]
+        );
     }
 
     #[test]

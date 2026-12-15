@@ -52,6 +52,7 @@ mod ondisk;
 mod outbound_drag;
 mod passwords;
 mod paths;
+mod safe_open;
 mod proxy;
 mod relayout;
 mod reports;

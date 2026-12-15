@@ -781,7 +781,7 @@ impl Core {
         }
         let text = |v: &serde_json::Value, i: usize| v.get(i).and_then(|x| x.as_str()).unwrap_or("").to_string();
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.write_transaction()?;
         let mut added = 0;
         let mut read = 0;
         {

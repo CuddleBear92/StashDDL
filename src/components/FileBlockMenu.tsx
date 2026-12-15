@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, type MediaFile, type SiteId } from "../lib/api";
 import { ask } from "../lib/ask";
 import { notify } from "./Toasts";
@@ -13,11 +14,12 @@ export interface FileBlockMenuState {
   blocked: boolean;
   /** The file is downloaded: blocking deletes it from disk too. */
   localId?: number;
+  localPath?: string;
   sha256?: string | null;
   downloadUrls?: string[];
 }
 
-/** Right-click menu for a file of a post that isn't downloaded. */
+/** Right-click menu for a post attachment. */
 export function FileBlockMenu({
   at,
   post,
@@ -82,6 +84,12 @@ export function FileBlockMenu({
         <button onClick={() => { onClose(); onDownload(urls); }}>
           {multi ? `Download ${urls.length} selected files` : "Download this file"}
         </button>
+      )}
+      {!multi && at.localPath && (
+        <button onClick={() => {
+          onClose();
+          revealItemInDir(at.localPath!).catch((e) => notify(String(e), "err"));
+        }}>Show in folder</button>
       )}
       {!multi && (at.blocked ? (
         <button

@@ -2,6 +2,7 @@
 //! sync scheduler share.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -2221,9 +2222,7 @@ impl Core {
             if let Some(m) = map.as_object_mut() {
                 m.insert(name.clone(), password.into());
             }
-            let tmp = path.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&v)?)?;
-            std::fs::rename(&tmp, &path)?;
+            write_post_metadata(&path, &v)?;
             break;
         }
         Ok(())
@@ -4412,7 +4411,7 @@ impl Core {
             }
         }
         if changed {
-            std::fs::write(&path, serde_json::to_vec_pretty(&meta)?)?;
+            write_post_metadata(&path, &meta)?;
         }
         Ok(())
     }
@@ -4485,7 +4484,7 @@ impl Core {
             }).collect::<Vec<_>>(),
             "savedBy": concat!("StashDDL ", env!("CARGO_PKG_VERSION")),
         });
-        std::fs::write(path, serde_json::to_vec_pretty(&meta)?)?;
+        write_post_metadata(path, &meta)?;
         Ok(())
     }
 
@@ -8288,6 +8287,38 @@ mod favorites_tests {
         assert_eq!((paw.creators, paw.posts, paw.logged_in), (3, 0, false));
         let _ = std::fs::remove_dir_all(&tmp);
     }
+}
+
+fn write_post_metadata(path: &std::path::Path, value: &serde_json::Value) -> Result<()> {
+    let parent = path.parent().ok_or_else(|| Error::other("Post metadata needs a folder"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(&mut temp, value)?;
+    temp.flush()?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn concurrent_metadata_writes_only_publish_complete_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("post.json");
+    write_post_metadata(&path, &serde_json::json!({"values": vec![0; 1024]})).unwrap();
+    std::thread::scope(|tasks| {
+        for i in 1..=2 {
+            let path = &path;
+            tasks.spawn(move || {
+                for _ in 0..5 {
+                    write_post_metadata(path, &serde_json::json!({"values": vec![i; 1024]})).unwrap();
+                }
+            });
+        }
+        for _ in 0..20 {
+            let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(data["values"].as_array().unwrap().len(), 1024);
+        }
+    });
 }
 
 /// Passwords saved in the post.json (or `{post_id}.json`) beside a downloaded file.

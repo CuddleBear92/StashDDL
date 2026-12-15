@@ -824,7 +824,8 @@ mod gate_tests {
             Settings::default(),
             crate::storage::Dirs::for_test(&tmp),
         ));
-        let paused = crate::relocate::hold_queue(&core).await.unwrap();
+        let held = crate::relocate::hold_queue(&core).await.unwrap();
+        assert!(crate::relocate::hold_queue(&core).await.is_err());
         core.update_gate.force.store(true, Ordering::SeqCst);
         let handle = app.handle().clone();
         let core2 = core.clone();
@@ -832,7 +833,7 @@ mod gate_tests {
         tokio::time::sleep(Duration::from_millis(1600)).await;
         assert!(!wait.is_finished(), "the update didn't wait for the move");
         let start = Instant::now();
-        crate::relocate::release_queue(&core, &paused);
+        drop(held);
         wait.await.unwrap().unwrap();
         assert!(start.elapsed() < Duration::from_secs(3));
         let _ = std::fs::remove_dir_all(&tmp);

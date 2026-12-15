@@ -609,6 +609,7 @@ export function PostPage() {
       files: g.sources,
       blocked: !g.local && isDeleted(g),
       localId: g.local?.id,
+      localPath: g.local?.dest,
       sha256: g.local?.sha256,
       downloadUrls,
     });

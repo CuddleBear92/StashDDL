@@ -691,7 +691,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         </button>
         {pageNote?.key === galleryKey && <span className="muted" role="status">{pageNote.text}</span>}
         {actions?.(index)}
-        {f.localId != null && <button onClick={() => api.openLocalFile(f.localId!)}>Open</button>}
+        {f.localId != null && <button onClick={() => api.openLocalFile(f.localId!).catch((e) => notify(String(e), "err"))}>Open</button>}
         <ShareDrag key={`${f.localId ?? ""}:${f.name}`} items={[{
           id: f.hydrusOnly || f.unreachable ? null : f.localId,
           size: f.details?.file.local?.size,

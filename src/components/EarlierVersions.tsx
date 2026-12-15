@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, externalHost, type LocalFile, type Revision, type SiteId } from "../lib/api";
 import { formatBytes, formatDate } from "../lib/media";
 import { sanitizePostHtml } from "../lib/sanitize";
@@ -95,7 +95,7 @@ export function EarlierVersions({
                     return (
                       <li key={f.url}>
                         {l ? (
-                          <button className="link-btn" onClick={() => api.openLocalFile(l.id)} title={l.dest}>
+                          <button className="link-btn" onClick={() => api.openLocalFile(l.id).catch((e) => notify(String(e), "err"))} title={l.dest}>
                             {f.name}
                           </button>
                         ) : (
@@ -104,6 +104,7 @@ export function EarlierVersions({
                         {f.size != null && <span className="muted"> · {formatBytes(f.size)}</span>}
                         {host && <span className="muted"> · {host}</span>}
                         {l && <span className="badge ok"> on disk</span>}
+                        {l?.dest && <button className="link-btn small" onClick={() => revealItemInDir(l.dest).catch((e) => notify(String(e), "err"))}>Show in folder</button>}
                       </li>
                     );
                   })}

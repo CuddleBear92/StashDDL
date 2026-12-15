@@ -25,7 +25,7 @@ use r2d2_sqlite::rusqlite::{params, OptionalExtension};
 use crate::core::Core;
 use crate::error::{Error, Result};
 use crate::paths;
-use crate::relocate::{emit, hold_queue, move_tree, release_queue, MoveProgress};
+use crate::relocate::{emit, hold_queue, move_tree, MoveProgress};
 use crate::settings::Settings;
 use crate::sites::{Post, SiteId};
 
@@ -113,8 +113,8 @@ pub async fn relayout_with(core: Arc<Core>, new: Pattern, again: bool) -> Result
     let mut new_s = old_s.clone();
     new.apply(&mut new_s);
 
+    let held = hold_queue(&core).await?;
     core.db.set_setting(PENDING, &new.to_json())?;
-    let paused = hold_queue(&core).await?;
     let result = {
         let core2 = core.clone();
         tauri::async_runtime::spawn_blocking(move || rearrange(&core2, &old_s, &new_s))
@@ -129,7 +129,7 @@ pub async fn relayout_with(core: Arc<Core>, new: Pattern, again: bool) -> Result
     if saved.is_ok() {
         let _ = core.db.set_setting(PENDING, "");
     }
-    release_queue(&core, &paused);
+    drop(held);
     let mut p = result.unwrap_or_else(|e| MoveProgress {
         error: Some(e.to_string()),
         ..Default::default()

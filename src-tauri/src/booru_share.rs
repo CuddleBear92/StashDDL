@@ -15,8 +15,10 @@
 //! Import remains additive: existing values and local cursors win.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::io::{Read, Write};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use r2d2_sqlite::rusqlite::{params, OptionalExtension};
@@ -420,9 +422,87 @@ fn import_fill(conn: &r2d2_sqlite::rusqlite::Connection, cursors: &[FillCursor])
          VALUES (?1, ?2, ?3, ?4, 0, ?5)",
     )?;
     for (b, s, c, d) in cursors {
-        fill.execute(params![b, s, c, d, now()])?;
+        if Booru::parse(b).is_some() {
+            fill.execute(params![b, s, c, d, now()])?;
+        }
     }
     Ok(())
+}
+
+struct ImportResult {
+    added: usize,
+    complete: bool,
+}
+
+fn import_pack(
+    db: &crate::db::Db,
+    path: &Path,
+    installed: Option<(&str, &str)>,
+) -> Result<ImportResult> {
+    let (meta, rows) = read_pack(path)?;
+    let mut conn = db.conn()?;
+    let tx = conn.write_transaction()?;
+    let mut complete = meta.booru.as_deref().is_none_or(|b| Booru::parse(b).is_some());
+    let mut added = 0;
+    {
+        let mut ins = tx.prepare(
+            "INSERT INTO booru_posts (booru, post_id, md5, url, tags, sources, file_url, width, height, via_hydrus, fetched_at)
+             VALUES (?1, ?2, NULLIF(?3, ''), ?4, ?5, '[]', NULLIF(?6, ''), ?7, ?8, 0, ?9)
+             ON CONFLICT(booru, post_id) DO UPDATE SET
+               md5 = COALESCE(md5, excluded.md5),
+               file_url = COALESCE(file_url, excluded.file_url),
+               width = COALESCE(width, excluded.width), height = COALESCE(height, excluded.height),
+               tags = CASE WHEN tags_ids IS NULL AND tags = '[]' THEN excluded.tags ELSE tags END",
+        )?;
+        let mut known =
+            tx.prepare("SELECT 1 FROM booru_posts WHERE booru = ?1 AND post_id = ?2")?;
+        for r in &rows {
+            let Some(b) = Booru::parse(&r.booru) else {
+                complete = false;
+                continue;
+            };
+            if !known.exists(params![r.booru, r.id])? {
+                added += 1;
+            }
+            ins.execute(params![
+                r.booru,
+                r.id,
+                r.md5.to_ascii_lowercase(),
+                b.post_url(&r.id),
+                serde_json::to_string(&r.tags)?,
+                r.file_url,
+                r.width,
+                r.height,
+                if meta.exported == 0 {
+                    now()
+                } else {
+                    meta.exported
+                },
+            ])?;
+        }
+        // The exporter's fill progress, where there's none here.
+        import_fill(&tx, &meta.fill)?;
+    }
+    // Known rows can still help older clients, but only a complete pack is
+    // installed. Keep this marker in the same commit as the cache writes.
+    if let Some((key, sha)) = installed.filter(|_| complete) {
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, sha],
+        )?;
+    }
+    tx.commit()?;
+    Ok(ImportResult { added, complete })
+}
+
+fn stage_pack(data_dir: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+    let mut file = tempfile::Builder::new()
+        .prefix(".booru-cache-download-")
+        .suffix(".7z")
+        .tempfile_in(data_dir)?;
+    file.write_all(bytes)?;
+    Ok(file)
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -577,50 +657,7 @@ impl Core {
 
     /// Add a pack file's posts to the cache; returns the posts added.
     pub fn import_booru_pack(&self, path: &Path) -> Result<usize> {
-        let (meta, rows) = read_pack(path)?;
-        let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
-        let mut added = 0;
-        {
-            let mut ins = tx.prepare(
-                "INSERT INTO booru_posts (booru, post_id, md5, url, tags, sources, file_url, width, height, via_hydrus, fetched_at)
-                 VALUES (?1, ?2, NULLIF(?3, ''), ?4, ?5, '[]', NULLIF(?6, ''), ?7, ?8, 0, ?9)
-                 ON CONFLICT(booru, post_id) DO UPDATE SET
-                   md5 = COALESCE(md5, excluded.md5),
-                   file_url = COALESCE(file_url, excluded.file_url),
-                   width = COALESCE(width, excluded.width), height = COALESCE(height, excluded.height),
-                   tags = CASE WHEN tags_ids IS NULL AND tags = '[]' THEN excluded.tags ELSE tags END",
-            )?;
-            let mut known =
-                tx.prepare("SELECT 1 FROM booru_posts WHERE booru = ?1 AND post_id = ?2")?;
-            for r in &rows {
-                let Some(b) = Booru::parse(&r.booru) else {
-                    continue;
-                };
-                if !known.exists(params![r.booru, r.id])? {
-                    added += 1;
-                }
-                ins.execute(params![
-                    r.booru,
-                    r.id,
-                    r.md5.to_ascii_lowercase(),
-                    b.post_url(&r.id),
-                    serde_json::to_string(&r.tags)?,
-                    r.file_url,
-                    r.width,
-                    r.height,
-                    if meta.exported == 0 {
-                        now()
-                    } else {
-                        meta.exported
-                    },
-                ])?;
-            }
-            // The exporter's fill progress, where there's none here.
-            import_fill(&tx, &meta.fill)?;
-        }
-        tx.commit()?;
-        Ok(added)
+        Ok(import_pack(&self.db, path, None)?.added)
     }
 
     /// The published manifest, what's imported here, and the local cache.
@@ -693,9 +730,8 @@ impl Core {
             .iter()
             .find(|p| p.booru == booru)
             .ok_or_else(|| Error::other("that pack isn't published"))?;
-        let tmp: PathBuf = self.dirs.data.join("booru-cache-download");
-        std::fs::create_dir_all(&tmp)?;
         let mut added = 0;
+        let mut complete = true;
         for f in &pack.files {
             let key = format!("booru_pack:{}", f.file);
             if self.db.get_setting(&key)?.as_deref() == Some(f.sha256.as_str()) {
@@ -706,32 +742,32 @@ impl Core {
             }
             let req = self.http.client().get(format!("{BASE_URL}{}", f.file));
             let bytes = self.http.send(req).await?.error_for_status()?.bytes().await?;
-            let path = tmp.join(&f.file);
             let file = f.clone();
             let core = self.clone();
-            added += tauri::async_runtime::spawn_blocking(move || -> Result<usize> {
-                std::fs::write(&path, &bytes)?;
-                let result = (|| {
-                    if sha256_file(&path)? != file.sha256 {
-                        return Err(Error::other(format!(
-                            "{} didn't download whole (hash differs)",
-                            file.file
-                        )));
-                    }
-                    let count = core.import_booru_pack(&path)?;
-                    core.db.set_setting(&key, &file.sha256)?;
+            let imported = tauri::async_runtime::spawn_blocking(move || -> Result<ImportResult> {
+                let download = stage_pack(&core.dirs.data, &bytes)?;
+                if sha256_file(download.path())? != file.sha256 {
+                    return Err(Error::other(format!(
+                        "{} didn't download whole (hash differs)",
+                        file.file
+                    )));
+                }
+                let imported = import_pack(&core.db, download.path(), Some((&key, &file.sha256)))?;
+                if !imported.complete {
+                    log::warn!("booru cache pack {}: kept supported posts, not marked installed because it includes an unknown Booru", file.file);
+                } else {
                     log::info!("booru cache pack {}: {} posts", file.file, file.posts);
-                    Ok(count)
-                })();
-                let _ = std::fs::remove_file(&path);
-                result
+                }
+                Ok(imported)
             })
             .await
             .map_err(|e| Error::other(e.to_string()))??;
+            added += imported.added;
+            complete &= imported.complete;
         }
         // A v2 range alone says nothing about how much of the site the
         // importer has. Only apply cursors after every requested file is here.
-        if m.version == PACK_V2 {
+        if m.version == PACK_V2 && complete {
             let fill: Vec<_> = m
                 .packs
                 .into_iter()
@@ -746,7 +782,6 @@ impl Core {
             .await
             .map_err(|e| Error::other(e.to_string()))??;
         }
-        let _ = std::fs::remove_dir(&tmp);
         Ok(added)
     }
 }
@@ -796,6 +831,72 @@ mod tests {
             height: None,
             tags: vec!["a".into(), "artist:b".into()],
         }
+    }
+
+    #[test]
+    fn mixed_pack_is_not_marked_installed() {
+        let dir = test_dir("partial-import");
+        let path = dir.0.join("mixed.7z");
+        let db = crate::db::Db::open(&dir.0.join("source.db")).unwrap();
+        let known = || row("10", format!("https://files.example/{MD5}.jpg"));
+        let mut future = row("11", String::new());
+        future.booru = "unsupported-fixture-board".into();
+        let mut m = meta(1);
+        m.booru = None;
+        m.fill = vec![
+            ("danbooru".into(), "".into(), Some("b9".into()), None),
+            (future.booru.clone(), "".into(), Some("b8".into()), None),
+        ];
+        write_archive(&path, encode_pack(&m, &[known(), future]).unwrap().1).unwrap();
+
+        let marker = "booru_pack:mixed.7z";
+        let imported = import_pack(&db, &path, Some((marker, "mixed-hash"))).unwrap();
+        assert_eq!(imported.added, 1);
+        assert!(!imported.complete);
+        assert_eq!(db.get_setting(marker).unwrap(), None);
+        let conn = db.conn().unwrap();
+        let fill: i64 = conn.query_row("SELECT COUNT(*) FROM booru_fill", [], |r| r.get(0)).unwrap();
+        assert_eq!(fill, 1);
+        drop(conn);
+
+        write_archive(&path, encode_pack(&m, &[known()]).unwrap().1).unwrap();
+        let imported = import_pack(&db, &path, Some((marker, "known-hash"))).unwrap();
+        assert_eq!(imported.added, 0);
+        assert!(imported.complete);
+        assert_eq!(db.get_setting(marker).unwrap().as_deref(), Some("known-hash"));
+    }
+
+    #[test]
+    fn concurrent_imports_share_the_cache_without_a_stale_snapshot() {
+        let dir = test_dir("parallel-import");
+        let path = dir.0.join("parallel.7z");
+        let db = crate::db::Db::open(&dir.0.join("source.db")).unwrap();
+        let rows: Vec<_> = (0..500).map(|n| row(&n.to_string(), String::new())).collect();
+        write_archive(&path, encode_pack(&meta(PACK_V2), &rows).unwrap().1).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let import = || {
+            barrier.wait();
+            import_pack(&db, &path, None).unwrap().added
+        };
+        let added = std::thread::scope(|scope| {
+            let thread = scope.spawn(import);
+            import() + thread.join().unwrap()
+        });
+        assert_eq!(added, rows.len());
+    }
+
+    #[test]
+    fn simultaneous_pack_staging_isolated() {
+        let dir = test_dir("stage");
+        let first = stage_pack(&dir.0, b"pack A").unwrap();
+        let second = stage_pack(&dir.0, b"pack B").unwrap();
+        assert_ne!(first.path(), second.path());
+        assert_eq!(std::fs::read(first.path()).unwrap(), b"pack A");
+        assert_eq!(std::fs::read(second.path()).unwrap(), b"pack B");
+        let first_path = first.path().to_owned();
+        drop(first);
+        assert!(!first_path.exists());
+        assert_eq!(std::fs::read(second.path()).unwrap(), b"pack B");
     }
 
     #[test]

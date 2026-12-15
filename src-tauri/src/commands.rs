@@ -580,7 +580,14 @@ pub async fn list_blocks(core: S<'_>) -> Result<crate::blocks::Blocks> {
 #[tauri::command]
 pub async fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: i64) -> Result<()> {
     use tauri_plugin_opener::OpenerExt;
-    let dest = crate::media::dest_for_id(&core, id).ok_or(crate::error::Error::NotFound)?;
+    let core = core.inner().clone();
+    let dest = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+        let dest = crate::media::dest_for_id(&core, id).ok_or(crate::error::Error::NotFound)?;
+        crate::safe_open::validate_attachment(std::path::Path::new(&dest))?;
+        Ok(dest)
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))??;
     app.opener()
         .open_path(dest, None::<&str>)
         .map_err(|e| crate::error::Error::other(e.to_string()))

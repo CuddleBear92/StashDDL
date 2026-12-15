@@ -650,19 +650,18 @@ impl Hydrus {
     }
 }
 
-/// HTTP client for Hydrus: always direct (a Hydrus client is local or on
-/// the user's own network, never behind the app's proxy), and accepting the
-/// self-signed certificate Hydrus makes when its API is set to https.
+/// Connect directly, without sending the API key on redirects. Only an
+/// explicitly loopback-only address can use Hydrus's self-signed certificate.
 fn http(loopback: bool) -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder();
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none());
     if loopback {
         builder = builder
-            .resolve_to_addrs("localhost", &[([127, 0, 0, 1], 0).into(), (std::net::Ipv6Addr::LOCALHOST, 0).into()])
-            .redirect(reqwest::redirect::Policy::none());
+            .resolve_to_addrs("localhost", &[([127, 0, 0, 1], 0).into(), (std::net::Ipv6Addr::LOCALHOST, 0).into()]);
     }
     Ok(builder
         .no_proxy()
-        .danger_accept_invalid_certs(true)
+        .danger_accept_invalid_certs(loopback)
         .connect_timeout(Duration::from_secs(5))
         .timeout(TIMEOUT)
         .user_agent(concat!("StashDDL/", env!("CARGO_PKG_VERSION")))
@@ -1662,6 +1661,25 @@ mod tests {
         let s = parse_services(&old);
         assert_eq!(s.len(), 2);
         assert_eq!(s.iter().filter(|x| x.tag_service).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn hydrus_transport_stops_at_redirect_for_both_client_modes() {
+        // Synthetic HTTP response; no accounts or remote hosts involved.
+        for loopback in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let _ = stream.read(&mut request).await.unwrap();
+                stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /another-server\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            });
+            let response = http(loopback).unwrap().get(format!("http://{address}"))
+                .send().await.unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+            server.await.unwrap();
+        }
     }
 
     /// A pretend Hydrus that answers the calls a check makes.
