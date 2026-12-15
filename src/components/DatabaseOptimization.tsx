@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useQuery } from "@tanstack/react-query";
 import { ask } from "../lib/ask";
 import type { ActivityJob } from "../lib/api";
+import { StashMascot } from "./StashMascot";
 import { notify } from "./Toasts";
 
 type Layout = { bytes: number; optimized: boolean };
@@ -115,6 +116,9 @@ export function DatabaseOptimizationScreen({ initial }: { initial: OptimizationP
     ? (total - done) * dt / (done - sample.done) : null;
   return <main className="optimization-screen">
     <section className="card" aria-labelledby="optimization-title">
+      <div className="row" style={{ justifyContent: "center" }}>
+        <StashMascot mood={status.error ? "disappointed" : step === 5 ? "finishing" : "waiting"} />
+      </div>
       <h1 id="optimization-title">{status.error ? "Optimization didn’t finish" : "Optimizing database"}</h1>
       {status.error ? <>
         <p role="alert">{status.error}</p>
