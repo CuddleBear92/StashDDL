@@ -1,0 +1,106 @@
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useQuery } from "@tanstack/react-query";
+import { ask } from "../lib/ask";
+import type { ActivityJob } from "../lib/api";
+import { notify } from "./Toasts";
+
+type Layout = { bytes: number; optimized: boolean };
+export type OptimizationProgress = { job: ActivityJob | null; error: string | null };
+
+const notice = "stashddl.databaseOptimizationNotice.v1";
+const threshold = 1024 ** 3;
+const layout = () => invoke<Layout>("database_optimization_status");
+export const maintenanceProgress = () => invoke<OptimizationProgress | null>("database_optimization_progress");
+
+async function start() {
+  try {
+    await invoke("database_optimization_start");
+  } catch (e) {
+    notify(String(e), "err");
+  }
+}
+
+const explanation = "StashDDL will restart, back up the database, and lock the app while it optimizes. Network activity stops. A large database can take several hours and needs temporary disk space.";
+
+export function DatabaseOptimizationOffer() {
+  const { data } = useQuery({ queryKey: ["database-optimization"], queryFn: layout, retry: false });
+  const [hidden, setHidden] = useState(() => localStorage.getItem(notice) === "seen");
+  if (!data || data.optimized || data.bytes < threshold || hidden) return null;
+  const dismiss = () => {
+    localStorage.setItem(notice, "seen");
+    setHidden(true);
+  };
+  return <aside className="optimization-offer card" role="region" aria-label="Optimize database">
+    <strong>Make your database smaller</strong>
+    <p className="small">{explanation}</p>
+    <div className="row gap">
+      <button className="btn small" onClick={() => { dismiss(); void start(); }}>Optimize now</button>
+      <button className="btn small" onClick={dismiss}>Not now</button>
+    </div>
+  </aside>;
+}
+
+export function OptimizeDatabaseButton() {
+  const { data } = useQuery({ queryKey: ["database-optimization"], queryFn: layout, retry: false });
+  if (!data) return null;
+  if (data.optimized) return <p className="muted small">Optimized database layout. New data can still increase the file size.</p>;
+  return <button className="btn small" onClick={async () => {
+    if (await ask(`Optimize this database?\n\n${explanation}`)) await start();
+  }}>Optimize database…</button>;
+}
+
+function time(seconds: number) {
+  const minutes = Math.ceil(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+const phases = [
+  ["Checking disk space", 1],
+  ["Backing up the original database", 1],
+  ["Making a consistent copy", 2],
+  ["Packing repeat URLs", 3],
+  ["Packing the tag dictionary", 3],
+  ["Packing repeated mirror links and hashes", 3],
+  ["Repacking mirror post storage", 3],
+  ["Repacking cached HTTP response storage", 3],
+  ["Reclaiming disk space and checking the copy", 4],
+  ["Activating the verified copy", 5],
+] as const;
+
+export function DatabaseOptimizationScreen({ initial }: { initial: OptimizationProgress }) {
+  const [status, setStatus] = useState(initial);
+  const [started] = useState(() => Date.now());
+  const [sample, setSample] = useState<{ phase: string; at: number; done: number }>();
+  useEffect(() => {
+    let active = true;
+    const timer = window.setInterval(() => {
+      maintenanceProgress().then((s) => { if (active && s) setStatus(s); }).catch(() => {});
+    }, 1000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
+  const job = status.job;
+  const phase = job?.detail || "Preparing maintenance";
+  const done = job?.done ?? 0;
+  useEffect(() => { setSample({ phase, at: Date.now(), done }); }, [phase]);
+  const total = job?.total ?? 0;
+  const step = phases.find(([name]) => name === phase)?.[1];
+  const dt = (Date.now() - (sample?.at ?? Date.now())) / 1000;
+  const eta = sample?.phase === phase && total > done && done > sample.done && dt >= 15
+    ? (total - done) * dt / (done - sample.done) : null;
+  return <main className="optimization-screen">
+    <section className="card" aria-labelledby="optimization-title">
+      <h1 id="optimization-title">{status.error ? "Optimization didn’t finish" : "Optimizing database"}</h1>
+      {status.error ? <>
+        <p role="alert">{status.error}</p>
+        <p className="muted">The original database was kept.</p>
+        <button className="btn" onClick={() => void invoke("database_optimization_leave")}>Reopen StashDDL</button>
+      </> : <>
+        <p className="muted">StashDDL is locked and offline until this finishes. Your original database is backed up before a verified copy replaces it.</p>
+        <p aria-live="polite">{step ? `Step ${step} of 5 · ` : ""}{phase}</p>
+        <progress aria-label="Current optimization step" max={total || 1} value={total > 0 ? done : undefined} />
+        <p className="muted small">{total > 0 ? `${Math.min(100, Math.floor(done / total * 100))}% of this step · ` : ""}Elapsed: {time((Date.now() - started) / 1000)}{eta != null ? ` · About ${time(eta)} left in this step` : ""}</p>
+      </>}
+    </section>
+  </main>;
+}

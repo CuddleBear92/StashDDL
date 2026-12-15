@@ -22,6 +22,7 @@ mod core;
 mod creator_search;
 mod crosssite;
 mod db;
+mod db_optimization;
 mod deeplink;
 mod deletions;
 mod gifsuggest;
@@ -159,6 +160,9 @@ pub fn run() {
                 }
             );
             // A backup chosen in Settings → Updates replaces the database.
+            if db_optimization::start(app.handle(), &dirs.data)? {
+                return Ok(());
+            }
             backup::apply_pending(&dirs.data);
             let db = db::Db::open(&dirs.db_path())?;
             let settings = settings::Settings::load(&db, &storage::default_download_root(&dirs))?;
@@ -289,6 +293,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            db_optimization::database_optimization_status,
+            db_optimization::database_optimization_start,
+            db_optimization::database_optimization_progress,
+            db_optimization::database_optimization_leave,
             commands::get_sites,
             commands::hydrus_status,
             commands::hydrus_test,

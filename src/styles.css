@@ -1328,3 +1328,9 @@ video.kept-version {
 .network-pause-symbol { flex: none; color: var(--accent); }
 .network-pause-symbol.paused { color: var(--warn, #f4b74d); }
 .network-pause-notice { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }
+
+/* Maintenance starts before the regular app or any background workers. */
+.optimization-screen { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+.optimization-screen > .card { width: min(540px, 100%); padding: 24px; }
+.optimization-screen progress { width: 100%; accent-color: var(--accent); }
+.optimization-offer { position: fixed; bottom: 20px; right: 20px; z-index: 50; width: min(380px, calc(100vw - 40px)); padding: 16px; }

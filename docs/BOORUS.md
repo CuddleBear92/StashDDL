@@ -300,6 +300,17 @@ and "B" when followed there. "Booru followed" filters to those.
 
 ### Testing compact database copies
 
+**Optimize database** under Settings → Updates & log restarts into offline
+maintenance. A large, unoptimized database may also show a one-time offer.
+The ordinary client and background jobs do not start until maintenance ends.
+It saves a dated backup under Database backups, builds and checks a private
+compact copy, and replaces the database only when that work succeeds.
+The screen shows the current phase, measured progress, and a phase ETA
+where there is enough information. Allow several hours for large caches
+and free space for up to four database sizes plus 256 MiB. Keep the backup
+if you may need to return to an older build. No automatic conversion is
+performed, and files on disk are not moved.
+
 **Settings → Updates & log → Database backups → Save compact database
 copy…** exports a new SQLite file without changing the running database.
 Repeated Booru permalink and media URL prefixes, suffixes and hash

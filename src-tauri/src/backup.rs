@@ -176,8 +176,8 @@ pub(crate) fn create_with_skip(
     progress(40);
 
     // 2. Pack it (40–100 %).
-    let stamp = chrono::Local::now().format("%Y-%m-%d_%H%M");
-    let name = format!("{PREFIX}{version}-{stamp}{EXT}");
+    let stamp = chrono::Local::now().format("%Y-%m-%d_%H%M%S-%f");
+    let name = format!("{PREFIX}{version}-{stamp}-{temp}{EXT}");
     let part = dir.join(format!("{name}.{temp}.part"));
     let packed = (|| -> Result<()> {
         if skipping(skip.as_deref()) {

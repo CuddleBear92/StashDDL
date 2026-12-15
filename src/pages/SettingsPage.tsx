@@ -1,3 +1,4 @@
+import { OptimizeDatabaseButton } from "../components/DatabaseOptimization";
 import { LocalHydrusWhilePaused } from "../components/NetworkPause";
 import { TagRulesPanel } from "../components/TagRulesPanel";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -990,6 +991,7 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
   return (
     <section className="card">
       <h2>Database backups</h2>
+      <OptimizeDatabaseButton />
       <label className="check">
         <input type="checkbox" checked={s.updateBackups} onChange={(e) => set("updateBackups", e.target.checked)} />
         Back up the database before each update

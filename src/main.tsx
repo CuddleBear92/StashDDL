@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
+import { DatabaseOptimizationOffer, DatabaseOptimizationScreen, maintenanceProgress } from "./components/DatabaseOptimization";
 import { startupPage } from "./lib/lastPage";
 import { initMediaBase } from "./lib/media";
 import { api } from "./lib/api";
@@ -20,22 +21,29 @@ const queryClient = new QueryClient({
   },
 });
 
-await initMediaBase();
-try {
-  const settings = await api.settings();
-  queryClient.setQueryData(["settings"], settings);
-  if (["/", "/index.html"].includes(window.location.pathname) && !window.location.search && !window.location.hash) {
-    const page = startupPage(settings);
-    if (page) window.history.replaceState(window.history.state, "", page);
+const maintenance = await maintenanceProgress().catch(() => null);
+const root = ReactDOM.createRoot(document.getElementById("root")!);
+if (maintenance) {
+  root.render(<DatabaseOptimizationScreen initial={maintenance} />);
+} else {
+  await initMediaBase();
+  try {
+    const settings = await api.settings();
+    queryClient.setQueryData(["settings"], settings);
+    if (["/", "/index.html"].includes(window.location.pathname) && !window.location.search && !window.location.hash) {
+      const page = startupPage(settings);
+      if (page) window.history.replaceState(window.history.state, "", page);
+    }
+  } catch {
+    /* direct */
   }
-} catch {
-  /* direct */
-}
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <App />
-    </QueryClientProvider>
-  </React.StrictMode>,
-);
+  root.render(
+    <React.StrictMode>
+      <QueryClientProvider client={queryClient}>
+        <App />
+        <DatabaseOptimizationOffer />
+      </QueryClientProvider>
+    </React.StrictMode>,
+  );
+}

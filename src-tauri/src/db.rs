@@ -102,6 +102,12 @@ pub struct Db {
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
+        let db = Self::open_for_maintenance(path)?;
+        db.migrate()?;
+        Ok(db)
+    }
+
+    pub(crate) fn open_for_maintenance(path: &Path) -> Result<Self> {
         let manager = SqliteConnectionManager::file(path).with_init(|c| {
             c.execute_batch(PRAGMAS)?;
             add_functions(c)
@@ -111,9 +117,7 @@ impl Db {
             .min_idle(Some(4))
             .connection_timeout(std::time::Duration::from_secs(60))
             .build(manager)?;
-        let db = Db { pool };
-        db.migrate()?;
-        Ok(db)
+        Ok(Db { pool })
     }
 
     #[track_caller]

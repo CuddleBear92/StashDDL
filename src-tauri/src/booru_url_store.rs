@@ -385,6 +385,7 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
             job.detail("Repacking cached HTTP response storage");
             repack_wide_pages(&mut conn, "http_cache")?;
         }
+        crate::db_optimization::mark(&conn, expand)?;
         job.detail("Reclaiming disk space and checking the copy");
         job.progress(0, 0);
         conn.execute_batch("VACUUM")?;
