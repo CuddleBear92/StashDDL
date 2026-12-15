@@ -172,8 +172,12 @@ fn offered(current: &semver::Version, remote: &semver::Version, testing: bool, t
     remote > current || (!testing && testing_build && remote != current)
 }
 
-fn updater(app: &AppHandle<Rt>, testing: bool) -> Result<tauri_plugin_updater::UpdaterBuilder> {
-    let url = tauri::Url::parse(&feed(testing)).map_err(|e| Error::other(e.to_string()))?;
+fn updater(app: &AppHandle<Rt>, testing: bool, selected: Option<semver::Version>) -> Result<tauri_plugin_updater::UpdaterBuilder> {
+    let endpoint = match &selected {
+        Some(v) => format!("https://github.com/{REPO}/releases/download/v{v}/latest.json"),
+        None => feed(testing),
+    };
+    let url = tauri::Url::parse(&endpoint).map_err(|e| Error::other(e.to_string()))?;
     let testing_build = is_testing_build();
     app.updater_builder()
         .with_proxy_of(app)?
@@ -182,7 +186,10 @@ fn updater(app: &AppHandle<Rt>, testing: bool) -> Result<tauri_plugin_updater::U
         .and_then(|b| b.header("Cache-Control", "no-cache"))
         .and_then(|b| b.header("Pragma", "no-cache"))
         .map_err(|e| Error::other(e.to_string()))
-        .map(|b| b.version_comparator(move |current, remote| offered(&current, &remote.version, testing, testing_build)))
+        .map(|b| b.version_comparator(move |current, remote| match &selected {
+            Some(v) => matches_selected(&current, &remote.version, v),
+            None => offered(&current, &remote.version, testing, testing_build),
+        }))
 }
 
 pub fn release_url(version: &str) -> String {
@@ -215,7 +222,7 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool, testing: bool) -> Result
             kind: kind(portable),
         });
     }
-    let update = updater(app, testing)?
+    let update = updater(app, testing, None)?
         .build()
         .map_err(|e| Error::other(e.to_string()))?
         .check()
@@ -261,19 +268,20 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool, testing: bool) -> Result
 
 /// Download the update, let running downloads finish (without starting new
 /// ones), then install and restart.
-pub async fn install(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
+pub async fn install(app: &AppHandle<Rt>, core: &Arc<Core>, version: Option<&str>) -> Result<()> {
     if let Some(ch) = blocked_channel() {
         return Err(Error::other(format!(
             "This is a test build ({ch}), which doesn't update itself: install a release from GitHub to get back on the normal updates."
         )));
     }
+    let selected = version.map(|v| selected_version(&app.package_info().version, v)).transpose()?;
     let gate = &core.update_gate;
     if gate.busy.swap(true, Ordering::SeqCst) {
         return Err(Error::other("an update is already in progress"));
     }
     gate.force.store(false, Ordering::SeqCst);
     gate.cancel.store(false, Ordering::SeqCst);
-    let result = install_inner(app, core).await;
+    let result = install_inner(app, core, selected).await;
     // Only reached when the install didn't restart the app (error/cancel).
     gate.busy.store(false, Ordering::SeqCst);
     gate.draining.store(false, Ordering::SeqCst);
@@ -282,13 +290,45 @@ pub async fn install(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
     result
 }
 
-async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
+fn matches_selected(current: &semver::Version, remote: &semver::Version, selected: &semver::Version) -> bool {
+    remote == selected && remote > current
+}
+
+fn selected_version(current: &semver::Version, input: &str) -> Result<semver::Version> {
+    let v = semver::Version::parse(input).map_err(|_| Error::other("invalid release version"))?;
+    if !v.pre.is_empty() || !v.build.is_empty() || &v <= current {
+        return Err(Error::other("choose a release newer than the installed version"));
+    }
+    Ok(v)
+}
+
+async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>, selected: Option<semver::Version>) -> Result<()> {
     let portable = core.dirs.portable;
     // Installing while the user is elsewhere (a game, another app): no
     // installer window, and the app comes back hidden in the tray.
     let quiet = !crate::tray::in_use(app);
     let settings = core.settings();
-    let mut builder = updater(app, settings.update_channel == "testing")?;
+    let testing = settings.update_channel == "testing";
+    if let Some(v) = &selected {
+        if settings.auto_install_updates {
+            return Err(Error::other("turn off automatic installs before choosing a release"));
+        }
+        if !testing {
+            let release: serde_json::Value = core.http.client()
+                .get(format!("https://api.github.com/repos/{REPO}/releases/tags/v{v}"))
+                .header("User-Agent", "StashDDL-updater")
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            if release["prerelease"] != false || release["draft"] != false {
+                return Err(Error::other("this release is not on the stable channel"));
+            }
+        }
+    }
+    let pinned = selected.is_some();
+    let mut builder = updater(app, testing, selected)?;
     if quiet
         && cfg!(windows)
         && tauri::utils::platform::bundle_type() == Some(tauri::utils::config::BundleType::Nsis)
@@ -301,7 +341,11 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
         .check()
         .await
         .map_err(check_error)?
-        .ok_or_else(|| Error::other("already up to date"))?;
+        .ok_or_else(|| Error::other(if pinned {
+            "the selected release does not provide a matching update"
+        } else {
+            "already up to date"
+        }))?;
     emit_state(app, "downloading", 0);
     match kind(portable) {
         UpdateKind::Installer => {
@@ -831,9 +875,10 @@ pub struct Release {
     pub notes: String,
     /// A testing build (shown on the testing channel only).
     pub prerelease: bool,
+    pub installable: bool,
 }
 
-static CHANGELOG: std::sync::Mutex<Vec<(u32, i64, Vec<Release>)>> = std::sync::Mutex::new(Vec::new());
+static CHANGELOG: std::sync::Mutex<Vec<((u32, bool), i64, Vec<Release>)>> = std::sync::Mutex::new(Vec::new());
 
 /// Release notes without the commit trailers and the compare link.
 fn tidy_notes(body: &str) -> String {
@@ -851,11 +896,31 @@ fn tidy_notes(body: &str) -> String {
     out.trim().to_string()
 }
 
+fn changelog_asset(assets: &serde_json::Value, portable: bool) -> bool {
+    use tauri::utils::config::BundleType;
+    let suffix = match kind(portable) {
+        UpdateKind::Manual => return false,
+        UpdateKind::Portable => "-portable.exe",
+        UpdateKind::Installer if cfg!(target_os = "macos") => ".app.tar.gz",
+        UpdateKind::Installer if cfg!(target_os = "linux") => ".AppImage",
+        UpdateKind::Installer => match tauri::utils::platform::bundle_type() {
+            Some(BundleType::Msi) => ".msi",
+            _ => "-setup.exe",
+        },
+    };
+    let names: Vec<_> = assets.as_array().into_iter().flatten()
+        .filter_map(|a| a["name"].as_str()).collect();
+    names.contains(&"latest.json") && names.iter().any(|n| {
+        n.ends_with(suffix) && names.contains(&format!("{n}.sig").as_str())
+    })
+}
+
 /// A page (1-based, 50 each) of the releases' notes, newest first, from
 /// GitHub; kept for 2 minutes.
-pub async fn changelog(http: &crate::http::Http, page: u32) -> Result<Vec<Release>> {
+pub async fn changelog(http: &crate::http::Http, page: u32, portable: bool) -> Result<Vec<Release>> {
+    let key = (page, portable);
     let now = crate::db::now();
-    if let Some((_, _, r)) = CHANGELOG.lock().unwrap().iter().find(|(p, at, _)| *p == page && now - at < 120) {
+    if let Some((_, _, r)) = CHANGELOG.lock().unwrap().iter().find(|(p, at, _)| *p == key && now - at < 120) {
         return Ok(r.clone());
     }
     let resp = http
@@ -890,17 +955,31 @@ pub async fn changelog(http: &crate::http::Http, page: u32) -> Result<Vec<Releas
                 published,
                 notes: tidy_notes(r["body"].as_str().unwrap_or("")),
                 prerelease: r["prerelease"] == true,
+                installable: tag.starts_with('v') && changelog_asset(&r["assets"], portable),
             })
         })
         .collect();
     let mut cache = CHANGELOG.lock().unwrap();
-    cache.retain(|(p, _, _)| *p != page);
-    cache.push((page, now, out.clone()));
+    cache.retain(|(p, _, _)| *p != key);
+    cache.push((key, now, out.clone()));
     Ok(out)
 }
 
 #[cfg(test)]
 mod channel_tests {
+    #[test]
+    fn manual_selection_only_accepts_newer_numeric_releases() {
+        let current = semver::Version::parse("0.2.356").unwrap();
+        assert_eq!(super::selected_version(&current, "0.2.357").unwrap().to_string(), "0.2.357");
+        let picked = super::selected_version(&current, "0.2.357").unwrap();
+        let latest = semver::Version::parse("0.2.359").unwrap();
+        assert!(super::matches_selected(&current, &picked, &picked));
+        assert!(!super::matches_selected(&current, &latest, &picked));
+        for rejected in ["0.2.356", "0.2.355", "../../testing", "0.2.357-beta", "0.2.357+other"] {
+            assert!(super::selected_version(&current, rejected).is_err());
+        }
+    }
+
     #[test]
     fn what_each_channel_offers() {
         let v = |s: &str| semver::Version::parse(s).unwrap();

@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
 import { formatBytes } from "../lib/media";
 import { notify } from "./Toasts";
+import { useInstallUpdate, usePendingUpdates } from "../lib/installUpdate";
 import { ChangelogOverlay } from "./ChangelogOverlay";
 
 type Phase = "idle" | "downloading" | "waiting" | "moving" | "backup" | "installing";
@@ -28,18 +29,17 @@ export function UpdateBanner() {
   const [phase, setPhase] = useState<UpdateState>({ phase: "idle", active: 0 });
   const [changelog, setChangelog] = useState(false);
   useTauriEvent<{ downloaded: number; total: number | null }>("update-progress", setProgress);
-  useTauriEvent<UpdateState>("update-state", setPhase);
+  useTauriEvent<UpdateState>("update-state", (state) => {
+    setPhase(state);
+    if (state.phase === "idle" || state.phase === "downloading") setProgress(null);
+  });
   const skipBackup = useMutation({
     mutationFn: api.updateSkipBackup,
     onError: (e) => notify(String(e), "err"),
   });
-  const install = useMutation({
-    mutationFn: api.installUpdate,
-    onError: (e) => {
-      setProgress(null);
-      if (!String(e).includes("cancelled")) notify(String(e), "err");
-    },
-  });
+  const install = useInstallUpdate();
+  const pending = usePendingUpdates();
+  const running = install.isPending || pending.length > 0;
   // "Install new versions as soon as they're ready" (Settings, and the
   // build bar): start the update once per version found.
   const started = useRef<string | null>(null);
@@ -47,24 +47,23 @@ export function UpdateBanner() {
   const found = update.data;
   useEffect(() => {
     if (!auto || !found?.available || found.kind === "manual" || !found.version) return;
-    if (started.current === found.version || install.isPending) return;
+    if (started.current === found.version || running) return;
     started.current = found.version;
-    install.mutate();
-  }, [auto, found?.available, found?.version, found?.kind]);
+    install.mutate(undefined);
+  }, [auto, found?.available, found?.version, found?.kind, running]);
   const u = update.data;
-  if (!u?.available) return null;
-
-  const running = install.isPending;
+  const picked = pending.find((v) => v !== undefined);
+  if (!u?.available && !running) return null;
   const backupAttempt = phase.phase === "backup" ? phase.backupAttempt : null;
   const stoppingBackup = backupAttempt != null && skipBackup.variables === backupAttempt
     && (skipBackup.isPending || skipBackup.data === true);
   return (
     <div className="update-banner">
       <div>
-        <b>{phase.phase === "waiting" || phase.phase === "moving" ? "Update ready" : "Update available"}</b>
+        <b>{phase.phase === "waiting" || phase.phase === "moving" ? "Update ready" : running ? "Updating" : "Update available"}</b>
         <div className="small muted">
-          v{u.currentVersion} → v{u.version}
-          {u.downgrade ? " (stable)" : ""}
+          {u?.currentVersion ? `v${u.currentVersion} → ` : ""}v{picked ?? u?.version ?? "…"}
+          {!picked && u?.downgrade ? " (stable)" : ""}
         </div>
       </div>
       {running && phase.phase === "moving" ? (
@@ -117,7 +116,7 @@ export function UpdateBanner() {
               ? `Downloading ${formatBytes(progress.downloaded)}${progress.total ? ` / ${formatBytes(progress.total)}` : ""}`
               : "Starting…"}
         </div>
-      ) : u.kind === "manual" ? (
+      ) : u?.kind === "manual" ? (
         <button className="btn small primary" onClick={() => openUrl(u.releaseUrl)}>
           Download ↗
         </button>
@@ -126,14 +125,14 @@ export function UpdateBanner() {
           <button
             className="btn small primary"
             title="Downloads the update, lets running downloads finish, then restarts"
-            onClick={() => install.mutate()}
+            onClick={() => install.mutate(undefined)}
           >
             Install &amp; restart
           </button>
           <button className="link small" title="What the versions since the installed one bring" onClick={() => setChangelog(true)}>
             What's new
           </button>
-          {changelog && <ChangelogOverlay current={u.currentVersion} onlyNew onClose={() => setChangelog(false)} />}
+          {changelog && <ChangelogOverlay current={u?.currentVersion} onlyNew onClose={() => setChangelog(false)} />}
         </div>
       )}
     </div>

@@ -1506,12 +1506,12 @@ pub fn backups_open_folder(core: S<'_>) -> Result<()> {
 /// A page of the releases' notes (the changelog), newest first.
 #[tauri::command]
 pub async fn changelog(core: S<'_>, page: u32) -> Result<Vec<crate::updates::Release>> {
-    crate::updates::changelog(&core.http, page.max(1)).await
+    crate::updates::changelog(&core.http, page.max(1), core.dirs.portable).await
 }
 
 #[tauri::command]
-pub async fn install_update(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>) -> Result<()> {
-    crate::updates::install(&app, core.inner()).await
+pub async fn install_update(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, version: Option<String>) -> Result<()> {
+    crate::updates::install(&app, core.inner(), version.as_deref()).await
 }
 
 /// While an update waits for running downloads: install right away. The

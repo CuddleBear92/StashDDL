@@ -462,6 +462,7 @@ export interface Release {
   notes: string;
   /** A testing build (listed on the testing channel only). */
   prerelease: boolean;
+  installable: boolean;
 }
 
 /** A database backup (Settings → Updates). */
@@ -1817,7 +1818,7 @@ export const api = {
   /** The test channel of this build (null for releases). */
   buildChannel: () => invoke<string | null>("build_channel"),
   buildStatus: () => invoke<BuildStatus>("build_status"),
-  installUpdate: () => invoke<void>("install_update"),
+  installUpdate: (version?: string) => invoke<void>("install_update", { version }),
   backupsList: () => invoke<DbBackup[]>("backups_list"),
   exportDatabaseCopy: (path: string, legacy: boolean) =>
     invoke<{ bytes: number; urls: number; mirrorValues: number }>("export_database_copy", { path, legacy }),

@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type Release } from "../lib/api";
 import { formatDate } from "../lib/media";
+import { useInstallUpdate, usePendingUpdates } from "../lib/installUpdate";
 
 const PAGE = 50;
 
@@ -40,8 +41,14 @@ export function ChangelogOverlay({
     getNextPageParam: (last, all) => (last.length >= PAGE ? all.length + 1 : undefined),
     staleTime: 2 * 60_000,
   });
-  // Also look for an update (the sidebar banner offers the install).
+  // Also refresh the latest-version offer in the sidebar.
   const update = useQuery({ queryKey: ["update"], queryFn: api.checkUpdate, staleTime: 0, refetchOnMount: "always", retry: false });
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const channel = useQuery({ queryKey: ["buildChannel"], queryFn: api.buildChannel, staleTime: Infinity });
+  const install = useInstallUpdate();
+  const pending = usePendingUpdates().length > 0;
+  const manual = settings.data?.autoInstallUpdates === false &&
+    channel.isSuccess && (!channel.data || channel.data === "testing");
   const [onlyNew, setOnlyNew] = useState(onlyNewAtStart);
   useEffect(() => {
     const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -49,7 +56,6 @@ export function ChangelogOverlay({
     return () => window.removeEventListener("keydown", key);
   }, [onClose]);
 
-  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const testing = settings.data?.updateChannel === "testing";
   // Testing builds are listed on the testing channel (and the one running).
   const all: Release[] = (q.data?.pages.flat() ?? []).filter((r) => testing || !r.prerelease || r.version === current);
@@ -70,7 +76,7 @@ export function ChangelogOverlay({
             Installed: <b>v{current ?? "…"}</b>
           </span>
           {update.data?.available ? (
-            <span className="badge">v{update.data.version} is available: install it from the sidebar</span>
+            <span className="badge">v{update.data.version} is available</span>
           ) : update.data ? (
             <span className="muted">This is the latest version.</span>
           ) : null}
@@ -116,6 +122,19 @@ export function ChangelogOverlay({
                   >
                     GitHub ↗
                   </button>
+                  {at > 0 && manual && r.installable && (
+                    <button
+                      className="btn small primary"
+                      disabled={pending}
+                      title="Installs this version, backs up the database, and restarts"
+                      onClick={() => {
+                        install.mutate(r.version);
+                        onClose();
+                      }}
+                    >
+                      Install v{r.version}
+                    </button>
+                  )}
                 </div>
                 <div className="changelog-title">{title || "No notes"}</div>
                 {rest.join("\n").trim() && <div className="changelog-notes small">{rest.join("\n").trim()}</div>}
