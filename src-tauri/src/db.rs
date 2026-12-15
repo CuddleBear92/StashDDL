@@ -53,7 +53,7 @@ impl Drop for Conn {
 const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -307,7 +307,18 @@ impl Db {
             add_column_if_missing(&conn, "booru_posts", column)?;
         }
         add_typed_column_if_missing(&conn, "booru_posts", "tags_ids", "BLOB")?;
-        conn.execute_batch(crate::booru_tag_store::SCHEMA)?;
+        if version < 21 {
+            // Replace the old conflict policy without reading or repacking posts.
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "DROP TRIGGER IF EXISTS booru_pack_tags_insert;
+                 DROP TRIGGER IF EXISTS booru_pack_tags_update;",
+            )?;
+            tx.execute_batch(crate::booru_tag_store::SCHEMA)?;
+            tx.commit()?;
+        } else {
+            conn.execute_batch(crate::booru_tag_store::SCHEMA)?;
+        }
         add_typed_column_if_missing(&conn, "booru_creators", "indexed_at", "INTEGER")?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS booru_posts_sha256 ON booru_posts (sha256);
@@ -573,6 +584,45 @@ pub fn json_col<T: serde::de::DeserializeOwned>(s: String) -> rusqlite::Result<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrates_old_tag_triggers_without_repacking() {
+        let path = std::env::temp_dir().join(format!("stashddl-tag-mig-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let save = "INSERT INTO booru_posts (booru,post_id,url,tags,fetched_at)
+                    VALUES ('site','1','https://example.org/posts/1',?1,0)
+                    ON CONFLICT (booru,post_id) DO UPDATE
+                    SET tags=excluded.tags, tags_ids=NULL";
+        {
+            let db = Db::open(&path).unwrap();
+            let c = db.conn().unwrap();
+            c.execute(save, [r#"["shared","old"]"#]).unwrap();
+            crate::booru_tag_store::repack(&c, false).unwrap();
+            c.execute_batch(
+                "DROP TRIGGER booru_pack_tags_insert;
+                 DROP TRIGGER booru_pack_tags_update;
+                 PRAGMA user_version = 20;",
+            )
+            .unwrap();
+            let old_schema = crate::booru_tag_store::SCHEMA
+                .replace("INSERT INTO booru_tag_names(name)", "INSERT OR IGNORE INTO booru_tag_names(name)")
+                .replace("\n        ON CONFLICT(name) DO NOTHING", "");
+            c.execute_batch(&old_schema).unwrap();
+            assert!(c.execute(save, [r#"["shared","new"]"#]).is_err());
+        }
+        {
+            let db = Db::open(&path).unwrap();
+            let c = db.conn().unwrap();
+            let read_tags = || {
+                c.query_row("SELECT tags FROM booru_post_tags_read", [], |r| r.get::<_, String>(0))
+                    .unwrap()
+            };
+            assert_eq!(read_tags(), r#"["shared","old"]"#);
+            c.execute(save, [r#"["shared","new"]"#]).unwrap();
+            assert_eq!(read_tags(), r#"["shared","new"]"#);
+        }
+        let _ = std::fs::remove_file(path);
+    }
 
     /// Upgrading a v1 database copies finished downloads into the library.
     #[test]

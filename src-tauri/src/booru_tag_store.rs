@@ -141,6 +141,46 @@ mod tests {
     }
 
     #[test]
+    fn packed_creator_refresh_can_reuse_existing_tag_names() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE booru_posts (
+                booru TEXT, post_id TEXT, tags TEXT NOT NULL DEFAULT '[]', tags_ids BLOB,
+                PRIMARY KEY (booru, post_id));
+             INSERT INTO booru_posts VALUES ('site','1','[\"shared\",\"old\"]',NULL);",
+        )
+        .unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        repack(&db, false).unwrap();
+
+        // The creator index writes a fresh post through an UPSERT. Its update
+        // arm can override a trigger's INSERT OR IGNORE conflict policy.
+        let save = "INSERT INTO booru_posts VALUES ('site',?1,?2,NULL)
+                    ON CONFLICT (booru, post_id) DO UPDATE SET
+                    tags = excluded.tags, tags_ids = NULL";
+        let tags = r#"["shared","new","shared"]"#;
+        db.execute(save, params!["1", tags]).unwrap();
+        db.execute(save, params!["2", r#"["shared"]"#]).unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT tags FROM booru_post_tags_read WHERE post_id='1'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap(),
+            tags
+        );
+        let uses = |name| db.query_row(
+            "SELECT uses FROM booru_tag_names WHERE name=?1",
+            [name],
+            |r| r.get::<_, i64>(0),
+        ).unwrap();
+        assert_eq!(uses("shared"), 3);
+        assert_eq!(uses("old"), 0);
+        assert_eq!(uses("new"), 1);
+    }
+
+    #[test]
     fn invalid_legacy_tags_stay_intact() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(

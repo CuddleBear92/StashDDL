@@ -17,8 +17,9 @@ BEGIN
                 WHEN json_type(NEW.tags) <> 'array' THEN RAISE(ABORT, 'invalid Booru tag list')
                 WHEN EXISTS (SELECT 1 FROM json_each(NEW.tags) WHERE type <> 'text')
                     THEN RAISE(ABORT, 'invalid Booru tag name') END;
-    INSERT OR IGNORE INTO booru_tag_names(name)
-        SELECT value FROM json_each(NEW.tags) WHERE type = 'text';
+    INSERT INTO booru_tag_names(name)
+        SELECT value FROM json_each(NEW.tags) WHERE type = 'text'
+        ON CONFLICT(name) DO NOTHING;
     UPDATE booru_posts SET tags = '[]', tags_ids =
         (SELECT jsonb_group_array(t.id ORDER BY j.key)
          FROM json_each(NEW.tags) j JOIN booru_tag_names t ON t.name = j.value)
@@ -31,8 +32,9 @@ BEGIN
                 WHEN json_type(NEW.tags) <> 'array' THEN RAISE(ABORT, 'invalid Booru tag list')
                 WHEN EXISTS (SELECT 1 FROM json_each(NEW.tags) WHERE type <> 'text')
                     THEN RAISE(ABORT, 'invalid Booru tag name') END;
-    INSERT OR IGNORE INTO booru_tag_names(name)
-        SELECT value FROM json_each(NEW.tags) WHERE type = 'text';
+    INSERT INTO booru_tag_names(name)
+        SELECT value FROM json_each(NEW.tags) WHERE type = 'text'
+        ON CONFLICT(name) DO NOTHING;
     UPDATE booru_posts SET tags = '[]', tags_ids =
         (SELECT jsonb_group_array(t.id ORDER BY j.key)
          FROM json_each(NEW.tags) j JOIN booru_tag_names t ON t.name = j.value)
