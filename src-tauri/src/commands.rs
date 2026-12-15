@@ -37,6 +37,36 @@ pub async fn save_settings(core: S<'_>, settings: Settings) -> Result<Settings> 
     core.update_settings(settings)
 }
 
+#[tauri::command]
+pub fn network_status(core: S<'_>) -> crate::http::NetworkPrefs {
+    core.http.network_prefs()
+}
+
+#[tauri::command]
+pub async fn set_network_status(
+    app: tauri::AppHandle<crate::core::Rt>,
+    core: S<'_>,
+    paused: Option<bool>,
+    allow_local_hydrus: Option<bool>,
+) -> Result<crate::http::NetworkPrefs> {
+    let prefs = core.http.set_network_prefs(paused, allow_local_hydrus)?;
+    if prefs.paused {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(crate::booru_check::close_for_network_pause(&handle));
+        }).map_err(|e| crate::error::Error::other(e.to_string()))?;
+        rx.await.map_err(|e| crate::error::Error::other(e.to_string()))??;
+        core.http.network.wait_for_idle().await;
+        if !prefs.allow_local_hydrus {
+            core.http.local_hydrus_network.wait_for_idle().await;
+        }
+    } else {
+        core.dl_wake.notify_one();
+    }
+    Ok(core.http.network_prefs())
+}
+
 // ---- browsing ----------------------------------------------------------------
 
 #[tauri::command]
@@ -762,7 +792,7 @@ pub async fn hydrus_test(
 /// Ask a Hydrus client for an access key with the permissions StashDDL
 /// needs; the user allows it in Hydrus's "add from api request" window.
 #[tauri::command]
-pub async fn hydrus_request_access(url: String, name: String) -> Result<String> {
+pub async fn hydrus_request_access(core: S<'_>, url: String, name: String) -> Result<String> {
     let c = crate::hydrus::HydrusClient {
         url,
         name: name.clone(),
@@ -773,7 +803,7 @@ pub async fn hydrus_request_access(url: String, name: String) -> Result<String> 
     } else {
         format!("StashDDL ({})", name.trim())
     };
-    crate::hydrus::Api::new(&c)?.request_access(&label).await
+    crate::hydrus::Api::for_core(&core, &c)?.request_access(&label).await
 }
 
 /// Rebuild a Hydrus client's map of storage folders. Returns `(folders,
@@ -962,11 +992,7 @@ pub async fn test_proxy(core: S<'_>, proxy: crate::settings::ProxySettings) -> R
         .unwrap_or(crate::sites::SiteId::Kemono);
     let url = core.http.base(site);
     let t = std::time::Instant::now();
-    let r = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| crate::error::Error::other(format!("couldn't reach {url}: {e}")))?;
+    let r = core.http.send(client.get(&url)).await?;
     Ok(format!(
         "{} answered {} in {} ms",
         core.http.host(site),
@@ -1207,9 +1233,13 @@ pub async fn sync_subscription(
 }
 
 #[tauri::command]
-pub fn sync_all(core: S<'_>) {
+pub fn sync_all(core: S<'_>) -> Result<()> {
+    if core.http.network.is_paused() {
+        return Err(crate::error::Error::NetworkPaused);
+    }
     let core = core.inner().clone();
     tauri::async_runtime::spawn(async move { sync::run_due(&core, true).await });
+    Ok(())
 }
 
 // ---- accounts ----------------------------------------------------------------------
@@ -1457,7 +1487,7 @@ pub async fn check_update(
     core: S<'_>,
 ) -> Result<crate::updates::UpdateInfo> {
     let testing = core.settings().update_channel == "testing";
-    crate::updates::check(&app, core.dirs.portable, testing).await
+    crate::updates::check(&app, &core.http, core.dirs.portable, testing).await
 }
 
 /// The database backups, newest first.
@@ -2323,7 +2353,8 @@ pub async fn dismiss_suggestion(core: S<'_>, key: String) -> Result<()> {
 /// `limit` sites asked); returns how many were asked.
 #[tauri::command]
 pub async fn check_followed_links(core: S<'_>, limit: Option<usize>) -> Result<usize> {
-    Ok(core.inner().check_followed_links(limit.unwrap_or(usize::MAX)).await)
+    let mut network = core.http.network.enter()?;
+    Ok(network.run(core.inner().check_followed_links(limit.unwrap_or(usize::MAX))).await?)
 }
 
 #[derive(Serialize)]

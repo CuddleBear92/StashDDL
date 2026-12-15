@@ -93,12 +93,16 @@ pub fn spawn(core: Arc<Core>) {
         // Let the app start up first.
         tokio::time::sleep(Duration::from_secs(60)).await;
         loop {
-            if !active(&core) {
+            if core.http.network.is_paused() || !active(&core) {
                 set_status(|s| *s = ScanStatus::default());
                 let _ = tokio::time::timeout(Duration::from_secs(60), WAKE.notified()).await;
                 continue;
             }
-            let worked = match round(&core).await {
+            let Ok(mut network) = core.http.network.enter() else { continue };
+            let result = network.run(round(&core)).await
+                .unwrap_or(Err(crate::error::Error::NetworkPaused));
+            drop(network);
+            let worked = match result {
                 Ok(n) => n,
                 Err(e) => {
                     log::info!("link scan: {e}");

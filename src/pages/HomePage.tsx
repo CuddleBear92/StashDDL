@@ -1,3 +1,4 @@
+import { NetworkPause } from "../components/NetworkPause";
 import { LoginStatusRing, type LoginStatus } from "../components/LoginStatus";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -145,7 +146,7 @@ export function HomePage({ signIns }: { signIns: LoginStatus[] }) {
       <section className="card home-overview" aria-labelledby="home-overview-title">
         <div className="row between gap">
           <h2 id="home-overview-title">Overview</h2>
-          <LoginStatusRing rows={signIns} />
+          <div className="row gap wrap"><LoginStatusRing rows={signIns} /><NetworkPause /></div>
         </div>
         <div className="home-overview-grid">
           <div>

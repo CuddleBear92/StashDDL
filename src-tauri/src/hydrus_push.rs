@@ -766,7 +766,7 @@ pub async fn precheck(
         let state = match cached {
             Some(s) if s.0 != "absent" => Some(s),
             _ if core.hydrus.is_online(&c.id) => {
-                let Ok(api) = Api::new(c) else { return None };
+                let Ok(api) = Api::for_core(core, c) else { return None };
                 let r = match (&sha256, &md5) {
                     (Some(h), _) => api.file_states(std::slice::from_ref(h)).await,
                     (None, Some(m)) => api.file_states_md5(std::slice::from_ref(m)).await,
@@ -826,7 +826,7 @@ async fn precheck_url(core: &Core, targets: &[HydrusClient], url: &str, any: boo
             }
             return None;
         }
-        let api = Api::new(c).ok()?;
+        let api = Api::for_core(core, c).ok()?;
         let Ok(files) = api.url_files(url).await else {
             if any {
                 continue;
@@ -2037,7 +2037,7 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
     if rows.is_empty() {
         return Ok(false);
     }
-    let api = Api::new(c)?;
+    let api = Api::for_core(core, c)?;
     let tag_service = tag_service_of(core, c);
 
     // Files that can be sent, with their hashes; archives on their own.
@@ -2717,7 +2717,7 @@ pub async fn find_in_hydrus(core: &Arc<Core>, client_id: &str) -> Result<FoundIn
         .into_iter()
         .find(|c| c.id == client_id)
         .ok_or(Error::NotFound)?;
-    let api = Api::new(&c)?;
+    let api = Api::for_core(core, &c)?;
     let targets = Targets::load(core);
     let mut settings = core.settings();
     settings.download_root = core.download_root().to_string_lossy().into_owned();
@@ -2944,7 +2944,7 @@ async fn recheck_states(core: &Arc<Core>, c: &HydrusClient) -> Result<usize> {
     if stale.is_empty() {
         return Ok(0);
     }
-    let api = Api::new(c)?;
+    let api = Api::for_core(core, c)?;
     let states = api.file_states(&stale).await?;
     let was_present = present_of(core, &c.id, &stale)?;
     record_states(core, &c.id, &states)?;
@@ -3022,7 +3022,7 @@ fn deleted_in_hydrus(core: &Core, c: &HydrusClient, hashes: &[String]) {
 /// trash for good are found by the daily re-check.
 async fn sync_deletions(core: &Arc<Core>, c: &HydrusClient) -> Result<()> {
     let s = core.settings().hydrus;
-    let api = Api::new(c)?;
+    let api = Api::for_core(core, c)?;
     if s.delete_in_hydrus {
         let queued: Vec<String> = {
             let conn = core.db.conn()?;
@@ -3148,6 +3148,8 @@ pub fn spawn(core: Arc<Core>) {
             let mut more = false;
             let used = Targets::load(&core).used_clients();
             for c in used.iter().filter(|c| c.enabled) {
+                if Api::for_core(&core, c).is_ok_and(|api| api.network.is_paused()) { continue; }
+
                 update_counts(&core, &c.id);
                 let mut client_more = false;
                 if core.hydrus.is_online(&c.id) {

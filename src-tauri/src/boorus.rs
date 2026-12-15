@@ -1627,18 +1627,15 @@ pub async fn booru_login(http: &crate::http::Http, b: Booru, user: &str, pass: &
 /// Sankaku: `POST /auth/token {login, password}` → a bearer token.
 async fn sankaku_login(http: &crate::http::Http, b: Booru, user: &str, pass: &str) -> Result<String> {
     turn(b).await;
-    let r = http
+    let req = http
         .client()
         .post(format!("{}/auth/token", b.api_base()))
         .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
         .header(reqwest::header::ACCEPT, SANKAKU_ACCEPT)
         .header(reqwest::header::ORIGIN, format!("https://{}", b.host()))
         .json(&serde_json::json!({ "login": user, "password": pass }))
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|e| Error::Unreachable(format!("{}: {e}", b.host())))?;
-    let v: Value = r.json().await.unwrap_or(Value::Null);
+        .timeout(Duration::from_secs(30));
+    let v: Value = http.send(req).await?.json().await?;
     match text(&v, "access_token") {
         Some(t) if v.get("success").and_then(Value::as_bool).unwrap_or(true) => Ok(t),
         _ => Err(Error::other(format!(
@@ -1681,12 +1678,11 @@ async fn shimmie_login(http: &crate::http::Http, b: Booru, user: &str, pass: &st
     }
     turn(b).await;
     let client = http.builder()?.redirect(reqwest::redirect::Policy::none()).build()?;
-    let r = client
+    let req = client
         .post(format!("https://{}/user_admin/login", b.host()))
         .header(reqwest::header::USER_AGENT, user_agent(b, &BooruAccount::default()))
-        .form(&[("user", user), ("pass", pass), ("gobu", "Log In")])
-        .send()
-        .await?;
+        .form(&[("user", user), ("pass", pass), ("gobu", "Log In")]);
+    let r = http.send(req).await?;
     let mut user_c = None;
     let mut session_c = None;
     for v in r.headers().get_all(reqwest::header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()) {
@@ -1800,7 +1796,7 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
             },
         )
         .timeout(Duration::from_secs(30));
-    send(b, req).await
+    send(http, b, req).await
 }
 
 /// rule34.xyz's API: a JSON body POSTed.
@@ -1814,7 +1810,7 @@ async fn post_json(http: &crate::http::Http, b: Booru, url: &str, body: &Value) 
         .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
         .header(reqwest::header::ACCEPT, "application/json")
         .timeout(Duration::from_secs(30));
-    send(b, req).await
+    send(http, b, req).await
 }
 
 /// A bot check page (Cloudflare's "Just a moment…", or a site's own
@@ -1827,11 +1823,14 @@ pub(crate) fn bot_check(body: &str) -> bool {
 
 /// Send a request to a booru and read its answer: JSON, or a page's HTML
 /// as a string.
-async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
-    let res = req.send().await.map_err(|e| Error::Unreachable(format!("{}: {e}", b.host())))?;
+async fn send(http: &crate::http::Http, b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
+    let res = http.send(req).await.map_err(|e| match e {
+        Error::Http(e) => Error::Unreachable(format!("{}: {e}", b.host())),
+        other => other,
+    })?;
     let status = res.status().as_u16();
     crate::booru_check::update_cookies(b, res.headers());
-    let body = res.text().await.unwrap_or_default();
+    let body = res.text().await?;
     crate::activity::received(body.len());
     if bot_check(&body) {
         let had = crate::booru_check::session(b).is_some();
@@ -4211,6 +4210,7 @@ impl Core {
     /// Check one followed creator's boorus: queue the posts newer than the
     /// follow (all of them on a backfill), and finish knowing the listing.
     pub async fn sync_booru_follow(&self, service: &str, creator_id: &str) -> Result<BooruQueued> {
+        if self.http.network.is_paused() { return Err(Error::NetworkPaused); }
         let Some((site, name, since)) = self
             .db
             .conn()?
@@ -4230,6 +4230,10 @@ impl Core {
         let mut complete = true;
         let mut since_changed = false;
         for (b, r) in self.creator_booru_rows(service, creator_id)? {
+            if self.http.network.is_paused() {
+                complete = false;
+                break;
+            }
             if r.search.is_none() || !self.settings().boorus.active().contains(&b) {
                 continue;
             }
@@ -4463,7 +4467,7 @@ impl Core {
                 let sha = c.sha256.clone()?;
                 let mut found = None;
                 for client in self.settings().hydrus.clients.iter().filter(|c| c.enabled) {
-                    let Ok(api) = crate::hydrus::Api::new(client) else { continue };
+                    let Ok(api) = crate::hydrus::Api::for_core(self, client) else { continue };
                     if let Ok(m) = api.md5_of(&sha).await {
                         found = m;
                         if found.is_some() {
@@ -4494,7 +4498,7 @@ impl Core {
         }
         let mut answered = false;
         for client in self.settings().hydrus.clients.iter().filter(|c| c.enabled) {
-            let Ok(api) = crate::hydrus::Api::new(client) else { continue };
+            let Ok(api) = crate::hydrus::Api::for_core(self, client) else { continue };
             let Ok(urls) = api.known_urls(sha256s).await else { continue };
             answered = true;
             for (sha, list) in urls {
@@ -4814,6 +4818,10 @@ pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(120)).await;
         loop {
+            if core.http.network.is_paused() {
+                let _ = tokio::time::timeout(Duration::from_secs(60), WAKE.notified()).await;
+                continue;
+            }
             let s = core.settings().boorus;
             let mut more = false;
             // Hydrus first, every round: the booru links it has cost the

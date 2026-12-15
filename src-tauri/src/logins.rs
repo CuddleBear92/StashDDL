@@ -205,9 +205,19 @@ pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         loop {
             let _ = tokio::time::timeout(Duration::from_secs(10 * 60), WAKE.notified()).await;
+            if core.http.network.is_paused() { continue; }
             let lost: Vec<(String, String)> = LOST.lock().drain().collect();
             for (kind, target) in lost {
-                if let Err(e) = renew(&core, &kind, &target).await {
+                let result = match core.http.network.enter() {
+                    Ok(mut network) => network.run(renew(&core, &kind, &target)).await
+                        .unwrap_or(Err(crate::error::Error::NetworkPaused)),
+                    Err(_) => Err(crate::error::Error::NetworkPaused),
+                };
+                if matches!(&result, Err(crate::error::Error::NetworkPaused)) {
+                    LOST.lock().insert((kind, target));
+                    continue;
+                }
+                if let Err(e) = result {
                     log::warn!("renewing the {kind} login {target}: {e}");
                 }
             }

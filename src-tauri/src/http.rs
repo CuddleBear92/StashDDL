@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
@@ -13,13 +14,26 @@ use serde_json::Value;
 
 use crate::db::{now, Db};
 use crate::error::{Error, Result};
+use crate::network_gate::{Lease, NetworkGate};
 use crate::settings::Settings;
 use crate::sites::{Family, SiteId};
 
 pub const USER_AGENT: &str = concat!("StashDDL/", env!("CARGO_PKG_VERSION"));
 const MAX_RETRIES: u32 = 4;
 
+const NETWORK_PREFS: &str = "network_pause.v1";
+
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NetworkPrefs {
+    pub(crate) paused: bool,
+    pub(crate) allow_local_hydrus: bool,
+}
+
 pub struct Http {
+    pub(crate) network: Arc<NetworkGate>,
+    pub(crate) local_hydrus_network: Arc<NetworkGate>,
+    network_prefs: parking_lot::Mutex<NetworkPrefs>,
     /// Both clients are rebuilt when the proxy setting changes.
     clients: RwLock<Clients>,
     proxy: RwLock<crate::settings::ProxySettings>,
@@ -31,6 +45,39 @@ pub struct Http {
     gates: HashMap<SiteId, tokio::sync::Mutex<Instant>>,
     /// Minimum pause between API requests, per site (ms).
     min_interval_ms: HashMap<SiteId, AtomicU64>,
+}
+
+/// The API response keeps its lease until the body is fully consumed or
+/// dropped. Guarding only the request headers would leave streaming open.
+pub(crate) struct ApiResponse<'a> {
+    lease: Lease<'a>,
+    response: Response,
+}
+
+impl ApiResponse<'_> {
+    pub(crate) fn status(&self) -> StatusCode {
+        self.response.status()
+    }
+
+    pub(crate) async fn json<T: serde::de::DeserializeOwned>(mut self) -> Result<T> {
+        Ok(self.lease.run(self.response.json()).await??)
+    }
+
+    pub(crate) fn headers(&self) -> &HeaderMap {
+        self.response.headers()
+    }
+
+    pub(crate) async fn text(mut self) -> Result<String> {
+        Ok(self.lease.run(self.response.text()).await??)
+    }
+
+    pub(crate) fn error_for_status(self) -> Result<Self> {
+        Ok(Self { response: self.response.error_for_status()?, lease: self.lease })
+    }
+
+    pub(crate) async fn bytes(mut self) -> Result<Vec<u8>> {
+        Ok(self.lease.run(self.response.bytes()).await??.to_vec())
+    }
 }
 
 #[derive(Clone)]
@@ -64,6 +111,35 @@ impl Clients {
 }
 
 impl Http {
+    pub(crate) fn network_prefs(&self) -> NetworkPrefs {
+        *self.network_prefs.lock()
+    }
+
+    pub(crate) fn set_network_prefs(&self, blocked: Option<bool>, allow: Option<bool>) -> Result<NetworkPrefs> {
+        let mut old = self.network_prefs.lock();
+        let prefs = NetworkPrefs {
+            paused: blocked.unwrap_or(old.paused),
+            allow_local_hydrus: allow.unwrap_or(old.allow_local_hydrus),
+        };
+        // Close admission immediately on pause. Never open it again until
+        // the persisted resume has succeeded.
+        if prefs.paused {
+            self.network.set_paused(true);
+        }
+        if prefs.paused && !prefs.allow_local_hydrus {
+            self.local_hydrus_network.set_paused(true);
+        }
+        if let Err(error) = self.db.set_setting(NETWORK_PREFS, &serde_json::to_string(&prefs)?) {
+            self.network.set_paused(old.paused);
+            self.local_hydrus_network.set_paused(old.paused && !old.allow_local_hydrus);
+            return Err(error);
+        }
+        self.network.set_paused(prefs.paused);
+        self.local_hydrus_network.set_paused(prefs.paused && !prefs.allow_local_hydrus);
+        *old = prefs;
+        Ok(prefs)
+    }
+
     /// The client for API requests and pages.
     pub fn client(&self) -> reqwest::Client {
         self.clients.read().client.clone()
@@ -72,6 +148,13 @@ impl Http {
     /// The client for file downloads (no content decoding).
     pub fn dl_client(&self) -> reqwest::Client {
         self.clients.read().dl_client.clone()
+    }
+
+    /// For callers that do not use the site API's retry policy.
+    pub(crate) async fn send(&self, req: RequestBuilder) -> Result<ApiResponse<'_>> {
+        let mut lease = self.network.enter()?;
+        let response = lease.run(req.send()).await??;
+        Ok(ApiResponse { lease, response })
     }
 
     /// A client builder with the proxy setting applied, for clients of
@@ -97,7 +180,16 @@ impl Http {
                 )
             })
             .collect();
+        let prefs: NetworkPrefs = db.get_setting(NETWORK_PREFS)?
+            .map(|value| serde_json::from_str(&value).unwrap_or(NetworkPrefs {
+                paused: true,
+                allow_local_hydrus: false,
+            }))
+            .unwrap_or_default();
         Ok(Http {
+            network: Arc::new(NetworkGate::new(prefs.paused)),
+            local_hydrus_network: Arc::new(NetworkGate::new(prefs.paused && !prefs.allow_local_hydrus)),
+            network_prefs: parking_lot::Mutex::new(prefs),
             clients: RwLock::new(clients),
             proxy: RwLock::new(proxy),
             db,
@@ -279,16 +371,17 @@ impl Http {
 
     /// Send an API request with rate limiting and retries. Non-2xx responses
     /// become `Error::Api` / `Error::Unauthorized`.
-    pub async fn api(
+    pub(crate) async fn api(
         &self,
         site: SiteId,
         method: Method,
         url: &str,
         body: Option<&Value>,
-    ) -> Result<Response> {
+    ) -> Result<ApiResponse<'_>> {
+        let mut lease = self.network.enter()?;
         let mut attempt = 0;
         loop {
-            self.gate(site).await;
+            lease.run(self.gate(site)).await?;
             let mut req: RequestBuilder = self
                 .client()
                 .request(method.clone(), url)
@@ -296,9 +389,11 @@ impl Http {
             if let Some(b) = body {
                 req = req.json(b);
             }
-            let res = req.send().await;
+            let res = lease.run(req.send()).await?;
             match res {
-                Ok(r) if r.status().is_success() => return Ok(r),
+                Ok(response) if response.status().is_success() => {
+                    return Ok(ApiResponse { lease, response });
+                }
                 Ok(r) if retryable(r.status()) && attempt < MAX_RETRIES => {
                     let wait = r
                         .headers()
@@ -314,12 +409,13 @@ impl Http {
                         r.status(),
                         wait
                     );
-                    tokio::time::sleep(wait.min(Duration::from_secs(60))).await;
+                    drop(r);
+                    lease.run(tokio::time::sleep(wait.min(Duration::from_secs(60)))).await?;
                 }
-                Ok(r) => return Err(api_error(site, r).await),
+                Ok(r) => return Err(lease.run(api_error(site, r)).await?),
                 Err(e) if (e.is_connect() || e.is_timeout()) && attempt < MAX_RETRIES => {
                     log::warn!("{} {} failed ({e}), retrying", site.as_str(), url);
-                    tokio::time::sleep(backoff(attempt)).await;
+                    lease.run(tokio::time::sleep(backoff(attempt))).await?;
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -355,6 +451,7 @@ impl Http {
             }
             Err(
                 e @ (Error::Http(_)
+                | Error::NetworkPaused
                 | Error::Api {
                     status: 500..=599, ..
                 }),
@@ -383,7 +480,7 @@ impl Http {
                 self.db.cache_put(&key, &bytes)?;
                 Ok(String::from_utf8_lossy(&bytes).into_owned())
             }
-            Err(e @ Error::Http(_)) => match cached {
+            Err(e @ (Error::Http(_) | Error::NetworkPaused)) => match cached {
                 Some((body, _)) => Ok(String::from_utf8_lossy(&body).into_owned()),
                 None => Err(e),
             },
@@ -395,21 +492,21 @@ impl Http {
         let r = self.api(site, Method::GET, url, None).await?;
         let b = r.bytes().await?;
         crate::activity::received(b.len());
-        Ok(b.to_vec())
+        Ok(b)
     }
 
     /// POST JSON and return the "name=value" cookie pairs the server set.
     pub async fn post_for_cookies(&self, site: SiteId, url: &str, body: &Value) -> Result<String> {
-        self.gate(site).await;
-        let r = self
+        let mut lease = self.network.enter()?;
+        lease.run(self.gate(site)).await?;
+        let req = self
             .client()
             .post(url)
             .headers(self.api_headers(site))
-            .json(body)
-            .send()
-            .await?;
+            .json(body);
+        let r = lease.run(req.send()).await??;
         if !r.status().is_success() {
-            return Err(api_error(site, r).await);
+            return Err(lease.run(api_error(site, r)).await?);
         }
         let cookies: Vec<String> = r
             .headers()
@@ -457,5 +554,55 @@ async fn api_error(site: SiteId, r: Response) -> Error {
         site: site.label().to_string(),
         status,
         message,
+    }
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn pause_cancels_body_blocks_new_requests_and_survives_restart() {
+        let path = std::env::temp_dir().join(format!("stashddl-network-pause-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path).unwrap();
+        let http = Http::new(db.clone()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/metadata", listener.local_addr().unwrap());
+        let client = reqwest::ClientBuilder::new().no_proxy().build().unwrap();
+        let server = async {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            assert!(peer.read(&mut buf).await.unwrap() > 0);
+            peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n[").await.unwrap();
+            assert_eq!(peer.read(&mut buf).await.unwrap(), 0);
+        };
+        let client_work = async {
+            let response = http.send(client.get(&url)).await.unwrap();
+            let ((), body) = tokio::join!(
+                async {
+                    tokio::task::yield_now().await;
+                    assert!(http.set_network_prefs(Some(true), None).unwrap().paused);
+                },
+                response.json::<Value>(),
+            );
+            assert!(matches!(body, Err(Error::NetworkPaused)));
+            http.network.wait_for_idle().await;
+            let restarted = Http::new(db.clone()).unwrap();
+            assert!(matches!(restarted.send(client.get(&url)).await, Err(Error::NetworkPaused)));
+            assert!(restarted.local_hydrus_network.enter().is_err());
+            restarted.set_network_prefs(None, Some(true)).unwrap();
+            assert!(restarted.local_hydrus_network.enter().is_ok());
+            assert!(restarted.network.enter().is_err());
+            restarted.set_network_prefs(Some(false), None).unwrap();
+            assert!(restarted.network.enter().is_ok());
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, client_work);
+        }).await.unwrap();
+        drop(http);
+        drop(db);
+        let _ = std::fs::remove_file(path);
     }
 }

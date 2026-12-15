@@ -113,7 +113,8 @@ async fn verify(core: &Core, b: Booru, c: &Candidate) -> Result<Option<Verified>
             else { attempt.stop() }
         })).build()?;
     let req = Booru::file_request(client.get(url.clone()), url.as_str());
-    let mut response = req.send().await?;
+    let mut network = core.http.network.enter()?;
+    let mut response = network.run(req.send()).await??;
     if matches!(response.status().as_u16(), 429 | 503) {
         let retry = response.headers().get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok()).unwrap_or(600);
@@ -136,7 +137,7 @@ async fn verify(core: &Core, b: Booru, c: &Candidate) -> Result<Option<Verified>
         (Temporary(path), file)
     };
     let (mut md5, mut sha256, mut bytes) = (md5::Md5::new(), Sha256::new(), 0u64);
-    while let Some(chunk) = response.chunk().await? {
+    while let Some(chunk) = network.run(response.chunk()).await?? {
         bytes += chunk.len() as u64;
         crate::activity::received(chunk.len());
         if bytes > MAX_BYTES { return Err(Error::other("Verification file exceeded 512 MiB")); }

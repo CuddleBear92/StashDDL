@@ -44,6 +44,7 @@ export function BooruCheckOverlay() {
   const [shown, setShown] = useState<{ key: string; label: string } | null>(null);
   const body = useRef<HTMLDivElement>(null);
   useTauriEvent<{ key: string; label: string }>("booru-check-overlay", setShown);
+  useTauriEvent("booru-check-overlay-closed", () => setShown(null));
   useTauriEvent<string>("booru-check-done", (k) => setShown((s) => (s?.key === k ? null : s)));
   useLayoutEffect(() => {
     const el = body.current;

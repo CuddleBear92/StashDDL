@@ -665,13 +665,8 @@ impl Core {
 
     async fn fetch_manifest(&self) -> Result<Manifest> {
         for (file, version) in [(MANIFEST_V2, PACK_V2), (MANIFEST, 1)] {
-            let r = self
-                .http
-                .client()
-                .get(format!("{BASE_URL}{file}"))
-                .send()
-                .await
-                .map_err(|e| Error::other(e.to_string()))?;
+            let req = self.http.client().get(format!("{BASE_URL}{file}"));
+            let r = self.http.send(req).await?;
             if r.status().as_u16() == 404 {
                 continue;
             }
@@ -709,17 +704,8 @@ impl Core {
             if !safe_pack_name(&f.file) {
                 return Err(Error::other("bad file name in the manifest"));
             }
-            let bytes = self
-                .http
-                .client()
-                .get(format!("{BASE_URL}{}", f.file))
-                .send()
-                .await
-                .and_then(|r| r.error_for_status())
-                .map_err(|e| Error::other(e.to_string()))?
-                .bytes()
-                .await
-                .map_err(|e| Error::other(e.to_string()))?;
+            let req = self.http.client().get(format!("{BASE_URL}{}", f.file));
+            let bytes = self.http.send(req).await?.error_for_status()?.bytes().await?;
             let path = tmp.join(&f.file);
             let file = f.clone();
             let core = self.clone();

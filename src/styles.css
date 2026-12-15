@@ -1323,3 +1323,8 @@ video.kept-version {
 .home-build-name b, .home-build-name button { flex: none; }
 .home-build-state { grid-row: 2; }
 .home-build progress { align-self: center; grid-column: 2; grid-row: 1 / span 2; width: 92px; height: 7px; accent-color: var(--accent); }
+
+.sidebar-network-status { display: flex; flex-wrap: wrap; }
+.network-pause-symbol { flex: none; color: var(--accent); }
+.network-pause-symbol.paused { color: var(--warn, #f4b74d); }
+.network-pause-notice { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }

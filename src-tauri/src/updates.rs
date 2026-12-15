@@ -207,7 +207,7 @@ fn check_error(e: tauri_plugin_updater::Error) -> Error {
     }
 }
 
-pub async fn check(app: &AppHandle<Rt>, portable: bool, testing: bool) -> Result<UpdateInfo> {
+pub async fn check(app: &AppHandle<Rt>, http: &crate::http::Http, portable: bool, testing: bool) -> Result<UpdateInfo> {
     let current = app.package_info().version.to_string();
     if let Some(ch) = blocked_channel() {
         return Ok(UpdateInfo {
@@ -222,15 +222,14 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool, testing: bool) -> Result
             kind: kind(portable),
         });
     }
-    let update = updater(app, testing, None)?
+    let mut network = http.network.enter()?;
+    let updater = updater(app, testing, None)?
         .build()
-        .map_err(|e| Error::other(e.to_string()))?
-        .check()
-        .await
-        .map_err(|e| {
-            log::warn!("update check ({}): {e}", if testing { "testing" } else { "stable" });
-            check_error(e)
-        })?;
+        .map_err(|e| Error::other(e.to_string()))?;
+    let update = network.run(updater.check()).await?.map_err(|e| {
+        log::warn!("update check ({}): {e}", if testing { "testing" } else { "stable" });
+        check_error(e)
+    })?;
     log::info!(
         "update check ({}): v{current} running, {}",
         if testing { "testing" } else { "stable" },
@@ -309,19 +308,17 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>, selected: Option<s
     let quiet = !crate::tray::in_use(app);
     let settings = core.settings();
     let testing = settings.update_channel == "testing";
+    let mut network = core.http.network.enter()?;
     if let Some(v) = &selected {
         if settings.auto_install_updates {
             return Err(Error::other("turn off automatic installs before choosing a release"));
         }
         if !testing {
-            let release: serde_json::Value = core.http.client()
+            let request = core.http.client()
                 .get(format!("https://api.github.com/repos/{REPO}/releases/tags/v{v}"))
-                .header("User-Agent", "StashDDL-updater")
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+                .header("User-Agent", "StashDDL-updater");
+            let response = network.run(request.send()).await??.error_for_status()?;
+            let release: serde_json::Value = network.run(response.json()).await??;
             if release["prerelease"] != false || release["draft"] != false {
                 return Err(Error::other("this release is not on the stable channel"));
             }
@@ -335,11 +332,8 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>, selected: Option<s
     {
         builder = builder.installer_arg("/S");
     }
-    let update = builder
-        .build()
-        .map_err(|e| Error::other(e.to_string()))?
-        .check()
-        .await
+    let updater = builder.build().map_err(|e| Error::other(e.to_string()))?;
+    let update = network.run(updater.check()).await?
         .map_err(check_error)?
         .ok_or_else(|| Error::other(if pinned {
             "the selected release does not provide a matching update"
@@ -351,16 +345,17 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>, selected: Option<s
         UpdateKind::Installer => {
             let mut downloaded = 0u64;
             let app2 = app.clone();
-            let bytes = update
+            let bytes = network.run(update
                 .download(
                     move |chunk, total| {
                         downloaded += chunk as u64;
                         let _ = app2.emit("update-progress", UpdateProgress { downloaded, total });
                     },
                     || {},
-                )
-                .await
+                ))
+                .await?
                 .map_err(|e| Error::other(format!("update download failed: {e}")))?;
+            drop(network);
             wait_for_idle(app, core).await?;
             backup_before(app, core).await?;
             emit_state(app, "installing", 0);
@@ -374,7 +369,8 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>, selected: Option<s
             app.restart();
         }
         UpdateKind::Portable => {
-            let bytes = download_portable(app, core, &update.version).await?;
+            let bytes = network.run(download_portable(app, core, &update.version)).await??;
+            drop(network);
             wait_for_idle(app, core).await?;
             backup_before(app, core).await?;
             emit_state(app, "installing", 0);
@@ -923,13 +919,12 @@ pub async fn changelog(http: &crate::http::Http, page: u32, portable: bool) -> R
     if let Some((_, _, r)) = CHANGELOG.lock().unwrap().iter().find(|(p, at, _)| *p == key && now - at < 120) {
         return Ok(r.clone());
     }
-    let resp = http
+    let req = http
         .client()
         .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=50&page={page}"))
         .header("User-Agent", "StashDDL")
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await?;
+        .header("Accept", "application/vnd.github+json");
+    let resp = http.send(req).await?;
     let status = resp.status().as_u16();
     if status == 403 || status == 429 {
         return Err(Error::other("GitHub is limiting requests for now; try again in a while"));

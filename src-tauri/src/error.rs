@@ -4,6 +4,8 @@ use serde::{Serialize, Serializer};
 pub enum Error {
     #[error("network error: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("Network is paused")]
+    NetworkPaused,
     #[error("database error: {0}")]
     Db(#[from] r2d2_sqlite::rusqlite::Error),
     #[error("database pool error: {0}")]
@@ -49,6 +51,12 @@ pub enum Error {
     /// every file from it waits (`wait` seconds when the host said).
     #[error("{message}")]
     SourceLimit { wait: Option<u64>, message: String },
+}
+
+impl From<crate::network_gate::Paused> for Error {
+    fn from(_: crate::network_gate::Paused) -> Self {
+        Self::NetworkPaused
+    }
 }
 
 impl Error {

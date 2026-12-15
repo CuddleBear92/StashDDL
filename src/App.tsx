@@ -1,3 +1,4 @@
+import { NetworkPause } from "./components/NetworkPause";
 import { useEffect, useState } from "react";
 import stashLogo from "../docs/images/stashddl-logo.svg";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
@@ -358,7 +359,10 @@ function Sidebar({ signIns }: { signIns: LoginStatus[] }) {
       <NavLink to="/blacklist">Blacklist</NavLink>
       <div className="grow" />
       <StatusPanel />
-      <LoginStatusRing rows={signIns} compact />
+      <div className="sidebar-network-status">
+        <LoginStatusRing rows={signIns} compact />
+        <NetworkPause compact />
+      </div>
       <HydrusLights />
       <BuildTracker />
       <UpdateBanner />

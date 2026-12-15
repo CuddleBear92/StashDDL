@@ -202,6 +202,10 @@ pub fn spawn(core: Arc<Core>) {
     let c = core.clone();
     tauri::async_runtime::spawn(async move {
         loop {
+            if c.http.network.is_paused() {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                continue;
+            }
             let next = c.mirrors.wanted.lock().pop_front();
             match next {
                 Some((site, service, creator_id, post_id)) => {
@@ -218,7 +222,7 @@ pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
-            recheck_bad_sites(&core).await;
+            if !core.http.network.is_paused() { recheck_bad_sites(&core).await; }
         }
     });
 }

@@ -506,7 +506,10 @@ pub async fn list_with_progress(
     http: &Http, link: &str, passwords: &[String],
     progress: &(dyn Fn(ListingProgress) + Sync),
 ) -> Result<Vec<ExtFile>> {
-    guarded(list_inner(http, link, passwords, progress)).await
+    let mut network = http.network.enter()?;
+    network.run(async {
+        guarded(list_inner(http, link, passwords, progress)).await
+    }).await?
 }
 
 /// Runs a host lookup so that a panic in a host's client (the MEGA crate
@@ -734,18 +737,24 @@ async fn redgifs_gif(http: &Http, link: &str) -> Result<(String, Option<String>)
 
 /// A URL the viewer can play a RedGifs link from before it's downloaded.
 pub async fn redgifs_media(http: &Http, link: &str) -> Result<String> {
-    guarded(async { Ok(redgifs_gif(http, link).await?.0) }).await
+    let mut network = http.network.enter()?;
+    network.run(async {
+        guarded(async { Ok(redgifs_gif(http, link).await?.0) }).await
+    }).await?
 }
 
 /// The picture RedGifs keeps for a video (its poster frame).
 pub async fn redgifs_picture(http: &Http, link: &str) -> Result<Option<Vec<u8>>> {
-    let (media, picture) = redgifs_gif(http, link).await?;
-    // For pictures the media file is the picture.
-    let Some(url) = picture.or_else(|| (!media.ends_with(".mp4")).then_some(media)) else {
-        return Ok(None);
-    };
-    let resp = http.dl_client().get(url).send().await?.error_for_status()?;
-    Ok(Some(resp.bytes().await?.to_vec()))
+    let mut network = http.network.enter()?;
+    network.run(async {
+        let (media, picture) = redgifs_gif(http, link).await?;
+        // For pictures the media file is the picture.
+        let Some(url) = picture.or_else(|| (!media.ends_with(".mp4")).then_some(media)) else {
+            return Ok(None);
+        };
+        let resp = http.dl_client().get(url).send().await?.error_for_status()?;
+        Ok(Some(resp.bytes().await?.to_vec()))
+    }).await?
 }
 
 // ---- Gofile ----------------------------------------------------------------------
@@ -859,22 +868,25 @@ fn gofile_token(http: &Http) -> Result<String> {
 }
 
 pub async fn gofile_login(http: &Http, token: &str) -> Result<String> {
-    if token.is_empty()
-        || !token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    {
-        return Err(Error::other("Enter the Gofile API token from your profile"));
-    }
-    let account = gofile_api(http, "accounts/getid", token, &[]).await?;
-    if account["data"]["tier"] != "premium" {
-        return Err(Error::other(GOFILE_PREMIUM));
-    }
-    Ok(account["data"]["email"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Gofile Premium")
-        .to_string())
+    let mut network = http.network.enter()?;
+    network.run(async {
+        if token.is_empty()
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(Error::other("Enter the Gofile API token from your profile"));
+        }
+        let account = gofile_api(http, "accounts/getid", token, &[]).await?;
+        if account["data"]["tier"] != "premium" {
+            return Err(Error::other(GOFILE_PREMIUM));
+        }
+        Ok(account["data"]["email"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Gofile Premium")
+            .to_string())
+    }).await?
 }
 
 /// Cache direct links against the account that actually listed them. After
@@ -1326,7 +1338,10 @@ pub(crate) async fn source_with_passwords(
     link: &str,
     passwords: &[String],
 ) -> Result<Source> {
-    guarded(source_inner(http, link, passwords)).await
+    let mut network = http.network.enter()?;
+    network.run(async {
+        guarded(source_inner(http, link, passwords)).await
+    }).await?
 }
 
 async fn source_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Source> {
@@ -1760,11 +1775,14 @@ fn pixeldrain_get(http: &Http, url: &str, key: Option<&str>) -> reqwest::Request
 
 /// Checks a Pixeldrain API key; returns the account's user name.
 pub async fn pixeldrain_login(http: &Http, key: &str) -> Result<String> {
-    let v = pixeldrain_user(http, key.trim()).await?;
-    Ok(v["username"]
-        .as_str()
-        .unwrap_or("Pixeldrain account")
-        .to_string())
+    let mut network = http.network.enter()?;
+    network.run(async {
+        let v = pixeldrain_user(http, key.trim()).await?;
+        Ok(v["username"]
+            .as_str()
+            .unwrap_or("Pixeldrain account")
+            .to_string())
+    }).await?
 }
 
 async fn pixeldrain_user(http: &Http, key: &str) -> Result<Value> {
@@ -1788,27 +1806,30 @@ async fn pixeldrain_user(http: &Http, key: &str) -> Result<Value> {
 }
 
 pub async fn pixeldrain_quota(http: &Http, key: &str) -> Result<HostQuota> {
-    let v = pixeldrain_user(http, key).await?;
-    let sub = &v["subscription"];
-    let plan = sub["name"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Free")
-        .to_string();
-    let limit = sub["monthly_transfer_cap"]
-        .as_u64()
-        .or_else(|| v["monthly_transfer_cap"].as_u64())
-        .filter(|&n| n > 0);
-    let used = v["monthly_transfer_used"].as_u64();
-    let credit = v["balance_micro_eur"]
-        .as_i64()
-        .map(|m| format!("€{:.2} credit", m as f64 / 1_000_000.0));
-    Ok(HostQuota {
-        plan,
-        used: limit.and(used),
-        limit,
-        note: credit,
-    })
+    let mut network = http.network.enter()?;
+    network.run(async {
+        let v = pixeldrain_user(http, key).await?;
+        let sub = &v["subscription"];
+        let plan = sub["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Free")
+            .to_string();
+        let limit = sub["monthly_transfer_cap"]
+            .as_u64()
+            .or_else(|| v["monthly_transfer_cap"].as_u64())
+            .filter(|&n| n > 0);
+        let used = v["monthly_transfer_used"].as_u64();
+        let credit = v["balance_micro_eur"]
+            .as_i64()
+            .map(|m| format!("€{:.2} credit", m as f64 / 1_000_000.0));
+        Ok(HostQuota {
+            plan,
+            used: limit.and(used),
+            limit,
+            note: credit,
+        })
+    }).await?
 }
 
 fn dropbox_direct(link: &str) -> String {
@@ -2075,33 +2096,36 @@ pub async fn mega_login(
     password: &str,
     code: Option<&str>,
 ) -> Result<String> {
-    let mut client = mega_client(http)?;
-    let code = code.map(str::trim).filter(|c| !c.is_empty());
-    if let Err(e) = client.login(email.trim(), password, code).await {
-        return Err(match e {
-            mega::Error::MegaError { code: c } => match c as i64 {
-                EMFAREQUIRED => Error::other(NEEDS_2FA),
-                -9 => Error::other("MEGA: wrong email or password"),
-                -16 => Error::other("MEGA: this account is blocked"),
-                -6 | -4 => Error::other("MEGA: too many attempts; wait a while and try again"),
-                -7 | -2 if code.is_some() => Error::other("MEGA: wrong 2FA code"),
-                n => Error::other(format!("MEGA: login failed ({n})")),
-            },
-            e => mega_err(e),
-        });
-    }
-    let session = client.serialize_session().await.map_err(mega_err)?;
-    let bytes = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, session)
-        .map_err(|e| Error::other(format!("MEGA session: {e}")))?;
-    // [kind][16-byte key][session ID]
-    let sid = bytes
-        .get(17..)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::other("MEGA gave no session"))?;
-    Ok(base64::Engine::encode(
-        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-        sid,
-    ))
+    let mut network = http.network.enter()?;
+    network.run(async {
+        let mut client = mega_client(http)?;
+        let code = code.map(str::trim).filter(|c| !c.is_empty());
+        if let Err(e) = client.login(email.trim(), password, code).await {
+            return Err(match e {
+                mega::Error::MegaError { code: c } => match c as i64 {
+                    EMFAREQUIRED => Error::other(NEEDS_2FA),
+                    -9 => Error::other("MEGA: wrong email or password"),
+                    -16 => Error::other("MEGA: this account is blocked"),
+                    -6 | -4 => Error::other("MEGA: too many attempts; wait a while and try again"),
+                    -7 | -2 if code.is_some() => Error::other("MEGA: wrong 2FA code"),
+                    n => Error::other(format!("MEGA: login failed ({n})")),
+                },
+                e => mega_err(e),
+            });
+        }
+        let session = client.serialize_session().await.map_err(mega_err)?;
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, session)
+            .map_err(|e| Error::other(format!("MEGA session: {e}")))?;
+        // [kind][16-byte key][session ID]
+        let sid = bytes
+            .get(17..)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::other("MEGA gave no session"))?;
+        Ok(base64::Engine::encode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            sid,
+        ))
+    }).await?
 }
 
 /// The account's plan and transfer quota, for the Accounts page.
@@ -2117,55 +2141,64 @@ pub struct HostQuota {
 }
 
 pub async fn mega_quota(http: &Http, sid: &str) -> Result<HostQuota> {
-    let body = serde_json::json!([{"a": "uq", "xfer": 1, "pro": 1}]);
-    let v = mega_request(http, &body, "", Some(sid)).await?;
-    if let Some(code) = v.as_i64() {
-        if code == ESID {
-            crate::logins::lost(crate::logins::HOST, MEGA);
+    let mut network = http.network.enter()?;
+    network.run(async {
+        let body = serde_json::json!([{"a": "uq", "xfer": 1, "pro": 1}]);
+        let v = mega_request(http, &body, "", Some(sid)).await?;
+        if let Some(code) = v.as_i64() {
+            if code == ESID {
+                crate::logins::lost(crate::logins::HOST, MEGA);
+            }
+            return Err(Error::other(if code == ESID {
+                "the MEGA session has ended; log in again".to_string()
+            } else {
+                mega_code(code)
+            }));
         }
-        return Err(Error::other(if code == ESID {
-            "the MEGA session has ended; log in again".to_string()
-        } else {
-            mega_code(code)
-        }));
-    }
-    let plan = match v["utype"].as_i64().unwrap_or(0) {
-        0 => "Free",
-        1 => "Pro I",
-        2 => "Pro II",
-        3 => "Pro III",
-        4 => "Pro Lite",
-        _ => "Pro",
-    }
-    .to_string();
-    let limit = v["mxfer"].as_u64().filter(|&n| n > 0);
-    let used = limit.and_then(|_| {
-        v["caxfer"]
-            .as_u64()
-            .map(|a| a + v["csxfer"].as_u64().unwrap_or(0))
-    });
-    Ok(HostQuota {
-        plan,
-        used,
-        limit,
-        note: None,
-    })
+        let plan = match v["utype"].as_i64().unwrap_or(0) {
+            0 => "Free",
+            1 => "Pro I",
+            2 => "Pro II",
+            3 => "Pro III",
+            4 => "Pro Lite",
+            _ => "Pro",
+        }
+        .to_string();
+        let limit = v["mxfer"].as_u64().filter(|&n| n > 0);
+        let used = limit.and_then(|_| {
+            v["caxfer"]
+                .as_u64()
+                .map(|a| a + v["csxfer"].as_u64().unwrap_or(0))
+        });
+        Ok(HostQuota {
+            plan,
+            used,
+            limit,
+            note: None,
+        })
+    }).await?
 }
 
 /// Ends the session on MEGA's side too (best effort).
 pub async fn mega_logout(http: &Http, sid: &str) {
-    let body = serde_json::json!([{"a": "sml"}]);
-    let _ = mega_request(http, &body, "", Some(sid)).await;
+    let Ok(mut network) = http.network.enter() else { return };
+    let _ = network.run(async {
+        let body = serde_json::json!([{"a": "sml"}]);
+        let _ = mega_request(http, &body, "", Some(sid)).await;
+    }).await;
 }
 
 /// The picture MEGA keeps for a file (the larger preview where there is
 /// one, else the small thumbnail), as JPEG bytes. MEGA makes these for
 /// images and videos when they're uploaded from its apps.
 pub async fn mega_picture(http: &Http, link: &str) -> Result<Option<Vec<u8>>> {
-    // File thumbnails can be requested without a post or any passwords.
-    // Leave protected files on the normal placeholder until saved locally.
-    if mega_is_protected(link) { return Ok(None) }
-    guarded(mega_picture_inner(http, link)).await
+    let mut network = http.network.enter()?;
+    network.run(async {
+        // File thumbnails can be requested without a post or any passwords.
+        // Leave protected files on the normal placeholder until saved locally.
+        if mega_is_protected(link) { return Ok(None) }
+        guarded(mega_picture_inner(http, link)).await
+    }).await?
 }
 
 async fn mega_picture_inner(http: &Http, link: &str) -> Result<Option<Vec<u8>>> {

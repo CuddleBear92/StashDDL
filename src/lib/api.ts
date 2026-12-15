@@ -455,6 +455,11 @@ export interface LogText {
 }
 
 /** One release's notes (the changelog). */
+export interface NetworkPrefs {
+  paused: boolean;
+  allowLocalHydrus: boolean;
+}
+
 export interface Release {
   version: string;
   /** Unix seconds. */
@@ -1814,6 +1819,8 @@ export const api = {
   checkVersionSuggestions: () => invoke<{ checked: number; found: number }>("check_version_suggestions"),
   dismissVersionSuggestion: (r: Ref) => invoke<void>("dismiss_version_suggestion", r),
   setCreatorPrefs: (r: Ref, prefs: CreatorPrefs) => invoke<void>("set_creator_prefs", { ...r, prefs }),
+  networkStatus: () => invoke<NetworkPrefs>("network_status"),
+  setNetworkStatus: (change: Partial<NetworkPrefs>) => invoke<NetworkPrefs>("set_network_status", change),
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
   /** The test channel of this build (null for releases). */
   buildChannel: () => invoke<string | null>("build_channel"),

@@ -305,7 +305,7 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                     if let Some((api, sha)) =
                         id.and_then(|id| crate::hydrus_store::api_source_for_library(&core, id))
                     {
-                        relay_request(api.thumbnail_request(&sha), &sha, &req, head, &mut w)
+                        relay_guarded(&api.network, api.thumbnail_request(&sha), &sha, &req, head, &mut w)
                             .await?;
                         if req.close {
                             break;
@@ -338,7 +338,7 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                     if let Some((api, sha)) =
                         id.and_then(|id| crate::hydrus_store::api_source_for_library(&core, id))
                     {
-                        relay_request(api.file_request(&sha), &sha, &req, head, &mut w).await?;
+                        relay_guarded(&api.network, api.file_request(&sha), &sha, &req, head, &mut w).await?;
                         if req.close {
                             break;
                         }
@@ -466,7 +466,26 @@ async fn relay(
     w: &mut tokio::net::tcp::OwnedWriteHalf,
 ) -> std::io::Result<()> {
     let r = crate::boorus::Booru::file_request(core.http.dl_client().get(url), url);
-    relay_request(r, url, req, head, w).await
+    relay_guarded(&core.http.network, r, url, req, head, w).await
+}
+
+async fn relay_guarded(
+    gate: &crate::network_gate::NetworkGate,
+    r: reqwest::RequestBuilder,
+    url: &str,
+    req: &Req,
+    head: bool,
+    w: &mut tokio::net::tcp::OwnedWriteHalf,
+) -> std::io::Result<()> {
+    let Ok(mut permit) = gate.enter() else {
+        return simple(w, "503 Network is paused", "").await;
+    };
+    match permit.run(relay_request(r, url, req, head, w)).await {
+        Ok(result) => result,
+        // The header/body may already be partially written, so close the
+        // local connection rather than writing a second HTTP response.
+        Err(_) => Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Network is paused")),
+    }
 }
 
 /// Send a request (with the player's Range) and pass the answer on.

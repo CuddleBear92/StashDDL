@@ -2289,15 +2289,8 @@ impl Core {
         static HREF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(r#"(?i)href\s*=\s*["']([^"']+)["']"#).unwrap()
         });
-        let page = self
-            .http
-            .client()
-            .get(format!("{base}/"))
-            .send()
-            .await?
-            .text()
-            .await
-            .unwrap_or_default();
+        let req = self.http.client().get(format!("{base}/"));
+        let page = self.http.send(req).await?.text().await?;
         let found = LINK
             .find_iter(&page)
             .map(|m| m.as_str())
@@ -6746,6 +6739,7 @@ impl Core {
         service: &str,
         creator_id: &str,
     ) -> Result<usize> {
+        let mut network = self.http.network.enter()?;
         let key = format!("sync:{}:{}:{}", site.as_str(), service, creator_id);
         let (name, auto_download): (String, bool) = self.db.conn()?.query_row(
             "SELECT name, auto_download FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
@@ -6753,7 +6747,7 @@ impl Core {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         self.emit_job("sync", key.clone(), format!("Checking {name}…"), false);
-        let result = async {
+        let result = network.run(async {
             let new_posts = self.new_posts_of(site, service, creator_id).await?;
             let fresh_name = self.creator_name(site, service, creator_id).await;
             if auto_download {
@@ -6775,8 +6769,11 @@ impl Core {
                 self.mark_handled(&new_posts)?;
             }
             Ok::<(usize, String), Error>((new_posts.len(), fresh_name))
+        }).await.unwrap_or(Err(Error::NetworkPaused));
+        if matches!(&result, Err(Error::NetworkPaused)) {
+            self.emit_job("sync", key, format!("{name}: network paused"), true);
+            return Err(Error::NetworkPaused);
         }
-        .await;
         let conn = self.db.conn()?;
         match &result {
             Ok((n, fresh_name)) => {

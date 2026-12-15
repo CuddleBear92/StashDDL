@@ -1,3 +1,4 @@
+import { LocalHydrusWhilePaused } from "../components/NetworkPause";
 import { TagRulesPanel } from "../components/TagRulesPanel";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ask } from "../lib/ask";
@@ -8,7 +9,7 @@ import { api, type BooruAccount, type BooruKey, type CleanupPlan, type DiskUsage
 import { HydrusDot, STATE_LABEL } from "../components/HydrusLights";
 import { HydrusPicker } from "../components/HydrusPicker";
 import { useSites } from "../lib/site";
-import { DATE_FORMATS, formatBytes, setRemoteThroughApp, type DateFormat } from "../lib/media";
+import { DATE_FORMATS, formatBytes, type DateFormat } from "../lib/media";
 import { notify } from "../components/Toasts";
 import { SitesCard } from "../components/SitesCard";
 import { SourcesCard, UnsupportedHostsCard } from "../components/SourcesCard";
@@ -241,7 +242,6 @@ export function SettingsPage() {
     mutationFn: (v: Settings) => api.saveSettings(v),
     onSuccess: (v) => {
       qc.setQueryData(["settings"], v);
-      setRemoteThroughApp(v.proxy.mode === "manual");
       qc.invalidateQueries({ queryKey: ["hydrusStatus"] });
       qc.invalidateQueries({ queryKey: ["storageInfo"] });
       qc.invalidateQueries({ queryKey: ["sites"] });
@@ -637,6 +637,11 @@ export function SettingsPage() {
               ))}
             </section>
 
+            <section className="card">
+              <h2>Network pause</h2>
+              <LocalHydrusWhilePaused />
+              <p className="muted small">Only a Hydrus Client API on this computer can stay connected. LAN and remote clients stay paused.</p>
+            </section>
             <ProxyCard s={s} set={set} />
 
             <section className="card">
@@ -1202,6 +1207,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
         URLs and post text; files Hydrus already has only get the metadata, and files deleted in Hydrus are left alone.
         While Hydrus is closed, files wait and go out once it is back.
       </p>
+      <LocalHydrusWhilePaused />
       {h.clients.map((c, i) => (
         <HydrusClientRow
           key={c.id || `new-${i}`}

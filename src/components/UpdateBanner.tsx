@@ -6,6 +6,7 @@ import { useTauriEvent } from "../lib/events";
 import { formatBytes } from "../lib/media";
 import { notify } from "./Toasts";
 import { useInstallUpdate, usePendingUpdates } from "../lib/installUpdate";
+import { useNetworkPause } from "./NetworkPause";
 import { ChangelogOverlay } from "./ChangelogOverlay";
 
 type Phase = "idle" | "downloading" | "waiting" | "moving" | "backup" | "installing";
@@ -16,11 +17,13 @@ type UpdateState = { phase: Phase; active: number; backupAttempt?: number | null
  * no new files start, let the running downloads finish, then install.
  */
 export function UpdateBanner() {
+  const { state: network, pausing } = useNetworkPause();
+  const paused = network?.paused !== false || pausing;
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const update = useQuery({
     queryKey: ["update"],
     queryFn: api.checkUpdate,
-    enabled: settings.data?.autoCheckUpdates ?? false,
+    enabled: !paused && (settings.data?.autoCheckUpdates ?? false),
     staleTime: 6 * 3600_000,
     refetchInterval: 6 * 3600_000,
     retry: false,
@@ -46,11 +49,11 @@ export function UpdateBanner() {
   const auto = settings.data?.autoInstallUpdates ?? false;
   const found = update.data;
   useEffect(() => {
-    if (!auto || !found?.available || found.kind === "manual" || !found.version) return;
+    if (paused || !auto || !found?.available || found.kind === "manual" || !found.version) return;
     if (started.current === found.version || running) return;
     started.current = found.version;
     install.mutate(undefined);
-  }, [auto, found?.available, found?.version, found?.kind, running]);
+  }, [paused, auto, found?.available, found?.version, found?.kind, running]);
   const u = update.data;
   const picked = pending.find((v) => v !== undefined);
   if (!u?.available && !running) return null;

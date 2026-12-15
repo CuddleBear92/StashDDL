@@ -45,6 +45,7 @@ mod linkscan;
 mod media;
 mod mirror_store;
 mod mirrors;
+mod network_gate;
 mod ondisk;
 #[cfg(windows)]
 mod outbound_drag;
@@ -216,7 +217,7 @@ pub fn run() {
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                     loop {
                         for site in sites::SiteId::ALL {
-                            if !site.has_creator_index() {
+                            if !site.has_creator_index() && !core.http.network.is_paused() {
                                 core.ensure_creator_pages(site);
                             }
                         }
@@ -240,7 +241,7 @@ pub fn run() {
                     loop {
                         // Followed creators first, then everyone else
                         // (Settings), a few seconds apart.
-                        let n = core.check_followed_links(30).await;
+                        let n = if core.http.network.is_paused() { 0 } else { core.check_followed_links(30).await };
                         if n > 0 {
                             log::info!("linked accounts: read {n} lists of followed creators");
                         }
@@ -310,6 +311,8 @@ pub fn run() {
             commands::take_pending_route,
             commands::extract_archive,
             commands::get_settings,
+            commands::network_status,
+            commands::set_network_status,
             commands::save_settings,
             commands::search_creators,
             commands::get_creator,

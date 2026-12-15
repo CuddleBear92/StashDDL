@@ -231,7 +231,7 @@ pub async fn run(core: &Arc<Core>) -> Result<CleanupResult> {
         if !core.hydrus.is_online(&id) {
             continue;
         }
-        let Ok(api) = Api::new(client) else { continue };
+        let Ok(api) = Api::for_core(core, client) else { continue };
         let set = confirmed.entry(id.clone()).or_default();
         for chunk in hashes.chunks(CHUNK) {
             match api.file_states(chunk).await {

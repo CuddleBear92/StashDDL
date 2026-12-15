@@ -307,6 +307,10 @@ pub fn spawn(core: Arc<Core>) {
         let mut counted = Instant::now() - Duration::from_secs(3600);
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
+            if core.http.network.is_paused() {
+                job = None;
+                continue;
+            }
             let settings = core.settings().boorus;
             if settings.verify_mismatches && Instant::now() >= next_verify {
                 let Some(_work) = core.update_gate.begin_work() else { continue };

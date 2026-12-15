@@ -156,7 +156,7 @@ pub async fn status(http: &Http, current: &str, testing: bool) -> BuildStatus {
         (c.etag.clone(), c.not_before > now)
     };
     let mut error = None;
-    if !wait {
+    if !wait && !http.network.is_paused() {
         match fetch(http, etag.as_deref(), testing).await {
             Ok(Fetched::Changed(v, etag)) => {
                 let mut c = CACHE.lock().unwrap();
@@ -201,7 +201,7 @@ async fn fetch(http: &Http, etag: Option<&str>, testing: bool) -> Result<Fetched
     if let Some(e) = etag {
         req = req.header("If-None-Match", e);
     }
-    let resp = req.send().await?;
+    let resp = http.send(req).await?;
     let status = resp.status().as_u16();
     let header = |name: &str| {
         resp.headers()

@@ -275,7 +275,7 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
     let s = core.settings();
     // Paused, or holding the queue so an update can install once running
     // downloads are done.
-    if s.paused || core.update_gate.draining.load(Ordering::SeqCst) {
+    if s.paused || core.http.network.is_paused() || core.update_gate.draining.load(Ordering::SeqCst) {
         return Ok(None);
     }
     // The download drive filled up: wait for space (checked again each time).
@@ -283,7 +283,7 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
         return Ok(Some(Duration::from_secs(30)));
     }
     let mut wait = None;
-    while core.active.lock().len() < MAX_RUNNING {
+    while !core.http.network.is_paused() && core.active.lock().len() < MAX_RUNNING {
         let (blocked, w) = blocked_sites(core, &s);
         wait = w;
         // Sources on hold, or switched off in the settings.
@@ -716,6 +716,13 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
         // Paused or removed by the user: the command already set the status.
         Err(_) if cancelled => {
             record_partial(&conn, job);
+        }
+        Err(Error::NetworkPaused) => {
+            record_partial(&conn, job);
+            conn.execute(
+                "UPDATE downloads SET status = 'queued', updated_at = ?2 WHERE id = ?1 AND status = 'active'",
+                params![job.id, now()],
+            )?;
         }
         // The host said to wait: every file from it waits, this one first in
         // line again, without counting as a failed attempt.
@@ -1213,7 +1220,8 @@ fn host_of(url: &str) -> &str {
 /// Returns (server host, bytes read, seconds).
 pub async fn probe_file(core: &Core, url: &str) -> Result<(String, u64, f64)> {
     let t = Instant::now();
-    let resp = open_stream(core, url, 0).await?;
+    let mut network = core.http.network.enter()?;
+    let resp = network.run(open_stream(core, url, 0)).await??;
     let status = resp.status();
     if !status.is_success() {
         return Err(Error::Api {
@@ -1228,7 +1236,7 @@ pub async fn probe_file(core: &Core, url: &str) -> Result<(String, u64, f64)> {
     let deadline = Instant::now() + Duration::from_secs(20);
     while got < 512 * 1024 {
         let left = deadline.saturating_duration_since(Instant::now());
-        match tokio::time::timeout(left, stream.next()).await {
+        match network.run(tokio::time::timeout(left, stream.next())).await? {
             Ok(Some(Ok(c))) => got += c.len() as u64,
             Ok(Some(Err(e))) => {
                 return Err(Error::Unreachable(format!(
@@ -1462,13 +1470,14 @@ async fn booru_post_first(core: &Arc<Core>, job: &mut Job) -> Result<()> {
 const RECONNECTS: u32 = 5;
 
 async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<String>) -> Result<()> {
+    let mut network = core.http.network.enter()?;
     if let Some(dir) = job.dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
     if tokio::fs::metadata(&job.dest)
         .await
         .is_ok_and(|m| m.len() > 0)
-        && !other_sites_copy(core, job).await
+        && !network.run(other_sites_copy(core, job)).await?
     {
         return Ok(()); // already there
     }
@@ -1489,7 +1498,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         }
     }
     // Hydrus has it already (or the user deleted it there): nothing to fetch.
-    if let Some(e) = crate::hydrus_push::precheck(
+    if let Some(e) = network.run(crate::hydrus_push::precheck(
         core,
         &job.site,
         &job.service,
@@ -1498,18 +1507,18 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         job.sha256.as_deref(),
         job.md5.as_deref(),
         Some(&job.url),
-    )
-    .await
+    ))
+    .await?
     {
         return Err(e);
     }
     // rule34.us and rule34.xyz: the post page gives the file (rule34.us
     // lists leave its type out) and the tags (rule34.xyz lists leave them
     // out). Asked only now, once Hydrus and the library haven't got it.
-    booru_post_first(core, job).await?;
+    network.run(booru_post_first(core, job)).await??;
     match crate::external::detect(&job.url) {
-        Some(crate::external::Host::Filen) => return run_filen(core, job, cancel).await,
-        Some(_) => return run_external(core, job, cancel).await,
+        Some(crate::external::Host::Filen) => return run_filen(core, job, cancel, &mut network).await,
+        Some(_) => return run_external(core, job, cancel, &mut network).await,
         None => {}
     }
     let part = part_path(&job.dest);
@@ -1547,7 +1556,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         if check_slow && too_slow(&mut mark, start as i64) {
             if !tried_other_site {
                 tried_other_site = true;
-                if let Some(alt) = other_site_url(core, job, slot).await {
+                if let Some(alt) = network.run(other_site_url(core, job, slot)).await? {
                     url = alt;
                     stalls = 0;
                     mark = (Instant::now(), start as i64);
@@ -1556,7 +1565,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             }
             return Err(Error::Unreachable(SLOW_MESSAGE.into()));
         }
-        let resp = match open_stream(core, &url, start).await {
+        let resp = match network.run(open_stream(core, &url, start)).await? {
             Ok(r) => r,
             Err(Error::Unreachable(_)) if stalls < RECONNECTS && start > 0 => {
                 stalls += 1;
@@ -1567,7 +1576,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
                 // The file may have moved (Pawchive): look the post up again.
                 if !refreshed {
                     refreshed = true;
-                    if let Some(fresh) = refresh_url(core, job).await {
+                    if let Some(fresh) = network.run(refresh_url(core, job)).await? {
                         url = fresh;
                         continue;
                     }
@@ -1576,7 +1585,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
                 // servers down: Pawchive or cum.st, by SHA-256).
                 if !tried_other_site && matches!(e, Error::Unreachable(_) | Error::NotFound) {
                     tried_other_site = true;
-                    if let Some(alt) = other_site_url(core, job, slot).await {
+                    if let Some(alt) = network.run(other_site_url(core, job, slot)).await? {
                         url = alt;
                         continue;
                     }
@@ -1625,7 +1634,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         // error status, look the post up again once and use the new link.
         if !status.is_success() && !refreshed {
             refreshed = true;
-            if let Some(fresh) = refresh_url(core, job).await {
+            if let Some(fresh) = network.run(refresh_url(core, job)).await? {
                 url = fresh;
                 continue;
             }
@@ -1672,7 +1681,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         let (mut last_emit, mut last_save) = (Instant::now(), Instant::now());
         let mut window = (Instant::now(), done);
         let mut dropped: Option<String> = None;
-        while let Some(chunk) = stream.next().await {
+        while let Some(chunk) = next_download_chunk(&mut network, stream.next(), &mut out).await? {
             if cancel.load(Ordering::Relaxed) {
                 out.flush().await?;
                 return Err(Error::other("cancelled"));
@@ -1694,7 +1703,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
                 drop(out);
                 if !tried_other_site {
                     tried_other_site = true;
-                    if let Some(alt) = other_site_url(core, job, slot).await {
+                    if let Some(alt) = network.run(other_site_url(core, job, slot)).await? {
                         log::info!("download {}: too slow; trying another site's copy", job.id);
                         url = alt;
                         stalls = 0;
@@ -1751,7 +1760,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         if empty_answers >= 3 {
             if !tried_other_site {
                 tried_other_site = true;
-                if let Some(alt) = other_site_url(core, job, slot).await {
+                if let Some(alt) = network.run(other_site_url(core, job, slot)).await? {
                     log::info!("download {}: the server sends no data; trying another site's copy", job.id);
                     url = alt;
                     stalls = 0;
@@ -1779,7 +1788,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         if stalls >= RECONNECTS {
             if !refreshed {
                 refreshed = true;
-                if let Some(fresh) = refresh_url(core, job).await {
+                if let Some(fresh) = network.run(refresh_url(core, job)).await? {
                     url = fresh;
                     stalls = 0;
                     continue;
@@ -1790,6 +1799,21 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             )));
         }
         tokio::time::sleep(Duration::from_secs(1 + stalls as u64)).await;
+    }
+}
+
+/// Finish buffered writes when a network pause drops the body read.
+async fn next_download_chunk<T>(
+    network: &mut crate::network_gate::Lease<'_>,
+    read: impl std::future::Future<Output = T>,
+    out: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> Result<T> {
+    match network.run(read).await {
+        Ok(result) => Ok(result),
+        Err(paused) => {
+            out.flush().await?;
+            Err(paused.into())
+        }
     }
 }
 
@@ -1828,7 +1852,7 @@ fn protected_mega_passwords(core: &Core, job: &Job) -> Result<Vec<String>> {
 
 /// Filen URLs on queued files contain identity only. Pull the original
 /// share key from the local listing cache, not from an exported job URL.
-async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
+async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut crate::network_gate::Lease<'_>) -> Result<()> {
     let (prefix, child) = crate::filen::selection(&job.url)
         .ok_or_else(|| Error::other("invalid Filen file selection"))?;
     let original: String = core.db.conn()?.query_row(
@@ -1838,7 +1862,7 @@ async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
         |row| row.get(0),
     ).optional()?.ok_or_else(|| Error::other("Open the post again to refresh the Filen listing"))?;
     let client = crate::filen::client(&core.http)?;
-    let file = crate::filen::selected(&client, &original, child).await?;
+    let file = network.run(crate::filen::selected(&client, &original, child)).await??;
     let total = i64::try_from(file.size()).map_err(|_| Error::other("Filen file too large"))?;
     let part = part_path(&job.dest);
     // Retries within this run only reuse verified bytes. Restart after a
@@ -1852,7 +1876,7 @@ async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
     let (mut done, mut last_done) = (0i64, 0i64);
     let (mut emitted, mut saved) = (Instant::now(), Instant::now());
     for index in 0..file.chunks() {
-        let bytes = file.chunk_retry(&client, index, cancel).await?;
+        let bytes = next_download_chunk(network, file.chunk_retry(&client, index, cancel), &mut out).await??;
         core.throttle.take(bytes.len()).await;
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::other("cancelled"));
@@ -1885,12 +1909,12 @@ async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
 /// A file on an external host (MEGA, Google Drive, ...): ask the host for a
 /// fresh direct link, then stream it like any other file, resuming where the
 /// .part file ends. MEGA data is decrypted on the way in.
-async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
+async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut crate::network_gate::Lease<'_>) -> Result<()> {
     let part = part_path(&job.dest);
     let protected = crate::external::mega_is_protected(&job.url);
     let passwords = if protected { protected_mega_passwords(core, job)? } else { Vec::new() };
     let resolve = || crate::external::source_with_passwords(&core.http, &job.url, &passwords);
-    let mut src = resolve().await?;
+    let mut src = network.run(resolve()).await??;
     let mut stalls: u32 = 0;
     let mut refreshed = false;
     loop {
@@ -1904,7 +1928,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
         if src.size.is_some_and(|s| s > 0 && start >= s) {
             return finish_external(core, job, &part).await;
         }
-        let resp = match src.request(&core.http, start).send().await
+        let resp = match network.run(src.request(&core.http, start).send()).await?
             .map_err(|e| if protected { e.without_url() } else { e }) {
             Ok(r) => r,
             Err(e) if stalls < RECONNECTS => {
@@ -1934,7 +1958,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             // Links from these hosts expire: get a fresh one once.
             if !refreshed {
                 refreshed = true;
-                src = resolve().await?;
+                src = network.run(resolve()).await??;
                 continue;
             }
             return Err(match status.as_u16() {
@@ -1989,7 +2013,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             if !same.is_empty() {
                 let want = (t as usize).min(PREFIX_CHECK);
                 while prefix.len() < want {
-                    match stream.next().await {
+                    match network.run(stream.next()).await? {
                         Some(Ok(chunk)) => {
                             core.throttle.take(chunk.len()).await;
                             let mut buf = chunk.to_vec();
@@ -2027,7 +2051,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
         let (mut last_emit, mut last_save) = (Instant::now(), Instant::now());
         let mut window = (Instant::now(), done);
         while dropped.is_none() {
-            let Some(chunk) = stream.next().await else {
+            let Some(chunk) = next_download_chunk(network, stream.next(), &mut out).await? else {
                 break;
             };
             if cancel.load(Ordering::Relaxed) {
