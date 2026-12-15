@@ -9,6 +9,7 @@ type Layout = { bytes: number; optimized: boolean };
 export type OptimizationProgress = { job: ActivityJob | null; error: string | null };
 
 const notice = "stashddl.databaseOptimizationNotice.v1";
+const day = 24 * 60 * 60 * 1000;
 const threshold = 1024 ** 3;
 const layout = () => invoke<Layout>("database_optimization_status");
 export const maintenanceProgress = () => invoke<OptimizationProgress | null>("database_optimization_progress");
@@ -23,12 +24,31 @@ async function start() {
 
 const explanation = "StashDDL will restart, back up the database, and lock the app while it optimizes. Network activity stops. This may take several hours and needs temporary disk space. For reference, a 12 GB test took about 2 hours 20 minutes to compact before adding backup time. Your time will vary.";
 
+function rememberOffer() {
+  try {
+    localStorage.setItem(notice, String(Date.now()));
+  } catch {
+    // The current session can still dismiss the banner.
+  }
+}
+
 export function DatabaseOptimizationOffer() {
   const { data } = useQuery({ queryKey: ["database-optimization"], queryFn: layout, retry: false });
-  const [hidden, setHidden] = useState(() => localStorage.getItem(notice) === "seen");
-  if (!data || data.optimized || data.bytes < threshold || hidden) return null;
+  const [hidden, setHidden] = useState(() => {
+    try {
+      const last = Number(localStorage.getItem(notice)) || 0;
+      return Date.now() - last < day;
+    } catch {
+      return false;
+    }
+  });
+  const show = !hidden && !!data && !data.optimized && data.bytes >= threshold;
+  useEffect(() => {
+    if (show) rememberOffer();
+  }, [show]);
+  if (!show) return null;
   const dismiss = () => {
-    localStorage.setItem(notice, "seen");
+    rememberOffer();
     setHidden(true);
   };
   return <aside className="optimization-offer card" role="region" aria-label="Optimize database">
