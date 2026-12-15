@@ -65,10 +65,10 @@ pub fn database_optimization_status(core: State<'_, std::sync::Arc<Core>>) -> Re
     let bytes = conn.query_row(
         "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
         [],
-        |r| r.get::<_, u64>(0),
+        |r| r.get::<_, i64>(0),
     )?;
     Ok(Layout {
-        bytes,
+        bytes: bytes.max(0) as u64,
         optimized: optimized(&conn)?,
     })
 }
@@ -100,11 +100,12 @@ pub fn database_optimization_start(
 #[tauri::command]
 pub fn database_optimization_progress(app: AppHandle<Rt>) -> Option<Progress> {
     let session = app.try_state::<Session>()?;
+    let error = session.error.lock().unwrap().clone();
     Some(Progress {
         job: activity::jobs()
             .into_iter()
             .find(|j| matches!(j.kind.as_str(), "db-optimize" | "booru-export")),
-        error: session.error.lock().unwrap().clone(),
+        error,
     })
 }
 

@@ -21,7 +21,7 @@ async function start() {
   }
 }
 
-const explanation = "StashDDL will restart, back up the database, and lock the app while it optimizes. Network activity stops. A large database can take several hours and needs temporary disk space.";
+const explanation = "StashDDL will restart, back up the database, and lock the app while it optimizes. Network activity stops. This may take several hours and needs temporary disk space. For reference, a 12 GB test took about 2 hours 20 minutes to compact before adding backup time. Your time will vary.";
 
 export function DatabaseOptimizationOffer() {
   const { data } = useQuery({ queryKey: ["database-optimization"], queryFn: layout, retry: false });
