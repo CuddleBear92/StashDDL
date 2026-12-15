@@ -91,3 +91,10 @@ and 800 creator listings improved from 121 to 66 ms and 112 to 41 ms
 respectively. The service/post-ID lookup batch took 59 ms versus 45 ms
 (about 1.2 microseconds more per lookup). This is a storage-layout fixture,
 not a prediction for an existing library.
+
+The same copy-only layout also applies to `http_cache`, with an explicit
+non-null primary key to preserve the old constraint. Cache keys, bodies
+and fetch times are copied unchanged, including both older raw and newer
+compressed responses. A 90,000-response synthetic fixture went from
+330.6 MB to 239.5 MB (27.6% smaller including the key index); a warm
+12,000-key batch went from 114 ms to 61 ms.

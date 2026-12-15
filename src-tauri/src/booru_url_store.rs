@@ -222,22 +222,43 @@ fn repack(conn: &mut Connection, expand: bool, mut progress: impl FnMut(u64, u64
     Ok(changed)
 }
 
-/// Rebuild only the unpublished copy. The wide JSON records in an index
+/// Rebuild only the unpublished copy. The wide payloads in an index
 /// B-tree (WITHOUT ROWID) start spilling off 4 KiB pages at roughly 1 KiB.
 /// An ordinary table keeps more inline; the same logical key stays unique.
-fn repack_post_pages(conn: &mut Connection) -> Result<()> {
+fn repack_wide_pages(conn: &mut Connection, table: &str) -> Result<()> {
+    // Both identifiers and the one schema adjustment are internal constants.
+    assert!(matches!(table, "posts" | "http_cache"));
     let original: String = conn.query_row(
-        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='posts'",
-        [],
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?1",
+        [table],
         |row| row.get(0),
     )?;
     let Some(definition) = original.strip_suffix(" WITHOUT ROWID") else {
         return Ok(());
     };
-    let Some(columns) = definition.strip_prefix("CREATE TABLE posts ") else {
-        return Err(Error::other(
-            "Unrecognized mirror-post table in database copy.",
-        ));
+    let prefix = format!("CREATE TABLE {table} ");
+    let Some(columns) = definition.strip_prefix(&prefix) else {
+        return Err(Error::other(format!(
+            "Unrecognized {table} table in database copy."
+        )));
+    };
+    // WITHOUT ROWID makes all primary-key columns NOT NULL implicitly,
+    // but an ordinary table with a text primary key does not.
+    let columns = if table == "http_cache" {
+        let Some(columns) = columns.contains("key        TEXT PRIMARY KEY").then(|| {
+            columns.replacen(
+                "key        TEXT PRIMARY KEY",
+                "key        TEXT PRIMARY KEY NOT NULL",
+                1,
+            )
+        }) else {
+            return Err(Error::other(
+                "Unrecognized HTTP cache key in database copy.",
+            ));
+        };
+        std::borrow::Cow::Owned(columns)
+    } else {
+        std::borrow::Cow::Borrowed(columns)
     };
 
     let tx = conn.transaction()?;
@@ -245,28 +266,28 @@ fn repack_post_pages(conn: &mut Connection) -> Result<()> {
     let referenced: bool = tx.query_row(
         r#"SELECT EXISTS(SELECT 1 FROM sqlite_schema AS t
           CROSS JOIN pragma_foreign_key_list(t.name) AS k
-         WHERE t.type='table' AND k."table" = 'posts' COLLATE NOCASE)"#,
-        [],
+         WHERE t.type='table' AND k."table" = ?1 COLLATE NOCASE)"#,
+        [table],
         |row| row.get(0),
     )?;
     if referenced {
-        return Err(Error::other(
-            "Mirror posts are referenced by another table; layout unchanged.",
-        ));
+        return Err(Error::other(format!(
+            "{table} is referenced by another table; layout unchanged."
+        )));
     }
     let definitions = {
         let mut stmt = tx.prepare(
-            "SELECT sql FROM sqlite_schema WHERE tbl_name='posts'
+            "SELECT sql FROM sqlite_schema WHERE tbl_name=?1
              AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type,name",
         )?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map([table], |row| row.get::<_, String>(0))?;
         rows.collect::<std::result::Result<Vec<_>, _>>()?
     };
     tx.execute_batch(&format!(
-        "CREATE TABLE compact_posts_new {columns};
-         INSERT INTO compact_posts_new SELECT * FROM posts;
-         DROP TABLE posts;
-         ALTER TABLE compact_posts_new RENAME TO posts;"
+        "CREATE TABLE compact_wide_table_new {columns};
+         INSERT INTO compact_wide_table_new SELECT * FROM {table};
+         DROP TABLE {table};
+         ALTER TABLE compact_wide_table_new RENAME TO {table};"
     ))?;
     for sql in definitions {
         tx.execute_batch(&sql)?;
@@ -360,7 +381,9 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
         if !expand {
             job.detail("Repacking mirror post storage");
             job.progress(0, 0);
-            repack_post_pages(&mut conn)?;
+            repack_wide_pages(&mut conn, "posts")?;
+            job.detail("Repacking cached HTTP response storage");
+            repack_wide_pages(&mut conn, "http_cache")?;
         }
         job.detail("Reclaiming disk space and checking the copy");
         job.progress(0, 0);
@@ -426,8 +449,8 @@ mod tests {
             .unwrap()
         };
         let expected = values(&conn);
-        repack_post_pages(&mut conn).unwrap();
-        repack_post_pages(&mut conn).unwrap(); // Already compacted.
+        repack_wide_pages(&mut conn, "posts").unwrap();
+        repack_wide_pages(&mut conn, "posts").unwrap(); // Already compacted.
         assert_eq!(expected, values(&conn));
         assert_eq!(
             conn.query_row(
@@ -471,7 +494,7 @@ mod tests {
              INSERT INTO custom_ref VALUES ('pawchive','patreon','42','7');",
         )
         .unwrap();
-        assert!(repack_post_pages(&mut conn).is_err());
+        assert!(repack_wide_pages(&mut conn, "posts").is_err());
         assert_eq!(
             conn.query_row("SELECT COUNT(*) FROM custom_ref", [], |r| r
                 .get::<_, i64>(0))
@@ -534,6 +557,16 @@ mod tests {
             )
             .unwrap();
         }
+        let raw = br#"{"legacy":true}"#;
+        db.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO http_cache VALUES ('fixture-legacy',?1,17)",
+                [raw.as_slice()],
+            )
+            .unwrap();
+        let compressed = b"cached payload".repeat(1024);
+        db.cache_put("fixture-packed", &compressed).unwrap();
         let tags = r#"["creator:例","b","b"]"#;
         db.conn()
             .unwrap()
@@ -554,6 +587,27 @@ mod tests {
         assert_eq!(post_layout(&db.conn().unwrap()), 1);
 
         let compact_db = crate::db::Db::open(&packed).unwrap();
+        assert_eq!(
+            compact_db.cache_get("fixture-legacy").unwrap().unwrap(),
+            (raw.to_vec(), 17)
+        );
+        assert_eq!(
+            compact_db.cache_get("fixture-packed").unwrap().unwrap().0,
+            compressed
+        );
+        compact_db
+            .cache_put("fixture-packed", b"refreshed")
+            .unwrap();
+        assert_eq!(
+            compact_db.cache_get("fixture-packed").unwrap().unwrap().0,
+            b"refreshed"
+        );
+        assert!(compact_db
+            .conn()
+            .unwrap()
+            .execute("INSERT INTO http_cache VALUES (NULL,X'',0)", [])
+            .is_err());
+
         {
             let conn = compact_db.conn().unwrap();
             assert_eq!(post_layout(&conn), 0);
