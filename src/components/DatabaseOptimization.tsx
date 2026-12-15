@@ -41,13 +41,18 @@ export function DatabaseOptimizationOffer() {
   </aside>;
 }
 
+export function DatabaseLayoutLabel({ optimized }: { optimized?: boolean | null }) {
+  if (optimized === true) return <strong className="ok"><span aria-hidden="true">✓ </span>Optimized</strong>;
+  return <span className="muted">{optimized === false ? "Unoptimized" : "Unknown"}</span>;
+}
+
 export function OptimizeDatabaseButton() {
   const { data } = useQuery({ queryKey: ["database-optimization"], queryFn: layout, retry: false });
   if (!data) return null;
-  if (data.optimized) return <p className="muted small">Optimized database layout. New data can still increase the file size.</p>;
-  return <button className="btn small" onClick={async () => {
+  return <div className="row gap wrap"><span>Current database: <DatabaseLayoutLabel optimized={data.optimized} /></span>
+    {!data.optimized && <button className="btn small" onClick={async () => {
     if (await ask(`Optimize this database?\n\n${explanation}`)) await start();
-  }}>Optimize database…</button>;
+  }}>Optimize database…</button>}</div>;
 }
 
 function time(seconds: number) {

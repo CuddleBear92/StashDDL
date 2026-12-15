@@ -38,7 +38,7 @@ pub struct Progress {
     error: Option<String>,
 }
 
-fn optimized(conn: &rusqlite::Connection) -> Result<bool> {
+pub(crate) fn optimized(conn: &rusqlite::Connection) -> Result<bool> {
     let layout = conn.query_row(
         "SELECT (SELECT value FROM settings WHERE key=?1),
          (SELECT COUNT(*) FROM pragma_table_list WHERE schema='main'

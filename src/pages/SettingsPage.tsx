@@ -1,4 +1,4 @@
-import { OptimizeDatabaseButton } from "../components/DatabaseOptimization";
+import { DatabaseLayoutLabel, OptimizeDatabaseButton } from "../components/DatabaseOptimization";
 import { LocalHydrusWhilePaused } from "../components/NetworkPause";
 import { TagRulesPanel } from "../components/TagRulesPanel";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -1009,8 +1009,8 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
       </label>
       <p className="muted small">
         The backup is made after running downloads finish, just before the update installs, and shows in the sidebar's
-        update box. It's a 7z file (7-Zip opens it) named after the version that used the database. A large database
-        takes a minute or so; while you're in another app (a game), it uses half the processor cores.
+        update box. It's a 7z file (7-Zip opens it) named after the version that used the database. Large databases can
+        take a while to copy and compress.
       </p>
       <div className="row gap wrap">
         <button className="btn small" disabled={now.isPending} onClick={() => now.mutate()}>
@@ -1020,25 +1020,15 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
           Open folder
         </button>
       </div>
-      <div className="row gap wrap" style={{ marginTop: 8 }}>
-        <button className="btn small" disabled={copy.isPending} onClick={() => copy.mutate(false)}>
-          {copy.isPending && !copy.variables ? "Making copy…" : "Save compact database copy…"}
-        </button>
-        <button className="btn small" disabled={copy.isPending} onClick={() => copy.mutate(true)}>
-          {copy.isPending && copy.variables ? "Making copy…" : "Save legacy database copy…"}
-        </button>
-      </div>
-      <p className="muted small">
-        Testing only. The compact copy packs Booru URLs, tags and mirror lookups without replacing your database. Use the legacy copy with older
-        StashDDL builds. Database copies include local settings and sign-ins, so keep them private.
-      </p>
       {backups.length > 0 && (
         <table className="table small" style={{ marginTop: 8 }}>
+          <thead><tr><th>Version</th><th>Created</th><th>Layout</th><th>Size</th><th aria-label="Actions" /></tr></thead>
           <tbody>
             {backups.map((b) => (
               <tr key={b.name}>
                 <td>v{b.version}</td>
                 <td className="muted">{new Date(b.created * 1000).toLocaleString()}</td>
+                <td><DatabaseLayoutLabel optimized={b.optimized} /></td>
                 <td className="muted">{formatBytes(b.size)}</td>
                 <td>
                   <button className="link small" onClick={() => void restore(b.name, b.version)}>
@@ -1050,6 +1040,19 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
           </tbody>
         </table>
       )}
+      <h3>Export a separate copy</h3>
+      <div className="row gap wrap">
+        <button className="btn small" disabled={copy.isPending} onClick={() => copy.mutate(false)}>
+          {copy.isPending && !copy.variables ? "Making copy…" : "Save compact database copy…"}
+        </button>
+        <button className="btn small" disabled={copy.isPending} onClick={() => copy.mutate(true)}>
+          {copy.isPending && copy.variables ? "Making copy…" : "Save legacy database copy…"}
+        </button>
+      </div>
+      <p className="muted small">
+        These exports do not replace your current database. Use a legacy copy with older StashDDL builds.
+        Copies include local settings and sign-ins, so keep them private.
+      </p>
     </section>
   );
 }

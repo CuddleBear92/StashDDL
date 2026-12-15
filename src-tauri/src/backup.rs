@@ -40,6 +40,7 @@ pub struct Backup {
     /// Unix seconds.
     pub created: i64,
     pub size: u64,
+    pub optimized: Option<bool>,
 }
 
 /// "stashddl-v0.2.512-2026-12-11_1830.7z" → "0.2.512".
@@ -64,7 +65,12 @@ pub fn list(data: &Path) -> Vec<Backup> {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            Some(Backup { name, version, created, size: meta.len() })
+            let optimized = match name.strip_suffix(EXT) {
+                Some(stem) if stem.ends_with("-layout-packed") => Some(true),
+                Some(stem) if stem.ends_with("-layout-original") => Some(false),
+                _ => None,
+            };
+            Some(Backup { name, version, created, size: meta.len(), optimized })
         })
         .collect();
     out.sort_by(|a, b| b.created.cmp(&a.created).then(b.name.cmp(&a.name)));
@@ -177,7 +183,19 @@ pub(crate) fn create_with_skip(
 
     // 2. Pack it (40–100 %).
     let stamp = chrono::Local::now().format("%Y-%m-%d_%H%M%S-%f");
-    let name = format!("{PREFIX}{version}-{stamp}-{temp}{EXT}");
+    // Label the completed snapshot, not the currently open database. The
+    // suffix lets the list show the layout without unpacking any archives.
+    let layout = rusqlite::Connection::open_with_flags(
+        &snapshot, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()
+    .and_then(|conn| crate::db_optimization::optimized(&conn).ok());
+    let label = match layout {
+        Some(true) => "-layout-packed",
+        Some(false) => "-layout-original",
+        None => "",
+    };
+    let name = format!("{PREFIX}{version}-{stamp}-{temp}{label}{EXT}");
     let part = dir.join(format!("{name}.{temp}.part"));
     let packed = (|| -> Result<()> {
         if skipping(skip.as_deref()) {
@@ -411,6 +429,25 @@ mod tests {
         assert!(dir.join(current).is_file());
         assert!(dir.join("unrelated.part").is_file());
         assert!(dir.join("stashddl-v0.2.1.7z").is_file());
+    }
+
+    #[test]
+    fn backup_labels_snapshot_layout_and_leaves_old_archives_unknown() {
+        let data = tempfile::tempdir().unwrap();
+        let db = Db::open(&data.path().join(crate::storage::DB_FILE)).unwrap();
+        let original = create(&db, data.path(), "0.2.1", 4, 1, |_| {}).unwrap();
+        let compact = data.path().join("compact.db");
+        crate::booru_url_store::export_copy(&db, &compact, false).unwrap();
+        let compact = Db::open(&compact).unwrap();
+        let packed = create(&compact, data.path(), "0.2.1", 4, 1, |_| {}).unwrap();
+        std::fs::write(dir(data.path()).join("stashddl-v0.2.1-old.7z"), "").unwrap();
+        let listed = list(data.path());
+        let layout = |path: &Path| listed.iter()
+            .find(|b| path.file_name().unwrap() == std::ffi::OsStr::new(&b.name))
+            .unwrap().optimized;
+        assert_eq!(layout(&original), Some(false));
+        assert_eq!(layout(&packed), Some(true));
+        assert_eq!(layout(Path::new("stashddl-v0.2.1-old.7z")), None);
     }
 
     #[test]

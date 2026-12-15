@@ -478,6 +478,7 @@ export interface DbBackup {
   /** Unix seconds. */
   created: number;
   size: number;
+  optimized: boolean | null;
 }
 
 /** A broken post reported to its site. */
