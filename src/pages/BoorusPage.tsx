@@ -3,6 +3,7 @@ import { RevealHeader } from "../components/RevealHeader";
 import { BooruError } from "../components/BooruError";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type BooruKey, type BooruListed } from "../lib/api";
+import { applyBooruSearchToGaps } from "../lib/booruGaps";
 import { useUrlState } from "../lib/urlState";
 import { useLocation, useNavigate } from "react-router-dom";
 import { BooruPostGrid, canQueueBooru, toldQueued, useBoorus } from "../components/Boorus";
@@ -38,7 +39,11 @@ export function BoorusPage() {
   const postsKey = ["booruBrowse", q, only];
   const posts = useInfiniteQuery({
     queryKey: postsKey,
-    queryFn: ({ pageParam }) => api.booruBrowse(q, only || null, pageParam),
+    queryFn: async ({ pageParam }) => {
+      const page = await api.booruBrowse(q, only || null, pageParam);
+      await applyBooruSearchToGaps(qc, page.items);
+      return page;
+    },
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next ?? undefined,
     enabled: !!q.trim(),

@@ -2,6 +2,7 @@ import { useId, useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, type BooruKey } from "../lib/api";
+import { booruGapKey } from "../lib/booruGaps";
 
 // These sites document inclusive numeric ID ranges. Other providers can be
 // inspected locally without assuming they interpret the same search syntax.
@@ -29,13 +30,14 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
   const sites = status.data?.gapSites ?? [];
   const selected = sites.includes(site) ? site : sites[0];
   const canQueue = (status.data?.auditSites ?? []).includes(selected);
-  const queued = new Set(status.data?.audits?.filter((a) => a.booru === selected).map((a) => `${a.lowId}:${a.highId}`));
+  const queued = status.data?.audits?.filter((a) => a.booru === selected) ?? [];
   const gaps = useInfiniteQuery({
-    queryKey: ["booruCachedGapRanges", selected],
+    queryKey: booruGapKey(selected),
     queryFn: ({ pageParam }) => api.booruCachedGapRanges(selected, pageParam),
     enabled: open && !!selected,
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextAfterId ?? undefined,
+    staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,
@@ -60,7 +62,8 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
         </header>
         <p id={`${id}-help`} className="small muted">
           These ID ranges aren't cached between the lowest and highest IDs observed for the site. Some IDs may belong to
-          deleted, hidden, or skipped posts. Reviewing or queueing a range does not contact the site right away.
+          deleted, hidden, or skipped posts. Reviewing or queueing does not contact the site right away. Search results update
+          these ranges; refresh to include changes from background jobs.
         </p>
         {status.isError ? (
           <p className="small err" role="alert">
@@ -76,6 +79,10 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
             <select id={`${id}-site`} value={selected} onChange={(e) => setSite(e.target.value)}>
               {sites.map((key) => <option key={key} value={key}>{label(key)}</option>)}
             </select>
+            <button type="button" className="btn small" disabled={gaps.isFetching}
+              onClick={() => void qc.resetQueries({ queryKey: booruGapKey(selected), exact: true })}>
+              Refresh gaps
+            </button>
             {gaps.isPending ? (
               <p className="small muted" role="status">Checking the local cache…</p>
             ) : gaps.isError && !gaps.data ? (
@@ -100,7 +107,7 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
                       const valid = /^\d+$/.test(r.startId) && /^\d+$/.test(r.endId) &&
                         Number.isSafeInteger(lowId) && Number.isSafeInteger(highId) &&
                         lowId > 0 && highId >= lowId;
-                      const isQueued = valid && queued.has(`${lowId}:${highId}`);
+                      const isQueued = valid && queued.some((a) => a.lowId <= lowId && a.highId >= highId);
                       const waiting = queue.isPending && queue.variables?.booru === selected &&
                         queue.variables.lowId === lowId && queue.variables.highId === highId;
                       return (
