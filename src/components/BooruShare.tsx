@@ -1,8 +1,12 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, type BooruPackInfo } from "../lib/api";
 import { formatBytes, formatRelative } from "../lib/media";
 import { notify } from "./Toasts";
+import { useStatusSnapshot } from "../lib/status";
+import { StatusJobs } from "./StatusPanel";
+
+const exportKey = ["exportBooruCache"];
 
 /**
  * Settings → Boorus: the shared booru cache. Someone who filled their cache
@@ -22,7 +26,11 @@ export function BooruShare() {
     },
     onError: (e) => notify(String(e), "err"),
   });
+  const exporting = useIsMutating({ mutationKey: exportKey }) > 0;
+  const snapshot = useStatusSnapshot(exporting).data;
+  const exportJobs = exporting ? snapshot?.jobs.filter((j) => j.kind === "booru-export") ?? [] : [];
   const exp = useMutation({
+    mutationKey: exportKey,
     mutationFn: async () => {
       const dir = await open({ directory: true, title: "The booru-cache folder of your StashDDL checkout" });
       if (!dir || Array.isArray(dir)) return null;
@@ -107,13 +115,14 @@ export function BooruShare() {
         </button>
         <button
           className="btn small"
-          disabled={exp.isPending}
+          disabled={exporting}
           title="Writes manifest-v2.json and cache files. Pick the same folder on later exports to reuse unchanged files. Older packs are left alone."
           onClick={() => exp.mutate()}
         >
-          {exp.isPending ? "Exporting…" : "Export for sharing…"}
+          {exporting ? "Exporting…" : "Export for sharing…"}
         </button>
       </div>
+      <StatusJobs jobs={exportJobs} />
     </div>
   );
 }

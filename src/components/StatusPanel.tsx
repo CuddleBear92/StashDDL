@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useMatch, useNavigate } from "react-router-dom";
 import { api, type ActivityJob } from "../lib/api";
@@ -11,17 +11,26 @@ const COMPACT_JOBS = 3;
 export function StatusJobs({ jobs, compact = false }: { jobs: ActivityJob[]; compact?: boolean }) {
   return jobs.map((j) => {
     const count = j.total > 0 ? `${j.done.toLocaleString()}/${j.total.toLocaleString()}` : "";
-    const full = [j.label, j.detail, count].filter(Boolean).join(" · ");
-    return (
-      <div key={j.id} className={`status-line${compact ? "" : " status-job-full"}`} title={compact ? full : undefined}>
+    const exporting = j.kind === "booru-export";
+    const countLabel = count && exporting ? `${count} posts` : count;
+    const full = [j.label, j.detail, countLabel].filter(Boolean).join(" · ");
+    const line = (
+      <div className={`status-line${compact ? "" : " status-job-full"}`} title={compact ? full : undefined}>
         <span className="status-dot-mini job" />
         <span className={compact ? "ellipsis" : ""}>
           {j.label}
           {!compact && j.detail && <span className="muted"> · {j.detail}</span>}
         </span>
-        {count && <span className="muted status-count">{compact ? `${Math.floor((j.done / j.total) * 100)}%` : count}</span>}
+        {count && <span className="muted status-count">{compact ? `${Math.floor((j.done / j.total) * 100)}%` : countLabel}</span>}
       </div>
     );
+    return exporting && !compact ? (
+      <div key={j.id} className="status-export-progress">
+        {line}
+        <progress aria-label="Booru cache export progress" aria-valuetext={countLabel || undefined}
+          max={j.total || 1} value={j.total > 0 ? j.done : undefined} />
+      </div>
+    ) : <Fragment key={j.id}>{line}</Fragment>;
   });
 }
 

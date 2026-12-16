@@ -543,12 +543,12 @@ impl Core {
         let (keys, fill) = {
             let conn = self.db.conn()?;
             let mut sites =
-                conn.prepare("SELECT DISTINCT booru FROM booru_posts ORDER BY booru")?;
+                conn.prepare("SELECT booru, COUNT(*) FROM booru_posts WHERE via_hydrus = 0 GROUP BY booru ORDER BY booru")?;
             let keys = sites
-                .query_map([], |r| r.get::<_, String>(0))?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?
                 .collect::<std::result::Result<Vec<_>, _>>()?
                 .into_iter()
-                .filter(|k| Booru::parse(k).is_some_and(|b| b.def().group.is_none()))
+                .filter(|(k, _)| Booru::parse(k).is_some_and(|b| b.def().group.is_none()))
                 .collect::<Vec<_>>();
             // Take cursor metadata before the posts: do not claim pages added
             // after we read the rows for those sites.
@@ -560,14 +560,15 @@ impl Core {
             (keys, fill)
         };
 
-        let steps = keys.len() as u64 + 1;
+        let mut total: u64 = keys.iter().map(|(_, count)| count).sum();
+        let mut done = 0;
         let mut packs = Vec::new();
-        job.progress(0, steps);
-        for (i, key) in keys.iter().enumerate() {
+        job.progress(0, total);
+        for (i, (key, counted)) in keys.iter().enumerate() {
             let label = Booru::parse(key)
                 .map(|b| b.label().to_string())
                 .unwrap_or_else(|| key.clone());
-            job.detail(format!("Reading {label}"));
+            job.detail(format!("Reading {label} · site {}/{}", i + 1, keys.len()));
             // Keep only one site in memory and release the connection before
             // compression, so it doesn't compete with browsing or downloading.
             let rows = {
@@ -592,6 +593,10 @@ impl Core {
                 })?;
                 mapped.collect::<std::result::Result<Vec<_>, _>>()?
             };
+            // The cache can grow during export. Use the exact count once this
+            // site's rows are read, without keeping a read transaction open.
+            total = total - counted + rows.len() as u64;
+            job.progress(done, total);
             if !rows.is_empty() {
                 let meta = PackMeta {
                     format: FORMAT.into(),
@@ -617,6 +622,8 @@ impl Core {
                             write_shards(dir, key, &meta, chunk, &previous, MAX_SHARD_BYTES)?;
                         tags += n;
                         files.extend(chunk_files);
+                        done += chunk.len() as u64;
+                        job.progress(done, total);
                     }
                 }
                 packs.push(PackInfo {
@@ -628,7 +635,6 @@ impl Core {
                     fill: fill.iter().filter(|f| &f.0 == key).cloned().collect(),
                 });
             }
-            job.progress(i as u64 + 1, steps);
         }
         job.detail("Writing the manifest");
         packs.insert(
@@ -651,7 +657,6 @@ impl Core {
         let temp = dir.join("manifest-v2.json.part");
         std::fs::write(&temp, serde_json::to_vec_pretty(&manifest)?)?;
         std::fs::rename(temp, dir.join(MANIFEST_V2))?;
-        job.progress(steps, steps);
         Ok(manifest)
     }
 
