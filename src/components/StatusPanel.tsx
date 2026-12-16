@@ -12,7 +12,8 @@ export function StatusJobs({ jobs, compact = false }: { jobs: ActivityJob[]; com
   return jobs.map((j) => {
     const count = j.total > 0 ? `${j.done.toLocaleString()}/${j.total.toLocaleString()}` : "";
     const exporting = j.kind === "booru-export";
-    const countLabel = count && exporting ? `${count} posts` : count;
+    const hydrus = j.kind === "hydrus";
+    const countLabel = count && (exporting ? `${count} posts` : hydrus ? `${count} files processed` : count);
     const full = [j.label, j.detail, countLabel].filter(Boolean).join(" · ");
     const line = (
       <div className={`status-line${compact ? "" : " status-job-full"}`} title={compact ? full : undefined}>
@@ -24,10 +25,10 @@ export function StatusJobs({ jobs, compact = false }: { jobs: ActivityJob[]; com
         {count && <span className="muted status-count">{compact ? `${Math.floor((j.done / j.total) * 100)}%` : countLabel}</span>}
       </div>
     );
-    return exporting && !compact ? (
+    return (exporting || hydrus) && !compact ? (
       <div key={j.id} className="status-export-progress">
         {line}
-        <progress aria-label="Booru cache export progress" aria-valuetext={countLabel || undefined}
+        <progress aria-label={exporting ? "Booru cache export progress" : "Hydrus send progress"} aria-valuetext={countLabel || undefined}
           max={j.total || 1} value={j.total > 0 ? j.done : undefined} />
       </div>
     ) : <Fragment key={j.id}>{line}</Fragment>;
