@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Ring, type RingTone } from "./Ring";
 import { useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -56,6 +56,7 @@ export function useLoginStatuses(settings?: Settings) {
   const { state, pausing } = useNetworkPause();
   const paused = !!state?.paused || pausing;
   const inFlight = useRef(false);
+  const attempted = useRef(false);
   const [retrying, setRetrying] = useState(false);
   const sites = useSites();
   const accounts = useQuery({ queryKey: ["accounts"], queryFn: api.accounts, staleTime: 60_000 });
@@ -128,6 +129,7 @@ export function useLoginStatuses(settings?: Settings) {
   const retry = async () => {
     if (paused || inFlight.current || !retryChecks.length) return;
     inFlight.current = true;
+    attempted.current = true;
     setRetrying(true);
     try {
       await Promise.allSettled(retryChecks.map((check) => check()));
@@ -136,6 +138,14 @@ export function useLoginStatuses(settings?: Settings) {
       setRetrying(false);
     }
   };
+  const retryAfterStartup = useEffectEvent(() => {
+    if (!attempted.current) void retry();
+  });
+  useEffect(() => {
+    // One retry after startup, not a polling loop or a duplicate manual retry.
+    const timer = window.setTimeout(() => retryAfterStartup(), 60_000);
+    return () => window.clearTimeout(timer);
+  }, []);
   return { rows: rows.sort(byLabel), retry, retrying, paused, canRetry: retryChecks.length > 0 };
 }
 
