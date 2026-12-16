@@ -872,6 +872,31 @@ fn parse_moebooru(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
     })
 }
 
+/// Advance the exclusive upper ID limit without discarding a lower ID limit.
+fn rule34us_page_query(search: &str, before: i64) -> String {
+    let mut upper = before;
+    let mut upper_position = None;
+    let mut terms = Vec::new();
+    for term in search.split_whitespace() {
+        if let Some(bound) = term.strip_prefix("id:<").and_then(|n| n.parse::<i64>().ok()) {
+            upper = upper.min(bound);
+            upper_position.get_or_insert(terms.len());
+        } else {
+            terms.push(term);
+        }
+    }
+    let limit = format!("id:<{upper}");
+    terms.insert(upper_position.unwrap_or(terms.len()), &limit);
+    terms.join(" ")
+}
+
+#[test]
+fn rule34us_range_pagination_keeps_lower_and_tightens_upper() {
+    assert_eq!(rule34us_page_query("id:<1303 id:1299>", 1301), "id:<1301 id:1299>");
+    assert_eq!(rule34us_page_query("id:<1303 id:1299>", 1400), "id:<1303 id:1299>");
+    assert_eq!(rule34us_page_query("artist_tag", 1301), "artist_tag id:<1301");
+}
+
 /// Shimmie2 search terms in a path: each one encoded, joined by `+`.
 fn shimmie_tags(search: &str) -> String {
     search.split_whitespace().map(|t| urlencoding::encode(t).into_owned()).collect::<Vec<_>>().join("+")
@@ -2647,7 +2672,7 @@ pub async fn search_posts(
     if b.family() == Family::Rule34us {
         // Deep pages by post id ("id:<N" after the search), as gallery-dl.
         let q = match cursor {
-            Some(c) => format!("{search} id:<{c}").trim().to_string(),
+            Some(c) => rule34us_page_query(search, c.parse().map_err(|_| Error::other("Invalid Rule34.us cursor"))?),
             None => search.trim().to_string(),
         };
         let v = get(http, b, acct, &format!("{base}/index.php?r=posts/index&q={}", urlencoding::encode(&q)), &[]).await?;

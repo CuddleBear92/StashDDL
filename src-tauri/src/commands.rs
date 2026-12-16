@@ -2188,6 +2188,18 @@ pub async fn queue_booru_gap_check(core: S<'_>, booru: String, low_id: i64, high
 }
 
 #[tauri::command]
+pub async fn queue_booru_gap_checks(
+    core: S<'_>,
+    booru: String,
+    ranges: Vec<crate::booru_fill::GapAuditRange>,
+) -> Result<crate::booru_fill::GapAuditBatch> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.queue_booru_gap_checks(&booru, &ranges))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn booru_fill_status(core: S<'_>) -> Result<crate::booru_fill::FillStatus> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || core.booru_fill_status())

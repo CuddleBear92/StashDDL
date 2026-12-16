@@ -408,6 +408,7 @@ pub fn run() {
             commands::booru_link,
             commands::booru_fill_status,
             commands::queue_booru_gap_check,
+            commands::queue_booru_gap_checks,
             commands::booru_cached_gap_ranges,
             commands::status_snapshot,
             commands::export_booru_cache,

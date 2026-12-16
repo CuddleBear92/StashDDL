@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use r2d2_sqlite::rusqlite::{params, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::boorus::{search_posts, Booru, Family};
 use crate::core::Core;
@@ -296,11 +296,66 @@ fn enqueue_audit(conn: &r2d2_sqlite::rusqlite::Connection, booru: &str, low: i64
     if count >= MAX_AUDITS_PER_SITE {
         return Err(Error::other("this booru already has 25 range checks queued"));
     }
+    insert_audit(conn, booru, low, high, cursor)
+}
+
+fn insert_audit(conn: &r2d2_sqlite::rusqlite::Connection, booru: &str, low: i64, high: i64, cursor: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO booru_gap_audit_queue(booru, low_id, high_id, cursor) VALUES (?1, ?2, ?3, ?4)",
         params![booru, low, high, cursor],
     )?;
     Ok(())
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GapAuditRange {
+    low_id: i64,
+    high_id: i64,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GapAuditBatch {
+    added: usize,
+    already_queued: usize,
+    invalid: usize,
+    queue_full: usize,
+}
+
+fn valid_audit_range(low: i64, high: i64) -> bool {
+    low >= 1 && high >= low && high - low < MAX_AUDIT_IDS && high < (1i64 << 53) - 1
+}
+
+fn enqueue_audits(conn: &r2d2_sqlite::rusqlite::Connection, b: Booru, ranges: &[GapAuditRange]) -> Result<GapAuditBatch> {
+    let max = MAX_AUDITS_PER_SITE as usize;
+    if ranges.len() > max {
+        return Err(Error::other("submit at most 25 ranges at a time"));
+    }
+    let mut stmt = conn.prepare("SELECT low_id, high_id FROM booru_gap_audit_queue WHERE booru=?1")?;
+    let mut covered = stmt.query_map([b.key()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut selected = Vec::new();
+    let mut report = GapAuditBatch::default();
+    for &GapAuditRange { low_id: low, high_id: high } in ranges {
+        if !valid_audit_range(low, high) {
+            report.invalid += 1;
+        } else if covered.iter().any(|&(a, z)| a <= low && high <= z) {
+            report.already_queued += 1;
+        } else if covered.len() >= max {
+            report.queue_full += 1;
+        } else {
+            covered.push((low, high));
+            selected.push((low, high));
+        }
+    }
+    report.added = selected.len();
+    // The worker takes newest first. Insert in reverse so the first visible
+    // eligible range in the batch runs first, without changing worker pacing.
+    for (low, high) in selected.into_iter().rev() {
+        insert_audit(conn, b.key(), low, high, &exclusive_cursor(b, high + 1))?;
+    }
+    Ok(report)
 }
 
 fn next_audit(conn: &r2d2_sqlite::rusqlite::Connection, booru: &str) -> Result<Option<(i64, i64, i64, String)>> {
@@ -373,6 +428,36 @@ fn audit_queue_prioritizes_new_ranges_without_overwriting_the_inflight_job() {
     assert_eq!(sites[0].key(), "e621");
     assert!(!next.contains_key(&e621));
     assert!(next.contains_key(&danbooru));
+}
+
+#[cfg(test)]
+#[test]
+fn bulk_gap_enqueue_filters_ranges_caps_capacity_and_preserves_order() {
+    let mut conn = r2d2_sqlite::rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("schema.sql")).unwrap();
+    let b = Booru::parse("danbooru").unwrap();
+    enqueue_audit(&conn, b.key(), 1, 10, "b11").unwrap();
+    for i in 0..22 {
+        enqueue_audit(&conn, b.key(), 50 + i, 50 + i, "b100").unwrap();
+    }
+    enqueue_audit(&conn, "e621", 200, 300, "b301").unwrap();
+    let range = |low_id, high_id| GapAuditRange { low_id, high_id };
+    let tx = conn.transaction().unwrap();
+    let report = enqueue_audits(&tx, b, &[
+        range(2, 9), range(101, 111), range(102, 109), range(400, 500),
+        range(600, 700), range(1, 10001), range(i64::MIN, i64::MAX),
+        range(1, (1i64 << 53) - 1),
+    ]).unwrap();
+    assert_eq!((report.added, report.already_queued, report.invalid, report.queue_full), (2, 2, 3, 1));
+    tx.commit().unwrap();
+    let first = next_audit(&conn, b.key()).unwrap().unwrap();
+    assert_eq!((first.1, first.2, first.3.as_str()), (101, 111, "b112"));
+    record_audit_page(&conn, first.0, None).unwrap();
+    let second = next_audit(&conn, b.key()).unwrap().unwrap();
+    assert_eq!((second.1, second.2, second.3.as_str()), (400, 500, "b501"));
+    assert!(enqueue_audits(&conn, b, &[range(800, 900); 26]).is_err());
+    assert_eq!(next_audit(&conn, "e621").unwrap().unwrap().1, 200);
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM booru_gap_audit_queue WHERE booru=?1", [b.key()], |r| r.get::<_, i64>(0)).unwrap(), 24);
 }
 
 fn crawl_counts(
@@ -512,7 +597,7 @@ impl Core {
     pub fn queue_booru_gap_check(&self, booru: &str, low_id: i64, high_id: i64) -> Result<()> {
         let b = Booru::parse(booru).filter(|&b| id_paging(b))
             .ok_or_else(|| Error::other("this booru does not support a bounded ID check"))?;
-        if low_id < 1 || high_id < low_id || high_id - low_id >= MAX_AUDIT_IDS || high_id >= (1i64 << 53) - 1 {
+        if !valid_audit_range(low_id, high_id) {
             return Err(Error::other("choose a positive range of at most 10,000 post IDs"));
         }
         if self.settings().boorus.cache_fill_account(b).is_none() {
@@ -524,6 +609,19 @@ impl Core {
         enqueue_audit(&tx, b.key(), low_id, high_id, &cursor)?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn queue_booru_gap_checks(&self, booru: &str, ranges: &[GapAuditRange]) -> Result<GapAuditBatch> {
+        let b = Booru::parse(booru).filter(|&b| id_paging(b))
+            .ok_or_else(|| Error::other("this booru does not support a bounded ID check"))?;
+        if self.settings().boorus.cache_fill_account(b).is_none() {
+            return Err(Error::other("enable background cache filling for this booru first"));
+        }
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
+        let report = enqueue_audits(&tx, b, ranges)?;
+        tx.commit()?;
+        Ok(report)
     }
 
     async fn fill_audit_step(&self, b: Booru) -> Result<bool> {

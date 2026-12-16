@@ -201,6 +201,18 @@ export interface FillStatus {
   audits?: { booru: string; lowId: number; highId: number; nextBelow: number }[];
 }
 
+export interface BooruGapQueueRange {
+  lowId: number;
+  highId: number;
+}
+
+export interface BooruGapQueueBatch {
+  added: number;
+  alreadyQueued: number;
+  invalid: number;
+  queueFull: number;
+}
+
 export interface BooruCachedGapRanges {
   ranges: { startId: string; endId: string }[];
   nextAfterId: string | null;
@@ -2016,6 +2028,8 @@ export const api = {
     invoke<BooruCachedGapRanges>("booru_cached_gap_ranges", { booru, afterId }),
   queueBooruGapCheck: (range: { booru: string; lowId: number; highId: number }) =>
     invoke<void>("queue_booru_gap_check", range),
+  queueBooruGapChecks: (args: { booru: string; ranges: BooruGapQueueRange[] }) =>
+    invoke<BooruGapQueueBatch>("queue_booru_gap_checks", args),
   booruTagCreators: () => invoke<TagCreator[]>("booru_tag_creators"),
   booruStates: (asks: { booru: string; id: string; md5: string | null }[]) =>
     invoke<{ booru: string; id: string; downloaded: boolean; libraryId: number | null; queued: boolean }[]>("booru_states", { asks }),
