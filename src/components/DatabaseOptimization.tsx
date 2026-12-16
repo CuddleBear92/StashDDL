@@ -4,7 +4,6 @@ import { useQuery } from "@tanstack/react-query";
 import { formatBytes } from "../lib/media";
 import type { ActivityJob } from "../lib/api";
 import { StashMascot } from "./StashMascot";
-import { notify } from "./Toasts";
 
 type Layout = { bytes: number; optimized: boolean };
 export type OptimizationProgress = { job: ActivityJob | null; error: string | null };
@@ -15,27 +14,35 @@ const threshold = 1024 ** 3;
 const layout = () => invoke<Layout>("database_optimization_status");
 export const maintenanceProgress = () => invoke<OptimizationProgress | null>("database_optimization_progress");
 
-async function start() {
-  try {
-    await invoke("database_optimization_start");
-  } catch (e) {
-    notify(String(e), "err");
-  }
-}
-
-function OptimizeDatabaseAction({ bytes, label, onStart }: { bytes: number; label: string; onStart?: () => void }) {
+function OptimizeDatabaseAction({ bytes, onDismiss }: { bytes: number; onDismiss?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
   const [starting, setStarting] = useState(false);
+  const [error, setError] = useState("");
+  const startup = !!onDismiss;
+  useEffect(() => {
+    if (startup && dialog.current && !dialog.current.open) {
+      dialog.current.showModal();
+      rememberOffer();
+    }
+  }, [startup]);
+  const close = () => {
+    dialog.current?.close();
+    setError("");
+    onDismiss?.();
+  };
   return <>
-    <button type="button" className="btn small" onClick={() => dialog.current?.showModal()}>{label}</button>
-    <dialog ref={dialog} className="optimization-confirm" aria-labelledby={id} aria-describedby={`${id}-intro`} onCancel={(e) => { if (starting) e.preventDefault(); }}>
+    {!startup && <button type="button" className="btn small" onClick={() => dialog.current?.showModal()}>Optimize database…</button>}
+    <dialog ref={dialog} className="optimization-confirm" aria-labelledby={id} aria-describedby={`${id}-intro`} onCancel={(e) => {
+      e.preventDefault();
+      if (!starting) close();
+    }}>
       <header className="row between gap wrap">
         <span className="optimization-confirm-kicker">Database maintenance</span>
         <span className="badge">{formatBytes(bytes)} database</span>
       </header>
       <h2 id={id}>Optimize your database?</h2>
-      <p id={`${id}-intro`}>StashDDL will restart and make a backup before changing the database.</p>
+      <p id={`${id}-intro`}>{startup && "Reclaim disk space by optimizing your database. "}StashDDL will restart and make a backup before changing the database.</p>
       <ul>
         <li><strong>Offline while it runs.</strong> The app is locked until the database is ready.</li>
         <li><strong>Uses temporary disk space.</strong> The original stays in place until the new copy passes its checks.</li>
@@ -46,14 +53,20 @@ function OptimizeDatabaseAction({ bytes, label, onStart }: { bytes: number; labe
           ? "A 12 GB test took about 2 hours 20 minutes to optimize, plus backup time. Your time will vary."
           : "Small databases may finish quickly and save little space."}</p>
       </aside>
+      {error && <p role="alert">{error}</p>}
       <footer className="row end gap wrap">
-        <button type="button" className="btn" disabled={starting} onClick={() => dialog.current?.close()}>Cancel</button>
+        <button type="button" className="btn" disabled={starting} onClick={close}>{startup ? "Not now" : "Cancel"}</button>
         <button type="button" className="btn primary" disabled={starting} onClick={async () => {
           setStarting(true);
-          await start();
-          dialog.current?.close();
-          onStart?.();
-          setStarting(false);
+          setError("");
+          try {
+            await invoke("database_optimization_start");
+            close();
+          } catch (e) {
+            setError(String(e));
+          } finally {
+            setStarting(false);
+          }
         }}>Back up and optimize</button>
       </footer>
     </dialog>
@@ -64,7 +77,7 @@ function rememberOffer() {
   try {
     localStorage.setItem(notice, String(Date.now()));
   } catch {
-    // The current session can still dismiss the banner.
+    // The current session can still dismiss the reminder.
   }
 }
 
@@ -78,23 +91,11 @@ export function DatabaseOptimizationOffer() {
       return false;
     }
   });
-  const show = !hidden && !!data && !data.optimized && data.bytes >= threshold;
-  useEffect(() => {
-    if (show) rememberOffer();
-  }, [show]);
-  if (!show) return null;
-  const dismiss = () => {
+  if (hidden || !data || data.optimized || data.bytes < threshold) return null;
+  return <OptimizeDatabaseAction bytes={data.bytes} onDismiss={() => {
     rememberOffer();
     setHidden(true);
-  };
-  return <aside className="optimization-offer card" role="region" aria-label="Optimize database">
-    <strong>Make your database smaller</strong>
-    <p className="small">Optimize stored data to reclaim disk space. StashDDL backs up your database first.</p>
-    <div className="row gap">
-      <OptimizeDatabaseAction bytes={data.bytes} label="Review and optimize…" onStart={dismiss} />
-      <button className="btn small" onClick={dismiss}>Not now</button>
-    </div>
-  </aside>;
+  }} />;
 }
 
 export function DatabaseLayoutLabel({ optimized }: { optimized?: boolean | null }) {
@@ -106,7 +107,7 @@ export function OptimizeDatabaseButton() {
   const { data } = useQuery({ queryKey: ["database-optimization"], queryFn: layout, retry: false });
   if (!data) return null;
   return <div className="row gap wrap"><span>Current database: <DatabaseLayoutLabel optimized={data.optimized} /></span>
-    {!data.optimized && <OptimizeDatabaseAction bytes={data.bytes} label="Optimize database…" />}</div>;
+    {!data.optimized && <OptimizeDatabaseAction bytes={data.bytes} />}</div>;
 }
 
 function time(seconds: number) {

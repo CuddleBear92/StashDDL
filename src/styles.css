@@ -1333,7 +1333,6 @@ video.kept-version {
 .optimization-screen { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
 .optimization-screen > .card { width: min(540px, 100%); padding: 24px; }
 .optimization-screen progress { width: 100%; accent-color: var(--accent); }
-.optimization-offer { position: fixed; bottom: 20px; right: 20px; z-index: 50; width: min(380px, calc(100vw - 40px)); padding: 16px; }
 
 .optimization-confirm { padding: 22px; }
 .optimization-confirm h2 { margin: 10px 0 8px; font-size: 24px; }
