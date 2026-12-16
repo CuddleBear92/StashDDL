@@ -411,6 +411,7 @@ pub fn run() {
             commands::booru_cached_gap_ranges,
             commands::status_snapshot,
             commands::export_booru_cache,
+            commands::clean_booru_export_archives,
             commands::import_booru_pack,
             commands::booru_share_status,
             commands::booru_share_progress,

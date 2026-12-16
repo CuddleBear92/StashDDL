@@ -1347,6 +1347,7 @@ video.kept-version {
 .optimization-confirm footer { margin-top: 18px; }
 
 /* Shared Booru cache, Settings → Boorus */
+.booru-archive-review ul { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
 .booru-share-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 .booru-share details { margin: 12px 0; }
 .booru-share-table th[scope="row"] { color: var(--text); }

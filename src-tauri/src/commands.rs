@@ -2112,6 +2112,12 @@ pub async fn export_booru_cache(core: S<'_>, dir: String, booru: Option<String>)
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
+/// Preview obsolete archives, or remove only the explicitly approved names.
+#[tauri::command]
+pub async fn clean_booru_export_archives(core: S<'_>, dir: String, approved: Option<Vec<String>>) -> Result<crate::booru_share::ArchiveCleanup> {
+    core.inner().clean_export_archives(dir, approved).await
+}
+
 /// Add metadata from selected local V2 files, independently per archive.
 #[tauri::command]
 pub async fn import_booru_pack(core: S<'_>, paths: Vec<String>) -> Result<crate::booru_share::PeerImportReport> {

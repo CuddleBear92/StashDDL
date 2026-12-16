@@ -29,6 +29,12 @@ use crate::core::Core;
 use crate::db::now;
 use crate::error::{Error, Result};
 
+#[path = "booru_share/cleanup.rs"]
+mod cleanup;
+pub use cleanup::ArchiveCleanup;
+
+static EXPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[path = "booru_share/peer.rs"]
 mod peer;
 
@@ -774,7 +780,6 @@ impl Core {
         dir: &Path,
         contribution: Option<(&str, Manifest)>,
     ) -> Result<Manifest> {
-        static EXPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _export = EXPORT
             .try_lock()
             .map_err(|_| Error::other("a booru cache export is already running"))?;
@@ -1034,6 +1039,44 @@ impl Core {
                 }
             }
             Ok(out)
+        })
+        .await
+        .map_err(|e| Error::other(e.to_string()))?
+    }
+
+    pub(crate) async fn clean_export_archives(
+        self: &Arc<Self>,
+        dir: String,
+        approved: Option<Vec<String>>,
+    ) -> Result<ArchiveCleanup> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CHECK: AtomicU64 = AtomicU64::new(0);
+        let check = CHECK.fetch_add(1, Ordering::Relaxed);
+        // Recheck live references both in preview and immediately before removal.
+        let url = format!(
+            "{BASE_URL}{MANIFEST_V2}?cleanup={}-{}-{check}",
+            now(),
+            std::process::id()
+        );
+        let req = self.http.client().get(url);
+        let published: Manifest = self
+            .http
+            .send(req)
+            .await?
+            .error_for_status()?
+            .json()
+            .await
+            .map_err(|e| Error::other(format!("Could not verify the live manifest: {e}")))?;
+        let core = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _work = core
+                .update_gate
+                .begin_work()
+                .ok_or_else(|| Error::other("an update is waiting"))?;
+            let _export = EXPORT
+                .try_lock()
+                .map_err(|_| Error::other("a Booru cache export or cleanup is already running"))?;
+            cleanup::run(Path::new(&dir), &published, approved)
         })
         .await
         .map_err(|e| Error::other(e.to_string()))?

@@ -333,6 +333,15 @@ range** to enter a smaller section of a gap longer than 10,000 IDs.
   **Every booru**. Import any missing published archives for that site before
   exporting. Keep the other sites' files and previously referenced files for
   in-flight downloads. The build and CI workflows ignore archive-only commits.
+- To tidy your checkout, choose **Review old archives…**. The **After export**
+  preference defaults to keeping old archives. It can open a review or, after
+  a one-time confirmation, remove obsolete archives automatically following
+  a successful export. Both modes check the local and live manifests and
+  remove only verified archives neither references. If the live manifest
+  can't be verified, cleanup does nothing. Run it again after the new
+  manifest is published to see newly obsolete archives.
+  GitHub Desktop shows tracked deletions; StashDDL does not commit or publish
+  them. Give in-flight imports time to finish before pushing deletions.
 - The last export is recorded locally by archive SHA-256. Identical archives
   count as in sync without reimporting them. Settings shows whether the
   published archive hashes differ from the last export.

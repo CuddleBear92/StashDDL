@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, type BooruPackInfo, type BooruShareProgress, type BooruShareStatus } from "../lib/api";
+import { api, type BooruArchiveCleanup, type BooruPackInfo, type BooruShareProgress, type BooruShareStatus } from "../lib/api";
+import { ask } from "../lib/ask";
 import { formatBytes, formatRelative } from "../lib/media";
 import { notify } from "./Toasts";
 import { useStatusSnapshot } from "../lib/status";
@@ -9,6 +10,8 @@ import { StatusJobs } from "./StatusPanel";
 
 const exportKey = ["exportBooruCache"];
 const statusKey = ["booruShare"];
+const archiveReviewPreference = "booru-review-archives-after-export";
+type ArchiveCleanupMode = "off" | "review" | "auto";
 // Round up a measured fresh V2 import (~1 KB per post). This is a budget,
 // not a size guarantee; the local layout, tag counts and overlap vary.
 const DATABASE_BYTES_PER_MILLION_POSTS = 1024 ** 3;
@@ -85,6 +88,12 @@ function PackProgress({ label, progress }: { label: string; progress?: BooruShar
 export function BooruShare() {
   const qc = useQueryClient();
   const [exportSite, setExportSite] = useState("");
+  const [cleanupMode, setCleanupMode] = useState<ArchiveCleanupMode>(() => {
+    const saved = localStorage.getItem(archiveReviewPreference);
+    return saved === "auto" ? "auto" : saved === "review" || saved === "1" ? "review" : "off";
+  });
+  const [review, setReview] = useState<(BooruArchiveCleanup & { dir: string }) | null>(null);
+  const lastFolder = useRef<string | undefined>(undefined);
   const st = useQuery({
     queryKey: statusKey,
     queryFn: api.booruShareStatus,
@@ -149,20 +158,51 @@ export function BooruShare() {
   const exporting = useIsMutating({ mutationKey: exportKey }) > 0;
   const snapshot = useStatusSnapshot(exporting).data;
   const exportJobs = exporting ? snapshot?.jobs.filter((j) => j.kind === "booru-export") ?? [] : [];
+  const cleanup = useMutation({
+    mutationFn: async (args: { dir?: string; approved?: string[]; automatically?: boolean }) => {
+      const dir = args.dir ?? await open({ directory: true, defaultPath: lastFolder.current, title: "Select a Booru cache export folder" });
+      if (!dir || Array.isArray(dir)) return;
+      let approved = args.approved;
+      if (!approved) {
+        setReview(null);
+        const preview = await api.cleanBooruExportArchives(dir, null);
+        if (!preview.files.length) {
+          if (!args.automatically) notify("No obsolete archives in that export folder");
+          return;
+        }
+        if (!args.automatically) {
+          setReview({ ...preview, dir });
+          return;
+        }
+        approved = preview.files;
+      }
+      const result = await api.cleanBooruExportArchives(dir, approved);
+      setReview(null);
+      notify(`Removed ${result.files.length.toLocaleString()} obsolete archive${result.files.length === 1 ? "" : "s"} (${formatBytes(result.bytes)})${result.skipped ? `; left ${result.skipped} untouched` : ""}`);
+    },
+    onError: (e) => {
+      setReview(null);
+      notify(String(e), "err");
+    },
+  });
   const exp = useMutation({
     mutationKey: exportKey,
-    mutationFn: async (booru: string | null) => {
+    mutationFn: async ({ booru, mode }: { booru: string | null; mode: ArchiveCleanupMode }) => {
       const dir = await open({ directory: true, title: "The booru-cache folder of your StashDDL checkout" });
       if (!dir || Array.isArray(dir)) return null;
+      setReview(null);
+      lastFolder.current = dir;
       notify("Exporting the booru cache…");
-      return api.exportBooruCache(dir, booru);
+      const manifest = await api.exportBooruCache(dir, booru);
+      return { manifest, dir, mode };
     },
-    onSuccess: async (m, booru) => {
-      if (!m) return;
-      const all = m.packs.find((p) => p.booru === booru);
+    onSuccess: async (exported, { booru }) => {
+      if (!exported) return;
+      const all = exported.manifest.packs.find((p) => p.booru === booru);
       const bytes = all?.files.reduce((a, f) => a + f.bytes, 0) ?? 0;
       const files = all?.files.length ?? 0;
       notify(`Exported ${all?.posts.toLocaleString() ?? 0} posts in ${files} file${files === 1 ? "" : "s"} (${formatBytes(bytes)} total)`);
+      if (exported.mode !== "off") cleanup.mutate({ dir: exported.dir, automatically: exported.mode === "auto" });
       await refresh(qc);
     },
     onError: (e) => {
@@ -309,7 +349,7 @@ export function BooruShare() {
         <button className="btn small" onClick={() => st.refetch()} disabled={st.isFetching}>
           Check again
         </button>
-        <select aria-label="Shared cache export scope" value={exportSite} disabled={exporting} onChange={(e) => setExportSite(e.target.value)}>
+        <select aria-label="Shared cache export scope" value={exportSite} disabled={exporting || cleanup.isPending} onChange={(e) => setExportSite(e.target.value)}>
           <option value="">All cached sites (new manifest)</option>
           {Object.entries(s?.local ?? {}).filter(([, count]) => count > 0).sort(([a], [b]) => a.localeCompare(b)).map(([key]) => (
             <option key={key} value={key}>{m?.packs.find((p) => p.booru === key)?.label ?? key} only (contribution)</option>
@@ -317,15 +357,50 @@ export function BooruShare() {
         </select>
         <button
           className="btn small"
-          disabled={exporting}
+          disabled={exporting || cleanup.isPending}
           title={exportSite
             ? "Reads the latest published manifest, replaces only this site, and keeps the other sites’ entries."
             : "Writes a fresh manifest from all locally cached sites. Pick the same folder later to reuse unchanged files."}
-          onClick={() => exp.mutate(exportSite || null)}
+          onClick={() => exp.mutate({ booru: exportSite || null, mode: cleanupMode })}
         >
           {exporting ? "Exporting…" : exportSite ? "Export contribution…" : needsMerge ? "Export without merging…" : "Export for sharing…"}
         </button>
+        <button type="button" className="btn small" disabled={exporting || cleanup.isPending} onClick={() => cleanup.mutate({})}>
+          {cleanup.isPending ? "Checking archives…" : "Review old archives…"}
+        </button>
       </div>
+      <label className="row gap wrap small">
+        After export
+        <select
+          aria-label="Archive cleanup after export"
+          disabled={exporting || cleanup.isPending}
+          value={cleanupMode}
+          onChange={async (e) => {
+            const mode = e.target.value as ArchiveCleanupMode;
+            if (mode === "auto" && !(await ask("Automatically remove obsolete Booru archives after successful exports? Only verified archives absent from both the local and live manifests will be removed. You can turn this off anytime."))) return;
+            setCleanupMode(mode);
+            localStorage.setItem(archiveReviewPreference, mode);
+          }}
+        >
+          <option value="off">Keep old archives</option>
+          <option value="review">Review obsolete archives</option>
+          <option value="auto">Remove obsolete archives automatically</option>
+        </select>
+      </label>
+      {cleanupMode === "auto" && <p className="small muted">Cleans only the export folder after a successful export. If the live manifest can’t be checked, nothing is removed.</p>}
+      {review && (
+        <div className="booru-share-summary notice small booru-archive-review" role="group" aria-label="Review obsolete Booru archives">
+          <div>
+            <strong>{review.files.length.toLocaleString()} obsolete archive{review.files.length === 1 ? "" : "s"} ({formatBytes(review.bytes)})</strong>
+            <p>Neither the local nor the live manifest lists these files. Removing them here will show as deletions in GitHub Desktop if they are tracked.</p>
+            <details><summary>Review filenames</summary><ul>{review.files.map((file) => <li key={file}>{file}</li>)}</ul></details>
+          </div>
+          <div className="row gap">
+            <button type="button" className="btn small" disabled={cleanup.isPending || exporting} onClick={() => setReview(null)}>Keep files</button>
+            <button type="button" className="btn small" disabled={cleanup.isPending || exporting} onClick={() => cleanup.mutate({ dir: review.dir, approved: review.files })}>Remove obsolete archives</button>
+          </div>
+        </div>
+      )}
       {exportSite && <p className="small muted">Uses the latest published manifest and writes this site’s archives only. Other sites’ published files stay in the manifest and should not be deleted from the repository.</p>}
       <StatusJobs jobs={exportJobs} />
     </div>
