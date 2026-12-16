@@ -949,12 +949,12 @@ video.kept-version {
 .dialog { width: min(620px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 12px 40px rgba(0,0,0,.5); padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 6px; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .dialog-head h3 { margin: 0; }
-.about-dialog {
+.about-dialog, .optimization-confirm {
   width: min(580px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto;
   padding: 18px 22px; color: var(--text); background: var(--bg-2);
   border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 12px 40px rgba(0,0,0,.5);
 }
-.about-dialog::backdrop { background: rgba(0,0,0,.65); }
+.about-dialog::backdrop, .optimization-confirm::backdrop { background: rgba(0,0,0,.65); }
 .about-dialog h2, .about-dialog h3, .about-dialog p, .about-dialog ul { margin: 0; }
 .about-dialog h3 { font-size: 14px; margin-bottom: 5px; }
 .about-dialog p { margin-top: 8px; }
@@ -1334,3 +1334,12 @@ video.kept-version {
 .optimization-screen > .card { width: min(540px, 100%); padding: 24px; }
 .optimization-screen progress { width: 100%; accent-color: var(--accent); }
 .optimization-offer { position: fixed; bottom: 20px; right: 20px; z-index: 50; width: min(380px, calc(100vw - 40px)); padding: 16px; }
+
+.optimization-confirm { padding: 22px; }
+.optimization-confirm h2 { margin: 10px 0 8px; font-size: 24px; }
+.optimization-confirm p { margin: 0; line-height: 1.5; }
+.optimization-confirm ul { margin: 14px 0; padding-left: 21px; line-height: 1.6; }
+.optimization-confirm-kicker { color: var(--accent-2); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .075em; }
+.optimization-confirm-note { background: var(--bg-3); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 12px; }
+.optimization-confirm-note p { color: var(--muted); margin: 3px 0 0; }
+.optimization-confirm footer { margin-top: 18px; }

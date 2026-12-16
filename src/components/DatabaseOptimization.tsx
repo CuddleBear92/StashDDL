@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useQuery } from "@tanstack/react-query";
-import { ask } from "../lib/ask";
+import { formatBytes } from "../lib/media";
 import type { ActivityJob } from "../lib/api";
 import { StashMascot } from "./StashMascot";
 import { notify } from "./Toasts";
@@ -23,7 +23,42 @@ async function start() {
   }
 }
 
-const explanation = "StashDDL will restart, back up the database, and lock the app while it optimizes. Network activity stops. This may take several hours and needs temporary disk space. For reference, a 12 GB test took about 2 hours 20 minutes to compact before adding backup time. Your time will vary.";
+function OptimizeDatabaseAction({ bytes, label, onStart }: { bytes: number; label: string; onStart?: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  const [starting, setStarting] = useState(false);
+  return <>
+    <button type="button" className="btn small" onClick={() => dialog.current?.showModal()}>{label}</button>
+    <dialog ref={dialog} className="optimization-confirm" aria-labelledby={id} aria-describedby={`${id}-intro`} onCancel={(e) => { if (starting) e.preventDefault(); }}>
+      <header className="row between gap wrap">
+        <span className="optimization-confirm-kicker">Database maintenance</span>
+        <span className="badge">{formatBytes(bytes)} database</span>
+      </header>
+      <h2 id={id}>Optimize your database?</h2>
+      <p id={`${id}-intro`}>StashDDL will restart and make a backup before changing the database.</p>
+      <ul>
+        <li><strong>Offline while it runs.</strong> The app is locked until the database is ready.</li>
+        <li><strong>Uses temporary disk space.</strong> The original stays in place until the new copy passes its checks.</li>
+      </ul>
+      <aside className="optimization-confirm-note">
+        <strong>{bytes >= threshold ? "Allow time for large databases" : "The app reopens when it’s done"}</strong>
+        <p>{bytes >= threshold
+          ? "A 12 GB test took about 2 hours 20 minutes to optimize, plus backup time. Your time will vary."
+          : "Small databases may finish quickly and save little space."}</p>
+      </aside>
+      <footer className="row end gap wrap">
+        <button type="button" className="btn" disabled={starting} onClick={() => dialog.current?.close()}>Cancel</button>
+        <button type="button" className="btn primary" disabled={starting} onClick={async () => {
+          setStarting(true);
+          await start();
+          dialog.current?.close();
+          onStart?.();
+          setStarting(false);
+        }}>Back up and optimize</button>
+      </footer>
+    </dialog>
+  </>;
+}
 
 function rememberOffer() {
   try {
@@ -54,9 +89,9 @@ export function DatabaseOptimizationOffer() {
   };
   return <aside className="optimization-offer card" role="region" aria-label="Optimize database">
     <strong>Make your database smaller</strong>
-    <p className="small">{explanation}</p>
+    <p className="small">Optimize stored data to reclaim disk space. StashDDL backs up your database first.</p>
     <div className="row gap">
-      <button className="btn small" onClick={() => { dismiss(); void start(); }}>Optimize now</button>
+      <OptimizeDatabaseAction bytes={data.bytes} label="Review and optimize…" onStart={dismiss} />
       <button className="btn small" onClick={dismiss}>Not now</button>
     </div>
   </aside>;
@@ -71,9 +106,7 @@ export function OptimizeDatabaseButton() {
   const { data } = useQuery({ queryKey: ["database-optimization"], queryFn: layout, retry: false });
   if (!data) return null;
   return <div className="row gap wrap"><span>Current database: <DatabaseLayoutLabel optimized={data.optimized} /></span>
-    {!data.optimized && <button className="btn small" onClick={async () => {
-    if (await ask(`Optimize this database?\n\n${explanation}`)) await start();
-  }}>Optimize database…</button>}</div>;
+    {!data.optimized && <OptimizeDatabaseAction bytes={data.bytes} label="Optimize database…" />}</div>;
 }
 
 function time(seconds: number) {
