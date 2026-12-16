@@ -10,7 +10,7 @@ import { useTauriEvent } from "./lib/events";
 import { BooruCheckOverlay, BooruCheckWaiting } from "./components/BooruCheckWaiting";
 import { Notifier, Toasts, notify } from "./components/Toasts";
 import { currentPageLink, urlIn } from "./lib/clipboard";
-import { LoginStatusRing, useLoginStatuses, type LoginStatus } from "./components/LoginStatus";
+import { LoginStatusRing, refreshHostAccount, useLoginStatuses, type LoginStatuses } from "./components/LoginStatus";
 import { HomePage } from "./pages/HomePage";
 import { BrowsePage } from "./pages/BrowsePage";
 import { FeedPage } from "./pages/FeedPage";
@@ -63,8 +63,17 @@ function LinkOpener() {
  *  in the app (never a window over other programs). */
 function LoginWatcher() {
   const qc = useQueryClient();
-  useTauriEvent("logins-changed", () => {
-    for (const k of ["accounts", "hostAccounts", "favorites", "booruAccount", "settings", "savedLogin"]) qc.invalidateQueries({ queryKey: [k] });
+  useTauriEvent<{ kind: string; target: string }>("logins-changed", ({ kind, target }) => {
+    void qc.invalidateQueries({ queryKey: ["savedLogin", kind, target] });
+    if (kind === "site") {
+      void qc.invalidateQueries({ queryKey: ["accounts"] });
+      void qc.invalidateQueries({ queryKey: ["favorites", target] });
+    } else if (kind === "booru") {
+      // Renewal saves a new session; the settings change updates that site's query key.
+      void qc.invalidateQueries({ queryKey: ["settings"] });
+    } else if (kind === "host") {
+      void refreshHostAccount(qc, target).catch(() => {});
+    }
   });
   useTauriEvent<{ label: string; error: string }>("login-failed", (f) => {
     qc.invalidateQueries({ queryKey: ["savedLogin"] });
@@ -205,7 +214,7 @@ export function App() {
       <BrowserRouter>
         <CreatorMenuProvider>
         <div className="shell">
-          <Sidebar signIns={settings.data?.statusPanel ? signIns : []} />
+          <Sidebar signIns={settings.data?.statusPanel ? signIns : undefined} />
           <LinkOpener />
           <RememberLastPage settings={settings.data} />
           <ClipboardLinks />
@@ -269,7 +278,7 @@ function MemLink({ section, to, fresh, children }: { section: string; to: string
 }
 
 /** Overlapping circles: every site at once. */
-function Sidebar({ signIns }: { signIns: LoginStatus[] }) {
+function Sidebar({ signIns }: { signIns?: LoginStatuses }) {
   const { site, setSite } = useCurrentSite();
   const sites = useSites();
   const enabled = useEnabledSites();
@@ -360,7 +369,7 @@ function Sidebar({ signIns }: { signIns: LoginStatus[] }) {
       <div className="grow" />
       <StatusPanel />
       <div className="sidebar-network-status">
-        <LoginStatusRing rows={signIns} compact />
+        {signIns && <LoginStatusRing status={signIns} compact />}
         <NetworkPause compact />
       </div>
       <HydrusLights />

@@ -1292,8 +1292,8 @@ pub async fn forget_saved_login(core: S<'_>, kind: String, target: String) -> Re
 }
 
 #[tauri::command]
-pub async fn host_accounts(core: S<'_>) -> Result<Vec<crate::core::HostAccountInfo>> {
-    core.host_accounts().await
+pub async fn host_accounts(core: S<'_>, host: Option<String>) -> Result<Vec<crate::core::HostAccountInfo>> {
+    core.host_accounts(host.as_deref()).await
 }
 
 #[tauri::command]
@@ -2506,8 +2506,8 @@ pub async fn booru_login(core: S<'_>, booru: String, user: String, pass: String,
 
 /// The signed-in account's level on a Danbooru-family booru.
 #[tauri::command]
-pub async fn booru_account_info(core: S<'_>, booru: String) -> Result<Option<crate::boorus::BooruAccountInfo>> {
-    core.booru_account_info(booru_key(&booru)?).await
+pub async fn booru_account_info(core: S<'_>, booru: String, respect_cooldown: Option<bool>) -> Result<Option<crate::boorus::BooruAccountInfo>> {
+    core.booru_account_info(booru_key(&booru)?, respect_cooldown.unwrap_or(false)).await
 }
 
 #[tauri::command]

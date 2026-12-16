@@ -6928,10 +6928,13 @@ impl Core {
 
     // ---- file host accounts (MEGA, ...) --------------------------------------------
 
-    pub async fn host_accounts(&self) -> Result<Vec<HostAccountInfo>> {
+    pub async fn host_accounts(&self, only: Option<&str>) -> Result<Vec<HostAccountInfo>> {
         use crate::external::{GOFILE, MEGA, PIXELDRAIN};
         let mut out = Vec::new();
         for (host, label, api_key) in [(MEGA, "MEGA", false), (PIXELDRAIN, "Pixeldrain", true), (GOFILE, "Gofile", true)] {
+            if only.is_some_and(|only| only != host) {
+                continue;
+            }
             let row: Option<(String, i64, String)> = self
                 .db
                 .conn()?

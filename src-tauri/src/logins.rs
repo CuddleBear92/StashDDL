@@ -181,7 +181,7 @@ async fn renew(core: &Arc<Core>, kind: &str, target: &str) -> Result<bool> {
         Ok(()) => {
             RENEWED.lock().insert(key, Instant::now());
             log::info!("logged in to {name} again with the saved password");
-            let _ = core.app.emit("logins-changed", ());
+            let _ = core.app.emit("logins-changed", serde_json::json!({ "kind": kind, "target": target }));
             Ok(true)
         }
         Err(Error::NetworkPaused) => Err(Error::NetworkPaused),

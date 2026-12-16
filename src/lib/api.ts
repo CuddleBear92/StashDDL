@@ -1766,7 +1766,7 @@ export const api = {
     invoke<void>("block_post", { siteId, service, creatorId, postId, title }),
   unblockPost: (service: string, postId: string) => invoke<void>("unblock_post", { service, postId }),
   blocks: () => invoke<{ files: BlockedFile[]; posts: BlockedPost[] }>("list_blocks"),
-  hostAccounts: () => invoke<HostAccountInfo[]>("host_accounts"),
+  hostAccounts: (host?: string) => invoke<HostAccountInfo[]>("host_accounts", { host: host ?? null }),
   hostLogin: (host: string, username: string, password: string, code?: string, remember = true) =>
     invoke<void>("host_login", { host, username, password, code: code || null, remember }),
   hostLogout: (host: string) => invoke<void>("host_logout", { host }),
@@ -1867,7 +1867,7 @@ export const api = {
   booruStats: () => invoke<BooruStats>("booru_stats"),
   booruTagSuggestions: (word: string, booru: string | null) =>
     invoke<TagSuggestion[]>("booru_tag_suggestions", { word, booru }),
-  booruAccountInfo: (booru: BooruKey) => invoke<BooruAccountInfo | null>("booru_account_info", { booru }),
+  booruAccountInfo: (booru: BooruKey, respectCooldown = false) => invoke<BooruAccountInfo | null>("booru_account_info", { booru, respectCooldown }),
   /** Shimmie2 and Sankaku login: the session cookies or token (the password is kept only when remembered). */
   booruLogin: (booru: BooruKey, user: string, pass: string, remember = true) => invoke<string>("booru_login", { booru, user, pass, remember }),
   booruSites: () => invoke<BooruSite[]>("booru_sites"),

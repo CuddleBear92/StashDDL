@@ -3081,12 +3081,12 @@ impl Core {
     /// A page of the creator's posts on a booru (their search there).
     /// The signed-in account on a Danbooru-family booru: its level and what
     /// that level allows. None for other boorus or without an account.
-    pub async fn booru_account_info(&self, b: Booru) -> Result<Option<BooruAccountInfo>> {
+    pub async fn booru_account_info(&self, b: Booru, respect_cooldown: bool) -> Result<Option<BooruAccountInfo>> {
         let acct = self.settings().boorus.account(b);
         if resting(b) {
             // Refused before: the key may be fixed now, so ask once.
             // Rate limits and bot checks wait their time out.
-            if WHY.lock().get(&b).is_some_and(|w| w.contains("refused")) {
+            if !respect_cooldown && WHY.lock().get(&b).is_some_and(|w| w.contains("refused")) {
                 NEXT.lock().remove(&b);
             } else {
                 return Err(Error::other(resting_text(b)));
