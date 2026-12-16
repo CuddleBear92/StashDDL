@@ -60,9 +60,47 @@ pub struct PackInfo {
     pub label: String,
     pub posts: usize,
     pub tags: usize,
+    /// Counts inferred from original file URLs; absent in older manifests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_counts: Option<MediaCounts>,
     pub files: Vec<PackFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fill: Vec<FillCursor>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaCounts {
+    pub images: usize,
+    pub videos: usize,
+    pub gifs: usize,
+    pub unknown: usize,
+}
+
+impl MediaCounts {
+    fn record(&mut self, url: &str) {
+        // Count the original URL before export redacts its path. Never infer
+        // from thumbnail, query parameters or post dimensions.
+        let path = url
+            .split(['?', '#'])
+            .next()
+            .and_then(|u| u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")))
+            .and_then(|u| u.split_once('/'))
+            .filter(|(host, _)| !host.is_empty())
+            .map_or("", |(_, path)| path);
+        match crate::media::mime_for(Path::new(path)) {
+            "image/gif" => self.gifs += 1,
+            mime if mime.starts_with("image/") => self.images += 1,
+            mime if mime.starts_with("video/") => self.videos += 1,
+            _ => self.unknown += 1,
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.images += other.images;
+        self.videos += other.videos;
+        self.gifs += other.gifs;
+        self.unknown += other.unknown;
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,7 +171,9 @@ impl FilePattern {
         if !md5_text(md5)
             || matches!(booru, "sankaku" | "idolcomplex")
             || !(url.starts_with("https://") || url.starts_with("http://"))
-            || url.bytes().any(|c| !c.is_ascii_graphic() || matches!(c, b'?' | b'#' | b'@' | b'%' | b'\\'))
+            || url
+                .bytes()
+                .any(|c| !c.is_ascii_graphic() || matches!(c, b'?' | b'#' | b'@' | b'%' | b'\\'))
         {
             return None;
         }
@@ -294,7 +334,9 @@ fn safe_pack_name(name: &str) -> bool {
 }
 
 fn shard_bucket(id: &str) -> i64 {
-    id.parse::<i64>().unwrap_or_default().div_euclid(SHARD_ID_SPAN)
+    id.parse::<i64>()
+        .unwrap_or_default()
+        .div_euclid(SHARD_ID_SPAN)
 }
 
 fn write_shards(
@@ -449,7 +491,10 @@ fn import_pack(
     let (meta, rows) = read_pack(path)?;
     let mut conn = db.conn()?;
     let tx = conn.write_transaction()?;
-    let mut complete = meta.booru.as_deref().is_none_or(|b| Booru::parse(b).is_some());
+    let mut complete = meta
+        .booru
+        .as_deref()
+        .is_none_or(|b| Booru::parse(b).is_some());
     let mut added = 0;
     {
         let mut ins = tx.prepare(
@@ -519,9 +564,103 @@ pub struct ShareStatus {
     pub manifest: Option<Manifest>,
     /// Pack files (by name) imported here, from their hash.
     pub installed: Vec<String>,
+    pub followed: Vec<String>,
     /// Booru posts in the cache here, per booru.
     pub local: HashMap<String, i64>,
     pub error: Option<String>,
+}
+
+/// Only one shared-cache import runs at a time, including automatic sync.
+static PROGRESS: parking_lot::Mutex<Option<ShareProgress>> = parking_lot::const_mutex(None);
+static FOLLOW_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+const FOLLOW_PREFIX: &str = "booru_pack_follow:";
+
+#[derive(Clone, Serialize)]
+pub struct ShareProgress {
+    booru: Option<String>,
+    phase: &'static str,
+    done: u64,
+    total: u64,
+    file: String,
+}
+
+pub fn progress() -> Option<ShareProgress> {
+    PROGRESS.lock().clone()
+}
+
+struct ImportJob;
+
+impl ImportJob {
+    fn try_start(booru: Option<String>) -> Option<Self> {
+        let mut state = PROGRESS.lock();
+        if state.is_some() {
+            return None;
+        }
+        *state = Some(ShareProgress {
+            booru,
+            phase: "downloading",
+            done: 0,
+            total: 0,
+            file: String::new(),
+        });
+        Some(Self)
+    }
+
+    fn report(&self, phase: &'static str, done: u64, total: u64, file: &str) {
+        if let Some(progress) = PROGRESS.lock().as_mut() {
+            progress.phase = phase;
+            progress.done = done;
+            progress.total = total;
+            if progress.file != file {
+                progress.file = file.to_owned();
+            }
+        }
+    }
+}
+
+impl Drop for ImportJob {
+    fn drop(&mut self) {
+        *PROGRESS.lock() = None;
+    }
+}
+
+fn followed(conn: &r2d2_sqlite::rusqlite::Connection) -> Result<Vec<String>> {
+    let mut query = conn.prepare(
+        "SELECT substr(key, ?1) FROM settings WHERE key GLOB 'booru_pack_follow:*' AND value = '1' ORDER BY key",
+    )?;
+    let sites = query
+        .query_map([FOLLOW_PREFIX.len() as i64 + 1], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(sites)
+}
+
+fn available(core: &Core) -> bool {
+    !core.http.network.is_paused()
+        && !core
+            .update_gate
+            .draining
+            .load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub fn spawn(core: Arc<Core>) {
+    tauri::async_runtime::spawn(async move {
+        use std::time::Duration;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        loop {
+            if available(&core) {
+                if let Err(e) = core.sync_followed_packs().await {
+                    log::info!("shared booru cache sync: {e}");
+                }
+            }
+            // Bounded retries also cover API errors and interrupted imports.
+            if tokio::time::timeout(Duration::from_secs(60 * 30), FOLLOW_CHANGED.notified())
+                .await
+                .is_ok()
+            {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    });
 }
 
 impl Core {
@@ -552,7 +691,9 @@ impl Core {
             let mut sites =
                 conn.prepare("SELECT booru, COUNT(*) FROM booru_posts WHERE via_hydrus = 0 GROUP BY booru ORDER BY booru")?;
             let keys = sites
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+                })?
                 .collect::<std::result::Result<Vec<_>, _>>()?
                 .into_iter()
                 .filter(|(k, _)| Booru::parse(k).is_some_and(|b| b.def().group.is_none()))
@@ -570,6 +711,7 @@ impl Core {
         let mut total: u64 = keys.iter().map(|(_, count)| count).sum();
         let mut done = 0;
         let mut packs = Vec::new();
+        let mut all_media = MediaCounts::default();
         job.progress(0, total);
         for (i, (key, counted)) in keys.iter().enumerate() {
             let label = Booru::parse(key)
@@ -628,11 +770,17 @@ impl Core {
                         job.progress(done, total);
                     }
                 }
+                let mut media_counts = MediaCounts::default();
+                for row in &rows {
+                    media_counts.record(&row.file_url);
+                }
+                all_media.add(media_counts);
                 packs.push(PackInfo {
                     booru: Some(key.clone()),
                     label,
                     posts: rows.len(),
                     tags,
+                    media_counts: Some(media_counts),
                     files,
                     fill: fill.iter().filter(|f| &f.0 == key).cloned().collect(),
                 });
@@ -646,6 +794,7 @@ impl Core {
                 label: "Every booru".into(),
                 posts: packs.iter().map(|p| p.posts).sum(),
                 tags: packs.iter().map(|p| p.tags).sum(),
+                media_counts: Some(all_media),
                 files: packs.iter().flat_map(|p| p.files.iter().cloned()).collect(),
                 fill: Vec::new(),
             },
@@ -679,6 +828,7 @@ impl Core {
         // runtime or ask the pool for a second connection while holding one.
         tauri::async_runtime::spawn_blocking(move || {
             let conn = core.db.conn()?;
+            out.followed = followed(&conn)?;
             let mut counts =
                 conn.prepare("SELECT booru, COUNT(*) FROM booru_posts GROUP BY booru")?;
             out.local = counts
@@ -728,30 +878,143 @@ impl Core {
         Err(Error::other("no shared booru cache is published yet"))
     }
 
+    pub fn set_booru_pack_followed(&self, booru: &str, yes: bool) -> Result<()> {
+        if Booru::parse(booru).is_none() {
+            return Err(Error::other("unknown booru"));
+        }
+        self.db.set_setting(
+            &format!("{FOLLOW_PREFIX}{booru}"),
+            if yes { "1" } else { "0" },
+        )?;
+        if yes {
+            FOLLOW_CHANGED.notify_one();
+        }
+        Ok(())
+    }
+
+    async fn sync_followed_packs(self: &Arc<Self>) -> Result<()> {
+        let sites = {
+            let conn = self.db.conn()?;
+            followed(&conn)?
+        };
+        if sites.is_empty() || progress().is_some() {
+            return Ok(());
+        }
+        let m = self.fetch_manifest().await?;
+        for site in sites {
+            if !available(self) {
+                break;
+            }
+            if self
+                .db
+                .get_setting(&format!("{FOLLOW_PREFIX}{site}"))?
+                .as_deref()
+                != Some("1")
+            {
+                continue;
+            }
+            let Some(pack) = m.packs.iter().find(|p| p.booru.as_ref() == Some(&site)) else {
+                continue;
+            };
+            let pending = self.pending_pack_files(pack)?;
+            if pending.is_empty() {
+                self.apply_pack_cursors(&m, Some(&site)).await?;
+                continue;
+            }
+            let Some(job) = ImportJob::try_start(Some(site.clone())) else {
+                break;
+            };
+            if let Err(e) = self
+                .import_published_pack(&m, Some(&site), pack, &job, true)
+                .await
+            {
+                log::info!("shared booru cache sync {site}: {e}");
+            }
+        }
+        Ok(())
+    }
+
+    fn pending_pack_files<'a>(&self, pack: &'a PackInfo) -> Result<Vec<&'a PackFile>> {
+        let conn = self.db.conn()?;
+        let mut installed = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
+        let mut pending = Vec::new();
+        for f in &pack.files {
+            let sha: Option<String> = installed
+                .query_row([format!("booru_pack:{}", f.file)], |r| r.get(0))
+                .optional()?;
+            if sha.as_deref() != Some(f.sha256.as_str()) {
+                pending.push(f);
+            }
+        }
+        Ok(pending)
+    }
+
     /// Download and import a published pack (by its booru key, or none for
     /// every booru), skipping files already imported. Returns posts added.
     pub async fn download_booru_pack(self: &Arc<Self>, booru: Option<String>) -> Result<usize> {
+        let job = ImportJob::try_start(booru.clone())
+            .ok_or_else(|| Error::other("a shared booru cache import is already running"))?;
         let m = self.fetch_manifest().await?;
         let pack = m
             .packs
             .iter()
             .find(|p| p.booru == booru)
             .ok_or_else(|| Error::other("that pack isn't published"))?;
+        self.import_published_pack(&m, booru.as_deref(), pack, &job, false)
+            .await
+    }
+
+    async fn import_published_pack(
+        self: &Arc<Self>,
+        m: &Manifest,
+        booru: Option<&str>,
+        pack: &PackInfo,
+        job: &ImportJob,
+        automatic: bool,
+    ) -> Result<usize> {
+        let pending = self.pending_pack_files(pack)?;
+        let total = pending.iter().fold(0u64, |n, f| n.saturating_add(f.bytes));
+        let mut done = 0u64;
         let mut added = 0;
         let mut complete = true;
-        for f in &pack.files {
-            let key = format!("booru_pack:{}", f.file);
-            if self.db.get_setting(&key)?.as_deref() == Some(f.sha256.as_str()) {
-                continue;
+        for f in pending {
+            if !available(self) {
+                return Err(Error::other(
+                    "shared cache import interrupted by network pause or update",
+                ));
             }
+            if automatic
+                && self
+                    .db
+                    .get_setting(&format!("{FOLLOW_PREFIX}{}", booru.unwrap_or_default()))?
+                    .as_deref()
+                    != Some("1")
+            {
+                return Ok(added);
+            }
+            let key = format!("booru_pack:{}", f.file);
             if !safe_pack_name(&f.file) {
                 return Err(Error::other("bad file name in the manifest"));
             }
             let req = self.http.client().get(format!("{BASE_URL}{}", f.file));
-            let bytes = self.http.send(req).await?.error_for_status()?.bytes().await?;
+            job.report("downloading", done, total, &f.file);
+            let response = self.http.send(req).await?.error_for_status()?;
+            let bytes = response
+                .bytes_with_progress(f.bytes, |n| {
+                    job.report("downloading", done.saturating_add(n), total, &f.file);
+                })
+                .await?;
+            if !available(self) {
+                return Err(Error::other(
+                    "shared cache import interrupted by network pause or update",
+                ));
+            }
+            done = done.saturating_add(f.bytes);
+            job.report("importing", done, total, &f.file);
             let file = f.clone();
             let core = self.clone();
             let imported = tauri::async_runtime::spawn_blocking(move || -> Result<ImportResult> {
+                let _work = core.update_gate.begin_work().ok_or_else(|| Error::other("an update is waiting"))?;
                 let download = stage_pack(&core.dirs.data, &bytes)?;
                 if sha256_file(download.path())? != file.sha256 {
                     return Err(Error::other(format!(
@@ -774,28 +1037,72 @@ impl Core {
         }
         // A v2 range alone says nothing about how much of the site the
         // importer has. Only apply cursors after every requested file is here.
-        if m.version == PACK_V2 && complete {
-            let fill: Vec<_> = m
-                .packs
-                .into_iter()
-                .filter(|p| p.booru.is_some() && (booru.is_none() || p.booru == booru))
-                .flat_map(|p| p.fill)
-                .collect();
-            let core = self.clone();
-            tauri::async_runtime::spawn_blocking(move || -> Result<()> {
-                let conn = core.db.conn()?;
-                import_fill(&conn, &fill)
-            })
-            .await
-            .map_err(|e| Error::other(e.to_string()))??;
+        if complete {
+            self.apply_pack_cursors(m, booru).await?;
         }
         Ok(added)
+    }
+
+    async fn apply_pack_cursors(self: &Arc<Self>, m: &Manifest, booru: Option<&str>) -> Result<()> {
+        if m.version != PACK_V2 || !available(self) {
+            return Ok(());
+        }
+        let fill: Vec<_> = m
+            .packs
+            .iter()
+            .filter(|p| p.booru.is_some() && (booru.is_none() || p.booru.as_deref() == booru))
+            .flat_map(|p| p.fill.iter().cloned())
+            .collect();
+        if fill.is_empty() {
+            return Ok(());
+        }
+        let core = self.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+            let conn = core.db.conn()?;
+            let _work = core
+                .update_gate
+                .begin_work()
+                .ok_or_else(|| Error::other("an update is waiting"))?;
+            import_fill(&conn, &fill)
+        })
+        .await
+        .map_err(|e| Error::other(e.to_string()))?
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_excludes_a_second_import_and_clears_on_exit() {
+        let job = ImportJob::try_start(Some("danbooru".into())).unwrap();
+        assert!(ImportJob::try_start(None).is_none());
+        job.report("downloading", 40, 100, "part.7z");
+        let state = progress().unwrap();
+        assert_eq!(
+            (state.booru.as_deref(), state.phase, state.done, state.total),
+            (Some("danbooru"), "downloading", 40, 100)
+        );
+        drop(job);
+        assert!(progress().is_none());
+    }
+
+    #[test]
+    fn followed_sites_are_opt_in_and_independent() {
+        let conn = r2d2_sqlite::rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);")
+            .unwrap();
+        assert!(followed(&conn).unwrap().is_empty());
+        conn.execute_batch(
+            "INSERT INTO settings VALUES
+            ('booru_pack_follow:danbooru', '1'),
+            ('booru_pack_follow:e621', '0'),
+            ('booru_pack:file.7z', '1');",
+        )
+        .unwrap();
+        assert_eq!(followed(&conn).unwrap(), ["danbooru"]);
+    }
 
     struct TestDir(PathBuf);
     impl Drop for TestDir {
@@ -841,6 +1148,32 @@ mod tests {
     }
 
     #[test]
+    fn media_counts_use_only_known_original_file_suffixes() {
+        let mut counts = MediaCounts::default();
+        for url in [
+            "https://example.test/file.JPG",
+            "https://example.test/file.MP4?signature=private",
+            "https://example.test/file.GIF#download",
+            "https://example.test?file=spoof.mp4",
+            "https://example.jpg",
+            "https://example.test/no-extension",
+            "https://example.test/file.zip",
+            "",
+        ] {
+            counts.record(url);
+        }
+        let legacy = serde_json::json!({"booru":null,"label":"All","posts":8,"tags":0,"files":[]});
+        let mut pack: PackInfo = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(pack.media_counts, None);
+        assert_eq!(serde_json::to_value(&pack).unwrap(), legacy);
+        pack.media_counts = Some(counts);
+        assert_eq!(
+            serde_json::to_value(pack).unwrap()["mediaCounts"],
+            serde_json::json!({"images":1,"videos":1,"gifs":1,"unknown":5})
+        );
+    }
+
+    #[test]
     fn shard_buckets_use_stable_half_million_id_ranges() {
         assert_eq!(shard_bucket("opaque-id"), 0);
         assert_eq!(shard_bucket("64000"), 0);
@@ -872,7 +1205,9 @@ mod tests {
         assert!(!imported.complete);
         assert_eq!(db.get_setting(marker).unwrap(), None);
         let conn = db.conn().unwrap();
-        let fill: i64 = conn.query_row("SELECT COUNT(*) FROM booru_fill", [], |r| r.get(0)).unwrap();
+        let fill: i64 = conn
+            .query_row("SELECT COUNT(*) FROM booru_fill", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(fill, 1);
         drop(conn);
 
@@ -880,7 +1215,10 @@ mod tests {
         let imported = import_pack(&db, &path, Some((marker, "known-hash"))).unwrap();
         assert_eq!(imported.added, 0);
         assert!(imported.complete);
-        assert_eq!(db.get_setting(marker).unwrap().as_deref(), Some("known-hash"));
+        assert_eq!(
+            db.get_setting(marker).unwrap().as_deref(),
+            Some("known-hash")
+        );
     }
 
     #[test]
@@ -888,7 +1226,9 @@ mod tests {
         let dir = test_dir("parallel-import");
         let path = dir.0.join("parallel.7z");
         let db = crate::db::Db::open(&dir.0.join("source.db")).unwrap();
-        let rows: Vec<_> = (0..500).map(|n| row(&n.to_string(), String::new())).collect();
+        let rows: Vec<_> = (0..500)
+            .map(|n| row(&n.to_string(), String::new()))
+            .collect();
         write_archive(&path, encode_pack(&meta(PACK_V2), &rows).unwrap().1).unwrap();
         let barrier = std::sync::Barrier::new(2);
         let import = || {
@@ -956,10 +1296,21 @@ mod tests {
             assert_eq!(unpacked.fill, m.fill);
             assert_eq!(back.len(), rows.len());
             for (i, (a, b)) in rows.iter().zip(back).enumerate() {
-                let file_url = if version == 1 || i < 4 { a.file_url.as_str() } else { "" };
+                let file_url = if version == 1 || i < 4 {
+                    a.file_url.as_str()
+                } else {
+                    ""
+                };
                 assert_eq!(
                     (&a.id, &a.md5, file_url, a.width, a.height, &a.tags),
-                    (&b.id, &b.md5, b.file_url.as_str(), b.width, b.height, &b.tags)
+                    (
+                        &b.id,
+                        &b.md5,
+                        b.file_url.as_str(),
+                        b.width,
+                        b.height,
+                        &b.tags
+                    )
                 );
             }
         }
@@ -969,14 +1320,22 @@ mod tests {
     fn reader_still_accepts_historical_v2_literal_links() {
         let dir = test_dir("old-v2");
         let path = dir.0.join("old.7z");
-        let mut entries = encode_pack(&meta(1), &[
-            row("10", "https://legacy.example/path?token=historical".into()),
-            row("11", "@@historical".into()),
-        ]).unwrap().1;
+        let mut entries = encode_pack(
+            &meta(1),
+            &[
+                row("10", "https://legacy.example/path?token=historical".into()),
+                row("11", "@@historical".into()),
+            ],
+        )
+        .unwrap()
+        .1;
         entries[0].1 = serde_json::to_vec(&meta(PACK_V2)).unwrap();
         write_archive(&path, entries).unwrap();
         let rows = read_pack(&path).unwrap().1;
-        assert_eq!(rows[0].file_url, "https://legacy.example/path?token=historical");
+        assert_eq!(
+            rows[0].file_url,
+            "https://legacy.example/path?token=historical"
+        );
         assert_eq!(rows[1].file_url, "@historical");
     }
 
@@ -993,19 +1352,29 @@ mod tests {
         import_pack(&db, &path, None).unwrap();
         let conn = db.conn().unwrap();
         let read = |id: &str| -> Option<String> {
-            conn.query_row("SELECT file_url FROM booru_posts_read WHERE post_id=?1", [id], |r| r.get(0)).unwrap()
+            conn.query_row(
+                "SELECT file_url FROM booru_posts_read WHERE post_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
         };
         assert_eq!(read("10").as_deref(), Some(local.as_str()));
         assert_eq!(read("11"), None);
         for booru in ["sankaku", "idolcomplex"] {
-            assert!(FilePattern::from_url(booru, &format!("https://cdn.donmai.us/{MD5}.jpg"), MD5).is_none());
+            assert!(
+                FilePattern::from_url(booru, &format!("https://cdn.donmai.us/{MD5}.jpg"), MD5)
+                    .is_none()
+            );
         }
     }
 
     #[test]
     fn stable_shards_reuse_only_intact_archives() {
         let dir = test_dir("reuse");
-        let make_rows = |ext: &str| ["10", "11"].map(|id| row(id, format!("https://cdn.donmai.us/{MD5}.{ext}")));
+        let make_rows = |ext: &str| {
+            ["10", "11"].map(|id| row(id, format!("https://cdn.donmai.us/{MD5}.{ext}")))
+        };
         let rows = make_rows("jpg");
         let make = |rows: &[Row], previous: &HashMap<_, _>| {
             write_shards(

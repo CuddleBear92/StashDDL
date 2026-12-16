@@ -299,6 +299,18 @@ and "B" when followed there. "Booru followed" filters to those.
   are imported only after all selected files are available, and don't
   overwrite local progress. Removing a row from a pack does not delete a
   cached local row.
+- Follow a site in **Shared booru cache** to check for published updates
+  while StashDDL is running and fetch just the archives that are missing.
+  Following is off by default, respects the app-wide network pause, and
+  does not scrape the site or download media. Unfollowing keeps the posts
+  you already imported. The green **In sync** check refers to the published
+  pack, not how much of the live site has been indexed.
+- New exports include counts of images (excluding GIFs), GIFs, videos and
+  unknown types in the manifest. The exporter counts from the original
+  URLs without requesting any media. These are counts of cached posts,
+  not unique files. Older manifests still work and show no breakdown.
+  Re-exporting to the same folder can add the counts without repacking
+  unchanged archives.
 
 ### Testing compact database copies
 

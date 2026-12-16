@@ -135,12 +135,20 @@ export interface BooruPackFile {
   posts: number;
 }
 
+export interface BooruMediaCounts {
+  images: number;
+  videos: number;
+  gifs: number;
+  unknown: number;
+}
+
 export interface BooruPackInfo {
   booru: string | null;
   label: string;
   posts: number;
   tags: number;
   files: BooruPackFile[];
+  mediaCounts?: BooruMediaCounts | null;
 }
 
 export interface BooruManifest {
@@ -153,8 +161,17 @@ export interface BooruManifest {
 export interface BooruShareStatus {
   manifest: BooruManifest | null;
   installed: string[];
+  followed: string[];
   local: Record<string, number>;
   error: string | null;
+}
+
+export interface BooruShareProgress {
+  booru: string | null;
+  phase: "downloading" | "importing";
+  done: number;
+  total: number;
+  file: string;
 }
 
 export interface FillStatus {
@@ -1963,6 +1980,9 @@ export const api = {
   /** A platform's small icon (URL). */
   serviceIcon: (service: string) => invoke<string>("service_icon", { service }),
   booruShareStatus: () => invoke<BooruShareStatus>("booru_share_status"),
+  booruShareProgress: () => invoke<BooruShareProgress | null>("booru_share_progress"),
+  setBooruPackFollowed: (booru: string, followed: boolean) =>
+    invoke<void>("set_booru_pack_followed", { booru, followed }),
   downloadBooruPack: (booru: string | null) => invoke<number>("download_booru_pack", { booru }),
   exportBooruCache: (dir: string) => invoke<BooruManifest>("export_booru_cache", { dir }),
   importBooruPack: (path: string) => invoke<number>("import_booru_pack", { path }),

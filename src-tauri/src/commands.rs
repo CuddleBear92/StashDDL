@@ -2119,6 +2119,19 @@ pub async fn booru_share_status(core: S<'_>) -> Result<crate::booru_share::Share
     core.inner().booru_share_status().await
 }
 
+#[tauri::command]
+pub fn booru_share_progress() -> Option<crate::booru_share::ShareProgress> {
+    crate::booru_share::progress()
+}
+
+#[tauri::command]
+pub async fn set_booru_pack_followed(core: S<'_>, booru: String, followed: bool) -> Result<()> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.set_booru_pack_followed(&booru, followed))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
 /// Download and import a published booru cache pack (a booru, or all).
 #[tauri::command]
 pub async fn download_booru_pack(core: S<'_>, booru: Option<String>) -> Result<usize> {

@@ -76,6 +76,23 @@ impl ApiResponse<'_> {
         Ok(Self { response: self.response.error_for_status()?, lease: self.lease })
     }
 
+    pub(crate) async fn bytes_with_progress(
+        mut self, expected: u64, mut report: impl FnMut(u64),
+    ) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = self.lease.run(self.response.chunk()).await?? {
+            if (bytes.len() as u64).saturating_add(chunk.len() as u64) > expected {
+                return Err(Error::other("shared cache file exceeds its manifest size"));
+            }
+            bytes.extend_from_slice(&chunk);
+            report(bytes.len() as u64);
+        }
+        if bytes.len() as u64 != expected {
+            return Err(Error::other("shared cache file is shorter than its manifest size"));
+        }
+        Ok(bytes)
+    }
+
     pub(crate) async fn bytes(mut self) -> Result<Vec<u8>> {
         Ok(self.lease.run(self.response.bytes()).await??.to_vec())
     }

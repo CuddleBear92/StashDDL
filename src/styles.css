@@ -1343,3 +1343,14 @@ video.kept-version {
 .optimization-confirm-note { background: var(--bg-3); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 12px; }
 .optimization-confirm-note p { color: var(--muted); margin: 3px 0 0; }
 .optimization-confirm footer { margin-top: 18px; }
+
+/* Shared Booru cache, Settings → Boorus */
+.booru-share-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.booru-share details { margin: 12px 0; }
+.booru-share-table th[scope="row"] { color: var(--text); }
+.booru-share-table :is(th, td):last-child { text-align: center; width: 48px; }
+.booru-share-table input[type="checkbox"] { vertical-align: middle; }
+.booru-share-current { color: var(--ok); white-space: nowrap; font-weight: 600; }
+.booru-share-current span { margin-right: 3px; }
+.booru-share-progress { min-width: 90px; font-variant-numeric: tabular-nums; }
+.booru-share-progress progress { width: 100%; height: 8px; accent-color: var(--accent); }

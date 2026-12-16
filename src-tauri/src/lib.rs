@@ -197,6 +197,7 @@ pub fn run() {
             hydrus::spawn(core.clone());
             hydrus_push::spawn(core.clone());
             booru_fill::spawn(core.clone());
+            booru_share::spawn(core.clone());
             logins::spawn(core.clone());
             // A rearranging into a new folder pattern that didn't finish
             // (app closed, updated or crashed): carry on.
@@ -409,6 +410,8 @@ pub fn run() {
             commands::export_booru_cache,
             commands::import_booru_pack,
             commands::booru_share_status,
+            commands::booru_share_progress,
+            commands::set_booru_pack_followed,
             commands::download_booru_pack,
             commands::approve_gif_suggestion,
             commands::dismiss_gif_suggestion,
