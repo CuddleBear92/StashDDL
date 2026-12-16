@@ -9,6 +9,9 @@ import { StatusJobs } from "./StatusPanel";
 
 const exportKey = ["exportBooruCache"];
 const statusKey = ["booruShare"];
+// Round up a measured fresh V2 import (~1 KB per post). This is a budget,
+// not a size guarantee; the local layout, tag counts and overlap vary.
+const DATABASE_BYTES_PER_MILLION_POSTS = 1024 ** 3;
 
 function refresh(qc: QueryClient) {
   return Promise.all([
@@ -138,9 +141,13 @@ export function BooruShare() {
     p.booru ? (s?.local[p.booru] ?? 0) : Object.values(s?.local ?? {}).reduce((a, n) => a + n, 0);
   const all = m?.packs.find((p) => p.booru == null);
   const missing = all ? Math.max(0, all.posts - local(all)) : 0;
+  // Local row counts do not say which published IDs are installed.
+  const uninstalled = new Map(all?.files.filter((f) => !installed.has(f.file)).map((f) => [f.file, f.posts]));
+  const pendingPosts = [...uninstalled.values()].reduce((sum, posts) => sum + posts, 0);
+  const estimatedDbBytes = Math.ceil(pendingPosts * DATABASE_BYTES_PER_MILLION_POSTS / 1_000_000);
   return (
     <div className="booru-share">
-      <h3>Shared booru cache</h3>
+      <h3>Shared cache</h3>
       <p className="small muted">
         Posts, MD5s and tags others have cached, to download instead of paging through the boorus yourself. Adding a pack
         only fills in what's missing here. Follow a booru to download new cache files automatically when the network is on.
@@ -168,6 +175,12 @@ export function BooruShare() {
               </button>
             )}
           </div>
+          {estimatedDbBytes > 0 && (
+            <p className="small warn-text">
+              <strong>Disk space:</strong> Allow roughly {formatBytes(estimatedDbBytes)} of added database space if all remaining posts
+              are new to you, plus temporary import space. Actual growth depends on tags and how much you already have.
+            </p>
+          )}
           <details open>
             <summary className="small muted">One booru at a time</summary>
             <table className="table small booru-share-table">

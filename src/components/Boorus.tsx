@@ -162,6 +162,38 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
           library takes days and sends the boorus many thousands of requests. Boorus can block clients that ask too much.
           Files Hydrus already has booru links for are skipped; "Look up on boorus" on a post page asks for just that post.
         </p>
+        <label className="check">
+          <input type="checkbox" checked={!!b.verifyMismatches} onChange={(e) => setB({ verifyMismatches: e.target.checked })} />
+          Find exact copies of booru hash mismatches while idle
+        </label>
+        <p className="small muted">
+          Checks one known post at a time, at least five minutes apart. Only a copy matching the listed MD5 is kept.
+          The existing file is never replaced. Files over 512 MiB are skipped.
+        </p>
+        <label className="check" title="Uses the Hydrus client and tag service set under Hydrus Network">
+          <input type="checkbox" checked={b.sendToHydrus} onChange={(e) => setB({ sendToHydrus: e.target.checked })} />
+          Send the booru posts' links and tags to Hydrus
+        </label>
+        {st && (
+          <div className="small muted">
+            {st.checked} file{st.checked === 1 ? "" : "s"} looked up, {st.found} found
+            {st.waiting > 0 && `, ${st.waiting} waiting`}
+            {st.resting.length > 0 && ` · resting: ${st.resting.map((k) => label(k)).join(", ")}`}
+          </div>
+        )}
+        <div className="row gap">
+          <button
+            className="btn small"
+            onClick={() => forget.mutate()}
+            disabled={forget.isPending}
+            title="Boorus get new posts all the time. StashDDL asks again on its own after 60 days."
+          >
+            Ask again about files not found
+          </button>
+        </div>
+      </section>
+      <section className="card">
+        <h2>Booru cache</h2>
         <div className="row gap wrap">
           <label className="check">
             <input type="checkbox" checked={!!b.cacheFill} onChange={(e) => setB({ cacheFill: e.target.checked })} />
@@ -226,36 +258,7 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
             </>
           )}
         </p>
-        <label className="check">
-          <input type="checkbox" checked={!!b.verifyMismatches} onChange={(e) => setB({ verifyMismatches: e.target.checked })} />
-          Find exact copies of booru hash mismatches while idle
-        </label>
-        <p className="small muted">
-          Checks one known post at a time, at least five minutes apart. Only a copy matching the listed MD5 is kept.
-          The existing file is never replaced. Files over 512 MiB are skipped.
-        </p>
         <BooruShare />
-        <label className="check" title="Uses the Hydrus client and tag service set under Hydrus Network">
-          <input type="checkbox" checked={b.sendToHydrus} onChange={(e) => setB({ sendToHydrus: e.target.checked })} />
-          Send the booru posts' links and tags to Hydrus
-        </label>
-        {st && (
-          <div className="small muted">
-            {st.checked} file{st.checked === 1 ? "" : "s"} looked up, {st.found} found
-            {st.waiting > 0 && `, ${st.waiting} waiting`}
-            {st.resting.length > 0 && ` · resting: ${st.resting.map((k) => label(k)).join(", ")}`}
-          </div>
-        )}
-        <div className="row gap">
-          <button
-            className="btn small"
-            onClick={() => forget.mutate()}
-            disabled={forget.isPending}
-            title="Boorus get new posts all the time. StashDDL asks again on its own after 60 days."
-          >
-            Ask again about files not found
-          </button>
-        </div>
       </section>
       <section className="card">
         <h2>Booru tag blacklist</h2>
