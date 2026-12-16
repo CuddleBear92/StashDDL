@@ -33,7 +33,7 @@ pub const FORMAT: &str = "stashddl-booru-cache";
 const MANIFEST: &str = "manifest.json";
 const MANIFEST_V2: &str = "manifest-v2.json";
 const PACK_V2: u32 = 2;
-const SHARD_ID_SPAN: i64 = 64_000;
+const SHARD_ID_SPAN: i64 = 500_000;
 // Stay below GitHub’s 50 MiB large-file warning, with some headroom.
 const MAX_SHARD_BYTES: u64 = 48_000_000;
 type FillCursor = (String, String, Option<String>, Option<i64>);
@@ -288,6 +288,10 @@ fn safe_pack_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+}
+
+fn shard_bucket(id: &str) -> i64 {
+    id.parse::<i64>().unwrap_or_default().div_euclid(SHARD_ID_SPAN)
 }
 
 fn write_shards(
@@ -610,12 +614,7 @@ impl Core {
                 let mut tags = 0;
                 // A newly discovered old post changes only its own ID range.
                 // Unknown/non-numeric IDs are kept, with the same row cap.
-                let bucket = |r: &Row| {
-                    r.id.parse::<i64>()
-                        .unwrap_or_default()
-                        .div_euclid(SHARD_ID_SPAN)
-                };
-                for window in rows.chunk_by(|a, b| bucket(a) == bucket(b)) {
+                for window in rows.chunk_by(|a, b| shard_bucket(&a.id) == shard_bucket(&b.id)) {
                     for chunk in window.chunks(SHARD_ID_SPAN as usize) {
                         job.detail(format!("Packing {label} · file {}", files.len() + 1));
                         let (n, chunk_files) =
@@ -836,6 +835,16 @@ mod tests {
             height: None,
             tags: vec!["a".into(), "artist:b".into()],
         }
+    }
+
+    #[test]
+    fn shard_buckets_use_stable_half_million_id_ranges() {
+        assert_eq!(shard_bucket("opaque-id"), 0);
+        assert_eq!(shard_bucket("64000"), 0);
+        assert_eq!(shard_bucket("499999"), 0);
+        assert_eq!(shard_bucket("500000"), 1);
+        assert_eq!(shard_bucket("999999"), 1);
+        assert_eq!(shard_bucket("1000000"), 2);
     }
 
     #[test]
