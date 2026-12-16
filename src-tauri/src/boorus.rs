@@ -473,6 +473,8 @@ pub struct BooruSettings {
     /// Page through My creators' booru searches, then the whole galleries,
     /// slowly while the boorus are idle, to cache posts, MD5s and tags.
     pub cache_fill: bool,
+    /// None means all eligible sites; an empty list means no sites.
+    pub cache_fill_sites: Option<Vec<String>>,
     /// Look for exact copies of already-downloaded mismatches while idle.
     pub verify_mismatches: bool,
 }
@@ -505,11 +507,28 @@ impl BooruSettings {
     pub fn active(&self) -> Vec<Booru> {
         self.ordered()
             .into_iter()
-            .filter(|&b| {
-                let a = self.account(b);
-                a.enabled && (!b.needs_account() || (!a.user.is_empty() && !a.api_key.is_empty()))
-            })
+            .filter(|&b| self.eligible_account(b).is_some())
             .collect()
+    }
+
+    fn cache_fill_allows(&self, b: Booru) -> bool {
+        self.cache_fill_sites.as_ref().is_none_or(|sites| sites.iter().any(|key| key == b.key()))
+    }
+
+    pub(crate) fn cache_fill_active(&self) -> Vec<Booru> {
+        self.active().into_iter().filter(|&b| self.cache_fill_allows(b)).collect()
+    }
+
+    pub(crate) fn cache_fill_account(&self, b: Booru) -> Option<BooruAccount> {
+        if !self.cache_fill || !self.cache_fill_allows(b) {
+            return None;
+        }
+        self.eligible_account(b)
+    }
+
+    fn eligible_account(&self, b: Booru) -> Option<BooruAccount> {
+        let a = self.account(b);
+        (a.enabled && (!b.needs_account() || (!a.user.is_empty() && !a.api_key.is_empty()))).then_some(a)
     }
 
     /// The boorus asked in MD5 lookups of downloaded files: those on, less

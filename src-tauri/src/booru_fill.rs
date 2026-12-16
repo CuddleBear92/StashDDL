@@ -87,6 +87,34 @@ fn cache_checkpoints_survive_page_size_changes() {
     assert!(fill_cursor_advances(Some("b900"), None));
 }
 
+#[cfg(test)]
+#[test]
+fn crawl_sites_default_to_all_and_scope_counts_without_erasing_cursors() {
+    let danbooru = Booru::parse("danbooru").unwrap();
+    let e621 = Booru::parse("e621").unwrap();
+    let mut settings: crate::boorus::BooruSettings = serde_json::from_str(
+        r#"{"cacheFill":true,"sites":{"danbooru":{"enabled":true},"e621":{"enabled":true}}}"#,
+    ).unwrap();
+    assert!(settings.cache_fill_sites.is_none());
+    assert_eq!(settings.cache_fill_active(), settings.active());
+    let original = settings.active();
+    settings.cache_fill_sites = Some(vec!["danbooru".into()]);
+    assert_eq!(settings.cache_fill_active(), vec![danbooru]);
+    assert!(settings.cache_fill_account(danbooru).is_some());
+    assert!(settings.cache_fill_account(e621).is_none());
+    assert_eq!(settings.active(), original);
+    let conn = r2d2_sqlite::rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE booru_fill(booru TEXT, done_at INTEGER, pages INTEGER, cursor TEXT);
+        INSERT INTO booru_fill VALUES ('danbooru', 1, 4, NULL), ('e621', NULL, 3, '123');").unwrap();
+    assert_eq!(crawl_counts(&conn, &settings.cache_fill_active()).unwrap(), (1, 1, 4));
+    let explicit_none: crate::boorus::BooruSettings = serde_json::from_value(
+        serde_json::json!({"cacheFill": true, "cacheFillSites": []}),
+    ).unwrap();
+    assert_eq!(explicit_none.cache_fill_sites, Some(vec![]));
+    assert_eq!(crawl_counts(&conn, &explicit_none.cache_fill_active()).unwrap(), (0, 0, 0));
+    assert_eq!(crawl_counts(&conn, &[danbooru, e621]).unwrap(), (1, 2, 7));
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FillStatus {
@@ -110,24 +138,38 @@ struct CreatorWalk {
     pages: i64,
 }
 
+fn crawl_counts(
+    conn: &r2d2_sqlite::rusqlite::Connection,
+    sites: &[Booru],
+) -> Result<(i64, i64, i64)> {
+    let keys = serde_json::to_string(&sites.iter().map(|b| b.key()).collect::<Vec<_>>())?;
+    Ok(conn.query_row(
+        "SELECT COUNT(done_at), COUNT(*), COALESCE(SUM(pages), 0)
+         FROM booru_fill WHERE booru IN (SELECT value FROM json_each(?1))",
+        [keys],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?)
+}
+
 impl Core {
     pub fn booru_fill_status(&self) -> Result<FillStatus> {
+        let (on, sites) = {
+            let settings = self.settings.read();
+            (settings.boorus.cache_fill, settings.boorus.cache_fill_active())
+        };
         let conn = self.db.conn()?;
-        let (done, searches, pages): (i64, i64, i64) = conn.query_row(
-            "SELECT COUNT(done_at), COUNT(*), COALESCE(SUM(pages), 0) FROM booru_fill",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        let (done, searches, pages) = crawl_counts(&conn, &sites)?;
+        // Posts are the entire local cache, including manual lookups and shared packs.
         let posts = conn.query_row("SELECT COUNT(*) FROM booru_posts", [], |r| r.get(0))?;
-        Ok(FillStatus { on: self.settings().boorus.cache_fill, done, searches, posts, pages })
+        Ok(FillStatus { on, done, searches, posts, pages })
     }
 
-    /// Searches listed to their end, and all known.
+    /// Searches listed to their end, and all known, for the selected crawl sites.
     fn fill_counts(&self) -> Result<(u64, u64)> {
+        let sites = self.settings.read().boorus.cache_fill_active();
         let conn = self.db.conn()?;
-        Ok(conn.query_row("SELECT COUNT(done_at), COUNT(*) FROM booru_fill", [], |r| {
-            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
-        })?)
+        let (done, searches, _) = crawl_counts(&conn, &sites)?;
+        Ok((done as u64, searches as u64))
     }
 
     /// The searches to fill on a booru, in order: My creators' searches,
@@ -168,7 +210,8 @@ impl Core {
             ).optional()?;
         }
         let Some(w) = walk.as_mut() else { return Ok(false) };
-        let acct = self.settings().boorus.account(b);
+        let acct = self.settings.read().boorus.cache_fill_account(b);
+        let Some(acct) = acct else { return Ok(false) };
         let (posts, next) = search_posts(&self.http, b, &acct, &w.search, w.cursor.as_deref()).await?;
         if next.is_some() && next == w.cursor {
             return Err(crate::error::Error::other("Rule34.xyz creator search did not advance"));
@@ -253,7 +296,8 @@ impl Core {
             due
         };
         let Some((search, cursor, recheck)) = due else { return Ok(false) };
-        let acct = self.settings().boorus.account(b);
+        let acct = self.settings.read().boorus.cache_fill_account(b);
+        let Some(acct) = acct else { return Ok(false) };
         let (q, native) = fill_request(b, &search, cursor.as_deref());
         let (posts, next) = search_posts(&self.http, b, &acct, &q, native.as_deref()).await?;
         let lowest = posts.iter().filter_map(|p| p.id.parse::<i64>().ok()).min();
@@ -325,10 +369,20 @@ pub fn spawn(core: Arc<Core>) {
                 };
                 next_verify = Instant::now() + wait;
             }
-            if !settings.cache_fill {
+            let (cache_fill, sites) = {
+                let settings = core.settings.read();
+                (settings.boorus.cache_fill, settings.boorus.cache_fill_active())
+            };
+            if !cache_fill {
                 creator_walk = None;
                 next.clear();
                 job = None;
+                continue;
+            }
+            next.retain(|site, _| sites.contains(site));
+            if sites.is_empty() {
+                job = None;
+                last_page = None;
                 continue;
             }
             if last_page.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
@@ -343,7 +397,10 @@ pub fn spawn(core: Arc<Core>) {
                     }
                 }
             }
-            for b in settings.active() {
+            for b in sites {
+                if core.settings.read().boorus.cache_fill_account(b).is_none() {
+                    continue;
+                }
                 if next.get(&b).is_some_and(|at| *at > Instant::now()) {
                     continue;
                 }

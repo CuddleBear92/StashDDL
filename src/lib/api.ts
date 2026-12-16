@@ -124,6 +124,8 @@ export interface BooruSettings {
   booruOrg?: string[];
   /** Slowly page through the boorus while idle to cache posts, MD5s and tags. */
   cacheFill?: boolean;
+  /** Null/absent includes all enabled sites. An explicit list can be empty. */
+  cacheFillSites?: string[] | null;
   /** Find an exact copy of a saved hash mismatch when the booru is idle. */
   verifyMismatches?: boolean;
 }

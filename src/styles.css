@@ -1354,3 +1354,13 @@ video.kept-version {
 .booru-share-current span { margin-right: 3px; }
 .booru-share-progress { min-width: 90px; font-variant-numeric: tabular-nums; }
 .booru-share-progress progress { width: 100%; height: 8px; accent-color: var(--accent); }
+
+
+.booru-fill-config {
+  box-sizing: border-box; min-width: 0; margin: 10px 0; padding: 8px 12px 12px;
+  background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px;
+}
+.booru-fill-config legend { padding: 0 5px; color: var(--text); font-weight: 600; }
+.booru-fill-config p { margin: 6px 0; }
+.booru-fill-sites { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 4px 12px; }
+.booru-fill-sites input { flex: none; }

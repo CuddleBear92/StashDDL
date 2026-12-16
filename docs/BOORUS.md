@@ -255,6 +255,11 @@ and "B" when followed there. "Booru followed" filters to those.
   `booru_fill` (booru, search, cursor, done_at, pages); a search listed to
   its end is checked again from the top after a week, until a page holds
   posts already cached.
+- **Configure…** beside background fill chooses which enabled sites the
+  crawler may contact. The default is all enabled sites; turn that off to
+  pick individual sites. Removing a site from the list keeps its cached
+  posts and its place in the crawl. This setting does not change shared
+  cache following, normal browsing, or background hash verification.
 - Page caps: Danbooru and e621 page by post id (`b<id>`), rule34.us by
   `id:<`, Sankaku by its keyset cursor: those keep their own cursor.
   Gelbooru and Moebooru (`id:<N`) and Shimmie (`id<N`) page by number, which

@@ -571,7 +571,7 @@ pub struct ShareStatus {
 }
 
 /// Only one shared-cache import runs at a time, including automatic sync.
-static PROGRESS: parking_lot::Mutex<Option<ShareProgress>> = parking_lot::const_mutex(None);
+static PROGRESS: parking_lot::Mutex<Option<ShareProgress>> = parking_lot::Mutex::new(None);
 static FOLLOW_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 const FOLLOW_PREFIX: &str = "booru_pack_follow:";
 

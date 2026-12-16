@@ -4,7 +4,7 @@ import { ShareCard } from "./ShareDrag";
 import type React from "react";
 import { BooruError } from "./BooruError";
 import { TagInput } from "./TagInput";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { type InfiniteData, type UseInfiniteQueryResult, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -82,6 +82,15 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
   const boards = new Set((b.booruOrg ?? []).map((n) => `borg-${n}`));
   const sites = [...raw].filter((x) => !x.group || boards.has(x.key)).sort((x, y) => rank(x.key) - rank(y.key));
   const [borgOpen, setBorgOpen] = useState(false);
+  const [fillConfigOpen, setFillConfigOpen] = useState(false);
+  const fillConfigId = useId();
+  const fillSites = sites.filter((x) => {
+    const a = b.sites[x.key];
+    return a?.enabled && (!x.needsAccount || (!x.noAccount && !!a.user && !!a.apiKey));
+  });
+  const allFillSites = b.cacheFillSites == null;
+  const chosenFillSites = new Set(b.cacheFillSites ?? []);
+  const chosenFillCount = fillSites.filter((x) => chosenFillSites.has(x.key)).length;
   // Rows whose own tag blacklist is open.
   const [tagsOpen, setTagsOpen] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -153,12 +162,60 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
           library takes days and sends the boorus many thousands of requests. Boorus can block clients that ask too much.
           Files Hydrus already has booru links for are skipped; "Look up on boorus" on a post page asks for just that post.
         </p>
-        <label className="check">
-          <input type="checkbox" checked={!!b.cacheFill} onChange={(e) => setB({ cacheFill: e.target.checked })} />
-          Fill the booru cache in the background
-        </label>
+        <div className="row gap wrap">
+          <label className="check">
+            <input type="checkbox" checked={!!b.cacheFill} onChange={(e) => setB({ cacheFill: e.target.checked })} />
+            Fill the booru cache in the background
+          </label>
+          <button
+            type="button"
+            className="btn small"
+            aria-label="Configure background booru cache"
+            aria-expanded={fillConfigOpen}
+            aria-controls={fillConfigId}
+            onClick={() => setFillConfigOpen((v) => !v)}
+          >
+            Configure…
+          </button>
+          <span className="small muted">
+            {allFillSites ? "All enabled sites" : chosenFillCount === 0 ? "No sites selected" : `${chosenFillCount} site${chosenFillCount === 1 ? "" : "s"} selected`}
+          </span>
+        </div>
+        <fieldset className="booru-fill-config" id={fillConfigId} hidden={!fillConfigOpen}>
+          <legend>Background cache sites</legend>
+          <label className="check">
+            <input type="checkbox" checked={allFillSites} onChange={(e) =>
+              setB({ cacheFillSites: e.target.checked ? null : [] })}
+            />
+            All enabled sites
+          </label>
+          <p className="small muted">
+            Turn this off to limit which sites StashDDL browses for this cache. Only enabled sites with any required account details appear here.
+            This doesn't change which published caches you follow. Use Save to apply your choices.
+          </p>
+          {fillSites.length ? (
+            <div className="booru-fill-sites">
+              {fillSites.map((x) => (
+                <label key={x.key} className="check">
+                  <input
+                    type="checkbox"
+                    checked={allFillSites || chosenFillSites.has(x.key)}
+                    disabled={allFillSites}
+                    onChange={(e) => {
+                      const next = new Set(chosenFillSites);
+                      if (e.target.checked) next.add(x.key);
+                      else next.delete(x.key);
+                      setB({ cacheFillSites: [...next] });
+                    }}
+                  />
+                  {x.label}
+                </label>
+              ))}
+            </div>
+          ) : <p className="small muted">No sites are eligible. Enable a site below to include it here.</p>}
+        </fieldset>
         <p className="small muted">
-          Pages through My creators' booru searches, then each booru's whole gallery, one page per booru every 10–15
+          Pages through My creators' booru searches, then each selected booru's whole gallery, one page per booru every 10–15
           seconds while it has no downloads running, and keeps every post's MD5, file link and tags. Downloads can then take
           a file from whichever booru has it. Searches listed to the end are checked for new posts once a week.
           {fill.data && fill.data.pages > 0 && (
