@@ -8702,7 +8702,7 @@ mod user_db_timing {
         let core = Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(&tmp));
         let out = path.parent().unwrap().join("booru-cache");
         let t = std::time::Instant::now();
-        let m = core.export_booru_cache(&out).unwrap();
+        let m = core.export_booru_cache(&out, None).unwrap();
         println!("export: {:?}", t.elapsed());
         for p in &m.packs {
             println!("  {:<14} {:>7} posts {:>6} tags {:>8} bytes", p.booru.as_deref().unwrap_or("all"), p.posts, p.tags, p.files.iter().map(|f| f.bytes).sum::<u64>());

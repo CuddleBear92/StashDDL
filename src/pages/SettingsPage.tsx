@@ -181,11 +181,13 @@ export function SettingsPage() {
   const location = useLocation();
   const [tab, setTab] = useState<Tab>(() => tabFromHash(location.hash) ?? storedTab());
   const [query, setQuery] = useState("");
+  const [focusBooru, setFocusBooru] = useState<BooruKey | null>(null);
   // A link to a group (e.g. /settings#hydrus from the status lights).
   useEffect(() => {
     const t = tabFromHash(location.hash);
     if (!t) return;
     setQuery("");
+    setFocusBooru(null);
     setTab(t);
     document.querySelector("main.content")?.scrollTo({ top: 0 });
   }, [location.hash, location.key]);
@@ -203,6 +205,7 @@ export function SettingsPage() {
     setHits((old) => (JSON.stringify(old) === JSON.stringify(h) ? old : h));
   });
   const pickTab = (t: Tab) => {
+    setFocusBooru(null);
     setTab(t);
     try {
       localStorage.setItem("settings-tab", t);
@@ -665,7 +668,7 @@ export function SettingsPage() {
                   <p className="muted small">Logins, passwords and API keys for enabled mirror sites, Boorus and file hosts.</p>
                   <div><button className="btn small" onClick={() => { setQuery(""); pickTab("accounts"); }}>Open Accounts</button></div>
                 </section>
-              ) : <AccountsSettings draft={s} saved={saved.data} setBooru={setBooru} />}
+              ) : <AccountsSettings draft={s} saved={saved.data} focusBooru={focusBooru} setBooru={setBooru} />}
             </SettingsGroup>
           )}
           {show("tags") && (
@@ -680,7 +683,11 @@ export function SettingsPage() {
           )}
           {show("boorus") && (
             <SettingsGroup id="boorus" searching={searching}>
-            <BoorusCard s={s} set={set} />
+            <BoorusCard s={s} set={set} openBooruAccount={(site) => {
+              setQuery("");
+              pickTab("accounts");
+              setFocusBooru(site);
+            }} />
             </SettingsGroup>
           )}
           {show("display") && (

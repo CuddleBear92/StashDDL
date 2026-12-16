@@ -39,6 +39,8 @@ import { usePersistent } from "../lib/usePersistent";
 import { postCreator, useTagCreators } from "../lib/tagCreators";
 import { BooruOrgDialog } from "./BooruOrgDialog";
 import { BooruShare } from "./BooruShare";
+import { BooruGapCheck } from "./BooruGapCheck";
+import { BooruGapRanges } from "./BooruGapRanges";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 
 export { booruIcon };
@@ -70,7 +72,11 @@ const NO_ACCOUNT: BooruAccount = { enabled: false, user: "", apiKey: "" };
 type SetSetting = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 
 /** Settings → Boorus. */
-export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
+export function BoorusCard({ s, set, openBooruAccount }: {
+  s: Settings;
+  set: SetSetting;
+  openBooruAccount: (site: BooruKey) => void;
+}) {
   const qc = useQueryClient();
   const b = s.boorus;
   const { sites: raw, label } = useBoorus();
@@ -258,6 +264,15 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
             </>
           )}
         </p>
+        {!!fill.data?.catchupUnverified?.length && (
+          <p className="small warn-text">
+            Couldn't verify catch-up coverage for {fill.data.catchupUnverified.map(label).join(", ")}. Some posts may still be missing.
+          </p>
+        )}
+        <BooruGapCheck label={label} />
+        <div className="row gap">
+          <BooruGapRanges label={label} />
+        </div>
         <BooruShare />
       </section>
       <section className="card">
@@ -290,7 +305,7 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
             const missing = x.needsAccount && a.enabled && (!a.user || !a.apiKey);
             return (
               <div key={x.key} data-booru-row className={`booru-row${dragging === x.key ? " dragging" : ""}`}>
-                <div className="row gap">
+                <div className="row gap wrap">
                 <span className="drag-handle" title="Drag to reorder" onPointerDown={(e) => startDrag(x.key, e)}>
                   ⠿
                 </span>
@@ -307,6 +322,16 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
                   {x.label}
                   <span className="muted small"> {x.host}</span>
                 </label>
+                {a.enabled && !x.noAccount && (x.needsAccount || (a.user && a.apiKey)) && (
+                  <button
+                    type="button"
+                    className="btn small"
+                    aria-label={`${missing ? "Set up" : "Manage"} ${x.label} sign-in`}
+                    onClick={() => openBooruAccount(x.key)}
+                  >
+                    {missing ? "Set up sign-in" : "Manage sign-in"}
+                  </button>
+                )}
                 {a.enabled && (
                   <label className="check small" title="Searches still ask it; the background lookup of downloaded files and Look up on boorus don't">
                     <input type="checkbox" checked={!!a.skipLookup} onChange={(e) => setAcct(x.key, { skipLookup: e.target.checked })} />
@@ -352,15 +377,30 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
 }
 
 /** Credential controls shared by the booru accounts in Settings. */
-export function BooruLoginCard({ site: x, account: a, saved, set }: {
+export function BooruLoginCard({ site: x, account: a, saved, highlighted, set }: {
   site: BooruSite;
   account: BooruAccount;
   saved?: BooruAccount;
+  highlighted: boolean;
   set: (v: Partial<BooruAccount>) => void;
 }) {
+  const row = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!highlighted || !row.current) return;
+    row.current.focus({ preventScroll: true });
+    row.current.scrollIntoView({
+      block: "center",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
+  }, [highlighted]);
   const persisted = !!saved?.enabled && saved.user === a.user && saved.apiKey === a.apiKey;
   return (
-    <section className="card account-row">
+    <section
+      className={`card account-row${highlighted ? " account-target" : ""}`}
+      ref={row}
+      tabIndex={highlighted ? -1 : undefined}
+      aria-label={highlighted ? `${x.label} sign-in` : undefined}
+    >
       <div className="account-name">
         <div className="account-label">
           <AccountIcon src={booruIcon(x.key, x.host)} label={x.label} />

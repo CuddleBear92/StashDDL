@@ -685,6 +685,35 @@ CREATE TABLE IF NOT EXISTS booru_fill (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (booru, search)
 ) WITHOUT ROWID;
+-- Local-only catch-up checkpoints; never shared as historical fill cursors.
+CREATE TABLE IF NOT EXISTS booru_catchup (
+    booru TEXT NOT NULL,
+    search TEXT NOT NULL,
+    head TEXT,
+    run_head TEXT,
+    cursor TEXT,
+    pages INTEGER NOT NULL DEFAULT 0,
+    unverified INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (booru, search)
+) WITHOUT ROWID;
+
+-- One explicit bounded audit per site, consumed by the idle crawler.
+CREATE TABLE IF NOT EXISTS booru_gap_audit (
+    booru TEXT PRIMARY KEY,
+    low_id INTEGER NOT NULL,
+    high_id INTEGER NOT NULL,
+    cursor TEXT NOT NULL
+) WITHOUT ROWID;
+-- Explicit audits are drained newest first; a fetched page still belongs to
+-- the exact job that supplied its cursor, even after a new job is queued.
+CREATE TABLE IF NOT EXISTS booru_gap_audit_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    booru TEXT NOT NULL,
+    low_id INTEGER NOT NULL,
+    high_id INTEGER NOT NULL,
+    cursor TEXT NOT NULL,
+    UNIQUE (booru, low_id, high_id)
+);
 -- The posts a creator's booru search finds (as listed so far).
 -- Result and next attempt for an exact-byte background verification.
 CREATE TABLE IF NOT EXISTS booru_hash_checks (

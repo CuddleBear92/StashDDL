@@ -29,6 +29,9 @@ use crate::core::Core;
 use crate::db::now;
 use crate::error::{Error, Result};
 
+#[path = "booru_share/peer.rs"]
+mod peer;
+
 pub const FORMAT: &str = "stashddl-booru-cache";
 const MANIFEST: &str = "manifest.json";
 const MANIFEST_V2: &str = "manifest-v2.json";
@@ -83,7 +86,10 @@ impl MediaCounts {
         let path = url
             .split(['?', '#'])
             .next()
-            .and_then(|u| u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")))
+            .and_then(|u| {
+                u.strip_prefix("https://")
+                    .or_else(|| u.strip_prefix("http://"))
+            })
             .and_then(|u| u.split_once('/'))
             .filter(|(host, _)| !host.is_empty())
             .map_or("", |(_, path)| path);
@@ -489,6 +495,15 @@ fn import_pack(
     installed: Option<(&str, &str)>,
 ) -> Result<ImportResult> {
     let (meta, rows) = read_pack(path)?;
+    import_rows(db, meta, rows.into_iter().map(Ok), installed)
+}
+
+fn import_rows(
+    db: &crate::db::Db,
+    meta: PackMeta,
+    rows: impl Iterator<Item = Result<Row>>,
+    installed: Option<(&str, &str)>,
+) -> Result<ImportResult> {
     let mut conn = db.conn()?;
     let tx = conn.write_transaction()?;
     let mut complete = meta
@@ -508,7 +523,8 @@ fn import_pack(
         )?;
         let mut known =
             tx.prepare("SELECT 1 FROM booru_posts WHERE booru = ?1 AND post_id = ?2")?;
-        for r in &rows {
+        for r in rows {
+            let r = r?;
             let Some(b) = Booru::parse(&r.booru) else {
                 complete = false;
                 continue;
@@ -557,13 +573,86 @@ fn stage_pack(data_dir: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> 
     Ok(file)
 }
 
+fn compose_manifest(exported: i64, mut sites: Vec<PackInfo>) -> Manifest {
+    sites.sort_by(|a, b| a.booru.cmp(&b.booru));
+    let media_counts = sites
+        .iter()
+        .try_fold(MediaCounts::default(), |mut total, site| {
+            total.add(site.media_counts?);
+            Some(total)
+        });
+    sites.insert(
+        0,
+        PackInfo {
+            booru: None,
+            label: "Every booru".into(),
+            posts: sites.iter().map(|p| p.posts).sum(),
+            tags: sites.iter().map(|p| p.tags).sum(),
+            media_counts,
+            files: sites.iter().flat_map(|p| p.files.iter().cloned()).collect(),
+            fill: Vec::new(),
+        },
+    );
+    Manifest {
+        format: FORMAT.into(),
+        version: PACK_V2,
+        exported,
+        packs: sites,
+    }
+}
+
+const EXPORT_RECEIPT: &str = "booru_pack_last_export";
+
+#[derive(Default, Serialize, Deserialize)]
+struct ExportReceipt {
+    exported: i64,
+    hashes: HashSet<String>,
+    #[serde(default)]
+    booru: Option<String>,
+}
+
+impl ExportReceipt {
+    fn from_manifest(m: &Manifest, booru: Option<&str>) -> Self {
+        Self {
+            exported: m.exported,
+            hashes: m
+                .packs
+                .iter()
+                .filter(|p| p.booru.as_deref() == booru)
+                .flat_map(|p| &p.files)
+                .map(|f| f.sha256.clone())
+                .collect(),
+            booru: booru.map(str::to_owned),
+        }
+    }
+
+    fn load(conn: &r2d2_sqlite::rusqlite::Connection) -> Result<Option<Self>> {
+        let json: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [EXPORT_RECEIPT],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(json.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    fn matches(&self, f: &PackFile) -> bool {
+        self.hashes.contains(&f.sha256)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareStatus {
     /// The published manifest, when it could be read.
     pub manifest: Option<Manifest>,
-    /// Pack files (by name) imported here, from their hash.
+    /// Published files (by name) imported or exported here, verified by hash.
     pub installed: Vec<String>,
+    pub last_export: Option<i64>,
+    pub last_export_booru: Option<String>,
+    pub published_not_in_export: usize,
+    pub export_not_published: usize,
     pub followed: Vec<String>,
     /// Booru posts in the cache here, per booru.
     pub local: HashMap<String, i64>,
@@ -586,6 +675,20 @@ pub struct ShareProgress {
 
 pub fn progress() -> Option<ShareProgress> {
     PROGRESS.lock().clone()
+}
+
+#[derive(Serialize)]
+pub struct PeerImportReport {
+    added: usize,
+    imported: usize,
+    skipped: usize,
+    failures: Vec<PeerImportFailure>,
+}
+
+#[derive(Serialize)]
+struct PeerImportFailure {
+    file: String,
+    error: String,
 }
 
 struct ImportJob;
@@ -666,11 +769,27 @@ pub fn spawn(core: Arc<Core>) {
 impl Core {
     /// Export the booru cache to `dir`: a pack per booru, one of every
     /// booru, and the manifest. Returns the manifest.
-    pub fn export_booru_cache(&self, dir: &Path) -> Result<Manifest> {
+    pub fn export_booru_cache(
+        &self,
+        dir: &Path,
+        contribution: Option<(&str, Manifest)>,
+    ) -> Result<Manifest> {
         static EXPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _export = EXPORT
             .try_lock()
             .map_err(|_| Error::other("a booru cache export is already running"))?;
+        let scope = contribution.as_ref().map(|(site, _)| (*site).to_owned());
+        let selected = scope.as_deref();
+        if let Some((site, m)) = &contribution {
+            if m.version != PACK_V2 {
+                return Err(Error::other("Contributions need a published V2 cache"));
+            }
+            if let Some(pack) = m.packs.iter().find(|p| p.booru.as_deref() == Some(*site)) {
+                if !self.pending_pack_files(pack)?.is_empty() {
+                    return Err(Error::other(format!("Import the latest published {} cache first so the contribution doesn't drop posts.", pack.label)));
+                }
+            }
+        }
         let job = crate::activity::start("booru-export", "Exporting booru cache");
         job.detail("Checking cached sites and previous files");
         std::fs::create_dir_all(dir)?;
@@ -689,9 +808,9 @@ impl Core {
         let (keys, fill) = {
             let conn = self.db.conn()?;
             let mut sites =
-                conn.prepare("SELECT booru, COUNT(*) FROM booru_posts WHERE via_hydrus = 0 GROUP BY booru ORDER BY booru")?;
+                conn.prepare("SELECT booru, COUNT(*) FROM booru_posts WHERE via_hydrus = 0 AND (?1 IS NULL OR booru = ?1) GROUP BY booru ORDER BY booru")?;
             let keys = sites
-                .query_map([], |r| {
+                .query_map([selected], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?
@@ -711,7 +830,6 @@ impl Core {
         let mut total: u64 = keys.iter().map(|(_, count)| count).sum();
         let mut done = 0;
         let mut packs = Vec::new();
-        let mut all_media = MediaCounts::default();
         job.progress(0, total);
         for (i, (key, counted)) in keys.iter().enumerate() {
             let label = Booru::parse(key)
@@ -774,7 +892,6 @@ impl Core {
                 for row in &rows {
                     media_counts.record(&row.file_url);
                 }
-                all_media.add(media_counts);
                 packs.push(PackInfo {
                     booru: Some(key.clone()),
                     label,
@@ -787,33 +904,80 @@ impl Core {
             }
         }
         job.detail("Writing the manifest");
-        packs.insert(
-            0,
-            PackInfo {
-                booru: None,
-                label: "Every booru".into(),
-                posts: packs.iter().map(|p| p.posts).sum(),
-                tags: packs.iter().map(|p| p.tags).sum(),
-                media_counts: Some(all_media),
-                files: packs.iter().flat_map(|p| p.files.iter().cloned()).collect(),
-                fill: Vec::new(),
-            },
-        );
-        let manifest = Manifest {
-            format: FORMAT.into(),
-            version: PACK_V2,
-            exported,
-            packs,
-        };
+        if let Some((site, published)) = contribution {
+            let Some(updated) = packs.first() else {
+                return Err(Error::other(
+                    "There are no exportable cached posts for that booru",
+                ));
+            };
+            if published
+                .packs
+                .iter()
+                .find(|p| p.booru.as_deref() == Some(site))
+                .is_some_and(|p| updated.posts < p.posts)
+            {
+                return Err(Error::other("This contribution has fewer posts than the published site; the manifest was not changed"));
+            }
+            packs.extend(
+                published
+                    .packs
+                    .into_iter()
+                    .filter(|p| p.booru.as_deref().is_some_and(|key| key != site)),
+            );
+        }
+        let manifest = compose_manifest(exported, packs);
         let temp = dir.join("manifest-v2.json.part");
         std::fs::write(&temp, serde_json::to_vec_pretty(&manifest)?)?;
         std::fs::rename(temp, dir.join(MANIFEST_V2))?;
+        self.db.set_setting(EXPORT_RECEIPT, &serde_json::to_string(&ExportReceipt::from_manifest(&manifest, selected))?)
+            .map_err(|e| Error::other(format!("The cache files were exported, but StashDDL could not save the export history: {e}")))?;
         Ok(manifest)
     }
 
     /// Add a pack file's posts to the cache; returns the posts added.
     pub fn import_booru_pack(&self, path: &Path) -> Result<usize> {
         Ok(import_pack(&self.db, path, None)?.added)
+    }
+
+    /// Import metadata from user-selected local V2 archives, without going online.
+    pub fn import_peer_booru_packs(&self, paths: Vec<String>) -> Result<PeerImportReport> {
+        if !(1..=512).contains(&paths.len()) {
+            return Err(Error::other("select between 1 and 512 archives"));
+        }
+        let job = ImportJob::try_start(None)
+            .ok_or_else(|| Error::other("a shared booru cache import is already running"))?;
+        let mut report = PeerImportReport {
+            added: 0,
+            imported: 0,
+            skipped: 0,
+            failures: Vec::new(),
+        };
+        let total = paths.len();
+        for (index, path) in paths.into_iter().enumerate() {
+            let Some(_work) = self.update_gate.begin_work() else {
+                report.skipped = total - index;
+                break;
+            };
+            let path = Path::new(&path);
+            let file = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("cache archive");
+            job.report("local", index as u64, total as u64, file);
+            let result = peer::read(path)
+                .and_then(|pack| import_rows(&self.db, pack.meta.clone(), pack.rows()?, None));
+            match result {
+                Ok(imported) => {
+                    report.added += imported.added;
+                    report.imported += 1;
+                }
+                Err(error) => report.failures.push(PeerImportFailure {
+                    file: file.to_owned(),
+                    error: error.to_string(),
+                }),
+            }
+        }
+        Ok(report)
     }
 
     /// The published manifest, what's imported here, and the local cache.
@@ -834,7 +998,23 @@ impl Core {
             out.local = counts
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<std::result::Result<_, _>>()?;
+            let receipt = ExportReceipt::load(&conn)?;
+            out.last_export = receipt.as_ref().map(|e| e.exported);
+            out.last_export_booru = receipt.as_ref().and_then(|e| e.booru.clone());
             if let Some(m) = &out.manifest {
+                if let Some(e) = &receipt {
+                    let published: HashSet<_> = m
+                        .packs
+                        .iter()
+                        .filter(|p| p.booru == e.booru)
+                        .flat_map(|p| &p.files)
+                        .map(|f| &f.sha256)
+                        .collect();
+                    out.published_not_in_export =
+                        published.iter().filter(|h| !e.hashes.contains(**h)).count();
+                    out.export_not_published =
+                        e.hashes.iter().filter(|h| !published.contains(h)).count();
+                }
                 let mut installed = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
                 let mut seen = HashSet::new();
                 for f in m
@@ -846,7 +1026,9 @@ impl Core {
                     let sha: Option<String> = installed
                         .query_row([format!("booru_pack:{}", f.file)], |r| r.get(0))
                         .optional()?;
-                    if sha.as_deref() == Some(f.sha256.as_str()) {
+                    if sha.as_deref() == Some(f.sha256.as_str())
+                        || receipt.as_ref().is_some_and(|e| e.matches(f))
+                    {
                         out.installed.push(f.file.clone());
                     }
                 }
@@ -857,7 +1039,7 @@ impl Core {
         .map_err(|e| Error::other(e.to_string()))?
     }
 
-    async fn fetch_manifest(&self) -> Result<Manifest> {
+    pub(crate) async fn fetch_manifest(&self) -> Result<Manifest> {
         for (file, version) in [(MANIFEST_V2, PACK_V2), (MANIFEST, 1)] {
             let req = self.http.client().get(format!("{BASE_URL}{file}"));
             let r = self.http.send(req).await?;
@@ -937,8 +1119,12 @@ impl Core {
     fn pending_pack_files<'a>(&self, pack: &'a PackInfo) -> Result<Vec<&'a PackFile>> {
         let conn = self.db.conn()?;
         let mut installed = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
+        let receipt = ExportReceipt::load(&conn)?;
         let mut pending = Vec::new();
         for f in &pack.files {
+            if receipt.as_ref().is_some_and(|e| e.matches(f)) {
+                continue;
+            }
             let sha: Option<String> = installed
                 .query_row([format!("booru_pack:{}", f.file)], |r| r.get(0))
                 .optional()?;
@@ -950,7 +1136,7 @@ impl Core {
     }
 
     /// Download and import a published pack (by its booru key, or none for
-    /// every booru), skipping files already imported. Returns posts added.
+    /// every booru), skipping files already imported or exported. Returns posts added.
     pub async fn download_booru_pack(self: &Arc<Self>, booru: Option<String>) -> Result<usize> {
         let job = ImportJob::try_start(booru.clone())
             .ok_or_else(|| Error::other("a shared booru cache import is already running"))?;
@@ -1075,6 +1261,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn export_receipt_matches_content_not_name_version_time_or_count() {
+        let file = PackFile {
+            file: "one.7z".into(),
+            bytes: 123,
+            posts: 7,
+            sha256: "same".into(),
+            content: None,
+        };
+        let mut m = Manifest {
+            format: FORMAT.into(),
+            version: PACK_V2,
+            exported: 123,
+            packs: Vec::new(),
+        };
+        let pack = PackInfo {
+            booru: Some("danbooru".into()),
+            label: "Danbooru".into(),
+            posts: 7,
+            tags: 0,
+            media_counts: None,
+            files: vec![file.clone()],
+            fill: Vec::new(),
+        };
+        m = compose_manifest(m.exported, vec![pack.clone(), pack]);
+        let conn = r2d2_sqlite::rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .unwrap();
+        assert!(ExportReceipt::load(&conn).unwrap().is_none());
+        conn.execute(
+            "INSERT INTO settings VALUES (?1, ?2)",
+            params![
+                EXPORT_RECEIPT,
+                serde_json::to_string(&ExportReceipt::from_manifest(&m, None)).unwrap()
+            ],
+        )
+        .unwrap();
+        let receipt = ExportReceipt::load(&conn).unwrap().unwrap();
+        assert_eq!(receipt.hashes.len(), 1);
+        assert_eq!(receipt.exported, 123);
+        assert!(receipt.matches(&PackFile {
+            file: "renamed.7z".into(),
+            ..file.clone()
+        }));
+        assert!(!receipt.matches(&PackFile {
+            sha256: "different".into(),
+            ..file
+        }));
+    }
+
+    #[test]
     fn progress_excludes_a_second_import_and_clears_on_exit() {
         let job = ImportJob::try_start(Some("danbooru".into())).unwrap();
         assert!(ImportJob::try_start(None).is_none());
@@ -1133,6 +1369,112 @@ mod tests {
             fill: Vec::new(),
             urls: Vec::new(),
         }
+    }
+
+    #[test]
+    fn peer_pack_adds_metadata_without_links_cursors_or_install_markers() {
+        let dir = test_dir("peer-pack");
+        let path = dir.0.join("peer.7z");
+        let mut pack = meta(PACK_V2);
+        pack.exported = 123;
+        pack.fill
+            .push(("danbooru".into(), String::new(), None, Some(123)));
+        let rows = [
+            row(
+                "10",
+                format!("https://cdn.donmai.us/original/ab/cd/{MD5}.jpg"),
+            ),
+            row(
+                "11",
+                format!("https://cdn.donmai.us/original/ab/cd/{MD5}.jpg"),
+            ),
+        ];
+        write_archive(&path, encode_pack(&pack, &rows).unwrap().1).unwrap();
+        let db = crate::db::Db::open(&dir.0.join("source.db")).unwrap();
+        db.conn().unwrap().execute(
+            "INSERT INTO booru_posts(booru,post_id,url,file_url,tags,fetched_at) VALUES ('danbooru','10','https://example.test/post/10','https://example.test/local','[\"local\"]',1)", [],
+        ).unwrap();
+        let pack = peer::read(&path).unwrap();
+        assert!(pack
+            .rows()
+            .unwrap()
+            .all(|row| row.unwrap().file_url.is_empty()));
+        assert!(pack.meta.fill.is_empty() && pack.meta.urls.is_empty() && pack.meta.exported == 0);
+        assert_eq!(
+            import_rows(&db, pack.meta.clone(), pack.rows().unwrap(), None)
+                .unwrap()
+                .added,
+            1
+        );
+        let conn = db.conn().unwrap();
+        let first: (String, String) = conn
+            .query_row(
+                "SELECT file_url,tags FROM booru_posts WHERE post_id='10'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            first,
+            ("https://example.test/local".into(), "[\"local\"]".into())
+        );
+        let next: (Option<String>, String) = conn
+            .query_row(
+                "SELECT file_url,tags FROM booru_posts WHERE post_id='11'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(next.0.is_none() && next.1 != "[]");
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM booru_fill", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM settings WHERE key LIKE 'booru_pack%'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn peer_pack_rejects_wrong_layout_oversize_and_invalid_post_rows() {
+        let dir = test_dir("peer-reject");
+        let path = dir.0.join("peer.7z");
+        let pack = meta(PACK_V2);
+        let (_, entries) = encode_pack(
+            &pack,
+            &[row("10", String::new()), row("bad/id", String::new())],
+        )
+        .unwrap();
+        write_archive(&path, entries).unwrap();
+        let decoded = peer::read(&path).unwrap();
+        let db = crate::db::Db::open(&dir.0.join("source.db")).unwrap();
+        assert!(import_rows(&db, decoded.meta.clone(), decoded.rows().unwrap(), None).is_err());
+        assert_eq!(
+            db.conn()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM booru_posts", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let path = dir.0.join("unexpected.7z");
+        let (_, mut entries) = encode_pack(&pack, &[row("10", String::new())]).unwrap();
+        entries[0].0 = "readme.txt";
+        write_archive(&path, entries).unwrap();
+        assert!(peer::read(&path).is_err());
+        let path = dir.0.join("large.7z");
+        let (_, mut entries) = encode_pack(&pack, &[row("10", String::new())]).unwrap();
+        entries[0].1 = vec![b' '; 2 * 1024 * 1024 + 1];
+        write_archive(&path, entries).unwrap();
+        assert!(peer::read(&path).is_err());
     }
 
     fn row(id: &str, file_url: String) -> Row {

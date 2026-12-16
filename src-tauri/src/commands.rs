@@ -2095,21 +2095,28 @@ pub async fn dismiss_gif_suggestion(core: S<'_>, site_id: String, service: Strin
 
 /// Export the booru cache to a folder (packs and manifest) to publish.
 #[tauri::command]
-pub async fn export_booru_cache(core: S<'_>, dir: String) -> Result<crate::booru_share::Manifest> {
+pub async fn export_booru_cache(core: S<'_>, dir: String, booru: Option<String>) -> Result<crate::booru_share::Manifest> {
     let core = core.inner().clone();
+    let contribution = match booru {
+        Some(site) => Some((site, core.fetch_manifest().await?)),
+        None => None,
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let _work = core.update_gate.begin_work().ok_or_else(|| crate::error::Error::other("an update is waiting"))?;
-        core.export_booru_cache(std::path::Path::new(&dir))
+        match contribution {
+            Some((site, manifest)) => core.export_booru_cache(std::path::Path::new(&dir), Some((&site, manifest))),
+            None => core.export_booru_cache(std::path::Path::new(&dir), None),
+        }
     })
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
-/// Add a booru cache pack file's posts; returns the posts added.
+/// Add metadata from selected local V2 files, independently per archive.
 #[tauri::command]
-pub async fn import_booru_pack(core: S<'_>, path: String) -> Result<usize> {
+pub async fn import_booru_pack(core: S<'_>, paths: Vec<String>) -> Result<crate::booru_share::PeerImportReport> {
     let core = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || core.import_booru_pack(std::path::Path::new(&path)))
+    tauri::async_runtime::spawn_blocking(move || core.import_peer_booru_packs(paths))
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
@@ -2151,6 +2158,25 @@ pub async fn booru_tag_creators(core: S<'_>) -> Result<Vec<crate::boorus::TagCre
 pub async fn booru_states(core: S<'_>, asks: Vec<crate::boorus::BooruStateAsk>) -> Result<Vec<crate::boorus::BooruState>> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || crate::boorus::booru_states(&core.db.conn()?, &asks))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn booru_cached_gap_ranges(core: S<'_>, booru: String, after_id: Option<String>) -> Result<crate::booru_gap_browser::GapPage> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = core.db.conn()?;
+        crate::booru_gap_browser::page(&conn, &booru, after_id.as_deref())
+    })
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn queue_booru_gap_check(core: S<'_>, booru: String, low_id: i64, high_id: i64) -> Result<()> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.queue_booru_gap_check(&booru, low_id, high_id))
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }

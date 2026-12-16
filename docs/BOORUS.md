@@ -253,8 +253,8 @@ and "B" when followed there. "Booru followed" filters to those.
   whole gallery (search ""), one page per booru every 10–15 s (random), and
   not while that booru has files downloading or is resting. Progress is in
   `booru_fill` (booru, search, cursor, done_at, pages); a search listed to
-  its end is checked again from the top after a week, until a page holds
-  posts already cached.
+  its end is checked again from the top after a week, using the last
+  observed checkpoint instead of stopping at the first cached result.
 - **Configure…** beside background fill chooses which enabled sites the
   crawler may contact. The default is all enabled sites; turn that off to
   pick individual sites. Removing a site from the list keeps its cached
@@ -278,6 +278,39 @@ and "B" when followed there. "Booru followed" filters to those.
   `downloads.via` names the booru, and a failed copy goes back to the
   queue for its own booru.
 
+
+#### Background catch-up and bounded gap checks
+
+The background crawler keeps its historical cursor separate from its catch-up
+checkpoint. Catch-up saves each page and its continuation together. Cached
+posts from imports or individual lookups never stand in for the last observed
+head. Existing caches with no local checkpoint establish one with up to three
+pages, rather than rescanning old history automatically.
+
+Numeric ID adapters continue past the previous head with a 2,048-ID overlap.
+A range check uses the same idle pace, is inclusive, and accepts at most 10,000
+IDs on sites with a descending ID-bound listing. It visits the site listing
+rather than requesting each missing ID, and cannot distinguish deleted, hidden,
+or genuinely unused IDs. Unsupported sites do not offer an ID range check.
+Opaque keyset catch-up checks for the exact old head and persists the native
+continuation, even across long runs. Page-number/offset catch-up is best effort:
+listings can shift. If it cannot find the old head within 25 pages (or before the
+end), it retains that checkpoint and reports unverified coverage. Custom sort
+or ID-filtered searches do not use automatic catch-up. Provider request limits,
+visibility filters, ordering and omissions still apply.
+
+**Review cache gaps…** lists uncached numeric ranges between cached IDs on
+one site. It reads the local post-ID index, not the network, and does not
+infer what lies before the first or after the last cached ID. Reading a
+range does not prove those posts exist. Open **Search** to query the
+specific site when its range syntax is known. Danbooru and its Safebooru
+use [the documented ID-range syntax](https://safebooru.donmai.us/wiki_pages/help:cheatsheet);
+e621 and e926 use the equivalent [ID metatag parser](https://github.com/e621ng/glutamate/blob/master/app/logical/tag_query.rb).
+On sites that support audits, **Add to queue** checks a range before
+older queued ranges and the regular fill. It uses the same site pacing,
+keeps earlier jobs' cursors, and survives a restart. Use **Check older ID
+range** to enter a smaller section of a gap longer than 10,000 IDs.
+
 ### Shared cache packs
 
 - **Settings → Boorus → Shared booru cache → Export for sharing** writes
@@ -294,12 +327,20 @@ and "B" when followed there. "Booru followed" filters to those.
   from Sankaku and Idol Complex. The client resolves missing URLs by site and
   post ID when opening or downloading the file. The local cache is unchanged.
   Downloads' SHA-256s, Hydrus-only posts and booru.org boards are not exported.
-- Publish the v2 manifest and its new files together in `booru-cache/`,
-  without replacing the v1 manifest or archives. Updated clients try v2
-  first and fall back to v1 if it hasn't been published. Keep previously
-  referenced v2 files long enough for in-flight downloads. The GitHub
-  build and CI workflows still ignore archive-only commits.
-- Import verifies each file's SHA-256 and skips files already installed.
+- Publish the V2 manifest and its new files together in `booru-cache/`.
+  For a pull request, choose a single site's contribution in the exporter.
+  It reads the published manifest, changes only that site, and rebuilds
+  **Every booru**. Import any missing published archives for that site before
+  exporting. Keep the other sites' files and previously referenced files for
+  in-flight downloads. The build and CI workflows ignore archive-only commits.
+- The last export is recorded locally by archive SHA-256. Identical archives
+  count as in sync without reimporting them. Settings shows whether the
+  published archive hashes differ from the last export.
+- **Import .7z offline…** adds post metadata from one or more trusted V2
+  archives without live requests. It leaves local values intact and ignores
+  peer file URLs and fill cursors. It does not follow a site or mark a
+  published pack in sync. Failed archives don't undo successful imports.
+- Published import verifies each file's SHA-256 and skips files already installed.
   Local values win; shared data only fills missing fields. Fill cursors
   are imported only after all selected files are available, and don't
   overwrite local progress. Removing a row from a pack does not delete a

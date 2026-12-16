@@ -1065,6 +1065,8 @@ video.kept-version {
   display: grid; grid-template-columns: clamp(100px, 12vw, 156px) minmax(0, 1fr);
   align-items: center; gap: 4px 10px; padding: 7px 10px; margin: 0;
 }
+.account-group .account-row.account-target { border-color: var(--accent); box-shadow: inset 3px 0 var(--accent); }
+.account-group .account-row.account-target:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .account-name { min-width: 0; overflow-wrap: anywhere; }
 .account-name h2 { margin: 0; font-size: 13px; }
 .account-label { display: flex; align-items: center; gap: 6px; }
@@ -1364,3 +1366,27 @@ video.kept-version {
 .booru-fill-config p { margin: 6px 0; }
 .booru-fill-sites { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 4px 12px; }
 .booru-fill-sites input { flex: none; }
+
+.booru-gap-check { margin: 8px 0 14px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.booru-gap-check summary { cursor: pointer; }
+.booru-gap-check p { margin: 8px 0; }
+.booru-gap-fields { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px 12px; }
+.booru-gap-fields label { display: flex; flex: 1 1 115px; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; }
+.booru-gap-fields label:first-child { flex-basis: 160px; }
+.booru-gap-fields :is(select, input) { width: 100%; }
+.booru-gap-fields .btn { min-height: 33px; }
+.booru-gap-queue { margin: 8px 0 0; padding-inline-start: 22px; }
+
+.booru-gap-dialog {
+  width: min(650px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto;
+  padding: 18px; color: var(--text); background: var(--bg-2);
+  border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 12px 40px rgba(0,0,0,.5);
+}
+.booru-gap-dialog::backdrop { background: rgba(0,0,0,.65); }
+.booru-gap-dialog h2 { margin: 0; }
+.booru-gap-site { display: block; margin-bottom: 4px; }
+.booru-gap-dialog select { max-width: 100%; }
+.booru-gap-table { margin-top: 10px; }
+.booru-gap-table :is(td, th):last-child { text-align: right; }
+.booru-gap-table .btn { display: inline-block; }
+.booru-gap-more { margin-top: 12px; }

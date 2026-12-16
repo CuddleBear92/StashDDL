@@ -163,14 +163,25 @@ export interface BooruManifest {
 export interface BooruShareStatus {
   manifest: BooruManifest | null;
   installed: string[];
+  lastExport: number | null;
+  lastExportBooru: string | null;
+  publishedNotInExport: number;
+  exportNotPublished: number;
   followed: string[];
   local: Record<string, number>;
   error: string | null;
 }
 
+export type PeerBooruImport = {
+  added: number;
+  imported: number;
+  skipped: number;
+  failures: { file: string; error: string }[];
+};
+
 export interface BooruShareProgress {
   booru: string | null;
-  phase: "downloading" | "importing";
+  phase: "downloading" | "importing" | "local";
   done: number;
   total: number;
   file: string;
@@ -182,6 +193,15 @@ export interface FillStatus {
   searches: number;
   posts: number;
   pages: number;
+  catchupUnverified?: string[];
+  auditSites?: string[];
+  gapSites?: string[];
+  audits?: { booru: string; lowId: number; highId: number; nextBelow: number }[];
+}
+
+export interface BooruCachedGapRanges {
+  ranges: { startId: string; endId: string }[];
+  nextAfterId: string | null;
 }
 
 /** A Danbooru account's level and what it allows. */
@@ -1986,9 +2006,13 @@ export const api = {
   setBooruPackFollowed: (booru: string, followed: boolean) =>
     invoke<void>("set_booru_pack_followed", { booru, followed }),
   downloadBooruPack: (booru: string | null) => invoke<number>("download_booru_pack", { booru }),
-  exportBooruCache: (dir: string) => invoke<BooruManifest>("export_booru_cache", { dir }),
-  importBooruPack: (path: string) => invoke<number>("import_booru_pack", { path }),
+  exportBooruCache: (dir: string, booru: string | null = null) => invoke<BooruManifest>("export_booru_cache", { dir, booru }),
+  importBooruPacks: (paths: string[]) => invoke<PeerBooruImport>("import_booru_pack", { paths }),
   booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
+  booruCachedGapRanges: (booru: string, afterId: string | null) =>
+    invoke<BooruCachedGapRanges>("booru_cached_gap_ranges", { booru, afterId }),
+  queueBooruGapCheck: (range: { booru: string; lowId: number; highId: number }) =>
+    invoke<void>("queue_booru_gap_check", range),
   booruTagCreators: () => invoke<TagCreator[]>("booru_tag_creators"),
   booruStates: (asks: { booru: string; id: string; md5: string | null }[]) =>
     invoke<{ booru: string; id: string; downloaded: boolean; libraryId: number | null; queued: boolean }[]>("booru_states", { asks }),

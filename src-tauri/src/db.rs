@@ -175,6 +175,16 @@ impl Db {
         let conn = self.conn()?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         conn.execute_batch(SCHEMA)?;
+        // Preserve the single pending range from the unpublished prototype.
+        // Move and remove it atomically so completed work cannot reappear.
+        if conn.query_row("SELECT EXISTS(SELECT 1 FROM booru_gap_audit)", [], |r| r.get::<_, bool>(0))? {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch("INSERT OR IGNORE INTO booru_gap_audit_queue(booru, low_id, high_id, cursor)
+                SELECT booru, low_id, high_id, cursor FROM booru_gap_audit;
+                DELETE FROM booru_gap_audit;")?;
+            tx.commit()?;
+        }
+
         // Paheal videos read from their own page had no thumbnail; it's on
         // the thumbnail server under the MD5.
         conn.execute_batch(
