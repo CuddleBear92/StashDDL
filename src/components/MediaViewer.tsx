@@ -22,8 +22,8 @@ import { inTextField, isKey, isWheel, useShortcuts, wheelBinding } from "../lib/
 export interface ViewerItem {
   /** What the player loads: a media:// URL for local files, else the remote URL. */
   src: string;
-  /** Rule34.us listing needs its actual file type when opened. */
-  rule34usPostId?: string;
+  /** A cached or listed post whose file type is looked up when opened. */
+  booruFile?: { booru: string; id: string };
   /** The file's name (shown in the details panel). */
   name: string;
   /** Its post on the booru or site, opened in the web browser from the bar. */
@@ -91,7 +91,7 @@ const BEHIND = 1;
  * site serves directly (not host pages such as MEGA or RedGifs links).
  * Videos on disk start at once anyway. */
 function preloadable(it: ViewerItem): boolean {
-  if (it.rule34usPostId || (it.kind !== "image" && it.kind !== "video")) return false;
+  if (it.booruFile || (it.kind !== "image" && it.kind !== "video")) return false;
   if (it.localId != null) return it.kind === "image";
   const host = externalHost(it.src);
   return !host || host === "catbox";
@@ -120,16 +120,16 @@ const NO_ZOOM = { s: 1, x: 0, y: 0 };
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
 export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked }: Props) {
   const item = items[index];
-  const rule34usPostId = item?.rule34usPostId;
+  const booruFile = item?.booruFile;
   const fileName = useQuery({
     // The type belongs to the post even if a local copy arrives while open.
-    queryKey: ["rule34usFileName", rule34usPostId],
-    queryFn: () => api.rule34usFileName(rule34usPostId!, item?.localId),
-    enabled: !!rule34usPostId,
+    queryKey: ["booruFileName", booruFile, item?.localId],
+    queryFn: () => api.booruFileName(booruFile!.booru, booruFile!.id, item?.localId),
+    enabled: !!booruFile,
     staleTime: 20 * 60_000,
     retry: false,
   });
-  const f = item && rule34usPostId && fileName.data ? { ...item, kind: kindFromName(fileName.data) } : item;
+  const f = item && booruFile && fileName.data ? { ...item, kind: kindFromName(fileName.data) } : item;
   const [blockMenu, setBlockMenu] = useState<FileBlockMenuState | null>(null);
   const open = !!f;
   // Card videos behind the viewer pause so the open file plays smoothly.
@@ -547,10 +547,10 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           if (onEmptySpace(e)) close();
         }}
       >
-        {rule34usPostId && !fileName.data ? (
+        {booruFile && !fileName.data ? (
           <div className="viewer-note" role="status">
             {fileName.isFetching ? "Finding the file…" : <>
-              Couldn't load this file from Rule34.us.{" "}
+              Couldn't load the file from this booru.{" "}
               <button className="btn small" onClick={() => void fileName.refetch()}>Retry</button>
             </>}
           </div>

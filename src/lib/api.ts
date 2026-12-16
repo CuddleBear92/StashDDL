@@ -1874,7 +1874,7 @@ export const api = {
   /** A booru post's page on the booru, or null for an unknown booru. */
   /** The thumbnail of a post whose list left its file out, read from its page. */
   booruPageThumb: (booru: string, id: string) => invoke<string | null>("booru_page_thumb", { booru, id }),
-  rule34usFileName: (id: string, libraryId?: number) => invoke<string | null>("rule34us_file_name", { id, libraryId }),
+  booruFileName: (booru: string, id: string, libraryId?: number) => invoke<string | null>("booru_file_name", { booru, id, libraryId }),
   booruPostUrl: (booru: string, id: string) => invoke<string | null>("booru_post_url", { booru, id }),
   /** booru.org's boards (bundled from its Top list), most images first. */
   booruOrgDirectory: () => invoke<BooruOrgBoard[]>("booru_org_directory"),

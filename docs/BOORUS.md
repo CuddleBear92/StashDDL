@@ -277,16 +277,18 @@ and "B" when followed there. "Booru followed" filters to those.
 
 - **Settings → Boorus → Shared booru cache → Export for sharing** writes
   `manifest-v2.json` and immutable `v2-<booru>-<sha256>.7z` files. Use
-  the same folder on subsequent exports: fixed post-ID ranges keep older
-  files stable, and the exporter verifies and reuses unchanged archives.
+  the same folder on subsequent exports: fixed 500,000-ID ranges per site
+  keep older files stable, and the exporter verifies and reuses unchanged archives.
   "Every booru" references those same files rather than storing a second
   copy. Shards split further if needed to stay at or below 48 MB, below
   GitHub's warning threshold. The activity panel shows the current site
   and export stage.
 - Each archive keeps its own tag dictionary. Recognized MD5 filenames can
-  be reconstructed from their original host, directory pattern and
-  extension; nonmatching and signed URLs are retained as-is. Downloads'
-  SHA-256s, Hydrus-only posts and booru.org boards are not exported.
+  be reconstructed from their original host, reusable directory pattern and
+  extension. New V2 exports omit other direct URLs, including expiring ones
+  from Sankaku and Idol Complex. The client resolves missing URLs by site and
+  post ID when opening or downloading the file. The local cache is unchanged.
+  Downloads' SHA-256s, Hydrus-only posts and booru.org boards are not exported.
 - Publish the v2 manifest and its new files together in `booru-cache/`,
   without replacing the v1 manifest or archives. Updated clients try v2
   first and fall back to v1 if it hasn't been published. Keep previously

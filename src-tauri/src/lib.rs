@@ -357,7 +357,7 @@ pub fn run() {
             commands::booru_sites,
             commands::booru_post_url,
             commands::booru_page_thumb,
-            commands::rule34us_file_name,
+            commands::booru_file_name,
             commands::booru_org_directory,
             commands::booru_org_name,
             commands::booru_forget_misses,

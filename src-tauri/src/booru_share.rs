@@ -1,5 +1,5 @@
 //! Shared booru cache packs: cached post IDs, MD5s, tags, dimensions
-//! and exact download URLs, for sharing without re-querying the boorus.
+//! and reusable download URL patterns, for sharing Booru post metadata.
 //!
 //! Version 2 uses immutable, content-addressed 7z files in stable post-ID
 //! ranges. The all-sites pack references the same files as individual sites.
@@ -8,7 +8,7 @@
 //!
 //! Each archive has pack.json, tags.txt (a pack-local tag dictionary) and
 //! posts.tsv. Standard full-MD5 URLs reference a prefix/extension pattern in
-//! pack.json; other URLs are kept literally. Cursor metadata is in the
+//! pack.json; other URLs are left blank in new V2 exports. Cursor metadata is in the
 //! manifest so advancing an index doesn't force rewriting an archive.
 //!
 //! The cache never exports downloaded-file SHA-256s or Hydrus-only rows.
@@ -129,12 +129,16 @@ fn md5_text(md5: &str) -> bool {
 }
 
 impl FilePattern {
-    fn from_url(url: &str, md5: &str) -> Option<Self> {
-        if !md5_text(md5) || !(url.starts_with("https://") || url.starts_with("http://")) {
+    fn from_url(booru: &str, url: &str, md5: &str) -> Option<Self> {
+        if !md5_text(md5)
+            || matches!(booru, "sankaku" | "idolcomplex")
+            || !(url.starts_with("https://") || url.starts_with("http://"))
+            || url.bytes().any(|c| !c.is_ascii_graphic() || matches!(c, b'?' | b'#' | b'@' | b'%' | b'\\'))
+        {
             return None;
         }
-        // Only pack predictable filenames. Unusual paths, tokens, and case
-        // differences stay literal rather than guessing a CDN or file type.
+        // Only pack predictable filenames on known hosts. Never guess a CDN,
+        // share tokens, or keep a one-off directory as a literal URL.
         let (dir, filename) = url.rsplit_once('/')?;
         let ext = filename.strip_prefix(md5)?.strip_prefix('.')?;
         if ext.is_empty() || ext.len() > 8 || !ext.bytes().all(|c| c.is_ascii_alphanumeric()) {
@@ -180,10 +184,12 @@ fn encode_pack(meta: &PackMeta, rows: &[Row]) -> Result<(usize, PackedEntries)> 
     let mut uses = HashMap::new();
     if meta.version >= PACK_V2 {
         for r in rows {
-            if let Some(pattern) = FilePattern::from_url(&r.file_url, &r.md5) {
+            if let Some(pattern) = FilePattern::from_url(&r.booru, &r.file_url, &r.md5) {
                 *uses.entry(pattern).or_insert(0usize) += 1;
             }
         }
+        // Check the host once per reusable pattern, not once per post.
+        uses.retain(|pattern, count| *count > 1 && Booru::is_booru_host(&pattern.prefix));
     }
     let mut posts = String::with_capacity(rows.len() * 90);
     posts.push_str("# booru\tpost\tmd5\tfile_url\twidth\theight\ttags\n");
@@ -191,8 +197,8 @@ fn encode_pack(meta: &PackMeta, rows: &[Row]) -> Result<(usize, PackedEntries)> 
         write!(posts, "{}\t{}\t{}\t", r.booru, clean(&r.id), r.md5)
             .expect("writing a String cannot fail");
         let pattern = if meta.version >= PACK_V2 {
-            FilePattern::from_url(&r.file_url, &r.md5)
-                .filter(|pattern| uses.get(pattern).is_some_and(|&n| n > 1))
+            FilePattern::from_url(&r.booru, &r.file_url, &r.md5)
+                .filter(|pattern| uses.contains_key(pattern))
         } else {
             None
         };
@@ -203,10 +209,7 @@ fn encode_pack(meta: &PackMeta, rows: &[Row]) -> Result<(usize, PackedEntries)> 
                 id
             });
             write!(posts, "@{id}").expect("writing a String cannot fail");
-        } else {
-            if meta.version >= PACK_V2 && r.file_url.starts_with('@') {
-                posts.push('@');
-            }
+        } else if meta.version < PACK_V2 {
             posts.push_str(&clean(&r.file_url));
         }
         posts.push('\t');
@@ -852,7 +855,7 @@ mod tests {
         let dir = test_dir("partial-import");
         let path = dir.0.join("mixed.7z");
         let db = crate::db::Db::open(&dir.0.join("source.db")).unwrap();
-        let known = || row("10", format!("https://files.example/{MD5}.jpg"));
+        let known = || row("10", format!("https://cdn.donmai.us/{MD5}.jpg"));
         let mut future = row("11", String::new());
         future.booru = "unsupported-fixture-board".into();
         let mut m = meta(1);
@@ -918,12 +921,17 @@ mod tests {
         let dir = test_dir("codec");
         let path = dir.0.join("test.7z");
         let examples = [
-            format!("https://files.example/original/ab/cd/{MD5}.png"),
-            format!("https://other.example/files/{MD5}.webm"),
-            format!("https://files.example/original/ab/cd/{MD5}.png"),
-            format!("https://other.example/files/{MD5}.webm"),
-            format!("https://files.example/{MD5}.jpg?key=opaque"),
-            "https://files.example/opaque".into(),
+            format!("https://cdn.donmai.us/original/ab/cd/{MD5}.png"),
+            format!("https://static1.e621.net/files/{MD5}.webm"),
+            format!("https://cdn.donmai.us/original/ab/cd/{MD5}.png"),
+            format!("https://static1.e621.net/files/{MD5}.webm"),
+            format!("https://cdn.donmai.us/{MD5}.jpg?key=opaque"),
+            "https://cdn.donmai.us/opaque".into(),
+            format!("https://cdn.donmai.us/lone/{MD5}.jpg"),
+            format!("https://cdn.donmai.us/signed?path=/{MD5}.png"),
+            format!("https://cdn.donmai.us:443@untrusted.invalid/{MD5}.png"),
+            format!("https://untrusted.invalid/{MD5}.jpg"),
+            format!("https://untrusted.invalid/{MD5}.jpg"),
             "@literal".into(),
             String::new(),
         ];
@@ -941,25 +949,64 @@ mod tests {
             if version == PACK_V2 {
                 let posts = std::str::from_utf8(&entries[2].1).unwrap();
                 assert!(posts.contains("\t@0\t") && posts.contains("\t@1\t"));
-                assert!(!posts.contains("other.example"));
+                assert!(!posts.contains("static1.e621.net"));
             }
             write_archive(&path, entries).unwrap();
             let (unpacked, back) = read_pack(&path).unwrap();
             assert_eq!(unpacked.fill, m.fill);
             assert_eq!(back.len(), rows.len());
-            for (a, b) in rows.iter().zip(back) {
+            for (i, (a, b)) in rows.iter().zip(back).enumerate() {
+                let file_url = if version == 1 || i < 4 { a.file_url.as_str() } else { "" };
                 assert_eq!(
-                    (&a.id, &a.md5, &a.file_url, a.width, a.height, &a.tags),
-                    (&b.id, &b.md5, &b.file_url, b.width, b.height, &b.tags)
+                    (&a.id, &a.md5, file_url, a.width, a.height, &a.tags),
+                    (&b.id, &b.md5, b.file_url.as_str(), b.width, b.height, &b.tags)
                 );
             }
         }
     }
 
     #[test]
+    fn reader_still_accepts_historical_v2_literal_links() {
+        let dir = test_dir("old-v2");
+        let path = dir.0.join("old.7z");
+        let mut entries = encode_pack(&meta(1), &[
+            row("10", "https://legacy.example/path?token=historical".into()),
+            row("11", "@@historical".into()),
+        ]).unwrap().1;
+        entries[0].1 = serde_json::to_vec(&meta(PACK_V2)).unwrap();
+        write_archive(&path, entries).unwrap();
+        let rows = read_pack(&path).unwrap().1;
+        assert_eq!(rows[0].file_url, "https://legacy.example/path?token=historical");
+        assert_eq!(rows[1].file_url, "@historical");
+    }
+
+    #[test]
+    fn shared_packs_keep_missing_urls_null_without_overwriting_local_links() {
+        let dir = test_dir("lean-merge");
+        let path = dir.0.join("lean.7z");
+        let db = crate::db::Db::open(&dir.0.join("source.db")).unwrap();
+        let local = format!("https://cdn.donmai.us/{MD5}.jpg?key=private");
+        let rows = [row("10", local.clone()), row("11", local.clone())];
+        write_archive(&path, encode_pack(&meta(1), &rows[..1]).unwrap().1).unwrap();
+        import_pack(&db, &path, None).unwrap();
+        write_archive(&path, encode_pack(&meta(PACK_V2), &rows).unwrap().1).unwrap();
+        import_pack(&db, &path, None).unwrap();
+        let conn = db.conn().unwrap();
+        let read = |id: &str| -> Option<String> {
+            conn.query_row("SELECT file_url FROM booru_posts_read WHERE post_id=?1", [id], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(read("10").as_deref(), Some(local.as_str()));
+        assert_eq!(read("11"), None);
+        for booru in ["sankaku", "idolcomplex"] {
+            assert!(FilePattern::from_url(booru, &format!("https://cdn.donmai.us/{MD5}.jpg"), MD5).is_none());
+        }
+    }
+
+    #[test]
     fn stable_shards_reuse_only_intact_archives() {
         let dir = test_dir("reuse");
-        let rows = [row("10", format!("https://files.example/{MD5}.jpg"))];
+        let make_rows = |ext: &str| ["10", "11"].map(|id| row(id, format!("https://cdn.donmai.us/{MD5}.{ext}")));
+        let rows = make_rows("jpg");
         let make = |rows: &[Row], previous: &HashMap<_, _>| {
             write_shards(
                 &dir.0,
@@ -977,7 +1024,7 @@ mod tests {
         let previous = HashMap::from([(first.content.clone().unwrap(), first.clone())]);
         let reused = make(&rows, &previous);
         assert_eq!(first.file, reused.file);
-        let changed = [row("10", format!("https://files.example/{MD5}.png"))];
+        let changed = make_rows("png");
         let second = make(&changed, &previous);
         assert_ne!(first.file, second.file);
         std::fs::write(dir.0.join(&first.file), b"not a valid archive").unwrap();
@@ -995,7 +1042,7 @@ mod tests {
         let dir = test_dir("split");
         let rows: Vec<_> = (0..8)
             .map(|i| {
-                let mut row = row(&i.to_string(), format!("https://files.example/{MD5}.jpg"));
+                let mut row = row(&i.to_string(), format!("https://cdn.donmai.us/{MD5}.jpg"));
                 row.tags = (0..30)
                     .map(|j| hex::encode(sha2::Sha256::digest(format!("{i}-{j}"))))
                     .collect();

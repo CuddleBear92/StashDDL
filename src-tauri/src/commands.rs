@@ -1482,8 +1482,8 @@ pub fn booru_org_name(input: String) -> Option<String> {
 
 /// Resolve the media type for a fileless Rule34.us listing, through the relay cache.
 #[tauri::command]
-pub async fn rule34us_file_name(core: S<'_>, id: String, library_id: Option<i64>) -> Result<Option<String>> {
-    Ok(crate::media::rule34us_file_name(&core, &id, library_id).await)
+pub async fn booru_file_name(core: S<'_>, booru: String, id: String, library_id: Option<i64>) -> Result<Option<String>> {
+    Ok(crate::media::booru_file_name(&core, &booru, &id, library_id).await)
 }
 
 /// The thumbnail of a booru post whose list left its file out, read from
@@ -2608,8 +2608,7 @@ pub async fn queue_booru_browse(core: S<'_>, search: String, posts: Vec<crate::b
         .into_iter()
         .filter(|p| match p.file_url.as_deref() {
             Some(u) => crate::boorus::Booru::is_booru_host(u),
-            // Rule34.us: the file is read from the post page when it downloads.
-            None => crate::boorus::fetch_before_download(p.booru),
+            None => p.hidden.is_none() && p.booru.valid_post_id(&p.id),
         })
         .collect();
     core.queue_booru_browse(&search, &posts)
@@ -2655,8 +2654,7 @@ pub async fn queue_booru_posts(
         .into_iter()
         .filter(|p| match p.file_url.as_deref() {
             Some(u) => crate::boorus::Booru::is_booru_host(u),
-            // Rule34.us: the file is read from the post page when it downloads.
-            None => crate::boorus::fetch_before_download(p.booru),
+            None => p.hidden.is_none() && p.booru.valid_post_id(&p.id),
         })
         .collect();
     core.queue_booru_posts(site(&site_id)?, &service, &creator_id, &creator_name, &posts, 1)

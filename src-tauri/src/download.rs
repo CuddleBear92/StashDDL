@@ -1426,29 +1426,34 @@ async fn booru_post_first(core: &Arc<Core>, job: &mut Job) -> Result<()> {
     let Some((b, id)) = crate::boorus::parse_queue_post_id(&job.post_id) else {
         return Ok(());
     };
-    if !crate::boorus::fetch_before_download(b) {
+    let is_page = crate::boorus::Booru::from_post_url(&job.url)
+        .is_some_and(|(board, post)| board == b && post == id);
+    if !is_page && !crate::boorus::fetch_before_download(b) {
         return Ok(());
     }
-    let is_page = crate::boorus::Booru::from_post_url(&job.url).is_some();
     let acct = core.settings().boorus.account(b);
-    let full = match crate::boorus::full_post(&core.http, b, &acct, &id).await {
+    let full = match crate::boorus::post_by_id(&core.http, b, &acct, &id).await {
         Ok(Some(p)) => p,
         // The file's own URL is known: download it all the same.
         _ if !is_page => return Ok(()),
         Ok(None) => return Err(Error::NotFound),
         Err(e) => return Err(e),
     };
-    crate::boorus::save_post(&**core.db.conn()?, &full, None)?;
-    if full.file_url.is_none() && is_page {
+    let file = full.file_url.as_ref().filter(|u| crate::boorus::Booru::valid_media_url(u));
+    if file.is_none() && is_page {
         // Sankaku shows guests no file for some posts.
         return Err(Error::other(match full.hidden.as_deref() {
             Some("level") => format!("{} shows this file only when logged in: log in under Settings → Boorus", b.label()),
             _ => format!("{} has no file for this post", b.label()),
         }));
     }
-    let Some(file) = full.file_url.clone().filter(|u| *u != job.url) else {
+    let Some(file) = file.cloned() else {
         return Ok(());
     };
+    crate::boorus::save_post(&**core.db.conn()?, &full, None)?;
+    if file == job.url {
+        return Ok(());
+    }
     let ext = file
         .split(['?', '#'])
         .next()

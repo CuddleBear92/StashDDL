@@ -1186,11 +1186,9 @@ export function MergedBooruGallery({
   );
 }
 
-/** Boorus whose search results have no file link: the file is read from the
- * post page when it downloads. */
-const PAGE_FILE_BOORUS = { has: (k: string) => k === "rule34us" || k.startsWith("borg-") };
-/** A file the list left out but the booru gives when asked. */
-const fetchedApart = (p: BooruPost) => !p.fileUrl && !p.hidden && (p.booru === "rule34us" || !!p.fileType);
+/** A file the cache or listing leaves out, but the booru can resolve by ID. */
+const fetchedApart = (p: BooruPost) => !p.fileUrl && !p.hidden &&
+  (p.booru === "sankaku" || p.booru === "idolcomplex" ? /^[a-z0-9]+$/i : /^\d+$/).test(p.id);
 
 /** Whether a listed booru post can be queued for download. */
 /** Only open a local video while its fallback thumbnail is on screen. */
@@ -1235,7 +1233,7 @@ function PagePostThumb({ booru, id, localVideoId }: { booru: BooruKey; id: strin
 }
 
 export function canQueueBooru(p: BooruListed) {
-  return !p.downloaded && !p.queued && !p.blocked && !p.tagBlocked && (!!p.fileUrl || (!p.hidden && (PAGE_FILE_BOORUS.has(p.booru) || !!p.fileType)));
+  return !p.downloaded && !p.queued && !p.blocked && !p.tagBlocked && (!!p.fileUrl || fetchedApart(p));
 }
 
 /** What queueing booru posts did, as a message. */
@@ -1420,7 +1418,7 @@ export function BooruPostGrid({
     return {
       src: p.libraryId != null ? localSrc(p.libraryId) : p.fileUrl ? relayed(p.fileUrl) : booruFileSrc(p.booru, p.id),
       localId: p.libraryId ?? undefined,
-      rule34usPostId: p.booru === "rule34us" && !p.fileUrl ? p.id : undefined,
+      booruFile: fetchedApart(p) && (!p.fileType || p.libraryId != null) ? { booru: p.booru, id: p.id } : undefined,
       name: file || `${label(p.booru)} ${p.id}`,
       link: { label: `${label(p.booru)} #${p.id}`, url: p.url },
       kind: file ? kindFromName(file) : p.fileType?.startsWith("video/") ? "video" : "image",
@@ -1568,7 +1566,7 @@ export function BooruPostGrid({
               <button
                 type="button"
                 className="post-cover"
-                title={at >= 0 || (!p.hidden && (PAGE_FILE_BOORUS.has(p.booru) || !!p.fileType)) ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
+                title={at >= 0 || fetchedApart(p) ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
               >
                 {p.libraryId != null && !video ? (
                   // Downloaded: the file itself, from disk.
@@ -1594,7 +1592,7 @@ export function BooruPostGrid({
                     </span>
                   )}
                   {/* rule34.us lists leave the file out (it's read from the post page): not hidden. */}
-                  {!p.fileUrl && (p.hidden || (!PAGE_FILE_BOORUS.has(p.booru) && !p.fileType)) && (
+                  {!p.fileUrl && (!fetchedApart(p)) && (
                     <span className={`badge${p.hidden === "banned" || p.hidden === "deleted" ? " gone" : p.hidden === "pending" ? " pending" : ""}`}>
                       {p.hidden === "banned" ? "Taken down" : p.hidden === "deleted" ? "Deleted" : p.hidden === "pending" ? "Pending" : "Hidden"}
                     </span>

@@ -306,6 +306,13 @@ impl Booru {
         Booru::for_url(url).is_some()
     }
 
+    pub(crate) fn valid_media_url(url: &str) -> bool {
+        url::Url::parse(url).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none()
+                && Self::is_booru_host(u.as_str())
+        })
+    }
+
     /// The booru whose host (or file host) serves this URL.
     pub fn for_url(url: &str) -> Option<Booru> {
         let host = url.split("://").nth(1).and_then(|r| r.split(['/', '?', ':']).next()).unwrap_or("");
@@ -394,6 +401,12 @@ impl Booru {
         self.0.needs_account
     }
 
+    pub(crate) fn valid_post_id(self, id: &str) -> bool {
+        !id.is_empty() && id.bytes().all(|c| {
+            if self.family() == Family::Sankaku { c.is_ascii_alphanumeric() } else { c.is_ascii_digit() }
+        })
+    }
+
     /// The booru post a URL points at, if it's one of these boorus'.
     pub fn from_post_url(url: &str) -> Option<(Booru, String)> {
         let u = url::Url::parse(url).ok()?;
@@ -412,9 +425,7 @@ impl Booru {
             None => u.path().to_string(),
         };
         let id = re.captures(&path)?.get(1)?.as_str().to_string();
-        // Sankaku's ids are letters and digits; the others' are numbers.
-        let ok = if b.family() == Family::Sankaku { char::is_ascii_alphanumeric } else { char::is_ascii_digit };
-        (!id.is_empty() && id.chars().all(|c| ok(&c))).then_some((b, id))
+        b.valid_post_id(&id).then_some((b, id))
     }
 
     /// Booru rating → Hydrus `rating:` tag.
@@ -1156,15 +1167,18 @@ pub(crate) fn idle_for(b: Booru, duration: Duration) -> bool {
 pub(crate) async fn verification_post(
     http: &crate::http::Http, b: Booru, acct: &BooruAccount, id: &str,
 ) -> Result<Option<BooruPost>> {
-    VERIFYING.scope((), async {
-        let post = if fetch_before_download(b) {
-            full_post(http, b, acct, id).await?
-        } else {
-            search_posts(http, b, acct, &format!("id:{id}"), None).await?.0
-                .into_iter().find(|p| p.id == id)
-        };
-        Ok(post.filter(|p| p.id == id))
-    }).await
+    VERIFYING.scope((), post_by_id(http, b, acct, id)).await
+}
+
+/// Resolve an exact post on demand (e.g. a shared cache row without a URL).
+pub(crate) async fn post_by_id(
+    http: &crate::http::Http, b: Booru, acct: &BooruAccount, id: &str,
+) -> Result<Option<BooruPost>> {
+    if !b.valid_post_id(id) {
+        return Ok(None);
+    }
+    Ok(Box::pin(search_posts(http, b, acct, &format!("id:{id}"), None)).await?.0
+        .into_iter().find(|p| p.id == id))
 }
 
 /// Wait for the booru's turn.
@@ -3957,9 +3971,10 @@ impl Core {
                     out.tag_blocked += 1;
                     continue;
                 }
-                // rule34.us lists leave out the file: the download reads it
-                // from the post page.
-                let page = (p.file_url.is_none() && fetch_before_download(p.booru)).then(|| p.url.clone());
+                // Shared metadata and some listings omit the direct file URL.
+                // Queue the canonical post URL; the worker resolves it on demand.
+                let page = (p.file_url.is_none() && p.hidden.is_none() && p.booru.valid_post_id(&p.id))
+                    .then(|| p.booru.post_url(&p.id));
                 let Some(url) = p.file_url.as_deref().filter(|u| u.starts_with("http")).or(page.as_deref()) else {
                     out.no_file += 1;
                     continue;
