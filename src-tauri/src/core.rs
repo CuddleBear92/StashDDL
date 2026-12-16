@@ -6770,7 +6770,9 @@ impl Core {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         self.emit_job("sync", key.clone(), format!("Checking {name}…"), false);
-        let result = network.run(async {
+        // Keep the nested sync and post-detail futures off the IPC stack.
+        // Storing them inline can overflow the Windows worker's stack.
+        let result = network.run(Box::pin(async {
             let new_posts = self.new_posts_of(site, service, creator_id).await?;
             let fresh_name = self.creator_name(site, service, creator_id).await;
             if auto_download {
@@ -6780,7 +6782,7 @@ impl Core {
                     || (self.settings().write_metadata && new_posts.len() <= 25);
                 for p in &new_posts {
                     let post = if (fetch_detail || is_dm_id(&p.id)) && !p.is_detail {
-                        self.post(site, service, creator_id, &p.id)
+                        Box::pin(self.post(site, service, creator_id, &p.id))
                             .await
                             .unwrap_or_else(|_| p.clone())
                     } else {
@@ -6792,7 +6794,7 @@ impl Core {
                 self.mark_handled(&new_posts)?;
             }
             Ok::<(usize, String), Error>((new_posts.len(), fresh_name))
-        }).await.unwrap_or(Err(Error::NetworkPaused));
+        })).await.unwrap_or(Err(Error::NetworkPaused));
         if matches!(&result, Err(Error::NetworkPaused)) {
             self.emit_job("sync", key, format!("{name}: network paused"), true);
             return Err(Error::NetworkPaused);
@@ -7531,6 +7533,17 @@ mod favorites_tests {
     use crate::http::Http;
     use crate::settings::Settings;
     use crate::sites::{Creator, SiteId};
+
+    #[test]
+    fn creator_sync_keeps_the_ipc_future_small() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.path().join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(app.handle().clone(), db, http, Settings::default(), crate::storage::Dirs::for_test(tmp.path()));
+        let future = core.sync_subscription(SiteId::Kemono, "patreon", "example");
+        assert!(std::mem::size_of_val(&future) <= 2048);
+    }
 
     fn creator(id: &str) -> Creator {
         Creator {
