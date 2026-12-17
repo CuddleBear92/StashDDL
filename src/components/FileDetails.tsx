@@ -209,11 +209,13 @@ export function PostFileDetails({
   files,
   thumb,
   onOpen,
+  videoPreviewKey,
 }: {
   post: PostKey;
   files: DetailsFile[];
-  thumb: (f: DetailsFile) => ReactNode;
+  thumb: (f: DetailsFile, i: number) => ReactNode;
   onOpen?: (i: number) => void;
+  videoPreviewKey?: (f: DetailsFile, i: number) => string | undefined;
 }) {
   const q = useFileDetails(post);
   return (
@@ -221,8 +223,8 @@ export function PostFileDetails({
       {q.isError && <div className="err small">{String(q.error)}</div>}
       {files.map((f, i) => (
         <div key={f.file.url} className="fd-file">
-          <button className="fd-thumb" onClick={() => onOpen?.(i)} title="Open in the viewer">
-            {thumb(f)}
+          <button className="fd-thumb" data-post-video={videoPreviewKey?.(f, i)} onClick={() => onOpen?.(i)} title="Open in the viewer">
+            {thumb(f, i)}
             <span className="fd-index">{i + 1}</span>
           </button>
           <FileDetailRows f={f} d={detailsFor(q.data, f)} loading={q.isLoading} />

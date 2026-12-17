@@ -687,12 +687,15 @@ export function PostPage() {
   // instead of as a grid of small thumbnails.
   const featured = wanted.length > 0 && wanted.length <= 3 && wanted.every((g) => g.file.kind === "image" || g.file.kind === "video");
   // Mount raw sources only for visible previews with a slot under the video limit.
-  const previewKey = (g: FileGroup, i: number) =>
-    postVideos && viewing == null && !browsing && !g.skipReason
-      && g.file.kind === "video" && !!previewSrc(g)
-      && ((g.local && !g.local.unreachable) || !thumbFile(g).thumbUrl)
-      ? `${postId}:${i}:${g.file.url}` : undefined;
-  const previewTargets = JSON.stringify(ordered.map(previewKey).filter(Boolean));
+  const previewKey = (g: FileGroup, i: number, details = false) =>
+    postVideos && viewing == null && !browsing && g.file.kind === "video" && !!previewSrc(g)
+      && (details
+        ? !!g.local && !g.local.unreachable && !g.local.hydrusOnly && !thumbFile(g).thumbUrl
+        : !g.skipReason && ((g.local && !g.local.unreachable) || !thumbFile(g).thumbUrl))
+      ? `${details ? "details:" : ""}${postId}:${i}:${g.file.url}` : undefined;
+  const previewTargets = JSON.stringify(ordered.flatMap((g, i) => [
+    previewKey(g, i), showDetails ? previewKey(g, i, true) : undefined,
+  ]).filter(Boolean));
   useEffect(() => {
     const root = previewRoot.current;
     setVisibleVideos([]);
@@ -1277,23 +1280,6 @@ export function PostPage() {
             />
           )}
 
-          {showDetails && ordered.length > 0 && (
-            <PostFileDetails
-              post={{ site, service, creatorId, postId }}
-              files={ordered}
-              onOpen={(i) => openTile(ordered[i], i)}
-              thumb={(g) => (
-                <FileThumb
-                  f={thumbFile(g as FileGroup)}
-                  src={previewSrc(g as FileGroup)}
-                  showVideos={postVideos}
-                  still={g.local && !g.local.unreachable && (g.file.kind !== "video" || g.local.hydrusOnly) ? thumbSrc(g.local.id) : null}
-                  libraryId={g.local && !g.local.unreachable && !g.local.hydrusOnly ? g.local.id : undefined}
-                />
-              )}
-            />
-          )}
-
           {(p.passwords?.length ?? 0) > 0 && (
             <div className="card passwords">
               {p.passwords!.map((pw) => (
@@ -1335,6 +1321,25 @@ export function PostPage() {
             local={local.data ?? []}
           />
           {p.autoTags && <AutoTagRow tags={p.autoTags} files={p.files} />}
+
+          {showDetails && ordered.length > 0 && (
+            <PostFileDetails
+              post={{ site, service, creatorId, postId }}
+              files={ordered}
+              onOpen={(i) => openTile(ordered[i], i)}
+              videoPreviewKey={(g, i) => previewKey(g as FileGroup, i, true)}
+              thumb={(g, i) => (
+                <FileThumb
+                  f={thumbFile(g as FileGroup)}
+                  src={previewSrc(g as FileGroup)}
+                  showVideos={postVideos}
+                  loadVideo={activeVideos.has(previewKey(g as FileGroup, i, true) ?? "")}
+                  still={g.local && !g.local.unreachable && (g.file.kind !== "video" || g.local.hydrusOnly) ? thumbSrc(g.local.id) : null}
+                  libraryId={g.local && !g.local.unreachable && !g.local.hydrusOnly ? g.local.id : undefined}
+                />
+              )}
+            />
+          )}
         </>
       )}
       {p && viewing != null && (
