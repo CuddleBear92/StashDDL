@@ -1,3 +1,4 @@
+import { buildChannelQuery } from "../lib/status";
 import { useEffect, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -44,7 +45,7 @@ export function ChangelogOverlay({
   // Also refresh the latest-version offer in the sidebar.
   const update = useQuery({ queryKey: ["update"], queryFn: api.checkUpdate, staleTime: 0, refetchOnMount: "always", retry: false });
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
-  const channel = useQuery({ queryKey: ["buildChannel"], queryFn: api.buildChannel, staleTime: Infinity });
+  const channel = useQuery(buildChannelQuery);
   const install = useInstallUpdate();
   const pending = usePendingUpdates().length > 0;
   const manual = settings.data?.autoInstallUpdates === false &&

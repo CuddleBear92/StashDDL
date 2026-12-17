@@ -1,4 +1,4 @@
-import { hydrusStatusQuery } from "../lib/status";
+import { hydrusStatusQuery, appVersionQuery, diskUsageQuery, storageInfoQuery } from "../lib/status";
 import { DatabaseLayoutLabel, OptimizeDatabaseButton } from "../components/DatabaseOptimization";
 import { LocalHydrusWhilePaused } from "../components/NetworkPause";
 import { TagRulesPanel } from "../components/TagRulesPanel";
@@ -6,7 +6,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { getVersion } from "@tauri-apps/api/app";
 import { api, type BooruAccount, type BooruKey, type CleanupPlan, type DiskUsage, type HydrusClient, type HydrusStatus, type MoveProgress, type Settings } from "../lib/api";
 import { HydrusDot, STATE_LABEL } from "../components/HydrusLights";
 import { HydrusPicker } from "../components/HydrusPicker";
@@ -171,8 +170,8 @@ export function SettingsPage() {
   const qc = useQueryClient();
   const sites = useSites();
   const saved = useQuery({ queryKey: ["settings"], queryFn: api.settings });
-  const version = useQuery({ queryKey: ["appVersion"], queryFn: getVersion, staleTime: Infinity });
-  const storage = useQuery({ queryKey: ["storageInfo"], queryFn: api.storageInfo });
+  const version = useQuery(appVersionQuery);
+  const storage = useQuery(storageInfoQuery);
   const switchMode = useMutation({
     mutationFn: (portable: boolean) => api.setPortable(portable),
     onError: (e) => notify(String(e), "err"),
@@ -248,7 +247,7 @@ export function SettingsPage() {
     onSuccess: (v) => {
       qc.setQueryData(["settings"], v);
       qc.invalidateQueries(hydrusStatusQuery);
-      qc.invalidateQueries({ queryKey: ["storageInfo"] });
+      qc.invalidateQueries({ queryKey: storageInfoQuery.queryKey });
       qc.invalidateQueries({ queryKey: ["sites"] });
       qc.invalidateQueries({ queryKey: ["booruSites"] });
       // Another update channel: another feed and other builds.
@@ -262,7 +261,7 @@ export function SettingsPage() {
     onError: (e) => notify(String(e), "err"),
   });
   const clear = useMutation({ mutationFn: api.clearCache, onSuccess: () => cache.refetch() });
-  const disk = useQuery({ queryKey: ["diskUsage"], queryFn: () => api.diskUsage(), refetchInterval: 60_000 });
+  const disk = useQuery(diskUsageQuery);
   // `posts`: rearranging into a new folder pattern (counts are posts).
   const [moving, setMoving] = useState<(MoveProgress & { posts?: boolean }) | null>(null);
   useTauriEvent<MoveProgress>("move-progress", (p) => setMoving((m) => (p.finished ? null : { ...p, posts: m?.posts })));
@@ -307,8 +306,8 @@ export function SettingsPage() {
       notify(String(e), "err");
     } finally {
       setMoving(null);
-      qc.invalidateQueries({ queryKey: ["diskUsage"] });
-      qc.invalidateQueries({ queryKey: ["storageInfo"] });
+      qc.invalidateQueries({ queryKey: diskUsageQuery.queryKey });
+      qc.invalidateQueries({ queryKey: storageInfoQuery.queryKey });
     }
   };
 
@@ -349,7 +348,7 @@ export function SettingsPage() {
       return false;
     } finally {
       setMoving(null);
-      qc.invalidateQueries({ queryKey: ["diskUsage"] });
+      qc.invalidateQueries({ queryKey: diskUsageQuery.queryKey });
     }
   };
 

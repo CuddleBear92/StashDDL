@@ -2,7 +2,6 @@ import { NetworkPause } from "../components/NetworkPause";
 import { LoginStatusRing, type LoginStatuses } from "../components/LoginStatus";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getVersion } from "@tauri-apps/api/app";
 import { Link } from "react-router-dom";
 import stashLogo from "../../docs/images/stashddl-logo.svg";
 import stashLogoPng from "../../docs/images/stashddl-logo.png";
@@ -14,7 +13,7 @@ import { StatusJobs } from "../components/StatusPanel";
 import { api, type ActivityJob, type Progress } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
 import { formatBytes } from "../lib/media";
-import { formatRate, useStatusSnapshot } from "../lib/status";
+import { formatRate, useStatusSnapshot, appVersionQuery, buildChannelQuery, diskUsageQuery, storageInfoQuery } from "../lib/status";
 import { useCurrentSite } from "../lib/site";
 
 const ACTIVE_KEY = ["downloads", "home-active"];
@@ -111,10 +110,10 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings }).data;
   const status = useStatusSnapshot(false).data;
   const downloads = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, enabled: false }).data;
-  const disk = useQuery({ queryKey: ["diskUsage"], queryFn: () => api.diskUsage(), refetchInterval: 60_000 }).data;
-  const storage = useQuery({ queryKey: ["storageInfo"], queryFn: api.storageInfo }).data;
-  const version = useQuery({ queryKey: ["appVersion"], queryFn: getVersion, staleTime: Infinity }).data;
-  const channel = useQuery({ queryKey: ["buildChannel"], queryFn: api.buildChannel, staleTime: Infinity }).data;
+  const disk = useQuery(diskUsageQuery).data;
+  const storage = useQuery(storageInfoQuery).data;
+  const version = useQuery(appVersionQuery).data;
+  const channel = useQuery(buildChannelQuery).data;
   const bits = settings?.statusBits ?? false;
   const usage = settings?.statusSystem ? status?.usage : null;
 
