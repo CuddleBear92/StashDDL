@@ -386,9 +386,8 @@ mod tests {
 
     #[test]
     fn skipping_update_backup_cleans_its_files_and_leaves_next_backup_enabled() {
-        let data = std::env::temp_dir().join(format!("stashddl-skip-backup-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&data);
-        std::fs::create_dir_all(&data).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().to_path_buf();
         let db = Db::open(&data.join(crate::storage::DB_FILE)).unwrap();
         db.set_setting("probe", "unchanged").unwrap();
         db.conn().unwrap().execute_batch(
@@ -411,7 +410,6 @@ mod tests {
         }
         assert!(create(&db, &data, "0.2.2", 2, 1, |_| {}).unwrap().is_file());
         assert_eq!(list(&data).len(), 2);
-        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]
@@ -452,9 +450,8 @@ mod tests {
 
     #[test]
     fn backup_rotate_and_restore() {
-        let data = std::env::temp_dir().join(format!("stashddl-backup-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&data);
-        std::fs::create_dir_all(&data).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().to_path_buf();
         let db = Db::open(&data.join(crate::storage::DB_FILE)).unwrap();
         db.set_setting("probe", "one").unwrap();
         let mut seen = Vec::new();
@@ -482,6 +479,5 @@ mod tests {
         assert_eq!(previous.get_setting("probe").unwrap().as_deref(), Some("two"));
         drop(previous);
         assert!(!dir(&data).join(PENDING).exists());
-        let _ = std::fs::remove_dir_all(&data);
     }
 }

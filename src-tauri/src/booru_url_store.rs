@@ -503,15 +503,8 @@ mod tests {
 
     #[test]
     fn compact_copy_round_trips_and_keeps_the_source_and_md5_change_safe() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "stashddl-db-url-test-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&dir).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let source = dir.join("source.db");
         let packed = dir.join("packed.db");
         let legacy = dir.join("legacy.db");
@@ -648,6 +641,5 @@ mod tests {
         drop(legacy_conn);
         drop(compact_db);
         drop(db);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

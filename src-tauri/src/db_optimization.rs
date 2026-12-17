@@ -218,30 +218,24 @@ mod tests {
 
     #[test]
     fn maintenance_keeps_backup_and_preserves_database_values() {
-        let path = std::env::temp_dir().join(format!(
-            "stashddl-maintenance-test-{}-{}",
-            std::process::id(),
-            crate::db::now()
-        ));
-        fs::create_dir(&path).unwrap();
-        let data = Workspace(path);
-        let live = data.0.join(crate::storage::DB_FILE);
+        let data = tempfile::tempdir().unwrap();
+        let live = data.path().join(crate::storage::DB_FILE);
         let db = Db::open(&live).unwrap();
         db.set_setting("fixture", "keep this").unwrap();
         assert!(!optimized(&db.conn().unwrap()).unwrap());
         drop(db);
-        optimize(&data.0, "0.2.999").unwrap();
-        assert_eq!(backup::list(&data.0).len(), 1);
+        optimize(data.path(), "0.2.999").unwrap();
+        assert_eq!(backup::list(data.path()).len(), 1);
         let db = Db::open(&live).unwrap();
         assert_eq!(
             db.get_setting("fixture").unwrap().as_deref(),
             Some("keep this")
         );
         assert!(optimized(&db.conn().unwrap()).unwrap());
-        let backup = backup::list(&data.0).pop().unwrap();
+        let backup = backup::list(data.path()).pop().unwrap();
         drop(db);
-        backup::mark_restore(&data.0, &backup.name).unwrap();
-        backup::apply_pending(&data.0);
+        backup::mark_restore(data.path(), &backup.name).unwrap();
+        backup::apply_pending(data.path());
         let db = Db::open(&live).unwrap();
         assert_eq!(
             db.get_setting("fixture").unwrap().as_deref(),
@@ -252,14 +246,8 @@ mod tests {
 
     #[test]
     fn failed_compaction_does_not_activate_the_candidate() {
-        let path = std::env::temp_dir().join(format!(
-            "stashddl-maintenance-failure-{}-{}",
-            std::process::id(),
-            crate::db::now()
-        ));
-        fs::create_dir(&path).unwrap();
-        let data = Workspace(path);
-        let live = data.0.join(crate::storage::DB_FILE);
+        let data = tempfile::tempdir().unwrap();
+        let live = data.path().join(crate::storage::DB_FILE);
         let db = Db::open(&live).unwrap();
         db.set_setting("fixture", "keep this").unwrap();
         db.conn()
@@ -267,13 +255,13 @@ mod tests {
             .execute_batch("CREATE TABLE cannot_repack (post_key TEXT REFERENCES posts(id));")
             .unwrap();
         drop(db);
-        assert!(optimize(&data.0, "0.2.999").is_err());
+        assert!(optimize(data.path(), "0.2.999").is_err());
         let db = Db::open_for_maintenance(&live).unwrap();
         assert_eq!(
             db.get_setting("fixture").unwrap().as_deref(),
             Some("keep this")
         );
         assert!(!optimized(&db.conn().unwrap()).unwrap());
-        assert_eq!(backup::list(&data.0).len(), 1);
+        assert_eq!(backup::list(data.path()).len(), 1);
     }
 }
