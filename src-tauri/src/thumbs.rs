@@ -39,16 +39,12 @@ fn cache_path(dir: &Path, url: &str) -> PathBuf {
 }
 
 fn sniff(b: &[u8]) -> &'static str {
-    match b {
-        [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
-        [0x89, b'P', b'N', b'G', ..] => "image/png",
-        [b'G', b'I', b'F', ..] => "image/gif",
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+    crate::media::sniff_common_image(b).unwrap_or_else(|| match b {
         [_, _, _, _, b'f', b't', b'y', b'p', b'a', b'v', b'i', b'f', ..] => "image/avif",
         [0, 0, 1, 0, ..] => "image/x-icon",
         _ if b.starts_with(b"<svg") || b.starts_with(b"<?xml") => "image/svg+xml",
         _ => "application/octet-stream",
-    }
+    })
 }
 
 fn respond(status: StatusCode, body: Vec<u8>) -> Response<Vec<u8>> {

@@ -406,17 +406,22 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
     Ok(())
 }
 
+pub(crate) fn sniff_common_image(header: &[u8]) -> Option<&'static str> {
+    match header {
+        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [b'G', b'I', b'F', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
 /// The image type of a Hydrus thumbnail (stored without an extension).
 async fn sniff_image(file: &mut tokio::fs::File) -> &'static str {
     let mut head = [0u8; 12];
     let n = file.read(&mut head).await.unwrap_or(0);
     let _ = file.seek(SeekFrom::Start(0)).await;
-    match &head[..n] {
-        [0x89, b'P', b'N', b'G', ..] => "image/png",
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P'] => "image/webp",
-        [b'G', b'I', b'F', ..] => "image/gif",
-        _ => "image/jpeg",
-    }
+    sniff_common_image(&head[..n]).unwrap_or("image/jpeg")
 }
 
 /// Resolve the filename for a post without a file URL so the viewer can
