@@ -2111,7 +2111,7 @@ export interface DeleteResult {
 export const ref = (siteId: SiteId, service: string, creatorId: string): Ref => ({ siteId, service, creatorId });
 
 /** Flatten infinite-query pages, dropping repeats (feeds shift while paging). */
-export function uniquePages<T>(pages: Page<T>[] | undefined, key: (item: T) => string): T[] {
+export function uniquePages<T>(pages: readonly { items: readonly T[] }[] | undefined, key: (item: T) => string): T[] {
   const seen = new Set<string>();
   const out: T[] = [];
   for (const p of pages ?? []) {

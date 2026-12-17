@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { RevealHeader } from "../components/RevealHeader";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { api, isTextOnly, ref, uniquePages, type FeedCursor, type MergedPost, type Post } from "../lib/api";
+import { api, isTextOnly, ref, uniquePages, type FeedCursor, type Post } from "../lib/api";
 import { useUrlState } from "../lib/urlState";
 import { usePersistent } from "../lib/usePersistent";
 import { useDebounced } from "../lib/useDebounced";
@@ -132,20 +132,10 @@ export function AllPostsPage() {
   const errors = posts.data?.pages[posts.data.pages.length - 1]?.errors ?? [];
   const [hideText, setHideText] = usePersistent("hideTextOnly", false);
   // The same post can come again from a later page (another site's copy).
-  const all = useMemo(() => {
-    const seen = new Set<string>();
-    const out: MergedPost[] = [];
-    for (const page of posts.data?.pages ?? []) {
-      for (const p of page.items) {
-        const k = `${p.service}:${p.id}`;
-        if (!seen.has(k)) {
-          seen.add(k);
-          out.push(p);
-        }
-      }
-    }
-    return out;
-  }, [posts.data]);
+  const all = useMemo(
+    () => uniquePages(posts.data?.pages, (p) => `${p.service}:${p.id}`),
+    [posts.data],
+  );
   const items = hideText ? all.filter((p) => !isTextOnly(p)) : all;
   const dl = useMutation({
     mutationFn: (p: Post) => api.downloadPost(ref(p.site, p.service, p.creatorId), p.id),

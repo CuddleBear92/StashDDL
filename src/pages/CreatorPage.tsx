@@ -4,7 +4,7 @@ import { useUrlState } from "../lib/urlState";
 import { useParams } from "react-router-dom";
 import { CreatorHydrusPicker, CreatorHydrusTags } from "../components/HydrusPicker";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type FeedCursor, type Page, type Post, type PostNav } from "../lib/api";
+import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type FeedCursor, type Post, type PostNav } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
 import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
 import { formatBytes, formatDate, formatRelative } from "../lib/media";
@@ -173,7 +173,7 @@ export function CreatorPage() {
   // Booru downloads: shown as their file and booru post.
   const booruCards = new Map(libItems.filter((lp) => lp.booru).map((lp) => [lp.post.id, lp as typeof lp & { booru: NonNullable<typeof lp.booru> }]));
   const onlineItems: Post[] = merged
-    ? uniquePages(mergedPosts.data?.pages.map((p) => ({ items: p.items as Post[], offset: 0, nextOffset: 0, total: null, hasMore: false }) as Page<Post>), (p) => p.id)
+    ? uniquePages(mergedPosts.data?.pages, (p) => p.id)
     : uniquePages(posts.data?.pages, (p) => p.id);
   // Which sites a listed post is on (merged list): the shown copy first.
   // A post met again on a later page (its dates differ by site) adds its
