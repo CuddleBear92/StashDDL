@@ -1055,6 +1055,17 @@ pub(crate) fn record_states(core: &Core, client_id: &str, states: &[FileState]) 
     Ok(())
 }
 
+/// Refresh known states after importing. The API lookup is best-effort;
+/// if it succeeds, surface errors recording the result locally.
+async fn refresh_import_states(core: &Core, api: &Api, client_id: &str, imported: &[String]) -> Result<()> {
+    if !imported.is_empty() {
+        if let Ok(states) = api.file_states(imported).await {
+            record_states(core, client_id, &states)?;
+        }
+    }
+    Ok(())
+}
+
 /// Archives aren't sent as they are (the media inside is) nor cleaned up.
 pub(crate) fn is_archive(path: &str) -> bool {
     ARCHIVE_EXTS.contains(&ext_of(path).as_str()) || crate::extract::is_archive(Path::new(path))
@@ -2221,11 +2232,7 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
 
     job.detail(format!("{} · Finishing up", c.name));
     // What the new imports are stored as, and where.
-    if !imported.is_empty() {
-        if let Ok(states) = api.file_states(&imported).await {
-            record_states(core, &c.id, &states)?;
-        }
-    }
+    refresh_import_states(core, &api, &c.id, &imported).await?;
     learn_folders(core, &api, c, &hashes).await;
     update_counts(core, &c.id);
     Ok(true)
@@ -2576,11 +2583,7 @@ async fn send_archive(
             }
         }
     }
-    if !imported.is_empty() {
-        if let Ok(states) = api.file_states(&imported).await {
-            record_states(core, &c.id, &states)?;
-        }
-    }
+    refresh_import_states(core, api, &c.id, &imported).await?;
     if !failed.is_empty() {
         return Err(Error::other(format!(
             "{} of its files didn't go in: {}",
@@ -2628,9 +2631,7 @@ async fn send_archive(
             )
             .await?;
             if state == "done" && states.first().map(|k| k.state) != Some("present") {
-                if let Ok(states) = api.file_states(&[sha]).await {
-                    record_states(core, &c.id, &states)?;
-                }
+                refresh_import_states(core, api, &c.id, std::slice::from_ref(&sha)).await?;
             }
             notes.push(format!(
                 "imported as it is for its {}",
