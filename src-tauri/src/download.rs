@@ -1668,11 +1668,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         }
         let total = resp.content_length().map(|l| (l + start) as i64);
         // Data is flowing again, so any earlier error no longer applies.
-        core.db.conn()?.execute(
-            "UPDATE downloads SET total_bytes = COALESCE(?2, total_bytes), done_bytes = ?3, error = NULL WHERE id = ?1",
-            params![job.id, total, start as i64],
-        )?;
-        let _ = core.app.emit("download-status", job.id);
+        record_stream_start(core, job.id, total, start as i64)?;
 
         if hashed != start {
             hasher = Hashes::default();
@@ -1742,15 +1738,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
                     },
                 );
             }
-            if last_save.elapsed() >= Duration::from_secs(3) {
-                last_save = Instant::now();
-                let _ = core.db.conn().map(|c| {
-                    c.execute(
-                        "UPDATE downloads SET done_bytes = ?2 WHERE id = ?1",
-                        params![job.id, done],
-                    )
-                });
-            }
+            save_progress_if_due(core, job.id, done, &mut last_save);
         }
         out.flush().await?;
         drop(out);
@@ -1813,6 +1801,27 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             )));
         }
         tokio::time::sleep(Duration::from_secs(1 + stalls as u64)).await;
+    }
+}
+
+fn record_stream_start(core: &Core, id: i64, total: Option<i64>, done: i64) -> Result<()> {
+    core.db.conn()?.execute(
+        "UPDATE downloads SET total_bytes = COALESCE(?2, total_bytes), done_bytes = ?3, error = NULL WHERE id = ?1",
+        params![id, total, done],
+    )?;
+    emit_status(core, id);
+    Ok(())
+}
+
+fn save_progress_if_due(core: &Core, id: i64, done: i64, last_save: &mut Instant) {
+    if last_save.elapsed() >= Duration::from_secs(3) {
+        *last_save = Instant::now();
+        let _ = core.db.conn().map(|c| {
+            c.execute(
+                "UPDATE downloads SET done_bytes = ?2 WHERE id = ?1",
+                params![id, done],
+            )
+        });
     }
 }
 
@@ -1882,11 +1891,7 @@ async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut cr
     // Retries within this run only reuse verified bytes. Restart after a
     // cancellation/app exit rather than trusting an unauthenticated part.
     let mut out = tokio::fs::File::create(&part).await?;
-    core.db.conn()?.execute(
-        "UPDATE downloads SET total_bytes = ?2, done_bytes = 0, error = NULL WHERE id = ?1",
-        params![job.id, total],
-    )?;
-    let _ = core.app.emit("download-status", job.id);
+    record_stream_start(core, job.id, Some(total), 0)?;
     let (mut done, mut last_done) = (0i64, 0i64);
     let (mut emitted, mut saved) = (Instant::now(), Instant::now());
     for index in 0..file.chunks() {
@@ -1905,12 +1910,7 @@ async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut cr
                 id: job.id, done_bytes: done, total_bytes: Some(total), speed,
             });
         }
-        if saved.elapsed() >= Duration::from_secs(3) {
-            saved = Instant::now();
-            let _ = core.db.conn().map(|c| c.execute(
-                "UPDATE downloads SET done_bytes = ?2 WHERE id = ?1", params![job.id, done],
-            ));
-        }
+        save_progress_if_due(core, job.id, done, &mut saved);
     }
     out.flush().await?;
     drop(out);
@@ -2002,11 +2002,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut
             .size
             .map(|s| s as i64)
             .or_else(|| resp.content_length().map(|l| (l + start) as i64));
-        core.db.conn()?.execute(
-            "UPDATE downloads SET total_bytes = COALESCE(?2, total_bytes), done_bytes = ?3, error = NULL WHERE id = ?1",
-            params![job.id, total, start as i64],
-        )?;
-        let _ = core.app.emit("download-status", job.id);
+        record_stream_start(core, job.id, total, start as i64)?;
         let mut decrypt = src.mega.as_ref().map(|k| k.at(start));
         let mut stream = resp.bytes_stream();
         // A fresh download the same size as a file the post already has
@@ -2104,15 +2100,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut
                     },
                 );
             }
-            if last_save.elapsed() >= Duration::from_secs(3) {
-                last_save = Instant::now();
-                let _ = core.db.conn().map(|c| {
-                    c.execute(
-                        "UPDATE downloads SET done_bytes = ?2 WHERE id = ?1",
-                        params![job.id, done],
-                    )
-                });
-            }
+            save_progress_if_due(core, job.id, done, &mut last_save);
         }
         out.flush().await?;
         drop(out);
