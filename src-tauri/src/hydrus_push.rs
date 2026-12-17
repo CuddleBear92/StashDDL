@@ -23,6 +23,7 @@ use r2d2_sqlite::rusqlite::params;
 use serde_json::Value;
 
 use crate::core::Core;
+use crate::download::sha256_of;
 use crate::error::{Error, Result};
 use crate::hydrus::{Api, FileState, HydrusClient};
 use crate::sites::{Post, SiteId, DM_PREFIX};
@@ -1067,22 +1068,6 @@ fn ext_of(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-pub(crate) fn sha256_file(path: &str) -> std::io::Result<String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let mut f = std::fs::File::open(path)?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(hex::encode(h.finalize()))
-}
-
 /// Hydrus can read StashDDL's files itself when it runs on this computer.
 fn is_local(url: &str) -> bool {
     url::Url::parse(url)
@@ -2109,7 +2094,7 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
             Some(h) => h.to_ascii_lowercase(),
             None => {
                 let dest = row.dest.clone();
-                match tokio::task::spawn_blocking(move || sha256_file(&dest)).await {
+                match tokio::task::spawn_blocking(move || sha256_of(Path::new(&dest))).await {
                     Ok(Ok(h)) => {
                         core.db.conn()?.execute(
                             "UPDATE library_files SET sha256 = ?2 WHERE id = ?1",
@@ -2631,7 +2616,7 @@ async fn send_archive(
                 Some(h) => h.to_ascii_lowercase(),
                 None => {
                     let dest = row.dest.clone();
-                    tokio::task::spawn_blocking(move || sha256_file(&dest))
+                    tokio::task::spawn_blocking(move || sha256_of(Path::new(&dest)))
                         .await
                         .map_err(|e| Error::other(e.to_string()))??
                 }
@@ -3941,7 +3926,7 @@ mod tests {
                             }
                             "/add_files/add_file" => {
                                 let v: Value = serde_json::from_str(&body).unwrap();
-                                let h = sha256_file(v["path"].as_str().unwrap()).unwrap();
+                                let h = sha256_of(Path::new(v["path"].as_str().unwrap())).unwrap();
                                 have.lock().insert(h.clone());
                                 (
                                     200,
@@ -4114,8 +4099,8 @@ mod tests {
         .unwrap();
         drop(conn);
         let had_path = tmp.join("dl/had.bmp").to_string_lossy().into_owned();
-        let had = sha256_file(&had_path).unwrap();
-        let new = sha256_file(&tmp.join("dl/new.bmp").to_string_lossy()).unwrap();
+        let had = sha256_of(Path::new(&had_path)).unwrap();
+        let new = sha256_of(&tmp.join("dl/new.bmp")).unwrap();
         let imported = api.add_file_path(&had_path, &[]).await.unwrap();
         println!("pre-import of had.bmp: {imported:?}");
 
@@ -4344,8 +4329,8 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let had = sha256_file(&tmp.join("dl/had.png").to_string_lossy()).unwrap();
-        let gone = sha256_file(&tmp.join("dl/gone.png").to_string_lossy()).unwrap();
+        let had = sha256_of(&tmp.join("dl/had.png")).unwrap();
+        let gone = sha256_of(&tmp.join("dl/gone.png")).unwrap();
         let fake = fake_hydrus(tmp.join("storage"), vec![had.clone()], vec![gone.clone()]).await;
 
         let c = HydrusClient {

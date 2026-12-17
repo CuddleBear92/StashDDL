@@ -6383,13 +6383,6 @@ impl Core {
         Ok(st)
     }
 
-    pub fn subscription_stats(&self) -> Result<Vec<CreatorStats>> {
-        self.subscriptions()?
-            .iter()
-            .map(|s| self.creator_stats(s.site, &s.service, &s.creator_id))
-            .collect()
-    }
-
     /// Fetch a creator's whole post list into the cache (for complete stats).
     pub fn refresh_creator_posts(
         self: &Arc<Self>,

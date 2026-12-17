@@ -1786,7 +1786,6 @@ export const api = {
   resumeDownload: (id: number) => invoke<void>("resume_download", { id }),
   removeDownload: (id: number, deleteFile = false) => invoke<void>("remove_download", { id, deleteFile }),
   retryFailed: () => invoke<number>("retry_failed_downloads"),
-  clearFinished: () => invoke<number>("clear_finished_downloads"),
   /** Remove list entries. "all" also stops running downloads and deletes their partial files; finished files stay on disk. */
   clearDownloads: (scope: "finished" | "failed" | "all") => invoke<number>("clear_downloads", { scope }),
   setPaused: (paused: boolean) => invoke<Settings>("set_paused", { paused }),
@@ -1890,7 +1889,6 @@ export const api = {
   updateSkipBackup: (attempt: number) => invoke<boolean>("update_skip_backup", { attempt }),
   updateCancel: () => invoke<void>("update_cancel"),
   updateHoldingQueue: () => invoke<boolean>("update_holding_queue"),
-  subscriptionStats: () => invoke<CreatorStats[]>("subscription_stats"),
   creatorStats: (r: Ref, merged = false) => invoke<CreatorStats>("creator_stats", { ...r, merged }),
   refreshCreatorPosts: (r: Ref) => invoke<void>("refresh_creator_posts", r),
   checkSite: (siteId: SiteId) => invoke<SiteCheck>("check_site", { siteId }),

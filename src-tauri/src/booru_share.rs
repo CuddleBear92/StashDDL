@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::boorus::Booru;
 use crate::core::Core;
 use crate::db::now;
+use crate::download::sha256_of as sha256_file;
 use crate::error::{Error, Result};
 
 #[path = "booru_share/cleanup.rs"]
@@ -150,21 +151,6 @@ struct Row {
 
 fn clean(s: &str) -> String {
     s.replace(['\t', '\n', '\r'], " ")
-}
-
-fn sha256_file(path: &Path) -> Result<String> {
-    use sha2::Digest;
-    let mut h = sha2::Sha256::new();
-    let mut f = std::fs::File::open(path)?;
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(hex::encode(h.finalize()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

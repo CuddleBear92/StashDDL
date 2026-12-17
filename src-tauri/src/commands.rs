@@ -1170,11 +1170,6 @@ pub async fn clear_downloads(core: S<'_>, scope: String) -> Result<usize> {
 }
 
 #[tauri::command]
-pub async fn clear_finished_downloads(core: S<'_>) -> Result<usize> {
-    download::clear_finished(&core)
-}
-
-#[tauri::command]
 pub async fn set_paused(core: S<'_>, paused: bool) -> Result<Settings> {
     let mut s = core.settings();
     s.paused = paused;
@@ -1601,15 +1596,6 @@ pub fn update_holding_queue(core: S<'_>) -> bool {
 }
 
 // ---- stats ---------------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn subscription_stats(core: S<'_>) -> Result<Vec<CreatorStats>> {
-    let core = core.inner().clone();
-    // Stats stat() every downloaded file; keep that off the async workers.
-    tauri::async_runtime::spawn_blocking(move || core.subscription_stats())
-        .await
-        .map_err(|e| crate::error::Error::other(e.to_string()))?
-}
 
 #[tauri::command]
 pub async fn creator_stats(

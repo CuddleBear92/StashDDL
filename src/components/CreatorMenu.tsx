@@ -50,7 +50,7 @@ export function CreatorMenuProvider({ children }: { children: React.ReactNode })
 
 /** Invalidate everything that shows follow/blacklist state. */
 export function refreshCreatorState(qc: ReturnType<typeof useQueryClient>) {
-  for (const key of ["followed", "subscriptions", "subscriptionStats", "creators", "feed", "blacklist", "blacklisted"]) {
+  for (const key of ["followed", "subscriptions", "creators", "feed", "blacklist", "blacklisted"]) {
     qc.invalidateQueries({ queryKey: [key] });
   }
 }

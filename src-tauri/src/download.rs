@@ -2151,7 +2151,18 @@ async fn file_starts_with(path: &Path, bytes: &[u8]) -> bool {
 }
 
 pub(crate) fn sha256_of(path: &Path) -> std::io::Result<String> {
-    hashes_of(path).map(|(sha, _)| sha)
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex::encode(h.finalize()))
 }
 
 /// A file's (SHA-256, MD5).
@@ -2643,7 +2654,20 @@ fn clear_where(core: &Core, cond: &str) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::host_of;
+    use super::{host_of, sha256_of};
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn sha256_handles_multiple_reads_and_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        for bytes in [vec![], vec![0xDC; (1 << 20) + 19]] {
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(sha256_of(&path).unwrap(), hex::encode(Sha256::digest(&bytes)));
+        }
+        let error = sha256_of(&dir.path().join("missing")).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn hosts() {
