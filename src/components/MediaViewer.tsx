@@ -207,15 +207,25 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
       if (pdf && pdfMode === "scroll") return;
       if (!isWheel(b, keys["viewer.wheelNav"]) || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
       e.preventDefault();
-      // One file per notch; a touchpad's many small steps add up first.
+      // Pages can turn on every notch; keep the old throttle for whole files.
       const w = wheelState.current;
       const now = Date.now();
-      if (now < w.until) return;
-      w.sum += e.deltaY;
+      const pdfPaging = pdf && pdfPages > 0;
+      const delta = pdfPaging
+        ? e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1)
+        : e.deltaY;
+      const withinPdf = pdfPaging && (delta > 0 ? pdfPage < pdfPages : pdfPage > 1);
+      if (!withinPdf && now < w.until) return;
+      w.sum += delta;
       if (Math.abs(w.sum) < 40) return;
       const down = w.sum > 0;
+      const steps = Math.min(12, Math.max(1, Math.round(Math.abs(w.sum) / 100)));
       w.sum = 0;
       w.until = now + 220;
+      if (pdfPaging && (down ? pdfPage < pdfPages : pdfPage > 1)) {
+        setPdfPage((n) => Math.max(1, Math.min(pdfPages, n + (down ? steps : -steps))));
+        return;
+      }
       if (down) next?.();
       else prev?.();
     };

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 
 /** pdf.js, loaded the first time a PDF is shown (it's large). */
@@ -58,30 +58,29 @@ export function PdfView({
   return mode === "page" ? <OnePage doc={doc} page={page} /> : <AllPages doc={doc} page={page} onPage={onPage} />;
 }
 
-/** Draws a page into the canvas at `width` CSS pixels (sharp on HiDPI). */
-async function draw(doc: PDFDocumentProxy, n: number, canvas: HTMLCanvasElement, fit: (w: number, h: number) => number) {
-  const p = await doc.getPage(n);
-  const base = p.getViewport({ scale: 1 });
-  const scale = fit(base.width, base.height);
-  const dpr = window.devicePixelRatio || 1;
-  const vp = p.getViewport({ scale: scale * dpr });
-  canvas.width = Math.floor(vp.width);
-  canvas.height = Math.floor(vp.height);
-  canvas.style.width = `${Math.floor(vp.width / dpr)}px`;
-  canvas.style.height = `${Math.floor(vp.height / dpr)}px`;
-  const task: RenderTask = p.render({ canvas, viewport: vp });
-  return task;
-}
-
-/** Cancel an active render, or cancel it as soon as it starts after cleanup. */
-function renderPage(doc: PDFDocumentProxy, n: number, canvas: HTMLCanvasElement, fit: (w: number, h: number) => number) {
+/** Cancel a pending page lookup or active canvas render on cleanup. */
+function renderPage(
+  doc: PDFDocumentProxy,
+  n: number,
+  canvas: HTMLCanvasElement,
+  fit: (w: number, h: number) => number,
+  onDone?: () => void,
+) {
   let task: RenderTask | null = null;
   let gone = false;
-  void draw(doc, n, canvas, fit).then((t) => {
-    if (gone) t.cancel();
-    else task = t;
-    return t.promise.catch(() => {});
-  });
+  void doc.getPage(n).then((p) => {
+    if (gone) return;
+    const base = p.getViewport({ scale: 1 });
+    const scale = fit(base.width, base.height);
+    const dpr = window.devicePixelRatio || 1;
+    const vp = p.getViewport({ scale: scale * dpr });
+    canvas.width = Math.floor(vp.width);
+    canvas.height = Math.floor(vp.height);
+    canvas.style.width = `${Math.floor(vp.width / dpr)}px`;
+    canvas.style.height = `${Math.floor(vp.height / dpr)}px`;
+    task = p.render({ canvas, viewport: vp });
+    return task.promise.then(() => { if (!gone) onDone?.(); });
+  }).catch(() => {});
   return () => {
     gone = true;
     task?.cancel();
@@ -101,15 +100,71 @@ function useSize(ref: React.RefObject<HTMLElement | null>) {
   return size;
 }
 
+/** Cache only nearby pages, with a separate limit for large HiDPI canvases. */
+const MAX_PAGE_STILLS = 5;
+const MAX_CACHED_PIXELS = 12_000_000; // ~48 MB of pixel data
+
+function rememberPage(cache: Map<number, HTMLCanvasElement>, n: number, still: HTMLCanvasElement) {
+  const pixels = (c: HTMLCanvasElement) => c.width * c.height;
+  if (pixels(still) > MAX_CACHED_PIXELS) return;
+  cache.delete(n);
+  cache.set(n, still);
+  while (cache.size > MAX_PAGE_STILLS || [...cache.values()].reduce((sum, c) => sum + pixels(c), 0) > MAX_CACHED_PIXELS) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
 function OnePage({ doc, page }: { doc: PDFDocumentProxy; page: number }) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const { w, h } = useSize(box);
+  const dpr = window.devicePixelRatio || 1;
+  const cache = useMemo(() => new Map<number, HTMLCanvasElement>(), [doc, w, h, dpr]);
+  const previous = useRef(page);
   useEffect(() => {
     const c = canvas.current;
     if (!c || !w || !h) return;
-    return renderPage(doc, Math.min(Math.max(1, page), doc.numPages), c, (pw, ph) => Math.min(w / pw, h / ph));
-  }, [doc, page, w, h]);
+    const n = Math.min(Math.max(1, page), doc.numPages);
+    const direction = n >= previous.current ? 1 : -1;
+    previous.current = n;
+    const fit = (pw: number, ph: number) => Math.min(w / pw, h / ph);
+    let cancel = () => {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let gone = false;
+    const neighbors = [n + direction, n - direction].filter((p) => p >= 1 && p <= doc.numPages && !cache.has(p));
+    const preload = () => {
+      const p = neighbors.shift();
+      if (gone || p === undefined) return;
+      const still = document.createElement("canvas");
+      cancel = renderPage(doc, p, still, fit, () => {
+        rememberPage(cache, p, still);
+        preload();
+      });
+    };
+    const show = (still: HTMLCanvasElement) => {
+      // Leave the previous image visible until the requested draw is ready.
+      c.width = still.width;
+      c.height = still.height;
+      c.style.width = still.style.width;
+      c.style.height = still.style.height;
+      c.getContext("2d")?.drawImage(still, 0, 0);
+      rememberPage(cache, n, still);
+      timer = setTimeout(preload, 80);
+    };
+    const ready = cache.get(n);
+    if (ready) show(ready);
+    else {
+      const still = document.createElement("canvas");
+      cancel = renderPage(doc, n, still, fit, () => show(still));
+    }
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+      cancel();
+    };
+  }, [doc, page, w, h, cache]);
   return (
     <div className="pdf-page-box" ref={box}>
       <canvas ref={canvas} className="pdf-page" />
