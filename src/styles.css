@@ -437,6 +437,7 @@ button.status-line:hover { background: var(--bg-3); }
 .status-pop .status-line { padding-inline: 2px; }
 .status-job-full > span:nth-child(2) { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .status-job-full { align-items: baseline; }
+.status-export-progress progress { display: block; width: calc(100% - 12px); height: 8px; margin: 2px 6px 6px; accent-color: var(--accent); }
 .speed-graph { display: block; }
 /* Downloads page: the live speed graph behind the title and speeds, the
    buttons on a plain strip under it. */
@@ -949,12 +950,12 @@ video.kept-version {
 .dialog { width: min(620px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 12px 40px rgba(0,0,0,.5); padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 6px; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .dialog-head h3 { margin: 0; }
-.about-dialog {
+.about-dialog, .optimization-confirm {
   width: min(580px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto;
   padding: 18px 22px; color: var(--text); background: var(--bg-2);
   border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 12px 40px rgba(0,0,0,.5);
 }
-.about-dialog::backdrop { background: rgba(0,0,0,.65); }
+.about-dialog::backdrop, .optimization-confirm::backdrop { background: rgba(0,0,0,.65); }
 .about-dialog h2, .about-dialog h3, .about-dialog p, .about-dialog ul { margin: 0; }
 .about-dialog h3 { font-size: 14px; margin-bottom: 5px; }
 .about-dialog p { margin-top: 8px; }
@@ -1064,6 +1065,8 @@ video.kept-version {
   display: grid; grid-template-columns: clamp(100px, 12vw, 156px) minmax(0, 1fr);
   align-items: center; gap: 4px 10px; padding: 7px 10px; margin: 0;
 }
+.account-group .account-row.account-target { border-color: var(--accent); box-shadow: inset 3px 0 var(--accent); }
+.account-group .account-row.account-target:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .account-name { min-width: 0; overflow-wrap: anywhere; }
 .account-name h2 { margin: 0; font-size: 13px; }
 .account-label { display: flex; align-items: center; gap: 6px; }
@@ -1323,3 +1326,68 @@ video.kept-version {
 .home-build-name b, .home-build-name button { flex: none; }
 .home-build-state { grid-row: 2; }
 .home-build progress { align-self: center; grid-column: 2; grid-row: 1 / span 2; width: 92px; height: 7px; accent-color: var(--accent); }
+
+.sidebar-network-status { display: flex; flex-wrap: wrap; }
+.network-pause-symbol { flex: none; color: var(--accent); }
+.network-pause-symbol.paused { color: var(--warn, #f4b74d); }
+.network-pause-notice { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }
+
+/* Maintenance starts before the regular app or any background workers. */
+.optimization-screen { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+.optimization-screen > .card { width: min(540px, 100%); padding: 24px; }
+.optimization-screen progress { width: 100%; accent-color: var(--accent); }
+
+.optimization-confirm { padding: 22px; }
+.optimization-confirm h2 { margin: 10px 0 8px; font-size: 24px; }
+.optimization-confirm p { margin: 0; line-height: 1.5; }
+.optimization-confirm ul { margin: 14px 0; padding-left: 21px; line-height: 1.6; }
+.optimization-confirm-kicker { color: var(--accent-2); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .075em; }
+.optimization-confirm-note { background: var(--bg-3); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 12px; }
+.optimization-confirm-note p { color: var(--muted); margin: 3px 0 0; }
+.optimization-confirm footer { margin-top: 18px; }
+
+/* Shared Booru cache, Settings → Boorus */
+.booru-archive-review ul { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
+.booru-share-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.booru-share details { margin: 12px 0; }
+.booru-share-table th[scope="row"] { color: var(--text); }
+.booru-share-table :is(th, td):last-child { text-align: center; width: 48px; }
+.booru-share-table input[type="checkbox"] { vertical-align: middle; }
+.booru-share-current { color: var(--ok); white-space: nowrap; font-weight: 600; }
+.booru-share-current span { margin-right: 3px; }
+.booru-share-progress { min-width: 90px; font-variant-numeric: tabular-nums; }
+.booru-share-progress progress { width: 100%; height: 8px; accent-color: var(--accent); }
+
+
+.booru-fill-config {
+  box-sizing: border-box; min-width: 0; margin: 10px 0; padding: 8px 12px 12px;
+  background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px;
+}
+.booru-fill-config legend { padding: 0 5px; color: var(--text); font-weight: 600; }
+.booru-fill-config p { margin: 6px 0; }
+.booru-fill-sites { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 4px 12px; }
+.booru-fill-sites input { flex: none; }
+
+.booru-gap-check { margin: 8px 0 14px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.booru-gap-check summary { cursor: pointer; }
+.booru-gap-check p { margin: 8px 0; }
+.booru-gap-fields { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px 12px; }
+.booru-gap-fields label { display: flex; flex: 1 1 115px; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; }
+.booru-gap-fields label:first-child { flex-basis: 160px; }
+.booru-gap-fields :is(select, input) { width: 100%; }
+.booru-gap-fields .btn { min-height: 33px; }
+.booru-gap-queue { margin: 8px 0 0; padding-inline-start: 22px; }
+
+.booru-gap-dialog {
+  width: min(650px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto;
+  padding: 18px; color: var(--text); background: var(--bg-2);
+  border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 12px 40px rgba(0,0,0,.5);
+}
+.booru-gap-dialog::backdrop { background: rgba(0,0,0,.65); }
+.booru-gap-dialog h2 { margin: 0; }
+.booru-gap-site { display: block; margin-bottom: 4px; }
+.booru-gap-dialog select { max-width: 100%; }
+.booru-gap-table { margin-top: 10px; }
+.booru-gap-table :is(td, th):last-child { text-align: right; }
+.booru-gap-table .btn { display: inline-block; }
+.booru-gap-more { margin-top: 12px; }

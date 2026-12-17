@@ -40,11 +40,42 @@ pub struct UpdateGate {
     pub moving: AtomicBool,
     /// Cache exports and individual cache pages or verification units.
     active_work: AtomicUsize,
+    backup_attempt: parking_lot::Mutex<BackupAttempt>,
 }
 
 pub(crate) struct UpdateWork<'a>(&'a AtomicUsize);
 
+#[derive(Default)]
+struct BackupAttempt {
+    id: u32,
+    skip: Option<Arc<AtomicBool>>,
+}
+
+impl BackupAttempt {
+    fn start(&mut self) -> (u32, Arc<AtomicBool>) {
+        self.id = self.id.wrapping_add(1);
+        let skip = Arc::new(AtomicBool::new(false));
+        self.skip = Some(skip.clone());
+        (self.id, skip)
+    }
+
+    fn request_skip(&self, id: u32) -> bool {
+        if self.id != id {
+            return false;
+        }
+        let Some(skip) = &self.skip else {
+            return false;
+        };
+        skip.store(true, Ordering::SeqCst);
+        true
+    }
+}
+
 impl UpdateGate {
+    pub(crate) fn skip_backup(&self, attempt: u32) -> bool {
+        self.backup_attempt.lock().request_skip(attempt)
+    }
+
     pub(crate) fn begin_work(&self) -> Option<UpdateWork<'_>> {
         if self.draining.load(Ordering::SeqCst) {
             return None;
@@ -141,8 +172,12 @@ fn offered(current: &semver::Version, remote: &semver::Version, testing: bool, t
     remote > current || (!testing && testing_build && remote != current)
 }
 
-fn updater(app: &AppHandle<Rt>, testing: bool) -> Result<tauri_plugin_updater::UpdaterBuilder> {
-    let url = tauri::Url::parse(&feed(testing)).map_err(|e| Error::other(e.to_string()))?;
+fn updater(app: &AppHandle<Rt>, testing: bool, selected: Option<semver::Version>) -> Result<tauri_plugin_updater::UpdaterBuilder> {
+    let endpoint = match &selected {
+        Some(v) => format!("https://github.com/{REPO}/releases/download/v{v}/latest.json"),
+        None => feed(testing),
+    };
+    let url = tauri::Url::parse(&endpoint).map_err(|e| Error::other(e.to_string()))?;
     let testing_build = is_testing_build();
     app.updater_builder()
         .with_proxy_of(app)?
@@ -151,7 +186,10 @@ fn updater(app: &AppHandle<Rt>, testing: bool) -> Result<tauri_plugin_updater::U
         .and_then(|b| b.header("Cache-Control", "no-cache"))
         .and_then(|b| b.header("Pragma", "no-cache"))
         .map_err(|e| Error::other(e.to_string()))
-        .map(|b| b.version_comparator(move |current, remote| offered(&current, &remote.version, testing, testing_build)))
+        .map(|b| b.version_comparator(move |current, remote| match &selected {
+            Some(v) => matches_selected(&current, &remote.version, v),
+            None => offered(&current, &remote.version, testing, testing_build),
+        }))
 }
 
 pub fn release_url(version: &str) -> String {
@@ -169,7 +207,7 @@ fn check_error(e: tauri_plugin_updater::Error) -> Error {
     }
 }
 
-pub async fn check(app: &AppHandle<Rt>, portable: bool, testing: bool) -> Result<UpdateInfo> {
+pub async fn check(app: &AppHandle<Rt>, http: &crate::http::Http, portable: bool, testing: bool) -> Result<UpdateInfo> {
     let current = app.package_info().version.to_string();
     if let Some(ch) = blocked_channel() {
         return Ok(UpdateInfo {
@@ -184,15 +222,14 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool, testing: bool) -> Result
             kind: kind(portable),
         });
     }
-    let update = updater(app, testing)?
+    let mut network = http.network.enter()?;
+    let updater = updater(app, testing, None)?
         .build()
-        .map_err(|e| Error::other(e.to_string()))?
-        .check()
-        .await
-        .map_err(|e| {
-            log::warn!("update check ({}): {e}", if testing { "testing" } else { "stable" });
-            check_error(e)
-        })?;
+        .map_err(|e| Error::other(e.to_string()))?;
+    let update = network.run(updater.check()).await?.map_err(|e| {
+        log::warn!("update check ({}): {e}", if testing { "testing" } else { "stable" });
+        check_error(e)
+    })?;
     log::info!(
         "update check ({}): v{current} running, {}",
         if testing { "testing" } else { "stable" },
@@ -230,19 +267,20 @@ pub async fn check(app: &AppHandle<Rt>, portable: bool, testing: bool) -> Result
 
 /// Download the update, let running downloads finish (without starting new
 /// ones), then install and restart.
-pub async fn install(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
+pub async fn install(app: &AppHandle<Rt>, core: &Arc<Core>, version: Option<&str>) -> Result<()> {
     if let Some(ch) = blocked_channel() {
         return Err(Error::other(format!(
             "This is a test build ({ch}), which doesn't update itself: install a release from GitHub to get back on the normal updates."
         )));
     }
+    let selected = version.map(|v| selected_version(&app.package_info().version, v)).transpose()?;
     let gate = &core.update_gate;
     if gate.busy.swap(true, Ordering::SeqCst) {
         return Err(Error::other("an update is already in progress"));
     }
     gate.force.store(false, Ordering::SeqCst);
     gate.cancel.store(false, Ordering::SeqCst);
-    let result = install_inner(app, core).await;
+    let result = install_inner(app, core, selected).await;
     // Only reached when the install didn't restart the app (error/cancel).
     gate.busy.store(false, Ordering::SeqCst);
     gate.draining.store(false, Ordering::SeqCst);
@@ -251,41 +289,73 @@ pub async fn install(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
     result
 }
 
-async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
+fn matches_selected(current: &semver::Version, remote: &semver::Version, selected: &semver::Version) -> bool {
+    remote == selected && remote > current
+}
+
+fn selected_version(current: &semver::Version, input: &str) -> Result<semver::Version> {
+    let v = semver::Version::parse(input).map_err(|_| Error::other("invalid release version"))?;
+    if !v.pre.is_empty() || !v.build.is_empty() || &v <= current {
+        return Err(Error::other("choose a release newer than the installed version"));
+    }
+    Ok(v)
+}
+
+async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>, selected: Option<semver::Version>) -> Result<()> {
     let portable = core.dirs.portable;
     // Installing while the user is elsewhere (a game, another app): no
     // installer window, and the app comes back hidden in the tray.
     let quiet = !crate::tray::in_use(app);
     let settings = core.settings();
-    let mut builder = updater(app, settings.update_channel == "testing")?;
+    let testing = settings.update_channel == "testing";
+    let mut network = core.http.network.enter()?;
+    if let Some(v) = &selected {
+        if settings.auto_install_updates {
+            return Err(Error::other("turn off automatic installs before choosing a release"));
+        }
+        if !testing {
+            let request = core.http.client()
+                .get(format!("https://api.github.com/repos/{REPO}/releases/tags/v{v}"))
+                .header("User-Agent", "StashDDL-updater");
+            let response = network.run(request.send()).await??.error_for_status()?;
+            let release: serde_json::Value = network.run(response.json()).await??;
+            if release["prerelease"] != false || release["draft"] != false {
+                return Err(Error::other("this release is not on the stable channel"));
+            }
+        }
+    }
+    let pinned = selected.is_some();
+    let mut builder = updater(app, testing, selected)?;
     if quiet
         && cfg!(windows)
         && tauri::utils::platform::bundle_type() == Some(tauri::utils::config::BundleType::Nsis)
     {
         builder = builder.installer_arg("/S");
     }
-    let update = builder
-        .build()
-        .map_err(|e| Error::other(e.to_string()))?
-        .check()
-        .await
+    let updater = builder.build().map_err(|e| Error::other(e.to_string()))?;
+    let update = network.run(updater.check()).await?
         .map_err(check_error)?
-        .ok_or_else(|| Error::other("already up to date"))?;
+        .ok_or_else(|| Error::other(if pinned {
+            "the selected release does not provide a matching update"
+        } else {
+            "already up to date"
+        }))?;
     emit_state(app, "downloading", 0);
     match kind(portable) {
         UpdateKind::Installer => {
             let mut downloaded = 0u64;
             let app2 = app.clone();
-            let bytes = update
+            let bytes = network.run(update
                 .download(
                     move |chunk, total| {
                         downloaded += chunk as u64;
                         let _ = app2.emit("update-progress", UpdateProgress { downloaded, total });
                     },
                     || {},
-                )
-                .await
+                ))
+                .await?
                 .map_err(|e| Error::other(format!("update download failed: {e}")))?;
+            drop(network);
             wait_for_idle(app, core).await?;
             backup_before(app, core).await?;
             emit_state(app, "installing", 0);
@@ -299,7 +369,8 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
             app.restart();
         }
         UpdateKind::Portable => {
-            let bytes = download_portable(app, core, &update.version).await?;
+            let bytes = network.run(download_portable(app, core, &update.version)).await??;
+            drop(network);
             wait_for_idle(app, core).await?;
             backup_before(app, core).await?;
             emit_state(app, "installing", 0);
@@ -322,16 +393,25 @@ struct UpdateState<'a> {
     /// Downloads still running while waiting; the percent done while
     /// backing up.
     active: usize,
+    backup_attempt: Option<u32>,
 }
 
 fn emit_state(app: &AppHandle<Rt>, phase: &str, active: usize) {
-    let _ = app.emit("update-state", UpdateState { phase, active });
+    let _ = app.emit("update-state", UpdateState { phase, active, backup_attempt: None });
+}
+
+fn emit_backup_state(app: &AppHandle<Rt>, attempt: u32, active: u8) {
+    let _ = app.emit("update-state", UpdateState {
+        phase: "backup",
+        active: active as usize,
+        backup_attempt: Some(attempt),
+    });
 }
 
 /// Back up the database (named after the running version) before the
 /// install. Runs while the queue is on hold; uses half the cores when the
 /// user is elsewhere (a game). A failed backup stops the update, unless the
-/// user said "Install now" meanwhile.
+/// user skipped it explicitly or used the existing "Install now" option.
 async fn backup_before(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
     let settings = core.settings();
     if !settings.update_backups {
@@ -340,18 +420,32 @@ async fn backup_before(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
     let version = app.package_info().version.to_string();
     let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
     let threads = if crate::tray::in_use(app) { cores } else { (cores / 2).max(1) };
-    emit_state(app, "backup", 0);
+    let (attempt, skip) = core.update_gate.backup_attempt.lock().start();
+    emit_backup_state(app, attempt, 0);
     let started = std::time::Instant::now();
     let (db, data, app2) = (core.db.clone(), core.dirs.data.clone(), app.clone());
     let keep = settings.update_backups_keep as usize;
+    let skip_worker = skip.clone();
     let made = tokio::task::spawn_blocking(move || {
-        crate::backup::create(&db, &data, &version, keep, threads, |p| emit_state(&app2, "backup", p as usize))
+        crate::backup::create_with_skip(
+            &db,
+            &data,
+            &version,
+            keep,
+            threads,
+            |p| emit_backup_state(&app2, attempt, p),
+            Some(skip_worker),
+        )
     })
-    .await
-    .map_err(|e| Error::other(e.to_string()))?;
-    match made {
+    .await;
+    core.update_gate.backup_attempt.lock().skip = None;
+    match made.map_err(|e| Error::other(e.to_string()))? {
         Ok(path) => {
             log::info!("database backed up to {} in {:.0} s", path.display(), started.elapsed().as_secs_f64());
+            Ok(())
+        }
+        Err(_) if skip.load(Ordering::SeqCst) => {
+            log::info!("database backup skipped for this update");
             Ok(())
         }
         Err(e) if core.update_gate.force.load(Ordering::SeqCst) => {
@@ -684,6 +778,23 @@ mod gate_tests {
     }
 
     #[test]
+    fn backup_skip_only_applies_to_the_active_attempt() {
+        let gate = super::UpdateGate::default();
+        assert!(!gate.skip_backup(0));
+        let (first, first_skip) = gate.backup_attempt.lock().start();
+        assert!(gate.skip_backup(first));
+        assert!(first_skip.load(Ordering::SeqCst));
+        gate.backup_attempt.lock().skip = None;
+        assert!(!gate.skip_backup(first));
+        let (second, second_skip) = gate.backup_attempt.lock().start();
+        assert_ne!(first, second);
+        assert!(!gate.skip_backup(first));
+        assert!(!second_skip.load(Ordering::SeqCst));
+        assert!(!gate.force.load(Ordering::SeqCst));
+        assert!(!gate.cancel.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn update_drain_rejects_new_cache_units_and_counts_finished_units() {
         let gate = super::UpdateGate::default();
         let first = gate.begin_work().unwrap();
@@ -713,7 +824,8 @@ mod gate_tests {
             Settings::default(),
             crate::storage::Dirs::for_test(&tmp),
         ));
-        let paused = crate::relocate::hold_queue(&core).await.unwrap();
+        let held = crate::relocate::hold_queue(&core).await.unwrap();
+        assert!(crate::relocate::hold_queue(&core).await.is_err());
         core.update_gate.force.store(true, Ordering::SeqCst);
         let handle = app.handle().clone();
         let core2 = core.clone();
@@ -721,7 +833,7 @@ mod gate_tests {
         tokio::time::sleep(Duration::from_millis(1600)).await;
         assert!(!wait.is_finished(), "the update didn't wait for the move");
         let start = Instant::now();
-        crate::relocate::release_queue(&core, &paused);
+        drop(held);
         wait.await.unwrap().unwrap();
         assert!(start.elapsed() < Duration::from_secs(3));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -760,9 +872,10 @@ pub struct Release {
     pub notes: String,
     /// A testing build (shown on the testing channel only).
     pub prerelease: bool,
+    pub installable: bool,
 }
 
-static CHANGELOG: std::sync::Mutex<Vec<(u32, i64, Vec<Release>)>> = std::sync::Mutex::new(Vec::new());
+static CHANGELOG: std::sync::Mutex<Vec<((u32, bool), i64, Vec<Release>)>> = std::sync::Mutex::new(Vec::new());
 
 /// Release notes without the commit trailers and the compare link.
 fn tidy_notes(body: &str) -> String {
@@ -780,20 +893,39 @@ fn tidy_notes(body: &str) -> String {
     out.trim().to_string()
 }
 
+fn changelog_asset(assets: &serde_json::Value, portable: bool) -> bool {
+    use tauri::utils::config::BundleType;
+    let suffix = match kind(portable) {
+        UpdateKind::Manual => return false,
+        UpdateKind::Portable => "-portable.exe",
+        UpdateKind::Installer if cfg!(target_os = "macos") => ".app.tar.gz",
+        UpdateKind::Installer if cfg!(target_os = "linux") => ".AppImage",
+        UpdateKind::Installer => match tauri::utils::platform::bundle_type() {
+            Some(BundleType::Msi) => ".msi",
+            _ => "-setup.exe",
+        },
+    };
+    let names: Vec<_> = assets.as_array().into_iter().flatten()
+        .filter_map(|a| a["name"].as_str()).collect();
+    names.contains(&"latest.json") && names.iter().any(|n| {
+        n.ends_with(suffix) && names.contains(&format!("{n}.sig").as_str())
+    })
+}
+
 /// A page (1-based, 50 each) of the releases' notes, newest first, from
 /// GitHub; kept for 2 minutes.
-pub async fn changelog(http: &crate::http::Http, page: u32) -> Result<Vec<Release>> {
+pub async fn changelog(http: &crate::http::Http, page: u32, portable: bool) -> Result<Vec<Release>> {
+    let key = (page, portable);
     let now = crate::db::now();
-    if let Some((_, _, r)) = CHANGELOG.lock().unwrap().iter().find(|(p, at, _)| *p == page && now - at < 120) {
+    if let Some((_, _, r)) = CHANGELOG.lock().unwrap().iter().find(|(p, at, _)| *p == key && now - at < 120) {
         return Ok(r.clone());
     }
-    let resp = http
+    let req = http
         .client()
         .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=50&page={page}"))
         .header("User-Agent", "StashDDL")
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await?;
+        .header("Accept", "application/vnd.github+json");
+    let resp = http.send(req).await?;
     let status = resp.status().as_u16();
     if status == 403 || status == 429 {
         return Err(Error::other("GitHub is limiting requests for now; try again in a while"));
@@ -819,17 +951,31 @@ pub async fn changelog(http: &crate::http::Http, page: u32) -> Result<Vec<Releas
                 published,
                 notes: tidy_notes(r["body"].as_str().unwrap_or("")),
                 prerelease: r["prerelease"] == true,
+                installable: tag.starts_with('v') && changelog_asset(&r["assets"], portable),
             })
         })
         .collect();
     let mut cache = CHANGELOG.lock().unwrap();
-    cache.retain(|(p, _, _)| *p != page);
-    cache.push((page, now, out.clone()));
+    cache.retain(|(p, _, _)| *p != key);
+    cache.push((key, now, out.clone()));
     Ok(out)
 }
 
 #[cfg(test)]
 mod channel_tests {
+    #[test]
+    fn manual_selection_only_accepts_newer_numeric_releases() {
+        let current = semver::Version::parse("0.2.356").unwrap();
+        assert_eq!(super::selected_version(&current, "0.2.357").unwrap().to_string(), "0.2.357");
+        let picked = super::selected_version(&current, "0.2.357").unwrap();
+        let latest = semver::Version::parse("0.2.359").unwrap();
+        assert!(super::matches_selected(&current, &picked, &picked));
+        assert!(!super::matches_selected(&current, &latest, &picked));
+        for rejected in ["0.2.356", "0.2.355", "../../testing", "0.2.357-beta", "0.2.357+other"] {
+            assert!(super::selected_version(&current, rejected).is_err());
+        }
+    }
+
     #[test]
     fn what_each_channel_offers() {
         let v = |s: &str| semver::Version::parse(s).unwrap();

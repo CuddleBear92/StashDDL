@@ -333,6 +333,12 @@ pub async fn extract_file(
     delete: Option<bool>,
 ) -> Result<crate::extract::Outcome> {
     let dest = crate::media::dest_for_id(core, id).ok_or(crate::error::Error::NotFound)?;
+    let name = std::path::Path::new(&dest)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let job = crate::activity::start("extract", "Extracting archive");
+    job.detail(format!("{name} · Preparing"));
     let mut passwords: Vec<String> = password
         .into_iter()
         .map(|p| p.trim().to_string())
@@ -357,12 +363,7 @@ pub async fn extract_file(
             passwords.push(p);
         }
     }
-    let name = std::path::Path::new(&dest)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let key = format!("extract:{id}");
-    core.emit_job("extract", key.clone(), format!("Extracting {name}…"), false);
+    job.detail(format!("{name} · Unpacking and indexing"));
     let path = std::path::PathBuf::from(&dest);
     let core2 = core.clone();
     let tries = passwords.clone();
@@ -454,7 +455,8 @@ pub async fn extract_file(
         Ok(crate::extract::Outcome::NeedsPassword { .. }) => format!("{name} needs a password"),
         Err(e) => format!("Couldn't extract {name}: {e}"),
     };
-    core.emit_job("extract", key, msg, true);
+    drop(job);
+    core.emit_job("extract", format!("extract:{id}"), msg, true);
     // A new extraction: Hydrus looks at the archive again.
     if matches!(result, Ok(crate::extract::Outcome::Done { .. })) {
         crate::hydrus_push::archive_changed(core, id);

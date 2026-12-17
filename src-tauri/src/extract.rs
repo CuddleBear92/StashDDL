@@ -64,7 +64,7 @@ fn first_volume(path: &Path) -> PathBuf {
     let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
         return path.to_path_buf();
     };
-    let lower = name.to_lowercase();
+    let lower = name.to_ascii_lowercase();
     let dir = path.parent().unwrap_or(Path::new("."));
     if let Some(i) = lower.rfind(".part") {
         let digits: String = lower[i + 5..]
@@ -102,11 +102,11 @@ fn dest_for(archive: &Path, unique: bool) -> PathBuf {
         .unwrap_or_default();
     let mut stem = name.as_str();
     for suffix in [".zip", ".7z", ".rar"] {
-        if stem.to_lowercase().ends_with(suffix) {
+        if stem.to_ascii_lowercase().ends_with(suffix) {
             stem = &stem[..stem.len() - suffix.len()];
         }
     }
-    let lower = stem.to_lowercase();
+    let lower = stem.to_ascii_lowercase();
     if let Some(i) = lower.rfind(".part") {
         if lower[i + 5..].chars().all(|c| c.is_ascii_digit()) && lower.len() > i + 5 {
             stem = &stem[..i];
@@ -375,6 +375,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn detects_rar_parts_after_case_expanding_unicode() {
+        let d = tmpdir("unicode-rar");
+        let first = d.join("İlk.part1.rar");
+        std::fs::write(&first, []).unwrap();
+        let second = d.join("İlk.part2.rar");
+        assert_eq!(first_volume(&second), first);
+        assert_eq!(dest_for(&second, false), d.join("İlk"));
     }
 
     fn make_zip(path: &Path, password: Option<&str>) {

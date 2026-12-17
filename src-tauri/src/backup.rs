@@ -12,6 +12,8 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use serde::Serialize;
 
@@ -38,6 +40,7 @@ pub struct Backup {
     /// Unix seconds.
     pub created: i64,
     pub size: u64,
+    pub optimized: Option<bool>,
 }
 
 /// "stashddl-v0.2.512-2026-12-11_1830.7z" → "0.2.512".
@@ -62,7 +65,12 @@ pub fn list(data: &Path) -> Vec<Backup> {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            Some(Backup { name, version, created, size: meta.len() })
+            let optimized = match name.strip_suffix(EXT) {
+                Some(stem) if stem.ends_with("-layout-packed") => Some(true),
+                Some(stem) if stem.ends_with("-layout-original") => Some(false),
+                _ => None,
+            };
+            Some(Backup { name, version, created, size: meta.len(), optimized })
         })
         .collect();
     out.sort_by(|a, b| b.created.cmp(&a.created).then(b.name.cmp(&a.name)));
@@ -74,10 +82,14 @@ struct Counting<R, F> {
     inner: R,
     read: u64,
     on_read: F,
+    skip: Option<Arc<AtomicBool>>,
 }
 
 impl<R: Read, F: FnMut(u64)> Read for Counting<R, F> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if skipping(self.skip.as_deref()) {
+            return Err(std::io::Error::other("database backup skipped"));
+        }
         let n = self.inner.read(buf)?;
         self.read += n as u64;
         (self.on_read)(self.read);
@@ -94,12 +106,30 @@ pub fn create(
     version: &str,
     keep: usize,
     threads: u32,
+    progress: impl FnMut(u8),
+) -> Result<PathBuf> {
+    create_with_skip(db, data, version, keep, threads, progress, None)
+}
+
+fn skipping(skip: Option<&AtomicBool>) -> bool {
+    skip.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
+
+pub(crate) fn create_with_skip(
+    db: &Db,
+    data: &Path,
+    version: &str,
+    keep: usize,
+    threads: u32,
     mut progress: impl FnMut(u8),
+    skip: Option<Arc<AtomicBool>>,
 ) -> Result<PathBuf> {
     let dir = dir(data);
     std::fs::create_dir_all(&dir)?;
-    let snapshot = dir.join(".snapshot.db");
-    let _ = std::fs::remove_file(&snapshot);
+    // A manual backup can run at the same time; clean up only our own files.
+    static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
+    let temp = format!("{}-{}", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed));
+    let snapshot = dir.join(format!(".snapshot-{temp}.db"));
     let db_size = std::fs::metadata(data.join(crate::storage::DB_FILE)).map(|m| m.len()).unwrap_or(0)
         + std::fs::metadata(data.join(format!("{}-wal", crate::storage::DB_FILE))).map(|m| m.len()).unwrap_or(0);
     // Room for the copy and the packed file (about a fifth of it).
@@ -118,9 +148,18 @@ pub fn create(
     let copy = {
         let db = db.clone();
         let snapshot = snapshot.clone();
+        let skip = skip.clone();
         std::thread::spawn(move || -> Result<()> {
-            let conn = db.conn()?;
-            conn.execute("VACUUM INTO ?1", [snapshot.to_string_lossy().as_ref()])?;
+            let mut conn = db.conn()?;
+            if let Some(flag) = skip {
+                conn.progress_handler(1_000, Some(move || skipping(Some(&flag))))?;
+                let copied = conn.execute("VACUUM INTO ?1", [snapshot.to_string_lossy().as_ref()]);
+                // The connection is pooled; do not leave this callback on it.
+                conn.progress_handler(0, None::<fn() -> bool>)?;
+                copied?;
+            } else {
+                conn.execute("VACUUM INTO ?1", [snapshot.to_string_lossy().as_ref()])?;
+            }
             Ok(())
         })
     };
@@ -143,10 +182,25 @@ pub fn create(
     progress(40);
 
     // 2. Pack it (40–100 %).
-    let stamp = chrono::Local::now().format("%Y-%m-%d_%H%M");
-    let name = format!("{PREFIX}{version}-{stamp}{EXT}");
-    let part = dir.join(format!("{name}.part"));
+    let stamp = chrono::Local::now().format("%Y-%m-%d_%H%M%S-%f");
+    // Label the completed snapshot, not the currently open database. The
+    // suffix lets the list show the layout without unpacking any archives.
+    let layout = rusqlite::Connection::open_with_flags(
+        &snapshot, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()
+    .and_then(|conn| crate::db_optimization::optimized(&conn).ok());
+    let label = match layout {
+        Some(true) => "-layout-packed",
+        Some(false) => "-layout-original",
+        None => "",
+    };
+    let name = format!("{PREFIX}{version}-{stamp}-{temp}{label}{EXT}");
+    let part = dir.join(format!("{name}.{temp}.part"));
     let packed = (|| -> Result<()> {
+        if skipping(skip.as_deref()) {
+            return Err(Error::other("database backup skipped"));
+        }
         use sevenz_rust2::encoder_options::Lzma2Options;
         use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration};
         let total = std::fs::metadata(&snapshot)?.len().max(1);
@@ -160,6 +214,7 @@ pub fn create(
         let reader = Counting {
             inner: std::fs::File::open(&snapshot)?,
             read: 0,
+            skip: skip.clone(),
             on_read: |n: u64| {
                 let p = 40 + ((n.min(total) * 60) / total) as u8;
                 if p != last {
@@ -171,6 +226,9 @@ pub fn create(
         w.push_archive_entry(ArchiveEntry::from_path(&snapshot, ENTRY.to_string()), Some(reader))
             .map_err(|e| Error::other(e.to_string()))?;
         w.finish().map_err(|e| Error::other(e.to_string()))?;
+        if skipping(skip.as_deref()) {
+            return Err(Error::other("database backup skipped"));
+        }
         Ok(())
     })();
     let _ = std::fs::remove_file(&snapshot);
@@ -179,7 +237,10 @@ pub fn create(
         return Err(Error::other(format!("database backup failed: {e}")));
     }
     let path = dir.join(&name);
-    std::fs::rename(&part, &path)?;
+    if let Err(e) = std::fs::rename(&part, &path) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e.into());
+    }
     progress(100);
     rotate(data, keep);
     Ok(path)
@@ -191,6 +252,50 @@ fn rotate(data: &Path, keep: usize) {
         match std::fs::remove_file(dir(data).join(&b.name)) {
             Ok(()) => log::info!("removed old database backup {}", b.name),
             Err(e) => log::warn!("couldn't remove old database backup {}: {e}", b.name),
+        }
+    }
+}
+
+fn scratch_pid(name: &str) -> Option<u32> {
+    let stamp = if let Some(snapshot) = name.strip_prefix(".snapshot-") {
+        snapshot.strip_suffix(".db")?
+    } else {
+        let (archive, stamp) = name.strip_prefix(PREFIX)?.strip_suffix(".part")?.rsplit_once(".7z.")?;
+        if archive.is_empty() {
+            return None;
+        }
+        stamp
+    };
+    let (pid, nonce) = stamp.split_once('-')?;
+    nonce.parse::<usize>().ok()?;
+    pid.parse::<u32>().ok().filter(|pid| *pid != 0)
+}
+
+/// Only recognize our exact scratch names and require evidence that the
+/// owning process is no longer running. A reused PID is left alone.
+pub(crate) fn clean_abandoned(data: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir(data)) else { return };
+    let scratch: Vec<_> = entries.flatten().filter_map(|entry| {
+        let pid = scratch_pid(entry.file_name().to_str()?)?;
+        (pid != std::process::id() && entry.file_type().ok()?.is_file())
+            .then_some((entry.path(), sysinfo::Pid::from_u32(pid)))
+    }).collect();
+    if scratch.is_empty() {
+        return;
+    }
+    let mut processes = sysinfo::System::new();
+    processes.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing(),
+    );
+    // If process enumeration is unavailable, do not clean anything.
+    if processes.process(sysinfo::Pid::from_u32(std::process::id())).is_none() {
+        return;
+    }
+    for (path, pid) in scratch {
+        if processes.process(pid).is_none() {
+            if let Err(e) = std::fs::remove_file(&path) {
+                log::warn!("could not remove abandoned backup scratch file: {e}");
+            }
         }
     }
 }
@@ -219,33 +324,131 @@ pub fn apply_pending(data: &Path) {
     }
 }
 
+/// Never replace the open database or delete its SQLite sidecars.
 fn restore(data: &Path, name: &str) -> Result<()> {
+    if version_of(name).is_none() || name.contains(['/', '\\']) {
+        return Err(Error::other("invalid backup name"));
+    }
     let archive = dir(data).join(name);
-    let tmp = dir(data).join(".restore");
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp)?;
-    sevenz_rust2::decompress_file(&archive, &tmp).map_err(|e| Error::other(e.to_string()))?;
-    let restored = tmp.join(ENTRY);
+    let tmp = tempfile::Builder::new().prefix(".restore-").tempdir_in(data)?;
+    sevenz_rust2::decompress_file(&archive, tmp.path()).map_err(|e| Error::other(e.to_string()))?;
+    let restored = tmp.path().join(ENTRY);
     if !restored.is_file() {
         return Err(Error::other("the backup holds no database"));
     }
+    {
+        let conn = rusqlite::Connection::open_with_flags(
+            &restored, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        crate::db::add_functions(&conn)?;
+        let readout: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        conn.prepare("SELECT key, value FROM settings LIMIT 1")?;
+        if readout != "ok" {
+            return Err(Error::other("the backup database did not pass verification"));
+        }
+    }
     let db = data.join(crate::storage::DB_FILE);
     let before = data.join(format!("{}.before-restore", crate::storage::DB_FILE));
-    let _ = std::fs::remove_file(&before);
-    if db.exists() {
-        std::fs::rename(&db, &before)?;
+    if db.try_exists()? {
+        let old = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        crate::db::add_functions(&old)?;
+        old.busy_timeout(std::time::Duration::from_secs(5))?;
+        let (busy, log, copied): (i64, i64, i64) = old.query_row(
+            "PRAGMA wal_checkpoint(TRUNCATE)", [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if busy != 0 || log != copied {
+            return Err(Error::other("database is still in use"));
+        }
+        drop(old);
+        // A last closed SQLite connection normally removes both sidecars.
+        // Never replace while an active writer or non-empty WAL remains.
+        for ext in ["-wal", "-shm"] {
+            if data.join(format!("{}{ext}", crate::storage::DB_FILE)).try_exists()? {
+                return Err(Error::other(format!("database sidecar {ext} is still in use")));
+            }
+        }
+        let saved = tmp.path().join("previous.db");
+        std::fs::copy(&db, &saved)?;
+        std::fs::File::options().write(true).open(&saved)?.sync_all()?;
+        std::fs::rename(&saved, &before)?;
     }
-    for ext in ["-wal", "-shm"] {
-        let _ = std::fs::remove_file(data.join(format!("{}{ext}", crate::storage::DB_FILE)));
-    }
+    // A failure to publish, including a Windows sharing violation, leaves
+    // the existing database at its original path.
+    std::fs::File::options().write(true).open(&restored)?.sync_all()?;
     std::fs::rename(&restored, &db)?;
-    let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipping_update_backup_cleans_its_files_and_leaves_next_backup_enabled() {
+        let data = std::env::temp_dir().join(format!("stashddl-skip-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        let db = Db::open(&data.join(crate::storage::DB_FILE)).unwrap();
+        db.set_setting("probe", "unchanged").unwrap();
+        db.conn().unwrap().execute_batch(
+            "CREATE TABLE sample (data BLOB);
+             INSERT INTO sample VALUES (randomblob(1048576));",
+        ).unwrap();
+        let old = create(&db, &data, "0.2.1", 2, 1, |_| {}).unwrap();
+        for threshold in [0, 41] {
+            let skip = Arc::new(AtomicBool::new(false));
+            let result = create_with_skip(&db, &data, "0.2.2", 2, 1, |progress| {
+                if progress >= threshold {
+                    skip.store(true, Ordering::SeqCst);
+                }
+            }, Some(skip.clone()));
+            assert!(skip.load(Ordering::SeqCst));
+            assert!(result.is_err());
+            assert_eq!(std::fs::read_dir(dir(&data)).unwrap().count(), 1);
+            assert!(old.is_file());
+            assert_eq!(db.get_setting("probe").unwrap().as_deref(), Some("unchanged"));
+        }
+        assert!(create(&db, &data, "0.2.2", 2, 1, |_| {}).unwrap().is_file());
+        assert_eq!(list(&data).len(), 2);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn cleans_only_recognized_scratch_from_dead_processes() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = dir(data.path());
+        std::fs::create_dir(&dir).unwrap();
+        let stale = [".snapshot-999999999-0.db", "stashddl-v0.2.1.7z.999999999-0.part"];
+        let current = format!(".snapshot-{}-0.db", std::process::id());
+        for name in stale.into_iter().chain([current.as_str(), "unrelated.part", "stashddl-v0.2.1.7z"]) {
+            std::fs::write(dir.join(name), "test").unwrap();
+        }
+        clean_abandoned(data.path());
+        assert!(stale.iter().all(|name| !dir.join(name).exists()));
+        assert!(dir.join(current).is_file());
+        assert!(dir.join("unrelated.part").is_file());
+        assert!(dir.join("stashddl-v0.2.1.7z").is_file());
+    }
+
+    #[test]
+    fn backup_labels_snapshot_layout_and_leaves_old_archives_unknown() {
+        let data = tempfile::tempdir().unwrap();
+        let db = Db::open(&data.path().join(crate::storage::DB_FILE)).unwrap();
+        let original = create(&db, data.path(), "0.2.1", 4, 1, |_| {}).unwrap();
+        let compact = data.path().join("compact.db");
+        crate::booru_url_store::export_copy(&db, &compact, false).unwrap();
+        let compact = Db::open(&compact).unwrap();
+        let packed = create(&compact, data.path(), "0.2.1", 4, 1, |_| {}).unwrap();
+        std::fs::write(dir(data.path()).join("stashddl-v0.2.1-old.7z"), "").unwrap();
+        let listed = list(data.path());
+        let layout = |path: &Path| listed.iter()
+            .find(|b| path.file_name().unwrap() == std::ffi::OsStr::new(&b.name))
+            .unwrap().optimized;
+        assert_eq!(layout(&original), Some(false));
+        assert_eq!(layout(&packed), Some(true));
+        assert_eq!(layout(Path::new("stashddl-v0.2.1-old.7z")), None);
+    }
 
     #[test]
     fn backup_rotate_and_restore() {
@@ -271,12 +474,13 @@ mod tests {
 
         db.set_setting("probe", "two").unwrap();
         let name = list(&data)[0].name.clone();
-        mark_restore(&data, &name).unwrap();
         drop(db);
-        apply_pending(&data);
+        restore(&data, &name).unwrap();
         let db = Db::open(&data.join(crate::storage::DB_FILE)).unwrap();
         assert_eq!(db.get_setting("probe").unwrap().as_deref(), Some("one"));
-        assert!(data.join(format!("{}.before-restore", crate::storage::DB_FILE)).exists());
+        let previous = Db::open(&data.join(format!("{}.before-restore", crate::storage::DB_FILE))).unwrap();
+        assert_eq!(previous.get_setting("probe").unwrap().as_deref(), Some("two"));
+        drop(previous);
         assert!(!dir(&data).join(PENDING).exists());
         let _ = std::fs::remove_dir_all(&data);
     }

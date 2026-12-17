@@ -172,6 +172,9 @@ const QUIET_FOR: Duration = Duration::from_secs(12);
 /// in a game). If the check doesn't pass by itself, it stays hidden: the
 /// app shows a notice, and the booru waits until the user opens it.
 pub fn open(app: &tauri::AppHandle<Rt>, b: Booru, quiet: bool) -> Result<()> {
+    if app.state::<Arc<crate::core::Core>>().http.network.is_paused() {
+        return Err(Error::NetworkPaused);
+    }
     // Opened by the user: inside the main window.
     if !quiet {
         return open_overlay(app, b);
@@ -193,7 +196,9 @@ pub fn open(app: &tauri::AppHandle<Rt>, b: Booru, quiet: bool) -> Result<()> {
     // A test request is running (pages can finish loading in a row).
     let probing = Arc::new(AtomicBool::new(false));
     let (app2, url2, fin2) = (app.clone(), url.clone(), finished.clone());
+    let network = app.state::<Arc<crate::core::Core>>().http.network.clone();
     let w = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.clone()))
+        .on_navigation(move |_| !network.is_paused())
         .title(format!("{} — pass the browser check; this window closes when it's done", b.def().label))
         .inner_size(1000.0, 760.0)
         .visible(!quiet)
@@ -310,7 +315,9 @@ fn open_overlay(app: &tauri::AppHandle<Rt>, b: Booru) -> Result<()> {
     let finished = Arc::new(AtomicBool::new(false));
     let probing = Arc::new(AtomicBool::new(false));
     let (app2, url2, fin2) = (app.clone(), url.clone(), finished.clone());
+    let network = app.state::<Arc<crate::core::Core>>().http.network.clone();
     let builder = tauri::webview::WebviewBuilder::new(OVERLAY_LABEL, WebviewUrl::External(url))
+        .on_navigation(move |_| !network.is_paused())
         .user_agent(&window_user_agent())
         .on_page_load(move |view, payload| {
             if payload.event() != PageLoadEvent::Finished || fin2.load(Ordering::SeqCst) || probing.swap(true, Ordering::SeqCst) {
@@ -364,6 +371,28 @@ pub fn close_overlay(app: &tauri::AppHandle<Rt>, wait: bool) {
     }
 }
 
+/// Close remote browser views before the paused indicator is final.
+pub(crate) fn close_for_network_pause(app: &tauri::AppHandle<Rt>) -> Result<()> {
+    if let Some((_, finished)) = OVERLAY.lock().take() {
+        finished.store(true, Ordering::SeqCst);
+    }
+    let mut error = None;
+    if let Some(view) = app.get_webview(OVERLAY_LABEL) {
+        if let Err(e) = view.close() {
+            error = Some(e);
+        }
+    }
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("booru-check-") {
+            if let Err(e) = window.destroy() {
+                error = Some(e);
+            }
+        }
+    }
+    let _ = app.emit("booru-check-overlay-closed", ());
+    error.map_or(Ok(()), |e| Err(Error::other(e.to_string())))
+}
+
 /// The window's cookies for the booru, as a Cookie header.
 fn cookie_header(win: &impl CheckView, url: &tauri::Url) -> Option<String> {
     match win.cookies(url) {
@@ -386,16 +415,14 @@ async fn passes(app: &tauri::AppHandle<Rt>, b: Booru, cookies: &str) -> bool {
         crate::boorus::Family::Danbooru => format!("https://{}/posts.json?limit=1", b.host()),
         _ => format!("https://{}/", b.host()),
     };
-    let Ok(res) = core
+    let req = core
         .http
         .client()
         .get(&url)
         .header(reqwest::header::USER_AGENT, window_user_agent())
         .header(reqwest::header::COOKIE, cookies)
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-    else {
+        .timeout(Duration::from_secs(20));
+    let Ok(res) = core.http.send(req).await else {
         return false;
     };
     let status = res.status().as_u16();

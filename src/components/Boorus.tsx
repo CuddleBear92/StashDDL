@@ -4,7 +4,7 @@ import { ShareCard } from "./ShareDrag";
 import type React from "react";
 import { BooruError } from "./BooruError";
 import { TagInput } from "./TagInput";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { type InfiniteData, type UseInfiniteQueryResult, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -39,6 +39,8 @@ import { usePersistent } from "../lib/usePersistent";
 import { postCreator, useTagCreators } from "../lib/tagCreators";
 import { BooruOrgDialog } from "./BooruOrgDialog";
 import { BooruShare } from "./BooruShare";
+import { BooruGapCheck } from "./BooruGapCheck";
+import { BooruGapRanges } from "./BooruGapRanges";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 
 export { booruIcon };
@@ -70,7 +72,11 @@ const NO_ACCOUNT: BooruAccount = { enabled: false, user: "", apiKey: "" };
 type SetSetting = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 
 /** Settings → Boorus. */
-export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
+export function BoorusCard({ s, set, openBooruAccount }: {
+  s: Settings;
+  set: SetSetting;
+  openBooruAccount: (site: BooruKey) => void;
+}) {
   const qc = useQueryClient();
   const b = s.boorus;
   const { sites: raw, label } = useBoorus();
@@ -82,6 +88,15 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
   const boards = new Set((b.booruOrg ?? []).map((n) => `borg-${n}`));
   const sites = [...raw].filter((x) => !x.group || boards.has(x.key)).sort((x, y) => rank(x.key) - rank(y.key));
   const [borgOpen, setBorgOpen] = useState(false);
+  const [fillConfigOpen, setFillConfigOpen] = useState(false);
+  const fillConfigId = useId();
+  const fillSites = sites.filter((x) => {
+    const a = b.sites[x.key];
+    return a?.enabled && (!x.needsAccount || (!x.noAccount && !!a.user && !!a.apiKey));
+  });
+  const allFillSites = b.cacheFillSites == null;
+  const chosenFillSites = new Set(b.cacheFillSites ?? []);
+  const chosenFillCount = fillSites.filter((x) => chosenFillSites.has(x.key)).length;
   // Rows whose own tag blacklist is open.
   const [tagsOpen, setTagsOpen] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -154,22 +169,6 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
           Files Hydrus already has booru links for are skipped; "Look up on boorus" on a post page asks for just that post.
         </p>
         <label className="check">
-          <input type="checkbox" checked={!!b.cacheFill} onChange={(e) => setB({ cacheFill: e.target.checked })} />
-          Fill the booru cache in the background
-        </label>
-        <p className="small muted">
-          Pages through My creators' booru searches, then each booru's whole gallery, one page per booru every 10–15
-          seconds while it has no downloads running, and keeps every post's MD5, file link and tags. Downloads can then take
-          a file from whichever booru has it. Searches listed to the end are checked for new posts once a week.
-          {fill.data && fill.data.pages > 0 && (
-            <>
-              {" "}
-              So far: {fill.data.pages.toLocaleString()} pages, {fill.data.done} of {fill.data.searches} searches listed to
-              the end, {fill.data.posts.toLocaleString()} posts cached.
-            </>
-          )}
-        </p>
-        <label className="check">
           <input type="checkbox" checked={!!b.verifyMismatches} onChange={(e) => setB({ verifyMismatches: e.target.checked })} />
           Find exact copies of booru hash mismatches while idle
         </label>
@@ -177,7 +176,6 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
           Checks one known post at a time, at least five minutes apart. Only a copy matching the listed MD5 is kept.
           The existing file is never replaced. Files over 512 MiB are skipped.
         </p>
-        <BooruShare />
         <label className="check" title="Uses the Hydrus client and tag service set under Hydrus Network">
           <input type="checkbox" checked={b.sendToHydrus} onChange={(e) => setB({ sendToHydrus: e.target.checked })} />
           Send the booru posts' links and tags to Hydrus
@@ -199,6 +197,83 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
             Ask again about files not found
           </button>
         </div>
+      </section>
+      <section className="card">
+        <h2>Booru cache</h2>
+        <div className="row gap wrap">
+          <label className="check">
+            <input type="checkbox" checked={!!b.cacheFill} onChange={(e) => setB({ cacheFill: e.target.checked })} />
+            Fill the booru cache in the background
+          </label>
+          <button
+            type="button"
+            className="btn small"
+            aria-label="Configure background booru cache"
+            aria-expanded={fillConfigOpen}
+            aria-controls={fillConfigId}
+            onClick={() => setFillConfigOpen((v) => !v)}
+          >
+            Configure…
+          </button>
+          <span className="small muted">
+            {allFillSites ? "All enabled sites" : chosenFillCount === 0 ? "No sites selected" : `${chosenFillCount} site${chosenFillCount === 1 ? "" : "s"} selected`}
+          </span>
+        </div>
+        <fieldset className="booru-fill-config" id={fillConfigId} hidden={!fillConfigOpen}>
+          <legend>Background cache sites</legend>
+          <label className="check">
+            <input type="checkbox" checked={allFillSites} onChange={(e) =>
+              setB({ cacheFillSites: e.target.checked ? null : [] })}
+            />
+            All enabled sites
+          </label>
+          <p className="small muted">
+            Turn this off to limit which sites StashDDL browses for this cache. Only enabled sites with any required account details appear here.
+            This doesn't change which published caches you follow. Use Save to apply your choices.
+          </p>
+          {fillSites.length ? (
+            <div className="booru-fill-sites">
+              {fillSites.map((x) => (
+                <label key={x.key} className="check">
+                  <input
+                    type="checkbox"
+                    checked={allFillSites || chosenFillSites.has(x.key)}
+                    disabled={allFillSites}
+                    onChange={(e) => {
+                      const next = new Set(chosenFillSites);
+                      if (e.target.checked) next.add(x.key);
+                      else next.delete(x.key);
+                      setB({ cacheFillSites: [...next] });
+                    }}
+                  />
+                  {x.label}
+                </label>
+              ))}
+            </div>
+          ) : <p className="small muted">No sites are eligible. Enable a site below to include it here.</p>}
+        </fieldset>
+        <p className="small muted">
+          Pages through My creators' booru searches, then each selected booru's whole gallery, one page per booru every 10–15
+          seconds while it has no downloads running, and keeps every post's MD5, file link and tags. Downloads can then take
+          a file from whichever booru has it. Searches listed to the end are checked for new posts once a week.
+          {fill.data && fill.data.pages > 0 && (
+            <>
+              {" "}
+              So far: {fill.data.pages.toLocaleString()} pages, {fill.data.done} of {fill.data.searches} searches listed to
+              the end, {fill.data.posts.toLocaleString()} posts cached.
+            </>
+          )}
+        </p>
+        {!!fill.data?.catchupUnverified?.length && (
+          <p className="small warn-text">
+            Couldn't verify catch-up coverage for {fill.data.catchupUnverified.map(label).join(", ")}. Some posts may still be missing.
+          </p>
+        )}
+        <BooruGapCheck label={label} />
+        <div className="row gap">
+          <BooruGapRanges label={label} />
+        </div>
+        <BooruShare />
       </section>
       <section className="card">
         <h2>Booru tag blacklist</h2>
@@ -230,7 +305,7 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
             const missing = x.needsAccount && a.enabled && (!a.user || !a.apiKey);
             return (
               <div key={x.key} data-booru-row className={`booru-row${dragging === x.key ? " dragging" : ""}`}>
-                <div className="row gap">
+                <div className="row gap wrap">
                 <span className="drag-handle" title="Drag to reorder" onPointerDown={(e) => startDrag(x.key, e)}>
                   ⠿
                 </span>
@@ -247,6 +322,16 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
                   {x.label}
                   <span className="muted small"> {x.host}</span>
                 </label>
+                {a.enabled && !x.noAccount && (x.needsAccount || (a.user && a.apiKey)) && (
+                  <button
+                    type="button"
+                    className="btn small"
+                    aria-label={`${missing ? "Set up" : "Manage"} ${x.label} sign-in`}
+                    onClick={() => openBooruAccount(x.key)}
+                  >
+                    {missing ? "Set up sign-in" : "Manage sign-in"}
+                  </button>
+                )}
                 {a.enabled && (
                   <label className="check small" title="Searches still ask it; the background lookup of downloaded files and Look up on boorus don't">
                     <input type="checkbox" checked={!!a.skipLookup} onChange={(e) => setAcct(x.key, { skipLookup: e.target.checked })} />
@@ -292,15 +377,30 @@ export function BoorusCard({ s, set }: { s: Settings; set: SetSetting }) {
 }
 
 /** Credential controls shared by the booru accounts in Settings. */
-export function BooruLoginCard({ site: x, account: a, saved, set }: {
+export function BooruLoginCard({ site: x, account: a, saved, highlighted, set }: {
   site: BooruSite;
   account: BooruAccount;
   saved?: BooruAccount;
+  highlighted: boolean;
   set: (v: Partial<BooruAccount>) => void;
 }) {
+  const row = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!highlighted || !row.current) return;
+    row.current.focus({ preventScroll: true });
+    row.current.scrollIntoView({
+      block: "center",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
+  }, [highlighted]);
   const persisted = !!saved?.enabled && saved.user === a.user && saved.apiKey === a.apiKey;
   return (
-    <section className="card account-row">
+    <section
+      className={`card account-row${highlighted ? " account-target" : ""}`}
+      ref={row}
+      tabIndex={highlighted ? -1 : undefined}
+      aria-label={highlighted ? `${x.label} sign-in` : undefined}
+    >
       <div className="account-name">
         <div className="account-label">
           <AccountIcon src={booruIcon(x.key, x.host)} label={x.label} />
@@ -1186,11 +1286,9 @@ export function MergedBooruGallery({
   );
 }
 
-/** Boorus whose search results have no file link: the file is read from the
- * post page when it downloads. */
-const PAGE_FILE_BOORUS = { has: (k: string) => k === "rule34us" || k.startsWith("borg-") };
-/** A file the list left out but the booru gives when asked. */
-const fetchedApart = (p: BooruPost) => !p.fileUrl && !p.hidden && (p.booru === "rule34us" || !!p.fileType);
+/** A file the cache or listing leaves out, but the booru can resolve by ID. */
+const fetchedApart = (p: BooruPost) => !p.fileUrl && !p.hidden &&
+  (p.booru === "sankaku" || p.booru === "idolcomplex" ? /^[a-z0-9]+$/i : /^\d+$/).test(p.id);
 
 /** Whether a listed booru post can be queued for download. */
 /** Only open a local video while its fallback thumbnail is on screen. */
@@ -1235,7 +1333,7 @@ function PagePostThumb({ booru, id, localVideoId }: { booru: BooruKey; id: strin
 }
 
 export function canQueueBooru(p: BooruListed) {
-  return !p.downloaded && !p.queued && !p.blocked && !p.tagBlocked && (!!p.fileUrl || (!p.hidden && (PAGE_FILE_BOORUS.has(p.booru) || !!p.fileType)));
+  return !p.downloaded && !p.queued && !p.blocked && !p.tagBlocked && (!!p.fileUrl || fetchedApart(p));
 }
 
 /** What queueing booru posts did, as a message. */
@@ -1420,7 +1518,7 @@ export function BooruPostGrid({
     return {
       src: p.libraryId != null ? localSrc(p.libraryId) : p.fileUrl ? relayed(p.fileUrl) : booruFileSrc(p.booru, p.id),
       localId: p.libraryId ?? undefined,
-      rule34usPostId: p.booru === "rule34us" && !p.fileUrl ? p.id : undefined,
+      booruFile: fetchedApart(p) && (!p.fileType || p.libraryId != null) ? { booru: p.booru, id: p.id } : undefined,
       name: file || `${label(p.booru)} ${p.id}`,
       link: { label: `${label(p.booru)} #${p.id}`, url: p.url },
       kind: file ? kindFromName(file) : p.fileType?.startsWith("video/") ? "video" : "image",
@@ -1568,7 +1666,7 @@ export function BooruPostGrid({
               <button
                 type="button"
                 className="post-cover"
-                title={at >= 0 || (!p.hidden && (PAGE_FILE_BOORUS.has(p.booru) || !!p.fileType)) ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
+                title={at >= 0 || fetchedApart(p) ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
               >
                 {p.libraryId != null && !video ? (
                   // Downloaded: the file itself, from disk.
@@ -1594,7 +1692,7 @@ export function BooruPostGrid({
                     </span>
                   )}
                   {/* rule34.us lists leave the file out (it's read from the post page): not hidden. */}
-                  {!p.fileUrl && (p.hidden || (!PAGE_FILE_BOORUS.has(p.booru) && !p.fileType)) && (
+                  {!p.fileUrl && (!fetchedApart(p)) && (
                     <span className={`badge${p.hidden === "banned" || p.hidden === "deleted" ? " gone" : p.hidden === "pending" ? " pending" : ""}`}>
                       {p.hidden === "banned" ? "Taken down" : p.hidden === "deleted" ? "Deleted" : p.hidden === "pending" ? "Pending" : "Hidden"}
                     </span>

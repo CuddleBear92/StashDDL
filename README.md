@@ -31,16 +31,33 @@ a location you choose.
 
 > Status: early but working (v0.1). See [Known gaps](#known-gaps).
 
-<p align="center">
-  <img src="docs/screenshots/all-sites-creators.png" alt="All sites: the creators of every active site merged into one list" width="900">
-</p>
+## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/creator-page.png" alt="A creator page: the sites they're on, follow, download and Hydrus options, and their posts" width="445">
-  <img src="docs/screenshots/settings.png" alt="Settings: download location, folder and file name patterns" width="445">
+  <a href="docs/screenshots/home.png"><img src="docs/screenshots/home.png" alt="StashDDL Home showing library, network, downloads and background activity" width="900"></a>
 </p>
 
-<p align="center"><sub>Thumbnails, avatars and banners are blurred in these screenshots.</sub></p>
+<details>
+<summary>See creator browsing, Booru search, downloads, and maintenance</summary>
+
+<table>
+<tr>
+<td align="center"><a href="docs/screenshots/all-sites-creators.png"><img src="docs/screenshots/all-sites-creators.png" alt="Merged creator gallery" width="440"></a><br>Browse creators</td>
+<td align="center"><a href="docs/screenshots/creator-page.png"><img src="docs/screenshots/creator-page.png" alt="Creator profile and merged post gallery" width="440"></a><br>Creator page</td>
+</tr>
+<tr>
+<td align="center"><a href="docs/screenshots/booru-search.png"><img src="docs/screenshots/booru-search.png" alt="Booru search and download controls" width="440"></a><br>Booru search</td>
+<td align="center"><a href="docs/screenshots/downloads.png"><img src="docs/screenshots/downloads.png" alt="Download queue, speed graph, and per-file progress" width="440"></a><br>Download queue</td>
+</tr>
+<tr>
+<td align="center"><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" alt="Settings with the current database layout and backup history" width="440"></a><br>Settings and backups</td>
+<td align="center"><a href="docs/screenshots/optimization.png"><img src="docs/screenshots/optimization.png" alt="Locked maintenance screen with database progress and the Stash mascot" width="440"></a><br>Database optimization</td>
+</tr>
+</table>
+
+</details>
+
+<p align="center"><sub>The app UI is shown with a demo library and placeholder artwork. No real accounts or personal data are shown.</sub></p>
 
 ## Features
 

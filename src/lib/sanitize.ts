@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import { remote } from "./media";
 
 /**
  * Post bodies are untrusted HTML from third-party sites. They are rendered
@@ -25,10 +26,22 @@ export function sanitizePostHtml(html: string, baseUrl: string, showVideos = tru
   clean.querySelectorAll("img[src]").forEach((img) => {
     const src = img.getAttribute("src") ?? "";
     try {
-      img.setAttribute("src", new URL(src, baseUrl).toString());
+      img.setAttribute("src", remote(new URL(src, baseUrl).toString()));
       img.setAttribute("loading", "lazy");
     } catch {
       img.remove();
+    }
+  });
+  // Tauri's main webview must not open a remote media connection itself.
+  clean.querySelectorAll("video[src], source[src], track[src], audio[src], video[poster]").forEach((element) => {
+    for (const name of ["src", "poster"]) {
+      const value = element.getAttribute(name);
+      if (!value) continue;
+      try {
+        element.setAttribute(name, remote(new URL(value, baseUrl).toString()));
+      } catch {
+        element.removeAttribute(name);
+      }
     }
   });
   // Video in the post text is manual-only, separate from file previews.

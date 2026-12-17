@@ -2,6 +2,7 @@
 //! sync scheduler share.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -2221,9 +2222,7 @@ impl Core {
             if let Some(m) = map.as_object_mut() {
                 m.insert(name.clone(), password.into());
             }
-            let tmp = path.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&v)?)?;
-            std::fs::rename(&tmp, &path)?;
+            write_post_metadata(&path, &v)?;
             break;
         }
         Ok(())
@@ -2289,15 +2288,8 @@ impl Core {
         static HREF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(r#"(?i)href\s*=\s*["']([^"']+)["']"#).unwrap()
         });
-        let page = self
-            .http
-            .client()
-            .get(format!("{base}/"))
-            .send()
-            .await?
-            .text()
-            .await
-            .unwrap_or_default();
+        let req = self.http.client().get(format!("{base}/"));
+        let page = self.http.send(req).await?.text().await?;
         let found = LINK
             .find_iter(&page)
             .map(|m| m.as_str())
@@ -3424,7 +3416,8 @@ impl Core {
     /// `by_user`: deleted by the user (goes to Hydrus's trash too, when
     /// that's on), not a smaller copy cleaned up.
     fn delete_library_file_as(&self, id: i64, by_user: bool) -> Result<String> {
-        let conn = self.db.conn()?;
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
         type Row = (
             String,
             String,
@@ -3435,7 +3428,7 @@ impl Core {
             String,
             Option<String>,
         );
-        let row: Option<Row> = conn
+        let row: Option<Row> = tx
             .query_row(
                 // A lower-quality copy ("[LQ 720p]") is the original's
                 // stand-in: deleting it means not wanting that file. A GIF
@@ -3462,39 +3455,62 @@ impl Core {
         let Some((site, service, creator_id, post_id, url, dest, name, sha)) = row else {
             return Err(Error::NotFound);
         };
-        match std::fs::remove_file(&dest) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(Error::other(format!("could not delete {dest}: {e}"))),
+        let shared: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM library_files WHERE dest = ?1 AND NOT
+               (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5
+                AND (id = ?6 OR url = ?7 OR COALESCE(original_url = ?7, 0))))",
+            params![dest, site, service, creator_id, post_id, id, url],
+            |r| r.get(0),
+        )?;
+        if !shared {
+            match std::fs::remove_file(&dest) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::other(format!("could not delete {dest}: {e}"))),
+            }
         }
         let sha = sha.or_else(|| crate::download::sha_in_path(&url));
-        conn.execute(
+        tx.execute(
             "INSERT OR REPLACE INTO deleted_files
                (site, service, creator_id, post_id, url, name, sha256, deleted_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![site, service, creator_id, post_id, url, name, sha, now()],
         )?;
         // Every copy of it from this post (an LQ stand-in and its original).
-        conn.execute(
+        tx.execute(
             "DELETE FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3
                AND post_id = ?4 AND (id = ?5 OR url = ?6 OR original_url = ?6)",
             params![site, service, creator_id, post_id, id, url],
         )?;
-        conn.execute(
-            "DELETE FROM downloads WHERE dest = ?1
-               OR (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5 AND url = ?6)",
-            params![dest, site, service, creator_id, post_id, url],
+        tx.execute(
+            "DELETE FROM downloads WHERE (dest = ?1 AND NOT ?7)
+               OR (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5
+                   AND (url = ?6 OR dest = ?1))",
+            params![dest, site, service, creator_id, post_id, url, shared],
         )?;
         // The post is complete with one file fewer.
-        conn.execute(
+        tx.execute(
             "UPDATE library_posts SET file_count = MAX(0, file_count - 1)
              WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
             params![site, service, creator_id, post_id],
         )?;
-        if let Some(h) = sha.as_ref().filter(|_| by_user) {
+        let trash = if by_user && !shared {
+            match sha.as_ref() {
+                Some(h) => !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM library_files WHERE sha256 IN (lower(?1), upper(?1)))",
+                    [h], |r| r.get::<_, bool>(0),
+                )?,
+                None => false,
+            }
+        } else {
+            false
+        };
+        tx.commit()?;
+        drop(conn);
+        if let Some(h) = sha.as_ref().filter(|_| trash) {
             self.queue_hydrus_trash(std::slice::from_ref(h));
         }
-        log::info!("deleted {dest} by hand; it won't be downloaded again");
+        log::info!("removed library entry for {dest} (shared file kept: {shared})");
         Ok(name)
     }
 
@@ -4395,7 +4411,7 @@ impl Core {
             }
         }
         if changed {
-            std::fs::write(&path, serde_json::to_vec_pretty(&meta)?)?;
+            write_post_metadata(&path, &meta)?;
         }
         Ok(())
     }
@@ -4468,7 +4484,7 @@ impl Core {
             }).collect::<Vec<_>>(),
             "savedBy": concat!("StashDDL ", env!("CARGO_PKG_VERSION")),
         });
-        std::fs::write(path, serde_json::to_vec_pretty(&meta)?)?;
+        write_post_metadata(path, &meta)?;
         Ok(())
     }
 
@@ -5654,7 +5670,7 @@ impl Core {
                 let mut hay = hay;
                 if let Some(key) = booru_key.filter(|_| !words.iter().all(|w| hay.contains(w.as_str()))) {
                     let mut st = conn.prepare_cached(
-                        "SELECT bp.tags FROM library_files l
+                        "SELECT (SELECT tags FROM booru_post_tags_read t WHERE t.booru = bp.booru AND t.post_id = bp.post_id) FROM library_files l
                          JOIN booru_posts bp ON bp.booru = ?5
                            AND (bp.md5 = lower(l.md5) OR bp.sha256 = lower(l.sha256))
                          WHERE l.site = ?1 AND l.service = ?2 AND l.creator_id = ?3
@@ -6746,6 +6762,7 @@ impl Core {
         service: &str,
         creator_id: &str,
     ) -> Result<usize> {
+        let mut network = self.http.network.enter()?;
         let key = format!("sync:{}:{}:{}", site.as_str(), service, creator_id);
         let (name, auto_download): (String, bool) = self.db.conn()?.query_row(
             "SELECT name, auto_download FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
@@ -6753,7 +6770,9 @@ impl Core {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         self.emit_job("sync", key.clone(), format!("Checking {name}…"), false);
-        let result = async {
+        // Keep the nested sync and post-detail futures off the IPC stack.
+        // Storing them inline can overflow the Windows worker's stack.
+        let result = network.run(Box::pin(async {
             let new_posts = self.new_posts_of(site, service, creator_id).await?;
             let fresh_name = self.creator_name(site, service, creator_id).await;
             if auto_download {
@@ -6763,7 +6782,7 @@ impl Core {
                     || (self.settings().write_metadata && new_posts.len() <= 25);
                 for p in &new_posts {
                     let post = if (fetch_detail || is_dm_id(&p.id)) && !p.is_detail {
-                        self.post(site, service, creator_id, &p.id)
+                        Box::pin(self.post(site, service, creator_id, &p.id))
                             .await
                             .unwrap_or_else(|_| p.clone())
                     } else {
@@ -6775,8 +6794,11 @@ impl Core {
                 self.mark_handled(&new_posts)?;
             }
             Ok::<(usize, String), Error>((new_posts.len(), fresh_name))
+        })).await.unwrap_or(Err(Error::NetworkPaused));
+        if matches!(&result, Err(Error::NetworkPaused)) {
+            self.emit_job("sync", key, format!("{name}: network paused"), true);
+            return Err(Error::NetworkPaused);
         }
-        .await;
         let conn = self.db.conn()?;
         match &result {
             Ok((n, fresh_name)) => {
@@ -6908,10 +6930,13 @@ impl Core {
 
     // ---- file host accounts (MEGA, ...) --------------------------------------------
 
-    pub async fn host_accounts(&self) -> Result<Vec<HostAccountInfo>> {
+    pub async fn host_accounts(&self, only: Option<&str>) -> Result<Vec<HostAccountInfo>> {
         use crate::external::{GOFILE, MEGA, PIXELDRAIN};
         let mut out = Vec::new();
         for (host, label, api_key) in [(MEGA, "MEGA", false), (PIXELDRAIN, "Pixeldrain", true), (GOFILE, "Gofile", true)] {
+            if only.is_some_and(|only| only != host) {
+                continue;
+            }
             let row: Option<(String, i64, String)> = self
                 .db
                 .conn()?
@@ -7508,6 +7533,17 @@ mod favorites_tests {
     use crate::http::Http;
     use crate::settings::Settings;
     use crate::sites::{Creator, SiteId};
+
+    #[test]
+    fn creator_sync_keeps_the_ipc_future_small() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.path().join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(app.handle().clone(), db, http, Settings::default(), crate::storage::Dirs::for_test(tmp.path()));
+        let future = core.sync_subscription(SiteId::Kemono, "patreon", "example");
+        assert!(std::mem::size_of_val(&future) <= 2048);
+    }
 
     fn creator(id: &str) -> Creator {
         Creator {
@@ -8269,6 +8305,38 @@ mod favorites_tests {
     }
 }
 
+fn write_post_metadata(path: &std::path::Path, value: &serde_json::Value) -> Result<()> {
+    let parent = path.parent().ok_or_else(|| Error::other("Post metadata needs a folder"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(&mut temp, value)?;
+    temp.flush()?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn concurrent_metadata_writes_only_publish_complete_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("post.json");
+    write_post_metadata(&path, &serde_json::json!({"values": vec![0; 1024]})).unwrap();
+    std::thread::scope(|tasks| {
+        for i in 1..=2 {
+            let path = &path;
+            tasks.spawn(move || {
+                for _ in 0..5 {
+                    write_post_metadata(path, &serde_json::json!({"values": vec![i; 1024]})).unwrap();
+                }
+            });
+        }
+        for _ in 0..20 {
+            let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(data["values"].as_array().unwrap().len(), 1024);
+        }
+    });
+}
+
 /// Passwords saved in the post.json (or `{post_id}.json`) beside a downloaded file.
 /// The passwords a post.json at `path` lists (when it is this post's).
 fn passwords_in_file(path: &std::path::Path, post_id: &str) -> Vec<String> {
@@ -8398,6 +8466,45 @@ fn hydrus_relevant(p: &Post) -> (String, Vec<String>, String, i64, i64, usize, O
         p.revisions.len(),
         p.creator_name.clone(),
     )
+}
+
+#[cfg(test)]
+#[test]
+fn deleting_one_library_entry_preserves_another_sites_shared_file() {
+    let tmp = std::env::temp_dir().join(format!("stashddl-shared-delete-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let dest = tmp.join("shared.png");
+    std::fs::write(&dest, b"keep this").unwrap();
+    let app = tauri::test::mock_app();
+    let db = Db::open(&tmp.join("test.db")).unwrap();
+    let http = Arc::new(Http::new(db.clone()).unwrap());
+    let core = Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(&tmp));
+    let conn = db.conn().unwrap();
+    for (site, url) in [("kemono", "one"), ("pawchive", "two")] {
+        conn.execute(
+            "INSERT INTO library_files (site,service,creator_id,post_id,url,dest,name,size,completed_at)
+             VALUES (?1,'patreon','creator','post',?2,?3,'shared.png',9,0)",
+            params![site, url, dest.to_string_lossy()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO downloads (site,service,creator_id,creator_name,post_id,url,dest,name,status,created_at,updated_at)
+             VALUES (?1,'patreon','creator','Creator','post',?2,?3,'shared.png','done',0,0)",
+            params![site, url, if site == "pawchive" { dest.clone() } else { tmp.join("alternate.png") }.to_string_lossy()],
+        ).unwrap();
+    }
+    let id: i64 = conn.query_row("SELECT id FROM library_files WHERE site='kemono'", [], |r| r.get(0)).unwrap();
+    core.delete_library_file(id).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"keep this");
+    for table in ["library_files", "downloads"] {
+        let remaining: String = conn.query_row(&format!("SELECT site FROM {table}"), [], |r| r.get(0)).unwrap();
+        assert_eq!(remaining, "pawchive");
+        let n: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+    drop(conn);
+    drop(core);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[cfg(test)]
@@ -8595,15 +8702,18 @@ mod user_db_timing {
         let core = Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(&tmp));
         let out = path.parent().unwrap().join("booru-cache");
         let t = std::time::Instant::now();
-        let m = core.export_booru_cache(&out).unwrap();
+        let m = core.export_booru_cache(&out, None).unwrap();
         println!("export: {:?}", t.elapsed());
         for p in &m.packs {
             println!("  {:<14} {:>7} posts {:>6} tags {:>8} bytes", p.booru.as_deref().unwrap_or("all"), p.posts, p.tags, p.files.iter().map(|f| f.bytes).sum::<u64>());
         }
         // Importing its own export adds nothing.
         let t = std::time::Instant::now();
-        assert_eq!(core.import_booru_pack(&out.join("all.7z")).unwrap(), 0);
-        println!("import all.7z: {:?}", t.elapsed());
+        let all = m.packs.iter().find(|p| p.booru.is_none()).unwrap();
+        for f in &all.files {
+            assert_eq!(core.import_booru_pack(&out.join(&f.file)).unwrap(), 0);
+        }
+        println!("import all shards: {:?}", t.elapsed());
     }
 
     /// File rules to blacklist on a copy of a real database. Run by hand.

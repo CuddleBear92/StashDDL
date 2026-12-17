@@ -305,7 +305,7 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                     if let Some((api, sha)) =
                         id.and_then(|id| crate::hydrus_store::api_source_for_library(&core, id))
                     {
-                        relay_request(api.thumbnail_request(&sha), &sha, &req, head, &mut w)
+                        relay_guarded(&api.network, api.thumbnail_request(&sha), &sha, &req, head, &mut w)
                             .await?;
                         if req.close {
                             break;
@@ -338,7 +338,7 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                     if let Some((api, sha)) =
                         id.and_then(|id| crate::hydrus_store::api_source_for_library(&core, id))
                     {
-                        relay_request(api.file_request(&sha), &sha, &req, head, &mut w).await?;
+                        relay_guarded(&api.network, api.file_request(&sha), &sha, &req, head, &mut w).await?;
                         if req.close {
                             break;
                         }
@@ -419,16 +419,17 @@ async fn sniff_image(file: &mut tokio::fs::File) -> &'static str {
     }
 }
 
-/// Rule34.us gallery results omit the filename/type. Resolve just the
-/// filename for the viewer; playback reuses the relay cache.
-pub async fn rule34us_file_name(core: &Core, id: &str, library_id: Option<i64>) -> Option<String> {
-    if !id.parse::<u64>().is_ok_and(|n| n > 0) || !id.bytes().all(|c| c.is_ascii_digit()) {
+/// Resolve the filename for a post without a file URL so the viewer can
+/// pick the correct player. Playback reuses the same relay cache.
+pub async fn booru_file_name(core: &Core, key: &str, id: &str, library_id: Option<i64>) -> Option<String> {
+    let board = crate::boorus::Booru::parse(key)?;
+    if !board.valid_post_id(id) {
         return None;
     }
     if let Some(path) = library_id.and_then(|id| dest_for_id(core, id)) {
         return Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned());
     }
-    let url = booru_file_url(core, "rule34us", id).await?;
+    let url = booru_file_url(core, key, id).await?;
     let url = url::Url::parse(&url).ok()?;
     let name = url.path_segments()?.next_back().filter(|name| !name.is_empty())?;
     Some(urlencoding::decode(name).ok()?.into_owned())
@@ -449,8 +450,8 @@ async fn booru_file_url(core: &Core, key: &str, id: &str) -> Option<String> {
     }
     let b = crate::boorus::Booru::all().iter().copied().find(|b| b.key() == key)?;
     let acct = core.settings().boorus.account(b);
-    let post = crate::boorus::full_post(&core.http, b, &acct, id).await.ok().flatten()?;
-    let url = post.file_url?;
+    let post = crate::boorus::post_by_id(&core.http, b, &acct, id).await.ok().flatten()?;
+    let url = post.file_url.filter(|u| crate::boorus::Booru::valid_media_url(u))?;
     let mut seen = SEEN.lock();
     seen.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(20 * 60));
     seen.insert(k, (Instant::now(), url.clone()));
@@ -466,7 +467,26 @@ async fn relay(
     w: &mut tokio::net::tcp::OwnedWriteHalf,
 ) -> std::io::Result<()> {
     let r = crate::boorus::Booru::file_request(core.http.dl_client().get(url), url);
-    relay_request(r, url, req, head, w).await
+    relay_guarded(&core.http.network, r, url, req, head, w).await
+}
+
+async fn relay_guarded(
+    gate: &crate::network_gate::NetworkGate,
+    r: reqwest::RequestBuilder,
+    url: &str,
+    req: &Req,
+    head: bool,
+    w: &mut tokio::net::tcp::OwnedWriteHalf,
+) -> std::io::Result<()> {
+    let Ok(mut permit) = gate.enter() else {
+        return simple(w, "503 Network is paused", "").await;
+    };
+    match permit.run(relay_request(r, url, req, head, w)).await {
+        Ok(result) => result,
+        // The header/body may already be partially written, so close the
+        // local connection rather than writing a second HTTP response.
+        Err(_) => Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Network is paused")),
+    }
 }
 
 /// Send a request (with the player's Range) and pass the answer on.
@@ -881,8 +901,8 @@ mod video_still_tests {
              VALUES (7,'cumst','onlyfans','test','test','https://example.invalid',?1,'synthetic.mp4',1)",
             [source.to_str().unwrap()],
         ).unwrap();
-        assert_eq!(super::rule34us_file_name(&core, "123", Some(7)).await.as_deref(), Some("synthetic.mp4"));
-        assert!(super::rule34us_file_name(&core, "123/extra", Some(7)).await.is_none());
+        assert_eq!(super::booru_file_name(&core, "rule34us", "123", Some(7)).await.as_deref(), Some("synthetic.mp4"));
+        assert!(super::booru_file_name(&core, "rule34us", "123/extra", Some(7)).await.is_none());
         let before = super::library_video_still(&core, 7, None, None).unwrap().unwrap();
         assert!(!before.ready);
         let pixel = image::RgbImage::from_pixel(8, 4, image::Rgb([200u8, 20, 30]));

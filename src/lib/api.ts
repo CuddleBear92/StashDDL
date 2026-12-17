@@ -124,6 +124,8 @@ export interface BooruSettings {
   booruOrg?: string[];
   /** Slowly page through the boorus while idle to cache posts, MD5s and tags. */
   cacheFill?: boolean;
+  /** Null/absent includes all enabled sites. An explicit list can be empty. */
+  cacheFillSites?: string[] | null;
   /** Find an exact copy of a saved hash mismatch when the booru is idle. */
   verifyMismatches?: boolean;
 }
@@ -135,12 +137,20 @@ export interface BooruPackFile {
   posts: number;
 }
 
+export interface BooruMediaCounts {
+  images: number;
+  videos: number;
+  gifs: number;
+  unknown: number;
+}
+
 export interface BooruPackInfo {
   booru: string | null;
   label: string;
   posts: number;
   tags: number;
   files: BooruPackFile[];
+  mediaCounts?: BooruMediaCounts | null;
 }
 
 export interface BooruManifest {
@@ -153,8 +163,30 @@ export interface BooruManifest {
 export interface BooruShareStatus {
   manifest: BooruManifest | null;
   installed: string[];
+  lastExport: number | null;
+  lastExportBooru: string | null;
+  publishedNotInExport: number;
+  exportNotPublished: number;
+  followed: string[];
   local: Record<string, number>;
   error: string | null;
+}
+
+export type BooruArchiveCleanup = { files: string[]; bytes: number; skipped: number };
+
+export type PeerBooruImport = {
+  added: number;
+  imported: number;
+  skipped: number;
+  failures: { file: string; error: string }[];
+};
+
+export interface BooruShareProgress {
+  booru: string | null;
+  phase: "downloading" | "importing" | "local";
+  done: number;
+  total: number;
+  file: string;
 }
 
 export interface FillStatus {
@@ -163,6 +195,27 @@ export interface FillStatus {
   searches: number;
   posts: number;
   pages: number;
+  catchupUnverified?: string[];
+  auditSites?: string[];
+  gapSites?: string[];
+  audits?: { booru: string; lowId: number; highId: number; nextBelow: number }[];
+}
+
+export interface BooruGapQueueRange {
+  lowId: number;
+  highId: number;
+}
+
+export interface BooruGapQueueBatch {
+  added: number;
+  alreadyQueued: number;
+  invalid: number;
+  queueFull: number;
+}
+
+export interface BooruCachedGapRanges {
+  ranges: { startId: string; endId: string }[];
+  nextAfterId: string | null;
 }
 
 /** A Danbooru account's level and what it allows. */
@@ -455,6 +508,11 @@ export interface LogText {
 }
 
 /** One release's notes (the changelog). */
+export interface NetworkPrefs {
+  paused: boolean;
+  allowLocalHydrus: boolean;
+}
+
 export interface Release {
   version: string;
   /** Unix seconds. */
@@ -462,6 +520,7 @@ export interface Release {
   notes: string;
   /** A testing build (listed on the testing channel only). */
   prerelease: boolean;
+  installable: boolean;
 }
 
 /** A database backup (Settings → Updates). */
@@ -472,6 +531,7 @@ export interface DbBackup {
   /** Unix seconds. */
   created: number;
   size: number;
+  optimized: boolean | null;
 }
 
 /** A broken post reported to its site. */
@@ -1759,7 +1819,7 @@ export const api = {
     invoke<void>("block_post", { siteId, service, creatorId, postId, title }),
   unblockPost: (service: string, postId: string) => invoke<void>("unblock_post", { service, postId }),
   blocks: () => invoke<{ files: BlockedFile[]; posts: BlockedPost[] }>("list_blocks"),
-  hostAccounts: () => invoke<HostAccountInfo[]>("host_accounts"),
+  hostAccounts: (host?: string) => invoke<HostAccountInfo[]>("host_accounts", { host: host ?? null }),
   hostLogin: (host: string, username: string, password: string, code?: string, remember = true) =>
     invoke<void>("host_login", { host, username, password, code: code || null, remember }),
   hostLogout: (host: string) => invoke<void>("host_logout", { host }),
@@ -1813,16 +1873,21 @@ export const api = {
   checkVersionSuggestions: () => invoke<{ checked: number; found: number }>("check_version_suggestions"),
   dismissVersionSuggestion: (r: Ref) => invoke<void>("dismiss_version_suggestion", r),
   setCreatorPrefs: (r: Ref, prefs: CreatorPrefs) => invoke<void>("set_creator_prefs", { ...r, prefs }),
+  networkStatus: () => invoke<NetworkPrefs>("network_status"),
+  setNetworkStatus: (change: Partial<NetworkPrefs>) => invoke<NetworkPrefs>("set_network_status", change),
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
   /** The test channel of this build (null for releases). */
   buildChannel: () => invoke<string | null>("build_channel"),
   buildStatus: () => invoke<BuildStatus>("build_status"),
-  installUpdate: () => invoke<void>("install_update"),
+  installUpdate: (version?: string) => invoke<void>("install_update", { version }),
   backupsList: () => invoke<DbBackup[]>("backups_list"),
+  exportDatabaseCopy: (path: string, legacy: boolean) =>
+    invoke<{ bytes: number; urls: number; mirrorValues: number }>("export_database_copy", { path, legacy }),
   backupNow: () => invoke<DbBackup>("backup_now"),
   backupRestore: (name: string) => invoke<void>("backup_restore", { name }),
   backupsOpenFolder: () => invoke<void>("backups_open_folder"),
   updateInstallNow: () => invoke<void>("update_install_now"),
+  updateSkipBackup: (attempt: number) => invoke<boolean>("update_skip_backup", { attempt }),
   updateCancel: () => invoke<void>("update_cancel"),
   updateHoldingQueue: () => invoke<boolean>("update_holding_queue"),
   subscriptionStats: () => invoke<CreatorStats[]>("subscription_stats"),
@@ -1855,14 +1920,14 @@ export const api = {
   booruStats: () => invoke<BooruStats>("booru_stats"),
   booruTagSuggestions: (word: string, booru: string | null) =>
     invoke<TagSuggestion[]>("booru_tag_suggestions", { word, booru }),
-  booruAccountInfo: (booru: BooruKey) => invoke<BooruAccountInfo | null>("booru_account_info", { booru }),
+  booruAccountInfo: (booru: BooruKey, respectCooldown = false) => invoke<BooruAccountInfo | null>("booru_account_info", { booru, respectCooldown }),
   /** Shimmie2 and Sankaku login: the session cookies or token (the password is kept only when remembered). */
   booruLogin: (booru: BooruKey, user: string, pass: string, remember = true) => invoke<string>("booru_login", { booru, user, pass, remember }),
   booruSites: () => invoke<BooruSite[]>("booru_sites"),
   /** A booru post's page on the booru, or null for an unknown booru. */
   /** The thumbnail of a post whose list left its file out, read from its page. */
   booruPageThumb: (booru: string, id: string) => invoke<string | null>("booru_page_thumb", { booru, id }),
-  rule34usFileName: (id: string, libraryId?: number) => invoke<string | null>("rule34us_file_name", { id, libraryId }),
+  booruFileName: (booru: string, id: string, libraryId?: number) => invoke<string | null>("booru_file_name", { booru, id, libraryId }),
   booruPostUrl: (booru: string, id: string) => invoke<string | null>("booru_post_url", { booru, id }),
   /** booru.org's boards (bundled from its Top list), most images first. */
   booruOrgDirectory: () => invoke<BooruOrgBoard[]>("booru_org_directory"),
@@ -1951,10 +2016,20 @@ export const api = {
   /** A platform's small icon (URL). */
   serviceIcon: (service: string) => invoke<string>("service_icon", { service }),
   booruShareStatus: () => invoke<BooruShareStatus>("booru_share_status"),
+  booruShareProgress: () => invoke<BooruShareProgress | null>("booru_share_progress"),
+  setBooruPackFollowed: (booru: string, followed: boolean) =>
+    invoke<void>("set_booru_pack_followed", { booru, followed }),
   downloadBooruPack: (booru: string | null) => invoke<number>("download_booru_pack", { booru }),
-  exportBooruCache: (dir: string) => invoke<BooruManifest>("export_booru_cache", { dir }),
-  importBooruPack: (path: string) => invoke<number>("import_booru_pack", { path }),
+  exportBooruCache: (dir: string, booru: string | null = null) => invoke<BooruManifest>("export_booru_cache", { dir, booru }),
+  cleanBooruExportArchives: (dir: string, approved: string[] | null) => invoke<BooruArchiveCleanup>("clean_booru_export_archives", { dir, approved }),
+  importBooruPacks: (paths: string[]) => invoke<PeerBooruImport>("import_booru_pack", { paths }),
   booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
+  booruCachedGapRanges: (booru: string, afterId: string | null) =>
+    invoke<BooruCachedGapRanges>("booru_cached_gap_ranges", { booru, afterId }),
+  queueBooruGapCheck: (range: { booru: string; lowId: number; highId: number }) =>
+    invoke<void>("queue_booru_gap_check", range),
+  queueBooruGapChecks: (args: { booru: string; ranges: BooruGapQueueRange[] }) =>
+    invoke<BooruGapQueueBatch>("queue_booru_gap_checks", args),
   booruTagCreators: () => invoke<TagCreator[]>("booru_tag_creators"),
   booruStates: (asks: { booru: string; id: string; md5: string | null }[]) =>
     invoke<{ booru: string; id: string; downloaded: boolean; libraryId: number | null; queued: boolean }[]>("booru_states", { asks }),

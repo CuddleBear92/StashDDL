@@ -11,9 +11,10 @@ import { notify } from "../components/Toasts";
 import { loginBoorus, loginHosts, loginSites, useHostAccounts } from "../components/LoginStatus";
 import { BooruLoginCard, useBoorus } from "../components/Boorus";
 
-export function AccountsSettings({ draft, saved, setBooru }: {
+export function AccountsSettings({ draft, saved, focusBooru, setBooru }: {
   draft: Settings;
   saved?: Settings;
+  focusBooru: BooruKey | null;
   setBooru: (key: BooruKey, change: Partial<BooruAccount>) => void;
 }) {
   const sites = useSites();
@@ -48,7 +49,7 @@ export function AccountsSettings({ draft, saved, setBooru }: {
           </div>
           <div className="cards">
             {booruSites.map((site) => <BooruLoginCard key={site.key} site={site} account={draft.boorus.sites[site.key]!}
-              saved={saved?.boorus.sites[site.key]} set={(change) => setBooru(site.key, change)} />)}
+              saved={saved?.boorus.sites[site.key]} highlighted={focusBooru === site.key} set={(change) => setBooru(site.key, change)} />)}
           </div>
         </div>
       )}

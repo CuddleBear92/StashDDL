@@ -25,7 +25,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 r2d2 = "0.8"
 r2d2_sqlite = { version = "0.38", features = ["bundled"] }
 # The same rusqlite as r2d2_sqlite's, for SQL functions written in Rust.
-rusqlite = { version = "0.43", default-features = false, features = ["functions"] }
+rusqlite = { version = "0.43", default-features = false, features = ["functions", "hooks"] }
 thiserror = "2"
 anyhow = "1"
 futures-util = "0.3"
@@ -54,8 +54,10 @@ ctr = "0.9"
 regex = "1"
 unrar = "0.5"
 zip = "9"
+flate2 = "1"
 sevenz-rust2 = { version = "0.27", features = ["deflate"] }
 fs4 = { version = "1", default-features = false, features = ["sync"] }
+tempfile = "3"
 md-5 = "0.11"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 webp = { version = "0.3", default-features = false }

@@ -9,25 +9,149 @@
 //! pid 20000 posts), so on those each page asks for the posts below the
 //! lowest post id seen so far ("id:<N"): always the first page of a
 //! narrower search, never a deep one. A search listed to its end is
-//! checked again after a week from the top, until posts already cached.
+//! checked again after a week from the top, toward its last observed head.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use r2d2_sqlite::rusqlite::{params, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::boorus::{search_posts, Booru, Family};
 use crate::core::Core;
 use crate::db::now;
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// A search listed to its end is checked for new posts after this long.
 const RECHECK_SECS: i64 = 7 * 86400;
 /// After an error on a booru (rate limit, login, down): wait this long.
 const ERROR_WAIT: Duration = Duration::from_secs(10 * 60);
 
+const WARMUP_PAGES: i64 = 3;
+const OPAQUE_CATCHUP_PAGES: i64 = 25;
+const GAP_OVERLAP_IDS: i64 = 2_048;
+const MAX_AUDITS_PER_SITE: i64 = 25;
+const MAX_AUDIT_IDS: i64 = 10_000;
+
+#[derive(Default)]
+struct Catchup {
+    head: Option<String>,
+    run_head: Option<String>,
+    cursor: Option<String>,
+    pages: i64,
+}
+
+impl Catchup {
+    fn checked_head(&self, ids: &[&str]) -> Option<String> {
+        self.run_head.clone().or_else(|| ids.first().map(|id| id.to_string())).or_else(|| self.head.clone())
+    }
+
+    // None means continue; Some(false) means stop without advancing the
+    // checkpoint (the provider did not offer a reliable boundary).
+    fn stop(&self, numeric: bool, stable_keyset: bool, ids: &[&str], next: Option<&str>) -> Option<bool> {
+        let Some(head) = self.head.as_deref() else {
+            return (next.is_none() || self.pages + 1 >= WARMUP_PAGES).then_some(true);
+        };
+        if numeric {
+            let head = head.parse::<i64>().ok()?;
+            let floor = head.saturating_sub(GAP_OVERLAP_IDS);
+            let crossed = ids.last().and_then(|id| id.parse::<i64>().ok()).is_some_and(|id| id <= floor);
+            if crossed { return Some(true) }
+            // The site can run out of older posts before the optional overlap
+            // is complete. A saved exclusive cursor at/below the old head
+            // means a previous page already crossed the actual checkpoint.
+            let reached = self.cursor.as_deref().and_then(numeric_cursor).is_some_and(|id| id <= head);
+            return next.is_none().then_some(reached);
+        }
+        if ids.contains(&head) {
+            return Some(true);
+        }
+        if stable_keyset && next.is_none() {
+            return Some(true); // End reached even if the previous head was deleted.
+        }
+        if !stable_keyset && (next.is_none() || self.pages + 1 >= OPAQUE_CATCHUP_PAGES) {
+            return Some(false);
+        }
+        None
+    }
+}
+
+/// Only use a numeric floor where the adapter already uses an ID-bounded
+/// listing. An offset or opaque cursor is never a claim of ID coverage.
+fn id_paging(b: Booru) -> bool {
+    matches!(b.family(), Family::Danbooru | Family::E621 | Family::Rule34us | Family::Gelbooru | Family::Moebooru | Family::Shimmie)
+}
+
+fn custom_order(search: &str) -> bool {
+    search.split_whitespace().any(|token| {
+        let token = token.trim_start_matches(['-', '~', '+']).to_ascii_lowercase();
+        ["order:", "sort:", "id:", "id<", "id>", "id="].iter().any(|prefix| token.starts_with(prefix))
+    })
+}
+
+fn exclusive_cursor(b: Booru, high_exclusive: i64) -> String {
+    match b.family() {
+        Family::Danbooru | Family::E621 => format!("b{high_exclusive}"),
+        Family::Rule34us => high_exclusive.to_string(),
+        _ => format!("id:{high_exclusive}"),
+    }
+}
+
+fn numeric_cursor(cursor: &str) -> Option<i64> {
+    cursor.trim_start_matches("id:").trim_start_matches('b').parse().ok()
+}
+
+fn strict_id_page(ids: &[&str], cursor: Option<&str>) -> bool {
+    let limit = cursor.and_then(numeric_cursor);
+    let mut previous = limit;
+    for id in ids {
+        let Ok(id) = id.parse::<i64>() else { return false };
+        if id <= 0 || previous.is_some_and(|p| id >= p) {
+            return false;
+        }
+        previous = Some(id);
+    }
+    true
+}
+
+
+#[cfg(test)]
+#[test]
+fn catchup_waits_for_the_checkpoint_and_survives_a_resume() {
+    let initial = Catchup { head: Some("9000".into()), ..Catchup::default() };
+    // Other cached rows are irrelevant; only the previous observed head is trusted.
+    assert_eq!(initial.stop(true, false, &["11000", "8990"], Some("b8990")), None);
+    assert_eq!(initial.checked_head(&["11000", "8990"]).as_deref(), Some("11000"));
+    let resumed = Catchup { head: initial.head, run_head: Some("11000".into()),
+        cursor: Some("b8990".into()), pages: 1 };
+    assert!(strict_id_page(&["8950", "7000"], resumed.cursor.as_deref()));
+    assert_eq!(resumed.stop(true, false, &["8950", "7000"], Some("b7000")), None);
+    assert_eq!(resumed.stop(true, false, &["6952", "6930"], Some("b6930")), Some(true));
+    assert_eq!(resumed.stop(true, false, &[], None), Some(true));
+    let short = Catchup { head: Some("9000".into()), cursor: Some("b9001".into()), ..Catchup::default() };
+    assert_eq!(short.stop(true, false, &[], None), Some(false));
+    assert_eq!(resumed.checked_head(&["6952", "6930"]).as_deref(), Some("11000"));
+    assert!(!strict_id_page(&["8990", "8950"], resumed.cursor.as_deref()));
+    assert!(!strict_id_page(&["8950", "8980"], resumed.cursor.as_deref()));
+    assert!(!strict_id_page(&["8950", "8950"], resumed.cursor.as_deref()));
+}
+
+#[cfg(test)]
+#[test]
+fn warmup_and_opaque_attempts_are_bounded() {
+    let state = Catchup { pages: WARMUP_PAGES - 1, ..Catchup::default() };
+    assert_eq!(state.stop(true, false, &["8800"], Some("b8800")), Some(true));
+    let state = Catchup { head: Some("C8".into()), pages: OPAQUE_CATCHUP_PAGES - 1, ..Catchup::default() };
+    assert_eq!(state.stop(false, false, &["B2", "A1"], Some("opaque")), Some(false));
+    assert_eq!(state.stop(false, false, &["B2", "C8"], Some("opaque")), Some(true));
+    assert_eq!(state.stop(false, true, &["B2", "A1"], Some("opaque")), None);
+    assert_eq!(state.stop(false, true, &[], None), Some(true));
+    assert!(custom_order("artist:example order:score"));
+    assert!(custom_order("artist:example SORT:asc"));
+    assert!(!custom_order("artist:my_sort"));
+
+}
 /// 10–15 seconds, varied.
 fn page_gap() -> Duration {
     let nanos = std::time::SystemTime::now()
@@ -61,6 +185,15 @@ fn fill_request(b: Booru, search: &str, cursor: Option<&str>) -> (String, Option
     }
 }
 
+fn next_fill_cursor(b: Booru, search: &str, ids: &[&str], native: Option<String>) -> Option<String> {
+    let lowest = ids.iter().filter_map(|id| id.parse::<i64>().ok()).min();
+    match (below(b, search, "0"), lowest) {
+        _ if ids.is_empty() && native.is_none() => None,
+        (Some(_), Some(id)) => Some(format!("id:{id}")),
+        _ => native,
+    }
+}
+
 fn fill_cursor_advances(previous: Option<&str>, next: Option<&str>) -> bool {
     let id = |c: &str| c.strip_prefix("id:").and_then(|id| id.parse::<i64>().ok());
     match (previous, next) {
@@ -87,6 +220,34 @@ fn cache_checkpoints_survive_page_size_changes() {
     assert!(fill_cursor_advances(Some("b900"), None));
 }
 
+#[cfg(test)]
+#[test]
+fn crawl_sites_default_to_all_and_scope_counts_without_erasing_cursors() {
+    let danbooru = Booru::parse("danbooru").unwrap();
+    let e621 = Booru::parse("e621").unwrap();
+    let mut settings: crate::boorus::BooruSettings = serde_json::from_str(
+        r#"{"cacheFill":true,"sites":{"danbooru":{"enabled":true},"e621":{"enabled":true}}}"#,
+    ).unwrap();
+    assert!(settings.cache_fill_sites.is_none());
+    assert_eq!(settings.cache_fill_active(), settings.active());
+    let original = settings.active();
+    settings.cache_fill_sites = Some(vec!["danbooru".into()]);
+    assert_eq!(settings.cache_fill_active(), vec![danbooru]);
+    assert!(settings.cache_fill_account(danbooru).is_some());
+    assert!(settings.cache_fill_account(e621).is_none());
+    assert_eq!(settings.active(), original);
+    let conn = r2d2_sqlite::rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE booru_fill(booru TEXT, done_at INTEGER, pages INTEGER, cursor TEXT);
+        INSERT INTO booru_fill VALUES ('danbooru', 1, 4, NULL), ('e621', NULL, 3, '123');").unwrap();
+    assert_eq!(crawl_counts(&conn, &settings.cache_fill_active()).unwrap(), (1, 1, 4));
+    let explicit_none: crate::boorus::BooruSettings = serde_json::from_value(
+        serde_json::json!({"cacheFill": true, "cacheFillSites": []}),
+    ).unwrap();
+    assert_eq!(explicit_none.cache_fill_sites, Some(vec![]));
+    assert_eq!(crawl_counts(&conn, &explicit_none.cache_fill_active()).unwrap(), (0, 0, 0));
+    assert_eq!(crawl_counts(&conn, &[danbooru, e621]).unwrap(), (1, 2, 7));
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FillStatus {
@@ -97,6 +258,19 @@ pub struct FillStatus {
     /// Booru posts in the cache.
     pub posts: i64,
     pub pages: i64,
+    pub audit_sites: Vec<String>,
+    pub gap_sites: Vec<String>,
+    pub audits: Vec<GapAuditStatus>,
+    pub catchup_unverified: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GapAuditStatus {
+    booru: String,
+    low_id: i64,
+    high_id: i64,
+    next_below: i64,
 }
 
 // Only the current creator walk is transient. Completed totals use the same
@@ -110,24 +284,223 @@ struct CreatorWalk {
     pages: i64,
 }
 
+fn enqueue_audit(conn: &r2d2_sqlite::rusqlite::Connection, booru: &str, low: i64, high: i64, cursor: &str) -> Result<()> {
+    let (count, duplicate): (i64, bool) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(MAX(low_id=?2 AND high_id=?3), 0)
+         FROM booru_gap_audit_queue WHERE booru=?1",
+        params![booru, low, high], |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if duplicate {
+        return Err(Error::other("this exact range is already queued"));
+    }
+    if count >= MAX_AUDITS_PER_SITE {
+        return Err(Error::other("this booru already has 25 range checks queued"));
+    }
+    insert_audit(conn, booru, low, high, cursor)
+}
+
+fn insert_audit(conn: &r2d2_sqlite::rusqlite::Connection, booru: &str, low: i64, high: i64, cursor: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO booru_gap_audit_queue(booru, low_id, high_id, cursor) VALUES (?1, ?2, ?3, ?4)",
+        params![booru, low, high, cursor],
+    )?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GapAuditRange {
+    low_id: i64,
+    high_id: i64,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GapAuditBatch {
+    added: usize,
+    already_queued: usize,
+    invalid: usize,
+    queue_full: usize,
+}
+
+fn valid_audit_range(low: i64, high: i64) -> bool {
+    low >= 1 && high >= low && high - low < MAX_AUDIT_IDS && high < (1i64 << 53) - 1
+}
+
+fn enqueue_audits(conn: &r2d2_sqlite::rusqlite::Connection, b: Booru, ranges: &[GapAuditRange]) -> Result<GapAuditBatch> {
+    let max = MAX_AUDITS_PER_SITE as usize;
+    if ranges.len() > max {
+        return Err(Error::other("submit at most 25 ranges at a time"));
+    }
+    let mut stmt = conn.prepare("SELECT low_id, high_id FROM booru_gap_audit_queue WHERE booru=?1")?;
+    let mut covered = stmt.query_map([b.key()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut selected = Vec::new();
+    let mut report = GapAuditBatch::default();
+    for &GapAuditRange { low_id: low, high_id: high } in ranges {
+        if !valid_audit_range(low, high) {
+            report.invalid += 1;
+        } else if covered.iter().any(|&(a, z)| a <= low && high <= z) {
+            report.already_queued += 1;
+        } else if covered.len() >= max {
+            report.queue_full += 1;
+        } else {
+            covered.push((low, high));
+            selected.push((low, high));
+        }
+    }
+    report.added = selected.len();
+    // The worker takes newest first. Insert in reverse so the first visible
+    // eligible range in the batch runs first, without changing worker pacing.
+    for (low, high) in selected.into_iter().rev() {
+        insert_audit(conn, b.key(), low, high, &exclusive_cursor(b, high + 1))?;
+    }
+    Ok(report)
+}
+
+fn next_audit(conn: &r2d2_sqlite::rusqlite::Connection, booru: &str) -> Result<Option<(i64, i64, i64, String)>> {
+    Ok(conn.query_row(
+        "SELECT id, low_id, high_id, cursor FROM booru_gap_audit_queue WHERE booru=?1 ORDER BY id DESC LIMIT 1",
+        [booru], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    ).optional()?)
+}
+
+fn record_audit_page(conn: &r2d2_sqlite::rusqlite::Connection, id: i64, next: Option<&str>) -> Result<()> {
+    if let Some(cursor) = next {
+        conn.execute("UPDATE booru_gap_audit_queue SET cursor=?2 WHERE id=?1", params![id, cursor])?;
+    } else {
+        conn.execute("DELETE FROM booru_gap_audit_queue WHERE id=?1", [id])?;
+    }
+    Ok(())
+}
+
+fn prioritize_audits(
+    conn: &r2d2_sqlite::rusqlite::Connection,
+    sites: &mut [Booru],
+    idle: &mut HashSet<Booru>,
+    next: &mut HashMap<Booru, Instant>,
+) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT booru, MAX(id) FROM booru_gap_audit_queue GROUP BY booru")?;
+    let newest = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<std::result::Result<HashMap<_, _>, _>>()?;
+    sites.sort_by_key(|b| std::cmp::Reverse(newest.get(b.key()).copied().unwrap_or(0)));
+    for &b in sites.iter() {
+        if newest.contains_key(b.key()) && idle.remove(&b) {
+            // Wake only a site waiting after an empty scheduler step.
+            // Preserve per-page pacing and error/busy deadlines.
+            next.remove(&b);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn audit_queue_prioritizes_new_ranges_without_overwriting_the_inflight_job() {
+    let path = tempfile::NamedTempFile::new().unwrap();
+    let conn = r2d2_sqlite::rusqlite::Connection::open(path.path()).unwrap();
+    conn.execute_batch(include_str!("schema.sql")).unwrap();
+    enqueue_audit(&conn, "danbooru", 1, 100, "b101").unwrap();
+    let old = next_audit(&conn, "danbooru").unwrap().unwrap();
+    assert!(enqueue_audit(&conn, "danbooru", 1, 100, "b101").is_err());
+    // A new request arrives while the old request is waiting on HTTP.
+    enqueue_audit(&conn, "danbooru", 200, 300, "b301").unwrap();
+    let new = next_audit(&conn, "danbooru").unwrap().unwrap();
+    assert!(new.0 > old.0);
+    assert_eq!(new.1, 200);
+    record_audit_page(&conn, old.0, Some("b72")).unwrap();
+    assert_eq!(next_audit(&conn, "danbooru").unwrap().unwrap(), new);
+    drop(conn);
+    let conn = r2d2_sqlite::rusqlite::Connection::open(path.path()).unwrap();
+    assert_eq!(next_audit(&conn, "danbooru").unwrap().unwrap(), new);
+    record_audit_page(&conn, new.0, None).unwrap();
+    assert_eq!(next_audit(&conn, "danbooru").unwrap().unwrap(), (old.0, 1, 100, "b72".into()));
+    for i in 1..MAX_AUDITS_PER_SITE {
+        enqueue_audit(&conn, "danbooru", 1000+i, 1000+i, "b2000").unwrap();
+    }
+    assert!(enqueue_audit(&conn, "danbooru", 9000, 9000, "b9001").is_err());
+    enqueue_audit(&conn, "e621", 1, 100, "b101").unwrap();
+    let mut sites = [Booru::parse("danbooru").unwrap(), Booru::parse("e621").unwrap()];
+    let (danbooru, e621) = (sites[0], sites[1]);
+    let mut idle = HashSet::from([e621]);
+    let mut next = HashMap::from([(e621, Instant::now()), (danbooru, Instant::now())]);
+    prioritize_audits(&conn, &mut sites, &mut idle, &mut next).unwrap();
+    assert_eq!(sites[0].key(), "e621");
+    assert!(!next.contains_key(&e621));
+    assert!(next.contains_key(&danbooru));
+}
+
+#[cfg(test)]
+#[test]
+fn bulk_gap_enqueue_filters_ranges_caps_capacity_and_preserves_order() {
+    let mut conn = r2d2_sqlite::rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("schema.sql")).unwrap();
+    let b = Booru::parse("danbooru").unwrap();
+    enqueue_audit(&conn, b.key(), 1, 10, "b11").unwrap();
+    for i in 0..22 {
+        enqueue_audit(&conn, b.key(), 50 + i, 50 + i, "b100").unwrap();
+    }
+    enqueue_audit(&conn, "e621", 200, 300, "b301").unwrap();
+    let range = |low_id, high_id| GapAuditRange { low_id, high_id };
+    let tx = conn.transaction().unwrap();
+    let report = enqueue_audits(&tx, b, &[
+        range(2, 9), range(101, 111), range(102, 109), range(400, 500),
+        range(600, 700), range(1, 10001), range(i64::MIN, i64::MAX),
+        range(1, (1i64 << 53) - 1),
+    ]).unwrap();
+    assert_eq!((report.added, report.already_queued, report.invalid, report.queue_full), (2, 2, 3, 1));
+    tx.commit().unwrap();
+    let first = next_audit(&conn, b.key()).unwrap().unwrap();
+    assert_eq!((first.1, first.2, first.3.as_str()), (101, 111, "b112"));
+    record_audit_page(&conn, first.0, None).unwrap();
+    let second = next_audit(&conn, b.key()).unwrap().unwrap();
+    assert_eq!((second.1, second.2, second.3.as_str()), (400, 500, "b501"));
+    assert!(enqueue_audits(&conn, b, &[range(800, 900); 26]).is_err());
+    assert_eq!(next_audit(&conn, "e621").unwrap().unwrap().1, 200);
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM booru_gap_audit_queue WHERE booru=?1", [b.key()], |r| r.get::<_, i64>(0)).unwrap(), 24);
+}
+
+fn crawl_counts(
+    conn: &r2d2_sqlite::rusqlite::Connection,
+    sites: &[Booru],
+) -> Result<(i64, i64, i64)> {
+    let keys = serde_json::to_string(&sites.iter().map(|b| b.key()).collect::<Vec<_>>())?;
+    Ok(conn.query_row(
+        "SELECT COUNT(done_at), COUNT(*), COALESCE(SUM(pages), 0)
+         FROM booru_fill WHERE booru IN (SELECT value FROM json_each(?1))",
+        [keys],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?)
+}
+
 impl Core {
     pub fn booru_fill_status(&self) -> Result<FillStatus> {
+        let (on, sites) = {
+            let settings = self.settings.read();
+            (settings.boorus.cache_fill, settings.boorus.cache_fill_active())
+        };
         let conn = self.db.conn()?;
-        let (done, searches, pages): (i64, i64, i64) = conn.query_row(
-            "SELECT COUNT(done_at), COUNT(*), COALESCE(SUM(pages), 0) FROM booru_fill",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        let (done, searches, pages) = crawl_counts(&conn, &sites)?;
+        // Posts are the entire local cache, including manual lookups and shared packs.
         let posts = conn.query_row("SELECT COUNT(*) FROM booru_posts", [], |r| r.get(0))?;
-        Ok(FillStatus { on: self.settings().boorus.cache_fill, done, searches, posts, pages })
+        let audit_sites = sites.iter().copied().filter(|&b| on && id_paging(b)).map(|b| b.key().to_owned()).collect();
+        let mut rows = conn.prepare("SELECT booru, low_id, high_id, cursor FROM booru_gap_audit_queue ORDER BY id DESC")?;
+        let audits = rows.query_map([], |r| {
+            let cursor: String = r.get(3)?;
+            Ok(GapAuditStatus { booru: r.get(0)?, low_id: r.get(1)?, high_id: r.get(2)?,
+                next_below: numeric_cursor(&cursor).unwrap_or_default() })
+        })?.collect::<std::result::Result<_, _>>()?;
+        let mut rows = conn.prepare("SELECT DISTINCT booru FROM booru_catchup WHERE unverified<>0 ORDER BY booru")?;
+        let catchup_unverified = rows.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        Ok(FillStatus { on, done, searches, posts, pages, audit_sites, gap_sites: crate::booru_gap_browser::sites(), audits, catchup_unverified })
     }
 
-    /// Searches listed to their end, and all known.
+    /// Searches listed to their end, and all known, for the selected crawl sites.
     fn fill_counts(&self) -> Result<(u64, u64)> {
+        let sites = self.settings.read().boorus.cache_fill_active();
         let conn = self.db.conn()?;
-        Ok(conn.query_row("SELECT COUNT(done_at), COUNT(*) FROM booru_fill", [], |r| {
-            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
-        })?)
+        let (done, searches, _) = crawl_counts(&conn, &sites)?;
+        Ok((done as u64, searches as u64))
     }
 
     /// The searches to fill on a booru, in order: My creators' searches,
@@ -168,7 +541,8 @@ impl Core {
             ).optional()?;
         }
         let Some(w) = walk.as_mut() else { return Ok(false) };
-        let acct = self.settings().boorus.account(b);
+        let acct = self.settings.read().boorus.cache_fill_account(b);
+        let Some(acct) = acct else { return Ok(false) };
         let (posts, next) = search_posts(&self.http, b, &acct, &w.search, w.cursor.as_deref()).await?;
         if next.is_some() && next == w.cursor {
             return Err(crate::error::Error::other("Rule34.xyz creator search did not advance"));
@@ -220,9 +594,135 @@ impl Core {
         Ok(true)
     }
 
+    pub fn queue_booru_gap_check(&self, booru: &str, low_id: i64, high_id: i64) -> Result<()> {
+        let b = Booru::parse(booru).filter(|&b| id_paging(b))
+            .ok_or_else(|| Error::other("this booru does not support a bounded ID check"))?;
+        if !valid_audit_range(low_id, high_id) {
+            return Err(Error::other("choose a positive range of at most 10,000 post IDs"));
+        }
+        if self.settings().boorus.cache_fill_account(b).is_none() {
+            return Err(Error::other("enable background cache filling for this booru first"));
+        }
+        let cursor = exclusive_cursor(b, high_id + 1);
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
+        enqueue_audit(&tx, b.key(), low_id, high_id, &cursor)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn queue_booru_gap_checks(&self, booru: &str, ranges: &[GapAuditRange]) -> Result<GapAuditBatch> {
+        let b = Booru::parse(booru).filter(|&b| id_paging(b))
+            .ok_or_else(|| Error::other("this booru does not support a bounded ID check"))?;
+        if self.settings().boorus.cache_fill_account(b).is_none() {
+            return Err(Error::other("enable background cache filling for this booru first"));
+        }
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
+        let report = enqueue_audits(&tx, b, ranges)?;
+        tx.commit()?;
+        Ok(report)
+    }
+
+    async fn fill_audit_step(&self, b: Booru) -> Result<bool> {
+        let audit = {
+            let conn = self.db.conn()?;
+            next_audit(&conn, b.key())?
+        };
+        let Some((id, low, high, cursor)) = audit else { return Ok(false) };
+        let Some(acct) = self.settings().boorus.cache_fill_account(b) else { return Ok(false) };
+        let (q, native) = fill_request(b, "", Some(&cursor));
+        let (posts, native_next) = search_posts(&self.http, b, &acct, &q, native.as_deref()).await?;
+        let ids: Vec<_> = posts.iter().map(|p| p.id.as_str()).collect();
+        if !strict_id_page(&ids, Some(&cursor)) {
+            return Err(Error::other("booru listing was not ordered inside the requested ID range"));
+        }
+        if ids.is_empty() && native_next.is_some() {
+            return Err(Error::other("booru returned an incomplete ID-range page"));
+        }
+        let lowest = ids.last().and_then(|id| id.parse::<i64>().ok());
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
+        for p in &posts {
+            if p.id.parse::<i64>().is_ok_and(|id| (low..=high).contains(&id)) {
+                crate::boorus::save_post(&tx, p, None)?;
+            }
+        }
+        // An adapter can receive a short page at its own per-request limit.
+        // Continue from the observed floor, rather than treating short as done.
+        let next = lowest.filter(|&floor| floor > low).map(|floor| exclusive_cursor(b, floor));
+        record_audit_page(&tx, id, next.as_deref())?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    async fn fill_catchup_step(&self, b: Booru, search: &str) -> Result<bool> {
+        let state = self.db.conn()?.query_row(
+            "SELECT head, run_head, cursor, pages FROM booru_catchup WHERE booru = ?1 AND search = ?2",
+            params![b.key(), search], |r| Ok(Catchup { head: r.get(0)?, run_head: r.get(1)?, cursor: r.get(2)?, pages: r.get(3)? }),
+        ).optional()?.unwrap_or_default();
+        let Some(acct) = self.settings().boorus.cache_fill_account(b) else { return Ok(false) };
+        let (q, native) = fill_request(b, search, state.cursor.as_deref());
+        let (posts, native_next) = search_posts(&self.http, b, &acct, &q, native.as_deref()).await?;
+        let ids: Vec<_> = posts.iter().map(|p| p.id.as_str()).collect();
+        let numeric = id_paging(b);
+        if numeric && !strict_id_page(&ids, state.cursor.as_deref()) {
+            return Err(Error::other("booru catch-up listing was not strictly descending"));
+        }
+        if numeric && ids.is_empty() && native_next.is_some() {
+            return Err(Error::other("booru returned an incomplete catch-up page"));
+        }
+        let next = if numeric {
+            ids.last().and_then(|id| id.parse::<i64>().ok()).map(|id| exclusive_cursor(b, id))
+        } else {
+            next_fill_cursor(b, search, &ids, native_next)
+        };
+        if !fill_cursor_advances(state.cursor.as_deref(), next.as_deref()) {
+            return Err(Error::other("booru catch-up cursor did not advance"));
+        }
+        let stop = state.stop(numeric, b.family() == Family::Sankaku, &ids, next.as_deref());
+        let run_head = state.checked_head(&ids);
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
+        for p in &posts {
+            crate::boorus::save_post(&tx, p, None)?;
+        }
+        match stop {
+            Some(advance) => {
+                let head = if advance { run_head } else { state.head };
+                tx.execute(
+                    "INSERT INTO booru_catchup(booru, search, head, unverified) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(booru, search) DO UPDATE SET head=excluded.head, run_head=NULL, cursor=NULL, pages=0, unverified=excluded.unverified",
+                    params![b.key(), search, head, !advance],
+                )?;
+                tx.execute(
+                    "UPDATE booru_fill SET done_at=?3, updated_at=?3, pages=pages+1 WHERE booru=?1 AND search=?2",
+                    params![b.key(), search, now()],
+                )?;
+                if !advance {
+                    log::info!("{}: cache catch-up could not confirm its previous checkpoint", b.host());
+                }
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO booru_catchup(booru, search, run_head, cursor, pages) VALUES (?1, ?2, ?3, ?4, 1)
+                     ON CONFLICT(booru, search) DO UPDATE SET run_head=excluded.run_head, cursor=excluded.cursor, pages=booru_catchup.pages+1",
+                    params![b.key(), search, run_head, next],
+                )?;
+                tx.execute("UPDATE booru_fill SET pages=pages+1 WHERE booru=?1 AND search=?2",
+                    params![b.key(), search])?;
+            }
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// One page of the next search due on the booru. Returns whether it
     /// asked the booru.
     async fn fill_step(&self, b: Booru) -> Result<bool> {
+        if self.fill_audit_step(b).await? {
+            return Ok(true);
+        }
         let searches = self.fill_searches(b)?;
         let due = {
             let conn = self.db.conn()?;
@@ -243,7 +743,7 @@ impl Core {
                         break;
                     }
                     // Listed to the end a while ago: from the top again.
-                    Some((cursor, Some(at))) if now() - at > RECHECK_SECS => {
+                    Some((cursor, Some(at))) if now() - at > RECHECK_SECS && !custom_order(&s) => {
                         due = Some((s, cursor, true));
                         break;
                     }
@@ -253,15 +753,15 @@ impl Core {
             due
         };
         let Some((search, cursor, recheck)) = due else { return Ok(false) };
-        let acct = self.settings().boorus.account(b);
+        if recheck {
+            return self.fill_catchup_step(b, &search).await;
+        }
+        let acct = self.settings.read().boorus.cache_fill_account(b);
+        let Some(acct) = acct else { return Ok(false) };
         let (q, native) = fill_request(b, &search, cursor.as_deref());
         let (posts, next) = search_posts(&self.http, b, &acct, &q, native.as_deref()).await?;
-        let lowest = posts.iter().filter_map(|p| p.id.parse::<i64>().ok()).min();
-        let next_cursor = match (below(b, &search, "0"), lowest) {
-            _ if posts.is_empty() => None,
-            (Some(_), Some(id)) => Some(format!("id:{id}")),
-            _ => next,
-        };
+        let ids: Vec<_> = posts.iter().map(|p| p.id.as_str()).collect();
+        let next_cursor = next_fill_cursor(b, &search, &ids, next);
         if !fill_cursor_advances(cursor.as_deref(), next_cursor.as_deref()) {
             return Err(crate::error::Error::other(format!("{} cache fill did not advance", b.host())));
         }
@@ -269,18 +769,18 @@ impl Core {
         // keep one writer transaction open across requests or page gaps.
         let mut conn = self.db.conn()?;
         let tx = conn.write_transaction()?;
-        let mut known = 0;
-        {
-            let mut seen = tx.prepare_cached("SELECT 1 FROM booru_posts WHERE booru = ?1 AND post_id = ?2")?;
-            for p in &posts {
-                if seen.exists(params![b.key(), p.id])? {
-                    known += 1;
-                }
-                crate::boorus::save_post(&tx, p, None)?;
+        for p in &posts {
+            crate::boorus::save_post(&tx, p, None)?;
+        }
+        if cursor.is_none() && !custom_order(&search) && (!id_paging(b) || strict_id_page(&ids, None)) {
+            if let Some(head) = ids.first() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO booru_catchup(booru, search, head) VALUES (?1, ?2, ?3)",
+                    params![b.key(), search, head],
+                )?;
             }
         }
-        // The end: nothing more, or (checking again) posts already cached.
-        let end = next_cursor.is_none() || (recheck && known > 0);
+        let end = next_cursor.is_none();
         tx.execute(
             "INSERT INTO booru_fill (booru, search, cursor, done_at, pages, updated_at)
              VALUES (?1, ?2, ?3, ?4, 1, ?5)
@@ -299,6 +799,7 @@ pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(90)).await;
         let mut next: HashMap<Booru, Instant> = HashMap::new();
+        let mut idle = HashSet::new();
         let mut next_verify = Instant::now();
         let mut creator_walk = None;
         // Shown in the status panel while pages are being read.
@@ -307,12 +808,17 @@ pub fn spawn(core: Arc<Core>) {
         let mut counted = Instant::now() - Duration::from_secs(3600);
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
+            if core.http.network.is_paused() {
+                job = None;
+                continue;
+            }
             let settings = core.settings().boorus;
             if settings.verify_mismatches && Instant::now() >= next_verify {
                 let Some(_work) = core.update_gate.begin_work() else { continue };
                 let wait = match crate::booru_verify::step(&core, settings.active()).await {
                     Ok(true) => Duration::from_secs(5 * 60),
                     Ok(false) => Duration::from_secs(60),
+                    Err(Error::NetworkPaused) => Duration::ZERO,
                     Err(e) => {
                         log::warn!("idle booru verification paused: {e}");
                         ERROR_WAIT
@@ -320,10 +826,22 @@ pub fn spawn(core: Arc<Core>) {
                 };
                 next_verify = Instant::now() + wait;
             }
-            if !settings.cache_fill {
+            let (cache_fill, sites) = {
+                let settings = core.settings.read();
+                (settings.boorus.cache_fill, settings.boorus.cache_fill_active())
+            };
+            if !cache_fill {
                 creator_walk = None;
                 next.clear();
+                idle.clear();
                 job = None;
+                continue;
+            }
+            next.retain(|site, _| sites.contains(site));
+            idle.retain(|site| sites.contains(site));
+            if sites.is_empty() {
+                job = None;
+                last_page = None;
                 continue;
             }
             if last_page.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
@@ -338,10 +856,20 @@ pub fn spawn(core: Arc<Core>) {
                     }
                 }
             }
-            for b in settings.active() {
+            let mut sites = sites;
+            if let Ok(conn) = core.db.conn() {
+                if let Err(e) = prioritize_audits(&conn, &mut sites, &mut idle, &mut next) {
+                    log::debug!("could not prioritize queued booru audits: {e}");
+                }
+            }
+            for b in sites {
+                if core.settings.read().boorus.cache_fill_account(b).is_none() {
+                    continue;
+                }
                 if next.get(&b).is_some_and(|at| *at > Instant::now()) {
                     continue;
                 }
+                idle.remove(&b);
                 // Not while its files download or it's resting.
                 let busy = core.site_slots.lock().get(&b.source_key()).is_some_and(|x| x.0 > 0);
                 if busy || crate::boorus::is_resting(b) {
@@ -368,7 +896,11 @@ pub fn spawn(core: Arc<Core>) {
                         page_gap()
                     }
                     // Everything listed: look again in an hour.
-                    Ok(false) => Duration::from_secs(3600),
+                    Ok(false) => {
+                        idle.insert(b);
+                        Duration::from_secs(3600)
+                    }
+                    Err(Error::NetworkPaused) => Duration::ZERO,
                     Err(e) => {
                         log::info!("{}: cache fill paused: {e}", b.host());
                         ERROR_WAIT

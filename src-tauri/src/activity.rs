@@ -88,7 +88,10 @@ pub fn keyed(kind: &str, key: &str, message: &str, done: bool) {
 }
 
 pub fn jobs() -> Vec<Job> {
-    JOBS.lock().values().cloned().collect()
+    let mut jobs: Vec<_> = JOBS.lock().values().cloned().collect();
+    // Keep a manually started export visible in the compact sidebar.
+    jobs.sort_by_key(|job| job.kind != "booru-export");
+    jobs
 }
 
 // ---- Network ---------------------------------------------------------

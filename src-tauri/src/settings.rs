@@ -6,6 +6,44 @@ use crate::db::Db;
 use crate::error::Result;
 
 const KEY: &str = "app";
+/// Keep the most recent original settings that could not be read in full.
+const RECOVERY_KEY: &str = "app.settings_recovery";
+
+/// Check each field independently. These structs use serde defaults for
+/// missing fields, so a field rejected by this build need not erase the rest.
+fn recover_fields<T: serde::de::DeserializeOwned + Default>(
+    mut fields: serde_json::Map<String, serde_json::Value>,
+) -> T {
+    fields.retain(|key, value| {
+        let field = serde_json::Value::Object([(key.clone(), value.clone())].into_iter().collect());
+        serde_json::from_value::<T>(field).is_ok()
+    });
+    serde_json::from_value(serde_json::Value::Object(fields)).unwrap_or_default()
+}
+
+fn recover_settings(json: &str) -> Settings {
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_str(json) else {
+        return Settings::default();
+    };
+    // Also salvage nested preferences without dropping an entire section.
+    fn recover_section<T: serde::de::DeserializeOwned + serde::Serialize + Default>(
+        fields: &mut serde_json::Map<String, serde_json::Value>,
+        name: &str,
+    ) {
+        if let Some(value @ serde_json::Value::Object(_)) = fields.get_mut(name) {
+            if serde_json::from_value::<T>(value.clone()).is_err() {
+                if let serde_json::Value::Object(section) = value.take() {
+                    *value = serde_json::to_value(recover_fields::<T>(section))
+                        .unwrap_or(serde_json::Value::Null);
+                }
+            }
+        }
+    }
+    recover_section::<ProxySettings>(&mut fields, "proxy");
+    recover_section::<crate::boorus::BooruSettings>(&mut fields, "boorus");
+    recover_section::<crate::hydrus::HydrusSettings>(&mut fields, "hydrus");
+    recover_fields(fields)
+}
 pub const DEFAULT_CREATOR_TEMPLATE: &str = "{service}/{creator}";
 /// The earlier default (by site): installs that downloaded with it keep it.
 const OLD_CREATOR_TEMPLATE: &str = "{site}/{service}/{creator}";
@@ -363,7 +401,16 @@ impl Settings {
 
     pub fn load(db: &Db, default_root: &str) -> Result<Self> {
         let mut s: Settings = match db.get_setting(KEY)? {
-            Some(json) => serde_json::from_str(&json).unwrap_or_default(),
+            Some(json) => match serde_json::from_str(&json) {
+                Ok(settings) => settings,
+                Err(_) => {
+                    // Do not log the parser error or settings contents:
+                    // either can contain account or proxy credentials.
+                    db.set_setting(RECOVERY_KEY, &json)?;
+                    log::warn!("Some settings could not be read; kept the original and recovered valid fields");
+                    recover_settings(&json)
+                }
+            },
             None => {
                 let mut s = Settings::default();
                 // Settings never saved but files already downloaded (with
@@ -389,7 +436,6 @@ impl Settings {
         s.update_backups_keep = s.update_backups_keep.clamp(1, 50);
         if s.update_channel != "stable" && s.update_channel != "testing" {
             s.update_channel = "stable".into();
-            s.save(db)?;
         }
         Ok(s)
     }
@@ -403,6 +449,48 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::sites::SiteId;
+
+    #[test]
+    fn invalid_field_keeps_other_settings_and_preserves_raw_copy() {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "stashddl-settings-recovery-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let db = Db::open(&path).unwrap();
+        let original = r#"{"downloadRoot":"/my-library","postTemplate":"{title}/{date}",
+            "maxConcurrentDownloads":"from-a-newer-build","updateChannel":"future",
+            "proxy":{"mode":"none","host":"saved-proxy","port":"invalid"}}"#;
+        db.set_setting(KEY, original).unwrap();
+        let settings = Settings::load(&db, "/fallback").unwrap();
+        assert_eq!(settings.download_root, "/my-library");
+        assert_eq!(settings.post_template, "{title}/{date}");
+        assert_eq!(
+            settings.max_concurrent_downloads,
+            Settings::default().max_concurrent_downloads
+        );
+        assert_eq!(settings.proxy.host, "saved-proxy");
+        assert_eq!(settings.proxy.port, ProxySettings::default().port);
+        assert_eq!(db.get_setting(KEY).unwrap().as_deref(), Some(original));
+        assert_eq!(
+            db.get_setting(RECOVERY_KEY).unwrap().as_deref(),
+            Some(original)
+        );
+
+        settings.save(&db).unwrap();
+        assert_ne!(db.get_setting(KEY).unwrap().as_deref(), Some(original));
+        assert_eq!(
+            db.get_setting(RECOVERY_KEY).unwrap().as_deref(),
+            Some(original)
+        );
+
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn site_order() {

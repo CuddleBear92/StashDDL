@@ -1,4 +1,5 @@
-import { LoginStatusRing, type LoginStatus } from "../components/LoginStatus";
+import { NetworkPause } from "../components/NetworkPause";
+import { LoginStatusRing, type LoginStatuses } from "../components/LoginStatus";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getVersion } from "@tauri-apps/api/app";
@@ -103,7 +104,7 @@ function HomeActivity({ jobs, active, bits, trackBuilds }: { jobs?: ActivityJob[
   );
 }
 
-export function HomePage({ signIns }: { signIns: LoginStatus[] }) {
+export function HomePage({ signIns }: { signIns: LoginStatuses }) {
   const about = useRef<HTMLDialogElement>(null);
   const logo = useRef<HTMLDialogElement>(null);
   const { site } = useCurrentSite();
@@ -145,7 +146,7 @@ export function HomePage({ signIns }: { signIns: LoginStatus[] }) {
       <section className="card home-overview" aria-labelledby="home-overview-title">
         <div className="row between gap">
           <h2 id="home-overview-title">Overview</h2>
-          <LoginStatusRing rows={signIns} />
+          <div className="row gap wrap"><LoginStatusRing status={signIns} /><NetworkPause /></div>
         </div>
         <div className="home-overview-grid">
           <div>

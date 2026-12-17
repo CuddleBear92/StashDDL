@@ -6,8 +6,11 @@ mod archives;
 mod backup;
 mod booru_check;
 mod booru_fill;
+mod booru_gap_browser;
 mod booru_verify;
 mod booru_share;
+mod booru_tag_store;
+mod booru_url_store;
 mod boorus;
 mod filedetails;
 mod logfile;
@@ -20,6 +23,7 @@ mod core;
 mod creator_search;
 mod crosssite;
 mod db;
+mod db_optimization;
 mod deeplink;
 mod deletions;
 mod gifsuggest;
@@ -41,12 +45,15 @@ mod hydrus_store;
 mod links;
 mod linkscan;
 mod media;
+mod mirror_store;
 mod mirrors;
+mod network_gate;
 mod ondisk;
 #[cfg(windows)]
 mod outbound_drag;
 mod passwords;
 mod paths;
+mod safe_open;
 mod proxy;
 mod relayout;
 mod reports;
@@ -154,7 +161,11 @@ pub fn run() {
                     "installed"
                 }
             );
+            backup::clean_abandoned(&dirs.data);
             // A backup chosen in Settings → Updates replaces the database.
+            if db_optimization::start(app.handle(), &dirs.data)? {
+                return Ok(());
+            }
             backup::apply_pending(&dirs.data);
             let db = db::Db::open(&dirs.db_path())?;
             let settings = settings::Settings::load(&db, &storage::default_download_root(&dirs))?;
@@ -187,6 +198,7 @@ pub fn run() {
             hydrus::spawn(core.clone());
             hydrus_push::spawn(core.clone());
             booru_fill::spawn(core.clone());
+            booru_share::spawn(core.clone());
             logins::spawn(core.clone());
             // A rearranging into a new folder pattern that didn't finish
             // (app closed, updated or crashed): carry on.
@@ -213,7 +225,7 @@ pub fn run() {
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                     loop {
                         for site in sites::SiteId::ALL {
-                            if !site.has_creator_index() {
+                            if !site.has_creator_index() && !core.http.network.is_paused() {
                                 core.ensure_creator_pages(site);
                             }
                         }
@@ -237,7 +249,7 @@ pub fn run() {
                     loop {
                         // Followed creators first, then everyone else
                         // (Settings), a few seconds apart.
-                        let n = core.check_followed_links(30).await;
+                        let n = if core.http.network.is_paused() { 0 } else { core.check_followed_links(30).await };
                         if n > 0 {
                             log::info!("linked accounts: read {n} lists of followed creators");
                         }
@@ -285,6 +297,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            db_optimization::database_optimization_status,
+            db_optimization::database_optimization_start,
+            db_optimization::database_optimization_progress,
+            db_optimization::database_optimization_leave,
             commands::get_sites,
             commands::hydrus_status,
             commands::hydrus_test,
@@ -307,6 +323,8 @@ pub fn run() {
             commands::take_pending_route,
             commands::extract_archive,
             commands::get_settings,
+            commands::network_status,
+            commands::set_network_status,
             commands::save_settings,
             commands::search_creators,
             commands::get_creator,
@@ -341,7 +359,7 @@ pub fn run() {
             commands::booru_sites,
             commands::booru_post_url,
             commands::booru_page_thumb,
-            commands::rule34us_file_name,
+            commands::booru_file_name,
             commands::booru_org_directory,
             commands::booru_org_name,
             commands::booru_forget_misses,
@@ -389,10 +407,16 @@ pub fn run() {
             commands::open_link,
             commands::booru_link,
             commands::booru_fill_status,
+            commands::queue_booru_gap_check,
+            commands::queue_booru_gap_checks,
+            commands::booru_cached_gap_ranges,
             commands::status_snapshot,
             commands::export_booru_cache,
+            commands::clean_booru_export_archives,
             commands::import_booru_pack,
             commands::booru_share_status,
+            commands::booru_share_progress,
+            commands::set_booru_pack_followed,
             commands::download_booru_pack,
             commands::approve_gif_suggestion,
             commands::dismiss_gif_suggestion,
@@ -446,6 +470,7 @@ pub fn run() {
             commands::check_update,
             commands::backups_list,
             commands::backup_now,
+            commands::export_database_copy,
             commands::backup_restore,
             commands::backups_open_folder,
             commands::build_channel,
@@ -487,6 +512,7 @@ pub fn run() {
             commands::refresh_creator_posts,
             commands::install_update,
             commands::update_install_now,
+            commands::update_skip_backup,
             commands::update_cancel,
             commands::update_holding_queue,
             commands::get_index_status,

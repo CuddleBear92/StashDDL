@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::core::Core;
 use crate::db::now;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::reports::Problem;
 use crate::sites::{Post, PreviewOnly, SiteId};
 
@@ -311,10 +311,16 @@ pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(10 * 60)).await;
         loop {
+            if core.http.network.is_paused() {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                continue;
+            }
             match core.previews_to_recheck(40) {
                 Ok(list) => {
                     for (site, service, creator_id, post_id) in list {
+                        if core.http.network.is_paused() { break; }
                         if let Err(e) = core.fetch_post_detail(site, &service, &creator_id, &post_id).await {
+                            if matches!(&e, Error::NetworkPaused) { break; }
                             log::info!("re-reading preview-only post {}/{post_id}: {e}", site.as_str());
                             // Try again tomorrow.
                             if let Ok(conn) = core.db.conn() {

@@ -146,7 +146,7 @@ pub fn refresh(core: &Core, c: &HydrusClient) -> Result<(i64, i64)> {
 /// Rebuild a client's map from scratch: from Hydrus's storage locations if
 /// it can say, the user's storage folders, and files Hydrus reports.
 pub async fn rebuild(core: &Arc<Core>, c: &HydrusClient) -> Result<(i64, i64)> {
-    let api = Api::new(c)?;
+    let api = Api::for_core(core, c)?;
     let mut learnt: BTreeMap<String, String> = BTreeMap::new();
     if let Ok(Some(locations)) = api.storage_locations().await {
         for (path, prefixes) in locations {
@@ -360,7 +360,7 @@ pub(crate) fn api_source_for_hash_on(
         .into_iter()
         .find(|c| c.enabled && core.hydrus.is_online(&c.id)
             && st.exists(params![c.id, sha]).unwrap_or(false))?;
-    Some((crate::hydrus::Api::new(&c).ok()?, sha))
+    Some((crate::hydrus::Api::for_core(core, &c).ok()?, sha))
 }
 
 #[cfg(test)]

@@ -761,15 +761,14 @@ async fn form_login(http: &Http, site: SiteId, username: &str, password: &str) -
         .user_agent(concat!("StashDDL/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let r = client
+    let req = client
         .post(format!("{}/account/login", http.base(site)))
         .form(&[
             ("username", username),
             ("password", password),
             ("location", "/artists"),
-        ])
-        .send()
-        .await?;
+        ]);
+    let r = http.send(req).await?;
     let location = r
         .headers()
         .get(reqwest::header::LOCATION)

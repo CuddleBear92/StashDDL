@@ -3,7 +3,9 @@ use serde::{Serialize, Serializer};
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("network error: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(#[source] reqwest::Error),
+    #[error("Network is paused")]
+    NetworkPaused,
     #[error("database error: {0}")]
     Db(#[from] r2d2_sqlite::rusqlite::Error),
     #[error("database pool error: {0}")]
@@ -51,6 +53,21 @@ pub enum Error {
     SourceLimit { wait: Option<u64>, message: String },
 }
 
+// Requests can carry API keys and session IDs in their URL. Strip the URL
+// at the shared conversion boundary so IPC, logs and callers that inspect
+// the underlying HTTP error all get the same safe value.
+impl From<reqwest::Error> for Error {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Http(error.without_url())
+    }
+}
+
+impl From<crate::network_gate::Paused> for Error {
+    fn from(_: crate::network_gate::Paused) -> Self {
+        Self::NetworkPaused
+    }
+}
+
 impl Error {
     pub fn other(msg: impl Into<String>) -> Self {
         Error::Other(msg.into())
@@ -72,3 +89,24 @@ impl Serialize for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn request_error_does_not_expose_credentials() {
+        let error = reqwest::Client::new()
+            .get("ftp://example.invalid/?api_key=fixture-key&sid=fixture-session")
+            .send()
+            .await
+            .unwrap_err();
+        // Unsupported schemes fail locally without opening a connection.
+        assert!(error.url().is_some());
+        let error = Error::from(error);
+        let message = format!("{error} {error:?}");
+        assert!(!message.contains("fixture-key"));
+        assert!(!message.contains("fixture-session"));
+        assert!(!message.contains("example.invalid"));
+    }
+}

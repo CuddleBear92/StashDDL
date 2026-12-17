@@ -650,13 +650,18 @@ impl Hydrus {
     }
 }
 
-/// HTTP client for Hydrus: always direct (a Hydrus client is local or on
-/// the user's own network, never behind the app's proxy), and accepting the
-/// self-signed certificate Hydrus makes when its API is set to https.
-fn http() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+/// Connect directly, without sending the API key on redirects. Only an
+/// explicitly loopback-only address can use Hydrus's self-signed certificate.
+fn http(loopback: bool) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none());
+    if loopback {
+        builder = builder
+            .resolve_to_addrs("localhost", &[([127, 0, 0, 1], 0).into(), (std::net::Ipv6Addr::LOCALHOST, 0).into()]);
+    }
+    Ok(builder
         .no_proxy()
-        .danger_accept_invalid_certs(true)
+        .danger_accept_invalid_certs(loopback)
         .connect_timeout(Duration::from_secs(5))
         .timeout(TIMEOUT)
         .user_agent(concat!("StashDDL/", env!("CARGO_PKG_VERSION")))
@@ -665,16 +670,54 @@ fn http() -> Result<reqwest::Client> {
 
 /// A connection to one client's Client API.
 pub struct Api {
+    pub(crate) network: Arc<crate::network_gate::NetworkGate>,
     http: reqwest::Client,
     base: String,
     key: String,
     name: String,
 }
 
+/// Exact hosts only. No hostname suffixes, LAN ranges or disguised redirects.
+fn loopback_api(base: &str) -> bool {
+    let Ok(url) = url::Url::parse(base) else { return false };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(addr)) => addr.is_loopback(),
+        Some(url::Host::Ipv6(addr)) => addr.is_loopback(),
+        None => false,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_loopback_hydrus_can_be_exempted_from_pause() {
+    for local in ["http://127.0.0.1:45869", "http://[::1]:45869", "https://localhost:45869"] {
+        assert!(loopback_api(local), "{local}");
+    }
+    for remote in ["http://192.168.1.100:45869", "http://localhost.example.org", "http://localhost@remote.example.org", "https://10.0.0.5"] {
+        assert!(!loopback_api(remote), "{remote}");
+    }
+}
+
 impl Api {
+    #[cfg(test)]
     pub fn new(c: &HydrusClient) -> Result<Self> {
+        Self::with_gate(c, Arc::new(crate::network_gate::NetworkGate::new(false)), false)
+    }
+
+    pub(crate) fn for_core(core: &Core, c: &HydrusClient) -> Result<Self> {
+        let loopback = loopback_api(&normalize_url(&c.url));
+        let gate = if loopback { &core.http.local_hydrus_network } else { &core.http.network };
+        Self::with_gate(c, gate.clone(), loopback)
+    }
+
+    fn with_gate(c: &HydrusClient, network: Arc<crate::network_gate::NetworkGate>, loopback: bool) -> Result<Self> {
         Ok(Api {
-            http: http()?,
+            http: http(loopback)?,
+            network,
             base: normalize_url(&c.url),
             key: c.access_key.clone(),
             name: c.name.clone(),
@@ -714,15 +757,16 @@ impl Api {
     }
 
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value> {
-        let resp = req.send().await.map_err(|e| {
+        let mut network = self.network.enter()?;
+        let resp = network.run(req.send()).await?.map_err(|e| {
             if e.is_connect() || e.is_timeout() {
                 Error::Unreachable(format!("{} can't be reached at {}", self.name, self.base))
             } else {
-                Error::Http(e)
+                Error::from(e)
             }
         })?;
         let status = resp.status();
-        let body = resp.text().await?;
+        let body = network.run(resp.text()).await??;
         if !status.is_success() {
             let message = serde_json::from_str::<Value>(&body)
                 .ok()
@@ -1460,10 +1504,14 @@ fn parse_services(v: &Value) -> Vec<HydrusService> {
 /// Check one client and remember the result. Status messages go to the
 /// window when something changed.
 async fn check_one(core: &Arc<Core>, c: HydrusClient) {
-    let mut s = match Api::new(&c) {
+    let mut s = match Api::for_core(core, &c) {
+        Ok(api) if api.network.is_paused() => return,
         Ok(api) => api.check(&c).await,
         Err(e) => HydrusStatus::new(&c, "error", e.to_string()),
     };
+    if Api::for_core(core, &c).is_ok_and(|api| api.network.is_paused()) {
+        return;
+    }
     let changed = {
         let mut map = core.hydrus.status.write();
         let prev = map.get(&c.id);
@@ -1493,7 +1541,8 @@ pub fn emit_status(core: &Arc<Core>) {
 /// Check one client now and return its status (Settings → Test connection,
 /// also for a client that isn't saved yet).
 pub async fn test(core: &Arc<Core>, c: HydrusClient) -> Result<HydrusStatus> {
-    let api = Api::new(&c)?;
+    let api = Api::for_core(core, &c)?;
+    if api.network.is_paused() { return Err(Error::NetworkPaused); }
     let s = api.check(&c).await;
     // A saved client: show the fresh result everywhere.
     if core
@@ -1612,6 +1661,25 @@ mod tests {
         let s = parse_services(&old);
         assert_eq!(s.len(), 2);
         assert_eq!(s.iter().filter(|x| x.tag_service).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn hydrus_transport_stops_at_redirect_for_both_client_modes() {
+        // Synthetic HTTP response; no accounts or remote hosts involved.
+        for loopback in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let _ = stream.read(&mut request).await.unwrap();
+                stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /another-server\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            });
+            let response = http(loopback).unwrap().get(format!("http://{address}"))
+                .send().await.unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+            server.await.unwrap();
+        }
     }
 
     /// A pretend Hydrus that answers the calls a check makes.

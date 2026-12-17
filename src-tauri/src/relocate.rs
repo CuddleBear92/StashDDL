@@ -176,7 +176,7 @@ pub(crate) fn repoint(core: &Core, old: &Path, new: &Path) -> Result<()> {
             let rel = &dest[prefix.len()..];
             let moved = new.join(rel);
             // Still in the old place (a conflict): leave it pointing there.
-            if Path::new(&dest).exists() && !moved.exists() {
+            if Path::new(&dest).exists() {
                 continue;
             }
             tx.execute(
@@ -227,7 +227,7 @@ pub async fn change_root(
                 human(free)
             )));
         }
-        let paused = hold_queue(&core).await?;
+        let held = hold_queue(&core).await?;
         let result = {
             let core2 = core.clone();
             let (old2, new2) = (old.clone(), new.clone());
@@ -250,12 +250,14 @@ pub async fn change_root(
         let _ = repoint(&core, &old, &new);
         let ok = result.is_ok();
         if ok {
+            // Do not overwrite preferences changed during a long move.
+            s = core.settings();
             s.download_root = new.to_string_lossy().into_owned();
             core.update_settings(s)?;
             // Only if nothing else is in it.
             let _ = std::fs::remove_dir(&old);
         }
-        release_queue(&core, &paused);
+        drop(held);
         let mut p = result.unwrap_or_else(|e| MoveProgress {
             error: Some(e.to_string()),
             ..Default::default()
@@ -297,29 +299,43 @@ fn same_device(a: &Path, b: &Path) -> bool {
 }
 
 /// Stop new downloads and pause the running ones (their partial files move
-/// with the rest). Returns the paused download IDs.
-pub(crate) async fn hold_queue(core: &Core) -> Result<Vec<i64>> {
+/// with the rest). Release the queue on every exit, including settings errors.
+pub(crate) struct QueueHold<'a> {
+    core: &'a Core,
+    paused: Vec<i64>,
+}
+
+impl Drop for QueueHold<'_> {
+    fn drop(&mut self) {
+        release_queue(self.core, &self.paused);
+    }
+}
+
+pub(crate) async fn hold_queue(core: &Core) -> Result<QueueHold<'_>> {
     // An update waits until the files are moved (see `updates::wait_for_idle`).
-    core.update_gate.moving.store(true, Ordering::SeqCst);
+    if core.update_gate.moving.swap(true, Ordering::SeqCst) {
+        return Err(Error::other("a file move is already in progress"));
+    }
     core.update_gate.draining.store(true, Ordering::SeqCst);
+    let mut hold = QueueHold { core, paused: Vec::new() };
     let ids: Vec<i64> = core.active.lock().keys().copied().collect();
-    for id in &ids {
-        crate::download::pause(core, *id)?;
+    for id in ids {
+        crate::download::pause(core, id)?;
+        hold.paused.push(id);
     }
     for _ in 0..100 {
         if core.active.lock().is_empty() {
-            break;
+            return Ok(hold);
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     if !core.active.lock().is_empty() {
-        release_queue(core, &ids);
         return Err(Error::other("running downloads didn't stop; try again"));
     }
-    Ok(ids)
+    Ok(hold)
 }
 
-pub(crate) fn release_queue(core: &Core, paused: &[i64]) {
+fn release_queue(core: &Core, paused: &[i64]) {
     for id in paused {
         let _ = crate::download::resume(core, *id);
     }
@@ -456,6 +472,16 @@ mod tests {
             .query_row("SELECT dest FROM downloads", [], |r| r.get(0))
             .unwrap();
         assert_eq!(dest, moved.join("02 b.mp4").to_string_lossy());
+        drop(conn);
+        // If the original still exists alongside the candidate, the candidate
+        // could be another file. Repointing must leave the old path alone.
+        std::fs::create_dir_all(&post).unwrap();
+        std::fs::write(post.join("01 a.mp4"), b"original").unwrap();
+        db.conn().unwrap().execute("UPDATE library_files SET dest = ?1", params![a]).unwrap();
+        super::repoint(&core, &old, &new).unwrap();
+        let dest: String = db.conn().unwrap()
+            .query_row("SELECT dest FROM library_files", [], |r| r.get(0)).unwrap();
+        assert_eq!(dest, a);
         assert_eq!(core.settings().download_root, new.to_string_lossy());
         assert!(!core
             .update_gate

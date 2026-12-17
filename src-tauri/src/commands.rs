@@ -37,6 +37,54 @@ pub async fn save_settings(core: S<'_>, settings: Settings) -> Result<Settings> 
     core.update_settings(settings)
 }
 
+#[tauri::command]
+pub fn network_status(core: S<'_>) -> crate::http::NetworkPrefs {
+    core.http.network_prefs()
+}
+
+#[tauri::command]
+pub async fn set_network_status(
+    app: tauri::AppHandle<crate::core::Rt>,
+    core: S<'_>,
+    paused: Option<bool>,
+    allow_local_hydrus: Option<bool>,
+) -> Result<crate::http::NetworkPrefs> {
+    let _change = core.http.network_change.lock().await;
+    let wanted = core.http.prepare_network_prefs(paused, allow_local_hydrus);
+    let prefs = core.http.network_prefs();
+    let mut closed = Ok(());
+    if prefs.paused {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let handle = app.clone();
+        closed = match app.run_on_main_thread(move || {
+            let _ = tx.send(crate::booru_check::close_for_network_pause(&handle));
+        }) {
+            Ok(()) => rx.await.map_err(|e| crate::error::Error::other(e.to_string())).and_then(|r| r),
+            Err(e) => Err(crate::error::Error::other(e.to_string())),
+        };
+        core.http.network.wait_for_idle().await;
+        if !prefs.allow_local_hydrus {
+            core.http.local_hydrus_network.wait_for_idle().await;
+        }
+    }
+    // Save off the IPC thread after the pause has taken effect. Reporting the
+    // session-only pause does not claim it will survive the next restart.
+    let http = core.http.clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || http.persist_network_prefs(wanted))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?;
+    closed?;
+    if let Err(e) = saved {
+        let state = if prefs.paused { "Network stays paused for this session." } else { "Network remains on." };
+        return Err(crate::error::Error::other(format!("Could not save network settings. {state} {e}")));
+    }
+    if !wanted.paused {
+        core.dl_wake.notify_one();
+        crate::logins::wake_pending();
+    }
+    Ok(core.http.network_prefs())
+}
+
 // ---- browsing ----------------------------------------------------------------
 
 #[tauri::command]
@@ -532,7 +580,14 @@ pub async fn list_blocks(core: S<'_>) -> Result<crate::blocks::Blocks> {
 #[tauri::command]
 pub async fn open_local_file(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, id: i64) -> Result<()> {
     use tauri_plugin_opener::OpenerExt;
-    let dest = crate::media::dest_for_id(&core, id).ok_or(crate::error::Error::NotFound)?;
+    let core = core.inner().clone();
+    let dest = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+        let dest = crate::media::dest_for_id(&core, id).ok_or(crate::error::Error::NotFound)?;
+        crate::safe_open::validate_attachment(std::path::Path::new(&dest))?;
+        Ok(dest)
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))??;
     app.opener()
         .open_path(dest, None::<&str>)
         .map_err(|e| crate::error::Error::other(e.to_string()))
@@ -762,7 +817,7 @@ pub async fn hydrus_test(
 /// Ask a Hydrus client for an access key with the permissions StashDDL
 /// needs; the user allows it in Hydrus's "add from api request" window.
 #[tauri::command]
-pub async fn hydrus_request_access(url: String, name: String) -> Result<String> {
+pub async fn hydrus_request_access(core: S<'_>, url: String, name: String) -> Result<String> {
     let c = crate::hydrus::HydrusClient {
         url,
         name: name.clone(),
@@ -773,7 +828,7 @@ pub async fn hydrus_request_access(url: String, name: String) -> Result<String> 
     } else {
         format!("StashDDL ({})", name.trim())
     };
-    crate::hydrus::Api::new(&c)?.request_access(&label).await
+    crate::hydrus::Api::for_core(&core, &c)?.request_access(&label).await
 }
 
 /// Rebuild a Hydrus client's map of storage folders. Returns `(folders,
@@ -962,11 +1017,7 @@ pub async fn test_proxy(core: S<'_>, proxy: crate::settings::ProxySettings) -> R
         .unwrap_or(crate::sites::SiteId::Kemono);
     let url = core.http.base(site);
     let t = std::time::Instant::now();
-    let r = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| crate::error::Error::other(format!("couldn't reach {url}: {e}")))?;
+    let r = core.http.send(client.get(&url)).await?;
     Ok(format!(
         "{} answered {} in {} ms",
         core.http.host(site),
@@ -1207,9 +1258,13 @@ pub async fn sync_subscription(
 }
 
 #[tauri::command]
-pub fn sync_all(core: S<'_>) {
+pub fn sync_all(core: S<'_>) -> Result<()> {
+    if core.http.network.is_paused() {
+        return Err(crate::error::Error::NetworkPaused);
+    }
     let core = core.inner().clone();
     tauri::async_runtime::spawn(async move { sync::run_due(&core, true).await });
+    Ok(())
 }
 
 // ---- accounts ----------------------------------------------------------------------
@@ -1237,8 +1292,8 @@ pub async fn forget_saved_login(core: S<'_>, kind: String, target: String) -> Re
 }
 
 #[tauri::command]
-pub async fn host_accounts(core: S<'_>) -> Result<Vec<crate::core::HostAccountInfo>> {
-    core.host_accounts().await
+pub async fn host_accounts(core: S<'_>, host: Option<String>) -> Result<Vec<crate::core::HostAccountInfo>> {
+    core.host_accounts(host.as_deref()).await
 }
 
 #[tauri::command]
@@ -1427,8 +1482,8 @@ pub fn booru_org_name(input: String) -> Option<String> {
 
 /// Resolve the media type for a fileless Rule34.us listing, through the relay cache.
 #[tauri::command]
-pub async fn rule34us_file_name(core: S<'_>, id: String, library_id: Option<i64>) -> Result<Option<String>> {
-    Ok(crate::media::rule34us_file_name(&core, &id, library_id).await)
+pub async fn booru_file_name(core: S<'_>, booru: String, id: String, library_id: Option<i64>) -> Result<Option<String>> {
+    Ok(crate::media::booru_file_name(&core, &booru, &id, library_id).await)
 }
 
 /// The thumbnail of a booru post whose list left its file out, read from
@@ -1457,13 +1512,23 @@ pub async fn check_update(
     core: S<'_>,
 ) -> Result<crate::updates::UpdateInfo> {
     let testing = core.settings().update_channel == "testing";
-    crate::updates::check(&app, core.dirs.portable, testing).await
+    crate::updates::check(&app, &core.http, core.dirs.portable, testing).await
 }
 
 /// The database backups, newest first.
 #[tauri::command]
 pub fn backups_list(core: S<'_>) -> Vec<crate::backup::Backup> {
     crate::backup::list(&core.dirs.data)
+}
+
+/// Save a compact or legacy-compatible SQLite copy without touching the live database.
+#[tauri::command]
+pub async fn export_database_copy(core: S<'_>, path: String, legacy: bool) -> Result<crate::booru_url_store::OptimizedCopy> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _work = core.update_gate.begin_work().ok_or_else(|| crate::error::Error::other("an update is waiting"))?;
+        crate::booru_url_store::export_copy(&core.db, std::path::Path::new(&path), legacy)
+    }).await.map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
 /// Back up the database now; progress comes as `backup-progress` (0–100).
@@ -1496,12 +1561,12 @@ pub fn backups_open_folder(core: S<'_>) -> Result<()> {
 /// A page of the releases' notes (the changelog), newest first.
 #[tauri::command]
 pub async fn changelog(core: S<'_>, page: u32) -> Result<Vec<crate::updates::Release>> {
-    crate::updates::changelog(&core.http, page.max(1)).await
+    crate::updates::changelog(&core.http, page.max(1), core.dirs.portable).await
 }
 
 #[tauri::command]
-pub async fn install_update(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>) -> Result<()> {
-    crate::updates::install(&app, core.inner()).await
+pub async fn install_update(app: tauri::AppHandle<crate::core::Rt>, core: S<'_>, version: Option<String>) -> Result<()> {
+    crate::updates::install(&app, core.inner(), version.as_deref()).await
 }
 
 /// While an update waits for running downloads: install right away. The
@@ -1511,6 +1576,12 @@ pub fn update_install_now(core: S<'_>) {
     core.update_gate
         .force
         .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Skip the database backup for the active update attempt and no future one.
+#[tauri::command]
+pub fn update_skip_backup(core: S<'_>, attempt: u32) -> bool {
+    core.update_gate.skip_backup(attempt)
 }
 
 /// While an update waits for running downloads: give up and resume the queue.
@@ -2024,21 +2095,34 @@ pub async fn dismiss_gif_suggestion(core: S<'_>, site_id: String, service: Strin
 
 /// Export the booru cache to a folder (packs and manifest) to publish.
 #[tauri::command]
-pub async fn export_booru_cache(core: S<'_>, dir: String) -> Result<crate::booru_share::Manifest> {
+pub async fn export_booru_cache(core: S<'_>, dir: String, booru: Option<String>) -> Result<crate::booru_share::Manifest> {
     let core = core.inner().clone();
+    let contribution = match booru {
+        Some(site) => Some((site, core.fetch_manifest().await?)),
+        None => None,
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let _work = core.update_gate.begin_work().ok_or_else(|| crate::error::Error::other("an update is waiting"))?;
-        core.export_booru_cache(std::path::Path::new(&dir))
+        match contribution {
+            Some((site, manifest)) => core.export_booru_cache(std::path::Path::new(&dir), Some((&site, manifest))),
+            None => core.export_booru_cache(std::path::Path::new(&dir), None),
+        }
     })
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
-/// Add a booru cache pack file's posts; returns the posts added.
+/// Preview obsolete archives, or remove only the explicitly approved names.
 #[tauri::command]
-pub async fn import_booru_pack(core: S<'_>, path: String) -> Result<usize> {
+pub async fn clean_booru_export_archives(core: S<'_>, dir: String, approved: Option<Vec<String>>) -> Result<crate::booru_share::ArchiveCleanup> {
+    core.inner().clean_export_archives(dir, approved).await
+}
+
+/// Add metadata from selected local V2 files, independently per archive.
+#[tauri::command]
+pub async fn import_booru_pack(core: S<'_>, paths: Vec<String>) -> Result<crate::booru_share::PeerImportReport> {
     let core = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || core.import_booru_pack(std::path::Path::new(&path)))
+    tauri::async_runtime::spawn_blocking(move || core.import_peer_booru_packs(paths))
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
@@ -2046,6 +2130,19 @@ pub async fn import_booru_pack(core: S<'_>, path: String) -> Result<usize> {
 #[tauri::command]
 pub async fn booru_share_status(core: S<'_>) -> Result<crate::booru_share::ShareStatus> {
     core.inner().booru_share_status().await
+}
+
+#[tauri::command]
+pub fn booru_share_progress() -> Option<crate::booru_share::ShareProgress> {
+    crate::booru_share::progress()
+}
+
+#[tauri::command]
+pub async fn set_booru_pack_followed(core: S<'_>, booru: String, followed: bool) -> Result<()> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.set_booru_pack_followed(&booru, followed))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
 /// Download and import a published booru cache pack (a booru, or all).
@@ -2067,6 +2164,37 @@ pub async fn booru_tag_creators(core: S<'_>) -> Result<Vec<crate::boorus::TagCre
 pub async fn booru_states(core: S<'_>, asks: Vec<crate::boorus::BooruStateAsk>) -> Result<Vec<crate::boorus::BooruState>> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || crate::boorus::booru_states(&core.db.conn()?, &asks))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn booru_cached_gap_ranges(core: S<'_>, booru: String, after_id: Option<String>) -> Result<crate::booru_gap_browser::GapPage> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = core.db.conn()?;
+        crate::booru_gap_browser::page(&conn, &booru, after_id.as_deref())
+    })
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn queue_booru_gap_check(core: S<'_>, booru: String, low_id: i64, high_id: i64) -> Result<()> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.queue_booru_gap_check(&booru, low_id, high_id))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn queue_booru_gap_checks(
+    core: S<'_>,
+    booru: String,
+    ranges: Vec<crate::booru_fill::GapAuditRange>,
+) -> Result<crate::booru_fill::GapAuditBatch> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.queue_booru_gap_checks(&booru, &ranges))
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
@@ -2307,7 +2435,8 @@ pub async fn dismiss_suggestion(core: S<'_>, key: String) -> Result<()> {
 /// `limit` sites asked); returns how many were asked.
 #[tauri::command]
 pub async fn check_followed_links(core: S<'_>, limit: Option<usize>) -> Result<usize> {
-    Ok(core.inner().check_followed_links(limit.unwrap_or(usize::MAX)).await)
+    let mut network = core.http.network.enter()?;
+    Ok(network.run(core.inner().check_followed_links(limit.unwrap_or(usize::MAX))).await?)
 }
 
 #[derive(Serialize)]
@@ -2434,8 +2563,8 @@ pub async fn booru_login(core: S<'_>, booru: String, user: String, pass: String,
 
 /// The signed-in account's level on a Danbooru-family booru.
 #[tauri::command]
-pub async fn booru_account_info(core: S<'_>, booru: String) -> Result<Option<crate::boorus::BooruAccountInfo>> {
-    core.booru_account_info(booru_key(&booru)?).await
+pub async fn booru_account_info(core: S<'_>, booru: String, respect_cooldown: Option<bool>) -> Result<Option<crate::boorus::BooruAccountInfo>> {
+    core.booru_account_info(booru_key(&booru)?, respect_cooldown.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -2536,8 +2665,7 @@ pub async fn queue_booru_browse(core: S<'_>, search: String, posts: Vec<crate::b
         .into_iter()
         .filter(|p| match p.file_url.as_deref() {
             Some(u) => crate::boorus::Booru::is_booru_host(u),
-            // Rule34.us: the file is read from the post page when it downloads.
-            None => crate::boorus::fetch_before_download(p.booru),
+            None => p.hidden.is_none() && p.booru.valid_post_id(&p.id),
         })
         .collect();
     core.queue_booru_browse(&search, &posts)
@@ -2583,8 +2711,7 @@ pub async fn queue_booru_posts(
         .into_iter()
         .filter(|p| match p.file_url.as_deref() {
             Some(u) => crate::boorus::Booru::is_booru_host(u),
-            // Rule34.us: the file is read from the post page when it downloads.
-            None => crate::boorus::fetch_before_download(p.booru),
+            None => p.hidden.is_none() && p.booru.valid_post_id(&p.id),
         })
         .collect();
     core.queue_booru_posts(site(&site_id)?, &service, &creator_id, &creator_name, &posts, 1)

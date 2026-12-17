@@ -1,0 +1,254 @@
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useLocation, useNavigationType } from "react-router-dom";
+import { api, type BooruKey, type BooruGapQueueRange } from "../lib/api";
+import { booruGapKey } from "../lib/booruGaps";
+
+// These sites document inclusive numeric ID ranges. Other providers can be
+// inspected locally without assuming they interpret the same search syntax.
+const MAX_QUEUE_IDS = 10_000;
+const MAX_QUEUE_RANGES = 25;
+
+function numericRange(startId: string, endId: string): BooruGapQueueRange | undefined {
+  const lowId = Number(startId);
+  const highId = Number(endId);
+  if (!/^\d+$/.test(startId) || !/^\d+$/.test(endId) || !Number.isSafeInteger(lowId) ||
+      !Number.isSafeInteger(highId) || highId >= Number.MAX_SAFE_INTEGER || lowId <= 0 || highId < lowId) return;
+  return { lowId, highId };
+}
+const rangeSearchSites = new Set(["danbooru", "safebooru", "e621", "e926", "bleachbooru", "atfbooru", "yandere", "konachan", "sakugabooru", "rule34us"]);
+const singleIdSearchSites = new Set(["gelbooru", "rule34xxx", "safebooruorg", "tbib", "xbooru", "rule34hentai"]);
+
+// Route changes unmount Settings. Restore only the history entry that the
+// user left through a gap search, not a fresh visit to Settings.
+let gapSearchReturn: { key: string; site: string; scroll: number } | undefined;
+
+/** The gap scan reads the local database. Navigating to Search asks the site. */
+export function BooruGapRanges({ label }: { label: (site: BooruKey) => string }) {
+  const qc = useQueryClient();
+  const { key: locationKey } = useLocation();
+  const navigation = useNavigationType();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const pendingScroll = useRef<{ site: string; scroll: number } | undefined>(undefined);
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [site, setSite] = useState("");
+  const status = useQuery({
+    queryKey: ["booruFill"],
+    queryFn: api.booruFillStatus,
+    enabled: open,
+    refetchInterval: open ? 10_000 : false,
+  });
+  const queue = useMutation({
+    mutationFn: api.queueBooruGapCheck,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["booruFill"] }),
+    onError: () => qc.invalidateQueries({ queryKey: ["booruFill"] }),
+  });
+  const queueBatch = useMutation({
+    mutationFn: ({ booru, ranges }: { booru: string; ranges: BooruGapQueueRange[] }) =>
+      api.queueBooruGapChecks({ booru, ranges }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["booruFill"] }),
+    onError: () => qc.invalidateQueries({ queryKey: ["booruFill"] }),
+  });
+  const queuePending = queue.isPending || queueBatch.isPending;
+  const sites = status.data?.gapSites ?? [];
+  const selected = sites.includes(site) ? site : sites[0];
+  const canQueue = (status.data?.auditSites ?? []).includes(selected);
+  const queued = status.data?.audits?.filter((a) => a.booru === selected) ?? [];
+  const covered = ({ lowId, highId }: BooruGapQueueRange) => queued.some((a) => a.lowId <= lowId && a.highId >= highId);
+  const gaps = useInfiniteQuery({
+    queryKey: booruGapKey(selected),
+    queryFn: ({ pageParam }) => api.booruCachedGapRanges(selected, pageParam),
+    enabled: open && !!selected,
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextAfterId ?? undefined,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+  });
+  useLayoutEffect(() => {
+    if (navigation !== "POP" || gapSearchReturn?.key !== locationKey || !dialog.current) return;
+    const { site, scroll } = gapSearchReturn;
+    gapSearchReturn = undefined;
+    pendingScroll.current = { site, scroll };
+    setSite(site);
+    setOpen(true);
+    if (!dialog.current.open) dialog.current.showModal();
+  }, [locationKey, navigation]);
+
+  useLayoutEffect(() => {
+    const restore = pendingScroll.current;
+    if (!open || !restore || !status.data || !dialog.current) return;
+    if (!sites.includes(restore.site)) {
+      pendingScroll.current = undefined;
+    } else if (selected === restore.site && gaps.data) {
+      dialog.current.scrollTop = restore.scroll;
+      pendingScroll.current = undefined;
+    }
+  }, [gaps.data, open, selected, sites, status.data]);
+
+  const rows = gaps.data?.pages.flatMap((p) => p.ranges) ?? [];
+  const eligible = rows.flatMap((r) => {
+    const ids = numericRange(r.startId, r.endId);
+    return ids && ids.highId - ids.lowId < MAX_QUEUE_IDS && !covered(ids) ? [ids] : [];
+  });
+  const batchSize = Math.max(0, Math.min(eligible.length, MAX_QUEUE_RANGES - queued.length));
+  return (
+    <>
+      <button type="button" className="btn small" aria-haspopup="dialog" onClick={() => {
+        dialog.current?.showModal();
+        setOpen(true);
+      }}>Review cache gaps…</button>
+      <dialog
+        className="booru-gap-dialog"
+        ref={dialog}
+        aria-labelledby={id}
+        aria-describedby={`${id}-help`}
+        onClose={() => {
+          pendingScroll.current = undefined;
+          setOpen(false);
+        }}
+      >
+        <header className="dialog-head">
+          <h2 id={id}>Booru cache gaps</h2>
+          <form method="dialog"><button className="btn small">Close</button></form>
+        </header>
+        <p id={`${id}-help`} className="small muted">
+          These ID ranges aren't cached between the lowest and highest IDs observed for the site. Some IDs may belong to
+          deleted, hidden, or skipped posts. Reviewing or queueing does not contact the site right away. Search results update
+          these ranges; refresh to include changes from background jobs.
+        </p>
+        {status.isError ? (
+          <p className="small err" role="alert">
+            Couldn't load Booru sites. <button type="button" className="link" onClick={() => status.refetch()}>Try again</button>
+          </p>
+        ) : status.isPending ? (
+          <p className="small muted" role="status">Checking which sites use numeric IDs…</p>
+        ) : !selected ? (
+          <p className="small muted">No sites with supported numeric post IDs.</p>
+        ) : (
+          <>
+            <label className="booru-gap-site" htmlFor={`${id}-site`}>Booru</label>
+            <select id={`${id}-site`} value={selected} onChange={(e) => setSite(e.target.value)}>
+              {sites.map((key) => <option key={key} value={key}>{label(key)}</option>)}
+            </select>
+            <button type="button" className="btn small" disabled={gaps.isFetching}
+              onClick={() => void qc.resetQueries({ queryKey: booruGapKey(selected), exact: true })}>
+              Refresh gaps
+            </button>
+            {gaps.isPending ? (
+              <p className="small muted" role="status">Checking the local cache…</p>
+            ) : gaps.isError && !gaps.data ? (
+              <p className="small err" role="alert">
+                {String(gaps.error)} <button type="button" className="link" onClick={() => gaps.refetch()}>Try again</button>
+              </p>
+            ) : rows.length === 0 && !gaps.hasNextPage ? (
+              <p className="small muted" role="status">No gaps found between cached IDs on {label(selected)}.</p>
+            ) : (
+              <>
+                {canQueue && (
+                  <p className="small">
+                    <button type="button" className="btn small" disabled={!batchSize || queuePending}
+                      onClick={() => queueBatch.mutate({ booru: selected, ranges: eligible.slice(0, MAX_QUEUE_RANGES) })}>
+                      {queueBatch.isPending ? "Adding…" : "Queue visible gaps"}
+                    </button>{" "}
+                    <span className="muted">
+                      {!batchSize && queued.length >= MAX_QUEUE_RANGES ? "This site's queue is full (25 ranges)." :
+                        !batchSize ? "No eligible unqueued ranges in this list." :
+                        `${batchSize} of ${eligible.length} eligible visible ranges fit in the queue.`}
+                    </span>
+                  </p>
+                )}
+                <table className="table small booru-gap-table">
+                  <thead>
+                    <tr><th scope="col">Not cached</th><th scope="col">Background check</th><th scope="col">Search this site</th></tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((r) => {
+                      const single = r.startId === r.endId;
+                      const range = single ? `post:${r.startId}` : `post:${r.startId}-${r.endId}`;
+                      // Shimmie accepts an exclusive upper bound; include the last missing ID.
+                      const below = !single && selected === "rule34hentai" && /^\d+$/.test(r.endId)
+                        ? (BigInt(r.endId) + 1n).toString() : null;
+                      const query = below ? `id:<${below}` : single ? `id:${r.startId}` :
+                        selected === "rule34us" ? `id:<${BigInt(r.endId) + 1n} id:${BigInt(r.startId) - 1n}>` :
+                        `id:${r.startId}..${r.endId}`;
+                      const ids = numericRange(r.startId, r.endId);
+                      const { lowId, highId } = ids ?? { lowId: 0, highId: 0 };
+                      const isQueued = ids && covered(ids);
+                      const waiting = queue.isPending && queue.variables?.booru === selected &&
+                        queue.variables.lowId === lowId && queue.variables.highId === highId;
+                      return (
+                        <tr key={range}>
+                          <td><code>{range}</code></td>
+                          <td>
+                            {isQueued ? <span className="ok">Queued</span> : !canQueue ? (
+                              <span className="muted">Not available</span>
+                            ) : !ids ? (
+                              <span className="muted">ID outside queue range</span>
+                            ) : highId - lowId >= MAX_QUEUE_IDS ? (
+                              <span className="muted" title="Use Check older ID range to enter a smaller range.">Queue up to 10,000 IDs at a time</span>
+                            ) : (
+                              <button type="button" className="btn small"
+                                aria-label={`Add ${range} to queue for ${label(selected)}`}
+                                disabled={queuePending}
+                                onClick={() => queue.mutate({ booru: selected, lowId, highId })}>
+                                {waiting ? "Adding…" : "Add to queue"}
+                              </button>
+                            )}
+                          </td>
+                          <td>
+                            {below || rangeSearchSites.has(selected) || (single && singleIdSearchSites.has(selected)) ? (
+                              <Link className="btn small"
+                                aria-label={below ? `Search below post ${below} on ${label(selected)}` : `Search ${label(selected)} for ${range}`}
+                                title={below ? "May include posts older than this gap." : undefined}
+                                to={`/boorus?${new URLSearchParams({ q: query, booru: selected })}`}
+                                state={{ back: true }}
+                                onClick={(e) => {
+                                  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return;
+                                  gapSearchReturn = { key: locationKey, site: selected, scroll: dialog.current?.scrollTop ?? 0 };
+                                }}
+                              >
+                                {below ? "Search below" : "Search"}
+                              </Link>
+                            ) : <span className="muted">Range search unavailable</span>}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {canQueue ? (
+                  <p className="small muted">New ranges go to the front of this site's background checks. Requests still use the regular crawl pace.</p>
+                ) : (
+                  <p className="small muted">Queueing requires a supported site selected for background cache fill.</p>
+                )}
+                {queue.variables?.booru === selected && queue.isError && <p className="small err" role="alert">{String(queue.error)}</p>}
+                {queue.variables?.booru === selected && queue.isSuccess && <p className="small ok" role="status">Added the range to the background queue.</p>}
+                {queueBatch.variables?.booru === selected && queueBatch.isError && (
+                  <p className="small err" role="alert">{String(queueBatch.error)}</p>
+                )}
+                {queueBatch.variables?.booru === selected && queueBatch.data && (
+                  <p className="small" role="status">
+                    Added {queueBatch.data.added} to the background queue.
+                    {queueBatch.data.queueFull > 0 && ` Queue full: ${queueBatch.data.queueFull} not added.`}
+                    {queueBatch.data.alreadyQueued > 0 && ` Already covered: ${queueBatch.data.alreadyQueued}.`}
+                    {queueBatch.data.invalid > 0 && ` Ineligible: ${queueBatch.data.invalid}.`}
+                  </p>
+                )}
+                {gaps.isFetchNextPageError && <p className="small err" role="alert">{String(gaps.error)}</p>}
+                {gaps.hasNextPage && (
+                  <button type="button" className="btn small booru-gap-more" disabled={gaps.isFetching}
+                    onClick={() => void gaps.fetchNextPage()}>
+                    {gaps.isFetchingNextPage ? "Loading…" : gaps.isFetchNextPageError ? "Retry loading more" : "Load more ranges"}
+                  </button>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </dialog>
+    </>
+  );
+}

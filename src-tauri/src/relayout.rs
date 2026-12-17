@@ -25,7 +25,7 @@ use r2d2_sqlite::rusqlite::{params, OptionalExtension};
 use crate::core::Core;
 use crate::error::{Error, Result};
 use crate::paths;
-use crate::relocate::{emit, hold_queue, move_tree, release_queue, MoveProgress};
+use crate::relocate::{emit, hold_queue, move_tree, MoveProgress};
 use crate::settings::Settings;
 use crate::sites::{Post, SiteId};
 
@@ -113,8 +113,8 @@ pub async fn relayout_with(core: Arc<Core>, new: Pattern, again: bool) -> Result
     let mut new_s = old_s.clone();
     new.apply(&mut new_s);
 
+    let held = hold_queue(&core).await?;
     core.db.set_setting(PENDING, &new.to_json())?;
-    let paused = hold_queue(&core).await?;
     let result = {
         let core2 = core.clone();
         tauri::async_runtime::spawn_blocking(move || rearrange(&core2, &old_s, &new_s))
@@ -129,7 +129,7 @@ pub async fn relayout_with(core: Arc<Core>, new: Pattern, again: bool) -> Result
     if saved.is_ok() {
         let _ = core.db.set_setting(PENDING, "");
     }
-    release_queue(&core, &paused);
+    drop(held);
     let mut p = result.unwrap_or_else(|e| MoveProgress {
         error: Some(e.to_string()),
         ..Default::default()
@@ -632,13 +632,17 @@ fn move_post(
     // Anything else in the post's own folder goes along.
     if own_folder && has_post_folders(new_pp) && here != new_pp.post_dir {
         for e in std::fs::read_dir(&here).into_iter().flatten().flatten() {
-            move_tree(core, &e.path(), &new_pp.post_dir.join(e.file_name()), p)?;
+            let from = e.path();
+            if new_pp.post_dir.starts_with(&from) {
+                continue; // This child contains the destination, not old content.
+            }
+            move_tree(core, &from, &new_pp.post_dir.join(e.file_name()), p)?;
         }
     }
     // Point the library and the queue at where the files are now (files
     // that couldn't move keep their old place).
     let now_at = |dest: &str, to: &PathBuf| -> String {
-        if Path::new(dest).exists() && !to.exists() {
+        if Path::new(dest).exists() {
             dest.to_string()
         } else {
             to.to_string_lossy().into_owned()
@@ -852,6 +856,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(queued, 2);
+        drop(conn);
+
+        let mut nested = new_s.clone();
+        nested.post_template = format!("{}/{{date}}", new_s.post_template);
+        let nested_pp = paths::post_paths(&nested, &a, "Artist");
+        assert!(nested_pp.post_dir.starts_with(&npp.post_dir));
+        assert_ne!(nested_pp.post_dir, npp.post_dir);
+        let progress = rearrange(&core, &new_s, &nested).unwrap();
+        assert!(progress.conflicts.is_empty());
+        assert!(nested_pp.post_dir.join("a.png").is_file());
+        assert!(nested_pp.post_dir.join("notes.txt").is_file());
+        let dest: String = core.db.conn().unwrap().query_row(
+            "SELECT dest FROM library_files WHERE name='a.png'", [], |r| r.get(0)
+        ).unwrap();
+        assert_eq!(dest, nested_pp.post_dir.join("a.png").to_string_lossy());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

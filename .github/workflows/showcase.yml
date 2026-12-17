@@ -1,0 +1,85 @@
+name: Publish showcase
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/showcase.yml"
+      - "docs/site/**"
+      - "docs/images/stashddl-logo.png"
+      - "docs/screenshots/**"
+  workflow_dispatch:
+  schedule:
+    # Also pick up manually published releases or changed package files.
+    - cron: "24 4,16 * * *"
+  # The app's Build workflow publishes with GITHUB_TOKEN. Those release
+  # events do not start another workflow, but workflow_run still does.
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+    branches: [main, feature/testing]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: showcase-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+      || github.event_name == 'schedule'
+      || github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository
+        && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the current main branch
+        # actions/checkout cannot check out this SHA-256 repository. Never
+        # run code or consume artifacts from the triggering workflow.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch -q --no-tags --depth=1 origin refs/heads/main
+          git checkout -q --detach FETCH_HEAD
+      - name: Resolve release channels and build the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/stash-releases.json"
+          # A repository with no stable release legitimately returns 404.
+          if ! gh api "repos/${GITHUB_REPOSITORY}/releases/latest" > "$RUNNER_TEMP/stash-stable.json" 2>"$RUNNER_TEMP/stash-api-error"; then
+            if ! grep -Fq '(HTTP 404)' "$RUNNER_TEMP/stash-api-error" || \
+               jq -e 'any(.[]; .draft == false and .prerelease == false)' "$RUNNER_TEMP/stash-releases.json" >/dev/null; then
+              cat "$RUNNER_TEMP/stash-api-error" >&2
+              exit 1
+            fi
+            printf 'null\n' > "$RUNNER_TEMP/stash-stable.json"
+          fi
+          python3 docs/site/build.py --stable "$RUNNER_TEMP/stash-stable.json" --releases "$RUNNER_TEMP/stash-releases.json" --output "$RUNNER_TEMP/stash-showcase"
+      - name: Upload site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/stash-showcase
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -284,7 +284,7 @@ async fn round(core: &Arc<Core>) -> Result<usize> {
     let mut sent = 0;
     let mut last: std::collections::HashMap<SiteId, std::time::Instant> = Default::default();
     for r in pending.iter().rev() {
-        if !core.settings().report_broken {
+        if core.http.network.is_paused() || !core.settings().report_broken {
             break;
         }
         // Signed out: waits until the account is signed in.
@@ -298,6 +298,7 @@ async fn round(core: &Arc<Core>) -> Result<usize> {
             }
         }
         let outcome = send(core, r).await;
+        if matches!(&outcome, Err(Error::NetworkPaused)) { break; }
         last.insert(r.site, std::time::Instant::now());
         let (status, error) = match &outcome {
             Ok(s) => (*s, None),
@@ -325,7 +326,7 @@ pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(90)).await;
         loop {
-            if core.settings().report_broken {
+            if !core.http.network.is_paused() && core.settings().report_broken {
                 if let Err(e) = round(&core).await {
                     log::info!("reports: {e}");
                 }

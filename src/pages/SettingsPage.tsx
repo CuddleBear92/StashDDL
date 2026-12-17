@@ -1,3 +1,5 @@
+import { DatabaseLayoutLabel, OptimizeDatabaseButton } from "../components/DatabaseOptimization";
+import { LocalHydrusWhilePaused } from "../components/NetworkPause";
 import { TagRulesPanel } from "../components/TagRulesPanel";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ask } from "../lib/ask";
@@ -8,7 +10,7 @@ import { api, type BooruAccount, type BooruKey, type CleanupPlan, type DiskUsage
 import { HydrusDot, STATE_LABEL } from "../components/HydrusLights";
 import { HydrusPicker } from "../components/HydrusPicker";
 import { useSites } from "../lib/site";
-import { DATE_FORMATS, formatBytes, setRemoteThroughApp, type DateFormat } from "../lib/media";
+import { DATE_FORMATS, formatBytes, type DateFormat } from "../lib/media";
 import { notify } from "../components/Toasts";
 import { SitesCard } from "../components/SitesCard";
 import { SourcesCard, UnsupportedHostsCard } from "../components/SourcesCard";
@@ -179,11 +181,13 @@ export function SettingsPage() {
   const location = useLocation();
   const [tab, setTab] = useState<Tab>(() => tabFromHash(location.hash) ?? storedTab());
   const [query, setQuery] = useState("");
+  const [focusBooru, setFocusBooru] = useState<BooruKey | null>(null);
   // A link to a group (e.g. /settings#hydrus from the status lights).
   useEffect(() => {
     const t = tabFromHash(location.hash);
     if (!t) return;
     setQuery("");
+    setFocusBooru(null);
     setTab(t);
     document.querySelector("main.content")?.scrollTo({ top: 0 });
   }, [location.hash, location.key]);
@@ -201,6 +205,7 @@ export function SettingsPage() {
     setHits((old) => (JSON.stringify(old) === JSON.stringify(h) ? old : h));
   });
   const pickTab = (t: Tab) => {
+    setFocusBooru(null);
     setTab(t);
     try {
       localStorage.setItem("settings-tab", t);
@@ -241,7 +246,6 @@ export function SettingsPage() {
     mutationFn: (v: Settings) => api.saveSettings(v),
     onSuccess: (v) => {
       qc.setQueryData(["settings"], v);
-      setRemoteThroughApp(v.proxy.mode === "manual");
       qc.invalidateQueries({ queryKey: ["hydrusStatus"] });
       qc.invalidateQueries({ queryKey: ["storageInfo"] });
       qc.invalidateQueries({ queryKey: ["sites"] });
@@ -637,6 +641,11 @@ export function SettingsPage() {
               ))}
             </section>
 
+            <section className="card">
+              <h2>Network pause</h2>
+              <LocalHydrusWhilePaused />
+              <p className="muted small">Only a Hydrus Client API on this computer can stay connected. LAN and remote clients stay paused.</p>
+            </section>
             <ProxyCard s={s} set={set} />
 
             <section className="card">
@@ -659,7 +668,7 @@ export function SettingsPage() {
                   <p className="muted small">Logins, passwords and API keys for enabled mirror sites, Boorus and file hosts.</p>
                   <div><button className="btn small" onClick={() => { setQuery(""); pickTab("accounts"); }}>Open Accounts</button></div>
                 </section>
-              ) : <AccountsSettings draft={s} saved={saved.data} setBooru={setBooru} />}
+              ) : <AccountsSettings draft={s} saved={saved.data} focusBooru={focusBooru} setBooru={setBooru} />}
             </SettingsGroup>
           )}
           {show("tags") && (
@@ -674,7 +683,11 @@ export function SettingsPage() {
           )}
           {show("boorus") && (
             <SettingsGroup id="boorus" searching={searching}>
-            <BoorusCard s={s} set={set} />
+            <BoorusCard s={s} set={set} openBooruAccount={(site) => {
+              setQuery("");
+              pickTab("accounts");
+              setFocusBooru(site);
+            }} />
             </SettingsGroup>
           )}
           {show("display") && (
@@ -954,6 +967,20 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
     onSuccess: (b) => notify(`Database backed up (${formatBytes(b.size)})`),
     onError: (e) => notify(String(e), "err"),
   });
+  const copy = useMutation({
+    mutationFn: async (legacy: boolean) => {
+      const path = await saveDialog({
+        title: legacy ? "Save a legacy database copy" : "Save a compact database copy",
+        defaultPath: legacy ? "stashddl-legacy.db" : "stashddl-compact.db",
+        filters: [{ name: "SQLite database", extensions: ["db"] }],
+      });
+      return path ? api.exportDatabaseCopy(path, legacy) : null;
+    },
+    onSuccess: (out) => {
+      if (out) notify(`Database copy saved: ${formatBytes(out.bytes)} · ${out.urls.toLocaleString()} Booru URLs and ${out.mirrorValues.toLocaleString()} mirror values processed`);
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
   const restore = async (name: string, version: string) => {
     if (
       !(await ask(
@@ -971,6 +998,7 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
   return (
     <section className="card">
       <h2>Database backups</h2>
+      <OptimizeDatabaseButton />
       <label className="check">
         <input type="checkbox" checked={s.updateBackups} onChange={(e) => set("updateBackups", e.target.checked)} />
         Back up the database before each update
@@ -988,8 +1016,8 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
       </label>
       <p className="muted small">
         The backup is made after running downloads finish, just before the update installs, and shows in the sidebar's
-        update box. It's a 7z file (7-Zip opens it) named after the version that used the database. A large database
-        takes a minute or so; while you're in another app (a game), it uses half the processor cores.
+        update box. It's a 7z file (7-Zip opens it) named after the version that used the database. Large databases can
+        take a while to copy and compress.
       </p>
       <div className="row gap wrap">
         <button className="btn small" disabled={now.isPending} onClick={() => now.mutate()}>
@@ -1001,11 +1029,13 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
       </div>
       {backups.length > 0 && (
         <table className="table small" style={{ marginTop: 8 }}>
+          <thead><tr><th>Version</th><th>Created</th><th>Layout</th><th>Size</th><th aria-label="Actions" /></tr></thead>
           <tbody>
             {backups.map((b) => (
               <tr key={b.name}>
                 <td>v{b.version}</td>
                 <td className="muted">{new Date(b.created * 1000).toLocaleString()}</td>
+                <td><DatabaseLayoutLabel optimized={b.optimized} /></td>
                 <td className="muted">{formatBytes(b.size)}</td>
                 <td>
                   <button className="link small" onClick={() => void restore(b.name, b.version)}>
@@ -1017,6 +1047,19 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
           </tbody>
         </table>
       )}
+      <h3>Export a separate copy</h3>
+      <div className="row gap wrap">
+        <button className="btn small" disabled={copy.isPending} onClick={() => copy.mutate(false)}>
+          {copy.isPending && !copy.variables ? "Making copy…" : "Save compact database copy…"}
+        </button>
+        <button className="btn small" disabled={copy.isPending} onClick={() => copy.mutate(true)}>
+          {copy.isPending && copy.variables ? "Making copy…" : "Save legacy database copy…"}
+        </button>
+      </div>
+      <p className="muted small">
+        These exports do not replace your current database. Use a legacy copy with older StashDDL builds.
+        Copies include local settings and sign-ins, so keep them private.
+      </p>
     </section>
   );
 }
@@ -1176,6 +1219,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
         URLs and post text; files Hydrus already has only get the metadata, and files deleted in Hydrus are left alone.
         While Hydrus is closed, files wait and go out once it is back.
       </p>
+      <LocalHydrusWhilePaused />
       {h.clients.map((c, i) => (
         <HydrusClientRow
           key={c.id || `new-${i}`}

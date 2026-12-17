@@ -14,14 +14,16 @@ pub fn spawn_scheduler(core: Arc<Core>) {
         tokio::time::sleep(Duration::from_secs(5)).await;
         let mut first = true;
         loop {
-            let force = first && core.settings().check_all_on_startup;
-            first = false;
-            run_due(&core, force).await;
-            // Match My creators on the other sites, a few at a time.
-            core.link_my_creators(LINK_BATCH).await;
-            // Site favorites/bookmarks, every few hours per logged-in site.
-            for site in core.favorites_due() {
-                let _ = core.refresh_favorites(site).await;
+            if !core.http.network.is_paused() {
+                let force = first && core.settings().check_all_on_startup;
+                first = false;
+                run_due(&core, force).await;
+                // Match My creators on the other sites, a few at a time.
+                core.link_my_creators(LINK_BATCH).await;
+                // Site favorites/bookmarks, every few hours per logged-in site.
+                for site in core.favorites_due() {
+                    let _ = core.refresh_favorites(site).await;
+                }
             }
             tokio::select! {
                 _ = core.sync_wake.notified() => {}
@@ -33,6 +35,7 @@ pub fn spawn_scheduler(core: Arc<Core>) {
 
 /// Check every due subscription, one at a time (polite to the sites).
 pub async fn run_due(core: &Arc<Core>, force: bool) {
+    if core.http.network.is_paused() { return; }
     // Copies of followed creators linked since are followed too.
     match core.extend_follows().await {
         Ok(0) => {}
@@ -49,6 +52,7 @@ pub async fn run_due(core: &Arc<Core>, force: bool) {
     let job = (!due.is_empty()).then(|| crate::activity::start("sync", "Checking followed creators"));
     let count = due.len() as u64;
     for (i, (site, service, id)) in due.into_iter().enumerate() {
+        if core.http.network.is_paused() { return; }
         if let Some(j) = &job {
             j.progress(i as u64, count);
         }
@@ -57,5 +61,7 @@ pub async fn run_due(core: &Arc<Core>, force: bool) {
         }
     }
     // Followed creators' booru posts.
-    core.sync_booru_follows(force).await;
+    if !core.http.network.is_paused() {
+        core.sync_booru_follows(force).await;
+    }
 }

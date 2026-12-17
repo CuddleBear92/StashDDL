@@ -275,7 +275,7 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
     let s = core.settings();
     // Paused, or holding the queue so an update can install once running
     // downloads are done.
-    if s.paused || core.update_gate.draining.load(Ordering::SeqCst) {
+    if s.paused || core.http.network.is_paused() || core.update_gate.draining.load(Ordering::SeqCst) {
         return Ok(None);
     }
     // The download drive filled up: wait for space (checked again each time).
@@ -283,7 +283,7 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
         return Ok(Some(Duration::from_secs(30)));
     }
     let mut wait = None;
-    while core.active.lock().len() < MAX_RUNNING {
+    while !core.http.network.is_paused() && core.active.lock().len() < MAX_RUNNING {
         let (blocked, w) = blocked_sites(core, &s);
         wait = w;
         // Sources on hold, or switched off in the settings.
@@ -319,8 +319,6 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
             let id = job.id;
             let mut job = job;
             let result = run(&core, &mut job, &cancel, &slot).await;
-            core.active.lock().remove(&id);
-            mark_slot(&core, &slot.lock(), false);
             if let Err(e) = finish(&core, &job, result, cancel.load(Ordering::Relaxed)) {
                 log::error!("download {id}: could not record result: {e}");
             }
@@ -332,6 +330,9 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
             if done == Some(true) {
                 crate::fileinfo::file_saved(&core, &job.site, &job.service, &job.creator_id, &job.post_id);
             }
+            // Keep ownership of the .part file and its row through finish().
+            mark_slot(&core, &slot.lock(), false);
+            core.active.lock().remove(&id);
             core.dl_wake.notify_one();
         });
     }
@@ -391,7 +392,7 @@ fn claim_next(
                  JOIN creator_links l ON l.other_site = m.site AND l.other_id = m.creator_id
                  WHERE l.site = d.site AND l.service = d.service AND l.creator_id = d.creator_id
                    AND m.service = d.service AND m.post_id = d.post_id
-                   AND m.file_key = COALESCE(lower(d.sha256), 'name:' || lower(trim(d.name)))
+                   AND m.file_key IN (COALESCE(lower(d.sha256), 'name:' || lower(trim(d.name))), unhex(lower(d.sha256)))
                    AND m.site IN ({o})))",
             b = quoted(&mut shut.iter().copied()),
             o = list(&mut open.iter().copied())
@@ -446,6 +447,10 @@ fn claim_next(
             })?
             .collect::<std::result::Result<_, _>>()?;
         for (id, url, site, service, creator_id, post_id, sha, name, md5) in &rows {
+            // Resume queues the row before its cancelled worker has exited.
+            if core.active.lock().contains_key(id) {
+                continue;
+            }
             let Ok(own) = SiteId::parse(site) else {
                 continue;
             };
@@ -583,7 +588,7 @@ fn other_booru_copy(
     let active = core.settings().boorus.active();
     let mut st = conn
         .prepare_cached(
-            "SELECT booru, file_url FROM booru_posts
+            "SELECT booru, file_url FROM booru_posts_read
              WHERE md5 = ?1 AND file_url LIKE 'http%' AND hidden IS NULL AND COALESCE(md5_ok, 1) = 1",
         )
         .ok()?;
@@ -610,7 +615,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
         Ok(()) => blocked_after(core, job.id).map_or(Ok(()), |sha| Err(Error::Blocked(sha))),
         other => other,
     };
-    let conn = core.db.conn()?;
+    let mut conn = core.db.conn()?;
     match result {
         Ok(()) => {
             // Record the real size of the finished file, then add it to the library.
@@ -634,6 +639,10 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 }
             }
             core.record_in_library(job.id)?;
+        }
+        // Paused or removed by the user: the command already set the status.
+        Err(_) if cancelled => {
+            record_partial(&conn, job);
         }
         // Hydrus has the file: it counts as downloaded (played from
         // Hydrus's storage), and its tags, URLs and notes still go out.
@@ -713,9 +722,12 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             );
             core.record_duplicate(job.id, &existing)?;
         }
-        // Paused or removed by the user: the command already set the status.
-        Err(_) if cancelled => {
+        Err(Error::NetworkPaused) => {
             record_partial(&conn, job);
+            conn.execute(
+                "UPDATE downloads SET status = 'queued', updated_at = ?2 WHERE id = ?1 AND status = 'active'",
+                params![job.id, now()],
+            )?;
         }
         // The host said to wait: every file from it waits, this one first in
         // line again, without counting as a failed attempt.
@@ -724,7 +736,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             let source = job.source();
             let until = core.holds.hold(&source, wait, &message);
             conn.execute(
-                "UPDATE downloads SET status = 'queued', error = ?2, next_attempt_at = ?3, updated_at = ?4 WHERE id = ?1",
+                "UPDATE downloads SET status = 'queued', error = ?2, next_attempt_at = ?3, updated_at = ?4 WHERE id = ?1 AND status = 'active'",
                 params![job.id, format!("{message}; all {} downloads wait until it's over.", crate::sources::label(&source)), until, now()],
             )?;
             let _ = core.app.emit("download-holds", ());
@@ -745,7 +757,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             core.holds
                 .hold_disk(root, crate::sources::space_needed(remaining));
             conn.execute(
-                "UPDATE downloads SET status = 'queued', error = ?2, updated_at = ?3 WHERE id = ?1",
+                "UPDATE downloads SET status = 'queued', error = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'active'",
                 params![
                     job.id,
                     "The download drive is full; downloads start again once there's space.",
@@ -776,7 +788,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 job.id
             );
             conn.execute(
-                "UPDATE downloads SET status = 'queued', error = ?2, via = NULL, next_attempt_at = 0, updated_at = ?3 WHERE id = ?1",
+                "UPDATE downloads SET status = 'queued', error = ?2, via = NULL, next_attempt_at = 0, updated_at = ?3 WHERE id = ?1 AND status = 'active'",
                 params![job.id, format!("{label}'s copy failed ({e}); trying elsewhere."), now()],
             )?;
         }
@@ -809,7 +821,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 let delay = (60 * 2i64.pow((attempts as u32 - 1).min(6))).min(3600); // 1m … 1h
                 conn.execute(
                     "UPDATE downloads SET status = 'queued', error = ?2, attempts = ?3, next_attempt_at = ?4, updated_at = ?5
-                     WHERE id = ?1",
+                     WHERE id = ?1 AND status = 'active'",
                     params![
                         job.id,
                         format!("{e} MEGA files are waited for until they download; trying again automatically."),
@@ -840,23 +852,25 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 };
                 conn.execute(
                     "UPDATE downloads SET status = 'queued', error = ?2, attempts = ?3, next_attempt_at = ?4, updated_at = ?5
-                     WHERE id = ?1",
+                     WHERE id = ?1 AND status = 'active'",
                     params![job.id, format!("{e} Retrying automatically."), attempts, now() + delay, now()],
                 )?;
             } else if (attempts >= MAX_ATTEMPTS && !outage
                 || permanent
                 || attempts >= MAX_OUTAGE_ATTEMPTS)
-                && switch_to_fallback(core, &conn, job, &e)?
+                && switch_to_fallback(core, &mut conn, job, &e)?
             {
                 // The original can't be had: a lower-quality version is queued instead.
             } else if attempts >= MAX_ATTEMPTS && !outage
                 || permanent
                 || attempts >= MAX_OUTAGE_ATTEMPTS
             {
-                conn.execute(
-                    "UPDATE downloads SET status = 'failed', error = ?2, attempts = ?3, updated_at = ?4 WHERE id = ?1",
+                if conn.execute(
+                    "UPDATE downloads SET status = 'failed', error = ?2, attempts = ?3, updated_at = ?4 WHERE id = ?1 AND status = 'active'",
                     params![job.id, e.to_string(), attempts, now()],
-                )?;
+                )? == 0 {
+                    return Ok(());
+                }
                 // Hand this connection back first (queueing takes others).
                 drop(conn);
                 // A booru file is no post of the site's: nothing to report
@@ -928,7 +942,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 let delay = 30 * 2i64.pow(attempts as u32 - 1); // 30s, 1m, 2m, 4m, 8m
                 conn.execute(
                     "UPDATE downloads SET status = 'queued', error = ?2, attempts = ?3, next_attempt_at = ?4, updated_at = ?5
-                     WHERE id = ?1",
+                     WHERE id = ?1 AND status = 'active'",
                     params![job.id, e.to_string(), attempts, now() + delay, now()],
                 )?;
             }
@@ -969,12 +983,13 @@ pub fn lowq_path(dest: &Path, label: &str) -> PathBuf {
 
 /// The original failed for good: queue the next lower-quality version, if
 /// the site offered one. Returns false when there's nothing to fall back to.
-fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Error) -> Result<bool> {
-    let (fallbacks, original_url): (Option<String>, Option<String>) = conn.query_row(
-        "SELECT fallbacks, COALESCE(original_url, url) FROM downloads WHERE id = ?1",
+fn switch_to_fallback(core: &Core, conn: &mut crate::db::Conn, job: &Job, err: &Error) -> Result<bool> {
+    let tx = conn.write_transaction()?;
+    let Some((fallbacks, original_url)): Option<(Option<String>, Option<String>)> = tx.query_row(
+        "SELECT fallbacks, COALESCE(original_url, url) FROM downloads WHERE id = ?1 AND status = 'active'",
         [job.id],
         |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    ).optional()? else { return Ok(false) };
     let mut alts: Vec<crate::sites::Alternate> = fallbacks
         .and_then(|f| serde_json::from_str(&f).ok())
         .unwrap_or_default();
@@ -983,7 +998,7 @@ fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Erro
     }
     let next = alts.remove(0);
     // Work out the original destination (job.dest may already be a fallback).
-    let (orig_dest, prev_label): (String, Option<String>) = conn.query_row(
+    let (orig_dest, prev_label): (String, Option<String>) = tx.query_row(
         "SELECT dest, quality FROM downloads WHERE id = ?1",
         [job.id],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -997,12 +1012,11 @@ fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Erro
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let _ = std::fs::remove_file(part_path(&job.dest));
-    conn.execute(
+    tx.execute(
         "DELETE FROM downloads WHERE dest = ?1 AND id != ?2",
         params![new_dest.to_string_lossy(), job.id],
     )?;
-    conn.execute(
+    tx.execute(
         "UPDATE downloads SET url = ?2, dest = ?3, name = ?4, quality = ?5, original_url = ?6, fallbacks = ?7,
            sha256 = NULL, total_bytes = ?8, done_bytes = 0, attempts = 0, next_attempt_at = 0, status = 'queued',
            error = ?9, updated_at = ?10
@@ -1020,6 +1034,8 @@ fn switch_to_fallback(core: &Core, conn: &crate::db::Conn, job: &Job, err: &Erro
             now()
         ],
     )?;
+    tx.commit()?;
+    let _ = std::fs::remove_file(part_path(&job.dest));
     log::info!(
         "download {}: original failed, falling back to {}",
         job.id,
@@ -1213,7 +1229,8 @@ fn host_of(url: &str) -> &str {
 /// Returns (server host, bytes read, seconds).
 pub async fn probe_file(core: &Core, url: &str) -> Result<(String, u64, f64)> {
     let t = Instant::now();
-    let resp = open_stream(core, url, 0).await?;
+    let mut network = core.http.network.enter()?;
+    let resp = network.run(open_stream(core, url, 0)).await??;
     let status = resp.status();
     if !status.is_success() {
         return Err(Error::Api {
@@ -1228,7 +1245,7 @@ pub async fn probe_file(core: &Core, url: &str) -> Result<(String, u64, f64)> {
     let deadline = Instant::now() + Duration::from_secs(20);
     while got < 512 * 1024 {
         let left = deadline.saturating_duration_since(Instant::now());
-        match tokio::time::timeout(left, stream.next()).await {
+        match network.run(tokio::time::timeout(left, stream.next())).await? {
             Ok(Some(Ok(c))) => got += c.len() as u64,
             Ok(Some(Err(e))) => {
                 return Err(Error::Unreachable(format!(
@@ -1409,29 +1426,34 @@ async fn booru_post_first(core: &Arc<Core>, job: &mut Job) -> Result<()> {
     let Some((b, id)) = crate::boorus::parse_queue_post_id(&job.post_id) else {
         return Ok(());
     };
-    if !crate::boorus::fetch_before_download(b) {
+    let is_page = crate::boorus::Booru::from_post_url(&job.url)
+        .is_some_and(|(board, post)| board == b && post == id);
+    if !is_page && !crate::boorus::fetch_before_download(b) {
         return Ok(());
     }
-    let is_page = crate::boorus::Booru::from_post_url(&job.url).is_some();
     let acct = core.settings().boorus.account(b);
-    let full = match crate::boorus::full_post(&core.http, b, &acct, &id).await {
+    let full = match crate::boorus::post_by_id(&core.http, b, &acct, &id).await {
         Ok(Some(p)) => p,
         // The file's own URL is known: download it all the same.
         _ if !is_page => return Ok(()),
         Ok(None) => return Err(Error::NotFound),
         Err(e) => return Err(e),
     };
-    crate::boorus::save_post(&**core.db.conn()?, &full, None)?;
-    if full.file_url.is_none() && is_page {
+    let file = full.file_url.as_ref().filter(|u| crate::boorus::Booru::valid_media_url(u));
+    if file.is_none() && is_page {
         // Sankaku shows guests no file for some posts.
         return Err(Error::other(match full.hidden.as_deref() {
             Some("level") => format!("{} shows this file only when logged in: log in under Settings → Boorus", b.label()),
             _ => format!("{} has no file for this post", b.label()),
         }));
     }
-    let Some(file) = full.file_url.clone().filter(|u| *u != job.url) else {
+    let Some(file) = file.cloned() else {
         return Ok(());
     };
+    crate::boorus::save_post(&**core.db.conn()?, &full, None)?;
+    if file == job.url {
+        return Ok(());
+    }
     let ext = file
         .split(['?', '#'])
         .next()
@@ -1462,13 +1484,14 @@ async fn booru_post_first(core: &Arc<Core>, job: &mut Job) -> Result<()> {
 const RECONNECTS: u32 = 5;
 
 async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<String>) -> Result<()> {
+    let mut network = core.http.network.enter()?;
     if let Some(dir) = job.dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
     if tokio::fs::metadata(&job.dest)
         .await
         .is_ok_and(|m| m.len() > 0)
-        && !other_sites_copy(core, job).await
+        && !network.run(other_sites_copy(core, job)).await?
     {
         return Ok(()); // already there
     }
@@ -1489,7 +1512,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         }
     }
     // Hydrus has it already (or the user deleted it there): nothing to fetch.
-    if let Some(e) = crate::hydrus_push::precheck(
+    if let Some(e) = network.run(crate::hydrus_push::precheck(
         core,
         &job.site,
         &job.service,
@@ -1498,18 +1521,18 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         job.sha256.as_deref(),
         job.md5.as_deref(),
         Some(&job.url),
-    )
-    .await
+    ))
+    .await?
     {
         return Err(e);
     }
     // rule34.us and rule34.xyz: the post page gives the file (rule34.us
     // lists leave its type out) and the tags (rule34.xyz lists leave them
     // out). Asked only now, once Hydrus and the library haven't got it.
-    booru_post_first(core, job).await?;
+    network.run(booru_post_first(core, job)).await??;
     match crate::external::detect(&job.url) {
-        Some(crate::external::Host::Filen) => return run_filen(core, job, cancel).await,
-        Some(_) => return run_external(core, job, cancel).await,
+        Some(crate::external::Host::Filen) => return run_filen(core, job, cancel, &mut network).await,
+        Some(_) => return run_external(core, job, cancel, &mut network).await,
         None => {}
     }
     let part = part_path(&job.dest);
@@ -1547,7 +1570,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         if check_slow && too_slow(&mut mark, start as i64) {
             if !tried_other_site {
                 tried_other_site = true;
-                if let Some(alt) = other_site_url(core, job, slot).await {
+                if let Some(alt) = network.run(other_site_url(core, job, slot)).await? {
                     url = alt;
                     stalls = 0;
                     mark = (Instant::now(), start as i64);
@@ -1556,7 +1579,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             }
             return Err(Error::Unreachable(SLOW_MESSAGE.into()));
         }
-        let resp = match open_stream(core, &url, start).await {
+        let resp = match network.run(open_stream(core, &url, start)).await? {
             Ok(r) => r,
             Err(Error::Unreachable(_)) if stalls < RECONNECTS && start > 0 => {
                 stalls += 1;
@@ -1567,7 +1590,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
                 // The file may have moved (Pawchive): look the post up again.
                 if !refreshed {
                     refreshed = true;
-                    if let Some(fresh) = refresh_url(core, job).await {
+                    if let Some(fresh) = network.run(refresh_url(core, job)).await? {
                         url = fresh;
                         continue;
                     }
@@ -1576,7 +1599,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
                 // servers down: Pawchive or cum.st, by SHA-256).
                 if !tried_other_site && matches!(e, Error::Unreachable(_) | Error::NotFound) {
                     tried_other_site = true;
-                    if let Some(alt) = other_site_url(core, job, slot).await {
+                    if let Some(alt) = network.run(other_site_url(core, job, slot)).await? {
                         url = alt;
                         continue;
                     }
@@ -1625,7 +1648,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         // error status, look the post up again once and use the new link.
         if !status.is_success() && !refreshed {
             refreshed = true;
-            if let Some(fresh) = refresh_url(core, job).await {
+            if let Some(fresh) = network.run(refresh_url(core, job)).await? {
                 url = fresh;
                 continue;
             }
@@ -1672,7 +1695,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         let (mut last_emit, mut last_save) = (Instant::now(), Instant::now());
         let mut window = (Instant::now(), done);
         let mut dropped: Option<String> = None;
-        while let Some(chunk) = stream.next().await {
+        while let Some(chunk) = next_download_chunk(&mut network, stream.next(), &mut out).await? {
             if cancel.load(Ordering::Relaxed) {
                 out.flush().await?;
                 return Err(Error::other("cancelled"));
@@ -1694,7 +1717,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
                 drop(out);
                 if !tried_other_site {
                     tried_other_site = true;
-                    if let Some(alt) = other_site_url(core, job, slot).await {
+                    if let Some(alt) = network.run(other_site_url(core, job, slot)).await? {
                         log::info!("download {}: too slow; trying another site's copy", job.id);
                         url = alt;
                         stalls = 0;
@@ -1751,7 +1774,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         if empty_answers >= 3 {
             if !tried_other_site {
                 tried_other_site = true;
-                if let Some(alt) = other_site_url(core, job, slot).await {
+                if let Some(alt) = network.run(other_site_url(core, job, slot)).await? {
                     log::info!("download {}: the server sends no data; trying another site's copy", job.id);
                     url = alt;
                     stalls = 0;
@@ -1779,7 +1802,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         if stalls >= RECONNECTS {
             if !refreshed {
                 refreshed = true;
-                if let Some(fresh) = refresh_url(core, job).await {
+                if let Some(fresh) = network.run(refresh_url(core, job)).await? {
                     url = fresh;
                     stalls = 0;
                     continue;
@@ -1790,6 +1813,21 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             )));
         }
         tokio::time::sleep(Duration::from_secs(1 + stalls as u64)).await;
+    }
+}
+
+/// Finish buffered writes when a network pause drops the body read.
+async fn next_download_chunk<T>(
+    network: &mut crate::network_gate::Lease<'_>,
+    read: impl std::future::Future<Output = T>,
+    out: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> Result<T> {
+    match network.run(read).await {
+        Ok(result) => Ok(result),
+        Err(paused) => {
+            out.flush().await?;
+            Err(paused.into())
+        }
     }
 }
 
@@ -1828,7 +1866,7 @@ fn protected_mega_passwords(core: &Core, job: &Job) -> Result<Vec<String>> {
 
 /// Filen URLs on queued files contain identity only. Pull the original
 /// share key from the local listing cache, not from an exported job URL.
-async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
+async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut crate::network_gate::Lease<'_>) -> Result<()> {
     let (prefix, child) = crate::filen::selection(&job.url)
         .ok_or_else(|| Error::other("invalid Filen file selection"))?;
     let original: String = core.db.conn()?.query_row(
@@ -1838,7 +1876,7 @@ async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
         |row| row.get(0),
     ).optional()?.ok_or_else(|| Error::other("Open the post again to refresh the Filen listing"))?;
     let client = crate::filen::client(&core.http)?;
-    let file = crate::filen::selected(&client, &original, child).await?;
+    let file = network.run(crate::filen::selected(&client, &original, child)).await??;
     let total = i64::try_from(file.size()).map_err(|_| Error::other("Filen file too large"))?;
     let part = part_path(&job.dest);
     // Retries within this run only reuse verified bytes. Restart after a
@@ -1852,7 +1890,7 @@ async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
     let (mut done, mut last_done) = (0i64, 0i64);
     let (mut emitted, mut saved) = (Instant::now(), Instant::now());
     for index in 0..file.chunks() {
-        let bytes = file.chunk_retry(&client, index, cancel).await?;
+        let bytes = next_download_chunk(network, file.chunk_retry(&client, index, cancel), &mut out).await??;
         core.throttle.take(bytes.len()).await;
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::other("cancelled"));
@@ -1885,12 +1923,12 @@ async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
 /// A file on an external host (MEGA, Google Drive, ...): ask the host for a
 /// fresh direct link, then stream it like any other file, resuming where the
 /// .part file ends. MEGA data is decrypted on the way in.
-async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()> {
+async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut crate::network_gate::Lease<'_>) -> Result<()> {
     let part = part_path(&job.dest);
     let protected = crate::external::mega_is_protected(&job.url);
     let passwords = if protected { protected_mega_passwords(core, job)? } else { Vec::new() };
     let resolve = || crate::external::source_with_passwords(&core.http, &job.url, &passwords);
-    let mut src = resolve().await?;
+    let mut src = network.run(resolve()).await??;
     let mut stalls: u32 = 0;
     let mut refreshed = false;
     loop {
@@ -1904,7 +1942,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
         if src.size.is_some_and(|s| s > 0 && start >= s) {
             return finish_external(core, job, &part).await;
         }
-        let resp = match src.request(&core.http, start).send().await
+        let resp = match network.run(src.request(&core.http, start).send()).await?
             .map_err(|e| if protected { e.without_url() } else { e }) {
             Ok(r) => r,
             Err(e) if stalls < RECONNECTS => {
@@ -1934,7 +1972,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             // Links from these hosts expire: get a fresh one once.
             if !refreshed {
                 refreshed = true;
-                src = resolve().await?;
+                src = network.run(resolve()).await??;
                 continue;
             }
             return Err(match status.as_u16() {
@@ -1989,7 +2027,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
             if !same.is_empty() {
                 let want = (t as usize).min(PREFIX_CHECK);
                 while prefix.len() < want {
-                    match stream.next().await {
+                    match network.run(stream.next()).await? {
                         Some(Ok(chunk)) => {
                             core.throttle.take(chunk.len()).await;
                             let mut buf = chunk.to_vec();
@@ -2027,7 +2065,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool) -> Result<()>
         let (mut last_emit, mut last_save) = (Instant::now(), Instant::now());
         let mut window = (Instant::now(), done);
         while dropped.is_none() {
-            let Some(chunk) = stream.next().await else {
+            let Some(chunk) = next_download_chunk(network, stream.next(), &mut out).await? else {
                 break;
             };
             if cancel.load(Ordering::Relaxed) {
@@ -2369,7 +2407,12 @@ fn note_booru_md5(core: &Core, job: &Job, md5: &str) {
 fn mark_bad_copy(core: &Core, job: &Job) {
     if job.via.is_some() && on_booru(&job.url) {
         if let Ok(conn) = core.db.conn() {
-            let _ = conn.execute("UPDATE booru_posts SET md5_ok = 0 WHERE file_url = ?1", [&job.url]);
+            let _ = conn.execute(
+                "UPDATE booru_posts SET md5_ok = 0 WHERE file_url = ?1 OR rowid IN (
+                    SELECT rowid FROM booru_posts_read WHERE md5 = ?2 AND file_url = ?1
+                )",
+                params![job.url, job.md5],
+            );
         }
     }
 }
@@ -2508,21 +2551,26 @@ fn cancel_active(core: &Core, id: i64) {
 }
 
 pub fn pause(core: &Core, id: i64) -> Result<()> {
+    // Serialize with fill_slots' claim and worker registration.
+    let dispatch = core.paused_download_sources.lock();
     core.db.conn()?.execute(
         "UPDATE downloads SET status = 'paused', updated_at = ?2 WHERE id = ?1 AND status IN ('queued', 'active')",
         params![id, now()],
     )?;
     cancel_active(core, id);
+    drop(dispatch);
     emit_status(core, id);
     Ok(())
 }
 
 pub fn resume(core: &Core, id: i64) -> Result<()> {
+    let dispatch = core.paused_download_sources.lock();
     core.db.conn()?.execute(
         "UPDATE downloads SET status = 'queued', next_attempt_at = 0, attempts = CASE WHEN status = 'failed' THEN 0 ELSE attempts END,
            updated_at = ?2 WHERE id = ?1 AND status IN ('paused', 'failed')",
         params![id, now()],
     )?;
+    drop(dispatch);
     core.dl_wake.notify_one();
     emit_status(core, id);
     Ok(())
@@ -3119,6 +3167,40 @@ mod library_tests {
         assert!(list(&core, Some("queued"), 10, 0).unwrap().is_empty());
         let start = Instant::now();
         while list(&core, Some("done"), 10, 0).unwrap().len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resumed_download_waits_for_its_previous_worker() {
+        use super::{fill_slots, list, pause, resume};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let port = server().await;
+        let tmp = std::env::temp_dir().join(format!("stashddl-rapid-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(&tmp, &app);
+        core.enqueue_post(&post(port, "resumed", &["resumed"]), "Tester", 0).unwrap();
+        let id = list(&core, Some("queued"), 10, 0).unwrap()[0].id;
+        core.db.conn().unwrap().execute("UPDATE downloads SET status = 'active' WHERE id = ?1", [id]).unwrap();
+        // Model a stalled worker that hasn't yet observed its cancellation.
+        let previous = Arc::new(AtomicBool::new(false));
+        core.active.lock().insert(id, previous.clone());
+        pause(&core, id).unwrap();
+        resume(&core, id).unwrap();
+        assert!(previous.load(Ordering::Relaxed));
+        fill_slots(&core).unwrap();
+        assert_eq!(list(&core, Some("queued"), 10, 0).unwrap().len(), 1);
+        assert!(Arc::ptr_eq(core.active.lock().get(&id).unwrap(), &previous));
+
+        core.active.lock().remove(&id);
+        fill_slots(&core).unwrap();
+        let start = Instant::now();
+        while list(&core, Some("done"), 10, 0).unwrap().is_empty() {
             assert!(start.elapsed() < Duration::from_secs(10));
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

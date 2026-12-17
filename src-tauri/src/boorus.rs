@@ -306,6 +306,13 @@ impl Booru {
         Booru::for_url(url).is_some()
     }
 
+    pub(crate) fn valid_media_url(url: &str) -> bool {
+        url::Url::parse(url).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none()
+                && Self::is_booru_host(u.as_str())
+        })
+    }
+
     /// The booru whose host (or file host) serves this URL.
     pub fn for_url(url: &str) -> Option<Booru> {
         let host = url.split("://").nth(1).and_then(|r| r.split(['/', '?', ':']).next()).unwrap_or("");
@@ -394,6 +401,12 @@ impl Booru {
         self.0.needs_account
     }
 
+    pub(crate) fn valid_post_id(self, id: &str) -> bool {
+        !id.is_empty() && id.bytes().all(|c| {
+            if self.family() == Family::Sankaku { c.is_ascii_alphanumeric() } else { c.is_ascii_digit() }
+        })
+    }
+
     /// The booru post a URL points at, if it's one of these boorus'.
     pub fn from_post_url(url: &str) -> Option<(Booru, String)> {
         let u = url::Url::parse(url).ok()?;
@@ -412,9 +425,7 @@ impl Booru {
             None => u.path().to_string(),
         };
         let id = re.captures(&path)?.get(1)?.as_str().to_string();
-        // Sankaku's ids are letters and digits; the others' are numbers.
-        let ok = if b.family() == Family::Sankaku { char::is_ascii_alphanumeric } else { char::is_ascii_digit };
-        (!id.is_empty() && id.chars().all(|c| ok(&c))).then_some((b, id))
+        b.valid_post_id(&id).then_some((b, id))
     }
 
     /// Booru rating → Hydrus `rating:` tag.
@@ -462,6 +473,8 @@ pub struct BooruSettings {
     /// Page through My creators' booru searches, then the whole galleries,
     /// slowly while the boorus are idle, to cache posts, MD5s and tags.
     pub cache_fill: bool,
+    /// None means all eligible sites; an empty list means no sites.
+    pub cache_fill_sites: Option<Vec<String>>,
     /// Look for exact copies of already-downloaded mismatches while idle.
     pub verify_mismatches: bool,
 }
@@ -494,11 +507,28 @@ impl BooruSettings {
     pub fn active(&self) -> Vec<Booru> {
         self.ordered()
             .into_iter()
-            .filter(|&b| {
-                let a = self.account(b);
-                a.enabled && (!b.needs_account() || (!a.user.is_empty() && !a.api_key.is_empty()))
-            })
+            .filter(|&b| self.eligible_account(b).is_some())
             .collect()
+    }
+
+    fn cache_fill_allows(&self, b: Booru) -> bool {
+        self.cache_fill_sites.as_ref().is_none_or(|sites| sites.iter().any(|key| key == b.key()))
+    }
+
+    pub(crate) fn cache_fill_active(&self) -> Vec<Booru> {
+        self.active().into_iter().filter(|&b| self.cache_fill_allows(b)).collect()
+    }
+
+    pub(crate) fn cache_fill_account(&self, b: Booru) -> Option<BooruAccount> {
+        if !self.cache_fill || !self.cache_fill_allows(b) {
+            return None;
+        }
+        self.eligible_account(b)
+    }
+
+    fn eligible_account(&self, b: Booru) -> Option<BooruAccount> {
+        let a = self.account(b);
+        (a.enabled && (!b.needs_account() || (!a.user.is_empty() && !a.api_key.is_empty()))).then_some(a)
     }
 
     /// The boorus asked in MD5 lookups of downloaded files: those on, less
@@ -842,6 +872,31 @@ fn parse_moebooru(b: Booru, v: &Value, kinds: &Kinds) -> Option<BooruPost> {
     })
 }
 
+/// Advance the exclusive upper ID limit without discarding a lower ID limit.
+fn rule34us_page_query(search: &str, before: i64) -> String {
+    let mut upper = before;
+    let mut upper_position = None;
+    let mut terms = Vec::new();
+    for term in search.split_whitespace() {
+        if let Some(bound) = term.strip_prefix("id:<").and_then(|n| n.parse::<i64>().ok()) {
+            upper = upper.min(bound);
+            upper_position.get_or_insert(terms.len());
+        } else {
+            terms.push(term);
+        }
+    }
+    let limit = format!("id:<{upper}");
+    terms.insert(upper_position.unwrap_or(terms.len()), &limit);
+    terms.join(" ")
+}
+
+#[test]
+fn rule34us_range_pagination_keeps_lower_and_tightens_upper() {
+    assert_eq!(rule34us_page_query("id:<1303 id:1299>", 1301), "id:<1301 id:1299>");
+    assert_eq!(rule34us_page_query("id:<1303 id:1299>", 1400), "id:<1303 id:1299>");
+    assert_eq!(rule34us_page_query("artist_tag", 1301), "artist_tag id:<1301");
+}
+
 /// Shimmie2 search terms in a path: each one encoded, joined by `+`.
 fn shimmie_tags(search: &str) -> String {
     search.split_whitespace().map(|t| urlencoding::encode(t).into_owned()).collect::<Vec<_>>().join("+")
@@ -1156,15 +1211,18 @@ pub(crate) fn idle_for(b: Booru, duration: Duration) -> bool {
 pub(crate) async fn verification_post(
     http: &crate::http::Http, b: Booru, acct: &BooruAccount, id: &str,
 ) -> Result<Option<BooruPost>> {
-    VERIFYING.scope((), async {
-        let post = if fetch_before_download(b) {
-            full_post(http, b, acct, id).await?
-        } else {
-            search_posts(http, b, acct, &format!("id:{id}"), None).await?.0
-                .into_iter().find(|p| p.id == id)
-        };
-        Ok(post.filter(|p| p.id == id))
-    }).await
+    VERIFYING.scope((), post_by_id(http, b, acct, id)).await
+}
+
+/// Resolve an exact post on demand (e.g. a shared cache row without a URL).
+pub(crate) async fn post_by_id(
+    http: &crate::http::Http, b: Booru, acct: &BooruAccount, id: &str,
+) -> Result<Option<BooruPost>> {
+    if !b.valid_post_id(id) {
+        return Ok(None);
+    }
+    Ok(Box::pin(search_posts(http, b, acct, &format!("id:{id}"), None)).await?.0
+        .into_iter().find(|p| p.id == id))
 }
 
 /// Wait for the booru's turn.
@@ -1627,18 +1685,15 @@ pub async fn booru_login(http: &crate::http::Http, b: Booru, user: &str, pass: &
 /// Sankaku: `POST /auth/token {login, password}` → a bearer token.
 async fn sankaku_login(http: &crate::http::Http, b: Booru, user: &str, pass: &str) -> Result<String> {
     turn(b).await;
-    let r = http
+    let req = http
         .client()
         .post(format!("{}/auth/token", b.api_base()))
         .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
         .header(reqwest::header::ACCEPT, SANKAKU_ACCEPT)
         .header(reqwest::header::ORIGIN, format!("https://{}", b.host()))
         .json(&serde_json::json!({ "login": user, "password": pass }))
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|e| Error::Unreachable(format!("{}: {e}", b.host())))?;
-    let v: Value = r.json().await.unwrap_or(Value::Null);
+        .timeout(Duration::from_secs(30));
+    let v: Value = http.send(req).await?.json().await?;
     match text(&v, "access_token") {
         Some(t) if v.get("success").and_then(Value::as_bool).unwrap_or(true) => Ok(t),
         _ => Err(Error::other(format!(
@@ -1681,12 +1736,11 @@ async fn shimmie_login(http: &crate::http::Http, b: Booru, user: &str, pass: &st
     }
     turn(b).await;
     let client = http.builder()?.redirect(reqwest::redirect::Policy::none()).build()?;
-    let r = client
+    let req = client
         .post(format!("https://{}/user_admin/login", b.host()))
         .header(reqwest::header::USER_AGENT, user_agent(b, &BooruAccount::default()))
-        .form(&[("user", user), ("pass", pass), ("gobu", "Log In")])
-        .send()
-        .await?;
+        .form(&[("user", user), ("pass", pass), ("gobu", "Log In")]);
+    let r = http.send(req).await?;
     let mut user_c = None;
     let mut session_c = None;
     for v in r.headers().get_all(reqwest::header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()) {
@@ -1800,7 +1854,7 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
             },
         )
         .timeout(Duration::from_secs(30));
-    send(b, req).await
+    send(http, b, req).await
 }
 
 /// rule34.xyz's API: a JSON body POSTed.
@@ -1814,7 +1868,7 @@ async fn post_json(http: &crate::http::Http, b: Booru, url: &str, body: &Value) 
         .header(reqwest::header::USER_AGENT, crate::filehosts::BROWSER_UA)
         .header(reqwest::header::ACCEPT, "application/json")
         .timeout(Duration::from_secs(30));
-    send(b, req).await
+    send(http, b, req).await
 }
 
 /// A bot check page (Cloudflare's "Just a moment…", or a site's own
@@ -1827,11 +1881,14 @@ pub(crate) fn bot_check(body: &str) -> bool {
 
 /// Send a request to a booru and read its answer: JSON, or a page's HTML
 /// as a string.
-async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
-    let res = req.send().await.map_err(|e| Error::Unreachable(format!("{}: {e}", b.host())))?;
+async fn send(http: &crate::http::Http, b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
+    let res = http.send(req).await.map_err(|e| match e {
+        Error::Http(e) => Error::Unreachable(format!("{}: {e}", b.host())),
+        other => other,
+    })?;
     let status = res.status().as_u16();
     crate::booru_check::update_cookies(b, res.headers());
-    let body = res.text().await.unwrap_or_default();
+    let body = res.text().await?;
     crate::activity::received(body.len());
     if bot_check(&body) {
         let had = crate::booru_check::session(b).is_some();
@@ -1863,14 +1920,10 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
             if matches!(b.family(), Family::Shimmie | Family::Sankaku) {
                 crate::logins::lost(crate::logins::BOORU, b.key());
             }
+            // Server error bodies can echo the URL, including credentials.
             let msg = format!(
-                "{} refused the request ({status}): check the account in Settings → Accounts{}",
-                b.host(),
-                // Danbooru's own words (e.g. a wrong API key).
-                serde_json::from_str::<Value>(&body)
-                    .ok()
-                    .and_then(|v| v.get("message").and_then(Value::as_str).map(|m| format!(" ({m})")))
-                    .unwrap_or_default()
+                "{} refused the request ({status}): check the account in Settings → Accounts",
+                b.host()
             );
             rest(b, Duration::from_secs(60 * 60), &msg);
             // Behind a browser check: the refusal may be the check's
@@ -1882,9 +1935,8 @@ async fn send(b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
         }
         _ => {
             return Err(Error::other(format!(
-                "{} answered {status}: {}",
-                b.host(),
-                body.chars().take(200).collect::<String>()
+                "{} answered with HTTP {status}",
+                b.host()
             )))
         }
     }
@@ -1912,10 +1964,11 @@ fn html_tag_kinds(html: &str) -> Kinds {
     out
 }
 
-async fn page_tag_kinds(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str) -> Kinds {
+async fn page_tag_kinds(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str) -> Result<Kinds> {
     match get(http, b, acct, url, &[]).await {
-        Ok(Value::String(html)) => html_tag_kinds(&html),
-        _ => HashMap::new(),
+        Ok(Value::String(html)) => Ok(html_tag_kinds(&html)),
+        Err(Error::NetworkPaused) => Err(Error::NetworkPaused),
+        _ => Ok(HashMap::new()),
     }
 }
 
@@ -1966,7 +2019,11 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
             let mut kinds = HashMap::new();
             for chunk in flat.chunks(100) {
                 let q = [("search[name]", chunk.join(",")), ("limit", "320".to_string())];
-                let Ok(t) = get(http, b, acct, &format!("{base}/tags.json"), &q).await else { break };
+                let t = match get(http, b, acct, &format!("{base}/tags.json"), &q).await {
+                    Ok(tags) => tags,
+                    Err(Error::NetworkPaused) => return Err(Error::NetworkPaused),
+                    Err(_) => break,
+                };
                 for x in t.as_array().into_iter().flatten() {
                     if let (Some(n), Some(k)) = (text(x, "name"), int(x, "category")) {
                         kinds.insert(n, k.to_string());
@@ -2001,7 +2058,11 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
                 return Ok(None);
             };
             // The post page has the file and the tags' kinds.
-            Some(full_post(http, b, acct, &found.id).await.ok().flatten().unwrap_or(found))
+            match full_post(http, b, acct, &found.id).await {
+                Ok(post) => post.or(Some(found)),
+                Err(Error::NetworkPaused) => return Err(Error::NetworkPaused),
+                Err(_) => Some(found),
+            }
         }
         // rule34.xyz gives no hashes (and re-encodes its files); booru.org
         // names its files by SHA-1 and has no md5: search.
@@ -2013,7 +2074,7 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
                 return Ok(None);
             };
             // The API leaves out the tags' kinds; the post page has them.
-            let kinds = page_tag_kinds(http, b, acct, &found.url).await;
+            let kinds = page_tag_kinds(http, b, acct, &found.url).await?;
             if kinds.is_empty() {
                 Some(found)
             } else {
@@ -2065,7 +2126,7 @@ pub async fn lookup_md5(http: &crate::http::Http, b: Booru, acct: &BooruAccount,
                 parse_gelbooru(b, &v, &kinds, &fam.tag_types)
             } else {
                 // safebooru.org ignores the names asked for: read the post page.
-                let kinds = page_tag_kinds(http, b, acct, &found.url).await;
+                let kinds = page_tag_kinds(http, b, acct, &found.url).await?;
                 if kinds.is_empty() {
                     Some(found)
                 } else {
@@ -2611,7 +2672,7 @@ pub async fn search_posts(
     if b.family() == Family::Rule34us {
         // Deep pages by post id ("id:<N" after the search), as gallery-dl.
         let q = match cursor {
-            Some(c) => format!("{search} id:<{c}").trim().to_string(),
+            Some(c) => rule34us_page_query(search, c.parse().map_err(|_| Error::other("Invalid Rule34.us cursor"))?),
             None => search.trim().to_string(),
         };
         let v = get(http, b, acct, &format!("{base}/index.php?r=posts/index&q={}", urlencoding::encode(&q)), &[]).await?;
@@ -2870,7 +2931,7 @@ impl Core {
         let mut st = conn.prepare_cached(
             "SELECT DISTINCT p.booru, p.post_id, p.tags FROM library_files l
              JOIN booru_checks c ON c.md5 = lower(l.md5) AND c.post_id IS NOT NULL
-             JOIN booru_posts p ON p.booru = c.booru AND p.post_id = c.post_id
+             JOIN booru_post_tags_read p ON p.booru = c.booru AND p.post_id = c.post_id
              WHERE l.service = ?1 AND l.creator_id = ?2 AND l.md5 IS NOT NULL",
         )?;
         let mut per: HashMap<Booru, HashMap<String, usize>> = HashMap::new();
@@ -3078,12 +3139,12 @@ impl Core {
     /// A page of the creator's posts on a booru (their search there).
     /// The signed-in account on a Danbooru-family booru: its level and what
     /// that level allows. None for other boorus or without an account.
-    pub async fn booru_account_info(&self, b: Booru) -> Result<Option<BooruAccountInfo>> {
+    pub async fn booru_account_info(&self, b: Booru, respect_cooldown: bool) -> Result<Option<BooruAccountInfo>> {
         let acct = self.settings().boorus.account(b);
         if resting(b) {
             // Refused before: the key may be fixed now, so ask once.
             // Rate limits and bot checks wait their time out.
-            if WHY.lock().get(&b).is_some_and(|w| w.contains("refused")) {
+            if !respect_cooldown && WHY.lock().get(&b).is_some_and(|w| w.contains("refused")) {
                 NEXT.lock().remove(&b);
             } else {
                 return Err(Error::other(resting_text(b)));
@@ -3325,6 +3386,7 @@ pub(crate) fn save_post(conn: &r2d2_sqlite::rusqlite::Connection, p: &BooruPost,
          ON CONFLICT(booru, post_id) DO UPDATE SET
            md5 = COALESCE(excluded.md5, md5), url = excluded.url,
            tags = CASE WHEN excluded.via_hydrus THEN tags ELSE excluded.tags END,
+           tags_ids = CASE WHEN excluded.via_hydrus THEN tags_ids ELSE NULL END,
            sources = CASE WHEN excluded.via_hydrus THEN sources ELSE excluded.sources END,
            file_url = CASE WHEN excluded.via_hydrus THEN file_url ELSE excluded.file_url END,
            width = COALESCE(excluded.width, width), height = COALESCE(excluded.height, height),
@@ -3428,8 +3490,10 @@ pub(crate) fn posts_by_hash(conn: &r2d2_sqlite::rusqlite::Connection, md5: Optio
         return Ok(posts);
     }
     let mut st = conn.prepare_cached(
-        "SELECT booru, post_id, url, tags, sources, file_url, width, height, via_hydrus, hidden, preview_url, sample_url, md5
-         FROM booru_posts WHERE (?1 IS NOT NULL AND md5 = ?1) OR (?2 IS NOT NULL AND sha256 = ?2)",
+        "SELECT booru, post_id, url,
+           (SELECT tags FROM booru_post_tags_read t WHERE t.booru = p.booru AND t.post_id = p.post_id),
+           sources, file_url, width, height, via_hydrus, hidden, preview_url, sample_url, md5
+         FROM booru_posts_read p WHERE (?1 IS NOT NULL AND md5 = ?1) OR (?2 IS NOT NULL AND sha256 = ?2)",
     )?;
     let rows = st.query_map(params![md5, sha], |r| {
         Ok((
@@ -3516,7 +3580,8 @@ pub fn booru_card(
         .flatten();
     let indexed: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT url, tags, md5, sha256 FROM booru_posts WHERE booru = ?1 AND post_id = ?2",
+            "SELECT url, (SELECT tags FROM booru_post_tags_read t WHERE t.booru = p.booru AND t.post_id = p.post_id),
+                    md5, sha256 FROM booru_posts_read p WHERE booru = ?1 AND post_id = ?2",
             params![b.key(), id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
@@ -3950,9 +4015,10 @@ impl Core {
                     out.tag_blocked += 1;
                     continue;
                 }
-                // rule34.us lists leave out the file: the download reads it
-                // from the post page.
-                let page = (p.file_url.is_none() && fetch_before_download(p.booru)).then(|| p.url.clone());
+                // Shared metadata and some listings omit the direct file URL.
+                // Queue the canonical post URL; the worker resolves it on demand.
+                let page = (p.file_url.is_none() && p.hidden.is_none() && p.booru.valid_post_id(&p.id))
+                    .then(|| p.booru.post_url(&p.id));
                 let Some(url) = p.file_url.as_deref().filter(|u| u.starts_with("http")).or(page.as_deref()) else {
                     out.no_file += 1;
                     continue;
@@ -4207,6 +4273,7 @@ impl Core {
     /// Check one followed creator's boorus: queue the posts newer than the
     /// follow (all of them on a backfill), and finish knowing the listing.
     pub async fn sync_booru_follow(&self, service: &str, creator_id: &str) -> Result<BooruQueued> {
+        if self.http.network.is_paused() { return Err(Error::NetworkPaused); }
         let Some((site, name, since)) = self
             .db
             .conn()?
@@ -4226,6 +4293,10 @@ impl Core {
         let mut complete = true;
         let mut since_changed = false;
         for (b, r) in self.creator_booru_rows(service, creator_id)? {
+            if self.http.network.is_paused() {
+                complete = false;
+                break;
+            }
             if r.search.is_none() || !self.settings().boorus.active().contains(&b) {
                 continue;
             }
@@ -4459,7 +4530,7 @@ impl Core {
                 let sha = c.sha256.clone()?;
                 let mut found = None;
                 for client in self.settings().hydrus.clients.iter().filter(|c| c.enabled) {
-                    let Ok(api) = crate::hydrus::Api::new(client) else { continue };
+                    let Ok(api) = crate::hydrus::Api::for_core(self, client) else { continue };
                     if let Ok(m) = api.md5_of(&sha).await {
                         found = m;
                         if found.is_some() {
@@ -4490,7 +4561,7 @@ impl Core {
         }
         let mut answered = false;
         for client in self.settings().hydrus.clients.iter().filter(|c| c.enabled) {
-            let Ok(api) = crate::hydrus::Api::new(client) else { continue };
+            let Ok(api) = crate::hydrus::Api::for_core(self, client) else { continue };
             let Ok(urls) = api.known_urls(sha256s).await else { continue };
             answered = true;
             for (sha, list) in urls {
@@ -4810,6 +4881,10 @@ pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(120)).await;
         loop {
+            if core.http.network.is_paused() {
+                let _ = tokio::time::timeout(Duration::from_secs(60), WAKE.notified()).await;
+                continue;
+            }
             let s = core.settings().boorus;
             let mut more = false;
             // Hydrus first, every round: the booru links it has cost the
@@ -5349,12 +5424,20 @@ fn local_tag_suggestions(conn: &crate::db::Conn, prefix: &str, limit: usize) -> 
     // Skip decoding JSON in rows that cannot match a plain ASCII prefix.
     // Retain the exact tag checks, including for escaped or non-ASCII tags.
     let prefilter = p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ').then_some(p.as_str());
-    let mut st = conn.prepare_cached(
+    let packed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM booru_tag_storage)", [], |r| r.get(0),
+    )?;
+    let sql = if packed {
+        "SELECT name, uses FROM booru_tag_names
+         WHERE uses > 0 AND (name LIKE ?1 ESCAPE '\\' OR name LIKE ?2 ESCAPE '\\')
+           AND ?4 IS ?4 ORDER BY uses DESC, name LIMIT ?3"
+    } else {
         "SELECT j.value, COUNT(*) AS n FROM booru_posts, json_each(booru_posts.tags) j
          WHERE (?4 IS NULL OR instr(lower(booru_posts.tags), ?4) > 0 OR instr(booru_posts.tags, char(92) || 'u') > 0)
            AND (j.value LIKE ?1 ESCAPE '\\' OR j.value LIKE ?2 ESCAPE '\\')
-         GROUP BY j.value ORDER BY n DESC LIMIT ?3",
-    )?;
+         GROUP BY j.value ORDER BY n DESC, j.value LIMIT ?3"
+    };
+    let mut st = conn.prepare_cached(sql)?;
     let esc = p.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     let rows = st
         .query_map(params![format!("{esc}%"), format!("%:{esc}%"), limit as i64 * 2, prefilter], |r| {

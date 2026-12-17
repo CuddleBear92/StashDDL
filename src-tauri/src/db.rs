@@ -53,7 +53,7 @@ impl Drop for Conn {
 const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -69,7 +69,7 @@ const PRAGMAS: &str = "
 /// SQL functions the queries use. `dl_source(url, site)`: where a queued
 /// file downloads from: an external host ("mega"), a booru, or the post's
 /// site's own servers (see `sources::source_of`).
-fn add_functions(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+pub(crate) fn add_functions(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;
     c.create_scalar_function(
         "dl_source",
@@ -102,6 +102,12 @@ pub struct Db {
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
+        let db = Self::open_for_maintenance(path)?;
+        db.migrate()?;
+        Ok(db)
+    }
+
+    pub(crate) fn open_for_maintenance(path: &Path) -> Result<Self> {
         let manager = SqliteConnectionManager::file(path).with_init(|c| {
             c.execute_batch(PRAGMAS)?;
             add_functions(c)
@@ -111,9 +117,7 @@ impl Db {
             .min_idle(Some(4))
             .connection_timeout(std::time::Duration::from_secs(60))
             .build(manager)?;
-        let db = Db { pool };
-        db.migrate()?;
-        Ok(db)
+        Ok(Db { pool })
     }
 
     #[track_caller]
@@ -171,6 +175,16 @@ impl Db {
         let conn = self.conn()?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         conn.execute_batch(SCHEMA)?;
+        // Preserve the single pending range from the unpublished prototype.
+        // Move and remove it atomically so completed work cannot reappear.
+        if conn.query_row("SELECT EXISTS(SELECT 1 FROM booru_gap_audit)", [], |r| r.get::<_, bool>(0))? {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch("INSERT OR IGNORE INTO booru_gap_audit_queue(booru, low_id, high_id, cursor)
+                SELECT booru, low_id, high_id, cursor FROM booru_gap_audit;
+                DELETE FROM booru_gap_audit;")?;
+            tx.commit()?;
+        }
+
         // Paheal videos read from their own page had no thumbnail; it's on
         // the thumbnail server under the MD5.
         conn.execute_batch(
@@ -306,6 +320,19 @@ impl Db {
         for column in ["sha256", "hidden", "preview_url", "sample_url"] {
             add_column_if_missing(&conn, "booru_posts", column)?;
         }
+        add_typed_column_if_missing(&conn, "booru_posts", "tags_ids", "BLOB")?;
+        if version < 21 {
+            // Replace the old conflict policy without reading or repacking posts.
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "DROP TRIGGER IF EXISTS booru_pack_tags_insert;
+                 DROP TRIGGER IF EXISTS booru_pack_tags_update;",
+            )?;
+            tx.execute_batch(crate::booru_tag_store::SCHEMA)?;
+            tx.commit()?;
+        } else {
+            conn.execute_batch(crate::booru_tag_store::SCHEMA)?;
+        }
         add_typed_column_if_missing(&conn, "booru_creators", "indexed_at", "INTEGER")?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS booru_posts_sha256 ON booru_posts (sha256);
@@ -318,6 +345,8 @@ impl Db {
         add_column_if_missing(&conn, "blocked_files", "md5")?;
         // Whether the booru's MD5 matched its file once downloaded (1), or not (0).
         add_column_if_missing(&conn, "booru_posts", "md5_ok")?;
+        conn.execute_batch(crate::mirror_store::SCHEMA)?;
+        crate::booru_url_store::install(&conn)?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS booru_posts_hash_mismatches ON booru_posts (md5)
              WHERE md5_ok = 0 AND sha256 IS NOT NULL AND md5 IS NOT NULL;"
@@ -418,14 +447,31 @@ impl Db {
 
     /// Returns (body, fetched_at) for a cached response.
     pub fn cache_get(&self, key: &str) -> Result<Option<(Vec<u8>, i64)>> {
-        Ok(self
-            .conn()?
-            .prepare_cached("SELECT body, fetched_at FROM http_cache WHERE key = ?1")?
+        let packed = packed_cache_key(key);
+        let hit = self.conn()?.prepare_cached(
+            "SELECT key, body, fetched_at FROM http_cache WHERE key IN (?1, ?2)
+             ORDER BY fetched_at DESC, key = ?2 DESC LIMIT 1",
+        )?.query_row(params![key, packed], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?))
+        }).optional()?;
+        let Some((stored_key, body, fetched)) = hit else { return Ok(None) };
+        if stored_key == key {
+            return Ok(Some((body, fetched)));
+        }
+        if let Some(decoded) = decode_cache_body(body) {
+            return Ok(Some((decoded, fetched)));
+        }
+        // A damaged compressed response is just a cache miss, or the
+        // legacy copy can still be used. Do not log URLs or bodies.
+        log::warn!("could not decode a cached HTTP response");
+        Ok(self.conn()?.prepare_cached("SELECT body, fetched_at FROM http_cache WHERE key = ?1")?
             .query_row([key], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?)
     }
 
     pub fn cache_put(&self, key: &str, body: &[u8]) -> Result<()> {
+        let key = packed_cache_key(key);
+        let body = encode_cache_body(body);
         // This cache is recoverable. A successful fetch must not wait
         // behind a writer (or a full pool) just to keep a reusable copy.
         let Some(c) = self.pool.try_get() else { return Ok(()) };
@@ -480,8 +526,48 @@ impl Db {
     }
 }
 
-/// `ALTER TABLE … ADD COLUMN` (TEXT) unless the column already exists, so
-/// migrations are safe to re-run.
+fn packed_cache_key(key: &str) -> String {
+    // Old clients only look up the unprefixed key, so a downgrade won't
+    // mistake packed data for JSON or HTML. Both keys age out as before.
+    format!("packed-v1|{key}")
+}
+
+fn encode_cache_body(body: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    if body.len() >= 1024 {
+        let mut encoder = flate2::write::GzEncoder::new(vec![1], flate2::Compression::fast());
+        if encoder.write_all(body).is_ok() {
+            if let Ok(packed) = encoder.finish() {
+                if packed.len() < body.len() {
+                    return packed;
+                }
+            }
+        }
+    }
+    let mut raw = Vec::with_capacity(body.len() + 1);
+    raw.push(0);
+    raw.extend_from_slice(body);
+    raw
+}
+
+fn decode_cache_body(mut body: Vec<u8>) -> Option<Vec<u8>> {
+    use std::io::Read;
+    match body.first()? {
+        0 => {
+            body.remove(0);
+            Some(body)
+        }
+        1 => {
+            let mut decoder = flate2::read::GzDecoder::new(&body[1..]);
+            let mut out = Vec::new();
+            decoder.read_to_end(&mut out).ok()?;
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// `ALTER TABLE … ADD COLUMN` (TEXT) unless the column already exists.
 fn add_column_if_missing(conn: &Conn, table: &str, column: &str) -> Result<()> {
     add_typed_column_if_missing(conn, table, column, "TEXT")
 }
@@ -512,6 +598,45 @@ pub fn json_col<T: serde::de::DeserializeOwned>(s: String) -> rusqlite::Result<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrates_old_tag_triggers_without_repacking() {
+        let path = std::env::temp_dir().join(format!("stashddl-tag-mig-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let save = "INSERT INTO booru_posts (booru,post_id,url,tags,fetched_at)
+                    VALUES ('site','1','https://example.org/posts/1',?1,0)
+                    ON CONFLICT (booru,post_id) DO UPDATE
+                    SET tags=excluded.tags, tags_ids=NULL";
+        {
+            let db = Db::open(&path).unwrap();
+            let c = db.conn().unwrap();
+            c.execute(save, [r#"["shared","old"]"#]).unwrap();
+            crate::booru_tag_store::repack(&c, false).unwrap();
+            c.execute_batch(
+                "DROP TRIGGER booru_pack_tags_insert;
+                 DROP TRIGGER booru_pack_tags_update;
+                 PRAGMA user_version = 20;",
+            )
+            .unwrap();
+            let old_schema = crate::booru_tag_store::SCHEMA
+                .replace("INSERT INTO booru_tag_names(name)", "INSERT OR IGNORE INTO booru_tag_names(name)")
+                .replace("\n        ON CONFLICT(name) DO NOTHING", "");
+            c.execute_batch(&old_schema).unwrap();
+            assert!(c.execute(save, [r#"["shared","new"]"#]).is_err());
+        }
+        {
+            let db = Db::open(&path).unwrap();
+            let c = db.conn().unwrap();
+            let read_tags = || {
+                c.query_row("SELECT tags FROM booru_post_tags_read", [], |r| r.get::<_, String>(0))
+                    .unwrap()
+            };
+            assert_eq!(read_tags(), r#"["shared","old"]"#);
+            c.execute(save, [r#"["shared","new"]"#]).unwrap();
+            assert_eq!(read_tags(), r#"["shared","new"]"#);
+        }
+        let _ = std::fs::remove_file(path);
+    }
 
     /// Upgrading a v1 database copies finished downloads into the library.
     #[test]
@@ -581,6 +706,41 @@ mod checkpoint_tests {
             fresh.commit().unwrap(); // Readers do not have to finish first.
             reader.commit().unwrap();
             assert_eq!(follow.query_row("SELECT value FROM cache_probe", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn http_cache_compresses_new_bodies_and_reads_legacy_entries() {
+        let path = std::env::temp_dir()
+            .join(format!("stashddl-cache-compression-{}.db", std::process::id()));
+        {
+            let db = super::Db::open(&path).unwrap();
+            let key = "kemono|0|https://example.com/fixture";
+            let legacy = br#"{"old":true}"#;
+            db.conn().unwrap().execute(
+                "INSERT INTO http_cache (key, body, fetched_at) VALUES (?1, ?2, 0)",
+                super::params![key, legacy.as_slice()],
+            ).unwrap();
+            assert_eq!(db.cache_get(key).unwrap().unwrap().0, legacy);
+            let body = br#"{"service":"fixture","avatar":"https://example.com/media","tags":["one","two"]}"#.repeat(1000);
+            db.cache_put(key, &body).unwrap();
+            let encoded: Vec<u8> = db.conn().unwrap().query_row(
+                "SELECT body FROM http_cache WHERE key = ?1",
+                [super::packed_cache_key(key)],
+                |r| r.get(0),
+            ).unwrap();
+            assert_eq!(encoded[0], 1);
+            assert!(encoded.len() < body.len() / 4);
+            assert_eq!(db.cache_get(key).unwrap().unwrap().0, body);
+            // An old client still reads valid raw data, never a payload header.
+            let old_app: Vec<u8> = db.conn().unwrap().query_row(
+                "SELECT body FROM http_cache WHERE key = ?1", [key], |r| r.get(0)
+            ).unwrap();
+            assert_eq!(old_app, legacy);
+            // A broken compressed entry can fall back to legacy data.
+            db.conn().unwrap().execute("UPDATE http_cache SET body = X'01FF' WHERE key = ?1", [super::packed_cache_key(key)]).unwrap();
+            assert_eq!(db.cache_get(key).unwrap().unwrap().0, legacy);
         }
         let _ = std::fs::remove_file(&path);
     }

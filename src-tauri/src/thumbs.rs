@@ -133,14 +133,17 @@ fn booru_gate(b: crate::boorus::Booru) -> Arc<tokio::sync::Semaphore> {
 }
 
 async fn fetch(core: &Core, url: &str) -> Result<Vec<u8>, StatusCode> {
+    let mut network = core.http.network.enter().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let gate = crate::boorus::Booru::for_url(url).map(booru_gate);
     let _turn = match &gate {
-        Some(g) => Some(g.acquire().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?),
+        Some(g) => Some(network.run(g.acquire()).await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?),
         None => None,
     };
-    let r = crate::boorus::Booru::file_request(core.http.client().get(url), url)
-        .send()
-        .await
+    let req = crate::boorus::Booru::file_request(core.http.client().get(url), url);
+    let r = network.run(req.send()).await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     if !r.status().is_success() {
         log::debug!("thumbnail {url}: {}", r.status());
@@ -152,7 +155,8 @@ async fn fetch(core: &Core, url: &str) -> Result<Vec<u8>, StatusCode> {
     use futures_util::StreamExt;
     let mut stream = r.bytes_stream();
     let mut bytes = Vec::new();
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = network.run(stream.next()).await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)? {
         let chunk = chunk.map_err(|_| StatusCode::BAD_GATEWAY)?;
         crate::activity::received(chunk.len());
         if chunk.len() > MAX_BYTES.saturating_sub(bytes.len()) {

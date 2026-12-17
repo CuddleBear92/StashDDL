@@ -1,3 +1,4 @@
+import { NetworkPauseNotice } from "../components/NetworkPause";
 import { useEffect, useRef, useState } from "react";
 import { SpeedGraph } from "../components/SpeedGraph";
 import { formatRate, useStatusSnapshot } from "../lib/status";
@@ -115,6 +116,7 @@ export function DownloadsPage() {
 
   return (
     <div className="page downloads-page">
+      <NetworkPauseNotice />
       <header className="page-head">
         <div className="dl-hero">
           <div className="dl-hero-top">

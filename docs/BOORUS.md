@@ -253,8 +253,13 @@ and "B" when followed there. "Booru followed" filters to those.
   whole gallery (search ""), one page per booru every 10–15 s (random), and
   not while that booru has files downloading or is resting. Progress is in
   `booru_fill` (booru, search, cursor, done_at, pages); a search listed to
-  its end is checked again from the top after a week, until a page holds
-  posts already cached.
+  its end is checked again from the top after a week, using the last
+  observed checkpoint instead of stopping at the first cached result.
+- **Configure…** beside background fill chooses which enabled sites the
+  crawler may contact. The default is all enabled sites; turn that off to
+  pick individual sites. Removing a site from the list keeps its cached
+  posts and its place in the crawl. This setting does not change shared
+  cache following, normal browsing, or background hash verification.
 - Page caps: Danbooru and e621 page by post id (`b<id>`), rule34.us by
   `id:<`, Sankaku by its keyset cursor: those keep their own cursor.
   Gelbooru and Moebooru (`id:<N`) and Shimmie (`id<N`) page by number, which
@@ -273,38 +278,129 @@ and "B" when followed there. "Booru followed" filters to those.
   `downloads.via` names the booru, and a failed copy goes back to the
   queue for its own booru.
 
+
+#### Background catch-up and bounded gap checks
+
+The background crawler keeps its historical cursor separate from its catch-up
+checkpoint. Catch-up saves each page and its continuation together. Cached
+posts from imports or individual lookups never stand in for the last observed
+head. Existing caches with no local checkpoint establish one with up to three
+pages, rather than rescanning old history automatically.
+
+Numeric ID adapters continue past the previous head with a 2,048-ID overlap.
+A range check uses the same idle pace, is inclusive, and accepts at most 10,000
+IDs on sites with a descending ID-bound listing. It visits the site listing
+rather than requesting each missing ID, and cannot distinguish deleted, hidden,
+or genuinely unused IDs. Unsupported sites do not offer an ID range check.
+Opaque keyset catch-up checks for the exact old head and persists the native
+continuation, even across long runs. Page-number/offset catch-up is best effort:
+listings can shift. If it cannot find the old head within 25 pages (or before the
+end), it retains that checkpoint and reports unverified coverage. Custom sort
+or ID-filtered searches do not use automatic catch-up. Provider request limits,
+visibility filters, ordering and omissions still apply.
+
+**Review cache gaps…** lists uncached numeric ranges between cached IDs on
+one site. It reads the local post-ID index, not the network, and does not
+infer what lies before the first or after the last cached ID. Reading a
+range does not prove those posts exist. Open **Search** to query the
+specific site when its range syntax is known. Danbooru and its Safebooru
+use [the documented ID-range syntax](https://safebooru.donmai.us/wiki_pages/help:cheatsheet);
+e621 and e926 use the equivalent [ID metatag parser](https://github.com/e621ng/glutamate/blob/master/app/logical/tag_query.rb).
+On sites that support audits, **Add to queue** checks a range before
+older queued ranges and the regular fill. It uses the same site pacing,
+keeps earlier jobs' cursors, and survives a restart. Use **Check older ID
+range** to enter a smaller section of a gap longer than 10,000 IDs.
+
 ### Shared cache packs
 
-- `booru_share.rs`: "Export for sharing…" (Settings → Boorus → Shared booru
-  cache) writes `manifest.json`, `all.7z` and `<booru>.7z` (7z, LZMA2) into
-  a folder, meant for the repository's `booru-cache/` (ignored by the build
-  and CI workflows). On a real cache: about 53 bytes a post for `all.7z`,
-  17% less than the per-booru packs added up (shared tags). Packs split at
-  a million posts per file (GitHub's 100 MB file limit). Not exported: the
-  exporter's downloads (`sha256`), posts known only through Hydrus,
-  booru.org boards.
-- Clients read the manifest from `BASE_URL` (raw.githubusercontent, main),
-  show what's published against their own counts, and add a pack on
-  request; each file is checked against its SHA-256 and remembered
-  (`settings` key `booru_pack:<file>`), so only changed files download
-  again. Importing fills in what's missing and keeps local data; the
-  exporter's fill progress is taken where there's none locally, so the
-  local filler carries on from there.
-- Every export adds its packs to the repository's history; at millions of
-  posts that grows the clone by the packs' size each time. If that gets
-  too big, the packs can move to release assets on a fixed tag (only
-  `BASE_URL` changes).
+- **Settings → Boorus → Shared booru cache → Export for sharing** writes
+  `manifest-v2.json` and immutable `v2-<booru>-<sha256>.7z` files. Use
+  the same folder on subsequent exports: fixed 500,000-ID ranges per site
+  keep older files stable, and the exporter verifies and reuses unchanged archives.
+  "Every booru" references those same files rather than storing a second
+  copy. Shards split further if needed to stay at or below 48 MB, below
+  GitHub's warning threshold. The activity panel shows the current site
+  and export stage.
+- Each archive keeps its own tag dictionary. Recognized MD5 filenames can
+  be reconstructed from their original host, reusable directory pattern and
+  extension. New V2 exports omit other direct URLs, including expiring ones
+  from Sankaku and Idol Complex. The client resolves missing URLs by site and
+  post ID when opening or downloading the file. The local cache is unchanged.
+  Downloads' SHA-256s, Hydrus-only posts and booru.org boards are not exported.
+- Publish the V2 manifest and its new files together in `booru-cache/`.
+  For a pull request, choose a single site's contribution in the exporter.
+  It reads the published manifest, changes only that site, and rebuilds
+  **Every booru**. Import any missing published archives for that site before
+  exporting. Keep the other sites' files and previously referenced files for
+  in-flight downloads. The build and CI workflows ignore archive-only commits.
+- To tidy your checkout, choose **Review old archives…**. The **After export**
+  preference defaults to keeping old archives. It can open a review or, after
+  a one-time confirmation, remove obsolete archives automatically following
+  a successful export. Both modes check the local and live manifests and
+  remove only verified archives neither references. If the live manifest
+  can't be verified, cleanup does nothing. Run it again after the new
+  manifest is published to see newly obsolete archives.
+  GitHub Desktop shows tracked deletions; StashDDL does not commit or publish
+  them. Give in-flight imports time to finish before pushing deletions.
+- The last export is recorded locally by archive SHA-256. Identical archives
+  count as in sync without reimporting them. Settings shows whether the
+  published archive hashes differ from the last export.
+- **Import .7z offline…** adds post metadata from one or more trusted V2
+  archives without live requests. It leaves local values intact and ignores
+  peer file URLs and fill cursors. It does not follow a site or mark a
+  published pack in sync. Failed archives don't undo successful imports.
+- Published import verifies each file's SHA-256 and skips files already installed.
+  Local values win; shared data only fills missing fields. Fill cursors
+  are imported only after all selected files are available, and don't
+  overwrite local progress. Removing a row from a pack does not delete a
+  cached local row.
+- Follow a site in **Shared booru cache** to check for published updates
+  while StashDDL is running and fetch just the archives that are missing.
+  Following is off by default, respects the app-wide network pause, and
+  does not scrape the site or download media. Unfollowing keeps the posts
+  you already imported. The green **In sync** check refers to the published
+  pack, not how much of the live site has been indexed.
+- New exports include counts of images (excluding GIFs), GIFs, videos and
+  unknown types in the manifest. The exporter counts from the original
+  URLs without requesting any media. These are counts of cached posts,
+  not unique files. Older manifests still work and show no breakdown.
+  Re-exporting to the same folder can add the counts without repacking
+  unchanged archives.
+
+### Testing compact database copies
+
+**Optimize database** under Settings → Updates & log restarts into offline
+maintenance. A large, unoptimized database may also show a one-time offer.
+The ordinary client and background jobs do not start until maintenance ends.
+It saves a dated backup under Database backups, builds and checks a private
+compact copy, and replaces the database only when that work succeeds.
+The screen shows the current phase, measured progress, and a phase ETA
+where there is enough information. Allow several hours for large caches
+and free space for up to four database sizes plus 256 MiB. Keep the backup
+if you may need to return to an older build. No automatic conversion is
+performed, and files on disk are not moved.
+
+**Settings → Updates & log → Database backups → Save compact database
+copy…** exports a new SQLite file without changing the running database.
+Repeated Booru permalink and media URL prefixes, suffixes and hash
+sharding layouts are stored once; only exact layouts are packed. Signed,
+custom and unrecognized URLs remain plain text. Booru browsing, download
+sharing and pack export read the reconstructed URLs. The tag dictionary
+keeps the exact order and duplicates while storing each name once.
+Autocomplete uses precomputed counts, and new tags in a compact copy are
+packed as they are saved. If a Booru hash is
+corrected, its old links are expanded before they could use the wrong hash.
+
+Use the copy only with this or a newer build, ideally in a separate
+portable test folder with the normal app closed. Never share it: like
+regular backups, it includes credentials and local paths. To go back to
+an older build after testing, export a **legacy database copy** from the
+newer build; the original database is also unchanged. The pilot compacts
+the snapshot, not the live cache. Later additions can be compacted by
+exporting a fresh copy.
 
 ## Planned
 
-- Tags as ids: `booru_posts.tags` is a JSON list of strings. On a copy of
-  a real database (December 2026): 26,233 booru posts, 689,065 tag uses of
-  25,106 distinct tags, 9.1 MB (about 13 bytes per use). With the cache
-  fill, galleries of millions of posts make that hundreds of MB. Plan: a
-  `tags (id INTEGER PRIMARY KEY, name TEXT UNIQUE)` table and each post's
-  tags as a packed list of ids (varints in a BLOB, 2–3 bytes per use), or a
-  `(post, tag_id)` table if tag searches in SQL are wanted. Readers go
-  through one function, so the change stays in the storage layer.
 - Hydrus hash cache, in the same way: fill a local cache of the hashes
   (SHA-256, and MD5 where Hydrus has it) of the files in the Hydrus clients,
   slowly in the background and off by default, so "Hydrus has it already"
