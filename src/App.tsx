@@ -2,7 +2,7 @@ import { NetworkPause } from "./components/NetworkPause";
 import { useEffect, useState } from "react";
 import stashLogo from "../docs/images/stashddl-logo.svg";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Settings } from "./lib/api";
 import { setDateFormat } from "./lib/media";
 import { CurrentSiteContext, isSiteId, isSource, useCurrentSite, useEnabledSites, useSites, type Source } from "./lib/site";
@@ -37,6 +37,33 @@ import { rememberPage, routeSite } from "./lib/lastPage";
 import { canGoBack, useBackspace } from "./lib/useBackspace";
 import { boundAnywhere, mouseBinding, useShortcuts } from "./lib/shortcuts";
 import { useSuggestionCount } from "./components/VersionSuggestionsView";
+
+function ThumbnailMigrationBanner() {
+  const qc = useQueryClient();
+  const key = ["libraryThumbnailMigration"];
+  const status = useQuery({ queryKey: key, queryFn: () => api.libraryThumbnailMigration(), staleTime: Infinity, retry: false });
+  const choice = useMutation({
+    mutationFn: (convert: boolean) => api.libraryThumbnailMigration(convert),
+    onSuccess: (result, convert) => {
+      qc.setQueryData(key, result);
+      if (convert) notify(`Converted ${result.converted.toLocaleString()} library thumbnails.${result.kept ? ` Kept ${result.kept.toLocaleString()} unchanged.` : ""}`);
+    },
+    onError: (error) => notify(String(error), "err"),
+  });
+  if (!status.data?.offer) return null;
+  return (
+    <aside className="card pad" aria-label="Convert existing thumbnails">
+      <b>Convert existing thumbnails?</b>
+      <p>Move saved library thumbnails into the new WebP folders. No videos need to be reopened. You can also let StashDDL convert them as you browse.</p>
+      <div className="row gap">
+        <button className="btn primary" disabled={choice.isPending} onClick={() => choice.mutate(true)}>
+          {choice.isPending ? "Converting… see Activity" : "Convert now"}
+        </button>
+        <button className="btn" disabled={choice.isPending} onClick={() => choice.mutate(false)}>Not now</button>
+      </div>
+    </aside>
+  );
+}
 
 /** Follows stashddl:// links (link files in download folders) into the app. */
 function LinkOpener() {
@@ -222,6 +249,7 @@ export function App() {
           <MouseKeys />
           <ScrollRestorer />
           <main className="content" key={dateFormat}>
+            <ThumbnailMigrationBanner />
             <PageErrorBoundary>
             <Routes>
               <Route path="/" element={<HomePage signIns={signIns} />} />

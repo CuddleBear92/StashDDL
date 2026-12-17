@@ -171,6 +171,29 @@ CREATE TABLE IF NOT EXISTS library_files (
 CREATE INDEX IF NOT EXISTS library_files_post ON library_files (site, service, creator_id, post_id);
 CREATE INDEX IF NOT EXISTS library_files_dest ON library_files (dest);
 
+-- Only hashes affected by a deletion/replacement need thumbnail cleanup.
+CREATE TABLE IF NOT EXISTS library_thumb_gc (
+    sha256    TEXT PRIMARY KEY,
+    retry_at  INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS library_thumb_gc_due ON library_thumb_gc (retry_at);
+
+CREATE TRIGGER IF NOT EXISTS library_thumb_gc_delete
+AFTER DELETE ON library_files
+WHEN length(OLD.sha256) = 64
+BEGIN
+    INSERT INTO library_thumb_gc (sha256, retry_at) VALUES (lower(OLD.sha256), unixepoch() + 300)
+    ON CONFLICT(sha256) DO UPDATE SET retry_at = excluded.retry_at;
+END;
+
+CREATE TRIGGER IF NOT EXISTS library_thumb_gc_replace_hash
+AFTER UPDATE OF sha256 ON library_files
+WHEN length(OLD.sha256) = 64 AND lower(OLD.sha256) IS NOT lower(NEW.sha256)
+BEGIN
+    INSERT INTO library_thumb_gc (sha256, retry_at) VALUES (lower(OLD.sha256), unixepoch() + 300)
+    ON CONFLICT(sha256) DO UPDATE SET retry_at = excluded.retry_at;
+END;
+
 -- Files that came out of an extracted archive (a library file), with their
 -- hashes, so loose files the creator posted elsewhere can be matched to the
 -- archive that bundles them. Matching is by sha256 against library_files.

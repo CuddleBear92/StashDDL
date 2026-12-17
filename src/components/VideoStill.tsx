@@ -67,10 +67,11 @@ function LibraryVideoStill({ libraryId, ...props }: Props & { libraryId: number 
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-      const data = canvas.toDataURL("image/jpeg", 0.8);
-      const prefix = "data:image/jpeg;base64,";
-      if (!data.startsWith(prefix)) return;
-      void invoke<SavedStill | null>("library_video_still", { id: libraryId, key, jpeg: data.slice(prefix.length) })
+      const webp = canvas.toDataURL("image/webp", 0.8);
+      const data = webp.startsWith("data:image/webp;base64,") ? webp : canvas.toDataURL("image/jpeg", 0.8);
+      const frame = data.split(",", 2)[1];
+      if (!frame) return;
+      void invoke<SavedStill | null>("library_video_still", { id: libraryId, key, frame })
         .then((saved) => {
           if (saved?.ready && saved.key === key) {
             qc.setQueryData(queryKey, saved);
