@@ -387,7 +387,8 @@ mod cumst_images {
     #[tokio::test]
     #[ignore]
     async fn cumst_creator_images() {
-        let path = std::env::temp_dir().join(format!("stashddl-img-{}.db", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
         let page = onlyhaven::search_creators(&http, SiteId::Cumst, &CreatorQuery::default())
             .await
@@ -753,7 +754,8 @@ mod cumst_variants {
     #[tokio::test]
     #[ignore]
     async fn cumst_alternates_parsed() {
-        let path = std::env::temp_dir().join(format!("stashddl-var-{}.db", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
         let p = onlyhaven::post(
             &http,
@@ -1083,7 +1085,8 @@ mod logins {
     #[tokio::test]
     #[ignore]
     async fn wrong_passwords_are_rejected() {
-        let path = std::env::temp_dir().join(format!("stashddl-login-{}.db", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
         for site in [SiteId::Pawchive, SiteId::Kemono] {
             let e = kemono::login(&http, site, "zz_nobody_zz_stashddl", "wrong-password-123")
@@ -1412,7 +1415,8 @@ mod mega_login {
     #[tokio::test]
     #[ignore]
     async fn reports_a_wrong_password() {
-        let path = std::env::temp_dir().join(format!("sddl-mega-{}.db", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
         let e = crate::external::mega_login(
             &http,
@@ -1442,7 +1446,8 @@ mod mega_folder {
     #[tokio::test]
     #[ignore]
     async fn lists_a_folder_link() {
-        let path = std::env::temp_dir().join(format!("sddl-megaf-{}.db", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
         let files = crate::external::list(
             &http,
@@ -1470,7 +1475,8 @@ mod redgifs {
     #[tokio::test]
     #[ignore]
     async fn lists_and_resolves_a_watch_link() {
-        let path = std::env::temp_dir().join(format!("sddl-rg-{}.db", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
         let link = "https://www.redgifs.com/watch/wideoverduemammoth";
         let files = crate::external::list(&http, link, &[]).await.unwrap();
@@ -1507,7 +1513,8 @@ mod cumst_neighbours {
     #[tokio::test]
     #[ignore]
     async fn next_is_the_older_post() {
-        let path = std::env::temp_dir().join(format!("sddl-cn-{}.db", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
         let p = crate::sites::onlyhaven::post(
             &http,
@@ -1619,7 +1626,8 @@ mod pawchive_archive_passwords {
     #[tokio::test]
     #[ignore]
     async fn read_from_the_post_page() {
-        let path = std::env::temp_dir().join(format!("sddl-pap-{}.db", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
         let m = crate::sites::kemono::page_archive_passwords(
             &http,
@@ -1632,7 +1640,6 @@ mod pawchive_archive_passwords {
         .unwrap();
         println!("{m:?}");
         assert_eq!(m.len(), 2);
-        let _ = std::fs::remove_file(&path);
     }
 }
 
@@ -1647,7 +1654,8 @@ mod kemono_inline {
     #[tokio::test]
     #[ignore]
     async fn inline_images_are_listed() {
-        let path = std::env::temp_dir().join(format!("sddl-ki-{}.db", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
         let http = Http::new(Db::open(&path).unwrap()).unwrap();
         let p =
             crate::sites::kemono::post(&http, SiteId::Kemono, "patreon", "77270334", "147744452")
@@ -1657,7 +1665,6 @@ mod kemono_inline {
             println!("{} {}", f.name, f.url);
         }
         assert_eq!(p.files.len(), 9);
-        let _ = std::fs::remove_file(&path);
     }
 }
 

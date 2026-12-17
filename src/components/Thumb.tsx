@@ -21,19 +21,18 @@ const RETRY_MS = [2_000, 6_000, 20_000];
 
 /** Lazy image with a ThumbHash/blank placeholder, served through the thumb cache. */
 export function Thumb({ url, thumbhash, alt = "", className = "", direct, fallback, onError, retry = true }: Props) {
-  const [failed, setFailed] = useState(false);
+  const [retryState, setRetryState] = useState<"ready" | "waiting" | "failed">("ready");
   const [loaded, setLoaded] = useState(false);
   const [tries, setTries] = useState(0);
-  const [waiting, setWaiting] = useState(false);
+  const waiting = retryState === "waiting";
   useEffect(() => {
     setTries(0);
-    setFailed(false);
-    setWaiting(false);
+    setRetryState("ready");
   }, [url]);
   useEffect(() => {
     if (!waiting) return;
     const t = setTimeout(() => {
-      setWaiting(false);
+      setRetryState("ready");
       setTries((n) => n + 1);
     }, RETRY_MS[tries]);
     return () => clearTimeout(t);
@@ -48,7 +47,7 @@ export function Thumb({ url, thumbhash, alt = "", className = "", direct, fallba
       className={`thumb ${className}`}
       style={placeholder ? { backgroundImage: `url(${placeholder})` } : undefined}
     >
-      {src && !failed && !waiting ? (
+      {src && retryState === "ready" ? (
         <img
           key={tries}
           src={src}
@@ -60,10 +59,10 @@ export function Thumb({ url, thumbhash, alt = "", className = "", direct, fallba
           onLoad={() => setLoaded(true)}
           onError={() => {
             if (retry && tries < RETRY_MS.length) {
-              setWaiting(true);
+              setRetryState("waiting");
               return;
             }
-            setFailed(true);
+            setRetryState("failed");
             onError?.();
           }}
         />

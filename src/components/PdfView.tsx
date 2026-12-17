@@ -73,6 +73,21 @@ async function draw(doc: PDFDocumentProxy, n: number, canvas: HTMLCanvasElement,
   return task;
 }
 
+/** Cancel an active render, or cancel it as soon as it starts after cleanup. */
+function renderPage(doc: PDFDocumentProxy, n: number, canvas: HTMLCanvasElement, fit: (w: number, h: number) => number) {
+  let task: RenderTask | null = null;
+  let gone = false;
+  void draw(doc, n, canvas, fit).then((t) => {
+    if (gone) t.cancel();
+    else task = t;
+    return t.promise.catch(() => {});
+  });
+  return () => {
+    gone = true;
+    task?.cancel();
+  };
+}
+
 /** The size of an element, followed as the window changes. */
 function useSize(ref: React.RefObject<HTMLElement | null>) {
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -93,17 +108,7 @@ function OnePage({ doc, page }: { doc: PDFDocumentProxy; page: number }) {
   useEffect(() => {
     const c = canvas.current;
     if (!c || !w || !h) return;
-    let task: RenderTask | null = null;
-    let gone = false;
-    void draw(doc, Math.min(Math.max(1, page), doc.numPages), c, (pw, ph) => Math.min(w / pw, h / ph)).then((t) => {
-      if (gone) t.cancel();
-      else task = t;
-      return t.promise.catch(() => {});
-    });
-    return () => {
-      gone = true;
-      task?.cancel();
-    };
+    return renderPage(doc, Math.min(Math.max(1, page), doc.numPages), c, (pw, ph) => Math.min(w / pw, h / ph));
   }, [doc, page, w, h]);
   return (
     <div className="pdf-page-box" ref={box}>
@@ -169,17 +174,7 @@ function LazyPage({ doc, n, width, root }: { doc: PDFDocumentProxy; n: number; w
   useEffect(() => {
     const c = canvas.current;
     if (!near || !c) return;
-    let task: RenderTask | null = null;
-    let gone = false;
-    void draw(doc, n, c, (pw) => width / pw).then((t) => {
-      if (gone) t.cancel();
-      else task = t;
-      return t.promise.catch(() => {});
-    });
-    return () => {
-      gone = true;
-      task?.cancel();
-    };
+    return renderPage(doc, n, c, (pw) => width / pw);
   }, [near, doc, n, width]);
   return (
     <div className="pdf-scroll-page" ref={holder} style={{ width, height: Math.round(width * ratio) }}>
