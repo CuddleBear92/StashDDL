@@ -2292,18 +2292,7 @@ fn sort_members(members: Vec<Member>) -> Contents {
 async fn members_of(core: &Arc<Core>, id: i64, folder: Option<&Path>) -> Result<Vec<Member>> {
     let read = |core: &Core| -> Result<Vec<Member>> {
         let conn = core.db.conn()?;
-        let mut st = conn.prepare_cached(
-            "SELECT rel_path, sha256 FROM archive_files WHERE archive_id = ?1 ORDER BY rel_path",
-        )?;
-        let rows = st
-            .query_map([id], |r| {
-                Ok(Member {
-                    rel: r.get(0)?,
-                    sha: r.get::<_, String>(1)?.to_ascii_lowercase(),
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        Ok(read_members(&conn, id)?)
     };
     let found = read(core)?;
     let Some(folder) = folder.filter(|_| found.is_empty()) else {
@@ -2317,18 +2306,19 @@ async fn members_of(core: &Arc<Core>, id: i64, folder: Option<&Path>) -> Result<
     read(core)
 }
 
-fn read_members(conn: &r2d2_sqlite::rusqlite::Connection, archive_id: i64) -> Vec<Member> {
-    conn.prepare_cached("SELECT rel_path, sha256 FROM archive_files WHERE archive_id = ?1")
-        .and_then(|mut st| {
-            st.query_map([archive_id], |r| {
-                Ok(Member {
-                    rel: r.get(0)?,
-                    sha: r.get::<_, String>(1)?.to_ascii_lowercase(),
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()
-        })
-        .unwrap_or_default()
+fn read_members(conn: &r2d2_sqlite::rusqlite::Connection, archive_id: i64) -> rusqlite::Result<Vec<Member>> {
+    let mut st = conn.prepare_cached(
+        "SELECT rel_path, sha256 FROM archive_files WHERE archive_id = ?1 ORDER BY rel_path",
+    )?;
+    let rows = st
+        .query_map([archive_id], |r| {
+            Ok(Member {
+                rel: r.get(0)?,
+                sha: r.get::<_, String>(1)?.to_ascii_lowercase(),
+            })
+        })?
+        .collect();
+    rows
 }
 
 /// A library archive with this SHA-256 that was extracted (its files are
@@ -2396,7 +2386,7 @@ fn media_archive_in_hydrus(core: &Core, id: i64, clients: &[String]) -> bool {
 }
 
 fn media_archive_in_hydrus_on(conn: &r2d2_sqlite::rusqlite::Connection, id: i64, clients: &[String]) -> bool {
-    let contents = sort_members(read_members(conn, id));
+    let contents = sort_members(read_members(conn, id).unwrap_or_default());
     if contents.media.is_empty() || !contents.other.is_empty() || !contents.nested.is_empty() {
         return false;
     }
