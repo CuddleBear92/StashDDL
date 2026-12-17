@@ -1492,13 +1492,11 @@ fn r34xyz_file(b: Booru, p: &Value) -> Option<String> {
     Some(format!("{root}/posts/{}/{id}/{id}.{name}", id / 1000))
 }
 
-/// A rule34.xyz post (a search item, or `/api/v2/post/{id}` with its tags).
-fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
-    let id = int(p, "id")?;
-    let map = &b.fam().type_numbers;
+/// Apply provider-specific numeric tag categories, preserving the first occurrence.
+fn numbered_tags(p: &Value, map: &NsMap, name: impl Fn(&Value) -> Option<String>) -> Vec<String> {
     let mut tags: Vec<String> = Vec::new();
     for t in p.get("tags").and_then(Value::as_array).into_iter().flatten() {
-        let Some(name) = text(t, "value") else { continue };
+        let Some(name) = name(t) else { continue };
         let kind = int(t, "type").map(|k| k.to_string());
         if let Some(t) = tag_of(map, kind.as_deref(), &name) {
             if !t.is_empty() && !tags.contains(&t) {
@@ -1506,6 +1504,13 @@ fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
             }
         }
     }
+    tags
+}
+
+/// A rule34.xyz post (a search item, or `/api/v2/post/{id}` with its tags).
+fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
+    let id = int(p, "id")?;
+    let tags = numbered_tags(p, &b.fam().type_numbers, |t| text(t, "value"));
     let sources = p
         .pointer("/data/sources")
         .and_then(Value::as_array)
@@ -1536,17 +1541,7 @@ fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
 /// status, source, tags: [{tagName, name, type}], created_at: {s}}`.
 fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
     let id = id_of(p)?;
-    let map = &b.fam().type_numbers;
-    let mut tags: Vec<String> = Vec::new();
-    for t in p.get("tags").and_then(Value::as_array).into_iter().flatten() {
-        let Some(name) = text(t, "tagName").or_else(|| text(t, "name")) else { continue };
-        let kind = int(t, "type").map(|k| k.to_string());
-        if let Some(t) = tag_of(map, kind.as_deref(), &name) {
-            if !t.is_empty() && !tags.contains(&t) {
-                tags.push(t);
-            }
-        }
-    }
+    let mut tags = numbered_tags(p, &b.fam().type_numbers, |t| text(t, "tagName").or_else(|| text(t, "name")));
     if let Some(r) = text(p, "rating").and_then(|r| b.rating(&r)) {
         tags.push(r);
     }
@@ -1981,7 +1976,7 @@ fn xml_tag_kinds(xml: &str) -> Kinds {
         let (mut name, mut kind) = (None, None);
         for c in ATTR.captures_iter(t.as_str()) {
             match &c[1] {
-                "name" => name = Some(c[2].replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">")),
+                "name" => name = Some(unescape(&c[2])),
                 "type" => kind = Some(c[2].to_string()),
                 _ => {}
             }
@@ -5543,7 +5538,7 @@ pub(crate) async fn remote_tag_suggestions(
                     let attr = |s: &str, k: &str| {
                         regex::Regex::new(&format!(r#"\b{k}="([^"]*)""#))
                             .ok()
-                            .and_then(|r| r.captures(s).map(|c| html_unescape(&c[1])))
+                            .and_then(|r| r.captures(s).map(|c| unescape(&c[1])))
                     };
                     let mut v: Vec<TagSuggestion> = TAG
                         .find_iter(xml)
@@ -5586,10 +5581,6 @@ pub(crate) async fn remote_tag_suggestions(
         Family::Sankaku | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01 => return Ok(None),
     };
     Ok(Some(list))
-}
-
-fn html_unescape(s: &str) -> String {
-    s.replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">")
 }
 
 impl Core {
