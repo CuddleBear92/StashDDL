@@ -768,9 +768,8 @@ mod tests {
 
     #[test]
     fn rearranges_files_folders_and_the_library() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-relayout-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let app = tauri::test::mock_app();
         let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
@@ -784,7 +783,7 @@ mod tests {
             db,
             http,
             old_s.clone(),
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
 
         let a = post("1", 1_767_744_000, &["a.png", "b.png"]);
@@ -871,7 +870,6 @@ mod tests {
             "SELECT dest FROM library_files WHERE name='a.png'", [], |r| r.get(0)
         ).unwrap();
         assert_eq!(dest, nested_pp.post_dir.join("a.png").to_string_lossy());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// A rearranging stopped partway (one post moved, one caught between a
@@ -879,9 +877,8 @@ mod tests {
     /// noted pattern, counts posts (not bytes), and then saves the pattern.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_interrupted_rearranging_carries_on() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-relayout2-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let app = tauri::test::mock_app();
         let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
@@ -895,7 +892,7 @@ mod tests {
             db,
             http,
             old_s.clone(),
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
         let mut new_s = old_s.clone();
         new_s.creator_template = "{service}/{creator}".into();
@@ -977,7 +974,6 @@ mod tests {
         let back = relayout(core.clone(), Pattern::of(&old_s)).await.unwrap();
         assert_eq!((back.posts_done, back.posts_total), (2, 2));
         assert_eq!(back.done_bytes, 4000);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// Post folders the library has no files in (only post.json and the
@@ -986,9 +982,8 @@ mod tests {
     /// the same post from two sites merges into one folder.
     #[tokio::test(flavor = "multi_thread")]
     async fn post_folders_without_library_files_move_too() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-relayout3-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let app = tauri::test::mock_app();
         let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
@@ -1002,7 +997,7 @@ mod tests {
             db,
             http,
             s.clone(),
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
         let dl = tmp.join("dl");
         let mut old = s.clone();
@@ -1059,16 +1054,14 @@ mod tests {
         for site in ["cumst", "kemono", "pawchive"] {
             assert!(!dl.join(site).exists(), "{site} folder left");
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// Without post folders, a creator's folder holds every post's link
     /// file (and the creator's): it's never taken for a post's folder.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_creator_folder_is_not_taken_for_a_post_folder() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-relayout4-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let app = tauri::test::mock_app();
         let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
@@ -1081,7 +1074,7 @@ mod tests {
             db,
             http,
             s.clone(),
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
         let b = post("9", 1_767_830_400, &[]);
         core.db
@@ -1102,6 +1095,5 @@ mod tests {
         let p = relayout_with(core.clone(), Pattern::of(&s), true).await.unwrap();
         assert_eq!(p.posts_swept, 0);
         assert!(creator.join("other.png").is_file() && creator.join("9.url").is_file());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

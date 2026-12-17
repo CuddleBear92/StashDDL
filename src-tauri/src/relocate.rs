@@ -407,8 +407,8 @@ mod tests {
 
     #[tokio::test]
     async fn moves_only_downloads_and_repoints_the_library() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-move-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let old = tmp.join("old");
         let new = tmp.join("new");
         let post = old.join("pawchive").join("artist").join("post");
@@ -430,7 +430,7 @@ mod tests {
             db.clone(),
             http,
             settings,
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
         let a = post.join("01 a.mp4").to_string_lossy().into_owned();
         let b = post.join("02 b.mp4").to_string_lossy().into_owned();
@@ -487,6 +487,5 @@ mod tests {
             .update_gate
             .draining
             .load(std::sync::atomic::Ordering::SeqCst));
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

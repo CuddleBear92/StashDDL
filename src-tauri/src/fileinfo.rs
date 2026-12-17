@@ -788,9 +788,7 @@ pub(crate) fn saved_creator_name(core: &Core, site: &str, service: &str, creator
 mod tests {
     use super::*;
 
-    fn tmp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("stashddl-fileinfo-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn write_fixture(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
         let p = dir.join(name);
         std::fs::write(&p, bytes).unwrap();
         p
@@ -805,28 +803,30 @@ mod tests {
 
     #[test]
     fn reads_image_sizes() {
+        let dir = tempfile::tempdir().unwrap();
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
         png.extend_from_slice(&640u32.to_be_bytes());
         png.extend_from_slice(&480u32.to_be_bytes());
         png.extend_from_slice(&[8, 6, 0, 0, 0]);
-        let i = media_info(&tmp("a.png", &png)).unwrap();
+        let i = media_info(&write_fixture(dir.path(), "a.png", &png)).unwrap();
         assert_eq!((i.width, i.height), (Some(640), Some(480)));
 
         let mut gif = b"GIF89a".to_vec();
         gif.extend_from_slice(&[0x20, 0x03, 0x58, 0x02]); // 800 x 600
         gif.extend_from_slice(&[0; 10]);
-        let i = media_info(&tmp("a.gif", &gif)).unwrap();
+        let i = media_info(&write_fixture(dir.path(), "a.gif", &gif)).unwrap();
         assert_eq!((i.width, i.height), (Some(800), Some(600)));
 
         // JPEG: SOI, an APP0 segment, then SOF0 (1080 x 1920).
         let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00];
         jpg.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x07, 0x80, 0x04, 0x38, 0x03, 0, 0, 0, 0, 0]);
-        let i = media_info(&tmp("a.jpg", &jpg)).unwrap();
+        let i = media_info(&write_fixture(dir.path(), "a.jpg", &jpg)).unwrap();
         assert_eq!((i.width, i.height), (Some(1080), Some(1920)));
     }
 
     #[test]
     fn reads_mp4_size_and_duration() {
+        let dir = tempfile::tempdir().unwrap();
         // mvhd v0: timescale 1000, duration 12_345.
         let mut mvhd = vec![0u8; 100];
         mvhd[12..16].copy_from_slice(&1000u32.to_be_bytes());
@@ -841,12 +841,13 @@ mod tests {
         let mut file = mp4_box(b"ftyp", b"isom\0\0\0\0");
         file.extend(mp4_box(b"mdat", &[0u8; 1000]));
         file.extend(moov); // at the end, as many encoders write it
-        let i = media_info(&tmp("a.mp4", &file)).unwrap();
+        let i = media_info(&write_fixture(dir.path(), "a.mp4", &file)).unwrap();
         assert_eq!(i, MediaInfo { width: Some(1920), height: Some(1080), duration_ms: Some(12_345) });
     }
 
     #[test]
     fn reads_webm_size_and_duration() {
+        let dir = tempfile::tempdir().unwrap();
         let el = |id: &[u8], body: &[u8]| {
             let mut v = id.to_vec();
             v.push(0x80 | body.len() as u8); // 1-byte size (bodies < 127)
@@ -864,7 +865,7 @@ mod tests {
         seg.extend(info);
         seg.extend(tracks);
         seg.extend(el(&[0x1F, 0x43, 0xB6, 0x75], &[0; 20]));
-        let i = media_info(&tmp("a.webm", &[header, seg].concat())).unwrap();
+        let i = media_info(&write_fixture(dir.path(), "a.webm", &[header, seg].concat())).unwrap();
         assert_eq!(i, MediaInfo { width: Some(1280), height: Some(720), duration_ms: Some(2500) });
     }
 }
