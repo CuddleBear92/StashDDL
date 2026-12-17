@@ -321,18 +321,7 @@ impl Core {
         found.sort();
         found
             .into_iter()
-            .map(|(svc, id)| {
-                let (site, known, name) = self.where_is(&svc, &id)?;
-                Ok(LinkedAccount {
-                    name: name.or_else(|| self.stored_link_name(&svc, &id)).unwrap_or_else(|| id.clone()),
-                    followed: false,
-                    service: svc,
-                    id,
-                    site,
-                    known,
-                    source: "removed".into(),
-                })
-            })
+            .map(|key| self.resolve_linked_account(key, None, false, "removed".into()))
             .collect()
     }
 
@@ -350,6 +339,20 @@ impl Core {
             .optional()
             .ok()
             .flatten()
+    }
+
+    fn resolve_linked_account(
+        &self,
+        (service, id): (String, String),
+        link_name: Option<String>,
+        followed: bool,
+        source: String,
+    ) -> Result<LinkedAccount> {
+        let (site, known, local_name) = self.where_is(&service, &id)?;
+        let name = link_name.filter(|n| !n.is_empty()).or(local_name)
+            .or_else(|| self.stored_link_name(&service, &id))
+            .unwrap_or_else(|| id.clone());
+        Ok(LinkedAccount { service, id, name, site, known, followed, source })
     }
 
     /// Accounts to link by hand: a creator link of a Kemono-family site
@@ -392,17 +395,9 @@ impl Core {
         let followed = self.followed_keys()?;
         let mut found: Vec<LinkedAccount> = keys
             .into_iter()
-            .map(|(svc, id)| {
-                let (site, known, name) = self.where_is(&svc, &id)?;
-                Ok(LinkedAccount {
-                    name: name.or_else(|| self.stored_link_name(&svc, &id)).unwrap_or_else(|| id.clone()),
-                    followed: followed.contains(&(svc.clone(), id.clone())),
-                    service: svc,
-                    id,
-                    site,
-                    known,
-                    source: String::new(),
-                })
+            .map(|key| {
+                let is_followed = followed.contains(&key);
+                self.resolve_linked_account(key, None, is_followed, String::new())
             })
             .collect::<Result<_>>()?;
         // The same name first, then names that start with it.
@@ -506,17 +501,9 @@ impl Core {
         let followed = self.followed_keys()?;
         rows.into_iter()
             .map(|(svc, id, name, source)| {
-                let (site, known, local_name) = self.where_is(&svc, &id)?;
-                let name = name.filter(|n| !n.is_empty()).or(local_name).or_else(|| self.stored_link_name(&svc, &id));
-                Ok(LinkedAccount {
-                    followed: followed.contains(&(svc.clone(), id.clone())),
-                    name: name.unwrap_or_else(|| id.clone()),
-                    service: svc,
-                    id,
-                    site,
-                    known,
-                    source,
-                })
+                let key = (svc, id);
+                let is_followed = followed.contains(&key);
+                self.resolve_linked_account(key, name, is_followed, source)
             })
             .collect()
     }
