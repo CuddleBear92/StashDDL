@@ -1006,9 +1006,8 @@ mod tests {
         use crate::db::Db;
         use crate::http::Http;
         use crate::settings::Settings;
-        let tmp = std::env::temp_dir().join(format!("stashddl-all-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -1083,7 +1082,6 @@ mod tests {
         .unwrap();
         assert_eq!(m.creator.site, SiteId::Pawchive);
         assert_eq!(m.copies.len(), 3);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -7556,9 +7556,8 @@ mod favorites_tests {
 
     #[test]
     fn mismatch_library_query_uses_only_one_connection() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-mismatch-query-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         {
             let app = tauri::test::mock_app();
             let db = Db::open(&tmp.join("t.db")).unwrap();
@@ -7586,15 +7585,13 @@ mod favorites_tests {
             }
             drop(held);
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn preview_only_posts_are_flagged_copied_and_lifted() {
         use crate::sites::{MediaFile, MediaKind, PreviewOnly};
-        let tmp = std::env::temp_dir().join(format!("stashddl-preview-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -7644,14 +7641,12 @@ mod favorites_tests {
         core.store_posts(std::slice::from_ref(&paw)).unwrap();
         assert!(core.preview_of(SiteId::Pawchive, svc, cid, "33827989").is_none());
         assert_eq!(core.preview_posts(10).unwrap().len(), 3);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn post_cache_prune_keeps_downloaded_posts() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -7682,15 +7677,13 @@ mod favorites_tests {
         assert!(core.cached_post(site, svc, cid, "1039").unwrap().is_some());
         // The stored list isn't whole any more: read it in full again.
         assert!(core.creator_sync(site, svc, cid).unwrap().is_none());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn stored_post_list_is_used_while_updated_is_unchanged() {
         use crate::sites::PostQuery;
-        let tmp = std::env::temp_dir().join(format!("stashddl-sync-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -7758,14 +7751,12 @@ mod favorites_tests {
             Some((501, full_at))
         );
         drop(core);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn posts_without_a_publish_date_sort_by_their_best_date() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-best-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -7821,7 +7812,6 @@ mod favorites_tests {
         core.store_posts(&[redated]).unwrap();
         assert_eq!(gen(&core), g + 1);
         drop(core);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -7856,9 +7846,8 @@ mod favorites_tests {
     #[test]
     fn blocked_files_and_posts_are_skipped() {
         use crate::sites::{MediaFile, MediaKind};
-        let tmp = std::env::temp_dir().join(format!("stashddl-block-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -7931,9 +7920,8 @@ mod favorites_tests {
     fn selected_mega_child_does_not_queue_siblings_or_handle_the_post() {
         use crate::external::{ExtFile, Host};
 
-        let tmp = std::env::temp_dir().join(format!("stashddl-select-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -7980,9 +7968,8 @@ mod favorites_tests {
     #[test]
     fn redgifs_copies_are_skipped_until_the_other_copy_fails() {
         use crate::sites::{MediaFile, MediaKind};
-        let tmp = std::env::temp_dir().join(format!("stashddl-rg-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -8150,14 +8137,12 @@ mod favorites_tests {
         let pairs = core.file_rules_of(&k).pairs;
         assert_eq!(pairs.len(), 1);
         assert!(!pairs[0].skipped);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn stored_post_search_by_title_id_date_and_folder_name() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-search-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -8204,14 +8189,12 @@ mod favorites_tests {
             .search_stored_posts(SiteId::Pawchive, Some(("patreon", "other")), "patch", 0)
             .unwrap();
         assert!(by_creator.items.is_empty());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn favorites_list_hides_followed_and_blacklisted() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-fav-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -8262,7 +8245,6 @@ mod favorites_tests {
         let st = core.favorites_status().unwrap();
         let paw = st.iter().find(|s| s.site == SiteId::Pawchive).unwrap();
         assert_eq!((paw.creators, paw.posts, paw.logged_in), (3, 0, false));
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 
@@ -8364,8 +8346,8 @@ fn passwords_from_metadata(file: &std::path::Path, post_id: &str) -> Vec<String>
 mod metadata_password_tests {
     #[test]
     fn reads_passwords_from_post_json() {
-        let dir = std::env::temp_dir().join(format!("stashddl-pwmeta-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
         std::fs::write(
             dir.join("post.json"),
             r#"{"id":"42","passwords":["hunter2"]}"#,
@@ -8377,7 +8359,6 @@ mod metadata_password_tests {
         );
         // Another post's metadata is not used.
         assert!(super::passwords_from_metadata(&dir.join("a.zip"), "43").is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -8432,8 +8413,8 @@ fn hydrus_relevant(p: &Post) -> (String, Vec<String>, String, i64, i64, usize, O
 #[cfg(test)]
 #[test]
 fn deleting_one_library_entry_preserves_another_sites_shared_file() {
-    let tmp = std::env::temp_dir().join(format!("stashddl-shared-delete-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let tmp = temp.path().to_path_buf();
     let dest = tmp.join("shared.png");
     std::fs::write(&dest, b"keep this").unwrap();
     let app = tauri::test::mock_app();
@@ -8465,7 +8446,6 @@ fn deleting_one_library_entry_preserves_another_sites_shared_file() {
     drop(conn);
     drop(core);
     drop(db);
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[cfg(test)]
@@ -8562,9 +8542,8 @@ mod paged_list_tests {
             ..Default::default()
         }));
         let port = server(site.clone()).await;
-        let tmp = std::env::temp_dir().join(format!("stashddl-paged-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -8641,7 +8620,6 @@ mod paged_list_tests {
             )
             .unwrap();
         assert_eq!(updated, 2_000_100);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

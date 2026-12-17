@@ -477,9 +477,8 @@ mod tests {
 
     #[test]
     fn loose_files_link_to_the_archive_that_bundles_them() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-arch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -543,13 +542,12 @@ mod tests {
             (4, "Pack.zip", "p3")
         );
         assert!(tmp.join("p2/b.png").exists(), "nothing is deleted");
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn the_password_that_worked_is_kept() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-apw-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         std::fs::create_dir_all(tmp.join("post")).unwrap();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
@@ -586,13 +584,12 @@ mod tests {
             .post_passwords_for_file(7)
             .unwrap()
             .contains(&"fromsite".to_string()));
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn archive_deleted_after_extracting_still_counts_as_downloaded() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-adel-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         std::fs::create_dir_all(tmp.join("post/Set")).unwrap();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
@@ -633,6 +630,5 @@ mod tests {
         );
         // Not served as a file.
         assert!(crate::media::dest_for_id(&core, 1).is_none());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

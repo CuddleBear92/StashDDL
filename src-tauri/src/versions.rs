@@ -2182,9 +2182,8 @@ mod tests {
         use crate::http::Http;
         use crate::settings::Settings;
         use crate::sites::{MediaFile, MediaKind};
-        let tmp = std::env::temp_dir().join(format!("stashddl-versions-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -2452,7 +2451,6 @@ mod tests {
             .unwrap());
         assert_eq!(std::fs::read(low_dest).unwrap(), b"local fixture");
         drop(core);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
