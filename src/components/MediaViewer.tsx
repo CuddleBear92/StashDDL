@@ -87,6 +87,14 @@ interface Props {
 const AHEAD = 3;
 const BEHIND = 1;
 
+function nearbyIndices(items: ViewerItem[], index: number, step: -1 | 1, limit: number): number[] {
+  const found: number[] = [];
+  for (let i = index + step; i >= 0 && i < items.length && found.length < limit; i += step) {
+    if (!items[i].skipped) found.push(i);
+  }
+  return found;
+}
+
 /** What can be loaded ahead: pictures on disk, and pictures and videos the
  * site serves directly (not host pages such as MEGA or RedGifs links).
  * Videos on disk start at once anyway. */
@@ -358,11 +366,11 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
     const t = window.setTimeout(() => fail(src), 15_000);
     return () => window.clearTimeout(t);
   }, [src, started, f?.kind, f?.localId]);
-  // The nearest files that aren't skipped, either way.
-  let before = index - 1;
-  while (before >= 0 && items[before]?.skipped) before--;
-  let after = index + 1;
-  while (after < items.length && items[after]?.skipped) after++;
+  // Navigation and preloading agree on which neighboring files to skip.
+  const ahead = nearbyIndices(items, index, 1, AHEAD);
+  const behind = nearbyIndices(items, index, -1, BEHIND);
+  const before = behind[0] ?? -1;
+  const after = ahead[0] ?? items.length;
   const atStart = before < 0;
   const atEnd = after >= items.length;
   const prevFile = atStart ? onPrevPost : () => onIndex(before);
@@ -430,16 +438,11 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   const next = pdf && pdfPage < pdfPages ? () => setPdfPage(pdfPage + 1) : nextFile && (() => ((fromAfter.current = false), nextFile()));
   // The next few files (on into the next post near the end) and the one
   // before, loaded in the background so moving on shows them at once.
-  const ahead: ViewerItem[] = [];
-  for (let i = index + 1; i < items.length && ahead.length < AHEAD; i++) {
-    if (!items[i].skipped) ahead.push(items[i]);
-  }
-  for (const it of upcoming ?? []) if (ahead.length < AHEAD) ahead.push(it);
-  const behind: ViewerItem[] = [];
-  for (let i = index - 1; i >= 0 && behind.length < BEHIND; i--) {
-    if (!items[i].skipped) behind.push(items[i]);
-  }
-  const preload = [...ahead, ...behind].filter((it) => preloadable(it) && it.src !== f?.src);
+  const preload = [
+    ...ahead.map((i) => items[i]),
+    ...(upcoming ?? []).slice(0, AHEAD - ahead.length),
+    ...behind.map((i) => items[i]),
+  ].filter((it) => preloadable(it) && it.src !== f?.src);
   const canDelete = f?.localId != null && !!onDeleted;
   const remove = async () => {
     if (!f || f.localId == null || !onDeleted) return;
