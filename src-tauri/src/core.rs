@@ -3042,23 +3042,7 @@ impl Core {
         if rg.is_empty() || others.is_empty() {
             return Vec::new();
         }
-        let failed: Vec<String> = self
-            .db
-            .conn()
-            .and_then(|conn| {
-                let mut st = conn.prepare_cached(
-                    "SELECT url FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
-                       AND post_id = ?4 AND status = 'failed'",
-                )?;
-                let rows = st
-                    .query_map(
-                        params![post.site.as_str(), post.service, post.creator_id, post.id],
-                        |r| r.get(0),
-                    )?
-                    .collect::<std::result::Result<_, _>>()?;
-                Ok(rows)
-            })
-            .unwrap_or_default();
+        let failed = self.failed_urls(post);
         if others.iter().any(|f| failed.contains(&f.url)) {
             return Vec::new();
         }
@@ -3311,23 +3295,7 @@ impl Core {
         if videos.is_empty() {
             return vec![];
         }
-        let failed: Vec<String> = self
-            .db
-            .conn()
-            .and_then(|conn| {
-                let mut st = conn.prepare_cached(
-                    "SELECT url FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
-                       AND post_id = ?4 AND status = 'failed'",
-                )?;
-                let rows = st
-                    .query_map(
-                        params![post.site.as_str(), post.service, post.creator_id, post.id],
-                        |r| r.get(0),
-                    )?
-                    .collect::<std::result::Result<_, _>>()?;
-                Ok(rows)
-            })
-            .unwrap_or_default();
+        let failed = self.failed_urls(post);
         videos
             .into_iter()
             .filter(|f| failed.contains(&f.url))
