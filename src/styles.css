@@ -222,12 +222,28 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .follow-check { color: var(--accent); font-weight: 800; display: inline-block; }
 .follow-badge.complete .follow-check { color: var(--ok); }
 .follow-badge.just { border-color: var(--accent); box-shadow: 0 0 14px 1px color-mix(in srgb, var(--accent) 50%, transparent); }
-.follow-badge.just .follow-check { font-size: 17px; animation: follow-spin .9s cubic-bezier(.3, 1.4, .5, 1) both; }
-@keyframes follow-spin {
-  from { transform: rotate(-360deg) scale(.2); opacity: 0; }
-  to { transform: rotate(0) scale(1); opacity: 1; }
+.follow-badge.just .follow-check {
+  position: relative;
+  animation: follow-spin .9s cubic-bezier(.3, 1.4, .5, 1) both,
+    follow-slide .25s cubic-bezier(.25, 1.25, .5, 1) 1.4s both;
 }
-@media (prefers-reduced-motion: reduce) { .follow-badge.just .follow-check { animation: none; } }
+.follow-badge.just .follow-count { animation: follow-count-in .25s ease-out 1.4s both; }
+@keyframes follow-spin {
+  from { transform: rotate(-360deg) scale(.26); opacity: 0; }
+  to { transform: rotate(0) scale(1.3); opacity: 1; }
+}
+@keyframes follow-slide {
+  from { left: 50%; translate: -50% 0; scale: 1; }
+  to { left: 0; translate: 0 0; scale: .76923; }
+}
+@keyframes follow-count-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) {
+  .follow-badge.just:hover .when-idle { display: inline-flex; }
+  .follow-badge.just:hover .when-hover { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .follow-badge.just .follow-check, .follow-badge.just .follow-count { animation: none; }
+}
 .popover-anchor { position: relative; }
 .popover {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; width: 300px; background: var(--bg-3);
