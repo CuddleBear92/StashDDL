@@ -1,5 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { api } from "./api";
+
+export const hydrusStatusQuery = queryOptions({
+  queryKey: ["hydrusStatus"], queryFn: api.hydrusStatus, refetchInterval: 60_000,
+});
 
 /** Whether the status panel is showing the app's CPU and memory (read by
  *  the shared poll, so the panel and the download graph share one). */

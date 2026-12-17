@@ -1,6 +1,7 @@
+import { hydrusStatusQuery } from "../lib/status";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { api, type HydrusState, type HydrusStatus } from "../lib/api";
+import { type HydrusState, type HydrusStatus } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
 
 export const STATE_LABEL: Record<HydrusState, string> = {
@@ -23,8 +24,8 @@ export function HydrusDot({ state }: { state: HydrusState }) {
 export function HydrusLights() {
   const qc = useQueryClient();
   const nav = useNavigate();
-  const status = useQuery({ queryKey: ["hydrusStatus"], queryFn: api.hydrusStatus, refetchInterval: 60_000 });
-  useTauriEvent<HydrusStatus[]>("hydrus-status", (list) => qc.setQueryData(["hydrusStatus"], list));
+  const status = useQuery(hydrusStatusQuery);
+  useTauriEvent<HydrusStatus[]>("hydrus-status", (list) => qc.setQueryData(hydrusStatusQuery.queryKey, list));
   const list = status.data ?? [];
   if (!list.length) return null;
   return (

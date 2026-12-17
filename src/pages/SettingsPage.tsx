@@ -1,3 +1,4 @@
+import { hydrusStatusQuery } from "../lib/status";
 import { DatabaseLayoutLabel, OptimizeDatabaseButton } from "../components/DatabaseOptimization";
 import { LocalHydrusWhilePaused } from "../components/NetworkPause";
 import { TagRulesPanel } from "../components/TagRulesPanel";
@@ -246,7 +247,7 @@ export function SettingsPage() {
     mutationFn: (v: Settings) => api.saveSettings(v),
     onSuccess: (v) => {
       qc.setQueryData(["settings"], v);
-      qc.invalidateQueries({ queryKey: ["hydrusStatus"] });
+      qc.invalidateQueries(hydrusStatusQuery);
       qc.invalidateQueries({ queryKey: ["storageInfo"] });
       qc.invalidateQueries({ queryKey: ["sites"] });
       qc.invalidateQueries({ queryKey: ["booruSites"] });
@@ -1126,10 +1127,8 @@ function IntervalInput({ hours, onChange }: { hours: number; onChange: (hours: n
 /** Network proxy: used by every connection the app makes. */
 /** Hydrus Network clients: name, address, access key, and their status. */
 function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
-  const qc = useQueryClient();
   const h = s.hydrus;
-  const status = useQuery({ queryKey: ["hydrusStatus"], queryFn: api.hydrusStatus, refetchInterval: 60_000 });
-  useTauriEvent<HydrusStatus[]>("hydrus-status", (list) => qc.setQueryData(["hydrusStatus"], list));
+  const status = useQuery(hydrusStatusQuery);
   // Opened from the status lights: bring this card into view.
   useEffect(() => {
     if (window.location.hash === "#hydrus") document.getElementById("hydrus")?.scrollIntoView({ block: "start" });

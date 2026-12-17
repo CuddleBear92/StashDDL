@@ -1,3 +1,4 @@
+import { hydrusStatusQuery } from "../lib/status";
 import { useEffect, useRef, useState } from "react";
 import { useDismissiblePopover } from "../lib/useDismissiblePopover";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -147,7 +148,7 @@ export function CreatorHydrusPicker({ site, service, creatorId }: { site: SiteId
 export function CreatorHydrusTags({ site, service, creatorId }: { site: SiteId; service: string; creatorId: string }) {
   const qc = useQueryClient();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
-  const status = useQuery({ queryKey: ["hydrusStatus"], queryFn: api.hydrusStatus, refetchInterval: 60_000 });
+  const status = useQuery(hydrusStatusQuery);
   const key = ["hydrusCreatorTags", site, service, creatorId];
   const opts = useQuery({ queryKey: key, queryFn: () => api.hydrusCreatorTags(ref(site, service, creatorId)) });
   const [open, setOpen] = useState(false);
