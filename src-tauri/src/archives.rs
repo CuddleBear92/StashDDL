@@ -323,6 +323,22 @@ pub fn post_links(
     Ok(out)
 }
 
+fn extract_and_index(
+    core: &Core,
+    id: i64,
+    path: &Path,
+    passwords: &[String],
+) -> Result<crate::extract::Outcome> {
+    let outcome = crate::extract::extract(path, passwords)?;
+    // Hash what came out so the creator's loose copies link to it.
+    if let crate::extract::Outcome::Done { dest, .. } = &outcome {
+        if let Err(e) = index(core, id, Path::new(dest)) {
+            log::warn!("indexing extracted archive {id}: {e}");
+        }
+    }
+    Ok(outcome)
+}
+
 /// Extract an archive (library id) next to itself, trying the given
 /// password, the post's and the site's. Indexes what came out, keeps the
 /// password that worked and (Settings, or `delete`) deletes the archive.
@@ -367,18 +383,9 @@ pub async fn extract_file(
     let path = std::path::PathBuf::from(&dest);
     let core2 = core.clone();
     let tries = passwords.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let r = crate::extract::extract(&path, &tries);
-        // Hash what came out so the creator's loose copies link to it.
-        if let Ok(crate::extract::Outcome::Done { dest, .. }) = &r {
-            if let Err(e) = crate::archives::index(&core2, id, std::path::Path::new(dest)) {
-                log::warn!("indexing extracted archive {id}: {e}");
-            }
-        }
-        r
-    })
-    .await
-    .map_err(|e| crate::error::Error::other(e.to_string()))?;
+    let result = tokio::task::spawn_blocking(move || extract_and_index(&core2, id, &path, &tries))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?;
     let result = match result {
         Ok(crate::extract::Outcome::NeedsPassword { tried }) if !ask_site_first => {
             match core.site_archive_password(id).await {
@@ -386,15 +393,7 @@ pub async fn extract_file(
                     let path = std::path::PathBuf::from(&dest);
                     let core2 = core.clone();
                     tokio::task::spawn_blocking(move || {
-                        let r = crate::extract::extract(&path, &[p]);
-                        if let Ok(crate::extract::Outcome::Done { dest, .. }) = &r {
-                            if let Err(e) =
-                                crate::archives::index(&core2, id, std::path::Path::new(dest))
-                            {
-                                log::warn!("indexing extracted archive {id}: {e}");
-                            }
-                        }
-                        r.map(|o| match o {
+                        extract_and_index(&core2, id, &path, &[p]).map(|o| match o {
                             crate::extract::Outcome::NeedsPassword { tried: t } => {
                                 crate::extract::Outcome::NeedsPassword { tried: tried + t }
                             }
