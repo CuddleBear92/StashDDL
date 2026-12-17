@@ -27,14 +27,7 @@ fn removed(host: Host) -> Error {
 }
 
 fn direct(url: String, headers: Vec<(&'static str, String)>) -> Source {
-    Source {
-        url,
-        range_in_path: false,
-        size: None,
-        mega: None,
-        api_key: None,
-        headers,
-    }
+    Source { headers, ..Source::plain(url) }
 }
 
 /// The stable form of a link of one of these hosts.

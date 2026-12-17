@@ -1993,7 +1993,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut
             return Err(Error::other("the host showed a web page instead of the file (not shared publicly, removed, or over its download limit)"));
         }
         // MEGA puts the range in the URL and answers 200; others answer 206.
-        let start = if src.range_in_path || status.as_u16() == 206 {
+        let start = if src.mega.is_some() || status.as_u16() == 206 {
             start
         } else {
             0

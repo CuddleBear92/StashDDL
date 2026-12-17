@@ -1286,9 +1286,8 @@ pub fn decrypt(c: &mut ctr::Ctr128BE<aes::Aes128>, buf: &mut [u8]) {
 /// Where to fetch a file right now.
 pub struct Source {
     pub url: String,
-    /// MEGA: the byte range goes in the path (`/{start}-{end}`), not a header.
-    pub range_in_path: bool,
     pub size: Option<u64>,
+    /// MEGA uses a path range (`/{start}-{end}`) and decrypts at that offset.
     pub mega: Option<MegaKey>,
     /// Pixeldrain: the account's API key, so the download uses its plan.
     pub api_key: Option<String>,
@@ -1298,6 +1297,10 @@ pub struct Source {
 }
 
 impl Source {
+    pub(crate) fn plain(url: String) -> Self {
+        Self { url, size: None, mega: None, api_key: None, headers: Vec::new() }
+    }
+
     pub fn request(&self, http: &Http, start: u64) -> reqwest::RequestBuilder {
         let mut req = self.request_unauthed(http, start);
         for (k, v) in &self.headers {
@@ -1310,7 +1313,7 @@ impl Source {
     }
 
     fn request_unauthed(&self, http: &Http, start: u64) -> reqwest::RequestBuilder {
-        if self.range_in_path {
+        if self.mega.is_some() {
             let end = self
                 .size
                 .map(|s| s.saturating_sub(1))
@@ -1346,33 +1349,25 @@ pub(crate) async fn source_with_passwords(
 
 async fn source_inner(http: &Http, link: &str, passwords: &[String]) -> Result<Source> {
     let host = detect(link).ok_or_else(|| Error::other("not a supported file host"))?;
-    let plain = |url: String| Source {
-        url,
-        range_in_path: false,
-        size: None,
-        mega: None,
-        api_key: None,
-        headers: Vec::new(),
-    };
     Ok(match host {
         Host::Mega => mega_source(http, link, passwords).await?,
-        Host::GoogleDrive => plain(gdrive_download_url(http, link).await?),
-        Host::Catbox => plain(link.to_string()),
+        Host::GoogleDrive => Source::plain(gdrive_download_url(http, link).await?),
+        Host::Catbox => Source::plain(link.to_string()),
         Host::Pixeldrain => {
             let id = link.rsplit('/').next().unwrap_or_default();
             Source {
                 api_key: http.host_session(PIXELDRAIN),
-                ..plain(format!("https://pixeldrain.com/api/file/{id}?download"))
+                ..Source::plain(format!("https://pixeldrain.com/api/file/{id}?download"))
             }
         }
-        Host::Dropbox => plain(dropbox_direct(link)),
-        Host::Redgifs => plain(redgifs_gif(http, link).await?.0),
+        Host::Dropbox => Source::plain(dropbox_direct(link)),
+        Host::Redgifs => Source::plain(redgifs_gif(http, link).await?.0),
         Host::Gofile => {
             let (url, token, size) = gofile_direct(http, link).await?;
             Source {
                 size,
                 headers: vec![("Cookie", format!("accountToken={token}"))],
-                ..plain(url)
+                ..Source::plain(url)
             }
         }
         Host::Filen => return Err(Error::other("Filen files need the chunk downloader")),
@@ -2052,7 +2047,6 @@ async fn mega_source(http: &Http, link: &str, passwords: &[String]) -> Result<So
     let iv = node.aes_iv().copied().unwrap_or_default();
     Ok(Source {
         url,
-        range_in_path: true,
         size: Some(node.size()),
         mega: Some(MegaKey {
             key: *node.aes_key(),
@@ -2725,6 +2719,35 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn source_places_ranges_without_losing_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let http = Http::new(crate::db::Db::open(&dir.path().join("test.db")).unwrap()).unwrap();
+        let url = "https://example.test/file";
+        let plain = Source {
+            api_key: Some("fixture".into()),
+            headers: vec![("Referer", "https://example.test/".into())],
+            ..Source::plain(url.into())
+        };
+        let request = plain.request(&http, 3).build().unwrap();
+        assert_eq!(request.url().as_str(), url);
+        assert_eq!(request.headers()[RANGE], "bytes=3-");
+        assert_eq!(request.headers()["referer"], "https://example.test/");
+        assert_eq!(request.headers()["authorization"], "Basic OmZpeHR1cmU=");
+        assert!(!plain.request(&http, 0).build().unwrap().headers().contains_key(RANGE));
+
+        let mega = Source {
+            size: Some(10),
+            mega: Some(MegaKey { key: [0; 16], iv: [0; 8] }),
+            ..Source::plain(url.into())
+        };
+        for (start, target) in [(0, "/file/0-9"), (3, "/file/3-9")] {
+            let request = mega.request(&http, start).build().unwrap();
+            assert_eq!(request.url().path(), target);
+            assert!(!request.headers().contains_key(RANGE));
+        }
     }
 
     #[tokio::test]
