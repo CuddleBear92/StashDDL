@@ -3317,7 +3317,7 @@ impl Core {
         }
         let mut out = BooruQueued::default();
         for ((site, service, id, name), ps) in groups {
-            let r = self.queue_booru_posts(site, &service, &id, &name, &ps, 1)?;
+            let r = self.queue_booru_posts(site, &service, &id, &name, &ps, 1, false)?;
             out.queued += r.queued;
             out.had += r.had;
             out.blocked += r.blocked;
@@ -3971,6 +3971,7 @@ impl Core {
         creator_name: &str,
         posts: &[BooruPost],
         priority: i64,
+        from_follow: bool,
     ) -> Result<BooruQueued> {
         let mut s = self.settings();
         s.download_root = crate::storage::absolute_root(&self.dirs, &s.download_root)
@@ -4001,7 +4002,15 @@ impl Core {
                    priority = MAX(priority, ?2), updated_at = ?3
                  WHERE dest = ?1 AND status IN ('failed', 'paused')",
             )?;
+            let mut dismissed = tx.prepare_cached("SELECT 1 FROM booru_follow_dismissed WHERE queue_post_id = ?1")?;
+            let mut undismiss = tx.prepare_cached("DELETE FROM booru_follow_dismissed WHERE queue_post_id = ?1")?;
             for p in posts {
+                let queue_id = queue_post_id(p);
+                if from_follow && dismissed.exists([&queue_id])? {
+                    // This was an explicit removal, not a block or a failed fetch.
+                    out.had += 1;
+                    continue;
+                }
                 if blocked.exists(params![p.booru.key(), p.id, md5_of_post(p)])? {
                     out.blocked += 1;
                     continue;
@@ -4019,7 +4028,7 @@ impl Core {
                     continue;
                 };
                 let md5 = p.md5.as_ref().map(|m| m.to_ascii_lowercase());
-                if have.exists([queue_post_id(p)]).unwrap_or(false) {
+                if have.exists([&queue_id]).unwrap_or(false) {
                     out.had += 1;
                     continue;
                 }
@@ -4032,7 +4041,7 @@ impl Core {
                     service,
                     creator_id,
                     creator_name,
-                    queue_post_id(p),
+                    queue_id,
                     format!("{} #{}", p.booru.label(), p.id),
                     url,
                     dest_s,
@@ -4041,7 +4050,12 @@ impl Core {
                     priority,
                     now(),
                 ])?;
-                if n > 0 || requeue.execute(params![dest_s, priority, now()])? > 0 {
+                // Follow checks leave existing paused/failed jobs alone. A manual
+                // queue action still explicitly resumes or retries the file.
+                if n > 0 || (!from_follow && requeue.execute(params![dest_s, priority, now()])? > 0) {
+                    if !from_follow {
+                        undismiss.execute([&queue_id])?;
+                    }
                     out.queued += 1;
                 } else {
                     out.had += 1;
@@ -4117,7 +4131,7 @@ impl Core {
                 Walk::After(since) => posts.iter().filter(|p| post_num(p) > since).cloned().collect(),
             };
             if !take.is_empty() {
-                let r = self.queue_booru_posts(site, service, creator_id, creator_name, &take, 0)?;
+                let r = self.queue_booru_posts(site, service, creator_id, creator_name, &take, 0, matches!(how, Walk::After(_)))?;
                 total.queued += r.queued;
                 total.had += r.had;
                 total.blocked += r.blocked;

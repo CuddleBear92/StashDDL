@@ -2586,13 +2586,16 @@ pub fn retry_failed(core: &Core) -> Result<usize> {
 
 pub fn remove(core: &Core, id: i64, delete_file: bool) -> Result<()> {
     cancel_active(core, id);
-    let conn = core.db.conn()?;
-    let dest: Option<String> = conn
+    let mut conn = core.db.conn()?;
+    let tx = conn.write_transaction()?;
+    let dest: Option<String> = tx
         .query_row("SELECT dest FROM downloads WHERE id = ?1", [id], |r| {
             r.get(0)
         })
         .optional()?;
-    conn.execute("DELETE FROM downloads WHERE id = ?1", [id])?;
+    remember_dismissed_booru(&tx, "id = ?1", [id])?;
+    tx.execute("DELETE FROM downloads WHERE id = ?1", [id])?;
+    tx.commit()?;
     if let Some(dest) = dest {
         let dest = PathBuf::from(dest);
         let _ = std::fs::remove_file(part_path(&dest));
@@ -2624,15 +2627,28 @@ pub fn clear_all(core: &Core) -> Result<usize> {
     clear_where(core, "1 = 1")
 }
 
+fn remember_dismissed_booru(
+    conn: &rusqlite::Connection,
+    condition: &str,
+    params: impl rusqlite::Params,
+) -> Result<()> {
+    // The condition is a fixed clause chosen by remove/clear, never user input.
+    conn.execute(&format!(
+        "INSERT OR IGNORE INTO booru_follow_dismissed (queue_post_id)
+         SELECT post_id FROM downloads WHERE ({condition}) AND status != 'done' AND post_id GLOB 'booru-*'"
+    ), params)?;
+    Ok(())
+}
+
 fn clear_where(core: &Core, cond: &str) -> Result<usize> {
-    let conn = core.db.conn()?;
-    let mut st = conn.prepare(&format!(
+    let mut conn = core.db.conn()?;
+    let tx = conn.write_transaction()?;
+    let parts: Vec<String> = tx.prepare(&format!(
         "SELECT dest FROM downloads WHERE {cond} AND status != 'done'"
-    ))?;
-    let parts: Vec<String> = st
-        .query_map([], |r| r.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-    let n = conn.execute(&format!("DELETE FROM downloads WHERE {cond}"), [])?;
+    ))?.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+    remember_dismissed_booru(&tx, cond, [])?;
+    let n = tx.execute(&format!("DELETE FROM downloads WHERE {cond}"), [])?;
+    tx.commit()?;
     for dest in parts {
         let _ = std::fs::remove_file(part_path(Path::new(&dest)));
     }
@@ -2644,6 +2660,23 @@ fn clear_where(core: &Core, cond: &str) -> Result<usize> {
 mod tests {
     use super::{host_of, sha256_of};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn remember_only_explicitly_removed_unfinished_booru_jobs() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE downloads(id INTEGER PRIMARY KEY, post_id TEXT, status TEXT);
+             CREATE TABLE booru_follow_dismissed(queue_post_id TEXT PRIMARY KEY);
+             INSERT INTO downloads VALUES(1,'booru-sankaku-a','queued'),(2,'booru-sankaku-b','done'),
+                 (3,'regular-creator','failed'),(4,'booru-idolcomplex-c','failed');"
+        ).unwrap();
+        super::remember_dismissed_booru(&conn, "id = ?1", [1]).unwrap();
+        super::remember_dismissed_booru(&conn, "status = 'failed'", []).unwrap();
+        super::remember_dismissed_booru(&conn, "1 = 1", []).unwrap();
+        let ids: Vec<String> = conn.prepare("SELECT queue_post_id FROM booru_follow_dismissed ORDER BY 1")
+            .unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(ids, ["booru-idolcomplex-c", "booru-sankaku-a"]);
+    }
 
     #[test]
     fn sha256_handles_multiple_reads_and_missing_files() {

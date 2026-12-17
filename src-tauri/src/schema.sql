@@ -809,6 +809,11 @@ CREATE TABLE IF NOT EXISTS blocked_files (
     added_at   INTEGER NOT NULL
 );
 
+-- Explicitly removed pending Booru jobs do not come back through auto-follows.
+CREATE TABLE IF NOT EXISTS booru_follow_dismissed (
+    queue_post_id TEXT PRIMARY KEY
+) WITHOUT ROWID;
+
 -- Posts the user blocked ("Never download this post"): by the platform's
 -- post ID, so the same post is blocked on every mirror site.
 CREATE TABLE IF NOT EXISTS blocked_posts (

@@ -2705,7 +2705,7 @@ pub async fn queue_booru_posts(
             None => p.hidden.is_none() && p.booru.valid_post_id(&p.id),
         })
         .collect();
-    core.queue_booru_posts(site(&site_id)?, &service, &creator_id, &creator_name, &posts, 1)
+    core.queue_booru_posts(site(&site_id)?, &service, &creator_id, &creator_name, &posts, 1, false)
 }
 
 /// Queue every post of the creator's search on a booru.
