@@ -17,8 +17,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use r2d2_sqlite::rusqlite::{params, OptionalExtension};
@@ -1379,24 +1377,6 @@ mod tests {
         assert_eq!(followed(&conn).unwrap(), ["danbooru"]);
     }
 
-    struct TestDir(PathBuf);
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn test_dir(name: &str) -> TestDir {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("stashddl-{name}-{}-{stamp}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        TestDir(dir)
-    }
-
     const MD5: &str = "abcd0000000011111111222222223333";
 
     fn meta(version: u32) -> PackMeta {
@@ -1412,8 +1392,8 @@ mod tests {
 
     #[test]
     fn peer_pack_adds_metadata_without_links_cursors_or_install_markers() {
-        let dir = test_dir("peer-pack");
-        let path = dir.0.join("peer.7z");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peer.7z");
         let mut pack = meta(PACK_V2);
         pack.exported = 123;
         pack.fill
@@ -1429,7 +1409,7 @@ mod tests {
             ),
         ];
         write_archive(&path, encode_pack(&pack, &rows).unwrap().1).unwrap();
-        let db = crate::db::Db::open(&dir.0.join("source.db")).unwrap();
+        let db = crate::db::Db::open(&dir.path().join("source.db")).unwrap();
         db.conn().unwrap().execute(
             "INSERT INTO booru_posts(booru,post_id,url,file_url,tags,fetched_at) VALUES ('danbooru','10','https://example.test/post/10','https://example.test/local','[\"local\"]',1)", [],
         ).unwrap();
@@ -1484,8 +1464,8 @@ mod tests {
 
     #[test]
     fn peer_pack_rejects_wrong_layout_oversize_and_invalid_post_rows() {
-        let dir = test_dir("peer-reject");
-        let path = dir.0.join("peer.7z");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peer.7z");
         let pack = meta(PACK_V2);
         let (_, entries) = encode_pack(
             &pack,
@@ -1494,7 +1474,7 @@ mod tests {
         .unwrap();
         write_archive(&path, entries).unwrap();
         let decoded = peer::read(&path).unwrap();
-        let db = crate::db::Db::open(&dir.0.join("source.db")).unwrap();
+        let db = crate::db::Db::open(&dir.path().join("source.db")).unwrap();
         assert!(import_rows(&db, decoded.meta.clone(), decoded.rows().unwrap(), None).is_err());
         assert_eq!(
             db.conn()
@@ -1504,12 +1484,12 @@ mod tests {
                 .unwrap(),
             0
         );
-        let path = dir.0.join("unexpected.7z");
+        let path = dir.path().join("unexpected.7z");
         let (_, mut entries) = encode_pack(&pack, &[row("10", String::new())]).unwrap();
         entries[0].0 = "readme.txt";
         write_archive(&path, entries).unwrap();
         assert!(peer::read(&path).is_err());
-        let path = dir.0.join("large.7z");
+        let path = dir.path().join("large.7z");
         let (_, mut entries) = encode_pack(&pack, &[row("10", String::new())]).unwrap();
         entries[0].1 = vec![b' '; 2 * 1024 * 1024 + 1];
         write_archive(&path, entries).unwrap();
@@ -1566,9 +1546,9 @@ mod tests {
 
     #[test]
     fn mixed_pack_is_not_marked_installed() {
-        let dir = test_dir("partial-import");
-        let path = dir.0.join("mixed.7z");
-        let db = crate::db::Db::open(&dir.0.join("source.db")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mixed.7z");
+        let db = crate::db::Db::open(&dir.path().join("source.db")).unwrap();
         let known = || row("10", format!("https://cdn.donmai.us/{MD5}.jpg"));
         let mut future = row("11", String::new());
         future.booru = "unsupported-fixture-board".into();
@@ -1604,9 +1584,9 @@ mod tests {
 
     #[test]
     fn concurrent_imports_share_the_cache_without_a_stale_snapshot() {
-        let dir = test_dir("parallel-import");
-        let path = dir.0.join("parallel.7z");
-        let db = crate::db::Db::open(&dir.0.join("source.db")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parallel.7z");
+        let db = crate::db::Db::open(&dir.path().join("source.db")).unwrap();
         let rows: Vec<_> = (0..500)
             .map(|n| row(&n.to_string(), String::new()))
             .collect();
@@ -1625,9 +1605,9 @@ mod tests {
 
     #[test]
     fn simultaneous_pack_staging_isolated() {
-        let dir = test_dir("stage");
-        let first = stage_pack(&dir.0, b"pack A").unwrap();
-        let second = stage_pack(&dir.0, b"pack B").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let first = stage_pack(dir.path(), b"pack A").unwrap();
+        let second = stage_pack(dir.path(), b"pack B").unwrap();
         assert_ne!(first.path(), second.path());
         assert_eq!(std::fs::read(first.path()).unwrap(), b"pack A");
         assert_eq!(std::fs::read(second.path()).unwrap(), b"pack B");
@@ -1639,8 +1619,8 @@ mod tests {
 
     #[test]
     fn packs_round_trip_in_both_versions() {
-        let dir = test_dir("codec");
-        let path = dir.0.join("test.7z");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.7z");
         let examples = [
             format!("https://cdn.donmai.us/original/ab/cd/{MD5}.png"),
             format!("https://static1.e621.net/files/{MD5}.webm"),
@@ -1699,8 +1679,8 @@ mod tests {
 
     #[test]
     fn reader_still_accepts_historical_v2_literal_links() {
-        let dir = test_dir("old-v2");
-        let path = dir.0.join("old.7z");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.7z");
         let mut entries = encode_pack(
             &meta(1),
             &[
@@ -1722,9 +1702,9 @@ mod tests {
 
     #[test]
     fn shared_packs_keep_missing_urls_null_without_overwriting_local_links() {
-        let dir = test_dir("lean-merge");
-        let path = dir.0.join("lean.7z");
-        let db = crate::db::Db::open(&dir.0.join("source.db")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lean.7z");
+        let db = crate::db::Db::open(&dir.path().join("source.db")).unwrap();
         let local = format!("https://cdn.donmai.us/{MD5}.jpg?key=private");
         let rows = [row("10", local.clone()), row("11", local.clone())];
         write_archive(&path, encode_pack(&meta(1), &rows[..1]).unwrap().1).unwrap();
@@ -1752,14 +1732,14 @@ mod tests {
 
     #[test]
     fn stable_shards_reuse_only_intact_archives() {
-        let dir = test_dir("reuse");
+        let dir = tempfile::tempdir().unwrap();
         let make_rows = |ext: &str| {
             ["10", "11"].map(|id| row(id, format!("https://cdn.donmai.us/{MD5}.{ext}")))
         };
         let rows = make_rows("jpg");
         let make = |rows: &[Row], previous: &HashMap<_, _>| {
             write_shards(
-                &dir.0,
+                dir.path(),
                 "danbooru",
                 &meta(PACK_V2),
                 rows,
@@ -1777,11 +1757,11 @@ mod tests {
         let changed = make_rows("png");
         let second = make(&changed, &previous);
         assert_ne!(first.file, second.file);
-        std::fs::write(dir.0.join(&first.file), b"not a valid archive").unwrap();
+        std::fs::write(dir.path().join(&first.file), b"not a valid archive").unwrap();
         let fixed = make(&rows, &previous);
-        assert_eq!(fixed.sha256, sha256_file(&dir.0.join(&fixed.file)).unwrap());
+        assert_eq!(fixed.sha256, sha256_file(&dir.path().join(&fixed.file)).unwrap());
         assert_eq!(
-            read_pack(&dir.0.join(&fixed.file)).unwrap().1[0].file_url,
+            read_pack(&dir.path().join(&fixed.file)).unwrap().1[0].file_url,
             rows[0].file_url
         );
     }
@@ -1789,7 +1769,7 @@ mod tests {
     #[test]
     fn large_archive_splits_without_losing_posts() {
         use sha2::Digest;
-        let dir = test_dir("split");
+        let dir = tempfile::tempdir().unwrap();
         let rows: Vec<_> = (0..8)
             .map(|i| {
                 let mut row = row(&i.to_string(), format!("https://cdn.donmai.us/{MD5}.jpg"));
@@ -1801,7 +1781,7 @@ mod tests {
             .collect();
         let mut previous = HashMap::new();
         let full = write_shards(
-            &dir.0,
+            dir.path(),
             "danbooru",
             &meta(PACK_V2),
             &rows,
@@ -1813,7 +1793,7 @@ mod tests {
         .remove(0);
         previous.insert(full.content.clone().unwrap(), full.clone());
         let single = write_shards(
-            &dir.0,
+            dir.path(),
             "danbooru",
             &meta(PACK_V2),
             &rows[..1],
@@ -1824,13 +1804,13 @@ mod tests {
         .1
         .remove(0);
         let limit = (full.bytes + single.bytes) / 2;
-        let parts = write_shards(&dir.0, "danbooru", &meta(PACK_V2), &rows, &previous, limit)
+        let parts = write_shards(dir.path(), "danbooru", &meta(PACK_V2), &rows, &previous, limit)
             .unwrap()
             .1;
         assert!(parts.len() > 1 && parts.iter().all(|f| f.bytes <= limit));
         let roundtrip = parts
             .iter()
-            .flat_map(|f| read_pack(&dir.0.join(&f.file)).unwrap().1)
+            .flat_map(|f| read_pack(&dir.path().join(&f.file)).unwrap().1)
             .collect::<Vec<_>>();
         assert_eq!(
             roundtrip.iter().map(|r| &r.tags).collect::<Vec<_>>(),
