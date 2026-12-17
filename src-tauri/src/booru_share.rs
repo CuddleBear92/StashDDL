@@ -1463,6 +1463,17 @@ mod tests {
     }
 
     #[test]
+    fn offline_pack_round_trips_a_heavily_tagged_post() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peer.7z");
+        let mut post = row("10", String::new());
+        post.tags = (0..1_236).map(|i| format!("tag_{i}")).collect();
+        write_archive(&path, encode_pack(&meta(PACK_V2), std::slice::from_ref(&post)).unwrap().1).unwrap();
+        let pack = peer::read(&path).unwrap();
+        assert_eq!(pack.rows().unwrap().next().unwrap().unwrap().tags, post.tags);
+    }
+
+    #[test]
     fn peer_pack_rejects_wrong_layout_oversize_and_invalid_post_rows() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("peer.7z");

@@ -20,8 +20,10 @@ const TAGS_LIMIT: u64 = 96 * MIB;
 const POSTS_LIMIT: u64 = 256 * MIB;
 const DECODER_KIB: usize = 128 * 1024;
 const ROW_LIMIT: usize = 500_000;
-const MAX_TAGS_PER_POST: usize = 1024;
+const MAX_TAGS_PER_POST: usize = 2048;
 const MAX_TAG_LENGTH: usize = 4096;
+// Accept more short tags without increasing the old per-post tag byte ceiling.
+const MAX_TAG_BYTES_PER_POST: usize = 1024 * MAX_TAG_LENGTH;
 
 fn entry_limit(name: &str) -> Option<u64> {
     match name {
@@ -219,12 +221,17 @@ impl PeerPack {
                 return Err(bad("invalid post MD5"));
             }
             let mut tags = Vec::new();
+            let mut tag_bytes = 0;
             for index in tag_ids.split(',').filter(|_| !tag_ids.is_empty()) {
                 let Some(&tag) = index.parse::<usize>().ok().and_then(|i| dictionary.get(i)) else {
                     return Err(bad("invalid tag reference"));
                 };
                 if tags.len() == MAX_TAGS_PER_POST {
-                    return Err(bad("a post has more than 1,024 tags"));
+                    return Err(bad("a post has more than 2,048 tags"));
+                }
+                tag_bytes += tag.len();
+                if tag_bytes > MAX_TAG_BYTES_PER_POST {
+                    return Err(bad("a post has more than 4 MiB of tag text"));
                 }
                 tags.push(tag.to_owned());
             }
