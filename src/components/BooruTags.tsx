@@ -1,3 +1,4 @@
+import { appCreatorPath } from "../lib/nav";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -5,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type BooruPost } from "../lib/api";
 import { notify } from "./Toasts";
-import { creatorRoute, tagKey, useTagCreators } from "../lib/tagCreators";
+import { tagKey, useTagCreators } from "../lib/tagCreators";
 
 /** A tag's namespace for its colour. */
 function tagKind(t: string) {
@@ -135,7 +136,7 @@ function TagChips({ tags, title }: { tags: string[]; title?: (t: string) => stri
                   const who = creators.get(tagKey(menu.tag));
                   return (
                     who && (
-                      <button onClick={() => (setMenu(null), navigate(creatorRoute(who)))}>
+                      <button onClick={() => (setMenu(null), navigate(appCreatorPath(who.site, who.service, who.creatorId)))}>
                         Open creator: {who.name}
                         {who.followed ? " ✓" : ""}
                       </button>

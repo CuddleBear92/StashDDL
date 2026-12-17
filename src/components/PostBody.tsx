@@ -1,3 +1,4 @@
+import { appPostPath } from "../lib/nav";
 import { useEffect, useMemo, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -28,7 +29,7 @@ function linkify(text: string): (string | { url: string })[] {
 }
 
 const postRoute = (t: LinkTarget) =>
-  `/p/${t.site}/${t.service}/${encodeURIComponent(t.creatorId)}/${encodeURIComponent(t.postId)}`;
+  appPostPath(t.site, t.service, t.creatorId, t.postId);
 
 /**
  * A post's body (sanitized HTML or plain text). Links that point at another

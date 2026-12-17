@@ -1,3 +1,4 @@
+import { appCreatorPath } from "../lib/nav";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type AccountSuggestion, type GifSuggestion, type VersionSuggestion } from "../lib/api";
@@ -154,8 +155,8 @@ function AccountSuggestionList({ list, loading, intro, canRead }: { list: Accoun
       )}
       {!loading && list.length === 0 && <div className="empty">Nothing here right now.</div>}
       {list.map((s) => {
-        const own = `/c/${s.site}/${s.service}/${encodeURIComponent(s.creatorId)}`;
-        const other = s.other.site ? `/c/${s.other.site}/${s.other.service}/${encodeURIComponent(s.other.id)}` : null;
+        const own = appCreatorPath(s.site, s.service, s.creatorId);
+        const other = s.other.site ? appCreatorPath(s.other.site, s.other.service, s.other.id) : null;
         return (
           <div key={s.key} className="card suggestion-card">
             <Link to={own} className="row gap follow-name">
@@ -289,7 +290,7 @@ export function VersionSuggestionsView({ q }: { q: string }) {
         <div className="empty">No suggestions{needle ? " match" : " right now"}.</div>
       )}
       {rows.map((s) => {
-        const link = `/c/${s.site}/${s.service}/${encodeURIComponent(s.creatorId)}`;
+        const link = appCreatorPath(s.site, s.service, s.creatorId);
         return (
           <div key={`${s.site}:${s.service}:${s.creatorId}`} className="card suggestion-card">
             <Link to={link} className="row gap follow-name">
@@ -359,7 +360,7 @@ export function VersionSuggestionsView({ q }: { q: string }) {
             (GIFs on file hosts like MEGA are still downloaded).
           </span>
           {gifRows.map((s) => {
-            const link = `/c/${s.site}/${s.service}/${encodeURIComponent(s.creatorId)}`;
+            const link = appCreatorPath(s.site, s.service, s.creatorId);
             return (
               <div key={`gif:${s.site}:${s.service}:${s.creatorId}`} className="card suggestion-card">
                 <Link to={link} className="row gap follow-name">

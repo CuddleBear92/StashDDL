@@ -1,3 +1,4 @@
+import { appCreatorPath, appPostPath } from "../lib/nav";
 import { booruIcon } from "../lib/favicons";
 import { AccountIcon } from "./AccountIcon";
 import { ShareCard } from "./ShareDrag";
@@ -847,7 +848,7 @@ function ProgressRing({ frac, synced }: { frac: number; synced: boolean }) {
 }
 
 const sitePostPath = (s: SitePostRef) =>
-  `/p/${s.site}/${s.service}/${encodeURIComponent(s.creatorId)}/${encodeURIComponent(s.postId)}`;
+  appPostPath(s.site, s.service, s.creatorId, s.postId);
 
 /** Follow the creator's posts on every booru they're on: new posts download
  * on the follow schedule. Shows downloaded of downloadable across them. */
@@ -982,7 +983,7 @@ export function BooruLibraryCard({
     if (!urls.has(p.url)) urls.set(p.url, p);
   }
   const kind = b.name ? kindFromName(b.name) : "image";
-  const creatorPath = `/c/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}`;
+  const creatorPath = appCreatorPath(post.site, post.service, post.creatorId);
   const creator = showCreator && post.service !== "booru" ? post.creatorName : null;
   const openFile = () => b.libraryId != null && (onView ? onView() : setViewing(true));
   return (

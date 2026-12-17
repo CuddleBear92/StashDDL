@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { useLinkState } from "../lib/nav";
+import { appCreatorPath, useLinkState } from "../lib/nav";
 import type { Creator, SiteId } from "../lib/api";
 import { SiteDots } from "./CreatorSites";
 import { formatRelative } from "../lib/media";
@@ -25,7 +25,7 @@ export function CreatorCard({
   const state = useLinkState();
   return (
     <Link
-      to={`/c/${c.site}/${c.service}/${encodeURIComponent(c.id)}`}
+      to={appCreatorPath(c.site, c.service, c.id)}
       state={state}
       className="creator-card"
       onContextMenu={(e) => menu({ site: c.site, service: c.service, id: c.id, name: c.displayName || c.name }, e)}

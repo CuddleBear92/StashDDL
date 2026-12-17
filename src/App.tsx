@@ -32,7 +32,7 @@ import { ScrollRestorer } from "./components/ScrollRestorer";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { AllSitesIcon, SiteDot } from "./components/CreatorSites";
 import { usePersistent } from "./lib/usePersistent";
-import { place, reopen } from "./lib/nav";
+import { appCreatorPath, appPostPath, place, reopen } from "./lib/nav";
 import { rememberPage, routeSite } from "./lib/lastPage";
 import { canGoBack, useBackspace } from "./lib/useBackspace";
 import { boundAnywhere, mouseBinding, useShortcuts } from "./lib/shortcuts";
@@ -158,8 +158,7 @@ function ClipboardLinks() {
           return;
         }
         setSite(t.site);
-        const c = `${t.site}/${t.service}/${encodeURIComponent(t.creatorId)}`;
-        navigate(t.postId ? `/p/${c}/${encodeURIComponent(t.postId)}` : `/c/${c}`);
+        navigate(t.postId ? appPostPath(t.site, t.service, t.creatorId, t.postId) : appCreatorPath(t.site, t.service, t.creatorId));
       } catch (err) {
         notify(String(err), "err");
       }

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { ask } from "../lib/ask";
 import { Link, useNavigate } from "react-router-dom";
-import { useLinkState } from "../lib/nav";
+import { appCreatorPath, useLinkState } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type CrossImport, type FavoriteCreator, type Post, type SiteId } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
@@ -298,7 +298,7 @@ export function FavoritesView() {
                   className="fav-row"
                   onContextMenu={(e) => menu({ site: c.site, service: c.service, id: c.id, name: c.displayName || c.name }, e)}
                 >
-                  <Link to={`/c/${c.site}/${c.service}/${encodeURIComponent(c.id)}`} state={linkState} className="row gap follow-name">
+                  <Link to={appCreatorPath(c.site, c.service, c.id)} state={linkState} className="row gap follow-name">
                     <Thumb url={c.avatarUrl} thumbhash={c.avatarThumbhash} className="avatar small" fallback={c.name[0]} />
                     <span className="ellipsis">
                       {c.displayName || c.name}
@@ -313,7 +313,7 @@ export function FavoritesView() {
                             onClick={(e) => {
                               e.preventDefault();
                               e.stopPropagation();
-                              nav(`/c/${m.site}/${c.service}/${encodeURIComponent(m.creatorId)}`, { state: linkState });
+                              nav(appCreatorPath(m.site, c.service, m.creatorId), { state: linkState });
                             }}
                           >
                             <SourceIcon site={m.site} url="" />

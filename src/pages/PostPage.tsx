@@ -6,7 +6,7 @@ import { SITE_LABELS } from "../lib/site";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { canGoBack, useBackspace } from "../lib/useBackspace";
 import { useOverlayClose } from "../lib/overlay";
-import { useGoUp } from "../lib/nav";
+import { appCreatorPath, appPostPath, useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
@@ -330,7 +330,7 @@ export function PostPage() {
   // and scroll position), or to the creator page. The creator link does
   // the same when the post was opened from that creator's page, and opens
   // the creator page fresh otherwise.
-  const creatorPath = `/c/${site}/${service}/${encodeURIComponent(creatorId)}`;
+  const creatorPath = appCreatorPath(site, service, creatorId);
   const goUp = useGoUp();
   const goBack = useNavigate();
   // Shown over another page: Backspace closes it, back to that page.
@@ -738,7 +738,7 @@ export function PostPage() {
   }, [previewTargets, featured]);
   const activeVideos = new Set(videoLimit > 0 ? visibleVideos.slice(0, videoLimit) : visibleVideos);
   const loadPreviewVideo = (g: FileGroup, i: number) => activeVideos.has(previewKey(g, i) ?? "");
-  const postLink = (id: string) => `/p/${site}/${service}/${encodeURIComponent(creatorId)}/${encodeURIComponent(id)}`;
+  const postLink = (id: string) => appPostPath(site, service, creatorId, id);
   // Newer/older posts: from the list the creator page showed (its search
   // and filters) when it passed one, else the site's own order.
   const location = useLocation();
@@ -963,7 +963,7 @@ export function PostPage() {
           textFrom={merged && p ? (p as MergedPostDetail).textFrom : undefined}
           onAll={() => nav(postLink(postId), { replace: true, state: { ...(location.state as object | null), only: false, postNav: { ...postNav, only: false } } })}
           onSite={(c) =>
-            nav(`/p/${c.site}/${service}/${encodeURIComponent(c.creatorId)}/${encodeURIComponent(postId)}`, {
+            nav(appPostPath(c.site, service, c.creatorId, postId), {
               replace: true,
               // That site's own neighbours, not the merged list's.
               state: { ...(location.state as object | null), only: true, postNav: undefined },
@@ -1048,7 +1048,7 @@ export function PostPage() {
                     key={t}
                     className="badge tag-link"
                     title={`${p.creatorName ?? "This creator"}'s posts tagged “${t}”`}
-                    to={`/c/${site}/${service}/${encodeURIComponent(creatorId)}?tag=${encodeURIComponent(t)}`}
+                    to={`${appCreatorPath(site, service, creatorId)}?tag=${encodeURIComponent(t)}`}
                   >
                     #{t}
                   </Link>
@@ -1058,7 +1058,7 @@ export function PostPage() {
             {playbackFallback && (
               <p className="muted">
                 The original isn’t available in full.{" "}
-                <Link to={`/p/${playbackFallback.site}/${playbackFallback.service}/${encodeURIComponent(playbackFallback.creatorId)}/${encodeURIComponent(playbackFallback.postId)}`}>
+                <Link to={appPostPath(playbackFallback.site, playbackFallback.service, playbackFallback.creatorId, playbackFallback.postId)}>
                   Open lower version: {playbackFallback.title}
                 </Link>
               </p>

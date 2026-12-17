@@ -1,3 +1,4 @@
+import { appPostPath } from "../lib/nav";
 import { useCallback, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, Route, Routes, UNSAFE_LocationContext, UNSAFE_RouteContext, useLocation, useNavigate } from "react-router-dom";
@@ -13,7 +14,7 @@ export interface OverlayPost {
 }
 
 export const overlayPostPath = (p: OverlayPost) =>
-  `/p/${p.site}/${p.service}/${encodeURIComponent(p.creatorId)}/${encodeURIComponent(p.postId)}`;
+  appPostPath(p.site, p.service, p.creatorId, p.postId);
 
 /**
  * A post shown over the current page, with the normal post rendering, so

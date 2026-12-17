@@ -34,7 +34,3 @@ export function postCreator(tags: string[], by: Map<string, TagCreator>): TagCre
   }
   return known;
 }
-
-export function creatorRoute(c: TagCreator) {
-  return `/c/${c.site}/${c.service}/${encodeURIComponent(c.creatorId)}`;
-}

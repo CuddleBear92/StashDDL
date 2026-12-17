@@ -1,3 +1,4 @@
+import { appCreatorPath, appPostPath } from "../lib/nav";
 import { NetworkPauseNotice } from "../components/NetworkPause";
 import { useEffect, useRef, useState } from "react";
 import { SpeedGraph } from "../components/SpeedGraph";
@@ -327,7 +328,7 @@ function Row({
               {r.creatorName}
             </Link>
           ) : (
-            <Link to={`/c/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}`} title="Open this creator's page">
+            <Link to={appCreatorPath(r.site, r.service, r.creatorId)} title="Open this creator's page">
               {r.creatorName}
             </Link>
           )}{" "}
@@ -337,8 +338,8 @@ function Row({
               r.service === "booru"
                 ? `/boorus?q=${encodeURIComponent(r.creatorId)}&booru=${booruPostOf(r.postId)?.key ?? ""}`
                 : booruPostOf(r.postId)
-                ? `/c/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}?booru=${booruPostOf(r.postId)!.key}`
-                : `/p/${r.site}/${r.service}/${encodeURIComponent(r.creatorId)}/${encodeURIComponent(r.postId)}`
+                ? `${appCreatorPath(r.site, r.service, r.creatorId)}?booru=${booruPostOf(r.postId)!.key}`
+                : appPostPath(r.site, r.service, r.creatorId, r.postId)
             }
           >
             {r.postTitle ?? r.postId}
