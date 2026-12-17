@@ -20,12 +20,20 @@ export function UpdateBanner() {
   const { state: network, pausing } = useNetworkPause();
   const paused = network?.paused !== false || pausing;
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  // The sidebar owns Actions polling; use its cached run status to check
+  // the platform updater sooner while a release could appear.
+  const builds = useQuery({ queryKey: ["buildStatus"], queryFn: api.buildStatus, enabled: false }).data;
   const update = useQuery({
     queryKey: ["update"],
     queryFn: api.checkUpdate,
     enabled: !paused && (settings.data?.autoCheckUpdates ?? false),
     staleTime: 6 * 3600_000,
-    refetchInterval: 6 * 3600_000,
+    refetchInterval: (query) => {
+      const offer = query.state.data;
+      const version = offer?.available && offer.version ? Number(offer.version.split(".").pop()) : 0;
+      return builds?.building.some((run) => run.status === "in_progress" && run.number > version)
+        ? 60_000 : 6 * 3600_000;
+    },
     retry: false,
   });
   const [progress, setProgress] = useState<{ downloaded: number; total: number | null } | null>(null);
