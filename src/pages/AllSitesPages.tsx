@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { RevealHeader } from "../components/RevealHeader";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { api, isTextOnly, ref, uniquePages, type FeedCursor, type MergedPost, type Post } from "../lib/api";
@@ -8,6 +8,7 @@ import { useDebounced } from "../lib/useDebounced";
 import { useSites } from "../lib/site";
 import { pagedProgress, useIndexStatus } from "../lib/indexStatus";
 import { CreatorCard } from "../components/CreatorCard";
+import { CreatorSearchToolbar } from "../components/CreatorSearchToolbar";
 import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { Switch } from "../components/Switch";
@@ -33,8 +34,6 @@ export function AllCreatorsPage() {
     if (urlQ !== dq) setQ(urlQ);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlQ]);
-  const searchBox = useRef<HTMLInputElement>(null);
-  useEffect(() => searchBox.current?.focus({ preventScroll: true }), []);
 
   const subs = useQuery({ queryKey: ["subscriptions"], queryFn: api.subscriptions });
   const followed = useMemo(
@@ -68,29 +67,10 @@ export function AllCreatorsPage() {
       <RevealHeader>
       <header className="page-head">
         <h1>All sites: creators</h1>
-        <div className="toolbar">
-          <input
-            className="search"
-            placeholder="Search name or id…"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            ref={searchBox}
-          />
-          <select value={service} onChange={(e) => setService(e.target.value)}>
-            <option value="">All services</option>
-            {services.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-          <select value={sort} onChange={(e) => setSort(e.target.value)}>
-            <option value="favorited">Most favorited</option>
-            <option value="updated">Recently updated</option>
-            <option value="indexed">Recently added</option>
-            <option value="name">Name</option>
-          </select>
-        </div>
+        <CreatorSearchToolbar
+          q={q} setQ={setQ} service={service} setService={setService} sort={sort} setSort={setSort}
+          services={services}
+        />
         <div className="muted small row gap wrap">
           {total != null && <span>{total.toLocaleString()} creators</span>}
           <span>
