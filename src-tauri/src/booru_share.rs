@@ -634,6 +634,14 @@ impl ExportReceipt {
     }
 }
 
+fn archive_is_present(
+    file: &PackFile,
+    installed_sha: Option<&str>,
+    receipt: Option<&ExportReceipt>,
+) -> bool {
+    installed_sha == Some(file.sha256.as_str()) || receipt.is_some_and(|e| e.matches(file))
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareStatus {
@@ -1017,9 +1025,7 @@ impl Core {
                     let sha: Option<String> = installed
                         .query_row([format!("booru_pack:{}", f.file)], |r| r.get(0))
                         .optional()?;
-                    if sha.as_deref() == Some(f.sha256.as_str())
-                        || receipt.as_ref().is_some_and(|e| e.matches(f))
-                    {
+                    if archive_is_present(f, sha.as_deref(), receipt.as_ref()) {
                         out.installed.push(f.file.clone());
                     }
                 }
@@ -1151,13 +1157,13 @@ impl Core {
         let receipt = ExportReceipt::load(&conn)?;
         let mut pending = Vec::new();
         for f in &pack.files {
-            if receipt.as_ref().is_some_and(|e| e.matches(f)) {
+            if archive_is_present(f, None, receipt.as_ref()) {
                 continue;
             }
             let sha: Option<String> = installed
                 .query_row([format!("booru_pack:{}", f.file)], |r| r.get(0))
                 .optional()?;
-            if sha.as_deref() != Some(f.sha256.as_str()) {
+            if !archive_is_present(f, sha.as_deref(), None) {
                 pending.push(f);
             }
         }
@@ -1329,6 +1335,10 @@ mod tests {
         let receipt = ExportReceipt::load(&conn).unwrap().unwrap();
         assert_eq!(receipt.hashes.len(), 1);
         assert_eq!(receipt.exported, 123);
+        assert!(archive_is_present(&file, Some("same"), None));
+        assert!(!archive_is_present(&file, Some("different"), None));
+        assert!(!archive_is_present(&file, None, None));
+        assert!(archive_is_present(&file, Some("different"), Some(&receipt)));
         assert!(receipt.matches(&PackFile {
             file: "renamed.7z".into(),
             ..file.clone()
