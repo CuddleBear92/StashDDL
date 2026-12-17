@@ -2754,8 +2754,8 @@ mod flaky_server_tests {
         // stored empty).
         let port = flaky_server(data.clone(), hits.clone(), 0).await;
 
-        let tmp = std::env::temp_dir().join(format!("stashddl-empty-{}", std::process::id()));
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let settings = Settings {
@@ -2831,7 +2831,6 @@ mod flaky_server_tests {
         }
         // Given up after a few answers, not retried as an outage.
         assert!(hits.load(Ordering::SeqCst) <= 4, "{} requests", hits.load(Ordering::SeqCst));
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2842,8 +2841,8 @@ mod flaky_server_tests {
         let hits = Arc::new(AtomicUsize::new(0));
         let port = flaky_server(data.clone(), hits.clone(), CUT_EVERY).await;
 
-        let tmp = std::env::temp_dir().join(format!("stashddl-flaky-{}", std::process::id()));
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let settings = Settings {
@@ -2927,7 +2926,6 @@ mod flaky_server_tests {
         }
         // 3,000,000 bytes / 700 KB per connection = 5 connections.
         assert_eq!(hits.load(Ordering::SeqCst), 5);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2938,8 +2936,8 @@ mod flaky_server_tests {
         let hits = Arc::new(AtomicUsize::new(0));
         let port = flaky_server(data.clone(), hits.clone(), usize::MAX).await;
 
-        let tmp = std::env::temp_dir().join(format!("stashddl-limit-{}", std::process::id()));
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let settings = Settings {
@@ -3036,7 +3034,6 @@ mod flaky_server_tests {
             assert!(t.elapsed() < Duration::from_secs(60), "{row:?}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 
@@ -3155,9 +3152,8 @@ mod library_tests {
         use super::{fill_slots, list, queue_sources, set_source_paused};
 
         let port = server().await;
-        let tmp = std::env::temp_dir().join(format!("stashddl-source-pause-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let core = core_for(&tmp, &app);
         let mut other = post(port, "other", &["other"]);
@@ -3194,7 +3190,6 @@ mod library_tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3203,9 +3198,8 @@ mod library_tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let port = server().await;
-        let tmp = std::env::temp_dir().join(format!("stashddl-rapid-resume-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let core = core_for(&tmp, &app);
         core.enqueue_post(&post(port, "resumed", &["resumed"]), "Tester", 0).unwrap();
@@ -3228,7 +3222,6 @@ mod library_tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// A site limited to one file at a time with a pause between files never
@@ -3236,9 +3229,8 @@ mod library_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn per_site_limits_hold() {
         let port = server().await;
-        let tmp = std::env::temp_dir().join(format!("stashddl-limits-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let core = core_for(&tmp, &app);
         core.settings.write().site_limits.insert(
@@ -3298,7 +3290,6 @@ mod library_tests {
             stems.iter().any(|s| s == "Tester") && !stems.iter().any(|s| s == "c1"),
             "no creator link file: {stems:?}"
         );
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// The same post on a second site (linked creator, same post ID, same
@@ -3307,9 +3298,8 @@ mod library_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn load_is_shared_with_the_same_post_on_another_site() {
         let port = server().await;
-        let tmp = std::env::temp_dir().join(format!("stashddl-share-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let core = core_for(&tmp, &app);
         for site in ["cumst", "coomer"] {
@@ -3400,7 +3390,6 @@ mod library_tests {
         // Give a stray fifth file the chance to show up before counting.
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(count(), 4);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// Another site's copy that's gone (404) is forgotten and the file comes
@@ -3408,9 +3397,8 @@ mod library_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_missing_copy_falls_back_to_the_own_site() {
         let port = server().await;
-        let tmp = std::env::temp_dir().join(format!("stashddl-share404-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let core = core_for(&tmp, &app);
         core.settings.write().site_limits.insert(
@@ -3468,16 +3456,14 @@ mod library_tests {
             )
             .unwrap();
         assert!(left < 3, "dead copies should be forgotten");
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// Another site's copy of a file in its place: the larger one stays.
     #[tokio::test(flavor = "multi_thread")]
     async fn larger_copy_replaces_another_sites_file() {
         let port = server().await;
-        let tmp = std::env::temp_dir().join(format!("stashddl-larger-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let core = core_for(&tmp, &app);
         // The server sends 200 KiB: more than the 10 bytes in place for
@@ -3524,7 +3510,6 @@ mod library_tests {
             let want: Vec<&str> = if id == "S" { vec!["cumst"] } else { vec!["coomer", "cumst"] };
             assert_eq!(sites, want, "post {id}");
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3532,9 +3517,8 @@ mod library_tests {
         use crate::core::LibraryQuery;
         use r2d2_sqlite::rusqlite::params;
 
-        let tmp = std::env::temp_dir().join(format!("stashddl-library-source-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let core = core_for(&tmp, &app);
         let search = |source: Option<&str>, q: &str, offset: i64| {
@@ -3593,15 +3577,13 @@ mod library_tests {
         assert!(search(Some("sankaku"), "", 1).items.is_empty());
         assert_eq!(search(None, "", 0).total, Some(1));
         drop(core);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn library_survives_clear_and_restart() {
         let port = server().await;
-        let tmp = std::env::temp_dir().join(format!("stashddl-lib-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let a = post(port, "A", &["a1", "a2"]);
         let b = post(port, "B", &["b1", "missing-b2"]);
@@ -3832,15 +3814,13 @@ mod library_tests {
         let a_state = states.iter().find(|s| s.post_id == "A").unwrap();
         assert_eq!((a_state.state, a_state.done), ("partial", 1));
         assert_eq!(core.enqueue_post(&a, "Tester", 0).unwrap(), 1);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test]
     async fn deleting_a_post_keeps_it_but_not_its_files() {
         let port = server().await;
-        let tmp = std::env::temp_dir().join(format!("stashddl-del-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let core = core_for(&tmp, &app);
         let mut s = core.settings();
@@ -3887,7 +3867,6 @@ mod library_tests {
         let r = core.delete_creator_content(SiteId::Cumst, "onlyfans", "c1").unwrap();
         assert_eq!(r.files, 3);
         assert!(core.library_creators(None, "", "recent").unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 
@@ -3958,9 +3937,8 @@ mod fallback_tests {
     async fn lower_quality_fallback_and_upgrade() {
         let orig_ok = Arc::new(AtomicBool::new(false));
         let port = server(orig_ok.clone()).await;
-        let tmp = std::env::temp_dir().join(format!("stashddl-fb-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let settings = Settings {
@@ -4086,6 +4064,5 @@ mod fallback_tests {
             1u8,
             "original bytes"
         );
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -369,17 +369,10 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn tmpdir(name: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("stashddl-extract-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
     #[test]
     fn detects_rar_parts_after_case_expanding_unicode() {
-        let d = tmpdir("unicode-rar");
+        let temp = tempfile::tempdir().unwrap();
+        let d = temp.path().to_path_buf();
         let first = d.join("İlk.part1.rar");
         std::fs::write(&first, []).unwrap();
         let second = d.join("İlk.part2.rar");
@@ -408,7 +401,8 @@ mod tests {
 
     #[test]
     fn extracts_zip_with_the_posts_password() {
-        let d = tmpdir("zip");
+        let temp = tempfile::tempdir().unwrap();
+        let d = temp.path().to_path_buf();
         let a = d.join("TPATB_All_Dolled_Up.zip");
         make_zip(&a, Some("feeltheglamourinpink"));
         // No password known yet.
@@ -448,12 +442,12 @@ mod tests {
             .unwrap()
             .flatten()
             .all(|e| !e.file_name().to_string_lossy().ends_with(".extracting")));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn extracts_plain_zip_and_7z() {
-        let d = tmpdir("plain");
+        let temp = tempfile::tempdir().unwrap();
+        let d = temp.path().to_path_buf();
         let a = d.join("plain.zip");
         make_zip(&a, None);
         assert!(matches!(
@@ -485,14 +479,14 @@ mod tests {
             }
             o => panic!("{o:?}"),
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// RAR samples from the unrar crate: data encrypted ("unrar"), and an
     /// archive whose file list itself is encrypted ("password").
     #[test]
     fn extracts_rar() {
-        let d = tmpdir("rar");
+        let temp = tempfile::tempdir().unwrap();
+        let d = temp.path().to_path_buf();
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
         for n in ["crypted.rar", "comment-hpw-password.rar", "version.rar"] {
             std::fs::copy(data.join(n), d.join(n)).unwrap();
@@ -512,12 +506,12 @@ mod tests {
             Outcome::Done { dest, .. } => assert!(PathBuf::from(dest).join(".gitignore").exists()),
             o => panic!("{o:?}"),
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn names_and_volumes() {
-        let d = tmpdir("names");
+        let temp = tempfile::tempdir().unwrap();
+        let d = temp.path().to_path_buf();
         for n in ["Set.part01.rar", "Set.part02.rar", "Old.rar", "Old.r00"] {
             std::fs::write(d.join(n), b"").unwrap();
         }
@@ -529,6 +523,5 @@ mod tests {
         assert_eq!(dest_for(&d.join("Set.part01.rar"), true), d.join("Set"));
         let is = |n: &str| kind_of(Path::new(n)).is_some();
         assert!(is("a.ZIP") && is("b.part3.rar") && is("c.7z") && !is("d.mp4"));
-        let _ = std::fs::remove_dir_all(&d);
     }
 }
