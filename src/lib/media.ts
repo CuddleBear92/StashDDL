@@ -70,9 +70,9 @@ export function kindFromName(name: string): MediaKind {
   return "other";
 }
 
-/** A file's kind for the viewer: PDFs (listed as "other") are shown too. */
+/** A file's kind for the viewer: standalone PDFs may be listed as other or archive. */
 export function viewKind(kind: MediaKind, name: string): MediaKind {
-  return kind === "other" && /\.pdf$/i.test(name.split(/[?#]/)[0]) ? "pdf" : kind;
+  return (kind === "other" || kind === "archive") && /\.pdf$/i.test(name.split(/[?#]/)[0]) ? "pdf" : kind;
 }
 
 const hashCache = new Map<string, string>();
