@@ -356,16 +356,10 @@ export function CreatorPage() {
               </div>
             )}
           </div>
-          {/* The boorus get a row of their own under the name: the list grows wide. */}
-          <div className="creator-sites hero-boorus">
-            <CreatorBooruCircles rows={boorus.rows} open={booruRow ? booruRow.booru : booruAll ? "all" : null} checking={boorus.checking} onOpen={setBooru} />
-          </div>
           <div className="hero-actions">
             <button className="btn" onClick={() => dlAll.mutate()} disabled={dlAll.isPending}>
               ⤓ Download all
             </button>
-            <CreatorHydrusPicker site={site} service={service} creatorId={creatorId} />
-            <CreatorHydrusTags site={site} service={service} creatorId={creatorId} />
             <SkipMenu
               builtIn={(prefs.data?.skipPreviewGifs ? 1 : 0) + (prefs.data?.skipRedgifsCopies ? 1 : 0)}
               filter={savedFilter.data?.length ? savedFilter.data.map((x) => `${x.keep ? "keep" : "skip"} ${x.text}`).join(", ") : null}
@@ -401,6 +395,15 @@ export function CreatorPage() {
             >
               ⋯
             </button>
+          </div>
+          <div className="hero-secondary">
+            <div className="creator-sites hero-boorus">
+              <CreatorBooruCircles rows={boorus.rows} open={booruRow ? booruRow.booru : booruAll ? "all" : null} checking={boorus.checking} onOpen={setBooru} />
+            </div>
+            <div className="hero-hydrus">
+              <CreatorHydrusPicker site={site} service={service} creatorId={creatorId} />
+              <CreatorHydrusTags site={site} service={service} creatorId={creatorId} />
+            </div>
           </div>
         </div>
       </div>

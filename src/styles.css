@@ -1232,10 +1232,13 @@ video.kept-version {
 .creator-hero .hero-avatar { grid-column: 1; grid-row: 1 / span 2; }
 .creator-hero .hero-text { grid-column: 2; grid-row: 1; min-width: 0; }
 .creator-hero .hero-actions { grid-column: 3; grid-row: 1; align-self: start; justify-content: flex-end; max-width: 520px; }
-.creator-hero .hero-boorus { grid-column: 2 / span 2; grid-row: 2; align-self: end; flex-wrap: wrap; row-gap: 6px; min-width: 0; }
-.creator-hero .hero-boorus:empty { display: none; }
+.creator-hero .hero-secondary { grid-column: 2 / span 2; grid-row: 2; display: flex; align-items: center; align-self: end; flex-wrap: wrap; gap: 6px 16px; min-width: 0; }
+.creator-hero .hero-secondary:not(:has(.hero-boorus > *, .hero-hydrus > *)) { display: none; }
+.creator-hero .hero-boorus { flex: 1 1 220px; flex-wrap: wrap; row-gap: 6px; min-width: 0; }
 .creator-hero .hero-boorus > .sites-divider:first-child { display: none; }
-@media (max-width: 1100px) {
+.creator-hero .hero-hydrus { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-inline-start: auto; }
+.creator-hero .hero-secondary > :empty { display: none; }
+@media (max-width: 900px) {
   .creator-hero .hero-actions { grid-column: 2 / span 2; grid-row: 3; justify-content: flex-start; max-width: none; }
 }
 .creator-hero .hero-title { min-width: 0; row-gap: 6px; }

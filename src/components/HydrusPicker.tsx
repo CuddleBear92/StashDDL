@@ -24,6 +24,7 @@ export function HydrusPicker({
   onChange,
   align = "right",
   className = "btn ghost",
+  compact = false,
 }: {
   clients: HydrusClient[];
   /** Its own pick; null when inherited. */
@@ -35,6 +36,7 @@ export function HydrusPicker({
   onChange: (v: string[] | null) => void;
   align?: "left" | "right";
   className?: string;
+  compact?: boolean;
 }) {
   const { open, setOpen, box } = useDismissiblePopover();
   const shown = value ?? inherited;
@@ -48,11 +50,11 @@ export function HydrusPicker({
     <div className="popover-anchor" ref={box}>
       <button
         className={`${className}${value ? " active-filter" : ""}`}
-        title={open ? undefined : value ? "Its own Hydrus clients" : `Hydrus clients from ${inheritLabel}`}
+        title={open || compact ? undefined : value ? "Its own Hydrus clients" : `Hydrus clients from ${inheritLabel}`}
         onClick={() => setOpen((o) => !o)}
       >
         Hydrus: {clientNames(clients, shown)}
-        {value ? "" : " ·"} {value ? "" : <span className="muted">{inheritLabel}</span>} ▾
+        {!compact && !value && <> · <span className="muted">{inheritLabel}</span></>} ▾
       </button>
       {open && (
         <div className={`popover hydrus-picker${align === "left" ? " left" : ""}`}>
@@ -126,6 +128,7 @@ export function CreatorHydrusPicker({ site, service, creatorId }: { site: SiteId
   const inherited = siteDefault ?? (h.alwaysPush && h.defaultClient ? [h.defaultClient] : []);
   return (
     <HydrusPicker
+      compact
       clients={h.clients}
       value={own}
       inherited={inherited}
