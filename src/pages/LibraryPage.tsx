@@ -74,6 +74,8 @@ export function LibraryPage() {
   const [inc, setInc] = useUrlState("inc");
   const [exc, setExc] = useUrlState("exc");
   const [kindsParam, setKinds] = useUrlState("kinds");
+  const [booruKindParam, setBooruKind] = useUrlState("booruKind");
+  const booruKind = booruKindParam === "image" || booruKindParam === "gif" || booruKindParam === "video" ? booruKindParam : "";
   const [stateParam, setStateParam] = useUrlState("state");
   const [hydrusParam, setHydrusParam] = useUrlState("hydrus");
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
@@ -103,7 +105,9 @@ export function LibraryPage() {
     q: dq,
     include: split(inc),
     exclude: split(exc),
-    kinds,
+    kinds: tab === "boorus"
+      ? (booruKind ? [booruKind] : [])
+      : kinds,
     state: (stateParam as LibraryQuery["state"]) || "",
     hydrus: hasHydrus ? (hydrusParam as LibraryQuery["hydrus"]) || "" : "",
     minFiles: num(minF),
@@ -207,6 +211,14 @@ export function LibraryPage() {
                   {s.label}
                 </option>
               ))}
+            </select>
+          )}
+          {tab === "boorus" && (
+            <select aria-label="File type" value={booruKind} onChange={(e) => setBooruKind(e.target.value)}>
+              <option value="">All files</option>
+              <option value="image">Images</option>
+              <option value="gif">GIFs</option>
+              <option value="video">Videos</option>
             </select>
           )}
           {tab !== "creators" && (
@@ -338,7 +350,9 @@ export function LibraryPage() {
         <>
           {posts.isLoading && <div className="muted pad"><span className="spinner" /> Reading the library…</div>}
           {posts.isError && <div className="error">{String(posts.error)}</div>}
-          {posts.data && postItems.length === 0 && <div className="empty">Nothing downloaded yet{q ? " matches that search" : ""}.</div>}
+          {posts.data && postItems.length === 0 && (
+            <div className="empty">Nothing downloaded yet{q || (tab === "boorus" && booruKind) ? " matches that search" : ""}.</div>
+          )}
           <div className="grid posts">
             {postItems.map((lp) =>
               lp.booru ? (

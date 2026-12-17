@@ -1198,8 +1198,8 @@ export interface LibraryQuery {
   include: string[];
   /** …and never these. */
   exclude: string[];
-  /** Posts with a file of any of these kinds on disk. */
-  kinds: ("video" | "image" | "archive" | "other")[];
+  /** Saved file kinds; GIFs are a separate kind in the Booru tab only. */
+  kinds: ("video" | "image" | "gif" | "archive" | "other")[];
   state: "" | "complete" | "partial";
   /** "in": posts with a file in Hydrus; "out": posts with a file Hydrus lacks. */
   hydrus: "" | "in" | "out";

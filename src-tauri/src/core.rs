@@ -454,7 +454,7 @@ fn keep_library_list<V, T>(list: &mut Vec<(String, V, i64, T)>, entry: (String, 
     }
 }
 
-/// Filters and order for the Downloaded → Posts page.
+/// Filters and order for Downloaded → Posts and Boorus.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LibraryQuery {
@@ -465,8 +465,7 @@ pub struct LibraryQuery {
     pub include: Vec<String>,
     /// ... and never these.
     pub exclude: Vec<String>,
-    /// "video" | "image" | "archive" | "other": posts with a file of any of
-    /// these kinds on disk.
+    /// Saved file kinds. In Boorus, "gif" is separate from "image".
     pub kinds: Vec<String>,
     /// "" | "complete" (all files there, also lower-quality stand-ins) | "partial"
     pub state: String,
@@ -5314,6 +5313,7 @@ impl Core {
         // "booru:<key>": that booru's downloads (of any creator).
         let booru_key = q.site.as_deref().and_then(|s| s.strip_prefix("booru:"));
         let booru = booru_key.map(|key| format!("booru-{key}-%"));
+        let split_gifs = q.boorus == "only" || booru_key.is_some();
         let site = match booru {
             Some(_) => None,
             None => q.site.as_deref().map(SiteId::parse).transpose()?,
@@ -5570,6 +5570,8 @@ impl Core {
                 let has = local.iter().any(|l| {
                     let k = match MediaKind::from_name(&l.name) {
                         MediaKind::Video => "video",
+                        MediaKind::Image if split_gifs && l.name.rsplit_once('.')
+                            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gif")) => "gif",
                         MediaKind::Image => "image",
                         MediaKind::Archive => "archive",
                         _ => "other",
@@ -7585,6 +7587,42 @@ mod favorites_tests {
             }
             drop(held);
         }
+    }
+
+    #[test]
+    fn downloaded_booru_file_types_filter_before_pagination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.path().join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(tmp.path()));
+        db.conn().unwrap().execute_batch(
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, md5, completed_at)
+             VALUES ('kemono','booru','test','booru-xbooru-1','u1','fixture1','1.webm','sha1','md51',1),
+                    ('kemono','booru','test','booru-xbooru-2','u2','fixture2','2.GIF','sha2','md52',2),
+                    ('kemono','booru','test','booru-xbooru-3','u3','fixture3','3.jpg','sha3','md53',3),
+                    ('kemono','booru','test','booru-xbooru-4','u4','fixture4','4.mp4','sha4','md54',4);
+             INSERT INTO booru_posts (booru, post_id, url, tags, fetched_at, md5, sha256)
+             VALUES ('xbooru','1','u1','[]',1,'md51','sha1'), ('xbooru','2','u2','[]',1,'md52','sha2'),
+                    ('xbooru','3','u3','[]',1,'md53','sha3'), ('xbooru','4','u4','[]',1,'md54','sha4');"
+        ).unwrap();
+        let mut q = super::LibraryQuery { site: Some("booru:xbooru".into()), boorus: "only".into(), ..Default::default() };
+        assert_eq!(core.library_search(&q, 0, 1).unwrap().total, Some(4));
+        for (kind, id) in [("image", "booru-xbooru-3"), ("gif", "booru-xbooru-2")] {
+            q.kinds = vec![kind.into()];
+            let page = core.library_search(&q, 0, 1).unwrap();
+            assert_eq!(page.total, Some(1));
+            assert_eq!(page.items[0].post.id, id);
+        }
+        q.site = None;
+        q.kinds = vec!["video".into()];
+        let first = core.library_search(&q, 0, 1).unwrap();
+        assert_eq!(first.total, Some(2));
+        assert!(first.has_more);
+        assert_eq!(first.items[0].post.id, "booru-xbooru-4");
+        let next = core.library_search(&q, first.next_offset, 1).unwrap();
+        assert_eq!(next.items[0].post.id, "booru-xbooru-1");
+        assert!(!next.has_more);
     }
 
     #[test]
