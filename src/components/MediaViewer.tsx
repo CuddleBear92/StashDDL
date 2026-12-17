@@ -63,6 +63,8 @@ interface Props {
   index: number;
   onIndex: (i: number) => void;
   onClose: () => void;
+  /** Filter the gallery that opened the viewer instead of browsing live. */
+  onTagSearch?: (tag: string) => void;
   /** Past the first file: the previous (newer) post, opened at its last file. */
   onPrevPost?: () => void;
   /** Past the last file: the next (older) post, opened at its first file. */
@@ -126,7 +128,7 @@ async function setFullscreen(on: boolean) {
 const NO_ZOOM = { s: 1, x: 0, y: 0 };
 
 /** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
-export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked }: Props) {
+export function MediaViewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked }: Props) {
   const item = items[index];
   const booruFile = item?.booruFile;
   const fileName = useQuery({
@@ -641,7 +643,12 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           ),
         )}
       </div>
-      {showInfo && (f.details || f.hashes || f.booru) && <ViewerDetails item={f} index={index} count={items.length} />}
+      {showInfo && (f.details || f.hashes || f.booru) && (
+        <ViewerDetails item={f} index={index} count={items.length} onTagSearch={onTagSearch && ((tag) => {
+          onTagSearch(tag);
+          close();
+        })} />
+      )}
       <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
         <button disabled={!prev} onClick={() => prev?.()}>
           {pdf && pdfPage > 1 ? "‹ Page" : atStart && onPrevPost ? "‹ Newer post" : "‹ Prev"}
@@ -733,7 +740,9 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
 }
 
 /** The shown file's details, over the right side of the viewer. */
-function ViewerDetails({ item: it, index, count }: { item: ViewerItem; index: number; count: number }) {
+function ViewerDetails({ item: it, index, count, onTagSearch }: {
+  item: ViewerItem; index: number; count: number; onTagSearch?: (tag: string) => void;
+}) {
   const item = it.details;
   const q = useFileDetails(item?.post);
   const d = item ? detailsFor(q.data, item.file) : undefined;
@@ -752,7 +761,7 @@ function ViewerDetails({ item: it, index, count }: { item: ViewerItem; index: nu
       </div>
       {q.isError && <div className="err small">{String(q.error)}</div>}
       {item ? <FileDetailRows f={item.file} d={d} loading={q.isLoading} /> : <LibraryFileRows booru={it.booru} libraryId={libraryId} />}
-      <FileBooruTags libraryId={libraryId} md5={md5} sha256={sha256} />
+      <FileBooruTags libraryId={libraryId} md5={md5} sha256={sha256} onTagSearch={onTagSearch} />
     </aside>
   );
 }

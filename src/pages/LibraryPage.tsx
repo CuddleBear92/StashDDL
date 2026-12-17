@@ -386,6 +386,7 @@ export function LibraryPage() {
               index={viewing}
               onIndex={setViewing}
               onClose={() => setViewing(null)}
+              onTagSearch={tab === "boorus" ? (tag) => setQ(tag.replace(/_/g, " ").trim()) : undefined}
               gallery={{
                 hasMore: posts.hasNextPage,
                 loadedPages: posts.data?.pages.length ?? 0,

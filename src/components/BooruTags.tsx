@@ -50,7 +50,7 @@ function tagAsName(t: string) {
 /** Booru tags you can act on: a click searches the boorus for the tag; the
  *  right-click menu adds or excludes it in the current booru search, or
  *  looks the name up on the mirror sites. */
-function TagChips({ tags, title }: { tags: string[]; title?: (t: string) => string | undefined }) {
+function TagChips({ tags, title, onTagSearch }: { tags: string[]; title?: (t: string) => string | undefined; onTagSearch?: (tag: string) => void }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [menu, setMenu] = useState<{ tag: string; x: number; y: number } | null>(null);
@@ -93,13 +93,14 @@ function TagChips({ tags, title }: { tags: string[]; title?: (t: string) => stri
           title={[
             title?.(t),
             who && (who.followed ? `You follow ${who.name}` : `${who.name} on the mirror sites (not followed)`),
-            "Click: search the boorus for it · right-click: more",
+            onTagSearch ? "Click: filter downloaded files · right-click: more" : "Click: search the boorus for it · right-click: more",
           ]
             .filter(Boolean)
             .join("\n")}
           onClick={(e) => {
             e.stopPropagation();
-            searchBoorus(tagForSearch(t));
+            if (onTagSearch) onTagSearch(t);
+            else searchBoorus(tagForSearch(t));
           }}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -163,7 +164,7 @@ function TagChips({ tags, title }: { tags: string[]; title?: (t: string) => stri
   );
 }
 
-export function BooruPostTags({ p, open = false }: { p: BooruPost; open?: boolean }) {
+export function BooruPostTags({ p, open = false, onTagSearch }: { p: BooruPost; open?: boolean; onTagSearch?: (tag: string) => void }) {
   const [all, setAll] = useState(open);
   const sorted = sortTags(p.tags);
   const named = sorted.filter((t) => tagKind(t) && !t.startsWith("rating:"));
@@ -171,7 +172,7 @@ export function BooruPostTags({ p, open = false }: { p: BooruPost; open?: boolea
   if (p.viaHydrus && p.tags.length === 0) return <span className="muted small">Link from Hydrus</span>;
   return (
     <div className="booru-tags">
-      <TagChips tags={all ? sorted : named} />
+      <TagChips tags={all ? sorted : named} onTagSearch={onTagSearch} />
       {rest.length > 0 && (
         <button className="link small" onClick={() => setAll(!all)}>
           {all ? "fewer" : `+${rest.length} tags`}
@@ -203,7 +204,12 @@ function mergeTags(posts: BooruPost[], label: (k: string) => string) {
 
 /** The tags the boorus have for one file (by its hashes): merged across the
  * boorus by default, or per booru post: for the viewer's details panel. */
-export function FileBooruTags({ libraryId, md5, sha256 }: { libraryId?: number | null; md5?: string | null; sha256?: string | null }) {
+export function FileBooruTags({ libraryId, md5, sha256, onTagSearch }: {
+  libraryId?: number | null;
+  md5?: string | null;
+  sha256?: string | null;
+  onTagSearch?: (tag: string) => void;
+}) {
   const [perBooru, setPerBooru] = useState(false);
   const q = useQuery({
     queryKey: ["fileBooruPosts", libraryId ?? null, md5 ?? null, sha256 ?? null],
@@ -239,7 +245,7 @@ export function FileBooruTags({ libraryId, md5, sha256 }: { libraryId?: number |
         <div className="viewer-booru-post">
           {links}
           <div className="booru-tags">
-            <TagChips tags={merged.tags} title={(t) => merged.from.get(t)?.join(", ")} />
+            <TagChips tags={merged.tags} title={(t) => merged.from.get(t)?.join(", ")} onTagSearch={onTagSearch} />
           </div>
         </div>
       ) : (
@@ -248,7 +254,7 @@ export function FileBooruTags({ libraryId, md5, sha256 }: { libraryId?: number |
             <button className="link small" onClick={() => openUrl(p.url)} title="Open the post on the booru">
               {label(p.booru)} #{p.id} ↗
             </button>
-            <BooruPostTags p={p} open={!many} />
+            <BooruPostTags p={p} open={!many} onTagSearch={onTagSearch} />
           </div>
         ))
       )}
