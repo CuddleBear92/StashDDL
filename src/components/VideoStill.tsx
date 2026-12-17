@@ -68,7 +68,7 @@ function LibraryVideoStill({ libraryId, ...props }: Props & { libraryId: number 
       if (!ctx) return;
       ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
       const webp = canvas.toDataURL("image/webp", 0.8);
-      const data = webp.startsWith("data:image/webp;base64,") ? webp : canvas.toDataURL("image/jpeg", 0.8);
+      const data = webp.startsWith("data:image/webp;base64,") ? webp : canvas.toDataURL("image/png");
       const frame = data.split(",", 2)[1];
       if (!frame) return;
       void invoke<SavedStill | null>("library_video_still", { id: libraryId, key, frame })

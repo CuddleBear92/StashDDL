@@ -719,39 +719,27 @@ pub fn library_video_still(core: &Core, id: i64, key: Option<&str>, frame: Optio
     // Include the source stat so an in-flight frame cannot overwrite a changed source.
     let name = format!("{}:{}", out.file_name().and_then(|s| s.to_str()).unwrap_or_default(),
         legacy.file_name().and_then(|s| s.to_str()).unwrap_or_default());
-    if out.is_file() || reuse_flat_webp(&flat, &out) {
-        return Ok(Some(VideoStillStatus { key: name, ready: true }));
-    }
-    if !out.is_file() {
-        let _ = convert_legacy_still(&legacy, &out);
-        if let Some(encoded) = frame.filter(|_| !out.is_file() && key == Some(name.as_str())) {
+    if !out.is_file() && !reuse_flat_webp(&flat, &out) {
+        if let Some(encoded) = frame.filter(|_| key == Some(name.as_str())) {
             use crate::error::Error;
-            if encoded.len() > 1024 * 1024 { return Err(Error::other("Video still is too large")); }
+            if encoded.len() > 3 * 1024 * 1024 { return Err(Error::other("Video still is too large")); }
             let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|e| Error::other(e.to_string()))?;
             let webp = frame_as_webp(&bytes).map_err(Error::other)?;
             write_small_thumbnail(&out, &webp)?;
         }
     }
-    Ok(Some(VideoStillStatus { key: name, ready: out.is_file() || flat.is_file() || legacy.is_file() }))
-}
-
-/// Remove a legacy JPEG only after validating and publishing its WebP.
-fn convert_legacy_still(legacy: &Path, out: &Path) -> bool {
-    use std::io::Read as _;
-    let Ok(file) = std::fs::File::open(legacy) else { return false };
-    let mut bytes = Vec::new();
-    if file.take(1_048_577).read_to_end(&mut bytes).is_err() { return false; }
-    let Ok(webp) = frame_as_webp(&bytes) else { return false };
-    if write_small_thumbnail(out, &webp).is_err() { return false; }
-    std::fs::remove_file(legacy).is_ok()
+    let ready = out.is_file();
+    // Keep the old JPEG as a fallback until a newly captured WebP exists.
+    if ready { let _ = std::fs::remove_file(legacy); }
+    Ok(Some(VideoStillStatus { key: name, ready }))
 }
 
 /// Validate capture dimensions even when the browser already encoded WebP.
 fn frame_as_webp(bytes: &[u8]) -> std::result::Result<Vec<u8>, String> {
-    if bytes.len() > 1024 * 1024 { return Err("Video still is too large".into()); }
+    if bytes.len() > 2 * 1024 * 1024 { return Err("Video still is too large".into()); }
     let format = image::guess_format(bytes).map_err(|e| e.to_string())?;
-    if !matches!(format, image::ImageFormat::WebP | image::ImageFormat::Jpeg) {
-        return Err("Expected a WebP or JPEG video still".into());
+    if !matches!(format, image::ImageFormat::WebP | image::ImageFormat::Png) {
+        return Err("Expected a WebP or PNG video still".into());
     }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
@@ -922,9 +910,7 @@ fn legacy_thumb_id(entry: &std::fs::DirEntry) -> Option<i64> {
     if !entry.file_type().ok()?.is_file() { return None; }
     let name = entry.file_name();
     let name = name.to_str()?;
-    let stem = name.strip_suffix("-v30.jpg")
-        .or_else(|| name.strip_suffix("-v30.webp"))
-        .or_else(|| name.strip_suffix(".webp"))?;
+    let stem = name.strip_suffix("-v30.webp").or_else(|| name.strip_suffix(".webp"))?;
     let mut parts = stem.split('-');
     let id = parts.next()?.parse::<i64>().ok()?;
     parts.next()?.parse::<u64>().ok()?;
@@ -938,9 +924,8 @@ fn migrate_flat_thumb(core: &Core, id: i64, path: &Path) -> bool {
     let Some(source) = dest_for_id(core, id) else { return false };
     let source = Path::new(&source);
     let Some(target) = hashed_thumbnail(core, id, source) else { return false };
-    if let Some((_, flat, jpeg)) = video_still_paths(core, id, source) {
-        return if path == jpeg { convert_legacy_still(path, &target) }
-            else { path == flat && reuse_flat_webp(path, &target) };
+    if let Some((_, flat, _)) = video_still_paths(core, id, source) {
+        return path == flat && reuse_flat_webp(path, &target);
     }
     let Ok(meta) = std::fs::metadata(source) else { return false };
     let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -962,7 +947,7 @@ pub fn library_thumbnail_migration(core: &Core, choice: Option<bool>) -> crate::
     let _guard = MIGRATION.try_lock().ok_or_else(|| crate::error::Error::other("Thumbnail conversion is already running"))?;
     if convert {
         let total = entries().filter(|e| legacy_thumb_id(e).is_some()).count() as u64;
-        let job = crate::activity::start("thumb-migration", "Converting library thumbnails");
+        let job = crate::activity::start("thumb-migration", "Moving saved library thumbnails");
         job.progress(0, total);
         for entry in entries() {
             let Some(id) = legacy_thumb_id(&entry) else { continue };
@@ -1100,19 +1085,21 @@ mod video_still_tests {
         let before = super::library_video_still(&core, 7, None, None).unwrap().unwrap();
         assert!(!before.ready);
         let pixel = image::RgbImage::from_pixel(8, 4, image::Rgb([200u8, 20, 30]));
-        let mut jpeg = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgb8(pixel).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
-        let jpeg = jpeg.into_inner();
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&jpeg);
-        assert!(super::library_video_still(&core, 7, Some(&before.key), Some("not JPEG")).is_err());
-        assert!(super::library_video_still(&core, 7, Some(&before.key), Some(&encoded)).unwrap().unwrap().ready);
+        let img = image::DynamicImage::ImageRgb8(pixel);
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
         let (webp, _, legacy) = super::video_still_paths(&core, 7, &source).unwrap();
         assert_eq!(webp, super::library_thumbs_dir(&core).join(&hash[..2]).join(format!("{hash}.webp")));
-        assert!(webp.is_file());
-        // The other path is a legacy JPEG saved by an earlier desktop build.
-        std::fs::remove_file(&webp).unwrap();
-        std::fs::write(&legacy, &jpeg).unwrap();
-        assert!(super::library_video_still(&core, 7, None, None).unwrap().unwrap().ready);
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        std::fs::write(&legacy, jpeg.into_inner()).unwrap();
+        // Looking up an old JPEG does not transcode it.
+        assert!(!super::library_video_still(&core, 7, None, None).unwrap().unwrap().ready);
+        assert!(legacy.is_file() && !webp.exists());
+        assert!(super::library_video_still(&core, 7, Some(&before.key), Some("not an image")).is_err());
+        assert!(super::library_video_still(&core, 7, Some(&before.key), Some(&encoded)).unwrap().unwrap().ready);
         assert!(webp.is_file() && !legacy.exists());
         let bases = super::start(core.clone()).await.unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();

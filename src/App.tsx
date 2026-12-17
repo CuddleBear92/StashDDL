@@ -46,18 +46,18 @@ function ThumbnailMigrationBanner() {
     mutationFn: (convert: boolean) => api.libraryThumbnailMigration(convert),
     onSuccess: (result, convert) => {
       qc.setQueryData(key, result);
-      if (convert) notify(`Converted ${result.converted.toLocaleString()} library thumbnails.${result.kept ? ` Kept ${result.kept.toLocaleString()} unchanged.` : ""}`);
+      if (convert) notify(`Moved ${result.converted.toLocaleString()} saved thumbnails.${result.kept ? ` Kept ${result.kept.toLocaleString()} unchanged.` : ""}`);
     },
     onError: (error) => notify(String(error), "err"),
   });
   if (!status.data?.offer) return null;
   return (
-    <aside className="card pad" aria-label="Convert existing thumbnails">
-      <b>Convert existing thumbnails?</b>
-      <p>Move saved library thumbnails into the new WebP folders. No videos need to be reopened. You can also let StashDDL convert them as you browse.</p>
+    <aside className="card pad" aria-label="Move saved thumbnails">
+      <b>Move saved thumbnails?</b>
+      <p>Move existing WebPs into the new folders without re-encoding. Old video thumbnails are replaced with fresh stills from the original videos as you browse.</p>
       <div className="row gap">
         <button className="btn primary" disabled={choice.isPending} onClick={() => choice.mutate(true)}>
-          {choice.isPending ? "Converting… see Activity" : "Convert now"}
+          {choice.isPending ? "Moving… see Activity" : "Move now"}
         </button>
         <button className="btn" disabled={choice.isPending} onClick={() => choice.mutate(false)}>Not now</button>
       </div>
