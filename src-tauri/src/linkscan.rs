@@ -127,15 +127,18 @@ fn targets(core: &Core) -> Result<Vec<Target>> {
     let settings = core.settings();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let mut add = |site: SiteId, service: &str, id: String| {
+        if settings.site_enabled(site)
+            && !core.is_blacklisted(site, service, &id)
+            && seen.insert((site, service.to_owned(), id.clone()))
+        {
+            out.push((site, service.to_owned(), id));
+        }
+    };
     // Creators whose version rule reads descriptions: every copy, first.
     for (site, service, id) in core.text_rule_creators()? {
         for (s, cid) in core.creator_group(site, &service, &id)? {
-            if settings.site_enabled(s)
-                && !core.is_blacklisted(s, &service, &cid)
-                && seen.insert((s, service.clone(), cid.clone()))
-            {
-                out.push((s, service.clone(), cid));
-            }
+            add(s, &service, cid);
         }
     }
     let conn = core.db.conn()?;
@@ -163,12 +166,7 @@ fn targets(core: &Core) -> Result<Vec<Target>> {
             let Ok(s) = SiteId::parse(&s) else {
                 continue;
             };
-            if settings.site_enabled(s)
-                && !core.is_blacklisted(s, &service, &cid)
-                && seen.insert((s, service.clone(), cid.clone()))
-            {
-                out.push((s, service.clone(), cid));
-            }
+            add(s, &service, cid);
         }
     }
     Ok(out)
