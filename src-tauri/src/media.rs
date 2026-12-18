@@ -745,12 +745,16 @@ fn hashed_thumbnail(core: &Core, id: i64, source: &Path) -> Option<std::path::Pa
     sharded_thumbnail(&library_thumbs_dir(core), &sha256)
 }
 
-fn video_still_paths(core: &Core, id: i64, source: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
+fn legacy_video_jpeg(core: &Core, id: i64, source: &Path) -> Option<std::path::PathBuf> {
     if !mime_for(source).starts_with("video/") { return None; }
     let meta = std::fs::metadata(source).ok()?;
     if !meta.is_file() { return None; }
     let stamp = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let jpeg = library_thumbs_dir(core).join(format!("{id}-{}-{stamp}-v30.jpg", meta.len()));
+    Some(library_thumbs_dir(core).join(format!("{id}-{}-{stamp}-v30.jpg", meta.len())))
+}
+
+fn video_still_paths(core: &Core, id: i64, source: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
+    let jpeg = legacy_video_jpeg(core, id, source)?;
     let flat = jpeg.with_extension("webp");
     let webp = hashed_thumbnail(core, id, source).unwrap_or_else(|| flat.clone());
     Some((webp, flat, jpeg))
@@ -935,6 +939,15 @@ fn small_picture_kind(path: &Path, bytes: u64, cutoff_mb: f64) -> Option<bool> {
         .then_some(false)
 }
 
+fn legacy_picture_thumb_name(id: i64, meta: &std::fs::Metadata) -> String {
+    let stamp = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    format!("{id}-{}-{stamp}.webp", meta.len())
+}
+
 /// The thumbnail to serve for a library file on disk: the file itself, or
 /// for a picture over the size setting a small copy of it (made once, kept
 /// for good, made again when the file changes).
@@ -945,14 +958,8 @@ async fn small_thumb(core: &Core, id: i64, path: String) -> Option<String> {
         return fallback;
     };
     let Some(gif) = small_picture_kind(source, meta.len(), core.settings().small_thumb_over_mb) else { return fallback };
-    let stamp = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    let dir = library_thumbs_dir(core);
-    let legacy = dir.join(format!("{id}-{}-{stamp}.webp", meta.len()));
-    let out = hashed_thumbnail(core, id, Path::new(&path)).unwrap_or_else(|| legacy.clone());
+    let legacy = library_thumbs_dir(core).join(legacy_picture_thumb_name(id, &meta));
+    let out = hashed_thumbnail(core, id, source).unwrap_or_else(|| legacy.clone());
     render_small_thumb(path, out, Some(legacy), gif, fallback).await
 }
 
@@ -1063,13 +1070,11 @@ fn migrate_flat_thumb(core: &Core, id: i64, path: &Path) -> bool {
     let Some(source) = dest_for_id(core, id) else { return false };
     let source = Path::new(&source);
     let Some(target) = hashed_thumbnail(core, id, source) else { return false };
-    if let Some((_, flat, _)) = video_still_paths(core, id, source) {
-        return path == flat && reuse_flat_webp(path, &target);
+    if let Some(jpeg) = legacy_video_jpeg(core, id, source) {
+        return path == jpeg.with_extension("webp") && reuse_flat_webp(path, &target);
     }
     let Ok(meta) = std::fs::metadata(source) else { return false };
-    let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    let expected = format!("{id}-{}-{stamp}.webp", meta.len());
+    let expected = legacy_picture_thumb_name(id, &meta);
     path.file_name().is_some_and(|n| n == expected.as_str()) && reuse_flat_webp(path, &target)
 }
 
