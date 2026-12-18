@@ -764,13 +764,14 @@ async fn extracted_thumb(core: &Core, id: i64, path: String) -> Option<String> {
     let source = Path::new(&path);
     let mime = mime_for(source);
     let meta = std::fs::metadata(source).ok()?;
-    let out = extracted_thumb_path(core, id, &path, &meta)?;
     if mime.starts_with("video/") {
+        let out = extracted_thumb_path(core, id, &path, &meta)?;
         return out.is_file().then(|| out.to_string_lossy().into_owned());
     }
     if !mime.starts_with("image/") { return None; }
-    let gif = mime == "image/gif";
+    let Some(gif) = small_picture_kind(source, meta.len(), core.settings().small_thumb_over_mb) else { return Some(path) };
     let fallback = (!gif).then(|| path.clone());
+    let Some(out) = extracted_thumb_path(core, id, &path, &meta) else { return fallback };
     render_small_thumb(path, out, None, gif, fallback).await
 }
 
@@ -828,28 +829,29 @@ fn write_small_thumbnail(out: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
 }
 
-/// The thumbnail to serve for a library file on disk: the file itself, or
-/// for a picture over the size setting a small copy of it (made once, kept
-/// for good, made again when the file changes).
-async fn small_thumb(core: &Core, id: i64, path: String) -> Option<String> {
-    let ext = Path::new(&path)
+/// Shared gate for normal and extracted thumbnails. GIFs always use a still.
+fn small_picture_kind(path: &Path, bytes: u64, cutoff_mb: f64) -> Option<bool> {
+    let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let gif = ext == "gif";
-    let fallback = (!gif).then(|| path.clone());
+    if ext == "gif" { return Some(true); }
+    (cutoff_mb > 0.0 && (bytes as f64) >= cutoff_mb * 1_048_576.0
+        && matches!(ext.as_str(), "jpg" | "jpeg" | "jfif" | "png" | "webp" | "bmp"))
+        .then_some(false)
+}
+
+/// The thumbnail to serve for a library file on disk: the file itself, or
+/// for a picture over the size setting a small copy of it (made once, kept
+/// for good, made again when the file changes).
+async fn small_thumb(core: &Core, id: i64, path: String) -> Option<String> {
+    let source = Path::new(&path);
+    let fallback = (!source.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"))).then(|| path.clone());
     let Ok(meta) = std::fs::metadata(&path) else {
         return fallback;
     };
-    if !gif {
-        let over = core.settings().small_thumb_over_mb;
-        if over <= 0.0 || (meta.len() as f64) < over * 1_048_576.0
-            || !matches!(ext.as_str(), "jpg" | "jpeg" | "jfif" | "png" | "webp" | "bmp")
-        {
-            return fallback;
-        }
-    }
+    let Some(gif) = small_picture_kind(source, meta.len(), core.settings().small_thumb_over_mb) else { return fallback };
     let stamp = meta
         .modified()
         .ok()
@@ -1106,6 +1108,17 @@ pub(crate) fn prune_library_thumbs(core: &Core) -> usize {
 
 #[cfg(test)]
 mod video_still_tests {
+    #[test]
+    fn picture_cutoff_preserves_originals_and_gif_stills() {
+        use std::path::Path;
+        let kind = super::small_picture_kind;
+        assert_eq!(kind(Path::new("small.PNG"), 1_048_575, 1.0), None);
+        assert_eq!(kind(Path::new("large.PNG"), 1_048_576, 1.0), Some(false));
+        assert_eq!(kind(Path::new("large.png"), 20_000_000, 0.0), None);
+        assert_eq!(kind(Path::new("animated.GIF"), 100, 0.0), Some(true));
+        assert_eq!(kind(Path::new("video.mp4"), 20_000_000, 1.0), None);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn library_video_still_survives_lookup_without_replacing_source() {
         use base64::Engine as _;

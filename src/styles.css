@@ -1320,11 +1320,17 @@ video.kept-version {
 .home-metrics dt { color: var(--muted); font-size: 11px; }
 .home-metrics dd { margin: 1px 0 0; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .home-overview .home-graph { width: 100%; height: 38px; }
+.home-job-panels {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  align-items: start; column-gap: 10px;
+}
+.home-job-panels > .card { min-width: 0; }
 .home-active-list { list-style: none; padding: 0; margin: 0; }
 .home-active-download {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(50px, 16%) minmax(0, 170px);
-  align-items: center; gap: 10px; padding: 4px 0; border-bottom: 1px solid var(--line);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center; gap: 3px 10px; padding: 5px 0; border-bottom: 1px solid var(--line);
 }
+.home-active-download > :first-child { grid-column: 1 / -1; }
 .home-active-download:last-child { border-bottom: 0; }
 .home-active-download progress { width: 100%; height: 7px; accent-color: var(--accent); }
 .home-active-download > :last-child { text-align: right; font-variant-numeric: tabular-nums; }

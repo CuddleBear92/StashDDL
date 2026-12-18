@@ -17,18 +17,28 @@ import { formatRate, useStatusSnapshot, appVersionQuery, buildChannelQuery, disk
 import { useCurrentSite } from "../lib/site";
 
 const ACTIVE_KEY = ["downloads", "home-active"];
-const ACTIVE_LIMIT = 4;
 
 function Metric({ label, value }: { label: string; value?: string | number | null }) {
   return <div><dt>{label}</dt><dd>{typeof value === "number" ? value.toLocaleString() : value ?? "—"}</dd></div>;
 }
 
-function HomeActivity({ jobs, active, bits, trackBuilds }: { jobs?: ActivityJob[]; active: number; bits: boolean; trackBuilds: boolean }) {
+function HomeActivity({ jobs, trackBuilds }: { jobs?: ActivityJob[]; trackBuilds: boolean }) {
   const builds = useBuildActivity(trackBuilds);
+  return (
+    <section className="card home-activity" aria-labelledby="home-activity-title">
+      <h2 id="home-activity-title">Activity</h2>
+      {!!jobs?.length && <StatusJobs jobs={jobs} />}
+      <BuildActivity {...builds} />
+      {!jobs?.length && !builds.building.length && <div className="muted small">{jobs ? "No background jobs running." : "Activity unavailable."}</div>}
+    </section>
+  );
+}
+
+function HomeDownloads({ active, bits }: { active: number; bits: boolean }) {
   const qc = useQueryClient();
   const running = useQuery({
     queryKey: ACTIVE_KEY,
-    queryFn: () => api.downloads("active", ACTIVE_LIMIT),
+    queryFn: () => api.downloads("active"),
     enabled: active > 0,
     staleTime: 0,
   });
@@ -64,12 +74,11 @@ function HomeActivity({ jobs, active, bits, trackBuilds }: { jobs?: ActivityJob[
       return keep.length === Object.keys(old).length ? old : Object.fromEntries(keep.map((p) => [p.id, p]));
     });
   }, [rows]);
-  const more = rows?.length === ACTIVE_LIMIT ? Math.max(0, active - ACTIVE_LIMIT) : 0;
   return (
-    <section className="card home-activity" aria-labelledby="home-activity-title">
+    <section className="card home-downloads" aria-labelledby="home-downloads-title">
       <div className="row between gap">
-        <h2 id="home-activity-title">Activity</h2>
-        {active > 0 && <Link className="link small" to="/downloads">View downloads{more > 0 ? ` (+${more.toLocaleString()} more)` : ""}</Link>}
+        <h2 id="home-downloads-title">Active downloads</h2>
+        <Link className="link small" to="/downloads">View downloads</Link>
       </div>
       {rows?.length ? (
         <ul className="home-active-list">
@@ -91,14 +100,11 @@ function HomeActivity({ jobs, active, bits, trackBuilds }: { jobs?: ActivityJob[
             );
           })}
         </ul>
-      ) : active > 0 && (
+      ) : (
         <div className="muted small">
-          {running.isError ? "Couldn’t read active downloads." : running.isPending ? "Loading active downloads…" : "No active downloads to show."}
+          {active === 0 ? "No active downloads." : running.isError ? "Couldn’t read active downloads." : running.isPending ? "Loading active downloads…" : "No active downloads to show."}
         </div>
       )}
-      {!!jobs?.length && <StatusJobs jobs={jobs} />}
-      <BuildActivity {...builds} />
-      {active === 0 && !jobs?.length && !builds.building.length && <div className="muted small">{jobs ? "No downloads or background jobs running." : "Activity unavailable."}</div>}
     </section>
   );
 }
@@ -190,7 +196,10 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
         </div>
         {status && <SpeedGraph history={status.net.history} className="home-graph" />}
       </section>
-      <HomeActivity jobs={status?.jobs} active={downloads?.active ?? 0} bits={bits} trackBuilds={settings?.autoCheckUpdates ?? false} />
+      <div className="home-job-panels">
+        <HomeActivity jobs={status?.jobs} trackBuilds={settings?.autoCheckUpdates ?? false} />
+        <HomeDownloads active={downloads?.active ?? 0} bits={bits} />
+      </div>
     </div>
   );
 }
