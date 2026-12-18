@@ -16,7 +16,7 @@ export function AllSitesIcon() {
 }
 
 /** A site's favicon in a round button. */
-function SiteCircle({ site, active, title, onClick }: { site: SiteId; active: boolean; title: string; onClick?: () => void }) {
+function SiteCircle({ site, active, title, onClick, disabled }: { site: SiteId; active: boolean; title: string; onClick?: () => void; disabled?: boolean }) {
   const sites = useSites();
   const [failed, setFailed] = useState(false);
   const icon = useMirrorIcon(site);
@@ -28,6 +28,7 @@ function SiteCircle({ site, active, title, onClick }: { site: SiteId; active: bo
       title={title}
       aria-label={label}
       aria-pressed={active}
+      disabled={disabled}
       onClick={onClick}
     >
       {icon && !failed ? (
@@ -70,6 +71,7 @@ export function CreatorSites({
   current,
   others,
   merged,
+  hasCopies,
   onMerged,
   accounts,
   away,
@@ -78,8 +80,9 @@ export function CreatorSites({
 }: {
   current: Creator | undefined;
   others: Creator[];
-  /** All sites' posts listed together (undefined: not offered). */
-  merged?: boolean;
+  /** All sites selected; the current service may have just one copy. */
+  merged: boolean;
+  hasCopies: boolean;
   onMerged?: (on: boolean) => void;
   /** The creator's linked accounts (other platforms): after a divider, the
    * open platform lit, the others opening their pages. */
@@ -94,16 +97,41 @@ export function CreatorSites({
   const sites = useSites();
   if (!current) return null;
   const all = [current, ...others.filter((o) => o.site !== current.site)];
-  all.sort((a, b) => b.updated - a.updated || SITE_IDS.indexOf(a.site) - SITE_IDS.indexOf(b.site));
+  const targets = new Map<SiteId, (Pick<Creator, "site" | "service" | "id" | "name" | "updated"> & { empty: boolean; account?: LinkedAccount })[]>();
+  for (const c of all) {
+    targets.set(c.site, [{ ...c, name: c.displayName || c.name, empty: c.postCount === 0 }]);
+  }
+  for (const a of accounts ?? []) {
+    for (const site of a.availableSites ?? []) {
+      const rows = targets.get(site) ?? [];
+      if (!rows.some((r) => r.service === a.service && r.id === a.id)) {
+        targets.set(site, [...rows, { site, service: a.service, id: a.id, name: a.name, updated: 0, empty: false, account: a }]);
+      }
+    }
+  }
+  const hasMerged = hasCopies || targets.size > 1;
+  const allSitesView = hasMerged && merged;
+  const primary = Array.from(targets, ([, rows]) =>
+    rows.find((r) => r.service === current.service && !r.empty) ?? rows.find((r) => !r.empty) ?? rows[0]);
+  primary.sort((a, b) => b.updated - a.updated || SITE_IDS.indexOf(a.site) - SITE_IDS.indexOf(b.site));
+  const services = new Map<string, typeof primary[number]>();
+  for (const c of [...(targets.get(current.site) ?? []), ...(allSitesView ? Array.from(targets.values()).flat() : [])]) {
+    if (c.empty || c.service === current.service && c.id === current.id) continue;
+    const key = `${c.service}:${c.id}`;
+    if (!services.has(key)) services.set(key, c);
+  }
+  const open = (c: typeof primary[number], only: boolean) =>
+    nav(`/c/${c.site}/${c.service}/${encodeURIComponent(c.id)}${only ? "?only=1" : ""}`);
   const label = (s: SiteId) => sites.data?.find((x) => x.id === s)?.label ?? s;
   return (
     <div className="creator-sites" role="group" aria-label="Sites this creator is on">
-      {merged !== undefined && (
+      {hasMerged && (
         <button
           type="button"
-          className={`site-circle all-sites${merged && !away ? " active" : ""}`}
-          title="All sites: the posts of every site this creator is on, each post once"
-          aria-pressed={merged && !away}
+          className={`site-circle all-sites${allSitesView && !away ? " active" : ""}`}
+          title="All sites: posts for this service from all mirrors, each post once"
+          aria-label="All sites"
+          aria-pressed={allSitesView && !away}
           onClick={() => {
             if (away) onBack?.();
             onMerged?.(true);
@@ -112,30 +140,31 @@ export function CreatorSites({
           <AllSitesIcon />
         </button>
       )}
-      {all.map((c) => {
+      {primary.map((c) => {
         const here = c.site === current.site;
-        const lit = here && !merged && !away;
-        const name = c.displayName || c.name;
+        const same = here && c.service === current.service && c.id === current.id;
+        const lit = here && !allSitesView && !away;
         return (
           <SiteCircle
             key={c.site}
             site={c.site}
             active={lit}
-            title={`${label(c.site)}${lit ? " (open)" : merged !== undefined ? " only" : ""}: ${name}${c.updated ? `, updated ${formatRelative(c.updated)}` : ""}`}
+            disabled={!here && c.empty}
+            title={`${label(c.site)}${lit ? " (open)" : hasMerged ? " only" : ""}: ${c.name} (${c.service})${c.updated ? `, updated ${formatRelative(c.updated)}` : ""}`}
             onClick={
-              lit
+              lit && same
                 ? undefined
-                : here
+                : same
                   ? () => {
                       if (away) onBack?.();
-                      if (merged) onMerged?.(false);
+                      if (allSitesView) onMerged?.(false);
                     }
-                  : () => nav(`/c/${c.site}/${c.service}/${encodeURIComponent(c.id)}${merged !== undefined ? "?only=1" : ""}`)
+                  : () => open(c, hasMerged)
             }
           />
         );
       })}
-      {!!accounts?.length && (
+      {!!(accounts?.length || services.size) && (
         <>
           <span className="sites-divider" aria-hidden="true" />
           <ServiceCircle
@@ -144,13 +173,13 @@ export function CreatorSites({
             title={`${current.service}${away ? "" : " (open)"}: ${current.displayName || current.name}`}
             onClick={away ? onBack : undefined}
           />
-          {accounts.map((a) => (
+          {Array.from(services, ([key, a]) => (
             <ServiceCircle
-              key={`${a.service}:${a.id}`}
+              key={key}
               service={a.service}
               active={false}
-              title={`${a.service}: ${a.name}${a.followed ? " (followed)" : ""}${a.site ? "" : " (no enabled site has it)"}${a.source ? `\nLinked on ${a.source}` : ""}`}
-              onClick={a.site ? () => nav(`/c/${a.site}/${a.service}/${encodeURIComponent(a.id)}`) : undefined}
+              title={`${a.service}: ${a.name} on ${label(a.site)}${a.account?.followed ? " (followed)" : ""}${a.account?.source ? `\nLinked on ${a.account.source}` : ""}`}
+              onClick={() => open(a, hasMerged && !allSitesView)}
             />
           ))}
         </>

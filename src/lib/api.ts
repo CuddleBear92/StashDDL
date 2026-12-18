@@ -718,6 +718,8 @@ export interface LinkedAccount {
   site: SiteId | null;
   /** A site's creator list has it. */
   known: boolean;
+  /** Enabled mirrors known to have this linked account. */
+  availableSites?: SiteId[];
   followed: boolean;
   /** The site that listed the link, "manual" when linked by hand, "" when
    *  linked through another account (or a name match). */

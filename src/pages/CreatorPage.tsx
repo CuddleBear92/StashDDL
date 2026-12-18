@@ -55,7 +55,7 @@ export function CreatorPage() {
   const creator = useQuery({ queryKey: ["creator", site, service, creatorId], queryFn: () => api.creator(r) });
   // The same person on other platforms (the sites' "Linked accounts").
   const accounts = useQuery({
-    queryKey: ["linkedAccounts", service, creatorId],
+    queryKey: ["linkedAccounts", service, creatorId, site],
     queryFn: () => api.linkedAccounts(r),
     staleTime: 3600_000,
   });
@@ -310,7 +310,8 @@ export function CreatorPage() {
               <CreatorSites
                 current={c}
                 others={elsewhere.data ?? []}
-                merged={multi ? merged : undefined}
+                merged={onlyParam !== "1" && !dms}
+                hasCopies={multi}
                 onMerged={(on) => setOnly(on ? "" : "1")}
                 accounts={accounts.data}
                 away={!!booruRow || booruAll}
