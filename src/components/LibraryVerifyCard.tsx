@@ -53,6 +53,15 @@ export function LibraryVerifyCard() {
       {status.isError && <p className="error">Could not read verification status: {String(status.error)}</p>}
       {v && v.runId > 0 && (
         <div className="col gap-s">
+          {v.running && (
+            <progress
+              className="library-verify-progress"
+              aria-label="Verify library progress"
+              aria-valuetext={v.total > 0 ? `${v.checked.toLocaleString()} of ${v.total.toLocaleString()} files checked` : undefined}
+              max={v.total || 1}
+              value={v.total > 0 ? Math.min(v.checked, v.total) : undefined}
+            />
+          )}
           <div className="muted small" aria-live="polite">
             {v.running ? "Verifying…" : v.cancelled ? "Stopped." : v.error ? "Stopped early." : "Scan finished."}{" "}
             {v.checked.toLocaleString()} checked / {v.total.toLocaleString()} counted. {v.matched.toLocaleString()} match, {v.mismatched.toLocaleString()} differ, {v.missing.toLocaleString()} not found locally, {v.unreadable.toLocaleString()} unreadable or outside the library, {v.unverified.toLocaleString()} with no saved hash, {v.changed.toLocaleString()} changed during the scan.
