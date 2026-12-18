@@ -155,6 +155,9 @@ export function FileDetailRows({ f, d, loading }: { f: DetailsFile; d?: FileDeta
     if (v != null && v !== false && v !== "") rows.push([label, v]);
   };
   add("Status", <span className={st.tone ? `fd-${st.tone}` : undefined}>{st.text}</span>);
+  if (site.previewOnly || lib?.quality === "preview" || f.local?.quality === "preview") {
+    add("Quality", <span className="fd-warn">Preview only</span>);
+  }
   add("Name", <Copyable value={site.name} what="Name" mono={false} />);
   if (lib && lib.name !== site.name) add("Saved as", <Copyable value={lib.name} what="File name" mono={false} />);
   add("Kind", site.kind);

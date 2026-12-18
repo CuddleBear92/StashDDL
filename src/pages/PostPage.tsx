@@ -482,10 +482,15 @@ export function PostPage() {
   const postBlocked = (p?.skipped ?? []).some((x) => x.reason === BLOCKED_POST);
   // One entry per file (copies from several sources merged), wanted files
   // first by name, then the skipped ones (their own row).
-  const grouped = useMemo(
-    () => groupFiles(p?.files ?? [], localByUrl, skipped, twins),
-    [p?.files, localByUrl, skipped, twins],
-  );
+  const grouped = useMemo(() => {
+    const files = p?.files ?? [];
+    // A post-wide preview marker describes the site's own attachments,
+    // not files the creator links to on MEGA or other external hosts.
+    return groupFiles(
+      p?.preview ? files.map((f) => f.previewOnly || externalHost(f.url) ? f : { ...f, previewOnly: true }) : files,
+      localByUrl, skipped, twins,
+    );
+  }, [p?.files, p?.preview, localByUrl, skipped, twins]);
   // The grid's aggregate state can come from another mirror of the post.
   // On one source's page, don't let that block a missing known original.
   const needsOriginal = !merged && st?.state === "complete" && local.isSuccess && grouped.wanted.some(
