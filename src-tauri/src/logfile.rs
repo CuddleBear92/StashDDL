@@ -173,12 +173,11 @@ pub fn latest(data: &Path, full: bool) -> io::Result<LogText> {
     let dir = data.join(DIR);
     let mut path = file_for(&dir, &today());
     if !path.exists() {
-        let mut days: Vec<(String, PathBuf)> = fs::read_dir(&dir)?
+        if let Some((_, p)) = fs::read_dir(&dir)?
             .flatten()
             .filter_map(|e| Some((day_of(&e.path(), "log")?, e.path())))
-            .collect();
-        days.sort();
-        if let Some((_, p)) = days.pop() {
+            .max()
+        {
             path = p;
         }
     }
@@ -213,21 +212,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn latest_falls_back_to_the_newest_text_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(DIR);
+        fs::create_dir(&dir).unwrap();
+        fs::write(file_for(&dir, "2000-12-08"), "old\n").unwrap();
+        fs::write(dir.join("stashddl-2002-12-03.zip"), "not a log").unwrap();
+        fs::write(file_for(&dir, "2001-01-02"), "new\n").unwrap();
+        fs::write(dir.join("other.log"), "unrelated").unwrap();
+        assert_eq!(latest(tmp.path(), false).unwrap().text, "new\n");
+    }
+
+    #[test]
     fn old_days_are_zipped_and_today_kept() {
-        let dir = std::env::temp_dir().join(format!("stashddl-logs-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(file_for(&dir, "2026-12-08"), "old line\n").unwrap();
-        fs::write(file_for(&dir, "2026-12-10"), "today\n").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::write(file_for(dir, "2026-12-08"), "old line\n").unwrap();
+        fs::write(file_for(dir, "2026-12-10"), "today\n").unwrap();
         fs::write(dir.join("other.log"), "x").unwrap();
-        assert_eq!(compress_old(&dir, "2026-12-10").unwrap(), 1);
-        assert!(!file_for(&dir, "2026-12-08").exists());
-        assert!(file_for(&dir, "2026-12-10").exists());
+        assert_eq!(compress_old(dir, "2026-12-10").unwrap(), 1);
+        assert!(!file_for(dir, "2026-12-08").exists());
+        assert!(file_for(dir, "2026-12-10").exists());
         assert!(dir.join("other.log").exists());
         let mut zip = zip::ZipArchive::new(File::open(dir.join("stashddl-2026-12-08.zip")).unwrap()).unwrap();
         let mut s = String::new();
         zip.by_name("stashddl-2026-12-08.log").unwrap().read_to_string(&mut s).unwrap();
         assert_eq!(s, "old line\n");
-        let _ = fs::remove_dir_all(&dir);
     }
 }
