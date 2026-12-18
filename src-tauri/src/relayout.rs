@@ -752,6 +752,7 @@ mod tests {
             .iter()
             .map(|n| MediaFile {
                 url: format!("https://kemono.cr/data/{n}"),
+                preview_only: false,
                 alternates: vec![],
                 name: n.to_string(),
                 kind: MediaKind::Image,

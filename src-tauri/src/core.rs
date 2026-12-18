@@ -1883,6 +1883,26 @@ impl Core {
         Ok((self.post_cache_bytes()?.0, gone.len()))
     }
 
+    /// Upgrade old indexes that counted an explicitly marked preview as full.
+    /// Never delete a file or alter the original hash.
+    fn note_preview_downloads(&self, post: &Post) -> Result<()> {
+        let conn = self.db.conn()?;
+        let mut lib = conn.prepare_cached(
+            "UPDATE library_files SET quality = 'preview' WHERE site = ?1 AND service = ?2
+               AND creator_id = ?3 AND post_id = ?4 AND url = ?5 AND quality IS NULL",
+        )?;
+        let mut queue = conn.prepare_cached(
+            "UPDATE downloads SET quality = 'preview' WHERE site = ?1 AND service = ?2
+               AND creator_id = ?3 AND post_id = ?4 AND url = ?5 AND quality IS NULL AND status = 'done'",
+        )?;
+        for f in post.files.iter().filter(|f| post.is_preview_attachment(f)) {
+            let key = params![post.site.as_str(), post.service, post.creator_id, post.id, f.url];
+            lib.execute(key)?;
+            queue.execute(key)?;
+        }
+        Ok(())
+    }
+
     /// What every copy of a post gets before it's shown: the creator's name,
     /// links' files, passwords, and the rules' skips and versions.
     async fn finish_post(&self, mut p: Post) -> Result<Post> {
@@ -1902,6 +1922,9 @@ impl Core {
         self.add_post_extras(&mut p).await;
         if let Some(v) = self.preview_of(site, service, creator_id, post_id) {
             p.preview = Some(v);
+        }
+        if p.preview.is_some() || p.files.iter().any(|f| f.preview_only) {
+            self.note_preview_downloads(&p)?;
         }
         p.skipped = self.skip_list(&p);
         p.versions = self.file_rules_of(&p).pairs;
@@ -3644,11 +3667,10 @@ impl Core {
         // Only original-quality files count; a lower-quality stand-in means
         // the original should still be tried.
         local.iter().filter(|l| l.quality.is_none()).any(|l| {
-            l.url == f.url
-                || key(&l.url) == key(&f.url)
-                || (f.sha256.is_some()
-                    && l.sha256.as_deref().map(str::to_ascii_lowercase)
-                        == f.sha256.as_deref().map(str::to_ascii_lowercase))
+            if let (Some(expected), Some(saved)) = (f.sha256.as_deref(), l.sha256.as_deref()) {
+                return expected.eq_ignore_ascii_case(saved);
+            }
+            l.url == f.url || key(&l.url) == key(&f.url)
         })
     }
 
@@ -3802,6 +3824,7 @@ impl Core {
             .enumerate()
             .filter(|(_, f)| {
                 only.is_none_or(|o| o.contains(&f.url))
+                    && !post.is_preview_attachment(f)
                     && !skip.iter().any(|x| x.url == f.url)
                     && !f.sha256.as_ref().is_some_and(|h| elsewhere.contains(h))
                     && !Self::file_in_library(&local, f)
@@ -3846,12 +3869,23 @@ impl Core {
         Ok(found.len())
     }
 
-    fn enqueue_post_files(
+    pub(crate) fn enqueue_post_files(
         &self,
         post: &Post,
         creator_name: &str,
         priority: i64,
         only: Option<&[String]>,
+    ) -> Result<usize> {
+        self.enqueue_post_mode(post, creator_name, priority, only, false)
+    }
+
+    pub(crate) fn enqueue_post_mode(
+        &self,
+        post: &Post,
+        creator_name: &str,
+        priority: i64,
+        only: Option<&[String]>,
+        defer_previews: bool,
     ) -> Result<usize> {
         let mut s = self.settings();
         s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
@@ -3870,6 +3904,11 @@ impl Core {
             &listed
         };
         let skip = self.skip_list(post);
+        // Preview metadata already loaded for this source must override old
+        // "full" bookkeeping, without deleting or inspecting the file.
+        if post.files.iter().any(|f| post.is_preview_attachment(f)) {
+            self.note_preview_downloads(post)?;
+        }
         // Tagged now, from what's stored (a few ms), so the tags are there
         // when its files are.
         let _ = self.auto_tags(post);
@@ -3934,15 +3973,16 @@ impl Core {
             let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO downloads
                    (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, sha256, total_bytes,
-                    status, priority, created_at, updated_at, fallbacks, md5, uploaded)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15, ?16, ?17)",
+                     status, priority, created_at, updated_at, fallbacks, md5, uploaded, quality, preserve_existing)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15, ?16, ?17, ?18, ?19)",
             )?;
             // An existing entry for this file: retry it unless it's running
             // or waiting. A "done" one isn't in the library (else it was
             // skipped above): the download finds it if it's in the folder.
             let mut requeue = tx.prepare_cached(
                 "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0, error = NULL,
-                   priority = MAX(priority, ?2), updated_at = ?3
+                   priority = MAX(priority, ?2), updated_at = ?3,
+                   sha256 = COALESCE(?4, sha256), md5 = CASE WHEN ?4 IS NOT NULL THEN ?5 ELSE COALESCE(?5, md5) END
                  WHERE dest = ?1 AND status IN ('failed', 'paused', 'done')",
             )?;
             let mut old_external = tx.prepare_cached(
@@ -3955,9 +3995,25 @@ impl Core {
                     md5 = ?6, uploaded = ?7, fallbacks = ?8, done_bytes = 0
                  WHERE dest = ?1",
             )?;
+            let mut exact = tx.prepare_cached(
+                "SELECT dest FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+                   AND post_id = ?4 AND url = ?5 AND quality IS ?6 AND revision IS NULL
+                   AND (sha256 IS NULL OR ?7 IS NULL OR sha256 = ?7 COLLATE NOCASE)
+                 ORDER BY id DESC LIMIT 1",
+            )?;
+            let mut conflicting = tx.prepare_cached(
+                "SELECT 1 FROM downloads WHERE dest = ?1
+                 AND (site != ?2 OR service != ?3 OR creator_id != ?4 OR post_id != ?5
+                    OR (sha256 IS NOT NULL AND ?6 IS NOT NULL AND sha256 != ?6 COLLATE NOCASE))",
+            )?;
+            let mut full_twin = tx.prepare_cached(
+                "SELECT 1 FROM library_files WHERE service = ?1 AND post_id = ?2 AND missing_at IS NULL
+                   AND quality IS NULL AND revision IS NULL AND lower(trim(name)) = lower(trim(?3)) LIMIT 1",
+            )?;
             let count = post.files.len();
             for (idx, f) in post.files.iter().enumerate() {
-                if only.is_some_and(|o| !o.contains(&f.url)) {
+                let preview = post.is_preview_attachment(f);
+                if (defer_previews && preview) || only.is_some_and(|o| !o.contains(&f.url)) {
                     continue;
                 }
                 if skip.iter().any(|x| x.url == f.url) {
@@ -3966,10 +4022,32 @@ impl Core {
                 if on_other_site(f) {
                     continue; // the same post's file, from another site
                 }
-                if Self::file_in_library(&local, f) {
-                    continue; // already downloaded (possibly under an older folder layout)
+                if Self::file_in_library(&local, f)
+                    || (preview && (full_twin.exists(params![post.service, post.id, f.name])?
+                        || local.iter().any(|l| l.quality.as_deref() == Some("preview")
+                            && (l.url == f.url || f.sha256.as_deref().zip(l.sha256.as_deref())
+                                .is_some_and(|(a,b)| a.eq_ignore_ascii_case(b))))))
+                {
+                    continue;
                 }
-                let dest = pp.post_dir.join(paths::file_name(&s, post, f, idx, count));
+                let quality = preview.then_some("preview");
+                let mut dest = pp.post_dir.join(paths::file_name(&s, post, f, idx, count));
+                if preview {
+                    dest = crate::download::lowq_path(&dest, "preview");
+                }
+                let mut preserve = preview;
+                let exact_dest: Option<String> = exact.query_row(
+                    params![post.site.as_str(), post.service, post.creator_id, post.id, f.url, quality, f.sha256],
+                    |r| r.get(0),
+                ).optional()?;
+                if let Some(existing) = exact_dest {
+                    dest = std::path::PathBuf::from(existing);
+                } else if conflicting.exists(params![dest.to_string_lossy(), post.site.as_str(),
+                    post.service, post.creator_id, post.id, f.sha256])?
+                {
+                    dest = crate::download::verified_sibling(&tx, &dest)?;
+                    preserve = true;
+                }
                 let dest_s = dest.to_string_lossy().into_owned();
                 // A file in the folder that `take_in_from_disk` didn't
                 // recognise is still found by the download itself, which
@@ -3989,10 +4067,12 @@ impl Core {
                     "queued",
                     priority,
                     now(),
-                    (!f.alternates.is_empty())
+                    (!preview && !f.alternates.is_empty())
                         .then(|| serde_json::to_string(&f.alternates).unwrap_or_default()),
                     f.md5,
                     f.uploaded,
+                    quality,
+                    preserve,
                 ])?;
                 if inserted > 0 {
                     added += 1;
@@ -4016,7 +4096,7 @@ impl Core {
                             ])?;
                         }
                     }
-                    added += requeue.execute(params![dest_s, priority, now()])?;
+                    added += requeue.execute(params![dest_s, priority, now(), f.sha256, f.md5])?;
                 }
             }
         }
@@ -4191,7 +4271,7 @@ impl Core {
         let key = params![post.id, post.service, post.site.as_str()];
         let mut st = conn.prepare_cached(
             "SELECT sha256, url FROM library_files
-             WHERE post_id = ?1 AND service = ?2 AND site != ?3 AND missing_at IS NULL",
+             WHERE post_id = ?1 AND service = ?2 AND site != ?3 AND missing_at IS NULL AND quality IS NOT 'preview'",
         )?;
         let rows = st.query_map(key, |r| {
             Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
@@ -4203,7 +4283,7 @@ impl Core {
         }
         let mut st = conn.prepare_cached(
             "SELECT sha256, url FROM downloads
-             WHERE post_id = ?1 AND service = ?2 AND site != ?3 AND status IN ('queued', 'active', 'paused')",
+             WHERE post_id = ?1 AND service = ?2 AND site != ?3 AND quality IS NOT 'preview' AND status IN ('queued', 'active', 'paused')",
         )?;
         let rows = st.query_map(key, |r| {
             Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
@@ -4937,7 +5017,8 @@ impl Core {
         // name can't tell them apart.
         let mut st = conn.prepare(
             "SELECT id, site, dest, sha256 FROM library_files
-             WHERE service = ?1 AND post_id = ?2 AND lower(trim(name)) = lower(trim(?3)) AND missing_at IS NULL",
+             WHERE service = ?1 AND post_id = ?2 AND lower(trim(name)) = lower(trim(?3))
+               AND missing_at IS NULL AND quality IS NULL",
         )?;
         let same: Vec<(i64, String, String, Option<String>)> = st
             .query_map(params![service, post_id, name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -7684,6 +7765,7 @@ mod favorites_tests {
         let core = Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(&tmp));
         let file = |sha: &str| MediaFile {
             url: format!("https://x/{sha}.jpg"),
+            preview_only: false,
             alternates: vec![],
             name: "a.jpg".into(),
             kind: MediaKind::Image,
@@ -7906,6 +7988,7 @@ mod favorites_tests {
         let file = |url: &str, name: &str| MediaFile {
             kind: MediaKind::Video,
             url: url.into(),
+            preview_only: false,
             alternates: vec![],
             name: name.into(),
             thumb_url: None,
@@ -7953,6 +8036,7 @@ mod favorites_tests {
         let file = |h: &str, name: &str| MediaFile {
             kind: MediaKind::Image,
             url: format!("https://kemono.cr/data/{}/{}/{h}.png", &h[..2], &h[2..4]),
+            preview_only: false,
             alternates: vec![],
             name: name.into(),
             thumb_url: None,
@@ -8073,6 +8157,7 @@ mod favorites_tests {
         let file = |url: &str, name: &str| MediaFile {
             kind: MediaKind::Video,
             url: url.into(),
+            preview_only: false,
             alternates: vec![],
             name: name.into(),
             thumb_url: None,
@@ -8463,6 +8548,7 @@ pub(crate) fn merge_external_files(p: &mut Post, found: Vec<crate::external::Ext
         p.files.push(MediaFile {
             kind: MediaKind::from_name(&f.name),
             url: f.url,
+            preview_only: false,
             alternates: vec![],
             name: f.name,
             thumb_url: None,

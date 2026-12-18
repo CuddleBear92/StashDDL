@@ -458,9 +458,13 @@ export function PostPage() {
     // them by hash, else by name and size.
     const byNameSize = new Map(full.filter((l) => l.size).map((l) => [`${l.name.toLowerCase()}|${l.size}`, l]));
     for (const f of post.data?.files ?? []) {
-      if (m.has(f.url)) continue;
       const h = f.sha256?.toLowerCase();
-      const hit = (h && byHash.get(h)) || (f.size ? byNameSize.get(`${f.name.toLowerCase()}|${f.size}`) : undefined);
+      const direct = m.get(f.url);
+      if (direct && (!h || !direct.sha256 || direct.sha256.toLowerCase() === h)) continue;
+      m.delete(f.url);
+      // Once a source gives a SHA-256, a same-name file on another
+      // mirror must match it, even if its byte count happens to match.
+      const hit = h ? byHash.get(h) : f.size ? byNameSize.get(`${f.name.toLowerCase()}|${f.size}`) : undefined;
       if (hit) m.set(f.url, hit);
     }
     // Another version of a file (file rules' twins) downloaded because the
@@ -482,6 +486,12 @@ export function PostPage() {
     () => groupFiles(p?.files ?? [], localByUrl, skipped, twins),
     [p?.files, localByUrl, skipped, twins],
   );
+  // The grid's aggregate state can come from another mirror of the post.
+  // On one source's page, don't let that block a missing known original.
+  const needsOriginal = !merged && st?.state === "complete" && local.isSuccess && grouped.wanted.some(
+    (g) => (!g.local || !!g.local.quality) && g.sources.some((f) => f.sha256 && !skipped.has(f.url)),
+  );
+  const downloaded = st?.state === "complete" && !needsOriginal;
   // Versions of a file (file rules' twin and pair lines): one tile each,
   // the kept version showing, unless shown apart.
   const [versionsTogether, setVersionsTogether] = usePersistent("postVersionsTogether", true);
@@ -1032,7 +1042,9 @@ export function PostPage() {
               {st && (
                 <>
                   {" "}·{" "}
-                  {st.state === "complete" ? (
+                  {needsOriginal ? (
+                    <span className="warn-text">originals from this source aren't saved</span>
+                  ) : st.state === "complete" ? (
                     <span className="ok">all files downloaded{st.via && showVia ? ` from ${SITE_LABELS[st.via]}` : ""}</span>
                   ) : st.state === "lowq" ? (
                     <span className="warn-text">
@@ -1071,13 +1083,13 @@ export function PostPage() {
             )}
             <div className="row gap wrap">
               <button
-                className={`btn ${st?.state === "complete" ? "" : "primary"}`}
+                className={`btn ${downloaded ? "" : "primary"}`}
                 onClick={() => dl.mutate()}
-                disabled={dl.isPending || !p.files.length || st?.state === "complete"}
+                disabled={dl.isPending || !p.files.length || downloaded}
               >
-                {st?.state === "complete"
+                {downloaded
                   ? "✓ Downloaded"
-                  : st?.state === "lowq"
+                  : needsOriginal || st?.state === "lowq"
                     ? "⤓ Try the original quality again"
                     : st?.state === "partial"
                     ? `⤓ Download the ${st.total - st.done} missing file${st.total - st.done === 1 ? "" : "s"}`
@@ -1186,12 +1198,13 @@ export function PostPage() {
             </div>
           </header>
 
-          {p.preview && (
-            <div className="preview-only-bar small" title="StashDDL keeps a list of these under Settings → Sites & network">
-              <b>Previews only.</b>{" "}
-              {p.preview.sameAs
-                ? `These are the same low-resolution preview files ${SITE_LABELS[p.preview.sameAs]} marks as previews only: the full-size files are missing here too.`
-                : `${SITE_LABELS[p.site]} has only low-resolution previews of these files${p.preview.state ? ` (${p.preview.state})` : ""}, so they may not download. StashDDL reads the post again daily and notes when the full files arrive.`}
+          {(p.preview || p.files.some((f) => f.previewOnly)) && (
+            <div className="preview-only-bar small">
+              <b>{p.preview ? "Previews only." : "Includes preview attachments."}</b>{" "}
+              {p.preview?.sameAs
+                ? `These match the previews on ${SITE_LABELS[p.preview.sameAs]}.`
+                : "The source marks these attachments as previews."}{" "}
+              Full attachments and supported linked files are tried first. Previews do not count as originals.
             </div>
           )}
 

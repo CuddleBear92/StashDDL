@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS downloads (
 );
 CREATE INDEX IF NOT EXISTS downloads_queue ON downloads (status, priority DESC, id);
 CREATE INDEX IF NOT EXISTS downloads_post ON downloads (site, service, creator_id, post_id);
+CREATE INDEX IF NOT EXISTS downloads_platform_post ON downloads (service, post_id, status);
 
 -- Raw API response cache (stale-while-offline).
 CREATE TABLE IF NOT EXISTS http_cache (

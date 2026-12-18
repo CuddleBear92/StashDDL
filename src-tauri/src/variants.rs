@@ -148,6 +148,7 @@ mod tests {
 
     fn file(name: &str, url: &str) -> MediaFile {
         MediaFile {
+            preview_only: false,
             url: url.into(),
             alternates: vec![],
             name: name.into(),

@@ -46,9 +46,11 @@ mod api {
     #[ignore]
     async fn catboxcloud_pack() {
         let http = http();
-        let link = "https://mantisx.catbox.cloud/view?aid=z1yjqz5xrf0t";
-        assert!(crate::external::list(&http, link, &[]).await.is_err());
-        let files = crate::external::list(&http, link, &["wrong".into(), "AlmostInTime".into()])
+        let link = std::env::var("STASHDDL_TEST_CATBOX_LINK").expect("set STASHDDL_TEST_CATBOX_LINK");
+        let password = std::env::var("STASHDDL_TEST_CATBOX_PASSWORD")
+            .expect("set STASHDDL_TEST_CATBOX_PASSWORD");
+        assert!(crate::external::list(&http, &link, &[]).await.is_err());
+        let files = crate::external::list(&http, &link, &["wrong".into(), password])
             .await
             .unwrap();
         println!("{files:?}");
@@ -1213,6 +1215,7 @@ mod crosssite {
             .unwrap();
         post.files = vec![MediaFile {
             url: format!("http://127.0.0.1:9/data/7a/b0/{sha}.jpg"),
+            preview_only: false,
             alternates: vec![],
             name: "photo.jpg".into(),
             kind: MediaKind::Image,

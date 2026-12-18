@@ -2213,6 +2213,7 @@ mod tests {
             files: vec![MediaFile {
                 kind: MediaKind::Video,
                 url: format!("https://example.com/{id}.mp4"),
+                preview_only: false,
                 alternates: vec![],
                 name: format!("{id}.mp4"),
                 thumb_url: None,

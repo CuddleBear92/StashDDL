@@ -208,6 +208,7 @@ fn parse_file(http: &Http, site: SiteId, f: &Value) -> Option<MediaFile> {
         let url = s(f, "temp_url").or_else(|| s(f, "temp_download_url"))?;
         let name = s(f, "name").unwrap_or_else(|| "file".into());
         return Some(MediaFile {
+            preview_only: false,
             alternates: vec![],
             kind: MediaKind::from_name(&name),
             url,
@@ -235,6 +236,7 @@ fn parse_file(http: &Http, site: SiteId, f: &Value) -> Option<MediaFile> {
         .map(|sv| sv.trim_end_matches('/').to_string())
         .unwrap_or_else(|| http.base(site));
     Some(MediaFile {
+        preview_only: false,
         alternates: vec![],
         url: format!("{}/data{}?f={}", server, path, enc(&name)),
         name,

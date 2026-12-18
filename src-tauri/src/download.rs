@@ -417,6 +417,10 @@ fn claim_next(
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT d.id, d.url, d.site, d.service, d.creator_id, d.post_id, d.sha256, d.name, d.md5 FROM downloads d
              WHERE d.status = 'queued' AND d.next_attempt_at <= ?1{cond}{exclude_paused}
+               AND (d.quality IS NOT 'preview' OR NOT EXISTS (
+                    SELECT 1 FROM downloads p WHERE p.service = d.service AND p.post_id = d.post_id
+                      AND p.quality IS NOT 'preview' AND p.revision IS NULL
+                      AND p.status IN ('queued', 'active', 'paused')))
                -- The same file (another booru's post) being fetched now: wait
                -- for it, then link to it instead of fetching it again.
                AND NOT (d.md5 IS NOT NULL AND EXISTS (SELECT 1 FROM downloads r
@@ -614,6 +618,20 @@ fn other_booru_copy(
         .min_by_key(|(k, _)| running(k))
 }
 
+fn discard_replaced_previews(core: &Core, job: &Job) -> Result<()> {
+    // A full-quality same-name attachment is now available. Drop only the
+    // queued tickets for confirmed previews, never a preview's actual file.
+    let conn = core.db.conn()?;
+    conn.execute(
+        "DELETE FROM downloads AS p WHERE p.post_id = ?1 AND p.service = ?2
+           AND p.quality = 'preview' AND p.status = 'queued'
+           AND EXISTS (SELECT 1 FROM downloads d WHERE d.id = ?3 AND d.quality IS NULL
+                         AND d.revision IS NULL AND lower(trim(d.name)) = lower(trim(p.name)))",
+        params![job.post_id, job.service, job.id],
+    )?;
+    Ok(())
+}
+
 fn emit_status(core: &Core, id: i64) {
     let _ = core.app.emit("download-status", id);
 }
@@ -648,6 +666,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 }
             }
             core.record_in_library(job.id)?;
+            discard_replaced_previews(core, job)?;
         }
         // Paused or removed by the user: the command already set the status.
         Err(_) if cancelled => {
@@ -667,6 +686,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 job.name
             );
             core.record_in_library(job.id)?;
+            discard_replaced_previews(core, job)?;
         }
         // Deleted in Hydrus: never downloaded again, like a file deleted
         // here (the post page can allow it again).
@@ -730,6 +750,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 job.id
             );
             core.record_duplicate(job.id, &existing)?;
+            discard_replaced_previews(core, job)?;
         }
         Err(Error::NetworkPaused) => {
             record_partial(&conn, job);
@@ -2218,7 +2239,7 @@ pub(crate) fn verify_existing(path: &Path, sha: Option<&str>, md5: Option<&str>)
     })
 }
 
-fn verified_sibling(conn: &rusqlite::Connection, path: &Path) -> Result<PathBuf> {
+pub(crate) fn verified_sibling(conn: &rusqlite::Connection, path: &Path) -> Result<PathBuf> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let mut taken = conn.prepare_cached(
@@ -3029,6 +3050,7 @@ mod flaky_server_tests {
             added: 0,
             edited: None,
             files: vec![MediaFile {
+                preview_only: false,
                 alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
                 name: "file.bin".into(),
@@ -3116,6 +3138,7 @@ mod flaky_server_tests {
             added: 0,
             edited: None,
             files: vec![MediaFile {
+                preview_only: false,
                 alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
                 name: "file.bin".into(),
@@ -3213,6 +3236,7 @@ mod flaky_server_tests {
             added: 0,
             edited: None,
             files: vec![MediaFile {
+                preview_only: false,
                 alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
                 name: "file.bin".into(),
@@ -3341,6 +3365,7 @@ mod library_tests {
             files: files
                 .iter()
                 .map(|f| MediaFile {
+                    preview_only: false,
                     alternates: vec![],
                     url: format!("http://127.0.0.1:{port}/{f}"),
                     name: format!("{f}.bin"),
@@ -4212,6 +4237,7 @@ mod fallback_tests {
             added: 0,
             edited: None,
             files: vec![MediaFile {
+                preview_only: false,
                 alternates: vec![Alternate {
                     url: format!("http://127.0.0.1:{port}/720p.mp4"),
                     label: "720p".into(),

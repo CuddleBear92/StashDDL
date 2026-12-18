@@ -232,6 +232,9 @@ impl MediaKind {
 #[serde(rename_all = "camelCase")]
 pub struct MediaFile {
     pub url: String,
+    /// The source explicitly identified these bytes as a preview.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview_only: bool,
     /// Lower-quality versions to fall back to if the original can't be
     /// downloaded, best first (cum.st video variants).
     #[serde(default)]
@@ -345,6 +348,13 @@ pub struct PreviewOnly {
 }
 
 impl Post {
+    /// A source-level preview marker applies to hosted attachments, not
+    /// separately linked files (e.g. a MEGA archive with the originals).
+    pub(crate) fn is_preview_attachment(&self, file: &MediaFile) -> bool {
+        file.preview_only || (self.preview.is_some()
+            && crate::external::detect(&file.url).is_none())
+    }
+
     /// The best date StashDDL has for the post, used for sorting: the
     /// source service's publish date; failing that (some mirrors have only
     /// their own date, some old posts none), the earliest date a mirror or

@@ -43,6 +43,8 @@ export interface Creator {
 
 export interface MediaFile {
   url: string;
+  /** The source identified this attachment as a preview. */
+  previewOnly?: boolean;
   name: string;
   kind: MediaKind;
   thumbUrl: string | null;

@@ -203,6 +203,7 @@ mod tests {
         let mut post = crate::paths::tests::post();
         post.id = "778".into();
         post.files = vec![MediaFile {
+            preview_only: false,
             alternates: vec![],
             url: "https://example.test/original.png".into(),
             name: "original.png".into(),
@@ -241,6 +242,7 @@ mod tests {
         post.id = "777".into();
         let f = |name: &str, url: &str, size: Option<i64>| {
             MediaFile {
+                preview_only: false,
                 alternates: vec![],
                 url: url.into(),
                 name: name.into(),
