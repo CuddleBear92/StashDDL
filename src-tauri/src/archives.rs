@@ -589,6 +589,11 @@ mod tests {
         assert_eq!(l.archives.len(), 1);
         let a = &l.archives[0];
         assert_eq!((a.archive_id, a.members, a.matched), (4, 3, 2));
+
+        // Legacy cross-links can be indexed from a sibling folder, but
+        // the viewer serves members only after the extraction is recorded.
+        assert!(super::extracted_details(&core, a.archive_id, "sub/b.png").is_err());
+        assert!(!core.after_extract(a.archive_id, &pack.to_string_lossy(), false).unwrap());
         let member = super::extracted_details(&core, 4, "sub/b.png").unwrap();
         assert_eq!(member.size, 7);
         assert_eq!(member.matching_files, Some(1));
