@@ -2075,7 +2075,14 @@ export const api = {
   setPortable: (portable: boolean) => invoke<void>("set_portable", { portable }),
   libraryThumbnailMigration: (choice: boolean | null = null) =>
     invoke<{ offer: boolean; converted: number; kept: number }>("library_thumbnail_migration", { choice }),
-  cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string; postBytes: number; postKeptBytes: number }>("cache_info"),
+  cacheInfo: () =>
+    invoke<{
+      thumbBytes: number;
+      thumbsDir: string;
+      libraryThumbs: Omit<DiskUsage, "libraryFiles">;
+      postBytes: number;
+      postKeptBytes: number;
+    }>("cache_info"),
   /** How full the drive of the download folder (or of `path`) is. */
   diskUsage: (path?: string) => invoke<DiskUsage>("disk_usage", { path: path ?? null }),
   /** Use another download folder, moving the downloads there first when `moveFiles`. */

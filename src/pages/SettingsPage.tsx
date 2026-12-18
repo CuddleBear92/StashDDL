@@ -824,6 +824,22 @@ export function SettingsPage() {
             </section>
 
             <section className="card">
+              <h2>Library thumbnails</h2>
+              <p className="muted small">Saved previews are separate from the browsing thumbnail cache and its limit.</p>
+              {cache.isLoading && <p className="muted small">Calculating thumbnail usage…</p>}
+              {cache.isError && <p className="muted small">Could not calculate thumbnail usage.</p>}
+              {cache.data && (
+                <>
+                  <DriveUsage d={cache.data.libraryThumbs} label="Library thumbnails" />
+                  <span className="muted small">
+                    Stored thumbnail size: {formatBytes(cache.data.libraryThumbs.libraryBytes)} in{" "}
+                    <code>{cache.data.libraryThumbs.root}</code>
+                  </span>
+                </>
+              )}
+            </section>
+
+            <section className="card">
               <h2>Cache</h2>
               {cache.isLoading && <p className="muted small">Calculating cache usage…</p>}
               {cache.isError && <p className="muted small">Could not calculate cache usage: {String(cache.error)}</p>}
@@ -840,7 +856,7 @@ export function SettingsPage() {
                     ]}
                   />
                   <span className="muted small">
-                    Thumbnails: {formatBytes(cache.data.thumbBytes)} of {formatBytes(s.thumbCacheMb * 1024 * 1024)} (
+                    Browsing thumbnails: {formatBytes(cache.data.thumbBytes)} of {formatBytes(s.thumbCacheMb * 1024 * 1024)} (
                     {Math.round((cache.data.thumbBytes / (s.thumbCacheMb * 1024 * 1024)) * 100)}% of the limit) in{" "}
                     <code>{cache.data.thumbsDir}</code>
                   </span>
@@ -1064,13 +1080,19 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
   );
 }
 
-/** The download folder's drive: StashDDL's files, everything else, free. */
-function DriveUsage({ d }: { d: DiskUsage }) {
+/** The folder's drive: StashDDL's files, everything else, free. */
+function DriveUsage({
+  d,
+  label = "StashDDL downloads",
+}: {
+  d: Omit<DiskUsage, "libraryFiles"> & { libraryFiles?: number };
+  label?: string;
+}) {
   if (d.total == null || d.free == null) {
     return (
       <span className="muted small">
-        {d.libraryFiles.toLocaleString()} downloaded files ({formatBytes(d.libraryBytes)}). The drive's free space
-        couldn't be read.
+        {d.libraryFiles != null && `${d.libraryFiles.toLocaleString()} downloaded files (${formatBytes(d.libraryBytes)}). `}
+        The drive's free space couldn't be read.
       </span>
     );
   }
@@ -1078,7 +1100,7 @@ function DriveUsage({ d }: { d: DiskUsage }) {
   const other = Math.max(0, used - d.libraryBytes);
   const low = d.free < d.total * 0.05;
   const parts = [
-    { label: "StashDDL downloads", bytes: Math.min(d.libraryBytes, used), tone: "accent" as const },
+    { label, bytes: Math.min(d.libraryBytes, used), tone: "accent" as const },
     { label: "Other files", bytes: other, tone: "other" as const },
     { label: "Free", bytes: d.free, tone: low ? ("warn" as const) : ("free" as const) },
   ];
@@ -1090,7 +1112,7 @@ function DriveUsage({ d }: { d: DiskUsage }) {
           <span key={p.label}>
             <span className={`usage-dot tone-${p.tone}`} />
             {p.label}: {formatBytes(p.bytes)}
-            {p.label === "StashDDL downloads" ? ` (${d.libraryFiles.toLocaleString()} files)` : ""}
+            {p.label === label && d.libraryFiles != null ? ` (${d.libraryFiles.toLocaleString()} files)` : ""}
           </span>
         ))}
         <span className="muted">of {formatBytes(d.total)}</span>

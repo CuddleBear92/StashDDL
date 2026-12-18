@@ -1361,10 +1361,20 @@ pub async fn set_site_favorite(
 pub struct CacheInfo {
     thumb_bytes: u64,
     thumbs_dir: String,
+    library_thumbs: LibraryThumbUsage,
     /// Stored post data, and the part of it kept regardless of the limit
     /// (downloaded posts).
     post_bytes: u64,
     post_kept_bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryThumbUsage {
+    root: String,
+    library_bytes: u64,
+    total: Option<u64>,
+    free: Option<u64>,
 }
 
 #[tauri::command]
@@ -1372,7 +1382,15 @@ pub async fn cache_info(core: S<'_>) -> Result<CacheInfo> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let posts = core.post_cache_bytes()?;
+        let library_thumbs = crate::media::library_thumbs_dir(&core);
+        let (total, free) = crate::relocate::drive_space(&library_thumbs);
         Ok(CacheInfo {
+            library_thumbs: LibraryThumbUsage {
+                root: library_thumbs.to_string_lossy().into_owned(),
+                library_bytes: thumbs::size_bytes(&library_thumbs),
+                total,
+                free,
+            },
             thumb_bytes: thumbs::size_bytes(&core.thumbs_dir),
             thumbs_dir: core.thumbs_dir.to_string_lossy().into_owned(),
             post_bytes: posts.0,
