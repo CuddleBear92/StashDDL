@@ -42,7 +42,7 @@ export function TagInput({
   const list: TagSuggestion[] = enabled && asked === word ? tags.data ?? [] : [];
   useEffect(() => setPick(0), [asked]);
   const choose = (t: TagSuggestion) => {
-    onChange(value.slice(0, value.length - word.length) + t.name + " ");
+    onChange(value.slice(0, value.length - word.length) + t.name);
     setOpen(false);
   };
   return (
