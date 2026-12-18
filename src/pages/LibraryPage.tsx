@@ -1,3 +1,4 @@
+import { useDebounced } from "../lib/useDebounced";
 import { useEffect, useState } from "react";
 import { RevealHeader } from "../components/RevealHeader";
 import { useUrlState } from "../lib/urlState";
@@ -26,15 +27,6 @@ function loadLibraryPosts(query: LibraryQuery, offset: number, signal: AbortSign
   });
   libraryRead = next.catch(() => undefined);
   return next;
-}
-
-function useDebounced<T>(v: T, ms = 250): T {
-  const [d, setD] = useState(v);
-  useEffect(() => {
-    const t = setTimeout(() => setD(v), ms);
-    return () => clearTimeout(t);
-  }, [v, ms]);
-  return d;
 }
 
 /** Everything downloaded, followed or not. */

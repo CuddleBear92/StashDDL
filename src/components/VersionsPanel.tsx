@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { useDebounced } from "../lib/useDebounced";
+import { memo, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type SiteId, type VersionPost, type VersionRule, type VersionSuggestion } from "../lib/api";
@@ -16,15 +17,6 @@ const WINDOWS: [number, string][] = [
   [168, "1 week"],
   [720, "30 days"],
 ];
-
-function useDebounced<T>(value: T, ms: number): T {
-  const [v, setV] = useState(value);
-  useEffect(() => {
-    const t = window.setTimeout(() => setV(value), ms);
-    return () => window.clearTimeout(t);
-  }, [value, ms]);
-  return v;
-}
 
 /** "HD › SD › plain title"; markers of one tier joined with " = ". */
 export function ruleText(rule: VersionRule): string {
