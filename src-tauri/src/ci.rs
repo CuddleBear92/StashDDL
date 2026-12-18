@@ -158,11 +158,11 @@ pub async fn status(http: &Http, current: &str, testing: bool) -> BuildStatus {
     let mut error = None;
     if !wait && !http.network.is_paused() {
         match fetch(http, etag.as_deref(), testing).await {
-            Ok(Fetched::Changed(v, etag)) => {
+            Ok(Fetched::Changed { runs, etag, low_quota_reset }) => {
                 let mut c = CACHE.lock().unwrap();
-                c.runs = parse_runs(&v, major_minor, testing);
+                c.runs = parse_runs(&runs, major_minor, testing);
                 c.etag = etag;
-                c.not_before = now + 55;
+                c.not_before = (now + 55).max(low_quota_reset.unwrap_or_default());
             }
             Ok(Fetched::Same) => CACHE.lock().unwrap().not_before = now + 55,
             Ok(Fetched::Limited(until)) => {
@@ -183,7 +183,11 @@ pub async fn status(http: &Http, current: &str, testing: bool) -> BuildStatus {
 }
 
 enum Fetched {
-    Changed(Value, Option<String>),
+    Changed {
+        runs: Value,
+        etag: Option<String>,
+        low_quota_reset: Option<i64>,
+    },
     Same,
     /// Rate-limited until this time (unix seconds).
     Limited(i64),
@@ -226,14 +230,12 @@ async fn fetch(http: &Http, etag: Option<&str>, testing: bool) -> Result<Fetched
     let low = header("x-ratelimit-remaining")
         .and_then(|s| s.parse::<i64>().ok())
         .is_some_and(|n| n < 5);
-    let reset = header("x-ratelimit-reset").and_then(|s| s.parse::<i64>().ok());
-    let v: Value = resp.json().await?;
-    if low {
-        if let Some(r) = reset {
-            CACHE.lock().unwrap().not_before = r;
-        }
-    }
-    Ok(Fetched::Changed(v, etag))
+    let low_quota_reset = if low {
+        header("x-ratelimit-reset").and_then(|s| s.parse::<i64>().ok())
+    } else {
+        None
+    };
+    Ok(Fetched::Changed { runs: resp.json().await?, etag, low_quota_reset })
 }
 
 #[cfg(test)]
