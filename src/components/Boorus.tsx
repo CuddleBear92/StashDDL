@@ -1522,6 +1522,10 @@ export function BooruPostGrid({
     return {
       src: p.libraryId != null ? localSrc(p.libraryId) : p.fileUrl ? relayed(p.fileUrl) : booruFileSrc(p.booru, p.id),
       localId: p.libraryId ?? undefined,
+      neverDownload: p.downloaded || p.blocked || p.tagBlocked ? undefined : async () => {
+        await api.setBooruBlocked(p.booru, p.id, true);
+        patch(p, { blocked: true, queued: false });
+      },
       booruFile: fetchedApart(p) && (!p.fileType || p.libraryId != null) ? { booru: p.booru, id: p.id } : undefined,
       name: file || `${label(p.booru)} ${p.id}`,
       link: { label: `${label(p.booru)} #${p.id}`, url: p.url },
@@ -1771,6 +1775,11 @@ export function BooruPostGrid({
           }}
           onIndex={setViewing}
           onClose={() => setViewing(null)}
+          onDeleted={(f, blacklisted) => {
+            const p = listed.find((row) => row.libraryId === f.localId);
+            if (p) patch(p, { downloaded: false, libraryId: null, blocked: !!blacklisted || p.blocked });
+            void posts.refetch();
+          }}
           onDownload={(i) => {
             const p = viewerPost(i);
             const fresh = p && (items.find((x) => same(x, p)) ?? p);

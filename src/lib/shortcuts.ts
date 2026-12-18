@@ -36,8 +36,9 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "viewer.fullscreen", group: "Media viewer", label: "Full screen", default: "F", input: "key" },
   { id: "viewer.details", group: "Media viewer", label: "File details", default: "I", input: "key" },
   { id: "viewer.version", group: "Media viewer", label: "Other version of the file", default: "V", input: "key" },
-  { id: "viewer.delete", group: "Media viewer", label: "Delete the file from disk", default: "Delete", input: "key" },
-  { id: "viewer.download", group: "Media viewer", label: "Download the file (booru posts)", default: "Enter", input: "key" },
+  { id: "viewer.delete", group: "Media viewer", label: "Delete and blacklist", default: "Delete", input: "key", hint: "For a file that isn't downloaded, just blacklist it" },
+  { id: "viewer.deleteLocal", group: "Media viewer", label: "Delete the saved copy only", default: "Ctrl+Delete", input: "key", hint: "Does not blacklist the file; it can be downloaded again" },
+  { id: "viewer.download", group: "Media viewer", label: "Download this file", default: "Enter", input: "key" },
   { id: "viewer.close", group: "Media viewer", label: "Close (leaves full screen first)", default: "Escape", input: "key" },
   { id: "viewer.close2", group: "Media viewer", label: "Close", default: "Backspace", input: "key" },
 ];

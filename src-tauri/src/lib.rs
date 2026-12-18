@@ -453,6 +453,7 @@ pub fn run() {
             commands::dismiss_version_suggestion,
             commands::undelete_file,
             commands::block_file,
+            commands::block_viewer_attachment,
             commands::unblock_file,
             commands::block_post,
             commands::unblock_post,

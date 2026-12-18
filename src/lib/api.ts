@@ -1852,7 +1852,8 @@ export const api = {
     invoke<{ username: string; password: string; failed: string | null } | null>("saved_login", { kind, target }),
   forgetSavedLogin: (kind: LoginKind, target: string) => invoke<void>("forget_saved_login", { kind, target }),
   logout: (siteId: SiteId) => invoke<void>("logout", { siteId }),
-  deleteLibraryFile: (id: number) => invoke<string>("delete_library_file", { id }),
+  deleteLibraryFile: (id: number, blacklist?: boolean) => invoke<string>("delete_library_file", { id, blacklist }),
+  blockViewerAttachment: (r: Ref, postId: string, url: string, merged: boolean) => invoke<void>("block_viewer_attachment", { ...r, postId, url, merged }),
   undeleteFile: (siteId: SiteId, service: string, creatorId: string, postId: string, url: string) =>
     invoke<void>("undelete_file", { siteId, service, creatorId, postId, url }),
   blockFile: (siteId: SiteId, service: string, creatorId: string, postId: string, url: string, name: string, sha256?: string | null) =>

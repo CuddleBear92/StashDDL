@@ -32,7 +32,7 @@ import { FileBlockMenu, type FileBlockMenuState } from "../components/FileBlockM
 import { refreshLibrary } from "../components/CreatorMenu";
 import { SourceIcon } from "../components/SourceIcon";
 import { PostSites } from "../components/CreatorSites";
-import { PostFileDetails } from "../components/FileDetails";
+import { fileDetailsKey, PostFileDetails } from "../components/FileDetails";
 import { PostBoorus } from "../components/Boorus";
 import { inTextField, isKey, showBinding, useShortcuts } from "../lib/shortcuts";
 
@@ -406,8 +406,24 @@ export function PostPage() {
     enabled: viewing != null,
   });
   const viewerRequest = useRef(false);
+  const detailsRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const invalidateDetails = () =>
+    qc.invalidateQueries({ queryKey: fileDetailsKey({ site, service, creatorId, postId }), exact: true });
+  const queueDetailsRefresh = () => {
+    // File details may read the download drive. Combine bursts of status events.
+    if (detailsRefreshTimer.current != null) return;
+    detailsRefreshTimer.current = setTimeout(() => {
+      detailsRefreshTimer.current = null;
+      void invalidateDetails();
+    }, 300);
+  };
+  useEffect(() => () => {
+    if (detailsRefreshTimer.current != null) clearTimeout(detailsRefreshTimer.current);
+    detailsRefreshTimer.current = null;
+  }, [site, service, creatorId, postId]);
   useTauriEvent("downloads-changed", () => {
     if (viewing != null) void viewerQueue.refetch();
+    queueDetailsRefresh();
   });
   // Pick up files as soon as their downloads finish.
   useTauriEvent("download-status", () => {
@@ -415,10 +431,12 @@ export function PostPage() {
     local.refetch();
     states.refetch();
     archiveLinks.refetch();
+    queueDetailsRefresh();
   });
   // After a file was deleted or allowed again: its file, the post's skip
   // list and download state all change.
   const refreshFiles = () => {
+    void invalidateDetails();
     local.refetch();
     states.refetch();
     archiveLinks.refetch();
@@ -1400,6 +1418,7 @@ export function PostPage() {
           onNextPost={olderId ? () => goPost(olderId, "older", true) : undefined}
           onDeleted={refreshFiles}
           onBlocked={refreshFiles}
+          blockMerged={merged}
           upcoming={upcoming}
           onDownload={(i) => void downloadViewerFile(i)}
           actions={(i) => {

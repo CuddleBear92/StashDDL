@@ -519,8 +519,19 @@ pub async fn dismiss_version_suggestion(
 }
 
 #[tauri::command]
-pub async fn delete_library_file(core: S<'_>, id: i64) -> Result<String> {
-    core.delete_library_file(id)
+pub async fn delete_library_file(core: S<'_>, id: i64, blacklist: Option<bool>) -> Result<String> {
+    blocking(core, move |core| match blacklist {
+        Some(false) => core.delete_library_copy(id),
+        Some(true) => core.delete_viewer_file(id),
+        None => core.delete_library_file(id),
+    }).await
+}
+
+#[tauri::command]
+pub async fn block_viewer_attachment(core: S<'_>, site_id: String, service: String, creator_id: String,
+    post_id: String, url: String, merged: bool) -> Result<()> {
+    let source = site(&site_id)?;
+    blocking(core, move |core| core.block_viewer_attachment(source, &service, &creator_id, &post_id, &url, merged)).await
 }
 
 #[tauri::command]

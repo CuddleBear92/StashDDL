@@ -5,6 +5,12 @@ import { api, type MediaFile, type SiteId } from "../lib/api";
 import { ask } from "../lib/ask";
 import { notify } from "./Toasts";
 
+export const confirmNeverDownload = (name: string) => ask(
+  `Never download “${name}”?
+
+This file will be blocked in the post. If its hash is known, that exact file is also blocked elsewhere.`,
+);
+
 export interface FileBlockMenuState {
   x: number;
   y: number;

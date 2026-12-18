@@ -21,10 +21,13 @@ export interface DetailsFile {
   skipReason?: string;
 }
 
+export const fileDetailsKey = (post: PostKey | null | undefined) =>
+  ["fileDetails", post?.site, post?.service, post?.creatorId, post?.postId] as const;
+
 /** The post's file details, read when asked for (and kept a while). */
 export function useFileDetails(post: PostKey | null | undefined, enabled = true) {
   return useQuery({
-    queryKey: ["fileDetails", post?.site, post?.service, post?.creatorId, post?.postId],
+    queryKey: fileDetailsKey(post),
     queryFn: () => api.fileDetails({ siteId: post!.site, service: post!.service, creatorId: post!.creatorId }, post!.postId),
     enabled: enabled && !!post,
     staleTime: 30_000,
@@ -98,6 +101,12 @@ function statusOf(f: DetailsFile, d?: FileDetails): { text: string; tone: "ok" |
     if (f.local?.hydrusOnly) return { text: "Only in Hydrus", tone: "ok" };
     return { text: d.library.quality ? `Downloaded (lower quality: ${d.library.quality})` : "Downloaded", tone: d.library.quality ? "warn" : "ok" };
   }
+  if (f.local) {
+    if (f.local.hydrusOnly) return { text: "Only in Hydrus", tone: f.local.unreachable ? "warn" : "ok" };
+    return f.local.quality
+      ? { text: `Downloaded (lower quality: ${f.local.quality})`, tone: "warn" }
+      : { text: "Downloaded", tone: "ok" };
+  }
   const dl = d?.download;
   if (dl) {
     if (dl.status === "failed") return { text: `Failed after ${dl.attempts} tr${dl.attempts === 1 ? "y" : "ies"}`, tone: "err" };
@@ -135,7 +144,10 @@ function useArchiveRows(d: FileDetails | undefined, name: string) {
 }
 
 /** Label and value rows for one file. Rows without a value are left out. */
-export function FileDetailRows({ f, d, loading }: { f: DetailsFile; d?: FileDetails; loading?: boolean }) {
+export function FileDetailRows({ f, d: cached, loading }: { f: DetailsFile; d?: FileDetails; loading?: boolean }) {
+  // The post can learn about a completed file before this separate query.
+  // Don't show a prior queue row or the previous destination in between.
+  const d = f.local && cached?.library?.id !== f.local.id ? undefined : cached;
   const site = f.file;
   const lib = d?.library ?? null;
   const dl = d?.download ?? null;
@@ -147,7 +159,7 @@ export function FileDetailRows({ f, d, loading }: { f: DetailsFile; d?: FileDeta
   const md5 = lib?.md5 ?? f.sources.map((s) => s.md5).find(Boolean) ?? null;
   const uploaded = lib?.uploaded ?? f.sources.map((s) => s.uploaded).find(Boolean) ?? null;
   const siteSize = f.sources.map((s) => s.size).find((n) => n != null) ?? null;
-  const fileSize = disk?.size ?? lib?.size ?? null;
+  const fileSize = disk?.size ?? lib?.size ?? f.local?.size ?? null;
   const archive = useArchiveRows(d, site.name);
 
   const rows: [string, ReactNode][] = [];

@@ -3012,9 +3012,8 @@ impl Core {
                     .sha256
                     .clone()
                     .or_else(|| crate::download::sha_in_path(&f.url));
-                let gone = deleted.iter().any(|(site, url, h)| {
-                    (*site == post.site.as_str() && *url == f.url) || (h.is_some() && *h == sha)
-                });
+            // A merged post's exact attachment URL may belong to another mirror.
+            let gone = deleted.iter().any(|(_, url, h)| *url == f.url || (h.is_some() && *h == sha));
                 if gone && !out.iter().any(|x| x.url == f.url) {
                     out.push(crate::variants::SkippedFile {
                         url: f.url.clone(),
@@ -3414,12 +3413,20 @@ impl Core {
     /// Delete a downloaded file from disk and remember it, so no post or
     /// bulk download fetches it again.
     pub fn delete_library_file(&self, id: i64) -> Result<String> {
-        self.delete_library_file_as(id, true)
+        self.delete_library_file_as(id, true, true, false)
+    }
+
+    pub fn delete_library_copy(&self, id: i64) -> Result<String> {
+        self.delete_library_file_as(id, false, false, false)
+    }
+
+    pub fn delete_viewer_file(&self, id: i64) -> Result<String> {
+        self.delete_library_file_as(id, true, true, true)
     }
 
     /// `by_user`: deleted by the user (goes to Hydrus's trash too, when
     /// that's on), not a smaller copy cleaned up.
-    fn delete_library_file_as(&self, id: i64, by_user: bool) -> Result<String> {
+    fn delete_library_file_as(&self, id: i64, by_user: bool, remember: bool, blacklist_hash: bool) -> Result<String> {
         let mut conn = self.db.conn()?;
         let tx = conn.write_transaction()?;
         type Row = (
@@ -3438,10 +3445,10 @@ impl Core {
                 // stand-in: deleting it means not wanting that file. A GIF
                 // or another version that stood in is a file of its own.
                 "SELECT site, service, creator_id, post_id,
-                        CASE WHEN dest LIKE '% [LQ %' THEN COALESCE(original_url, url) ELSE url END,
+                        CASE WHEN ?2 AND dest LIKE '% [LQ %' THEN COALESCE(original_url, url) ELSE url END,
                         dest, name, sha256
                  FROM library_files WHERE id = ?1",
-                [id],
+                params![id, remember],
                 |r| {
                     Ok((
                         r.get(0)?,
@@ -3462,10 +3469,18 @@ impl Core {
         let shared: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM library_files WHERE dest = ?1 AND NOT
                (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5
-                AND (id = ?6 OR url = ?7 OR COALESCE(original_url = ?7, 0))))",
-            params![dest, site, service, creator_id, post_id, id, url],
+                AND (id = ?6 OR (?8 AND (url = ?7 OR COALESCE(original_url = ?7, 0))))))",
+            params![dest, site, service, creator_id, post_id, id, url, remember],
             |r| r.get(0),
         )?;
+        if !remember {
+            let busy: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM downloads WHERE status='active'
+                   AND (dest=?1 OR (site=?2 AND service=?3 AND creator_id=?4 AND post_id=?5 AND url=?6)))",
+                params![dest, site, service, creator_id, post_id, url], |r| r.get(0),
+            )?;
+            if busy { return Err(Error::other("This file is downloading. Pause it before removing the saved copy.")); }
+        }
         if !shared {
             match std::fs::remove_file(&dest) {
                 Ok(()) => {}
@@ -3474,31 +3489,50 @@ impl Core {
             }
         }
         let sha = sha.or_else(|| crate::download::sha_in_path(&url));
-        tx.execute(
-            "INSERT OR REPLACE INTO deleted_files
-               (site, service, creator_id, post_id, url, name, sha256, deleted_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![site, service, creator_id, post_id, url, name, sha, now()],
-        )?;
+        if remember {
+            tx.execute(
+                "INSERT OR REPLACE INTO deleted_files
+                   (site, service, creator_id, post_id, url, name, sha256, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![site, service, creator_id, post_id, url, name, sha, now()],
+            )?;
+        }
+        if let Some(h) = sha.as_deref().filter(|h| blacklist_hash && h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())) {
+            let md5: Option<String> = tx.query_row("SELECT md5 FROM library_files WHERE id = ?1", [id], |r| r.get(0))?;
+            tx.execute(
+                "INSERT OR IGNORE INTO blocked_files (sha256,name,site,service,creator_id,post_id,url,source,added_at,md5)
+                 VALUES (lower(?1),?2,?3,?4,?5,?6,?7,'you',?8,lower(?9))",
+                params![h, name, site, service, creator_id, post_id, url, now(), md5],
+            )?;
+            tx.execute("DELETE FROM downloads WHERE sha256=?1 COLLATE NOCASE AND status IN ('queued','failed','paused')", [h])?;
+        }
         // Every copy of it from this post (an LQ stand-in and its original).
         tx.execute(
             "DELETE FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3
-               AND post_id = ?4 AND (id = ?5 OR url = ?6 OR original_url = ?6)",
-            params![site, service, creator_id, post_id, id, url],
+               AND post_id = ?4 AND (id = ?5 OR (?7 AND (url = ?6 OR original_url = ?6)))",
+            params![site, service, creator_id, post_id, id, url, remember],
         )?;
-        tx.execute(
-            "DELETE FROM downloads WHERE (dest = ?1 AND NOT ?7)
-               OR (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5
-                   AND (url = ?6 OR dest = ?1))",
-            params![dest, site, service, creator_id, post_id, url, shared],
-        )?;
-        // The post is complete with one file fewer.
-        tx.execute(
-            "UPDATE library_posts SET file_count = MAX(0, file_count - 1)
-             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
-            params![site, service, creator_id, post_id],
-        )?;
-        let trash = if by_user && !shared {
+        if remember {
+            tx.execute(
+                "DELETE FROM downloads WHERE (dest = ?1 AND NOT ?7)
+                   OR (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5
+                       AND (url = ?6 OR dest = ?1))",
+                params![dest, site, service, creator_id, post_id, url, shared],
+            )?;
+            // The post is complete with one file fewer.
+            tx.execute(
+                "UPDATE library_posts SET file_count = MAX(0, file_count - 1)
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+                params![site, service, creator_id, post_id],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM downloads WHERE site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4
+                   AND (url=?5 OR (dest=?6 AND NOT ?7)) AND status != 'active'",
+                params![site, service, creator_id, post_id, url, dest, shared],
+            )?;
+        }
+        let trash = if by_user && remember && !shared {
             match sha.as_ref() {
                 Some(h) => !tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM library_files WHERE sha256 IN (lower(?1), upper(?1)))",
@@ -3547,6 +3581,10 @@ impl Core {
                AND post_id = ?4 AND url = ?5",
             params![site.as_str(), service, creator_id, post_id, url],
         )?;
+        if n == 0 {
+            n = conn.execute("DELETE FROM deleted_files WHERE post_id = ?1 AND service = ?2 AND url = ?3",
+                params![post_id, service, url])?;
+        }
         // Also when it was deleted from the same post on another site.
         if n == 0 {
             if let Some(h) = crate::download::sha_in_path(url) {
@@ -5054,7 +5092,7 @@ impl Core {
                 "{name}: {} copy is larger ({mine} vs {theirs} bytes); deleting the smaller one",
                 if theirs < mine { &site } else { &osite }
             );
-            self.delete_library_file_as(smaller, false)?;
+            self.delete_library_file_as(smaller, false, true, false)?;
             if smaller == id {
                 break;
             }

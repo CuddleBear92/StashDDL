@@ -6,8 +6,8 @@ import { FileBooruTags } from "./BooruTags";
 import { useQuery } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, BLOCKED_FILE, externalHost, type MediaKind, type SiteId } from "../lib/api";
-import { FileBlockMenu, type FileBlockMenuState } from "./FileBlockMenu";
+import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, type MediaKind, type SiteId } from "../lib/api";
+import { FileBlockMenu, confirmNeverDownload, type FileBlockMenuState } from "./FileBlockMenu";
 import { SITE_LABELS } from "../lib/site";
 import { Thumb } from "./Thumb";
 import { FolderGlyph } from "./FileIcon";
@@ -60,6 +60,7 @@ export interface ViewerItem {
   hashes?: { libraryId?: number | null; md5?: string | null; sha256?: string | null };
   /** A booru post's file: its post data, for the details panel. */
   booru?: BooruFileInfo;
+  neverDownload?: () => Promise<void>;
 }
 
 interface Props {
@@ -76,7 +77,7 @@ interface Props {
   /** More files in the same gallery (not a different creator post). */
   gallery?: { hasMore: boolean; loadedPages: number; fetchMore: () => Promise<number> };
   /** After a downloaded file was deleted from disk here. */
-  onDeleted?: (item: ViewerItem) => void;
+  onDeleted?: (item: ViewerItem, blacklisted?: boolean) => void;
   /** The next (older) post's first files, loaded ahead near the end. */
   upcoming?: ViewerItem[];
   /** Show the other version of the file at this index (V). */
@@ -87,6 +88,7 @@ interface Props {
   onDownload?: (index: number) => void;
   /** After a file was blocked or allowed again from the right-click menu. */
   onBlocked?: () => void;
+  blockMerged?: boolean;
 }
 
 /** Files loaded ahead of the one shown: pictures and videos. */
@@ -175,7 +177,7 @@ export function MediaViewer(props: Props) {
 }
 
 /** Downloaded files play from disk; the rest stream from the site. */
-function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked, onOpenArchive, onArchiveExit, archiveNote }: Props & {
+function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked, blockMerged, onOpenArchive, onArchiveExit, archiveNote }: Props & {
   onOpenArchive?: () => void;
   onArchiveExit?: (step: -1 | 1) => void;
   archiveNote?: string;
@@ -506,17 +508,44 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
     ...(upcoming ?? []).slice(0, AHEAD - ahead.length),
     ...behind.map((i) => items[i]),
   ].filter((it) => preloadable(it) && it.src !== f?.src);
-  const canDelete = f?.localId != null && f.archiveFolder == null && !!onDeleted;
-  const remove = async () => {
-    if (!f || f.localId == null || !onDeleted) return;
-    if (!(await ask(`Delete “${f.name}” from disk?\n\nIt won't be downloaded again by post or bulk downloads. You can allow it again from the post page.`)))
-      return;
+  const removable = !!f && !f.hydrusOnly && !f.unreachable && f.archiveFolder == null && !f.extracted;
+  const canDelete = removable && f?.localId != null && !!onDeleted;
+  const remoteSkip = f?.details?.file.skipReason;
+  const canBlock = removable && f?.localId == null && !!(
+    f?.neverDownload || (f?.details && onBlocked
+      && remoteSkip !== BLOCKED_FILE && remoteSkip !== BLOCKED_POST && remoteSkip !== "deleted by you")
+  );
+  const removing = useRef(false);
+  const remove = async (blacklist = true) => {
+    if (!f || removing.current || (!canDelete && (!blacklist || !canBlock))) return;
+    removing.current = true;
     try {
-      await api.deleteLibraryFile(f.localId);
-      notify(`Deleted ${f.name}`);
-      onDeleted(f);
+      if (f.localId != null && onDeleted) {
+        const message = blacklist
+          ? `Delete “${f.name}” from disk and blacklist it?
+
+You can allow it again from the post page or the Blacklist.`
+          : `Remove the saved copy of “${f.name}”?
+
+It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
+        if (!(await ask(message))) return;
+        await api.deleteLibraryFile(f.localId, blacklist);
+        notify(blacklist ? `Deleted ${f.name}` : `Removed the saved copy of ${f.name}`);
+        onDeleted(f, blacklist);
+      } else if (await confirmNeverDownload(f.name)) {
+        if (f.neverDownload) {
+          await f.neverDownload();
+        } else if (f.details && onBlocked) {
+          const { post, file } = f.details;
+          await api.blockViewerAttachment({ siteId: post.site, service: post.service, creatorId: post.creatorId }, post.postId, file.file.url, !!blockMerged);
+          onBlocked();
+        }
+        notify(`“${f.name}” won't be downloaded`);
+      }
     } catch (e) {
       notify(String(e), "err");
+    } finally {
+      removing.current = false;
     }
   };
   useEffect(() => {
@@ -548,7 +577,11 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
         if (control && !e.repeat) return;
         return act(() => { if (!e.repeat) onDownload(index); });
       }
-      if (isKey(e, keys["viewer.delete"]) && canDelete) return act(() => { if (!e.repeat) void remove(); });
+      const deleteOnly = isKey(e, keys["viewer.deleteLocal"]);
+      if ((deleteOnly && canDelete) || (isKey(e, keys["viewer.delete"]) && (canDelete || canBlock))) {
+        if (blockMenu || document.querySelector('dialog[open], [role="dialog"]')) return;
+        return act(() => { if (!e.repeat) void remove(!deleteOnly); });
+      }
       if (f?.kind === "image") {
         if (isKey(e, keys["viewer.zoomIn"])) return act(() => zoomBy(1.25));
         if (isKey(e, keys["viewer.zoomOut"])) return act(() => zoomBy(0.8));
@@ -786,9 +819,9 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
         {f.archiveFolder != null
           ? <button onClick={() => api.openExtractedFolder(f.archiveFolder!).catch((err) => notify(String(err), "err"))}>Open folder</button>
           : f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
-        {canDelete && (
-          <button className="danger" title="Delete from disk and never download it again (Delete key)" onClick={() => void remove()}>
-            Delete
+        {(canDelete || canBlock) && (
+          <button className="danger" title={canDelete ? "Delete from disk and blacklist" : "Blacklist without downloading"} onClick={() => void remove()}>
+            {canDelete ? "Delete" : "Never download"}
           </button>
         )}
         {(f.extracted || f.details || f.hashes || f.booru) && (
