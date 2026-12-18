@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { useDismissiblePopover } from "../lib/useDismissiblePopover";
 
 type Opt = { key: string; label: string };
 
@@ -17,25 +18,13 @@ export function BooruSelect({
   sites: Opt[];
   allLabel: string;
 }) {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, box: root } = useDismissiblePopover();
   const [sub, setSub] = useState(false);
   const [filter, setFilter] = useState("");
-  const root = useRef<HTMLDivElement>(null);
   const boards = sites.filter((s) => s.key.startsWith("borg-"));
   const others = sites.filter((s) => !s.key.startsWith("borg-"));
   const current = sites.find((s) => s.key === value);
 
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: MouseEvent) => !root.current?.contains(e.target as Node) && setOpen(false);
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", away);
-    document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("mousedown", away);
-      document.removeEventListener("keydown", key);
-    };
-  }, [open]);
   useEffect(() => {
     if (!open) {
       setSub(false);

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use r2d2_sqlite::rusqlite::{params, OptionalExtension};
+use r2d2_sqlite::rusqlite::{self, params, OptionalExtension};
 use serde::Serialize;
 
 use crate::core::Core;
@@ -101,6 +101,38 @@ fn disk(path: &str) -> DiskDetails {
     }
 }
 
+const LIBRARY_COLUMNS: &str = "url, id, dest, name, sha256, md5, size, completed_at, uploaded, quality, original_url,
+    extracted_to, revision, missing_at, width, height, duration_ms, checked_at, post_id";
+
+fn library_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, LibraryDetails)> {
+    let dest: String = r.get(2)?;
+    let name: String = r.get(3)?;
+    let post_id: String = r.get(18)?;
+    let name = crate::boorus::resolved_saved_name(&post_id, &name, &dest).unwrap_or(name);
+    Ok((
+        r.get::<_, String>(0)?,
+        LibraryDetails {
+            id: r.get(1)?,
+            dest,
+            name,
+            sha256: r.get(4)?,
+            md5: r.get(5)?,
+            size: r.get(6)?,
+            completed_at: r.get(7)?,
+            uploaded: r.get(8)?,
+            quality: r.get(9)?,
+            original_url: r.get(10)?,
+            extracted_to: r.get(11)?,
+            revision: r.get(12)?,
+            missing_at: r.get(13)?,
+            width: r.get(14)?,
+            height: r.get(15)?,
+            duration_ms: r.get(16)?,
+            checked_at: r.get(17)?,
+        },
+    ))
+}
+
 impl Core {
     pub fn file_details(
         &self,
@@ -117,35 +149,10 @@ impl Core {
         let _ = (site, creator_id);
         let key = params![service, post_id];
         {
-            let mut st = conn.prepare(
-                "SELECT url, id, dest, name, sha256, md5, size, completed_at, uploaded, quality, original_url,
-                        extracted_to, revision, missing_at, width, height, duration_ms, checked_at
-                 FROM library_files WHERE service = ?1 AND post_id = ?2",
-            )?;
-            let rows = st.query_map(key, |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    LibraryDetails {
-                        id: r.get(1)?,
-                        dest: r.get(2)?,
-                        name: r.get(3)?,
-                        sha256: r.get(4)?,
-                        md5: r.get(5)?,
-                        size: r.get(6)?,
-                        completed_at: r.get(7)?,
-                        uploaded: r.get(8)?,
-                        quality: r.get(9)?,
-                        original_url: r.get(10)?,
-                        extracted_to: r.get(11)?,
-                        revision: r.get(12)?,
-                        missing_at: r.get(13)?,
-                        width: r.get(14)?,
-                        height: r.get(15)?,
-                        duration_ms: r.get(16)?,
-                        checked_at: r.get(17)?,
-                    },
-                ))
-            })?;
+            let mut st = conn.prepare(&format!(
+                "SELECT {LIBRARY_COLUMNS} FROM library_files WHERE service = ?1 AND post_id = ?2",
+            ))?;
+            let rows = st.query_map(key, library_row)?;
             for row in rows {
                 let (url, lib) = row?;
                 let e = out.entry(url.clone()).or_default();
@@ -222,34 +229,9 @@ impl Core {
         let conn = self.db.conn()?;
         let found = conn
             .query_row(
-                "SELECT url, id, dest, name, sha256, md5, size, completed_at, uploaded, quality, original_url,
-                        extracted_to, revision, missing_at, width, height, duration_ms, checked_at
-                 FROM library_files WHERE id = ?1",
+                &format!("SELECT {LIBRARY_COLUMNS} FROM library_files WHERE id = ?1"),
                 [id],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        LibraryDetails {
-                            id: r.get(1)?,
-                            dest: r.get(2)?,
-                            name: r.get(3)?,
-                            sha256: r.get(4)?,
-                            md5: r.get(5)?,
-                            size: r.get(6)?,
-                            completed_at: r.get(7)?,
-                            uploaded: r.get(8)?,
-                            quality: r.get(9)?,
-                            original_url: r.get(10)?,
-                            extracted_to: r.get(11)?,
-                            revision: r.get(12)?,
-                            missing_at: r.get(13)?,
-                            width: r.get(14)?,
-                            height: r.get(15)?,
-                            duration_ms: r.get(16)?,
-                            checked_at: r.get(17)?,
-                        },
-                    ))
-                },
+                library_row,
             )
             .optional()?;
         let Some((url, lib)) = found else { return Ok(None) };

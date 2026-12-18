@@ -5,6 +5,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { api, type BooruKey, type BooruListed } from "../lib/api";
 import { applyBooruSearchToGaps } from "../lib/booruGaps";
 import { useUrlState } from "../lib/urlState";
+import { ask } from "../lib/ask";
 import { useLocation, useNavigate } from "react-router-dom";
 import { BooruPostGrid, canQueueBooru, toldQueued, useBoorus } from "../components/Boorus";
 import { notify } from "../components/Toasts";
@@ -51,11 +52,7 @@ export function BoorusPage() {
   });
   const listed: BooruListed[] = posts.data?.pages.flatMap((pg) => pg.items) ?? [];
   const queueListed = useMutation({
-    mutationFn: () =>
-      api.queueBooruBrowse(
-        q,
-        listed.filter(canQueueBooru),
-      ),
+    mutationFn: (eligible: BooruListed[]) => api.queueBooruBrowse(q, eligible),
     onSuccess: (r) => {
       toldQueued(r, only ? label(only as BooruKey) : "the boorus");
       qc.invalidateQueries({ queryKey: postsKey });
@@ -91,7 +88,13 @@ export function BoorusPage() {
         {listed.length > 0 && (
           <button
             className="btn small"
-            onClick={() => queueListed.mutate()}
+            onClick={async () => {
+              const eligible = listed.filter(canQueueBooru);
+              const board = only ? label(only as BooruKey) : "all boorus";
+              if (await ask(`Queue downloads for the currently listed results on ${board}? ${eligible.length.toLocaleString()} eligible before deduplication.`)) {
+                queueListed.mutate(eligible);
+              }
+            }}
             disabled={queueListed.isPending}
             title="Download the original file of every listed post (not blacklisted ones, nor ones already downloaded or queued). Each goes under the creator whose booru search is one of its tags, or else under this search."
           >

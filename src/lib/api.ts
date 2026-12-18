@@ -459,6 +459,13 @@ export interface TagPreviewPost {
   fileNames: Record<string, string>;
 }
 
+/** Archive header counts and declared size, without extraction. */
+export interface ArchiveSummary {
+  files: number;
+  folders: number;
+  unpackedBytes: number;
+}
+
 /** What StashDDL keeps about one of a post's files (File details). */
 export interface FileDetails {
   url: string;
@@ -679,6 +686,17 @@ export interface ExtractedListing {
   files: { relPath: string; name: string; size: number }[];
 }
 
+export interface ExtractedDetails {
+  path: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  sha256: string | null;
+  md5: string | null;
+  matchingFiles: number | null;
+}
+
 export const isArchiveName = (name: string) => /\.(zip|7z|rar)$|\.7z\.\d+$|\.r\d\d$/i.test(name);
 
 export type ExtractOutcome =
@@ -718,6 +736,8 @@ export interface LinkedAccount {
   site: SiteId | null;
   /** A site's creator list has it. */
   known: boolean;
+  /** Enabled mirrors known to have this linked account. */
+  availableSites?: SiteId[];
   followed: boolean;
   /** The site that listed the link, "manual" when linked by hand, "" when
    *  linked through another account (or a name match). */
@@ -1198,8 +1218,8 @@ export interface LibraryQuery {
   include: string[];
   /** …and never these. */
   exclude: string[];
-  /** Posts with a file of any of these kinds on disk. */
-  kinds: ("video" | "image" | "archive" | "other")[];
+  /** Saved file kinds; GIFs are a separate kind in the Booru tab only. */
+  kinds: ("video" | "image" | "gif" | "archive" | "other")[];
   state: "" | "complete" | "partial";
   /** "in": posts with a file in Hydrus; "out": posts with a file Hydrus lacks. */
   hydrus: "" | "in" | "out";
@@ -1743,6 +1763,7 @@ export const api = {
   openLocalFolder: (id: number) => invoke<void>("open_local_folder", { id }),
   openExtractedFolder: (id: number) => invoke<void>("open_extracted_folder", { id }),
   listExtracted: (id: number) => invoke<ExtractedListing>("list_extracted", { id }),
+  extractedFileDetails: (id: number, rel: string) => invoke<ExtractedDetails>("extracted_file_details", { id, rel }),
   downloadSources: () => invoke<SourceInfo[]>("download_sources"),
   downloadHolds: () => invoke<HoldState>("download_holds"),
   /** Lift a source's hold, or (no source) the full-drive hold. */
@@ -1786,7 +1807,6 @@ export const api = {
   resumeDownload: (id: number) => invoke<void>("resume_download", { id }),
   removeDownload: (id: number, deleteFile = false) => invoke<void>("remove_download", { id, deleteFile }),
   retryFailed: () => invoke<number>("retry_failed_downloads"),
-  clearFinished: () => invoke<number>("clear_finished_downloads"),
   /** Remove list entries. "all" also stops running downloads and deletes their partial files; finished files stay on disk. */
   clearDownloads: (scope: "finished" | "failed" | "all") => invoke<number>("clear_downloads", { scope }),
   setPaused: (paused: boolean) => invoke<Settings>("set_paused", { paused }),
@@ -1890,7 +1910,6 @@ export const api = {
   updateSkipBackup: (attempt: number) => invoke<boolean>("update_skip_backup", { attempt }),
   updateCancel: () => invoke<void>("update_cancel"),
   updateHoldingQueue: () => invoke<boolean>("update_holding_queue"),
-  subscriptionStats: () => invoke<CreatorStats[]>("subscription_stats"),
   creatorStats: (r: Ref, merged = false) => invoke<CreatorStats>("creator_stats", { ...r, merged }),
   refreshCreatorPosts: (r: Ref) => invoke<void>("refresh_creator_posts", r),
   checkSite: (siteId: SiteId) => invoke<SiteCheck>("check_site", { siteId }),
@@ -1913,6 +1932,7 @@ export const api = {
   changelog: (page: number) => invoke<Release[]>("changelog", { page }),
   fileDetails: (r: Ref, postId: string) => invoke<FileDetails[]>("file_details", { ...r, postId }),
   libraryFileDetails: (id: number) => invoke<FileDetails | null>("library_file_details", { id }),
+  libraryArchiveSummary: (id: number) => invoke<ArchiveSummary | null>("library_archive_summary", { id }),
   previewPosts: () => invoke<PreviewPost[]>("preview_posts"),
   postBoorus: (r: Ref, postId: string) => invoke<FileBoorus[]>("post_boorus", { ...r, postId }),
   /** Look the post's files up on the boorus that are on now; the number found. */
@@ -2053,7 +2073,16 @@ export const api = {
   downloadFavoritePosts: () => invoke<number>("download_favorite_posts"),
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   setPortable: (portable: boolean) => invoke<void>("set_portable", { portable }),
-  cacheInfo: () => invoke<{ thumbBytes: number; thumbsDir: string; postBytes: number; postKeptBytes: number }>("cache_info"),
+  libraryThumbnailMigration: (choice: boolean | null = null) =>
+    invoke<{ offer: boolean; converted: number; kept: number }>("library_thumbnail_migration", { choice }),
+  cacheInfo: () =>
+    invoke<{
+      thumbBytes: number;
+      thumbsDir: string;
+      libraryThumbs: Omit<DiskUsage, "libraryFiles">;
+      postBytes: number;
+      postKeptBytes: number;
+    }>("cache_info"),
   /** How full the drive of the download folder (or of `path`) is. */
   diskUsage: (path?: string) => invoke<DiskUsage>("disk_usage", { path: path ?? null }),
   /** Use another download folder, moving the downloads there first when `moveFiles`. */
@@ -2113,7 +2142,7 @@ export interface DeleteResult {
 export const ref = (siteId: SiteId, service: string, creatorId: string): Ref => ({ siteId, service, creatorId });
 
 /** Flatten infinite-query pages, dropping repeats (feeds shift while paging). */
-export function uniquePages<T>(pages: Page<T>[] | undefined, key: (item: T) => string): T[] {
+export function uniquePages<T>(pages: readonly { items: readonly T[] }[] | undefined, key: (item: T) => string): T[] {
   const seen = new Set<string>();
   const out: T[] = [];
   for (const p of pages ?? []) {

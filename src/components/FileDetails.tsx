@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, externalHost, type FileDetails, type LocalFile, type MediaFile, type SiteId } from "../lib/api";
+import { api, externalHost, isArchiveName, type ExtractedDetails, type FileDetails, type LocalFile, type MediaFile, type MediaKind, type SiteId } from "../lib/api";
 import { formatBytes, formatDateTime, formatDuration } from "../lib/media";
 import { notify } from "./Toasts";
 
@@ -61,6 +61,37 @@ function Copyable({ value, what, mono = true }: { value: string; what: string; m
 const time = (ts: number | null | undefined) => (ts ? formatDateTime(ts) : null);
 const dims = (w?: number | null, h?: number | null) => (w && h ? `${w}×${h}` : null);
 
+function DetailRowList({ rows, loading }: { rows: [string, ReactNode][]; loading?: boolean }) {
+  return (
+    <dl className="fd-rows">
+      {rows.map(([k, v]) => (
+        <div key={k} className="fd-row">
+          <dt>{k}</dt>
+          <dd>{v}</dd>
+        </div>
+      ))}
+      {loading && <div className="muted small">Reading what's stored…</div>}
+    </dl>
+  );
+}
+
+export function ExtractedFileRows({ name, kind, info, loading }: { name: string; kind: MediaKind; info?: ExtractedDetails; loading?: boolean }) {
+  const rows: [string, ReactNode][] = [["Name", <Copyable value={name} what="Name" mono={false} />], ["Kind", kind]];
+  if (info) {
+    rows.unshift(["Status", <span className="fd-ok">Extracted</span>]);
+    rows.push(["Size", <>{formatBytes(info.size)} <span className="muted">({info.size.toLocaleString()} bytes)</span></>]);
+    const dimensions = dims(info.width, info.height);
+    const duration = formatDuration(info.durationMs);
+    if (dimensions) rows.push(["Dimensions", dimensions]);
+    if (duration) rows.push(["Duration", duration]);
+    if (info.sha256) rows.push(["Indexed SHA-256", <Copyable value={info.sha256} what="SHA-256" />]);
+    if (info.md5) rows.push(["MD5", <Copyable value={info.md5} what="MD5" />]);
+    rows.push(["Other saved copies", info.matchingFiles == null ? "Not indexed" : info.matchingFiles ? info.matchingFiles.toLocaleString() : "None known"]);
+    rows.push(["Path", <span className="fd-url"><Copyable value={info.path} what="Path" /><button className="link small" onClick={() => void revealItemInDir(info.path).catch((e) => notify(`Could not show file in folder: ${e}`, "err"))} title="Show in its folder">📂</button></span>]);
+  }
+  return <DetailRowList rows={rows} loading={loading} />;
+}
+
 function statusOf(f: DetailsFile, d?: FileDetails): { text: string; tone: "ok" | "warn" | "err" | "" } {
   if (d?.library) {
     if (d.library.missingAt) return { text: `Gone from disk (noticed ${formatDateTime(d.library.missingAt)})`, tone: "err" };
@@ -78,6 +109,31 @@ function statusOf(f: DetailsFile, d?: FileDetails): { text: string; tone: "ok" |
   return { text: "Not downloaded", tone: "" };
 }
 
+function useArchiveRows(d: FileDetails | undefined, name: string) {
+  const lib = d?.library;
+  const disk = d?.disk;
+  const isArchive = isArchiveName(lib?.name ?? name) || (!!disk && isArchiveName(disk.path));
+  const inspect = isArchive && lib != null && disk?.exists === true && /\.zip$/i.test(disk.path);
+  const summary = useQuery({
+    queryKey: ["libraryArchiveSummary", lib?.id, disk?.path, disk?.size, disk?.modified],
+    queryFn: () => api.libraryArchiveSummary(lib!.id),
+    enabled: inspect,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const rows: [string, ReactNode][] = [];
+  if (isArchive && lib) {
+    const data = summary.data;
+    if (data) {
+      rows.push(["Archive contents", `${data.files.toLocaleString()} ${data.files === 1 ? "file" : "files"} · ${data.folders.toLocaleString()} ${data.folders === 1 ? "folder" : "folders"}`]);
+      rows.push(["Uncompressed size", <span title="Declared by the archive; not size on disk">{formatBytes(data.unpackedBytes)} <span className="muted">({data.unpackedBytes.toLocaleString()} bytes)</span></span>]);
+    } else {
+      rows.push(["Archive contents", <span className="muted">{inspect && summary.isPending ? "Reading…" : "Unavailable"}</span>]);
+    }
+  }
+  return { isArchive, rows };
+}
+
 /** Label and value rows for one file. Rows without a value are left out. */
 export function FileDetailRows({ f, d, loading }: { f: DetailsFile; d?: FileDetails; loading?: boolean }) {
   const site = f.file;
@@ -92,6 +148,7 @@ export function FileDetailRows({ f, d, loading }: { f: DetailsFile; d?: FileDeta
   const uploaded = lib?.uploaded ?? f.sources.map((s) => s.uploaded).find(Boolean) ?? null;
   const siteSize = f.sources.map((s) => s.size).find((n) => n != null) ?? null;
   const fileSize = disk?.size ?? lib?.size ?? null;
+  const archive = useArchiveRows(d, site.name);
 
   const rows: [string, ReactNode][] = [];
   const add = (label: string, v: ReactNode) => {
@@ -102,7 +159,7 @@ export function FileDetailRows({ f, d, loading }: { f: DetailsFile; d?: FileDeta
   if (lib && lib.name !== site.name) add("Saved as", <Copyable value={lib.name} what="File name" mono={false} />);
   add("Kind", site.kind);
   add(
-    "Size",
+    archive.isArchive ? "Archive size" : "Size",
     siteSize != null || fileSize != null ? (
       <>
         {siteSize != null && <span title="What the site says">{formatBytes(siteSize)}</span>}
@@ -116,6 +173,7 @@ export function FileDetailRows({ f, d, loading }: { f: DetailsFile; d?: FileDeta
       </>
     ) : null,
   );
+  rows.push(...archive.rows);
   const siteDims = dims(site.width, site.height);
   const fileDims = dims(lib?.width, lib?.height);
   add("Dimensions", siteDims || fileDims ? [siteDims, fileDims && fileDims !== siteDims ? `file ${fileDims}` : null].filter(Boolean).join(" · ") : null);
@@ -190,17 +248,7 @@ export function FileDetailRows({ f, d, loading }: { f: DetailsFile; d?: FileDeta
     add("Error", dl.error && <span className="fd-err">{dl.error}</span>);
   }
 
-  return (
-    <dl className="fd-rows">
-      {rows.map(([k, v]) => (
-        <div key={k} className="fd-row">
-          <dt>{k}</dt>
-          <dd>{v}</dd>
-        </div>
-      ))}
-      {loading && <div className="muted small">Reading what's stored…</div>}
-    </dl>
-  );
+  return <DetailRowList rows={rows} loading={loading} />;
 }
 
 /** Every file of a post with its details, in the post's order. */
@@ -209,11 +257,13 @@ export function PostFileDetails({
   files,
   thumb,
   onOpen,
+  videoPreviewKey,
 }: {
   post: PostKey;
   files: DetailsFile[];
-  thumb: (f: DetailsFile) => ReactNode;
+  thumb: (f: DetailsFile, i: number) => ReactNode;
   onOpen?: (i: number) => void;
+  videoPreviewKey?: (f: DetailsFile, i: number) => string | undefined;
 }) {
   const q = useFileDetails(post);
   return (
@@ -221,8 +271,8 @@ export function PostFileDetails({
       {q.isError && <div className="err small">{String(q.error)}</div>}
       {files.map((f, i) => (
         <div key={f.file.url} className="fd-file">
-          <button className="fd-thumb" onClick={() => onOpen?.(i)} title="Open in the viewer">
-            {thumb(f)}
+          <button className="fd-thumb" data-post-video={videoPreviewKey?.(f, i)} onClick={() => onOpen?.(i)} title="Open in the viewer">
+            {thumb(f, i)}
             <span className="fd-index">{i + 1}</span>
           </button>
           <FileDetailRows f={f} d={detailsFor(q.data, f)} loading={q.isLoading} />
@@ -262,6 +312,7 @@ export function LibraryFileRows({ booru, libraryId }: { booru?: BooruFileInfo; l
   const d = q.data ?? undefined;
   const lib = d?.library ?? null;
   const disk = d?.disk ?? null;
+  const archive = useArchiveRows(d, lib?.name ?? "");
   const lookupMd5 = libraryId == null ? (booru?.md5 ?? null) : null;
   const booruPosts = useQuery({
     queryKey: ["fileBooruPosts", libraryId ?? null, lookupMd5, null],
@@ -311,7 +362,8 @@ export function LibraryFileRows({ booru, libraryId }: { booru?: BooruFileInfo; l
   );
   add("File URL", fileUrl && <Copyable value={fileUrl} what="File URL" />);
   const fileSize = disk?.size ?? lib?.size ?? null;
-  add("Size", fileSize != null ? <>{formatBytes(fileSize)} <span className="muted">({fileSize.toLocaleString()} bytes)</span></> : null);
+  add(archive.isArchive ? "Archive size" : "Size", fileSize != null ? <>{formatBytes(fileSize)} <span className="muted">({fileSize.toLocaleString()} bytes)</span></> : null);
+  rows.push(...archive.rows);
   const postDims = dims(booru?.width, booru?.height);
   const fileDims = dims(lib?.width, lib?.height);
   add("Dimensions", postDims || fileDims ? [postDims, fileDims && fileDims !== postDims ? `file ${fileDims}` : null].filter(Boolean).join(" · ") : null);

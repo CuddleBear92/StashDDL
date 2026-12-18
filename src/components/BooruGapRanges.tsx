@@ -1,11 +1,9 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigationType } from "react-router-dom";
 import { api, type BooruKey, type BooruGapQueueRange } from "../lib/api";
 import { booruGapKey } from "../lib/booruGaps";
 
-// These sites document inclusive numeric ID ranges. Other providers can be
-// inspected locally without assuming they interpret the same search syntax.
 const MAX_QUEUE_IDS = 10_000;
 const MAX_QUEUE_RANGES = 25;
 
@@ -16,12 +14,20 @@ function numericRange(startId: string, endId: string): BooruGapQueueRange | unde
       !Number.isSafeInteger(highId) || highId >= Number.MAX_SAFE_INTEGER || lowId <= 0 || highId < lowId) return;
   return { lowId, highId };
 }
-const rangeSearchSites = new Set(["danbooru", "safebooru", "e621", "e926", "bleachbooru", "atfbooru", "yandere", "konachan", "sakugabooru", "rule34us"]);
-const singleIdSearchSites = new Set(["gelbooru", "rule34xxx", "safebooruorg", "tbib", "xbooru", "rule34hentai"]);
+// Only offer Search where the provider supports the required ID filters.
+const rangeSearchSites = new Set(["danbooru", "safebooru", "e621", "e926", "bleachbooru", "atfbooru", "yandere", "konachan", "sakugabooru", "rule34us", "gelbooru"]);
+const singleIdSearchSites = new Set(["rule34xxx", "safebooruorg", "tbib", "xbooru", "rule34hentai"]);
 
 // Route changes unmount Settings. Restore only the history entry that the
 // user left through a gap search, not a fresh visit to Settings.
 let gapSearchReturn: { key: string; site: string; scroll: number } | undefined;
+
+// Backdrop events target the dialog, as do clicks on its own padding.
+function isBackdrop(e: MouseEvent<HTMLDialogElement>) {
+  if (e.target !== e.currentTarget) return false;
+  const { left, right, top, bottom } = e.currentTarget.getBoundingClientRect();
+  return e.clientX < left || e.clientX > right || e.clientY < top || e.clientY > bottom;
+}
 
 /** The gap scan reads the local database. Navigating to Search asks the site. */
 export function BooruGapRanges({ label }: { label: (site: BooruKey) => string }) {
@@ -29,6 +35,7 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
   const { key: locationKey } = useLocation();
   const navigation = useNavigationType();
   const dialog = useRef<HTMLDialogElement>(null);
+  const pressedBackdrop = useRef(false);
   const pendingScroll = useRef<{ site: string; scroll: number } | undefined>(undefined);
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -105,7 +112,13 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
         ref={dialog}
         aria-labelledby={id}
         aria-describedby={`${id}-help`}
+        onPointerDown={(e) => { pressedBackdrop.current = isBackdrop(e); }}
+        onClick={(e) => {
+          if (pressedBackdrop.current && isBackdrop(e)) e.currentTarget.close();
+          pressedBackdrop.current = false;
+        }}
         onClose={() => {
+          pressedBackdrop.current = false;
           pendingScroll.current = undefined;
           setOpen(false);
         }}
@@ -171,8 +184,9 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
                       // Shimmie accepts an exclusive upper bound; include the last missing ID.
                       const below = !single && selected === "rule34hentai" && /^\d+$/.test(r.endId)
                         ? (BigInt(r.endId) + 1n).toString() : null;
+                      // Gelbooru and Rule34.us use two exclusive bounds; keep both gap endpoints.
                       const query = below ? `id:<${below}` : single ? `id:${r.startId}` :
-                        selected === "rule34us" ? `id:<${BigInt(r.endId) + 1n} id:${BigInt(r.startId) - 1n}>` :
+                        (selected === "rule34us" || selected === "gelbooru") ? `id:<${BigInt(r.endId) + 1n} id:${BigInt(r.startId) - 1n}>` :
                         `id:${r.startId}..${r.endId}`;
                       const ids = numericRange(r.startId, r.endId);
                       const { lowId, highId } = ids ?? { lowId: 0, highId: 0 };

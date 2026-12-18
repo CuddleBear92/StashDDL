@@ -37,9 +37,15 @@ fn existing_ancestor(p: &Path) -> Option<&Path> {
     p.ancestors().find(|a| a.exists())
 }
 
+/// Capacity and space available to the app on the volume containing `root`.
+pub(crate) fn drive_space(root: &Path) -> (Option<u64>, Option<u64>) {
+    let stats = existing_ancestor(root).and_then(|a| fs4::statvfs(a).ok());
+    (stats.as_ref().map(|s| s.total_space()), stats.as_ref().map(|s| s.available_space()))
+}
+
 /// How full the drive of `root` is.
 pub fn disk_usage(core: &Core, root: &Path) -> Result<DiskUsage> {
-    let stats = existing_ancestor(root).and_then(|a| fs4::statvfs(a).ok());
+    let (total, free) = drive_space(root);
     let prefix = with_sep(root);
     let (files, bytes): (i64, Option<i64>) = core.db.conn()?.query_row(
         "SELECT COUNT(*), SUM(size) FROM library_files WHERE substr(dest, 1, ?2) = ?1",
@@ -48,8 +54,8 @@ pub fn disk_usage(core: &Core, root: &Path) -> Result<DiskUsage> {
     )?;
     Ok(DiskUsage {
         root: root.to_string_lossy().into_owned(),
-        total: stats.as_ref().map(|s| s.total_space()),
-        free: stats.as_ref().map(|s| s.available_space()),
+        total,
+        free,
         library_bytes: bytes.unwrap_or(0).max(0) as u64,
         library_files: files.max(0) as u64,
     })
@@ -407,8 +413,8 @@ mod tests {
 
     #[tokio::test]
     async fn moves_only_downloads_and_repoints_the_library() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-move-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let old = tmp.join("old");
         let new = tmp.join("new");
         let post = old.join("pawchive").join("artist").join("post");
@@ -430,7 +436,7 @@ mod tests {
             db.clone(),
             http,
             settings,
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
         let a = post.join("01 a.mp4").to_string_lossy().into_owned();
         let b = post.join("02 b.mp4").to_string_lossy().into_owned();
@@ -487,6 +493,5 @@ mod tests {
             .update_gate
             .draining
             .load(std::sync::atomic::Ordering::SeqCst));
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

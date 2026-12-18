@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useDismissiblePopover } from "../lib/useDismissiblePopover";
 import type { SiteId } from "../lib/api";
 import { SITE_LABELS } from "../lib/site";
 
@@ -48,19 +48,7 @@ export function SkipMenu({
   preferred: SiteId | null;
   onPreferred: (s: SiteId | null) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", away);
-    document.addEventListener("keydown", esc);
-    return () => {
-      document.removeEventListener("mousedown", away);
-      document.removeEventListener("keydown", esc);
-    };
-  }, [open]);
+  const { open, setOpen, box } = useDismissiblePopover();
   const count = builtIn + (filter ? 1 : 0) + (versions ? 1 : 0) + (tags ? 1 : 0) + (booruTags ? 1 : 0) + (preferred ? 1 : 0);
   return (
     <div className="popover-anchor" ref={box}>

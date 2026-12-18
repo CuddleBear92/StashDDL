@@ -1,6 +1,6 @@
+import { appVersionQuery, buildChannelQuery } from "../lib/status";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../lib/api";
 import { notify } from "./Toasts";
@@ -11,8 +11,8 @@ const REPO_URL = "https://github.com/CuddleBear92/StashDDL";
 /** App version in the sidebar. Click: the changelog. Right-click: check for updates. Middle-click: GitHub page. */
 export function VersionBadge() {
   const qc = useQueryClient();
-  const version = useQuery({ queryKey: ["appVersion"], queryFn: getVersion, staleTime: Infinity });
-  const channel = useQuery({ queryKey: ["buildChannel"], queryFn: api.buildChannel, staleTime: Infinity });
+  const version = useQuery(appVersionQuery);
+  const channel = useQuery(buildChannelQuery);
   const [checking, setChecking] = useState(false);
   const [open, setOpen] = useState(false);
 

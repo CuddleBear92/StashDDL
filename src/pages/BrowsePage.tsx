@@ -1,6 +1,6 @@
 import { useParams } from "react-router-dom";
 import { RevealHeader } from "../components/RevealHeader";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useUrlState } from "../lib/urlState";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, uniquePages, type SiteId } from "../lib/api";
@@ -10,6 +10,7 @@ import { isSiteId, useSite } from "../lib/site";
 import { formatRelative } from "../lib/media";
 import { pagedProgress, useIndexStatus } from "../lib/indexStatus";
 import { CreatorCard } from "../components/CreatorCard";
+import { CreatorSearchToolbar } from "../components/CreatorSearchToolbar";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 
 export function BrowsePage() {
@@ -32,10 +33,6 @@ function SiteBrowsePage({ site }: { site: SiteId }) {
     if (urlQ !== dq) setQ(urlQ);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlQ]);
-  // Focus the search box without scrolling it into view (which would undo
-  // the restored scroll position when coming back to the list).
-  const searchBox = useRef<HTMLInputElement>(null);
-  useEffect(() => searchBox.current?.focus({ preventScroll: true }), []);
   const qc = useQueryClient();
 
   const subs = useQuery({ queryKey: ["subscriptions"], queryFn: api.subscriptions });
@@ -65,29 +62,10 @@ function SiteBrowsePage({ site }: { site: SiteId }) {
       <RevealHeader>
       <header className="page-head">
         <h1>{info?.label ?? site} creators</h1>
-        <div className="toolbar">
-          <input
-            className="search"
-            placeholder="Search name or id…"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            ref={searchBox}
-          />
-          <select value={service} onChange={(e) => setService(e.target.value)}>
-            <option value="">All services</option>
-            {info?.services.filter((s) => !info.hiddenServices.includes(s)).map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-          <select value={sort} onChange={(e) => setSort(e.target.value)}>
-            <option value="favorited">Most favorited</option>
-            <option value="updated">Recently updated</option>
-            <option value="indexed">Recently added</option>
-            <option value="name">Name</option>
-          </select>
-        </div>
+        <CreatorSearchToolbar
+          q={q} setQ={setQ} service={service} setService={setService} sort={sort} setSort={setSort}
+          services={info?.services.filter((s) => !info.hiddenServices.includes(s))}
+        />
         <div className="muted small row gap">
           {total != null && <span>{total.toLocaleString()} matches</span>}
           {info && !info.hasCreatorIndex && idx && (

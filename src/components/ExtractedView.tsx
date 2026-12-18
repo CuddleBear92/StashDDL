@@ -1,13 +1,24 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import { extractedSrc, formatBytes, kindFromName } from "../lib/media";
+import { archiveMembers, extractedThumbSrc, formatBytes } from "../lib/media";
 import { FileIcon } from "./FileIcon";
 import { VideoStill } from "./VideoStill";
-import { MediaViewer, type ViewerItem } from "./MediaViewer";
+import { MediaViewer } from "./MediaViewer";
 
-const byPath = (a: { relPath: string }, b: { relPath: string }) =>
-  a.relPath.localeCompare(b.relPath, undefined, { numeric: true, sensitivity: "base" });
+function ExtractedVideoPreview({ src, archiveId, relPath, name }: { src: string; archiveId: number; relPath: string; name: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!ref.current) return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+  return <div className="thumb extracted-thumb" ref={ref}>{visible
+    ? <VideoStill src={src} extracted={{ archiveId, relPath }} />
+    : <FileIcon name={name} kind="video" />}</div>;
+}
 
 /**
  * An extracted archive's files, read from disk, in a grid over the page;
@@ -16,14 +27,8 @@ const byPath = (a: { relPath: string }, b: { relPath: string }) =>
 export function ExtractedView({ archiveId, name, onClose }: { archiveId: number; name: string; onClose: () => void }) {
   const listing = useQuery({ queryKey: ["extracted", archiveId], queryFn: () => api.listExtracted(archiveId) });
   const [viewing, setViewing] = useState<number | null>(null);
-  const files = useMemo(() => [...(listing.data?.files ?? [])].sort(byPath), [listing.data]);
-  const sep = listing.data?.folder.includes("\\") ? "\\" : "/";
-  const items: ViewerItem[] = files.map((f) => ({
-    src: extractedSrc(archiveId, f.relPath),
-    name: f.relPath,
-    kind: kindFromName(f.name),
-    dest: `${listing.data!.folder}${sep}${f.relPath.split("/").join(sep)}`,
-  }));
+  const files = useMemo(() => archiveMembers(archiveId, listing.data), [archiveId, listing.data]);
+  const items = useMemo(() => files.map((f) => f.item), [files]);
   useEffect(() => {
     // Esc or Backspace closes it (before the post page takes Backspace).
     const onKey = (e: KeyboardEvent) => {
@@ -66,15 +71,13 @@ export function ExtractedView({ archiveId, name, onClose }: { archiveId: number;
             const kind = items[i].kind;
             return (
               <button key={f.relPath} className={`gallery-item kind-${kind}`} onClick={() => setViewing(i)} title={f.relPath}>
-                <div className="thumb extracted-thumb">
+                {kind === "video" ? <ExtractedVideoPreview src={src} archiveId={archiveId} relPath={f.relPath} name={f.name} /> : <div className="thumb extracted-thumb">
                   {kind === "image" ? (
-                    <img src={src} alt="" loading="lazy" draggable={false} onLoad={(e) => e.currentTarget.classList.add("loaded")} />
-                  ) : kind === "video" ? (
-                    <VideoStill src={src} />
+                    <img src={extractedThumbSrc(archiveId, f.relPath)} alt="" loading="lazy" draggable={false} onLoad={(e) => e.currentTarget.classList.add("loaded")} />
                   ) : (
                     <FileIcon name={f.name} kind={kind} />
                   )}
-                </div>
+                </div>}
                 <div className="gallery-caption">
                   <span className="ellipsis">{f.relPath}</span>
                   <span className="muted small">{formatBytes(f.size)}</span>

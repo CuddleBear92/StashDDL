@@ -454,7 +454,7 @@ fn keep_library_list<V, T>(list: &mut Vec<(String, V, i64, T)>, entry: (String, 
     }
 }
 
-/// Filters and order for the Downloaded → Posts page.
+/// Filters and order for Downloaded → Posts and Boorus.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LibraryQuery {
@@ -465,8 +465,7 @@ pub struct LibraryQuery {
     pub include: Vec<String>,
     /// ... and never these.
     pub exclude: Vec<String>,
-    /// "video" | "image" | "archive" | "other": posts with a file of any of
-    /// these kinds on disk.
+    /// Saved file kinds. In Boorus, "gif" is separate from "image".
     pub kinds: Vec<String>,
     /// "" | "complete" (all files there, also lower-quality stand-ins) | "partial"
     pub state: String,
@@ -2682,6 +2681,9 @@ impl Core {
             // The library says whether it's on disk: the folder isn't read
             // (slow on a NAS, and a busy drive isn't a missing file).
             let (on_disk, mut f) = f?;
+            if let Some(name) = crate::boorus::resolved_saved_name(post_id, &f.name, &f.dest) {
+                f.name = name;
+            }
             f.hydrus_note = crate::hydrus_push::note_for_on(conn, f.id);
             if on_disk {
                 f.in_hydrus = f.sha256.as_deref().is_some_and(|h| {
@@ -2803,20 +2805,26 @@ impl Core {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| existing.to_string());
+        let (post_id, saved_name): (String, String) = conn.query_row(
+            "SELECT post_id, name FROM downloads WHERE id = ?1",
+            [download_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let corrected_name = crate::boorus::resolved_saved_name(&post_id, &saved_name, existing);
         conn.execute(
             "UPDATE downloads SET status = 'done', error = ?2, total_bytes = COALESCE(?3, total_bytes),
-               done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?4 WHERE id = ?1",
+               done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?4, name = COALESCE(?5, name)
+             WHERE id = ?1",
             params![
                 download_id,
-                if crate::boorus::is_booru_post(
-                    &conn.query_row("SELECT post_id FROM downloads WHERE id = ?1", [download_id], |r| r.get::<_, String>(0))?,
-                ) {
+                if crate::boorus::is_booru_post(&post_id) {
                     format!("Same file as “{shown}”, already downloaded; the booru post now points at it.")
                 } else {
                     format!("Same file as “{shown}”, already downloaded; linked to it, not kept twice.")
                 },
                 size,
-                now()
+                now(),
+                corrected_name.as_deref()
             ],
         )?;
         conn.execute(
@@ -2825,12 +2833,17 @@ impl Core {
              ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
                dest = excluded.dest, sha256 = excluded.sha256, size = excluded.size, completed_at = excluded.completed_at,
                md5 = COALESCE(excluded.md5, md5), uploaded = COALESCE(excluded.uploaded, uploaded),
-               missing_at = NULL, checked_at = excluded.completed_at",
-            params![download_id, existing, size, now()],
+               missing_at = NULL, checked_at = excluded.completed_at,
+               name = CASE WHEN library_files.name = ?6 THEN COALESCE(?5, library_files.name) ELSE library_files.name END",
+            params![download_id, existing, size, now(), corrected_name.as_deref(), saved_name],
         )?;
         drop(conn);
-        if let Err(e) = self.adopt_real_name(download_id, existing) {
-            log::warn!("could not rename {existing}: {e}");
+        // A corrected placeholder still isn't an original filename to
+        // adopt for the copy other posts already share.
+        if corrected_name.is_none() {
+            if let Err(e) = self.adopt_real_name(download_id, existing) {
+                log::warn!("could not rename {existing}: {e}");
+            }
         }
         Ok(())
     }
@@ -3042,23 +3055,7 @@ impl Core {
         if rg.is_empty() || others.is_empty() {
             return Vec::new();
         }
-        let failed: Vec<String> = self
-            .db
-            .conn()
-            .and_then(|conn| {
-                let mut st = conn.prepare_cached(
-                    "SELECT url FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
-                       AND post_id = ?4 AND status = 'failed'",
-                )?;
-                let rows = st
-                    .query_map(
-                        params![post.site.as_str(), post.service, post.creator_id, post.id],
-                        |r| r.get(0),
-                    )?
-                    .collect::<std::result::Result<_, _>>()?;
-                Ok(rows)
-            })
-            .unwrap_or_default();
+        let failed = self.failed_urls(post);
         if others.iter().any(|f| failed.contains(&f.url)) {
             return Vec::new();
         }
@@ -3311,23 +3308,7 @@ impl Core {
         if videos.is_empty() {
             return vec![];
         }
-        let failed: Vec<String> = self
-            .db
-            .conn()
-            .and_then(|conn| {
-                let mut st = conn.prepare_cached(
-                    "SELECT url FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
-                       AND post_id = ?4 AND status = 'failed'",
-                )?;
-                let rows = st
-                    .query_map(
-                        params![post.site.as_str(), post.service, post.creator_id, post.id],
-                        |r| r.get(0),
-                    )?
-                    .collect::<std::result::Result<_, _>>()?;
-                Ok(rows)
-            })
-            .unwrap_or_default();
+        let failed = self.failed_urls(post);
         videos
             .into_iter()
             .filter(|f| failed.contains(&f.url))
@@ -5346,6 +5327,7 @@ impl Core {
         // "booru:<key>": that booru's downloads (of any creator).
         let booru_key = q.site.as_deref().and_then(|s| s.strip_prefix("booru:"));
         let booru = booru_key.map(|key| format!("booru-{key}-%"));
+        let split_gifs = q.boorus == "only" || booru_key.is_some();
         let site = match booru {
             Some(_) => None,
             None => q.site.as_deref().map(SiteId::parse).transpose()?,
@@ -5602,6 +5584,8 @@ impl Core {
                 let has = local.iter().any(|l| {
                     let k = match MediaKind::from_name(&l.name) {
                         MediaKind::Video => "video",
+                        MediaKind::Image if split_gifs && l.name.rsplit_once('.')
+                            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gif")) => "gif",
                         MediaKind::Image => "image",
                         MediaKind::Archive => "archive",
                         _ => "other",
@@ -6381,13 +6365,6 @@ impl Core {
             }
         }
         Ok(st)
-    }
-
-    pub fn subscription_stats(&self) -> Result<Vec<CreatorStats>> {
-        self.subscriptions()?
-            .iter()
-            .map(|s| self.creator_stats(s.site, &s.service, &s.creator_id))
-            .collect()
     }
 
     /// Fetch a creator's whole post list into the cache (for complete stats).
@@ -7595,9 +7572,8 @@ mod favorites_tests {
 
     #[test]
     fn mismatch_library_query_uses_only_one_connection() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-mismatch-query-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         {
             let app = tauri::test::mock_app();
             let db = Db::open(&tmp.join("t.db")).unwrap();
@@ -7625,15 +7601,72 @@ mod favorites_tests {
             }
             drop(held);
         }
-        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn saved_booru_placeholder_uses_its_existing_media_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.path().join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(tmp.path()));
+        db.conn().unwrap().execute(
+            "INSERT INTO library_files (id, site, service, creator_id, post_id, url, dest, name, sha256, md5, completed_at)
+             VALUES (1, 'kemono', 'booru', 'test', 'booru-rule34us-912', 'https://example.invalid/post', 'already-saved.mp4', '912.bin', 'fixture-sha', 'fixture-md5', 1)",
+            [],
+        ).unwrap();
+        let q = super::LibraryQuery { boorus: "only".into(), kinds: vec!["video".into()], ..Default::default() };
+        let p = core.library_search(&q, 0, 10).unwrap();
+        assert_eq!(p.total, Some(1));
+        assert_eq!(p.items[0].booru.as_ref().unwrap().name.as_deref(), Some("912.mp4"));
+        let lib = core.library_file_details(1).unwrap().unwrap().library.unwrap();
+        assert_eq!(lib.name, "912.mp4");
+        assert_eq!(lib.dest, "already-saved.mp4");
+        let stored: String = db.conn().unwrap().query_row("SELECT name FROM library_files WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(stored, "912.bin"); // Old rows work without a migration or file access.
+    }
+
+    #[test]
+    fn downloaded_booru_file_types_filter_before_pagination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.path().join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(tmp.path()));
+        db.conn().unwrap().execute_batch(
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, md5, completed_at)
+             VALUES ('kemono','booru','test','booru-xbooru-1','u1','fixture1','1.webm','sha1','md51',1),
+                    ('kemono','booru','test','booru-xbooru-2','u2','fixture2','2.GIF','sha2','md52',2),
+                    ('kemono','booru','test','booru-xbooru-3','u3','fixture3','3.jpg','sha3','md53',3),
+                    ('kemono','booru','test','booru-xbooru-4','u4','fixture4','4.mp4','sha4','md54',4);
+             INSERT INTO booru_posts (booru, post_id, url, tags, fetched_at, md5, sha256)
+             VALUES ('xbooru','1','u1','[]',1,'md51','sha1'), ('xbooru','2','u2','[]',1,'md52','sha2'),
+                    ('xbooru','3','u3','[]',1,'md53','sha3'), ('xbooru','4','u4','[]',1,'md54','sha4');"
+        ).unwrap();
+        let mut q = super::LibraryQuery { site: Some("booru:xbooru".into()), boorus: "only".into(), ..Default::default() };
+        assert_eq!(core.library_search(&q, 0, 1).unwrap().total, Some(4));
+        for (kind, id) in [("image", "booru-xbooru-3"), ("gif", "booru-xbooru-2")] {
+            q.kinds = vec![kind.into()];
+            let page = core.library_search(&q, 0, 1).unwrap();
+            assert_eq!(page.total, Some(1));
+            assert_eq!(page.items[0].post.id, id);
+        }
+        q.site = None;
+        q.kinds = vec!["video".into()];
+        let first = core.library_search(&q, 0, 1).unwrap();
+        assert_eq!(first.total, Some(2));
+        assert!(first.has_more);
+        assert_eq!(first.items[0].post.id, "booru-xbooru-4");
+        let next = core.library_search(&q, first.next_offset, 1).unwrap();
+        assert_eq!(next.items[0].post.id, "booru-xbooru-1");
+        assert!(!next.has_more);
     }
 
     #[test]
     fn preview_only_posts_are_flagged_copied_and_lifted() {
         use crate::sites::{MediaFile, MediaKind, PreviewOnly};
-        let tmp = std::env::temp_dir().join(format!("stashddl-preview-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -7683,14 +7716,12 @@ mod favorites_tests {
         core.store_posts(std::slice::from_ref(&paw)).unwrap();
         assert!(core.preview_of(SiteId::Pawchive, svc, cid, "33827989").is_none());
         assert_eq!(core.preview_posts(10).unwrap().len(), 3);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn post_cache_prune_keeps_downloaded_posts() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -7721,15 +7752,13 @@ mod favorites_tests {
         assert!(core.cached_post(site, svc, cid, "1039").unwrap().is_some());
         // The stored list isn't whole any more: read it in full again.
         assert!(core.creator_sync(site, svc, cid).unwrap().is_none());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn stored_post_list_is_used_while_updated_is_unchanged() {
         use crate::sites::PostQuery;
-        let tmp = std::env::temp_dir().join(format!("stashddl-sync-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -7797,14 +7826,12 @@ mod favorites_tests {
             Some((501, full_at))
         );
         drop(core);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn posts_without_a_publish_date_sort_by_their_best_date() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-best-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -7860,7 +7887,6 @@ mod favorites_tests {
         core.store_posts(&[redated]).unwrap();
         assert_eq!(gen(&core), g + 1);
         drop(core);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -7895,9 +7921,8 @@ mod favorites_tests {
     #[test]
     fn blocked_files_and_posts_are_skipped() {
         use crate::sites::{MediaFile, MediaKind};
-        let tmp = std::env::temp_dir().join(format!("stashddl-block-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -7970,9 +7995,8 @@ mod favorites_tests {
     fn selected_mega_child_does_not_queue_siblings_or_handle_the_post() {
         use crate::external::{ExtFile, Host};
 
-        let tmp = std::env::temp_dir().join(format!("stashddl-select-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -8019,9 +8043,8 @@ mod favorites_tests {
     #[test]
     fn redgifs_copies_are_skipped_until_the_other_copy_fails() {
         use crate::sites::{MediaFile, MediaKind};
-        let tmp = std::env::temp_dir().join(format!("stashddl-rg-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -8189,14 +8212,12 @@ mod favorites_tests {
         let pairs = core.file_rules_of(&k).pairs;
         assert_eq!(pairs.len(), 1);
         assert!(!pairs[0].skipped);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn stored_post_search_by_title_id_date_and_folder_name() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-search-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -8243,14 +8264,12 @@ mod favorites_tests {
             .search_stored_posts(SiteId::Pawchive, Some(("patreon", "other")), "patch", 0)
             .unwrap();
         assert!(by_creator.items.is_empty());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn favorites_list_hides_followed_and_blacklisted() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-fav-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -8301,7 +8320,6 @@ mod favorites_tests {
         let st = core.favorites_status().unwrap();
         let paw = st.iter().find(|s| s.site == SiteId::Pawchive).unwrap();
         assert_eq!((paw.creators, paw.posts, paw.logged_in), (3, 0, false));
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 
@@ -8403,8 +8421,8 @@ fn passwords_from_metadata(file: &std::path::Path, post_id: &str) -> Vec<String>
 mod metadata_password_tests {
     #[test]
     fn reads_passwords_from_post_json() {
-        let dir = std::env::temp_dir().join(format!("stashddl-pwmeta-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
         std::fs::write(
             dir.join("post.json"),
             r#"{"id":"42","passwords":["hunter2"]}"#,
@@ -8416,7 +8434,6 @@ mod metadata_password_tests {
         );
         // Another post's metadata is not used.
         assert!(super::passwords_from_metadata(&dir.join("a.zip"), "43").is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -8471,8 +8488,8 @@ fn hydrus_relevant(p: &Post) -> (String, Vec<String>, String, i64, i64, usize, O
 #[cfg(test)]
 #[test]
 fn deleting_one_library_entry_preserves_another_sites_shared_file() {
-    let tmp = std::env::temp_dir().join(format!("stashddl-shared-delete-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let tmp = temp.path().to_path_buf();
     let dest = tmp.join("shared.png");
     std::fs::write(&dest, b"keep this").unwrap();
     let app = tauri::test::mock_app();
@@ -8504,7 +8521,6 @@ fn deleting_one_library_entry_preserves_another_sites_shared_file() {
     drop(conn);
     drop(core);
     drop(db);
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[cfg(test)]
@@ -8601,9 +8617,8 @@ mod paged_list_tests {
             ..Default::default()
         }));
         let port = server(site.clone()).await;
-        let tmp = std::env::temp_dir().join(format!("stashddl-paged-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -8680,7 +8695,6 @@ mod paged_list_tests {
             )
             .unwrap();
         assert_eq!(updated, 2_000_100);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

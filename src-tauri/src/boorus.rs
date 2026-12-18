@@ -1492,13 +1492,11 @@ fn r34xyz_file(b: Booru, p: &Value) -> Option<String> {
     Some(format!("{root}/posts/{}/{id}/{id}.{name}", id / 1000))
 }
 
-/// A rule34.xyz post (a search item, or `/api/v2/post/{id}` with its tags).
-fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
-    let id = int(p, "id")?;
-    let map = &b.fam().type_numbers;
+/// Apply provider-specific numeric tag categories, preserving the first occurrence.
+fn numbered_tags(p: &Value, map: &NsMap, name: impl Fn(&Value) -> Option<String>) -> Vec<String> {
     let mut tags: Vec<String> = Vec::new();
     for t in p.get("tags").and_then(Value::as_array).into_iter().flatten() {
-        let Some(name) = text(t, "value") else { continue };
+        let Some(name) = name(t) else { continue };
         let kind = int(t, "type").map(|k| k.to_string());
         if let Some(t) = tag_of(map, kind.as_deref(), &name) {
             if !t.is_empty() && !tags.contains(&t) {
@@ -1506,6 +1504,13 @@ fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
             }
         }
     }
+    tags
+}
+
+/// A rule34.xyz post (a search item, or `/api/v2/post/{id}` with its tags).
+fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
+    let id = int(p, "id")?;
+    let tags = numbered_tags(p, &b.fam().type_numbers, |t| text(t, "value"));
     let sources = p
         .pointer("/data/sources")
         .and_then(Value::as_array)
@@ -1536,17 +1541,7 @@ fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
 /// status, source, tags: [{tagName, name, type}], created_at: {s}}`.
 fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
     let id = id_of(p)?;
-    let map = &b.fam().type_numbers;
-    let mut tags: Vec<String> = Vec::new();
-    for t in p.get("tags").and_then(Value::as_array).into_iter().flatten() {
-        let Some(name) = text(t, "tagName").or_else(|| text(t, "name")) else { continue };
-        let kind = int(t, "type").map(|k| k.to_string());
-        if let Some(t) = tag_of(map, kind.as_deref(), &name) {
-            if !t.is_empty() && !tags.contains(&t) {
-                tags.push(t);
-            }
-        }
-    }
+    let mut tags = numbered_tags(p, &b.fam().type_numbers, |t| text(t, "tagName").or_else(|| text(t, "name")));
     if let Some(r) = text(p, "rating").and_then(|r| b.rating(&r)) {
         tags.push(r);
     }
@@ -1981,7 +1976,7 @@ fn xml_tag_kinds(xml: &str) -> Kinds {
         let (mut name, mut kind) = (None, None);
         for c in ATTR.captures_iter(t.as_str()) {
             match &c[1] {
-                "name" => name = Some(c[2].replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">")),
+                "name" => name = Some(unescape(&c[2])),
                 "type" => kind = Some(c[2].to_string()),
                 _ => {}
             }
@@ -3322,7 +3317,7 @@ impl Core {
         }
         let mut out = BooruQueued::default();
         for ((site, service, id, name), ps) in groups {
-            let r = self.queue_booru_posts(site, &service, &id, &name, &ps, 1)?;
+            let r = self.queue_booru_posts(site, &service, &id, &name, &ps, 1, false)?;
             out.queued += r.queued;
             out.had += r.had;
             out.blocked += r.blocked;
@@ -3569,11 +3564,16 @@ pub fn booru_card(
     let (b, id) = parse_queue_post_id(post_id)?;
     let file: Option<(i64, String, Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT id, name, md5, sha256 FROM library_files
+            "SELECT id, name, md5, sha256, dest FROM library_files
              WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND missing_at IS NULL
              ORDER BY id LIMIT 1",
             params![site.as_str(), service, creator_id, post_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| {
+                let name: String = r.get(1)?;
+                let dest: String = r.get(4)?;
+                let name = resolved_saved_name(post_id, &name, &dest).unwrap_or(name);
+                Ok((r.get(0)?, name, r.get(2)?, r.get(3)?))
+            },
         )
         .optional()
         .ok()
@@ -3777,6 +3777,22 @@ pub fn is_booru_post(post_id: &str) -> bool {
     post_id.starts_with("booru-")
 }
 
+/// A known-copy hit can link a queued "<id>.bin" to already saved media
+/// without resolving the Booru page. Preserve the post name, using the
+/// existing local media extension instead of its placeholder.
+pub(crate) fn resolved_saved_name(post_id: &str, name: &str, dest: &str) -> Option<String> {
+    let (_, id) = post_id.strip_prefix("booru-")?.rsplit_once('-')?;
+    let (stem, ext) = name.rsplit_once('.')?;
+    if stem != id || !ext.eq_ignore_ascii_case("bin") {
+        return None;
+    }
+    let ext = std::path::Path::new(dest).extension()?.to_str()?;
+    if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) || ext.eq_ignore_ascii_case("bin") {
+        return None;
+    }
+    Some(format!("{stem}.{}", ext.to_ascii_lowercase()))
+}
+
 /// The download queue's post id for a booru post's file.
 fn queue_post_id(p: &BooruPost) -> String {
     format!("booru-{}-{}", p.booru.key(), p.id)
@@ -3976,6 +3992,7 @@ impl Core {
         creator_name: &str,
         posts: &[BooruPost],
         priority: i64,
+        from_follow: bool,
     ) -> Result<BooruQueued> {
         let mut s = self.settings();
         s.download_root = crate::storage::absolute_root(&self.dirs, &s.download_root)
@@ -4006,7 +4023,15 @@ impl Core {
                    priority = MAX(priority, ?2), updated_at = ?3
                  WHERE dest = ?1 AND status IN ('failed', 'paused')",
             )?;
+            let mut dismissed = tx.prepare_cached("SELECT 1 FROM booru_follow_dismissed WHERE queue_post_id = ?1")?;
+            let mut undismiss = tx.prepare_cached("DELETE FROM booru_follow_dismissed WHERE queue_post_id = ?1")?;
             for p in posts {
+                let queue_id = queue_post_id(p);
+                if from_follow && dismissed.exists([&queue_id])? {
+                    // This was an explicit removal, not a block or a failed fetch.
+                    out.had += 1;
+                    continue;
+                }
                 if blocked.exists(params![p.booru.key(), p.id, md5_of_post(p)])? {
                     out.blocked += 1;
                     continue;
@@ -4024,7 +4049,7 @@ impl Core {
                     continue;
                 };
                 let md5 = p.md5.as_ref().map(|m| m.to_ascii_lowercase());
-                if have.exists([queue_post_id(p)]).unwrap_or(false) {
+                if have.exists([&queue_id]).unwrap_or(false) {
                     out.had += 1;
                     continue;
                 }
@@ -4037,7 +4062,7 @@ impl Core {
                     service,
                     creator_id,
                     creator_name,
-                    queue_post_id(p),
+                    queue_id,
                     format!("{} #{}", p.booru.label(), p.id),
                     url,
                     dest_s,
@@ -4046,7 +4071,12 @@ impl Core {
                     priority,
                     now(),
                 ])?;
-                if n > 0 || requeue.execute(params![dest_s, priority, now()])? > 0 {
+                // Follow checks leave existing paused/failed jobs alone. A manual
+                // queue action still explicitly resumes or retries the file.
+                if n > 0 || (!from_follow && requeue.execute(params![dest_s, priority, now()])? > 0) {
+                    if !from_follow {
+                        undismiss.execute([&queue_id])?;
+                    }
                     out.queued += 1;
                 } else {
                     out.had += 1;
@@ -4122,7 +4152,7 @@ impl Core {
                 Walk::After(since) => posts.iter().filter(|p| post_num(p) > since).cloned().collect(),
             };
             if !take.is_empty() {
-                let r = self.queue_booru_posts(site, service, creator_id, creator_name, &take, 0)?;
+                let r = self.queue_booru_posts(site, service, creator_id, creator_name, &take, 0, matches!(how, Walk::After(_)))?;
                 total.queued += r.queued;
                 total.had += r.had;
                 total.blocked += r.blocked;
@@ -5060,6 +5090,21 @@ mod tests {
 
     /// A booru download's queue post id reads back as its booru and post.
     #[test]
+    fn only_known_booru_placeholders_use_the_saved_extension() {
+        let name = |post, stem, dest| super::resolved_saved_name(post, stem, dest);
+        assert_eq!(name("booru-rule34us-1", "1.bin", r"X:\Library\hash.MP4").as_deref(), Some("1.mp4"));
+        assert_eq!(name("booru-rule34us-1", "1.bin", "hash.webm").as_deref(), Some("1.webm"));
+        assert_eq!(name("booru-rule34us-1", "1.bin", "hash.png").as_deref(), Some("1.png"));
+        assert_eq!(name("booru-rule34us-1", "1.bin", "hash.bin"), None);
+        assert_eq!(name("booru-rule34us-1", "1.bin", "no-extension"), None);
+        assert_eq!(name("booru-rule34us-1", "1.bin", "hash.flac").as_deref(), Some("1.flac"));
+        assert_eq!(name("booru-rule34us-1", "1.bin", "hash.something").as_deref(), Some("1.something"));
+        assert_eq!(name("booru-rule34us-1", "something.bin", "hash.mp4"), None);
+        assert_eq!(name("booru-rule34us-1", "1.webm", "hash.mp4"), None);
+        assert_eq!(name("1", "1.bin", "hash.mp4"), None);
+    }
+
+    #[test]
     fn queue_post_ids_read_back() {
         let x = Booru::all()[0];
         let p = BooruPost {
@@ -5543,7 +5588,7 @@ pub(crate) async fn remote_tag_suggestions(
                     let attr = |s: &str, k: &str| {
                         regex::Regex::new(&format!(r#"\b{k}="([^"]*)""#))
                             .ok()
-                            .and_then(|r| r.captures(s).map(|c| html_unescape(&c[1])))
+                            .and_then(|r| r.captures(s).map(|c| unescape(&c[1])))
                     };
                     let mut v: Vec<TagSuggestion> = TAG
                         .find_iter(xml)
@@ -5586,10 +5631,6 @@ pub(crate) async fn remote_tag_suggestions(
         Family::Sankaku | Family::Rule34us | Family::Rule34xyz | Family::Gelbooru01 => return Ok(None),
     };
     Ok(Some(list))
-}
-
-fn html_unescape(s: &str) -> String {
-    s.replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">")
 }
 
 impl Core {

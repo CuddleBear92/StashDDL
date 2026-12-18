@@ -71,6 +71,46 @@ pub struct ExtractedListing {
     pub files: Vec<ExtractedFile>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedDetails {
+    path: String,
+    size: u64,
+    width: Option<u32>,
+    height: Option<u32>,
+    duration_ms: Option<i64>,
+    sha256: Option<String>,
+    md5: Option<String>,
+    matching_files: Option<i64>,
+}
+
+/// Inspect one member on demand. Reuse the archive index; never reread the
+/// whole member just to show its details or look up already-cached tags.
+pub fn extracted_details(core: &Core, archive_id: i64, rel: &str) -> Result<ExtractedDetails> {
+    let (path, resolved) = crate::media::extracted_file_paths(core, archive_id, rel)
+        .ok_or(crate::error::Error::NotFound)?;
+    let size = std::fs::metadata(&resolved)?.len();
+    let media = crate::fileinfo::media_info(&resolved).unwrap_or_default();
+    let path = path.to_string_lossy().into_owned();
+    let conn = core.db.conn()?;
+    let sha256: Option<String> = conn.query_row(
+        "SELECT sha256 FROM archive_files WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3",
+        params![archive_id, rel, size as i64], |r| r.get(0),
+    ).optional()?;
+    let (md5, matching_files) = if let Some(sha) = sha256.as_deref() {
+        let (md5, count): (Option<String>, i64) = conn.query_row(
+            "SELECT CASE WHEN COUNT(DISTINCT lower(md5)) = 1 THEN MIN(lower(md5)) END, COUNT(DISTINCT dest) FROM library_files
+             WHERE sha256 IN (?1, upper(?1)) AND missing_at IS NULL AND extracted_to IS NULL AND dest NOT IN (?2, ?3)",
+            params![sha, path, resolved.to_string_lossy()], |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        (md5, Some(count))
+    } else {
+        (None, None)
+    };
+    Ok(ExtractedDetails { path, size, width: media.width, height: media.height,
+        duration_ms: media.duration_ms, sha256, md5, matching_files })
+}
+
 /// The files an archive (library id) was extracted into, read from disk.
 pub fn list_extracted(core: &Core, archive_id: i64) -> Result<ExtractedListing> {
     let folder =
@@ -108,20 +148,26 @@ fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
 /// Hash every file in `folder` (the extracted archive `archive_id`) and
 /// record them, then hash the creator's files that could match. Blocking.
 pub fn index(core: &Core, archive_id: i64, folder: &Path) -> Result<usize> {
+    index_members(core, archive_id, folder, None)
+}
+
+fn index_members(
+    core: &Core,
+    archive_id: i64,
+    folder: &Path,
+    member_hashes: Option<crate::extract::MemberHashes>,
+) -> Result<usize> {
     let mut files = Vec::new();
     walk(folder, folder, &mut files);
-    let mut rows = Vec::with_capacity(files.len());
-    for (rel, path) in files {
-        let Ok(size) = std::fs::metadata(&path).map(|m| m.len() as i64) else {
-            continue;
-        };
-        if size == 0 {
-            continue;
-        }
-        if let Ok(sha) = crate::download::sha256_of(&path) {
-            rows.push((rel, size, sha));
-        }
-    }
+    // Compare paths, not bytes. If the filesystem normalized or aliased a
+    // name, fall back to hashing the final files instead of guessing.
+    let rows = matched_member_rows(&files, member_hashes).unwrap_or_else(|| {
+        files.into_iter().filter_map(|(rel, path)| {
+            let meta = std::fs::metadata(&path).ok()?;
+            if meta.len() == 0 { return None; }
+            Some((rel, meta.len() as i64, crate::download::sha256_of(&path).ok()?, member_mtime(&meta)))
+        }).collect()
+    });
     let mut conn = core.db.conn()?;
     let tx = conn.transaction()?;
     tx.execute(
@@ -130,16 +176,37 @@ pub fn index(core: &Core, archive_id: i64, folder: &Path) -> Result<usize> {
     )?;
     {
         let mut st = tx.prepare(
-            "INSERT OR REPLACE INTO archive_files (archive_id, rel_path, size, sha256) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO archive_files (archive_id, rel_path, size, sha256, mtime_ns)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
-        for (rel, size, sha) in &rows {
-            st.execute(params![archive_id, rel, size, sha])?;
+        for (rel, size, sha, mtime) in &rows {
+            st.execute(params![archive_id, rel, size, sha, mtime])?;
         }
     }
     tx.commit()?;
     drop(conn);
     hash_candidates(core, archive_id, None)?;
     Ok(rows.len())
+}
+
+pub(crate) fn member_mtime(meta: &std::fs::Metadata) -> Option<i64> {
+    i64::try_from(meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos()).ok()
+}
+
+fn matched_member_rows(
+    files: &[(String, std::path::PathBuf)],
+    member_hashes: Option<crate::extract::MemberHashes>,
+) -> Option<Vec<(String, i64, String, Option<i64>)>> {
+    let mut hashes = member_hashes?;
+    if files.len() != hashes.len() { return None; }
+    let mut rows = Vec::with_capacity(files.len());
+    for (rel, path) in files {
+        let (size, sha) = hashes.remove(rel)?;
+        let meta = std::fs::metadata(path).ok()?;
+        if size != meta.len() { return None; }
+        if size > 0 { rows.push((rel.clone(), size as i64, sha, member_mtime(&meta))); }
+    }
+    Some(rows)
 }
 
 /// Library files of the archive's creator (or only of `post_id`) have no
@@ -323,6 +390,22 @@ pub fn post_links(
     Ok(out)
 }
 
+fn extract_and_index(
+    core: &Core,
+    id: i64,
+    path: &Path,
+    passwords: &[String],
+) -> Result<crate::extract::Outcome> {
+    let mut outcome = crate::extract::extract(path, passwords)?;
+    // Match loose copies using the hashes the ZIP writer already computed.
+    if let crate::extract::Outcome::Done { dest, member_hashes, .. } = &mut outcome {
+        if let Err(e) = index_members(core, id, Path::new(dest), member_hashes.take()) {
+            log::warn!("indexing extracted archive {id}: {e}");
+        }
+    }
+    Ok(outcome)
+}
+
 /// Extract an archive (library id) next to itself, trying the given
 /// password, the post's and the site's. Indexes what came out, keeps the
 /// password that worked and (Settings, or `delete`) deletes the archive.
@@ -367,18 +450,9 @@ pub async fn extract_file(
     let path = std::path::PathBuf::from(&dest);
     let core2 = core.clone();
     let tries = passwords.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let r = crate::extract::extract(&path, &tries);
-        // Hash what came out so the creator's loose copies link to it.
-        if let Ok(crate::extract::Outcome::Done { dest, .. }) = &r {
-            if let Err(e) = crate::archives::index(&core2, id, std::path::Path::new(dest)) {
-                log::warn!("indexing extracted archive {id}: {e}");
-            }
-        }
-        r
-    })
-    .await
-    .map_err(|e| crate::error::Error::other(e.to_string()))?;
+    let result = tokio::task::spawn_blocking(move || extract_and_index(&core2, id, &path, &tries))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?;
     let result = match result {
         Ok(crate::extract::Outcome::NeedsPassword { tried }) if !ask_site_first => {
             match core.site_archive_password(id).await {
@@ -386,15 +460,7 @@ pub async fn extract_file(
                     let path = std::path::PathBuf::from(&dest);
                     let core2 = core.clone();
                     tokio::task::spawn_blocking(move || {
-                        let r = crate::extract::extract(&path, &[p]);
-                        if let Ok(crate::extract::Outcome::Done { dest, .. }) = &r {
-                            if let Err(e) =
-                                crate::archives::index(&core2, id, std::path::Path::new(dest))
-                            {
-                                log::warn!("indexing extracted archive {id}: {e}");
-                            }
-                        }
-                        r.map(|o| match o {
+                        extract_and_index(&core2, id, &path, &[p]).map(|o| match o {
                             crate::extract::Outcome::NeedsPassword { tried: t } => {
                                 crate::extract::Outcome::NeedsPassword { tried: tried + t }
                             }
@@ -427,6 +493,7 @@ pub async fn extract_file(
                 files,
                 password,
                 archive_deleted,
+                member_hashes: None,
             })
         }
         r => r,
@@ -477,9 +544,8 @@ mod tests {
 
     #[test]
     fn loose_files_link_to_the_archive_that_bundles_them() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-arch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -523,6 +589,12 @@ mod tests {
         assert_eq!(l.archives.len(), 1);
         let a = &l.archives[0];
         assert_eq!((a.archive_id, a.members, a.matched), (4, 3, 2));
+        let member = super::extracted_details(&core, 4, "sub/b.png").unwrap();
+        assert_eq!(member.size, 7);
+        assert_eq!(member.matching_files, Some(1));
+        assert_eq!(member.sha256, Some(crate::download::sha256_of(&pack.join("sub/b.png")).unwrap()));
+        let unmatched = super::extracted_details(&core, 4, "extra.png").unwrap();
+        assert_eq!(unmatched.matching_files, Some(0));
         let mut posts: Vec<_> = a
             .posts
             .iter()
@@ -543,13 +615,12 @@ mod tests {
             (4, "Pack.zip", "p3")
         );
         assert!(tmp.join("p2/b.png").exists(), "nothing is deleted");
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn the_password_that_worked_is_kept() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-apw-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         std::fs::create_dir_all(tmp.join("post")).unwrap();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
@@ -586,13 +657,12 @@ mod tests {
             .post_passwords_for_file(7)
             .unwrap()
             .contains(&"fromsite".to_string()));
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn archive_deleted_after_extracting_still_counts_as_downloaded() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-adel-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let temp = tempfile::tempdir().unwrap();
+        let tmp = temp.path().to_path_buf();
         std::fs::create_dir_all(tmp.join("post/Set")).unwrap();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
@@ -633,6 +703,5 @@ mod tests {
         );
         // Not served as a file.
         assert!(crate::media::dest_for_id(&core, 1).is_none());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

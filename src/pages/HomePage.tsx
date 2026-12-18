@@ -2,7 +2,6 @@ import { NetworkPause } from "../components/NetworkPause";
 import { LoginStatusRing, type LoginStatuses } from "../components/LoginStatus";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getVersion } from "@tauri-apps/api/app";
 import { Link } from "react-router-dom";
 import stashLogo from "../../docs/images/stashddl-logo.svg";
 import stashLogoPng from "../../docs/images/stashddl-logo.png";
@@ -14,22 +13,32 @@ import { StatusJobs } from "../components/StatusPanel";
 import { api, type ActivityJob, type Progress } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
 import { formatBytes } from "../lib/media";
-import { formatRate, useStatusSnapshot } from "../lib/status";
+import { formatRate, useStatusSnapshot, appVersionQuery, buildChannelQuery, diskUsageQuery, storageInfoQuery } from "../lib/status";
 import { useCurrentSite } from "../lib/site";
 
 const ACTIVE_KEY = ["downloads", "home-active"];
-const ACTIVE_LIMIT = 4;
 
 function Metric({ label, value }: { label: string; value?: string | number | null }) {
   return <div><dt>{label}</dt><dd>{typeof value === "number" ? value.toLocaleString() : value ?? "—"}</dd></div>;
 }
 
-function HomeActivity({ jobs, active, bits, trackBuilds }: { jobs?: ActivityJob[]; active: number; bits: boolean; trackBuilds: boolean }) {
+function HomeActivity({ jobs, trackBuilds }: { jobs?: ActivityJob[]; trackBuilds: boolean }) {
   const builds = useBuildActivity(trackBuilds);
+  return (
+    <section className="card home-activity" aria-labelledby="home-activity-title">
+      <h2 id="home-activity-title">Activity</h2>
+      {!!jobs?.length && <StatusJobs jobs={jobs} />}
+      <BuildActivity {...builds} />
+      {!jobs?.length && !builds.building.length && <div className="muted small">{jobs ? "No background jobs running." : "Activity unavailable."}</div>}
+    </section>
+  );
+}
+
+function HomeDownloads({ active, bits }: { active: number; bits: boolean }) {
   const qc = useQueryClient();
   const running = useQuery({
     queryKey: ACTIVE_KEY,
-    queryFn: () => api.downloads("active", ACTIVE_LIMIT),
+    queryFn: () => api.downloads("active"),
     enabled: active > 0,
     staleTime: 0,
   });
@@ -65,12 +74,11 @@ function HomeActivity({ jobs, active, bits, trackBuilds }: { jobs?: ActivityJob[
       return keep.length === Object.keys(old).length ? old : Object.fromEntries(keep.map((p) => [p.id, p]));
     });
   }, [rows]);
-  const more = rows?.length === ACTIVE_LIMIT ? Math.max(0, active - ACTIVE_LIMIT) : 0;
   return (
-    <section className="card home-activity" aria-labelledby="home-activity-title">
+    <section className="card home-downloads" aria-labelledby="home-downloads-title">
       <div className="row between gap">
-        <h2 id="home-activity-title">Activity</h2>
-        {active > 0 && <Link className="link small" to="/downloads">View downloads{more > 0 ? ` (+${more.toLocaleString()} more)` : ""}</Link>}
+        <h2 id="home-downloads-title">Active downloads</h2>
+        <Link className="link small" to="/downloads">View downloads</Link>
       </div>
       {rows?.length ? (
         <ul className="home-active-list">
@@ -92,14 +100,11 @@ function HomeActivity({ jobs, active, bits, trackBuilds }: { jobs?: ActivityJob[
             );
           })}
         </ul>
-      ) : active > 0 && (
+      ) : (
         <div className="muted small">
-          {running.isError ? "Couldn’t read active downloads." : running.isPending ? "Loading active downloads…" : "No active downloads to show."}
+          {active === 0 ? "No active downloads." : running.isError ? "Couldn’t read active downloads." : running.isPending ? "Loading active downloads…" : "No active downloads to show."}
         </div>
       )}
-      {!!jobs?.length && <StatusJobs jobs={jobs} />}
-      <BuildActivity {...builds} />
-      {active === 0 && !jobs?.length && !builds.building.length && <div className="muted small">{jobs ? "No downloads or background jobs running." : "Activity unavailable."}</div>}
     </section>
   );
 }
@@ -111,10 +116,10 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings }).data;
   const status = useStatusSnapshot(false).data;
   const downloads = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, enabled: false }).data;
-  const disk = useQuery({ queryKey: ["diskUsage"], queryFn: () => api.diskUsage(), refetchInterval: 60_000 }).data;
-  const storage = useQuery({ queryKey: ["storageInfo"], queryFn: api.storageInfo }).data;
-  const version = useQuery({ queryKey: ["appVersion"], queryFn: getVersion, staleTime: Infinity }).data;
-  const channel = useQuery({ queryKey: ["buildChannel"], queryFn: api.buildChannel, staleTime: Infinity }).data;
+  const disk = useQuery(diskUsageQuery).data;
+  const storage = useQuery(storageInfoQuery).data;
+  const version = useQuery(appVersionQuery).data;
+  const channel = useQuery(buildChannelQuery).data;
   const bits = settings?.statusBits ?? false;
   const usage = settings?.statusSystem ? status?.usage : null;
 
@@ -191,7 +196,10 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
         </div>
         {status && <SpeedGraph history={status.net.history} className="home-graph" />}
       </section>
-      <HomeActivity jobs={status?.jobs} active={downloads?.active ?? 0} bits={bits} trackBuilds={settings?.autoCheckUpdates ?? false} />
+      <div className="home-job-panels">
+        <HomeActivity jobs={status?.jobs} trackBuilds={settings?.autoCheckUpdates ?? false} />
+        <HomeDownloads active={downloads?.active ?? 0} bits={bits} />
+      </div>
     </div>
   );
 }

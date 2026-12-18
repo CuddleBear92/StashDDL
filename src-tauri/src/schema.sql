@@ -171,6 +171,29 @@ CREATE TABLE IF NOT EXISTS library_files (
 CREATE INDEX IF NOT EXISTS library_files_post ON library_files (site, service, creator_id, post_id);
 CREATE INDEX IF NOT EXISTS library_files_dest ON library_files (dest);
 
+-- Only hashes affected by a deletion/replacement need thumbnail cleanup.
+CREATE TABLE IF NOT EXISTS library_thumb_gc (
+    sha256    TEXT PRIMARY KEY,
+    retry_at  INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS library_thumb_gc_due ON library_thumb_gc (retry_at);
+
+CREATE TRIGGER IF NOT EXISTS library_thumb_gc_delete
+AFTER DELETE ON library_files
+WHEN length(OLD.sha256) = 64
+BEGIN
+    INSERT INTO library_thumb_gc (sha256, retry_at) VALUES (lower(OLD.sha256), unixepoch() + 300)
+    ON CONFLICT(sha256) DO UPDATE SET retry_at = excluded.retry_at;
+END;
+
+CREATE TRIGGER IF NOT EXISTS library_thumb_gc_replace_hash
+AFTER UPDATE OF sha256 ON library_files
+WHEN length(OLD.sha256) = 64 AND lower(OLD.sha256) IS NOT lower(NEW.sha256)
+BEGIN
+    INSERT INTO library_thumb_gc (sha256, retry_at) VALUES (lower(OLD.sha256), unixepoch() + 300)
+    ON CONFLICT(sha256) DO UPDATE SET retry_at = excluded.retry_at;
+END;
+
 -- Files that came out of an extracted archive (a library file), with their
 -- hashes, so loose files the creator posted elsewhere can be matched to the
 -- archive that bundles them. Matching is by sha256 against library_files.
@@ -179,9 +202,27 @@ CREATE TABLE IF NOT EXISTS archive_files (
     rel_path   TEXT NOT NULL,
     size       INTEGER NOT NULL,
     sha256     TEXT NOT NULL,
+    mtime_ns   INTEGER,
     PRIMARY KEY (archive_id, rel_path)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS archive_files_sha ON archive_files (sha256);
+
+CREATE TRIGGER IF NOT EXISTS archive_thumb_gc_member_delete
+AFTER DELETE ON archive_files
+WHEN length(OLD.sha256) = 64
+BEGIN
+    INSERT INTO library_thumb_gc (sha256, retry_at) VALUES (lower(OLD.sha256), unixepoch() + 300)
+    ON CONFLICT(sha256) DO UPDATE SET retry_at = excluded.retry_at;
+END;
+
+CREATE TRIGGER IF NOT EXISTS archive_thumb_gc_archive_delete
+AFTER DELETE ON library_files
+BEGIN
+    INSERT INTO library_thumb_gc (sha256, retry_at)
+    SELECT DISTINCT lower(sha256), unixepoch() + 300 FROM archive_files
+    WHERE archive_id = OLD.id AND length(sha256) = 64
+    ON CONFLICT(sha256) DO UPDATE SET retry_at = excluded.retry_at;
+END;
 
 -- The password that opened an extracted archive (a library file), kept
 -- whatever its source (the post text, the site, typed in) so it isn't lost
@@ -785,6 +826,11 @@ CREATE TABLE IF NOT EXISTS blocked_files (
     source     TEXT NOT NULL DEFAULT 'you',
     added_at   INTEGER NOT NULL
 );
+
+-- Explicitly removed pending Booru jobs do not come back through auto-follows.
+CREATE TABLE IF NOT EXISTS booru_follow_dismissed (
+    queue_post_id TEXT PRIMARY KEY
+) WITHOUT ROWID;
 
 -- Posts the user blocked ("Never download this post"): by the platform's
 -- post ID, so the same post is blocked on every mirror site.

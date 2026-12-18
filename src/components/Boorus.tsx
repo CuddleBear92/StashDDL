@@ -1,3 +1,4 @@
+import { appCreatorPath, appPostPath } from "../lib/nav";
 import { booruIcon } from "../lib/favicons";
 import { AccountIcon } from "./AccountIcon";
 import { ShareCard } from "./ShareDrag";
@@ -847,7 +848,7 @@ function ProgressRing({ frac, synced }: { frac: number; synced: boolean }) {
 }
 
 const sitePostPath = (s: SitePostRef) =>
-  `/p/${s.site}/${s.service}/${encodeURIComponent(s.creatorId)}/${encodeURIComponent(s.postId)}`;
+  appPostPath(s.site, s.service, s.creatorId, s.postId);
 
 /** Follow the creator's posts on every booru they're on: new posts download
  * on the follow schedule. Shows downloaded of downloadable across them. */
@@ -982,7 +983,7 @@ export function BooruLibraryCard({
     if (!urls.has(p.url)) urls.set(p.url, p);
   }
   const kind = b.name ? kindFromName(b.name) : "image";
-  const creatorPath = `/c/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}`;
+  const creatorPath = appCreatorPath(post.site, post.service, post.creatorId);
   const creator = showCreator && post.service !== "booru" ? post.creatorName : null;
   const openFile = () => b.libraryId != null && (onView ? onView() : setViewing(true));
   return (
@@ -1163,7 +1164,7 @@ export function BooruGallery({
         {row.search && (
           <button
             className="btn small"
-            onClick={() => queueAll.mutate()}
+            onClick={async () => { if (await ask(`Queue all eligible posts for ${creatorName} on ${name}?`)) queueAll.mutate(); }}
             disabled={queueAll.isPending}
             title={`Download the original file of every post of this search on ${name} (not the blacklisted ones, nor ones already downloaded)`}
           >
@@ -1267,7 +1268,7 @@ export function MergedBooruGallery({
         {found.length > 0 && (
           <button
             className="btn small"
-            onClick={() => queueAll.mutate()}
+            onClick={async () => { if (await ask(`Queue all eligible posts for ${creatorName} from every matched booru?`)) queueAll.mutate(); }}
             disabled={queueAll.isPending}
             title="Download every post's original file from all of these boorus (each file once; not the blacklisted ones, nor ones already downloaded)"
           >
@@ -1291,11 +1292,14 @@ const fetchedApart = (p: BooruPost) => !p.fileUrl && !p.hidden &&
   (p.booru === "sankaku" || p.booru === "idolcomplex" ? /^[a-z0-9]+$/i : /^\d+$/).test(p.id);
 
 /** Whether a listed booru post can be queued for download. */
-/** Only open a local video while its fallback thumbnail is on screen. */
-function LocalBooruStill({ libraryId, fallback }: { libraryId: number; fallback: React.ReactNode }) {
+/** Only open a local video while its thumbnail is on screen. */
+function LocalBooruStill({ libraryId, fallback, onError }: {
+  libraryId: number;
+  fallback: React.ReactNode;
+  onError: () => void;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
-  const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!box.current) return;
     const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
@@ -1304,32 +1308,32 @@ function LocalBooruStill({ libraryId, fallback }: { libraryId: number; fallback:
   }, []);
   return (
     <div className="thumb" ref={box}>
-      {visible && !failed
-        ? <VideoStill src={localSrc(libraryId)} libraryId={libraryId} onError={() => setFailed(true)} />
+      {visible
+        ? <VideoStill src={localSrc(libraryId)} libraryId={libraryId} onError={onError} />
         : <div className="thumb-fallback">{fallback}</div>}
     </div>
   );
 }
 
-function BooruOnlineThumb({ url, localVideoId, pending, fallback }: {
-  url?: string | null;
-  localVideoId?: number;
-  pending?: boolean;
-  fallback: React.ReactNode;
-}) {
-  const key = JSON.stringify([url, localVideoId]);
-  const [failedKey, setFailedKey] = useState<string | null>(null);
-  if (localVideoId != null && !pending && (!url || failedKey === key)) {
-    return <LocalBooruStill key={localVideoId} libraryId={localVideoId} fallback={fallback} />;
-  }
-  return <Thumb key={key} url={url} retry={localVideoId == null} onError={localVideoId != null ? () => setFailedKey(key) : undefined} fallback={fallback} />;
-}
-
 /** The thumbnail of a post whose list left its file out (deleted or
  * pending on a Danbooru-type booru), read from its page when shown. */
-function PagePostThumb({ booru, id, localVideoId }: { booru: BooruKey; id: string; localVideoId?: number }) {
+function PagePostThumb({ booru, id }: { booru: BooruKey; id: string }) {
   const q = useQuery({ queryKey: ["booruPageThumb", booru, id], queryFn: () => api.booruPageThumb(booru, id), staleTime: Infinity, retry: false });
-  return <BooruOnlineThumb url={q.data} pending={q.isLoading} localVideoId={localVideoId} fallback={<span className="thumb-fallback">{q.isLoading ? "…" : "?"}</span>} />;
+  return <Thumb url={q.data} fallback={<span className="thumb-fallback">{q.isLoading ? "…" : "?"}</span>} />;
+}
+
+function BooruGridThumb({ post, large, video }: { post: BooruListed; large: boolean; video: boolean }) {
+  const [localFailed, setLocalFailed] = useState(false);
+  const fallback = <span className="thumb-fallback">?</span>;
+  if (post.libraryId != null && !localFailed) {
+    const onError = () => setLocalFailed(true);
+    return video
+      ? <LocalBooruStill libraryId={post.libraryId} fallback={fallback} onError={onError} />
+      : <Thumb url={thumbSrc(post.libraryId)} direct retry={false} fallback={fallback} onError={onError} />;
+  }
+  return !post.previewUrl && post.pageFile
+    ? <PagePostThumb booru={post.booru} id={post.id} />
+    : <Thumb url={(large && post.sampleUrl) || post.previewUrl} fallback={fallback} />;
 }
 
 export function canQueueBooru(p: BooruListed) {
@@ -1637,8 +1641,7 @@ export function BooruPostGrid({
         {items.map((p, i) => {
           const mine = filtering ? followedBy(p) : undefined;
           const at = viewable.indexOf(p);
-          const video = p.fileType?.startsWith("video/") || (!!p.fileUrl && kindFromName(fileName(p.fileUrl)) === "video");
-          const localVideoId = video ? p.libraryId ?? undefined : undefined;
+          const video = !!p.fileType?.startsWith("video/") || (!!p.fileUrl && kindFromName(fileName(p.fileUrl)) === "video");
           const sources = filtering
             ? p.also ?? []
             : [p, ...(p.also ?? [])]
@@ -1668,14 +1671,7 @@ export function BooruPostGrid({
                 className="post-cover"
                 title={at >= 0 || fetchedApart(p) ? p.tags.slice(0, 30).join(", ") : hiddenWhy(label(p.booru), p.hidden)}
               >
-                {p.libraryId != null && !video ? (
-                  // Downloaded: the file itself, from disk.
-                  <Thumb url={thumbSrc(p.libraryId)} direct fallback={<span className="thumb-fallback">?</span>} />
-                ) : !p.previewUrl && p.pageFile ? (
-                  <PagePostThumb booru={p.booru} id={p.id} localVideoId={localVideoId} />
-                ) : (
-                  <BooruOnlineThumb url={(largeThumbs.has(p.booru) && p.sampleUrl) || p.previewUrl} localVideoId={localVideoId} fallback={<span className="thumb-fallback">?</span>} />
-                )}
+                <BooruGridThumb key={p.libraryId ?? "remote"} post={p} large={largeThumbs.has(p.booru)} video={video} />
                 <span className="booru-card-badges">
                   {p.downloaded && <span className="badge ok">✓ Downloaded</span>}
                   {!p.downloaded && p.queued && <span className="badge">Queued</span>}

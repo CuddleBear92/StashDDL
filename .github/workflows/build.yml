@@ -270,11 +270,6 @@ jobs:
             gh release delete "$tag" -R "$GITHUB_REPOSITORY" -y --cleanup-tag || true
           done
 
-      # One-time cleanup of the old rolling pre-release.
-      - name: Remove the old nightly release
-        shell: bash
-        run: gh release delete nightly -R "$GITHUB_REPOSITORY" -y --cleanup-tag || true
-
   attach-macos:
     name: Add macOS to release
     needs: [version, release, macos-release]

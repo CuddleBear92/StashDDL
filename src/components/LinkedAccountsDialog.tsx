@@ -1,3 +1,4 @@
+import { appCreatorPath } from "../lib/nav";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -72,7 +73,7 @@ export function LinkedAccountsDialog({ creator: c, onClose }: { creator: DialogC
   const open = (a: LinkedAccount) => {
     if (!a.site) return;
     onClose();
-    nav(`/c/${a.site}/${a.service}/${encodeURIComponent(a.id)}`);
+    nav(appCreatorPath(a.site, a.service, a.id));
   };
   const isLinked = (a: LinkedAccount) =>
     (a.service === c.service && a.id === c.id) || !!linked.data?.some((l) => l.service === a.service && l.id === a.id);

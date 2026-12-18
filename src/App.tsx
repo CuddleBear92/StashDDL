@@ -2,7 +2,7 @@ import { NetworkPause } from "./components/NetworkPause";
 import { useEffect, useState } from "react";
 import stashLogo from "../docs/images/stashddl-logo.svg";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Settings } from "./lib/api";
 import { setDateFormat } from "./lib/media";
 import { CurrentSiteContext, isSiteId, isSource, useCurrentSite, useEnabledSites, useSites, type Source } from "./lib/site";
@@ -32,11 +32,38 @@ import { ScrollRestorer } from "./components/ScrollRestorer";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { AllSitesIcon, SiteDot } from "./components/CreatorSites";
 import { usePersistent } from "./lib/usePersistent";
-import { place, reopen } from "./lib/nav";
+import { appCreatorPath, appPostPath, place, reopen } from "./lib/nav";
 import { rememberPage, routeSite } from "./lib/lastPage";
 import { canGoBack, useBackspace } from "./lib/useBackspace";
 import { boundAnywhere, mouseBinding, useShortcuts } from "./lib/shortcuts";
 import { useSuggestionCount } from "./components/VersionSuggestionsView";
+
+function ThumbnailMigrationBanner() {
+  const qc = useQueryClient();
+  const key = ["libraryThumbnailMigration"];
+  const status = useQuery({ queryKey: key, queryFn: () => api.libraryThumbnailMigration(), staleTime: Infinity, retry: false });
+  const choice = useMutation({
+    mutationFn: (convert: boolean) => api.libraryThumbnailMigration(convert),
+    onSuccess: (result, convert) => {
+      qc.setQueryData(key, result);
+      if (convert) notify(`Moved ${result.converted.toLocaleString()} saved thumbnails.${result.kept ? ` Kept ${result.kept.toLocaleString()} unchanged.` : ""}`);
+    },
+    onError: (error) => notify(String(error), "err"),
+  });
+  if (!status.data?.offer) return null;
+  return (
+    <aside className="card pad" aria-label="Move saved thumbnails">
+      <b>Move saved thumbnails?</b>
+      <p>Move existing WebPs into the new folders without re-encoding. Old video thumbnails are replaced with fresh stills from the original videos as you browse.</p>
+      <div className="row gap">
+        <button className="btn primary" disabled={choice.isPending} onClick={() => choice.mutate(true)}>
+          {choice.isPending ? "Moving… see Activity" : "Move now"}
+        </button>
+        <button className="btn" disabled={choice.isPending} onClick={() => choice.mutate(false)}>Not now</button>
+      </div>
+    </aside>
+  );
+}
 
 /** Follows stashddl:// links (link files in download folders) into the app. */
 function LinkOpener() {
@@ -158,8 +185,7 @@ function ClipboardLinks() {
           return;
         }
         setSite(t.site);
-        const c = `${t.site}/${t.service}/${encodeURIComponent(t.creatorId)}`;
-        navigate(t.postId ? `/p/${c}/${encodeURIComponent(t.postId)}` : `/c/${c}`);
+        navigate(t.postId ? appPostPath(t.site, t.service, t.creatorId, t.postId) : appCreatorPath(t.site, t.service, t.creatorId));
       } catch (err) {
         notify(String(err), "err");
       }
@@ -223,6 +249,7 @@ export function App() {
           <MouseKeys />
           <ScrollRestorer />
           <main className="content" key={dateFormat}>
+            <ThumbnailMigrationBanner />
             <PageErrorBoundary>
             <Routes>
               <Route path="/" element={<HomePage signIns={signIns} />} />

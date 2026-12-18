@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { PostMenu, type PostMenuState } from "./PostMenu";
 import { SITE_LABELS } from "../lib/site";
-import { useLinkState } from "../lib/nav";
+import { appCreatorPath, appPostPath, useLinkState } from "../lib/nav";
 import { ShareCard } from "./ShareDrag";
 import { api, isDm, ref, postDisplayTitle, type LowerVersion, type Post, type PostDownloadState, type PostNav, type SiteId } from "../lib/api";
 import { SiteDots } from "./CreatorSites";
@@ -39,7 +39,7 @@ export function PostCard({ post, state, showCreator, onDownload, postNav, sites,
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Infinity });
   const playVideo = settings.data?.cardVideos && state?.coverVideo != null ? localSrc(state.coverVideo) : null;
   const [menu, setMenu] = useState<PostMenuState | null>(null);
-  const link = `/p/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}/${encodeURIComponent(post.id)}`;
+  const link = appPostPath(post.site, post.service, post.creatorId, post.id);
   return (
     <ShareCard
       key={link}
@@ -115,7 +115,7 @@ export function PostCard({ post, state, showCreator, onDownload, postNav, sites,
         <div className="muted small">
           {showCreator && post.creatorName && (
             <>
-              <Link to={`/c/${post.site}/${post.service}/${encodeURIComponent(post.creatorId)}`} state={{ from: linkState.from }}>{post.creatorName}</Link>
+              <Link to={appCreatorPath(post.site, post.service, post.creatorId)} state={{ from: linkState.from }}>{post.creatorName}</Link>
               {" · "}
             </>
           )}

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { useDismissiblePopover } from "../lib/useDismissiblePopover";
 import type { LibraryCreator } from "../lib/api";
 
 export type Pick = "in" | "out";
@@ -20,20 +21,8 @@ export function CreatorPicker({
   picks: Record<string, Pick>;
   onChange: (p: Record<string, Pick>) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, box } = useDismissiblePopover();
   const [q, setQ] = useState("");
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", away);
-    document.addEventListener("keydown", esc);
-    return () => {
-      document.removeEventListener("mousedown", away);
-      document.removeEventListener("keydown", esc);
-    };
-  }, [open]);
   const name = (lc: LibraryCreator) => lc.creator.displayName || lc.creator.name || lc.creator.id;
   const shown = creators
     .filter((lc) => !q || name(lc).toLowerCase().includes(q.toLowerCase()))

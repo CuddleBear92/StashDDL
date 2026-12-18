@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { thumbSrc } from "../lib/media";
+import { extractedThumbSrc, thumbSrc } from "../lib/media";
 
 interface Props {
   src: string;
@@ -9,6 +9,7 @@ interface Props {
   onRatio?: (ratio: number) => void;
   onError?: () => void;
   libraryId?: number;
+  extracted?: { archiveId: number; relPath: string };
 }
 
 type SavedStill = { key: string; ready: boolean };
@@ -16,17 +17,19 @@ const attempted = new Set<string>();
 
 /** A generated thumbnail, without playing the video. */
 export function VideoStill(props: Props) {
-  return props.libraryId == null
-    ? <VideoFrame {...props} />
-    : <LibraryVideoStill key={`${props.libraryId}:${props.src}`} {...props} libraryId={props.libraryId} />;
+  if (props.libraryId == null && !props.extracted) return <VideoFrame {...props} />;
+  return <SavedVideoStill key={`${props.libraryId ?? "archive"}:${props.src}`} {...props} />;
 }
 
-function LibraryVideoStill({ libraryId, ...props }: Props & { libraryId: number }) {
+function SavedVideoStill({ libraryId, extracted, ...props }: Props) {
   const qc = useQueryClient();
-  const queryKey = ["libraryVideoStill", libraryId];
+  const queryKey = extracted ? ["extractedVideoStill", extracted.archiveId, extracted.relPath] : ["libraryVideoStill", libraryId];
+  const command = extracted ? "extracted_video_still" : "library_video_still";
+  const args = extracted ? { id: extracted.archiveId, rel: extracted.relPath } : { id: libraryId };
+  const thumbnail = extracted ? extractedThumbSrc(extracted.archiveId, extracted.relPath) : thumbSrc(libraryId!);
   const still = useQuery({
     queryKey,
-    queryFn: () => invoke<SavedStill | null>("library_video_still", { id: libraryId }),
+    queryFn: () => invoke<SavedStill | null>(command, args),
     retry: false,
     refetchOnWindowFocus: false,
     staleTime: 30_000,
@@ -39,7 +42,7 @@ function LibraryVideoStill({ libraryId, ...props }: Props & { libraryId: number 
     return (
       <img
         className={[props.className, "loaded"].filter(Boolean).join(" ")}
-        src={`${thumbSrc(libraryId)}?v=${encodeURIComponent(key)}`}
+        src={`${thumbnail}?v=${encodeURIComponent(key)}`}
         alt=""
         draggable={false}
         loading="lazy"
@@ -67,10 +70,11 @@ function LibraryVideoStill({ libraryId, ...props }: Props & { libraryId: number 
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-      const data = canvas.toDataURL("image/jpeg", 0.8);
-      const prefix = "data:image/jpeg;base64,";
-      if (!data.startsWith(prefix)) return;
-      void invoke<SavedStill | null>("library_video_still", { id: libraryId, key, jpeg: data.slice(prefix.length) })
+      const webp = canvas.toDataURL("image/webp", 0.8);
+      const data = webp.startsWith("data:image/webp;base64,") ? webp : canvas.toDataURL("image/png");
+      const frame = data.split(",", 2)[1];
+      if (!frame) return;
+    void invoke<SavedStill | null>(command, { ...args, key, frame })
         .then((saved) => {
           if (saved?.ready && saved.key === key) {
             qc.setQueryData(queryKey, saved);

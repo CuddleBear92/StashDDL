@@ -53,7 +53,7 @@ impl Drop for Conn {
 const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -402,6 +402,9 @@ impl Db {
                  );"
             )?;
         }
+        if version < 22 {
+            add_typed_column_if_missing(&conn, "archive_files", "mtime_ns", "INTEGER")?;
+        }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         }
@@ -601,8 +604,8 @@ mod tests {
 
     #[test]
     fn migrates_old_tag_triggers_without_repacking() {
-        let path = std::env::temp_dir().join(format!("stashddl-tag-mig-{}.db", std::process::id()));
-        let _ = std::fs::remove_file(&path);
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("test.db");
         let save = "INSERT INTO booru_posts (booru,post_id,url,tags,fetched_at)
                     VALUES ('site','1','https://example.org/posts/1',?1,0)
                     ON CONFLICT (booru,post_id) DO UPDATE
@@ -635,14 +638,13 @@ mod tests {
             c.execute(save, [r#"["shared","new"]"#]).unwrap();
             assert_eq!(read_tags(), r#"["shared","new"]"#);
         }
-        let _ = std::fs::remove_file(path);
     }
 
     /// Upgrading a v1 database copies finished downloads into the library.
     #[test]
     fn migrates_finished_downloads_into_library() {
-        let path = std::env::temp_dir().join(format!("stashddl-mig-{}.db", std::process::id()));
-        let _ = std::fs::remove_file(&path);
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("test.db");
         {
             let db = Db::open(&path).unwrap();
             let c = db.conn().unwrap();
@@ -672,7 +674,6 @@ mod tests {
             .unwrap();
         assert_eq!((files, count, v), (1, 2, SCHEMA_VERSION));
         drop(c);
-        let _ = std::fs::remove_file(&path);
     }
 }
 
@@ -680,7 +681,8 @@ mod tests {
 mod checkpoint_tests {
     #[test]
     fn read_before_write_uses_a_current_snapshot() {
-        let path = std::env::temp_dir().join(format!("stashddl-writer-{}.db", std::process::id()));
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("test.db");
         {
             let db = super::Db::open(&path).unwrap();
             let mut cache = db.conn().unwrap();
@@ -707,13 +709,12 @@ mod checkpoint_tests {
             reader.commit().unwrap();
             assert_eq!(follow.query_row("SELECT value FROM cache_probe", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         }
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn http_cache_compresses_new_bodies_and_reads_legacy_entries() {
-        let path = std::env::temp_dir()
-            .join(format!("stashddl-cache-compression-{}.db", std::process::id()));
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("test.db");
         {
             let db = super::Db::open(&path).unwrap();
             let key = "kemono|0|https://example.com/fixture";
@@ -742,12 +743,12 @@ mod checkpoint_tests {
             db.conn().unwrap().execute("UPDATE http_cache SET body = X'01FF' WHERE key = ?1", [super::packed_cache_key(key)]).unwrap();
             assert_eq!(db.cache_get(key).unwrap().unwrap().0, legacy);
         }
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn http_cache_does_not_fail_a_fetch_when_a_writer_is_busy() {
-        let path = std::env::temp_dir().join(format!("stashddl-cache-lock-{}.db", std::process::id()));
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("test.db");
         {
             let db = super::Db::open(&path).unwrap();
             db.cache_put("fixture", b"old").unwrap();
@@ -759,12 +760,12 @@ mod checkpoint_tests {
             db.cache_put("fixture", b"new").unwrap();
             assert_eq!(db.cache_get("fixture").unwrap().unwrap().0, b"new");
         }
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn http_cache_prune_removes_multiple_batches_without_touching_fresh_entries() {
-        let path = std::env::temp_dir().join(format!("stashddl-cache-prune-{}.db", std::process::id()));
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("test.db");
         {
             let db = super::Db::open(&path).unwrap();
             db.conn().unwrap().execute(
@@ -776,12 +777,12 @@ mod checkpoint_tests {
             assert_eq!(db.cache_prune(60).unwrap(), 300);
             assert_eq!(db.cache_get("100-live").unwrap().unwrap().0, b"fresh");
         }
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn checkpoint_empties_the_log() {
-        let path = std::env::temp_dir().join(format!("stashddl-wal-{}.db", std::process::id()));
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("test.db");
         let db = super::Db::open(&path).unwrap();
         {
             let c = db.conn().unwrap();
@@ -794,6 +795,5 @@ mod checkpoint_tests {
         assert!(std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0) > 0);
         db.checkpoint(true, 2000).unwrap();
         assert_eq!(std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0), 0);
-        let _ = std::fs::remove_file(&path);
     }
 }

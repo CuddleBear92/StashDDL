@@ -1,3 +1,4 @@
+import { appCreatorPath } from "../lib/nav";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -185,7 +186,7 @@ export function HydrusCreatorsView({ all, q, settings }: { all: ManagedCreator[]
         {rows.map((r) => (
           <div key={r.key} className="hydrus-creator-row">
             <input type="checkbox" checked={selected.has(r.key)} onChange={(e) => toggle(r.key, e.target.checked)} />
-            <Link to={`/c/${r.c.site}/${r.c.service}/${encodeURIComponent(r.c.creatorId)}`} className="row gap follow-name">
+            <Link to={appCreatorPath(r.c.site, r.c.service, r.c.creatorId)} className="row gap follow-name">
               <Thumb url={r.c.avatarUrl} thumbhash={r.c.avatarThumbhash} className="avatar small" fallback={r.c.name[0]} />
               <span className="ellipsis">
                 {r.c.name}

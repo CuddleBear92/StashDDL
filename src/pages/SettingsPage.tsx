@@ -1,3 +1,4 @@
+import { hydrusStatusQuery, appVersionQuery, diskUsageQuery, storageInfoQuery } from "../lib/status";
 import { DatabaseLayoutLabel, OptimizeDatabaseButton } from "../components/DatabaseOptimization";
 import { LocalHydrusWhilePaused } from "../components/NetworkPause";
 import { TagRulesPanel } from "../components/TagRulesPanel";
@@ -5,7 +6,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { getVersion } from "@tauri-apps/api/app";
 import { api, type BooruAccount, type BooruKey, type CleanupPlan, type DiskUsage, type HydrusClient, type HydrusStatus, type MoveProgress, type Settings } from "../lib/api";
 import { HydrusDot, STATE_LABEL } from "../components/HydrusLights";
 import { HydrusPicker } from "../components/HydrusPicker";
@@ -170,8 +170,8 @@ export function SettingsPage() {
   const qc = useQueryClient();
   const sites = useSites();
   const saved = useQuery({ queryKey: ["settings"], queryFn: api.settings });
-  const version = useQuery({ queryKey: ["appVersion"], queryFn: getVersion, staleTime: Infinity });
-  const storage = useQuery({ queryKey: ["storageInfo"], queryFn: api.storageInfo });
+  const version = useQuery(appVersionQuery);
+  const storage = useQuery(storageInfoQuery);
   const switchMode = useMutation({
     mutationFn: (portable: boolean) => api.setPortable(portable),
     onError: (e) => notify(String(e), "err"),
@@ -246,8 +246,8 @@ export function SettingsPage() {
     mutationFn: (v: Settings) => api.saveSettings(v),
     onSuccess: (v) => {
       qc.setQueryData(["settings"], v);
-      qc.invalidateQueries({ queryKey: ["hydrusStatus"] });
-      qc.invalidateQueries({ queryKey: ["storageInfo"] });
+      qc.invalidateQueries(hydrusStatusQuery);
+      qc.invalidateQueries({ queryKey: storageInfoQuery.queryKey });
       qc.invalidateQueries({ queryKey: ["sites"] });
       qc.invalidateQueries({ queryKey: ["booruSites"] });
       // Another update channel: another feed and other builds.
@@ -261,7 +261,7 @@ export function SettingsPage() {
     onError: (e) => notify(String(e), "err"),
   });
   const clear = useMutation({ mutationFn: api.clearCache, onSuccess: () => cache.refetch() });
-  const disk = useQuery({ queryKey: ["diskUsage"], queryFn: () => api.diskUsage(), refetchInterval: 60_000 });
+  const disk = useQuery(diskUsageQuery);
   // `posts`: rearranging into a new folder pattern (counts are posts).
   const [moving, setMoving] = useState<(MoveProgress & { posts?: boolean }) | null>(null);
   useTauriEvent<MoveProgress>("move-progress", (p) => setMoving((m) => (p.finished ? null : { ...p, posts: m?.posts })));
@@ -306,8 +306,8 @@ export function SettingsPage() {
       notify(String(e), "err");
     } finally {
       setMoving(null);
-      qc.invalidateQueries({ queryKey: ["diskUsage"] });
-      qc.invalidateQueries({ queryKey: ["storageInfo"] });
+      qc.invalidateQueries({ queryKey: diskUsageQuery.queryKey });
+      qc.invalidateQueries({ queryKey: storageInfoQuery.queryKey });
     }
   };
 
@@ -348,7 +348,7 @@ export function SettingsPage() {
       return false;
     } finally {
       setMoving(null);
-      qc.invalidateQueries({ queryKey: ["diskUsage"] });
+      qc.invalidateQueries({ queryKey: diskUsageQuery.queryKey });
     }
   };
 
@@ -824,6 +824,22 @@ export function SettingsPage() {
             </section>
 
             <section className="card">
+              <h2>Library thumbnails</h2>
+              <p className="muted small">Saved previews are separate from the browsing thumbnail cache and its limit.</p>
+              {cache.isLoading && <p className="muted small">Calculating thumbnail usage…</p>}
+              {cache.isError && <p className="muted small">Could not calculate thumbnail usage.</p>}
+              {cache.data && (
+                <>
+                  <DriveUsage d={cache.data.libraryThumbs} label="Library thumbnails" />
+                  <span className="muted small">
+                    Stored thumbnail size: {formatBytes(cache.data.libraryThumbs.libraryBytes)} in{" "}
+                    <code>{cache.data.libraryThumbs.root}</code>
+                  </span>
+                </>
+              )}
+            </section>
+
+            <section className="card">
               <h2>Cache</h2>
               {cache.isLoading && <p className="muted small">Calculating cache usage…</p>}
               {cache.isError && <p className="muted small">Could not calculate cache usage: {String(cache.error)}</p>}
@@ -840,7 +856,7 @@ export function SettingsPage() {
                     ]}
                   />
                   <span className="muted small">
-                    Thumbnails: {formatBytes(cache.data.thumbBytes)} of {formatBytes(s.thumbCacheMb * 1024 * 1024)} (
+                    Browsing thumbnails: {formatBytes(cache.data.thumbBytes)} of {formatBytes(s.thumbCacheMb * 1024 * 1024)} (
                     {Math.round((cache.data.thumbBytes / (s.thumbCacheMb * 1024 * 1024)) * 100)}% of the limit) in{" "}
                     <code>{cache.data.thumbsDir}</code>
                   </span>
@@ -1064,13 +1080,19 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
   );
 }
 
-/** The download folder's drive: StashDDL's files, everything else, free. */
-function DriveUsage({ d }: { d: DiskUsage }) {
+/** The folder's drive: StashDDL's files, everything else, free. */
+function DriveUsage({
+  d,
+  label = "StashDDL downloads",
+}: {
+  d: Omit<DiskUsage, "libraryFiles"> & { libraryFiles?: number };
+  label?: string;
+}) {
   if (d.total == null || d.free == null) {
     return (
       <span className="muted small">
-        {d.libraryFiles.toLocaleString()} downloaded files ({formatBytes(d.libraryBytes)}). The drive's free space
-        couldn't be read.
+        {d.libraryFiles != null && `${d.libraryFiles.toLocaleString()} downloaded files (${formatBytes(d.libraryBytes)}). `}
+        The drive's free space couldn't be read.
       </span>
     );
   }
@@ -1078,7 +1100,7 @@ function DriveUsage({ d }: { d: DiskUsage }) {
   const other = Math.max(0, used - d.libraryBytes);
   const low = d.free < d.total * 0.05;
   const parts = [
-    { label: "StashDDL downloads", bytes: Math.min(d.libraryBytes, used), tone: "accent" as const },
+    { label, bytes: Math.min(d.libraryBytes, used), tone: "accent" as const },
     { label: "Other files", bytes: other, tone: "other" as const },
     { label: "Free", bytes: d.free, tone: low ? ("warn" as const) : ("free" as const) },
   ];
@@ -1090,7 +1112,7 @@ function DriveUsage({ d }: { d: DiskUsage }) {
           <span key={p.label}>
             <span className={`usage-dot tone-${p.tone}`} />
             {p.label}: {formatBytes(p.bytes)}
-            {p.label === "StashDDL downloads" ? ` (${d.libraryFiles.toLocaleString()} files)` : ""}
+            {p.label === label && d.libraryFiles != null ? ` (${d.libraryFiles.toLocaleString()} files)` : ""}
           </span>
         ))}
         <span className="muted">of {formatBytes(d.total)}</span>
@@ -1126,10 +1148,8 @@ function IntervalInput({ hours, onChange }: { hours: number; onChange: (hours: n
 /** Network proxy: used by every connection the app makes. */
 /** Hydrus Network clients: name, address, access key, and their status. */
 function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
-  const qc = useQueryClient();
   const h = s.hydrus;
-  const status = useQuery({ queryKey: ["hydrusStatus"], queryFn: api.hydrusStatus, refetchInterval: 60_000 });
-  useTauriEvent<HydrusStatus[]>("hydrus-status", (list) => qc.setQueryData(["hydrusStatus"], list));
+  const status = useQuery(hydrusStatusQuery);
   // Opened from the status lights: bring this card into view.
   useEffect(() => {
     if (window.location.hash === "#hydrus") document.getElementById("hydrus")?.scrollIntoView({ block: "start" });

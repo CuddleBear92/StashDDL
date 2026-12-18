@@ -26,7 +26,7 @@ export function FollowButton({ site, service, creatorId, merged, countReady }: {
   });
   useEffect(() => {
     if (!justFollowed) return;
-    const t = setTimeout(() => setJustFollowed(false), 1400);
+    const t = setTimeout(() => setJustFollowed(false), 1650);
     return () => clearTimeout(t);
   }, [justFollowed]);
   const done = (now: boolean) => {
@@ -57,7 +57,7 @@ export function FollowButton({ site, service, creatorId, merged, countReady }: {
   if (followed.data) {
     const s = countReady ? stats.data : undefined;
     const total = s ? s.postsWithFiles : 0;
-    const showStats = !justFollowed && s && total > 0;
+    const showStats = s && total > 0;
     const complete = !!s && total > 0 && s.completePosts >= total;
     return (
       <button
@@ -76,13 +76,9 @@ export function FollowButton({ site, service, creatorId, merged, countReady }: {
           <span className="follow-check" aria-hidden>
             ✓
           </span>
-          {showStats ? (
-            <span className="follow-count">
-              {s.completePosts.toLocaleString()}/{total.toLocaleString()}
-            </span>
-          ) : (
-            <span className="follow-count">{justFollowed ? "" : "Following"}</span>
-          )}
+          <span className="follow-count">
+            {showStats ? `${s.completePosts.toLocaleString()}/${total.toLocaleString()}` : "Following"}
+          </span>
         </span>
         <span className="when-hover">Unfollow</span>
       </button>

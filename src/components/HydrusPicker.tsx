@@ -1,4 +1,6 @@
+import { hydrusStatusQuery } from "../lib/status";
 import { useEffect, useRef, useState } from "react";
+import { useDismissiblePopover } from "../lib/useDismissiblePopover";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type CreatorTags, type HydrusClient, type SiteId } from "../lib/api";
 import { notify } from "./Toasts";
@@ -22,6 +24,7 @@ export function HydrusPicker({
   onChange,
   align = "right",
   className = "btn ghost",
+  compact = false,
 }: {
   clients: HydrusClient[];
   /** Its own pick; null when inherited. */
@@ -33,20 +36,9 @@ export function HydrusPicker({
   onChange: (v: string[] | null) => void;
   align?: "left" | "right";
   className?: string;
+  compact?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", away);
-    document.addEventListener("keydown", esc);
-    return () => {
-      document.removeEventListener("mousedown", away);
-      document.removeEventListener("keydown", esc);
-    };
-  }, [open]);
+  const { open, setOpen, box } = useDismissiblePopover();
   const shown = value ?? inherited;
   const toggle = (id: string, on: boolean) => {
     const cur = value ?? inherited;
@@ -58,11 +50,11 @@ export function HydrusPicker({
     <div className="popover-anchor" ref={box}>
       <button
         className={`${className}${value ? " active-filter" : ""}`}
-        title={open ? undefined : value ? "Its own Hydrus clients" : `Hydrus clients from ${inheritLabel}`}
+        title={open || compact ? undefined : value ? "Its own Hydrus clients" : `Hydrus clients from ${inheritLabel}`}
         onClick={() => setOpen((o) => !o)}
       >
         Hydrus: {clientNames(clients, shown)}
-        {value ? "" : " ·"} {value ? "" : <span className="muted">{inheritLabel}</span>} ▾
+        {!compact && !value && <> · <span className="muted">{inheritLabel}</span></>} ▾
       </button>
       {open && (
         <div className={`popover hydrus-picker${align === "left" ? " left" : ""}`}>
@@ -136,6 +128,7 @@ export function CreatorHydrusPicker({ site, service, creatorId }: { site: SiteId
   const inherited = siteDefault ?? (h.alwaysPush && h.defaultClient ? [h.defaultClient] : []);
   return (
     <HydrusPicker
+      compact
       clients={h.clients}
       value={own}
       inherited={inherited}
@@ -158,7 +151,7 @@ export function CreatorHydrusPicker({ site, service, creatorId }: { site: SiteId
 export function CreatorHydrusTags({ site, service, creatorId }: { site: SiteId; service: string; creatorId: string }) {
   const qc = useQueryClient();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
-  const status = useQuery({ queryKey: ["hydrusStatus"], queryFn: api.hydrusStatus, refetchInterval: 60_000 });
+  const status = useQuery(hydrusStatusQuery);
   const key = ["hydrusCreatorTags", site, service, creatorId];
   const opts = useQuery({ queryKey: key, queryFn: () => api.hydrusCreatorTags(ref(site, service, creatorId)) });
   const [open, setOpen] = useState(false);

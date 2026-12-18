@@ -267,7 +267,7 @@ pub async fn run(core: &Arc<Core>) -> Result<CleanupResult> {
         }
         // The file on disk must still be the one Hydrus has.
         let dest = c.dest.clone();
-        let same = tokio::task::spawn_blocking(move || crate::hydrus_push::sha256_file(&dest))
+        let same = tokio::task::spawn_blocking(move || crate::download::sha256_of(Path::new(&dest)))
             .await
             .ok()
             .and_then(|r| r.ok())

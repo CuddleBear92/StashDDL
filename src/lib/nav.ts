@@ -1,6 +1,14 @@
 import { useCallback } from "react";
 import { useLocation, useNavigate, type Location } from "react-router-dom";
 
+export function appCreatorPath(site: string, service: string, creatorId: string): string {
+  return `/c/${site}/${service}/${encodeURIComponent(creatorId)}`;
+}
+
+export function appPostPath(site: string, service: string, creatorId: string, postId: string): string {
+  return `/p/${site}/${service}/${encodeURIComponent(creatorId)}/${encodeURIComponent(postId)}`;
+}
+
 /**
  * "Up" navigation. A link to a creator or post carries the page it was
  * opened from (its path with the search and filters in the URL, its own

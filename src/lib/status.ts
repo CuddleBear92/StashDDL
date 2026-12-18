@@ -1,5 +1,15 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
+import { getVersion } from "@tauri-apps/api/app";
 import { api } from "./api";
+
+export const appVersionQuery = queryOptions({ queryKey: ["appVersion"], queryFn: getVersion, staleTime: Infinity });
+export const buildChannelQuery = queryOptions({ queryKey: ["buildChannel"], queryFn: api.buildChannel, staleTime: Infinity });
+export const diskUsageQuery = queryOptions({ queryKey: ["diskUsage"], queryFn: () => api.diskUsage(), refetchInterval: 60_000 });
+export const storageInfoQuery = queryOptions({ queryKey: ["storageInfo"], queryFn: api.storageInfo });
+
+export const hydrusStatusQuery = queryOptions({
+  queryKey: ["hydrusStatus"], queryFn: api.hydrusStatus, refetchInterval: 60_000,
+});
 
 /** Whether the status panel is showing the app's CPU and memory (read by
  *  the shared poll, so the panel and the download graph share one). */

@@ -1,6 +1,6 @@
 import { ShareDrag } from "./ShareDrag";
 import type React from "react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FileBooruTags } from "./BooruTags";
 import { useQuery } from "@tanstack/react-query";
@@ -10,12 +10,13 @@ import { api, BLOCKED_FILE, externalHost, type MediaKind, type SiteId } from "..
 import { FileBlockMenu, type FileBlockMenuState } from "./FileBlockMenu";
 import { SITE_LABELS } from "../lib/site";
 import { Thumb } from "./Thumb";
+import { FolderGlyph } from "./FileIcon";
 import { notify } from "./Toasts";
 import { ask } from "../lib/ask";
-import { kindFromName, relayed, remote } from "../lib/media";
+import { archiveMembers, kindFromName, relayed, remote } from "../lib/media";
 import { holdLoopVideos } from "./LoopVideo";
 import { PdfView, type PdfMode } from "./PdfView";
-import { FileDetailRows, LibraryFileRows, detailsFor, useFileDetails, type BooruFileInfo, type DetailsFile, type PostKey } from "./FileDetails";
+import { ExtractedFileRows, FileDetailRows, LibraryFileRows, detailsFor, useFileDetails, type BooruFileInfo, type DetailsFile, type PostKey } from "./FileDetails";
 import { usePersistent } from "../lib/usePersistent";
 import { inTextField, isKey, isWheel, useShortcuts, wheelBinding } from "../lib/shortcuts";
 
@@ -32,6 +33,9 @@ export interface ViewerItem {
   thumbhash?: string | null;
   /** Set when the file is on disk (download id). */
   localId?: number;
+  extracted?: { archiveId: number; relPath: string };
+  /** An extracted archive tile in the parent sequence, not a media URL. */
+  archiveFolder?: number;
   dest?: string;
   /** Lower-quality stand-in, e.g. "720p". */
   quality?: string | null;
@@ -63,6 +67,8 @@ interface Props {
   index: number;
   onIndex: (i: number) => void;
   onClose: () => void;
+  /** Filter the gallery that opened the viewer instead of browsing live. */
+  onTagSearch?: (tag: string) => void;
   /** Past the first file: the previous (newer) post, opened at its last file. */
   onPrevPost?: () => void;
   /** Past the last file: the next (older) post, opened at its first file. */
@@ -86,6 +92,14 @@ interface Props {
 /** Files loaded ahead of the one shown: pictures and videos. */
 const AHEAD = 3;
 const BEHIND = 1;
+
+function nearbyIndices(items: ViewerItem[], index: number, step: -1 | 1, limit: number): number[] {
+  const found: number[] = [];
+  for (let i = index + step; i >= 0 && i < items.length && found.length < limit; i += step) {
+    if (!items[i].skipped) found.push(i);
+  }
+  return found;
+}
 
 /** What can be loaded ahead: pictures on disk, and pictures and videos the
  * site serves directly (not host pages such as MEGA or RedGifs links).
@@ -117,8 +131,55 @@ async function setFullscreen(on: boolean) {
 
 const NO_ZOOM = { s: 1, x: 0, y: 0 };
 
-/** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
-export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked }: Props) {
+/** One viewer with a reversible detour through an extracted folder. */
+export function MediaViewer(props: Props) {
+  const archiveId = props.items[props.index]?.archiveFolder;
+  const [opened, setOpened] = useState<number>();
+  const [memberIndex, setMemberIndex] = useState(0);
+  const entering = archiveId != null && opened === archiveId;
+  const listing = useQuery({
+    queryKey: ["extracted", archiveId],
+    queryFn: () => api.listExtracted(archiveId!),
+    enabled: entering,
+    retry: false,
+    staleTime: 15_000,
+  });
+  const members = useMemo(() => entering
+    ? archiveMembers(archiveId, listing.data).map((f) => f.item).filter((it) =>
+      it.kind === "image" || it.kind === "video" || it.kind === "audio" || it.kind === "pdf")
+    : [], [archiveId, entering, listing.data]);
+  const leave = () => setOpened(undefined);
+  if (members[memberIndex]) {
+    const advance = () => {
+      leave();
+      const after = nearbyIndices(props.items, props.index, 1, 1)[0];
+      if (after != null) props.onIndex(after);
+      else props.onNextPost?.();
+    };
+    return <Viewer items={members} index={memberIndex} onIndex={setMemberIndex}
+      onClose={leave} onArchiveExit={(step) => step === 1 ? advance() : leave()} />;
+  }
+  const archiveNote = entering
+    ? listing.isFetching ? "Reading the extracted folder…"
+      : listing.isError ? "Couldn’t open the folder. Click to try again."
+      : "No viewable files in this folder."
+    : undefined;
+  return <Viewer {...props}
+    onIndex={(i) => { leave(); props.onIndex(i); }}
+    onOpenArchive={archiveId == null ? undefined : () => {
+      setMemberIndex(0);
+      setOpened(archiveId);
+      if (listing.isError) void listing.refetch();
+    }}
+    archiveNote={archiveNote} />;
+}
+
+/** Downloaded files play from disk; the rest stream from the site. */
+function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked, onOpenArchive, onArchiveExit, archiveNote }: Props & {
+  onOpenArchive?: () => void;
+  onArchiveExit?: (step: -1 | 1) => void;
+  archiveNote?: string;
+}) {
   const item = items[index];
   const booruFile = item?.booruFile;
   const fileName = useQuery({
@@ -199,15 +260,25 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
       if (pdf && pdfMode === "scroll") return;
       if (!isWheel(b, keys["viewer.wheelNav"]) || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
       e.preventDefault();
-      // One file per notch; a touchpad's many small steps add up first.
+      // Pages can turn on every notch; keep the old throttle for whole files.
       const w = wheelState.current;
       const now = Date.now();
-      if (now < w.until) return;
-      w.sum += e.deltaY;
+      const pdfPaging = pdf && pdfPages > 0;
+      const delta = pdfPaging
+        ? e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1)
+        : e.deltaY;
+      const withinPdf = pdfPaging && (delta > 0 ? pdfPage < pdfPages : pdfPage > 1);
+      if (!withinPdf && now < w.until) return;
+      w.sum += delta;
       if (Math.abs(w.sum) < 40) return;
       const down = w.sum > 0;
+      const steps = Math.min(12, Math.max(1, Math.round(Math.abs(w.sum) / 100)));
       w.sum = 0;
       w.until = now + 220;
+      if (pdfPaging && (down ? pdfPage < pdfPages : pdfPage > 1)) {
+        setPdfPage((n) => Math.max(1, Math.min(pdfPages, n + (down ? steps : -steps))));
+        return;
+      }
       if (down) next?.();
       else prev?.();
     };
@@ -300,7 +371,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   const itemKey = f?.details
     ? JSON.stringify([index, f.details.post.site, f.details.post.service, f.details.post.creatorId, f.details.post.postId, f.details.file.file.url])
     : f?.booru ? JSON.stringify([index, f.booru.url, f.booru.postId]) : null;
-  const local = f?.localId != null;
+  const local = f?.localId != null || !!f?.extracted;
   const attachVideo = useCallback((v: HTMLVideoElement | null) => {
     if (!v || !src) return;
     video.current = v;
@@ -358,14 +429,14 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
     const t = window.setTimeout(() => fail(src), 15_000);
     return () => window.clearTimeout(t);
   }, [src, started, f?.kind, f?.localId]);
-  // The nearest files that aren't skipped, either way.
-  let before = index - 1;
-  while (before >= 0 && items[before]?.skipped) before--;
-  let after = index + 1;
-  while (after < items.length && items[after]?.skipped) after++;
+  // Navigation and preloading agree on which neighboring files to skip.
+  const ahead = nearbyIndices(items, index, 1, AHEAD);
+  const behind = nearbyIndices(items, index, -1, BEHIND);
+  const before = behind[0] ?? -1;
+  const after = ahead[0] ?? items.length;
   const atStart = before < 0;
   const atEnd = after >= items.length;
-  const prevFile = atStart ? onPrevPost : () => onIndex(before);
+  const prevFile = atStart ? (onArchiveExit ? () => onArchiveExit(-1) : onPrevPost) : () => onIndex(before);
   const galleryKey = JSON.stringify([index, f?.link?.url ?? f?.src]);
   const pendingPage = useRef<object | null>(null);
   const [pageMove, setPageMove] = useState<{ key: string; result: number | "error" | null } | null>(null);
@@ -408,7 +479,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   }, [pageMove, galleryKey, gallery, after, items.length, onIndex]);
   useLayoutEffect(() => () => { pendingPage.current = null; }, []);
   const nextFile = pageMove ? undefined : atEnd
-    ? (onNextPost ?? (gallery?.hasMore ? loadMore : undefined))
+    ? (onArchiveExit ? () => onArchiveExit(1) : onNextPost ?? (gallery?.hasMore ? loadMore : undefined))
     : () => onIndex(after);
   // A PDF: next / previous turn its pages first, then move on to the files
   // around it. Coming back to one from the file after it starts at its end.
@@ -430,17 +501,12 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
   const next = pdf && pdfPage < pdfPages ? () => setPdfPage(pdfPage + 1) : nextFile && (() => ((fromAfter.current = false), nextFile()));
   // The next few files (on into the next post near the end) and the one
   // before, loaded in the background so moving on shows them at once.
-  const ahead: ViewerItem[] = [];
-  for (let i = index + 1; i < items.length && ahead.length < AHEAD; i++) {
-    if (!items[i].skipped) ahead.push(items[i]);
-  }
-  for (const it of upcoming ?? []) if (ahead.length < AHEAD) ahead.push(it);
-  const behind: ViewerItem[] = [];
-  for (let i = index - 1; i >= 0 && behind.length < BEHIND; i--) {
-    if (!items[i].skipped) behind.push(items[i]);
-  }
-  const preload = [...ahead, ...behind].filter((it) => preloadable(it) && it.src !== f?.src);
-  const canDelete = f?.localId != null && !!onDeleted;
+  const preload = [
+    ...ahead.map((i) => items[i]),
+    ...(upcoming ?? []).slice(0, AHEAD - ahead.length),
+    ...behind.map((i) => items[i]),
+  ].filter((it) => preloadable(it) && it.src !== f?.src);
+  const canDelete = f?.localId != null && f.archiveFolder == null && !!onDeleted;
   const remove = async () => {
     if (!f || f.localId == null || !onDeleted) return;
     if (!(await ask(`Delete “${f.name}” from disk?\n\nIt won't be downloaded again by post or bulk downloads. You can allow it again from the post page.`)))
@@ -524,7 +590,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
         onContextMenu={(e) => {
           // Block the file (and delete it, if downloaded) from here.
           const d = f.details;
-          if (!d || f.hydrusOnly) return;
+          if (!d || f.hydrusOnly || f.archiveFolder != null) return;
           e.preventDefault();
           e.stopPropagation();
           const skip = d.file.skipReason;
@@ -547,7 +613,13 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           if (onEmptySpace(e)) close();
         }}
       >
-        {booruFile && !fileName.data ? (
+        {f.archiveFolder != null && onOpenArchive ? (
+          <button className="viewer-archive" onClick={(e) => { e.stopPropagation(); onOpenArchive(); }}>
+            <span className="file-icon file-glyph archive"><FolderGlyph size={60} /><span className="file-ext">EXTRACTED</span></span>
+            <b>{f.name}</b>
+            <span className="muted small">{archiveNote ?? "View extracted files"}</span>
+          </button>
+        ) : booruFile && !fileName.data ? (
           <div className="viewer-note" role="status">
             {fileName.isFetching ? "Finding the file…" : <>
               Couldn't load the file from this booru.{" "}
@@ -628,10 +700,15 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           ),
         )}
       </div>
-      {showInfo && (f.details || f.hashes || f.booru) && <ViewerDetails item={f} index={index} count={items.length} />}
+      {showInfo && (f.extracted || f.details || f.hashes || f.booru) && (
+        <ViewerDetails item={f} index={index} count={items.length} onTagSearch={onTagSearch && ((tag) => {
+          onTagSearch(tag);
+          close();
+        })} />
+      )}
       <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
         <button disabled={!prev} onClick={() => prev?.()}>
-          {pdf && pdfPage > 1 ? "‹ Page" : atStart && onPrevPost ? "‹ Newer post" : "‹ Prev"}
+          {pdf && pdfPage > 1 ? "‹ Page" : atStart && onArchiveExit ? "‹ Archive" : atStart && onPrevPost ? "‹ Newer post" : "‹ Prev"}
         </button>
         {pdf && pdfPages > 0 && (
           <>
@@ -687,24 +764,26 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
           {f.quality && <span className="badge warn" title="Only a lower-quality version could be downloaded">LQ {f.quality}</span>}
         </span>
         <button disabled={!next} onClick={() => next?.()}>
-          {pdf && pdfPage < pdfPages ? "Page ›" : pageMove ? "Loading…" : atEnd && onNextPost ? "Older post ›" : "Next ›"}
+          {pdf && pdfPage < pdfPages ? "Page ›" : pageMove ? "Loading…" : atEnd && onArchiveExit ? "Continue ›" : atEnd && onNextPost ? "Older post ›" : "Next ›"}
         </button>
         {pageNote?.key === galleryKey && <span className="muted" role="status">{pageNote.text}</span>}
         {actions?.(index)}
-        {f.localId != null && <button onClick={() => api.openLocalFile(f.localId!).catch((e) => notify(String(e), "err"))}>Open</button>}
-        <ShareDrag key={`${f.localId ?? ""}:${f.name}`} items={[{
+        {f.localId != null && f.archiveFolder == null && <button onClick={() => api.openLocalFile(f.localId!).catch((e) => notify(String(e), "err"))}>Open</button>}
+        {f.archiveFolder == null && <ShareDrag key={`${f.localId ?? ""}:${f.name}`} items={[{
           id: f.hydrusOnly || f.unreachable ? null : f.localId,
           size: f.details?.file.local?.size,
           url: f.booru?.fileUrl ?? f.details?.file.file.url ?? (f.localId == null ? f.src : null),
           page: f.booru?.url ?? f.link?.url,
-        }]} />
-        {f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
+        }]} />}
+        {f.archiveFolder != null
+          ? <button onClick={() => api.openExtractedFolder(f.archiveFolder!).catch((err) => notify(String(err), "err"))}>Open folder</button>
+          : f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
         {canDelete && (
           <button className="danger" title="Delete from disk and never download it again (Delete key)" onClick={() => void remove()}>
             Delete
           </button>
         )}
-        {(f.details || f.hashes || f.booru) && (
+        {(f.extracted || f.details || f.hashes || f.booru) && (
           <button className={showInfo ? "on" : undefined} onClick={() => setShowInfo(!showInfo)} title="File details: hashes, sizes, dates, paths (I)">
             ⓘ Details
           </button>
@@ -720,14 +799,24 @@ export function MediaViewer({ items, index, onIndex, onClose, onPrevPost, onNext
 }
 
 /** The shown file's details, over the right side of the viewer. */
-function ViewerDetails({ item: it, index, count }: { item: ViewerItem; index: number; count: number }) {
+function ViewerDetails({ item: it, index, count, onTagSearch }: {
+  item: ViewerItem; index: number; count: number; onTagSearch?: (tag: string) => void;
+}) {
   const item = it.details;
   const q = useFileDetails(item?.post);
   const d = item ? detailsFor(q.data, item.file) : undefined;
+  const extracted = it.extracted;
+  const member = useQuery({
+    queryKey: ["extractedFileDetails", extracted?.archiveId, extracted?.relPath],
+    queryFn: () => api.extractedFileDetails(extracted!.archiveId, extracted!.relPath),
+    enabled: !!extracted,
+    staleTime: 30_000,
+    retry: false,
+  });
   // The booru tags of this file: by its library file or hashes.
   const libraryId = it.hashes?.libraryId ?? d?.library?.id ?? item?.file.local?.id ?? null;
-  const md5 = it.hashes?.md5 ?? d?.library?.md5 ?? item?.file.sources.map((s) => s.md5).find(Boolean) ?? null;
-  const sha256 = it.hashes?.sha256 ?? d?.library?.sha256 ?? item?.file.sources.map((s) => s.sha256).find(Boolean) ?? null;
+  const md5 = member.data?.md5 ?? it.hashes?.md5 ?? d?.library?.md5 ?? item?.file.sources.map((s) => s.md5).find(Boolean) ?? null;
+  const sha256 = member.data?.sha256 ?? it.hashes?.sha256 ?? d?.library?.sha256 ?? item?.file.sources.map((s) => s.sha256).find(Boolean) ?? null;
   return (
     <aside className="viewer-details" onClick={(e) => e.stopPropagation()}>
       <div className="viewer-details-head">
@@ -738,8 +827,10 @@ function ViewerDetails({ item: it, index, count }: { item: ViewerItem; index: nu
         {it.name}
       </div>
       {q.isError && <div className="err small">{String(q.error)}</div>}
-      {item ? <FileDetailRows f={item.file} d={d} loading={q.isLoading} /> : <LibraryFileRows booru={it.booru} libraryId={libraryId} />}
-      <FileBooruTags libraryId={libraryId} md5={md5} sha256={sha256} />
+      {member.isError && <div className="err small">{String(member.error)}</div>}
+      {extracted ? <ExtractedFileRows name={it.name} kind={it.kind} info={member.data} loading={member.isLoading} />
+        : item ? <FileDetailRows f={item.file} d={d} loading={q.isLoading} /> : <LibraryFileRows booru={it.booru} libraryId={libraryId} />}
+      <FileBooruTags libraryId={libraryId} md5={md5} sha256={sha256} onTagSearch={onTagSearch} />
     </aside>
   );
 }

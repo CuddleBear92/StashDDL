@@ -656,6 +656,16 @@ pub async fn list_extracted(core: S<'_>, id: i64) -> Result<crate::archives::Ext
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
+#[tauri::command]
+pub async fn extracted_file_details(core: S<'_>, id: i64, rel: String) -> Result<crate::archives::ExtractedDetails> {
+    blocking(core, move |core| crate::archives::extracted_details(core, id, &rel)).await
+}
+
+#[tauri::command]
+pub async fn extracted_video_still(core: S<'_>, id: i64, rel: String, key: Option<String>, frame: Option<String>) -> Result<Option<crate::media::VideoStillStatus>> {
+    blocking(core, move |core| crate::media::extracted_video_still(core, id, &rel, key.as_deref(), frame.as_deref())).await
+}
+
 /// Open the folder an archive was extracted into.
 #[tauri::command]
 pub async fn open_extracted_folder(
@@ -1054,10 +1064,15 @@ pub fn media_base(core: S<'_>) -> Vec<String> {
 }
 
 #[tauri::command]
-pub async fn library_video_still(core: S<'_>, id: i64, key: Option<String>, jpeg: Option<String>) -> Result<Option<crate::media::VideoStillStatus>> {
+pub async fn library_video_still(core: S<'_>, id: i64, key: Option<String>, frame: Option<String>) -> Result<Option<crate::media::VideoStillStatus>> {
     let core = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || crate::media::library_video_still(&core, id, key.as_deref(), jpeg.as_deref()))
+    tauri::async_runtime::spawn_blocking(move || crate::media::library_video_still(&core, id, key.as_deref(), frame.as_deref()))
         .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn library_thumbnail_migration(core: S<'_>, choice: Option<bool>) -> Result<crate::media::ThumbnailMigration> {
+    blocking(core, move |core| crate::media::library_thumbnail_migration(core, choice)).await
 }
 
 #[tauri::command]
@@ -1167,11 +1182,6 @@ pub async fn clear_downloads(core: S<'_>, scope: String) -> Result<usize> {
         "all" => download::clear_all(&core),
         _ => Err(crate::error::Error::other("unknown scope")),
     }
-}
-
-#[tauri::command]
-pub async fn clear_finished_downloads(core: S<'_>) -> Result<usize> {
-    download::clear_finished(&core)
 }
 
 #[tauri::command]
@@ -1351,10 +1361,20 @@ pub async fn set_site_favorite(
 pub struct CacheInfo {
     thumb_bytes: u64,
     thumbs_dir: String,
+    library_thumbs: LibraryThumbUsage,
     /// Stored post data, and the part of it kept regardless of the limit
     /// (downloaded posts).
     post_bytes: u64,
     post_kept_bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryThumbUsage {
+    root: String,
+    library_bytes: u64,
+    total: Option<u64>,
+    free: Option<u64>,
 }
 
 #[tauri::command]
@@ -1362,7 +1382,15 @@ pub async fn cache_info(core: S<'_>) -> Result<CacheInfo> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let posts = core.post_cache_bytes()?;
+        let library_thumbs = crate::media::library_thumbs_dir(&core);
+        let (total, free) = crate::relocate::drive_space(&library_thumbs);
         Ok(CacheInfo {
+            library_thumbs: LibraryThumbUsage {
+                root: library_thumbs.to_string_lossy().into_owned(),
+                library_bytes: thumbs::size_bytes(&library_thumbs),
+                total,
+                free,
+            },
             thumb_bytes: thumbs::size_bytes(&core.thumbs_dir),
             thumbs_dir: core.thumbs_dir.to_string_lossy().into_owned(),
             post_bytes: posts.0,
@@ -1601,15 +1629,6 @@ pub fn update_holding_queue(core: S<'_>) -> bool {
 }
 
 // ---- stats ---------------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn subscription_stats(core: S<'_>) -> Result<Vec<CreatorStats>> {
-    let core = core.inner().clone();
-    // Stats stat() every downloaded file; keep that off the async workers.
-    tauri::async_runtime::spawn_blocking(move || core.subscription_stats())
-        .await
-        .map_err(|e| crate::error::Error::other(e.to_string()))?
-}
 
 #[tauri::command]
 pub async fn creator_stats(
@@ -1906,6 +1925,18 @@ pub async fn extract_archive(
     password: Option<String>,
 ) -> Result<crate::extract::Outcome> {
     crate::archives::extract_file(core.inner(), id, password, None).await
+}
+
+/// Read cheap archive metadata for a saved library file, when File details requests it.
+#[tauri::command]
+pub async fn library_archive_summary(core: S<'_>, id: i64) -> Result<Option<crate::extract::ArchiveSummary>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = crate::media::dest_for_id(&core, id)?;
+        crate::extract::archive_summary(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))
 }
 
 // ---- download sources ---------------------------------------------------------
@@ -2714,7 +2745,7 @@ pub async fn queue_booru_posts(
             None => p.hidden.is_none() && p.booru.valid_post_id(&p.id),
         })
         .collect();
-    core.queue_booru_posts(site(&site_id)?, &service, &creator_id, &creator_name, &posts, 1)
+    core.queue_booru_posts(site(&site_id)?, &service, &creator_id, &creator_name, &posts, 1, false)
 }
 
 /// Queue every post of the creator's search on a booru.

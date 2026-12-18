@@ -1,3 +1,4 @@
+import { appCreatorPath } from "../lib/nav";
 import { useMemo } from "react";
 import { RevealHeader } from "../components/RevealHeader";
 import { ask } from "../lib/ask";
@@ -273,7 +274,7 @@ export function FollowingPage() {
           {rows.map((c) => (
             <Row
               key={keyOf(c)}
-              booruLink={(b) => `/c/${c.site}/${c.service}/${encodeURIComponent(c.creatorId)}?booru=${b}`}
+              booruLink={(b) => `${appCreatorPath(c.site, c.service, c.creatorId)}?booru=${b}`}
               c={c}
               onFollow={(v) => toggleFollow(c, v)}
               onMenu={(e) => menu({ site: c.site, service: c.service, id: c.creatorId, name: c.name }, e)}
@@ -322,7 +323,7 @@ function Row({
   const byteFrac = sizesKnown ? Math.min(1, st.diskBytes / st.totalBytes) : null;
   const posts = st.postCount ?? st.postsKnown;
   const incomplete = st.postCount != null && st.postsKnown < st.postCount;
-  const link = `/c/${c.site}/${c.service}/${encodeURIComponent(c.creatorId)}`;
+  const link = appCreatorPath(c.site, c.service, c.creatorId);
   const r = ref(c.site, c.service, c.creatorId);
   const nav = useNavigate();
 
@@ -359,7 +360,7 @@ function Row({
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  nav(`/c/${m.site}/${m.service ?? c.service}/${encodeURIComponent(m.creatorId)}`);
+                  nav(appCreatorPath(m.site, m.service ?? c.service, m.creatorId));
                 }}
               >
                 <SourceIcon site={m.site} url="" />

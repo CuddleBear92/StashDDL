@@ -23,6 +23,7 @@ use r2d2_sqlite::rusqlite::params;
 use serde_json::Value;
 
 use crate::core::Core;
+use crate::download::sha256_of;
 use crate::error::{Error, Result};
 use crate::hydrus::{Api, FileState, HydrusClient};
 use crate::sites::{Post, SiteId, DM_PREFIX};
@@ -1054,6 +1055,17 @@ pub(crate) fn record_states(core: &Core, client_id: &str, states: &[FileState]) 
     Ok(())
 }
 
+/// Refresh known states after importing. The API lookup is best-effort;
+/// if it succeeds, surface errors recording the result locally.
+async fn refresh_import_states(core: &Core, api: &Api, client_id: &str, imported: &[String]) -> Result<()> {
+    if !imported.is_empty() {
+        if let Ok(states) = api.file_states(imported).await {
+            record_states(core, client_id, &states)?;
+        }
+    }
+    Ok(())
+}
+
 /// Archives aren't sent as they are (the media inside is) nor cleaned up.
 pub(crate) fn is_archive(path: &str) -> bool {
     ARCHIVE_EXTS.contains(&ext_of(path).as_str()) || crate::extract::is_archive(Path::new(path))
@@ -1065,22 +1077,6 @@ fn ext_of(name: &str) -> String {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
-}
-
-pub(crate) fn sha256_file(path: &str) -> std::io::Result<String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let mut f = std::fs::File::open(path)?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(hex::encode(h.finalize()))
 }
 
 /// Hydrus can read StashDDL's files itself when it runs on this computer.
@@ -2109,7 +2105,7 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
             Some(h) => h.to_ascii_lowercase(),
             None => {
                 let dest = row.dest.clone();
-                match tokio::task::spawn_blocking(move || sha256_file(&dest)).await {
+                match tokio::task::spawn_blocking(move || sha256_of(Path::new(&dest))).await {
                     Ok(Ok(h)) => {
                         core.db.conn()?.execute(
                             "UPDATE library_files SET sha256 = ?2 WHERE id = ?1",
@@ -2236,11 +2232,7 @@ async fn round(core: &Arc<Core>, c: &HydrusClient, session: &mut Session) -> Res
 
     job.detail(format!("{} · Finishing up", c.name));
     // What the new imports are stored as, and where.
-    if !imported.is_empty() {
-        if let Ok(states) = api.file_states(&imported).await {
-            record_states(core, &c.id, &states)?;
-        }
-    }
+    refresh_import_states(core, &api, &c.id, &imported).await?;
     learn_folders(core, &api, c, &hashes).await;
     update_counts(core, &c.id);
     Ok(true)
@@ -2307,18 +2299,7 @@ fn sort_members(members: Vec<Member>) -> Contents {
 async fn members_of(core: &Arc<Core>, id: i64, folder: Option<&Path>) -> Result<Vec<Member>> {
     let read = |core: &Core| -> Result<Vec<Member>> {
         let conn = core.db.conn()?;
-        let mut st = conn.prepare_cached(
-            "SELECT rel_path, sha256 FROM archive_files WHERE archive_id = ?1 ORDER BY rel_path",
-        )?;
-        let rows = st
-            .query_map([id], |r| {
-                Ok(Member {
-                    rel: r.get(0)?,
-                    sha: r.get::<_, String>(1)?.to_ascii_lowercase(),
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        Ok(read_members(&conn, id)?)
     };
     let found = read(core)?;
     let Some(folder) = folder.filter(|_| found.is_empty()) else {
@@ -2332,18 +2313,19 @@ async fn members_of(core: &Arc<Core>, id: i64, folder: Option<&Path>) -> Result<
     read(core)
 }
 
-fn read_members(conn: &r2d2_sqlite::rusqlite::Connection, archive_id: i64) -> Vec<Member> {
-    conn.prepare_cached("SELECT rel_path, sha256 FROM archive_files WHERE archive_id = ?1")
-        .and_then(|mut st| {
-            st.query_map([archive_id], |r| {
-                Ok(Member {
-                    rel: r.get(0)?,
-                    sha: r.get::<_, String>(1)?.to_ascii_lowercase(),
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()
-        })
-        .unwrap_or_default()
+fn read_members(conn: &r2d2_sqlite::rusqlite::Connection, archive_id: i64) -> rusqlite::Result<Vec<Member>> {
+    let mut st = conn.prepare_cached(
+        "SELECT rel_path, sha256 FROM archive_files WHERE archive_id = ?1 ORDER BY rel_path",
+    )?;
+    let rows = st
+        .query_map([archive_id], |r| {
+            Ok(Member {
+                rel: r.get(0)?,
+                sha: r.get::<_, String>(1)?.to_ascii_lowercase(),
+            })
+        })?
+        .collect();
+    rows
 }
 
 /// A library archive with this SHA-256 that was extracted (its files are
@@ -2411,7 +2393,7 @@ fn media_archive_in_hydrus(core: &Core, id: i64, clients: &[String]) -> bool {
 }
 
 fn media_archive_in_hydrus_on(conn: &r2d2_sqlite::rusqlite::Connection, id: i64, clients: &[String]) -> bool {
-    let contents = sort_members(read_members(conn, id));
+    let contents = sort_members(read_members(conn, id).unwrap_or_default());
     if contents.media.is_empty() || !contents.other.is_empty() || !contents.nested.is_empty() {
         return false;
     }
@@ -2601,11 +2583,7 @@ async fn send_archive(
             }
         }
     }
-    if !imported.is_empty() {
-        if let Ok(states) = api.file_states(&imported).await {
-            record_states(core, &c.id, &states)?;
-        }
-    }
+    refresh_import_states(core, api, &c.id, &imported).await?;
     if !failed.is_empty() {
         return Err(Error::other(format!(
             "{} of its files didn't go in: {}",
@@ -2631,7 +2609,7 @@ async fn send_archive(
                 Some(h) => h.to_ascii_lowercase(),
                 None => {
                     let dest = row.dest.clone();
-                    tokio::task::spawn_blocking(move || sha256_file(&dest))
+                    tokio::task::spawn_blocking(move || sha256_of(Path::new(&dest)))
                         .await
                         .map_err(|e| Error::other(e.to_string()))??
                 }
@@ -2653,9 +2631,7 @@ async fn send_archive(
             )
             .await?;
             if state == "done" && states.first().map(|k| k.state) != Some("present") {
-                if let Ok(states) = api.file_states(&[sha]).await {
-                    record_states(core, &c.id, &states)?;
-                }
+                refresh_import_states(core, api, &c.id, std::slice::from_ref(&sha)).await?;
             }
             notes.push(format!(
                 "imported as it is for its {}",
@@ -3941,7 +3917,7 @@ mod tests {
                             }
                             "/add_files/add_file" => {
                                 let v: Value = serde_json::from_str(&body).unwrap();
-                                let h = sha256_file(v["path"].as_str().unwrap()).unwrap();
+                                let h = sha256_of(Path::new(v["path"].as_str().unwrap())).unwrap();
                                 have.lock().insert(h.clone());
                                 (
                                     200,
@@ -4114,8 +4090,8 @@ mod tests {
         .unwrap();
         drop(conn);
         let had_path = tmp.join("dl/had.bmp").to_string_lossy().into_owned();
-        let had = sha256_file(&had_path).unwrap();
-        let new = sha256_file(&tmp.join("dl/new.bmp").to_string_lossy()).unwrap();
+        let had = sha256_of(Path::new(&had_path)).unwrap();
+        let new = sha256_of(&tmp.join("dl/new.bmp")).unwrap();
         let imported = api.add_file_path(&had_path, &[]).await.unwrap();
         println!("pre-import of had.bmp: {imported:?}");
 
@@ -4344,8 +4320,8 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let had = sha256_file(&tmp.join("dl/had.png").to_string_lossy()).unwrap();
-        let gone = sha256_file(&tmp.join("dl/gone.png").to_string_lossy()).unwrap();
+        let had = sha256_of(&tmp.join("dl/had.png")).unwrap();
+        let gone = sha256_of(&tmp.join("dl/gone.png")).unwrap();
         let fake = fake_hydrus(tmp.join("storage"), vec![had.clone()], vec![gone.clone()]).await;
 
         let c = HydrusClient {

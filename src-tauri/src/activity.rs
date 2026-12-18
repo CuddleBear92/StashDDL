@@ -27,9 +27,14 @@ pub struct Job {
     pub started: i64,
 }
 
-static JOBS: LazyLock<Mutex<BTreeMap<u64, Job>>> = LazyLock::new(Default::default);
-/// Jobs known by a key (the "job" events), to their id.
-static KEYED: LazyLock<Mutex<BTreeMap<String, u64>>> = LazyLock::new(Default::default);
+#[derive(Default)]
+struct JobRegistry {
+    jobs: BTreeMap<u64, Job>,
+    /// Jobs known by a key (the "job" events), to their id.
+    keyed: BTreeMap<String, u64>,
+}
+
+static JOBS: LazyLock<Mutex<JobRegistry>> = LazyLock::new(Default::default);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// A job shown while this lives.
@@ -37,7 +42,7 @@ pub struct Running(u64);
 
 pub fn start(kind: &'static str, label: impl Into<String>) -> Running {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    JOBS.lock().insert(
+    JOBS.lock().jobs.insert(
         id,
         Job { id, kind: kind.to_string(), label: label.into(), detail: String::new(), done: 0, total: 0, started: crate::db::now() },
     );
@@ -46,12 +51,12 @@ pub fn start(kind: &'static str, label: impl Into<String>) -> Running {
 
 impl Running {
     pub fn detail(&self, s: impl Into<String>) {
-        if let Some(j) = JOBS.lock().get_mut(&self.0) {
+        if let Some(j) = JOBS.lock().jobs.get_mut(&self.0) {
             j.detail = s.into();
         }
     }
     pub fn progress(&self, done: u64, total: u64) {
-        if let Some(j) = JOBS.lock().get_mut(&self.0) {
+        if let Some(j) = JOBS.lock().jobs.get_mut(&self.0) {
             j.done = done;
             j.total = total;
         }
@@ -60,22 +65,21 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        JOBS.lock().remove(&self.0);
+        JOBS.lock().jobs.remove(&self.0);
     }
 }
 
 /// A job told about by key: shown until it says it's done.
 pub fn keyed(kind: &str, key: &str, message: &str, done: bool) {
-    let mut keys = KEYED.lock();
+    let mut registry = JOBS.lock();
     if done {
-        if let Some(id) = keys.remove(key) {
-            JOBS.lock().remove(&id);
+        if let Some(id) = registry.keyed.remove(key) {
+            registry.jobs.remove(&id);
         }
         return;
     }
-    let id = *keys.entry(key.to_string()).or_insert_with(|| NEXT.fetch_add(1, Ordering::Relaxed));
-    let mut jobs = JOBS.lock();
-    let j = jobs.entry(id).or_insert_with(|| Job {
+    let id = *registry.keyed.entry(key.to_string()).or_insert_with(|| NEXT.fetch_add(1, Ordering::Relaxed));
+    let j = registry.jobs.entry(id).or_insert_with(|| Job {
         id,
         kind: kind.to_string(),
         label: String::new(),
@@ -88,7 +92,7 @@ pub fn keyed(kind: &str, key: &str, message: &str, done: bool) {
 }
 
 pub fn jobs() -> Vec<Job> {
-    let mut jobs: Vec<_> = JOBS.lock().values().cloned().collect();
+    let mut jobs: Vec<_> = JOBS.lock().jobs.values().cloned().collect();
     // Keep a manually started export visible in the compact sidebar.
     jobs.sort_by_key(|job| job.kind != "booru-export");
     jobs
@@ -295,16 +299,31 @@ mod tests {
     #[test]
     fn keyed_jobs_come_and_go() {
         keyed("creator", "k1", "Queueing A", false);
-        keyed("creator", "k1", "Queueing A: 20 posts", false);
-        assert_eq!(jobs().iter().filter(|j| j.label.starts_with("Queueing A")).count(), 1);
+        let original = jobs().into_iter().find(|j| j.label == "Queueing A").unwrap();
+        let scoped = start("test", "Scoped");
+        scoped.detail("working");
+        scoped.progress(1, 4);
+        let export = start("booru-export", "Test export");
+        keyed("ignored", "k1", "Queueing A: 20 posts", false);
+
+        let snapshot: Vec<_> = jobs().into_iter()
+            .filter(|j| [original.id, scoped.0, export.0].contains(&j.id))
+            .collect();
+        assert_eq!(snapshot.iter().map(|j| j.id).collect::<Vec<_>>(), [export.0, original.id, scoped.0]);
+        assert_eq!(snapshot[1].label, "Queueing A: 20 posts");
+        assert_eq!(snapshot[1].kind, original.kind);
+        assert_eq!(snapshot[1].started, original.started);
+        assert_eq!((snapshot[2].detail.as_str(), snapshot[2].done, snapshot[2].total), ("working", 1, 4));
+
         keyed("creator", "k1", "", true);
-        assert!(!jobs().iter().any(|j| j.label.starts_with("Queueing A")));
-        {
-            let r = start("test", "Scoped");
-            r.progress(1, 4);
-            assert!(jobs().iter().any(|j| j.label == "Scoped" && j.total == 4));
-        }
-        assert!(!jobs().iter().any(|j| j.label == "Scoped"));
+        keyed("creator", "k1", "", true);
+        assert!(!jobs().iter().any(|j| j.id == original.id));
+        assert!(jobs().iter().any(|j| j.id == scoped.0));
+        assert!(jobs().iter().any(|j| j.id == export.0));
+        let scoped_id = scoped.0;
+        let export_id = export.0;
+        drop((scoped, export));
+        assert!(!jobs().iter().any(|j| [scoped_id, export_id].contains(&j.id)));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use base64::Engine as _;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::SeekFrom;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use r2d2_sqlite::rusqlite::OptionalExtension;
@@ -100,9 +100,21 @@ pub fn extracted_folder_of(core: &Core, id: i64) -> Option<std::path::PathBuf> {
 /// A file inside an archive's extracted folder (`rel` is relative to it),
 /// only if it really is inside that folder.
 pub fn extracted_file(core: &Core, id: i64, rel: &str) -> Option<String> {
-    let root = extracted_folder_of(core, id)?.canonicalize().ok()?;
-    let p = root.join(rel).canonicalize().ok()?;
-    (p.starts_with(&root) && p.is_file()).then(|| p.to_string_lossy().into_owned())
+    let (_, resolved) = extracted_file_paths(core, id, rel)?;
+    Some(resolved.to_string_lossy().into_owned())
+}
+
+/// Keep the stored path for Explorer, but validate against the resolved path
+/// and use that resolved path for I/O (including Windows long paths).
+pub(crate) fn extracted_file_paths(core: &Core, id: i64, rel: &str) -> Option<(PathBuf, PathBuf)> {
+    checked_member_paths(&extracted_folder_of(core, id)?, rel)
+}
+
+fn checked_member_paths(folder: &Path, rel: &str) -> Option<(PathBuf, PathBuf)> {
+    let path = folder.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let root = folder.canonicalize().ok()?;
+    let resolved = path.canonicalize().ok()?;
+    (resolved.starts_with(root) && resolved.is_file()).then_some((path, resolved))
 }
 
 /// Path of a library file (by library id), if it is still on disk as a file.
@@ -279,8 +291,8 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
             continue;
         }
         let dest = match (ok_token, first) {
-            // /<token>/x/<archive id>/<path>: a file extracted from an archive.
-            (true, Some("x")) => {
+            // /x is the original; /xt is its gallery thumbnail.
+            (true, Some(route @ ("x" | "xt"))) => {
                 let id = segs.next().and_then(|s| s.parse::<i64>().ok());
                 let rel = segs.next().map(|r| {
                     urlencoding::decode(r)
@@ -288,7 +300,10 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                         .unwrap_or_default()
                 });
                 match (id, rel) {
-                    (Some(id), Some(rel)) => extracted_file(&core, id, &rel),
+                    (Some(id), Some(rel)) => match extracted_file(&core, id, &rel) {
+                        Some(path) if route == "xt" => extracted_thumb(&core, id, rel, path).await,
+                        path => path,
+                    },
                     _ => None,
                 }
             }
@@ -317,7 +332,8 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                 // with the thumbnails).
                 match (id, found) {
                     (Some(id), Some(path)) => {
-                        let saved = video_still_path(&core, id, Path::new(&path)).filter(|p| p.is_file());
+                        let saved = video_still_paths(&core, id, Path::new(&path))
+                            .and_then(|(webp, flat, jpeg)| [webp, flat, jpeg].into_iter().find(|p| p.is_file()));
                         match saved {
                             Some(p) => Some(p.to_string_lossy().into_owned()),
                             None => small_thumb(&core, id, path).await,
@@ -406,17 +422,22 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
     Ok(())
 }
 
+pub(crate) fn sniff_common_image(header: &[u8]) -> Option<&'static str> {
+    match header {
+        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [b'G', b'I', b'F', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
 /// The image type of a Hydrus thumbnail (stored without an extension).
 async fn sniff_image(file: &mut tokio::fs::File) -> &'static str {
     let mut head = [0u8; 12];
     let n = file.read(&mut head).await.unwrap_or(0);
     let _ = file.seek(SeekFrom::Start(0)).await;
-    match &head[..n] {
-        [0x89, b'P', b'N', b'G', ..] => "image/png",
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P'] => "image/webp",
-        [b'G', b'I', b'F', ..] => "image/gif",
-        _ => "image/jpeg",
-    }
+    sniff_common_image(&head[..n]).unwrap_or("image/jpeg")
 }
 
 /// Resolve the filename for a post without a file URL so the viewer can
@@ -587,6 +608,40 @@ mod tests {
         assert_eq!(parse_range("items=0-1", 100), None);
     }
 
+    #[test]
+    fn extracted_members_keep_the_folder_path_but_validate_the_target() {
+        use super::checked_member_paths;
+        use std::fs;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("archive");
+        let member = root.join("sub folder").join("image.png");
+        fs::create_dir_all(member.parent().unwrap()).unwrap();
+        fs::write(&member, b"member").unwrap();
+        fs::write(tmp.path().join("outside.png"), b"outside").unwrap();
+
+        // Preserve the configured spelling rather than exposing the canonical path.
+        let configured = root.join("sub folder").join("..");
+        let (path, resolved) = checked_member_paths(&configured, "sub folder/image.png").unwrap();
+        assert_eq!(path, configured.join("sub folder").join("image.png"));
+        assert_eq!(resolved, member.canonicalize().unwrap());
+
+        assert!(checked_member_paths(&root, "sub folder").is_none());
+        assert!(checked_member_paths(&root, "missing.png").is_none());
+        assert!(checked_member_paths(&root, "../outside.png").is_none());
+
+        #[cfg(unix)]
+        {
+            let alias = tmp.path().join("mapped");
+            std::os::unix::fs::symlink(&root, &alias).unwrap();
+            let (path, _) = checked_member_paths(&alias, "sub folder/image.png").unwrap();
+            assert_eq!(path, alias.join("sub folder").join("image.png"));
+
+            std::os::unix::fs::symlink(tmp.path().join("outside.png"), root.join("link.png")).unwrap();
+            assert!(checked_member_paths(&root, "link.png").is_none());
+        }
+    }
+
     /// A remote file streams through `/r/`, with its Range and headers.
     #[tokio::test(flavor = "multi_thread")]
     async fn relays_remote_files() {
@@ -671,13 +726,34 @@ pub(crate) fn library_thumbs_dir(core: &Core) -> std::path::PathBuf {
     core.dirs.data.join("library-thumbs")
 }
 
-/// Generated video stills live with the other persistent library thumbnails.
-fn video_still_path(core: &Core, id: i64, source: &Path) -> Option<std::path::PathBuf> {
+/// Hydrus-style sharding by the original media hash, not its library row.
+fn sharded_thumbnail(dir: &Path, sha256: &str) -> Option<std::path::PathBuf> {
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let sha256 = sha256.to_ascii_lowercase();
+    Some(dir.join(&sha256[..2]).join(format!("{sha256}.webp")))
+}
+
+fn hashed_thumbnail(core: &Core, id: i64, source: &Path) -> Option<std::path::PathBuf> {
+    let conn = core.db.conn().ok()?;
+    let sha256: String = conn.query_row(
+        "SELECT sha256 FROM library_files WHERE id = ?1 AND dest = ?2 AND sha256 IS NOT NULL AND missing_at IS NULL",
+        rusqlite::params![id, source.to_str()?],
+        |row| row.get(0),
+    ).ok()?;
+    sharded_thumbnail(&library_thumbs_dir(core), &sha256)
+}
+
+fn video_still_paths(core: &Core, id: i64, source: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
     if !mime_for(source).starts_with("video/") { return None; }
     let meta = std::fs::metadata(source).ok()?;
     if !meta.is_file() { return None; }
     let stamp = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    Some(library_thumbs_dir(core).join(format!("{id}-{}-{stamp}-v30.jpg", meta.len())))
+    let jpeg = library_thumbs_dir(core).join(format!("{id}-{}-{stamp}-v30.jpg", meta.len()));
+    let flat = jpeg.with_extension("webp");
+    let webp = hashed_thumbnail(core, id, source).unwrap_or_else(|| flat.clone());
+    Some((webp, flat, jpeg))
 }
 
 #[derive(serde::Serialize)]
@@ -686,87 +762,201 @@ pub struct VideoStillStatus {
     ready: bool,
 }
 
-pub fn library_video_still(core: &Core, id: i64, key: Option<&str>, jpeg: Option<&str>) -> crate::error::Result<Option<VideoStillStatus>> {
+pub fn library_video_still(core: &Core, id: i64, key: Option<&str>, frame: Option<&str>) -> crate::error::Result<Option<VideoStillStatus>> {
     let Some(source) = dest_for_id(core, id) else { return Ok(None) };
-    let Some(out) = video_still_path(core, id, Path::new(&source)) else { return Ok(None) };
-    let name = out.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
-    if let Some(encoded) = jpeg.filter(|_| key == Some(name.as_str())) {
-        static WRITE_STILL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-        let _lock = WRITE_STILL.lock();
-        if !out.is_file() {
-            let bytes = decode_video_still_jpeg(encoded)?;
-            let dir = library_thumbs_dir(core);
-            std::fs::create_dir_all(&dir)?;
-            let tmp = out.with_extension(format!("{}.part", std::process::id()));
-            {
-                use std::io::Write;
-                let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-                let result = f.write_all(&bytes);
-                drop(f);
-                if let Err(e) = result.and_then(|()| std::fs::rename(&tmp, &out)) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(e.into());
-                }
-            }
-            // Drop only old generated video stills, not other cached thumbs.
-            if let Ok(entries) = std::fs::read_dir(&dir) {
-                let prefix = format!("{id}-");
-                for entry in entries.flatten() {
-                    let n = entry.file_name();
-                    let n = n.to_string_lossy();
-                    if n != name && n.starts_with(&prefix) && n.ends_with("-v30.jpg") {
-                        let _ = std::fs::remove_file(entry.path());
-                    }
-                }
-            }
-        }
-    }
-    Ok(Some(VideoStillStatus { key: name, ready: out.is_file() }))
+    let Some((out, flat, legacy)) = video_still_paths(core, id, Path::new(&source)) else { return Ok(None) };
+    // Include the source stat so an in-flight frame cannot overwrite a changed source.
+    let name = format!("{}:{}", out.file_name().and_then(|s| s.to_str()).unwrap_or_default(),
+        legacy.file_name().and_then(|s| s.to_str()).unwrap_or_default());
+    if !out.is_file() { reuse_flat_webp(&flat, &out); }
+    let ready = save_video_frame(&out, &name, key, frame)?;
+    // Keep the old JPEG as a fallback until a newly captured WebP exists.
+    if ready { let _ = std::fs::remove_file(legacy); }
+    Ok(Some(VideoStillStatus { key: name, ready }))
 }
 
-fn decode_video_still_jpeg(encoded: &str) -> crate::error::Result<Vec<u8>> {
-    use crate::error::Error;
-    if encoded.len() > 1024 * 1024 { return Err(Error::other("Video still is too large")); }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|e| Error::other(e.to_string()))?;
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Jpeg);
+fn save_video_frame(out: &Path, name: &str, key: Option<&str>, frame: Option<&str>) -> crate::error::Result<bool> {
+    if !out.is_file() {
+        if let Some(encoded) = frame.filter(|_| key == Some(name)) {
+            use crate::error::Error;
+            if encoded.len() > 3 * 1024 * 1024 { return Err(Error::other("Video still is too large")); }
+            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|e| Error::other(e.to_string()))?;
+            let webp = frame_as_webp(&bytes).map_err(Error::other)?;
+            write_small_thumbnail(out, &webp)?;
+        }
+    }
+    Ok(out.is_file())
+}
+
+/// A cache key for this exact path and stat, not a hash of the file's contents.
+fn extracted_thumb_path(core: &Core, id: i64, path: &str, meta: &std::fs::Metadata) -> Option<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let key = hex::encode(Sha256::digest(format!("{id}:{modified}:{}:{path}", meta.len()).as_bytes()));
+    Some(core.dirs.thumbs.join(format!("extracted-{key}.webp")))
+}
+
+// Archive members and loose library files share a preview only when the member
+// still matches its indexed bytes. Old indexes did not record an mtime, so
+// verify those once on demand before publishing to the shared cache.
+fn extracted_index_hash(core: &Core, id: i64, rel: &str, path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    let stamp = crate::archives::member_mtime(meta)?;
+    let size = i64::try_from(meta.len()).ok()?;
+    let conn = core.db.conn().ok()?;
+    let (sha, indexed_stamp): (String, Option<i64>) = conn.query_row(
+        "SELECT sha256, mtime_ns FROM archive_files WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3",
+        rusqlite::params![id, rel, size],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).ok()?;
+    drop(conn);
+    if let Some(indexed_stamp) = indexed_stamp {
+        return (indexed_stamp == stamp).then_some(sha);
+    }
+    if !crate::download::sha256_of(path).ok()?.eq_ignore_ascii_case(&sha) {
+        return None;
+    }
+    let after = std::fs::metadata(path).ok()?;
+    if after.len() != meta.len() || crate::archives::member_mtime(&after) != Some(stamp) {
+        return None;
+    }
+    core.db.conn().ok()?.execute(
+        "UPDATE archive_files SET mtime_ns = ?4
+         WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3 AND sha256 = ?5 AND mtime_ns IS NULL",
+        rusqlite::params![id, rel, size, stamp, sha],
+    ).ok()?;
+    Some(sha)
+}
+
+fn extracted_thumb_paths(core: &Core, id: i64, rel: &str, path: &str, meta: &std::fs::Metadata) -> Option<(PathBuf, PathBuf)> {
+    let legacy = extracted_thumb_path(core, id, path, meta)?;
+    let out = extracted_index_hash(core, id, rel, Path::new(path), meta)
+        .and_then(|sha| sharded_thumbnail(&library_thumbs_dir(core), &sha))
+        .unwrap_or_else(|| legacy.clone());
+    Some((out, legacy))
+}
+
+pub fn extracted_video_still(core: &Core, id: i64, rel: &str, key: Option<&str>, frame: Option<&str>) -> crate::error::Result<Option<VideoStillStatus>> {
+    let Some(path) = extracted_file(core, id, rel) else { return Ok(None) };
+    if !mime_for(Path::new(&path)).starts_with("video/") { return Ok(None); }
+    let meta = std::fs::metadata(&path)?;
+    let Some((out, legacy)) = extracted_thumb_paths(core, id, rel, &path, &meta) else { return Ok(None) };
+    let name = format!("{}:{}", out.file_name().and_then(|s| s.to_str()).unwrap_or_default(),
+        legacy.file_name().and_then(|s| s.to_str()).unwrap_or_default());
+    if !out.is_file() { reuse_flat_webp(&legacy, &out); }
+    let ready = save_video_frame(&out, &name, key, frame)?;
+    Ok(Some(VideoStillStatus { key: name, ready }))
+}
+
+async fn extracted_thumb(core: &Arc<Core>, id: i64, rel: String, path: String) -> Option<String> {
+    let source = Path::new(&path);
+    let mime = mime_for(source);
+    let meta = std::fs::metadata(source).ok()?;
+    let video = mime.starts_with("video/");
+    if !video && !mime.starts_with("image/") { return None; }
+    let gif = if video { false } else {
+        let Some(gif) = small_picture_kind(source, meta.len(), core.settings().small_thumb_over_mb) else { return Some(path) };
+        gif
+    };
+    let fallback = (!video && !gif).then(|| path.clone());
+    let paths = {
+        let Ok(_turn) = SHRINKING.acquire().await else { return fallback };
+        let (core, path) = (core.clone(), path.clone());
+        tokio::task::spawn_blocking(move || extracted_thumb_paths(&core, id, &rel, &path, &meta)).await.ok().flatten()
+    };
+    let Some((out, legacy)) = paths else { return fallback };
+    if video { return out.is_file().then(|| out.to_string_lossy().into_owned()); }
+    render_small_thumb(path, out, Some(legacy), gif, fallback).await
+}
+
+/// Validate capture dimensions even when the browser already encoded WebP.
+fn frame_as_webp(bytes: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    if bytes.len() > 2 * 1024 * 1024 { return Err("Video still is too large".into()); }
+    let format = image::guess_format(bytes).map_err(|e| e.to_string())?;
+    if !matches!(format, image::ImageFormat::WebP | image::ImageFormat::Png) {
+        return Err("Expected a WebP or PNG video still".into());
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(SMALL_THUMB_PX);
     limits.max_image_height = Some(SMALL_THUMB_PX);
     limits.max_alloc = Some(8 << 20);
     reader.limits(limits);
-    reader.decode().map_err(|e| Error::other(e.to_string()))?;
-    Ok(bytes)
+    let img = reader.decode().map_err(|e| e.to_string())?;
+    Ok(if format == image::ImageFormat::WebP { bytes.to_vec() } else { encode_small(img) })
+}
+
+/// Reuse an existing WebP without decoding it or making a second physical copy.
+fn reuse_flat_webp(flat: &Path, out: &Path) -> bool {
+    use std::io::Read as _;
+    if flat == out || !flat.is_file() { return false; }
+    let Some(parent) = out.parent() else { return false };
+    if std::fs::create_dir_all(parent).is_err() { return false; }
+    let linked = std::fs::hard_link(flat, out).is_ok() || out.is_file();
+    if !linked {
+        // Some portable filesystems do not support hard links.
+        let Ok(file) = std::fs::File::open(flat) else { return false };
+        let mut bytes = Vec::new();
+        if file.take(2_097_153).read_to_end(&mut bytes).is_err() || bytes.len() > 2_097_152
+            || image::guess_format(&bytes).ok() != Some(image::ImageFormat::WebP)
+            || write_small_thumbnail(out, &bytes).is_err()
+        {
+            return false;
+        }
+    }
+    let _ = std::fs::remove_file(flat);
+    true
+}
+
+/// Stage a generated thumbnail in its final directory. Another request may
+/// publish the same hash concurrently; keep its already complete file.
+fn write_small_thumbnail(out: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let dir = out.parent().ok_or_else(|| std::io::Error::other("thumbnail has no parent"))?;
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    match tmp.persist_noclobber(out) {
+        Ok(_) => Ok(()),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.error),
+    }
+}
+
+/// Shared gate for normal and extracted thumbnails. GIFs always use a still.
+fn small_picture_kind(path: &Path, bytes: u64, cutoff_mb: f64) -> Option<bool> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == "gif" { return Some(true); }
+    (cutoff_mb > 0.0 && (bytes as f64) >= cutoff_mb * 1_048_576.0
+        && matches!(ext.as_str(), "jpg" | "jpeg" | "jfif" | "png" | "webp" | "bmp"))
+        .then_some(false)
 }
 
 /// The thumbnail to serve for a library file on disk: the file itself, or
 /// for a picture over the size setting a small copy of it (made once, kept
 /// for good, made again when the file changes).
 async fn small_thumb(core: &Core, id: i64, path: String) -> Option<String> {
-    let ext = Path::new(&path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let gif = ext == "gif";
-    let fallback = (!gif).then(|| path.clone());
+    let source = Path::new(&path);
+    let fallback = (!source.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"))).then(|| path.clone());
     let Ok(meta) = std::fs::metadata(&path) else {
         return fallback;
     };
-    if !gif {
-        let over = core.settings().small_thumb_over_mb;
-        if over <= 0.0 || (meta.len() as f64) < over * 1_048_576.0
-            || !matches!(ext.as_str(), "jpg" | "jpeg" | "jfif" | "png" | "webp" | "bmp")
-        {
-            return fallback;
-        }
-    }
+    let Some(gif) = small_picture_kind(source, meta.len(), core.settings().small_thumb_over_mb) else { return fallback };
     let stamp = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
     let dir = library_thumbs_dir(core);
-    let out = dir.join(format!("{id}-{}-{stamp}.webp", meta.len()));
+    let legacy = dir.join(format!("{id}-{}-{stamp}.webp", meta.len()));
+    let out = hashed_thumbnail(core, id, Path::new(&path)).unwrap_or_else(|| legacy.clone());
+    render_small_thumb(path, out, Some(legacy), gif, fallback).await
+}
+
+async fn render_small_thumb(path: String, out: std::path::PathBuf, legacy: Option<std::path::PathBuf>, gif: bool, fallback: Option<String>) -> Option<String> {
     if out.is_file() {
         return Some(out.to_string_lossy().into_owned());
     }
@@ -778,24 +968,15 @@ async fn small_thumb(core: &Core, id: i64, path: String) -> Option<String> {
     }
     let (src, dst) = (path.clone(), out.clone());
     let made = tokio::task::spawn_blocking(move || {
-        let r = shrink(Path::new(&src), &dst, gif);
-        if r.is_ok() {
-            // An earlier copy, of the file before it changed.
-            let prefix = format!("{id}-");
-            if let Ok(list) = std::fs::read_dir(dst.parent().unwrap_or(Path::new("."))) {
-                for e in list.flatten() {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    if name.starts_with(&prefix) && e.path() != dst {
-                        let _ = std::fs::remove_file(e.path());
-                    }
-                }
-            }
+        // Existing image thumbnails already are WebP; reuse without encoding.
+        if let Some(legacy) = legacy.filter(|p| p != &dst && p.is_file()) {
+            return Ok(if reuse_flat_webp(&legacy, &dst) { dst } else { legacy });
         }
-        r
-    })
-    .await;
+        shrink(Path::new(&src), &dst, gif)?;
+        Ok::<_, String>(dst)
+    }).await;
     match made {
-        Ok(Ok(())) => Some(out.to_string_lossy().into_owned()),
+        Ok(Ok(out)) => Some(out.to_string_lossy().into_owned()),
         Ok(Err(e)) => {
             log::info!("thumbnail of {path}: {e}");
             fallback
@@ -820,12 +1001,7 @@ fn shrink(src: &Path, out: &Path, gif: bool) -> std::result::Result<(), String> 
         let img = r.decode().map_err(|e| e.to_string())?;
         encode_small(img)
     };
-    if let Some(dir) = out.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let tmp = out.with_extension("part");
-    std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, out).map_err(|e| e.to_string())
+    write_small_thumbnail(out, &data).map_err(|e| e.to_string())
 }
 
 // Decode only the first GIF frame, with bounded working dimensions. The
@@ -859,13 +1035,158 @@ fn encode_small(img: image::DynamicImage) -> Vec<u8> {
     }
 }
 
+const THUMB_MIGRATION_PROMPT: &str = "library_thumbnail_webp_offer_v1";
+
+#[derive(Default, serde::Serialize)]
+pub struct ThumbnailMigration {
+    offer: bool,
+    converted: usize,
+    kept: usize,
+}
+
+/// Only a legacy filename we would have written, not an arbitrary cache file.
+fn legacy_thumb_id(entry: &std::fs::DirEntry) -> Option<i64> {
+    if !entry.file_type().ok()?.is_file() { return None; }
+    let name = entry.file_name();
+    let name = name.to_str()?;
+    let stem = name.strip_suffix("-v30.webp").or_else(|| name.strip_suffix(".webp"))?;
+    let mut parts = stem.split('-');
+    let id = parts.next()?.parse::<i64>().ok()?;
+    parts.next()?.parse::<u64>().ok()?;
+    parts.next()?.parse::<u128>().ok()?;
+    (id > 0 && parts.next().is_none()).then_some(id)
+}
+
+fn migrate_flat_thumb(core: &Core, id: i64, path: &Path) -> bool {
+    // Rebuild the exact legacy name from current metadata. An older file with
+    // the same library id must not get filed under the current content hash.
+    let Some(source) = dest_for_id(core, id) else { return false };
+    let source = Path::new(&source);
+    let Some(target) = hashed_thumbnail(core, id, source) else { return false };
+    if let Some((_, flat, _)) = video_still_paths(core, id, source) {
+        return path == flat && reuse_flat_webp(path, &target);
+    }
+    let Ok(meta) = std::fs::metadata(source) else { return false };
+    let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let expected = format!("{id}-{}-{stamp}.webp", meta.len());
+    path.file_name().is_some_and(|n| n == expected.as_str()) && reuse_flat_webp(path, &target)
+}
+
+pub fn library_thumbnail_migration(core: &Core, choice: Option<bool>) -> crate::error::Result<ThumbnailMigration> {
+    let root = library_thumbs_dir(core);
+    let entries = || std::fs::read_dir(&root).into_iter().flatten().flatten();
+    let mut result = ThumbnailMigration::default();
+    let Some(convert) = choice else {
+        result.offer = core.db.get_setting(THUMB_MIGRATION_PROMPT)?.is_none()
+            && entries().any(|e| legacy_thumb_id(&e).is_some());
+        return Ok(result);
+    };
+    static MIGRATION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _guard = MIGRATION.try_lock().ok_or_else(|| crate::error::Error::other("Thumbnail conversion is already running"))?;
+    if convert {
+        let total = entries().filter(|e| legacy_thumb_id(e).is_some()).count() as u64;
+        let job = crate::activity::start("thumb-migration", "Moving saved library thumbnails");
+        job.progress(0, total);
+        for entry in entries() {
+            let Some(id) = legacy_thumb_id(&entry) else { continue };
+            if migrate_flat_thumb(core, id, &entry.path()) { result.converted += 1; }
+            else { result.kept += 1; }
+            job.progress((result.converted + result.kept) as u64, total);
+        }
+    }
+    core.db.set_setting(THUMB_MIGRATION_PROMPT, if convert { "converted" } else { "skipped" })?;
+    Ok(result)
+}
+
+/// Drain a small batch of hashes queued by committed library changes.
+pub(crate) fn prune_sharded_thumbs(core: &Core) -> crate::error::Result<usize> {
+    use rusqlite::OptionalExtension as _;
+    let mut conn = core.db.conn()?;
+    let now = crate::db::now();
+    let hashes: Vec<String> = conn.prepare(
+        "SELECT sha256 FROM library_thumb_gc WHERE retry_at <= ?1 ORDER BY retry_at LIMIT 64",
+    )?.query_map([now], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    if hashes.is_empty() { return Ok(0); }
+    let configured: std::collections::HashSet<String> =
+        core.settings().hydrus.clients.iter().map(|client| client.id.clone()).collect();
+    let known: Vec<String> = conn.prepare("SELECT DISTINCT client_id FROM hydrus_files")?
+        .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let root = library_thumbs_dir(core);
+    let mut removed = 0;
+    for hash in hashes {
+        let tx = conn.write_transaction()?;
+        // A subsequent replacement can postpone a candidate after we read the batch.
+        if !tx.prepare_cached("SELECT 1 FROM library_thumb_gc WHERE sha256 = ?1 AND retry_at <= ?2")?
+            .exists(rusqlite::params![hash, now])? {
+            continue;
+        }
+        let Some(path) = sharded_thumbnail(&root, &hash).filter(|p| p.is_file()) else {
+            tx.execute("DELETE FROM library_thumb_gc WHERE sha256 = ?1", [&hash])?;
+            tx.commit()?;
+            continue;
+        };
+        let shared = tx.prepare_cached(
+            "SELECT 1 FROM library_files WHERE sha256 IN (?1, upper(?1))
+             UNION ALL
+             SELECT 1 FROM archive_files af JOIN library_files a ON a.id = af.archive_id
+             WHERE af.sha256 IN (?1, upper(?1)) AND a.extracted_to IS NOT NULL
+             LIMIT 1",
+        )?.exists([&hash])?;
+        let mut retain = false;
+        if !shared {
+            let mut state = tx.prepare_cached(
+                "SELECT state, checked_at FROM hydrus_files WHERE client_id = ?1 AND sha256 = ?2",
+            )?;
+            for client in &configured {
+                // No remote lookup for housekeeping. An unknown or old result is not proof of absence.
+                let cached: Option<(String, i64)> = state.query_row(rusqlite::params![client, hash],
+                    |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+                if !cached.is_some_and(|(state, at)| state == "absent" && at >= now - 86_400) {
+                    retain = true;
+                    break;
+                }
+            }
+            for client in known.iter().filter(|id| !configured.contains(*id)) {
+                let cached: Option<String> = state.query_row(rusqlite::params![client, hash], |r| r.get(0)).optional()?;
+                retain |= cached.is_some_and(|state| state != "absent");
+            }
+        }
+        let forget = if shared {
+            // Deleting the remaining row later queues this hash again.
+            true
+        } else if retain || !path.parent().is_some_and(|parent| {
+            root.canonicalize().ok().zip(parent.canonicalize().ok())
+                .is_some_and(|(dir, shard)| parent.file_name().is_some_and(|prefix| shard == dir.join(prefix)))
+        }) {
+            false
+        } else {
+            match std::fs::remove_file(&path) {
+                Ok(()) => { removed += 1; true }
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            }
+        };
+        if forget {
+            tx.execute("DELETE FROM library_thumb_gc WHERE sha256 = ?1", [&hash])?;
+        } else {
+            tx.execute("UPDATE library_thumb_gc SET retry_at = ?2 WHERE sha256 = ?1",
+                rusqlite::params![hash, now + 900])?;
+        }
+        tx.commit()?;
+    }
+    Ok(removed)
+}
+
 /// Small copies of files no longer in the library (deleted or moved out):
 /// removed. Returns how many.
 pub(crate) fn prune_library_thumbs(core: &Core) -> usize {
+    if !core.settings().hydrus.clients.is_empty() { return 0; }
     let Ok(list) = std::fs::read_dir(library_thumbs_dir(core)) else {
         return 0;
     };
     let Ok(conn) = core.db.conn() else { return 0 };
+    if conn.query_row("SELECT EXISTS(SELECT 1 FROM hydrus_files WHERE state != 'absent')", [],
+        |r| r.get::<_, bool>(0)).unwrap_or(true) { return 0; }
     let Ok(mut st) = conn.prepare("SELECT 1 FROM library_files WHERE id = ?1") else {
         return 0;
     };
@@ -873,8 +1194,9 @@ pub(crate) fn prune_library_thumbs(core: &Core) -> usize {
     for e in list.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let id = name.split('-').next().and_then(|x| x.parse::<i64>().ok());
-        let keep = id.is_some_and(|id| st.exists([id]).unwrap_or(true)) && !name.ends_with(".part");
-        if !keep && std::fs::remove_file(e.path()).is_ok() {
+        let is_legacy_thumb = name.ends_with(".webp") || name.ends_with("-v30.jpg");
+        if is_legacy_thumb && id.is_some_and(|id| !st.exists([id]).unwrap_or(true))
+            && std::fs::remove_file(e.path()).is_ok() {
             n += 1;
         }
     }
@@ -883,48 +1205,98 @@ pub(crate) fn prune_library_thumbs(core: &Core) -> usize {
 
 #[cfg(test)]
 mod video_still_tests {
+    #[test]
+    fn picture_cutoff_preserves_originals_and_gif_stills() {
+        use std::path::Path;
+        let kind = super::small_picture_kind;
+        assert_eq!(kind(Path::new("small.PNG"), 1_048_575, 1.0), None);
+        assert_eq!(kind(Path::new("large.PNG"), 1_048_576, 1.0), Some(false));
+        assert_eq!(kind(Path::new("large.png"), 20_000_000, 0.0), None);
+        assert_eq!(kind(Path::new("animated.GIF"), 100, 0.0), Some(true));
+        assert_eq!(kind(Path::new("video.mp4"), 20_000_000, 1.0), None);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn library_video_still_survives_lookup_without_replacing_source() {
         use base64::Engine as _;
-        let tmp = std::env::temp_dir().join(format!("stashddl-video-still-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path();
         let source = tmp.join("synthetic.mp4");
         std::fs::write(&source, b"original synthetic video bytes").unwrap();
         let app = tauri::test::mock_app();
         let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
         let http = std::sync::Arc::new(crate::http::Http::new(db.clone()).unwrap());
         let core = std::sync::Arc::new(crate::core::Core::new(app.handle().clone(), db, http,
-            crate::settings::Settings::default(), crate::storage::Dirs::for_test(&tmp)));
+            crate::settings::Settings::default(), crate::storage::Dirs::for_test(tmp)));
+        let hash = crate::download::sha256_of(&source).unwrap();
         core.db.conn().unwrap().execute(
-            "INSERT INTO library_files (id,site,service,creator_id,post_id,url,dest,name,completed_at)
-             VALUES (7,'cumst','onlyfans','test','test','https://example.invalid',?1,'synthetic.mp4',1)",
-            [source.to_str().unwrap()],
+            "INSERT INTO library_files (id,site,service,creator_id,post_id,url,dest,name,completed_at,sha256)
+             VALUES (7,'cumst','onlyfans','test','test','https://example.invalid',?1,'synthetic.mp4',1,?2)",
+            rusqlite::params![source.to_str().unwrap(), hash],
         ).unwrap();
         assert_eq!(super::booru_file_name(&core, "rule34us", "123", Some(7)).await.as_deref(), Some("synthetic.mp4"));
         assert!(super::booru_file_name(&core, "rule34us", "123/extra", Some(7)).await.is_none());
         let before = super::library_video_still(&core, 7, None, None).unwrap().unwrap();
         assert!(!before.ready);
         let pixel = image::RgbImage::from_pixel(8, 4, image::Rgb([200u8, 20, 30]));
+        let img = image::DynamicImage::ImageRgb8(pixel);
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        let (webp, _, legacy) = super::video_still_paths(&core, 7, &source).unwrap();
+        assert_eq!(webp, super::library_thumbs_dir(&core).join(&hash[..2]).join(format!("{hash}.webp")));
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         let mut jpeg = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgb8(pixel).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
-        let jpeg = jpeg.into_inner();
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&jpeg);
-        assert!(super::library_video_still(&core, 7, Some(&before.key), Some("not JPEG")).is_err());
+        img.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        std::fs::write(&legacy, jpeg.into_inner()).unwrap();
+        // Looking up an old JPEG does not transcode it.
+        assert!(!super::library_video_still(&core, 7, None, None).unwrap().unwrap().ready);
+        assert!(legacy.is_file() && !webp.exists());
+        assert!(super::library_video_still(&core, 7, Some(&before.key), Some("not an image")).is_err());
         assert!(super::library_video_still(&core, 7, Some(&before.key), Some(&encoded)).unwrap().unwrap().ready);
-        assert!(super::library_thumbs_dir(&core).join(&before.key).is_file());
-        assert!(super::library_video_still(&core, 7, None, None).unwrap().unwrap().ready);
+        assert!(webp.is_file() && !legacy.exists());
         let bases = super::start(core.clone()).await.unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let resp = client.get(format!("{}/t/7", bases[0])).send().await.unwrap();
-        assert_eq!(resp.headers()["content-type"], "image/jpeg");
-        assert_eq!(&resp.bytes().await.unwrap()[..], &jpeg[..]);
+        assert_eq!(resp.headers()["content-type"], "image/webp");
+        assert_eq!(resp.bytes().await.unwrap().as_ref(), std::fs::read(&webp).unwrap());
         assert_eq!(std::fs::read(&source).unwrap(), b"original synthetic video bytes");
+
+        // An old archive index can reuse this exact preview without recapturing it.
+        let folder = tmp.join("extracted");
+        std::fs::create_dir(&folder).unwrap();
+        let member = folder.join("copy.mp4");
+        std::fs::copy(&source, &member).unwrap();
+        let conn = core.db.conn().unwrap();
+        conn.execute(
+            "INSERT INTO library_files (id,site,service,creator_id,post_id,url,dest,name,completed_at,extracted_to)
+             VALUES (8,'cumst','onlyfans','test','test','https://example.invalid/archive',?1,'archive.zip',1,?1)",
+            [folder.to_str().unwrap()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO archive_files(archive_id, rel_path, size, sha256) VALUES(8,'copy.mp4',?1,?2)",
+            rusqlite::params![std::fs::metadata(&member).unwrap().len() as i64, hash],
+        ).unwrap();
+        drop(conn);
+        let extracted = super::extracted_video_still(&core, 8, "copy.mp4", None, None).unwrap().unwrap();
+        assert!(extracted.ready);
+        let r = client.get(format!("{}/xt/8/copy.mp4", bases[0])).send().await.unwrap();
+        assert_eq!(r.bytes().await.unwrap().as_ref(), std::fs::read(&webp).unwrap());
+
+        // A same-size replacement may not publish under the old archive hash.
+        std::fs::write(&member, vec![b'x'; std::fs::metadata(&source).unwrap().len() as usize]).unwrap();
+        std::fs::File::options().write(true).open(&member).unwrap().set_times(
+            std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)),
+        ).unwrap();
+        let changed = super::extracted_video_still(&core, 8, "copy.mp4", Some(&extracted.key), Some(&encoded)).unwrap().unwrap();
+        assert_ne!(changed.key, extracted.key);
+        assert!(!changed.ready);
+
         std::fs::write(&source, b"new version").unwrap();
+        core.db.conn().unwrap().execute("UPDATE library_files SET sha256=?1 WHERE id=7", [crate::download::sha256_of(&source).unwrap()]).unwrap();
         let replaced = super::library_video_still(&core, 7, Some(&before.key), Some(&encoded)).unwrap().unwrap();
         assert_ne!(replaced.key, before.key);
         assert!(!replaced.ready);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

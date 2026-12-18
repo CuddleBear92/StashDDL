@@ -266,6 +266,22 @@ pub fn run() {
                 });
             }
 
+            // Hash-based thumbnail cleanup visits only files queued by a library change.
+            let thumbnails = core.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    interval.tick().await;
+                    let core = thumbnails.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        if let Err(e) = media::prune_sharded_thumbs(&core) {
+                            log::warn!("library thumbnail cleanup: {e}");
+                        }
+                    }).await;
+                }
+            });
+
             // Housekeeping off the main thread.
             let hk = core.clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -322,6 +338,7 @@ pub fn run() {
             commands::hydrus_creator_overview,
             commands::take_pending_route,
             commands::extract_archive,
+            commands::library_archive_summary,
             commands::get_settings,
             commands::network_status,
             commands::set_network_status,
@@ -447,9 +464,12 @@ pub fn run() {
             commands::set_creator_prefs,
             commands::media_base,
             commands::library_video_still,
+            commands::library_thumbnail_migration,
             commands::archive_links,
             commands::open_extracted_folder,
             commands::list_extracted,
+            commands::extracted_file_details,
+            commands::extracted_video_still,
             commands::download_sources,
             commands::download_holds,
             commands::release_download_hold,
@@ -475,7 +495,6 @@ pub fn run() {
             commands::backups_open_folder,
             commands::build_channel,
             commands::build_status,
-            commands::subscription_stats,
             commands::library_creators,
             commands::library_posts,
             commands::managed_creators,
@@ -528,7 +547,6 @@ pub fn run() {
             commands::resume_download,
             commands::remove_download,
             commands::retry_failed_downloads,
-            commands::clear_finished_downloads,
             commands::clear_downloads,
             commands::set_paused,
             commands::list_subscriptions,

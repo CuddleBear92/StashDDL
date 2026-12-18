@@ -303,20 +303,17 @@ mod tests {
 
     #[test]
     fn never_overwrites_existing_destination() {
-        let dir = std::env::temp_dir().join(format!("stashddl-verify-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let part = dir.join("candidate.part");
         let existing = dir.join("existing.mp4");
         let new = dir.join("new.mp4");
         std::fs::write(&part, b"new and verified").unwrap();
         std::fs::write(&existing, b"keep this").unwrap();
-        let _ = std::fs::remove_file(&new);
         assert!(!install(&part, &existing).unwrap());
         assert_eq!(std::fs::read(&existing).unwrap(), b"keep this");
         assert!(install(&part, &new).unwrap());
         assert_eq!(std::fs::read(&new).unwrap(), b"new and verified");
-        for p in [&part, &existing, &new] { let _ = std::fs::remove_file(p); }
-        let _ = std::fs::remove_dir(dir);
     }
 
     #[test]

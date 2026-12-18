@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { thumbHashToDataURL } from "thumbhash";
-import type { MediaKind } from "./api";
+import type { ExtractedListing, MediaKind } from "./api";
 
 /** Route a remote image through the Rust disk cache (thumb:// protocol). */
 export function cached(url: string | null | undefined): string | undefined {
@@ -61,6 +61,29 @@ export function extractedSrc(archiveId: number, relPath: string): string {
   return `${mediaBases[archiveId % mediaBases.length]}/x/${archiveId}/${encodeURIComponent(relPath)}`;
 }
 
+export function extractedThumbSrc(archiveId: number, relPath: string): string {
+  return `${mediaBases[archiveId % mediaBases.length]}/xt/${archiveId}/${encodeURIComponent(relPath)}`;
+}
+
+/** Local archive members in the same order in the folder grid and the viewer. */
+export function archiveMembers(archiveId: number, listing?: ExtractedListing) {
+  if (!listing) return [];
+  const sep = listing.folder.includes("\\") ? "\\" : "/";
+  return listing.files
+    .filter((f) => !/^(?:thumbs\.db|desktop\.ini|\.ds_store)$/i.test(f.name))
+    .sort((a, b) => a.relPath.localeCompare(b.relPath, undefined, { numeric: true, sensitivity: "base" }))
+    .map((f) => ({
+      ...f,
+      item: {
+        src: extractedSrc(archiveId, f.relPath),
+        name: f.relPath,
+        kind: kindFromName(f.name),
+        extracted: { archiveId, relPath: f.relPath },
+        dest: `${listing.folder}${sep}${f.relPath.split("/").join(sep)}`,
+      },
+    }));
+}
+
 export function kindFromName(name: string): MediaKind {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
   if (["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "jfif"].includes(ext)) return "image";
@@ -70,9 +93,9 @@ export function kindFromName(name: string): MediaKind {
   return "other";
 }
 
-/** A file's kind for the viewer: PDFs (listed as "other") are shown too. */
+/** A file's kind for the viewer: standalone PDFs may be listed as other or archive. */
 export function viewKind(kind: MediaKind, name: string): MediaKind {
-  return kind === "other" && /\.pdf$/i.test(name.split(/[?#]/)[0]) ? "pdf" : kind;
+  return (kind === "other" || kind === "archive") && /\.pdf$/i.test(name.split(/[?#]/)[0]) ? "pdf" : kind;
 }
 
 const hashCache = new Map<string, string>();

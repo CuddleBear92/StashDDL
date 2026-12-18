@@ -6,7 +6,7 @@ import { SITE_LABELS } from "../lib/site";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { canGoBack, useBackspace } from "../lib/useBackspace";
 import { useOverlayClose } from "../lib/overlay";
-import { useGoUp } from "../lib/nav";
+import { appCreatorPath, appPostPath, useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
@@ -94,7 +94,8 @@ interface FileGroup {
 
 // Encrypted share URLs need the downloader; the viewer can't stream them.
 const needsDownload = (g: FileGroup) => (!g.local || g.local.unreachable) && ["MEGA", "Filen"].includes(externalHost(g.file.url) ?? "");
-const canView = (g: FileGroup) => inViewer(g.file) && !needsDownload(g);
+const extractedFolder = (g: FileGroup) => g.local && !g.local.unreachable && isArchiveName(g.local.name) ? g.local.extractedTo : null;
+const canView = (g: FileGroup) => !!extractedFolder(g) || (inViewer(g.file) && !needsDownload(g));
 
 /** A tile holding two versions of a file: the main one (kept, shown first)
  * and the other (e.g. the one a twin line skips), switched on the tile. */
@@ -330,7 +331,7 @@ export function PostPage() {
   // and scroll position), or to the creator page. The creator link does
   // the same when the post was opened from that creator's page, and opens
   // the creator page fresh otherwise.
-  const creatorPath = `/c/${site}/${service}/${encodeURIComponent(creatorId)}`;
+  const creatorPath = appCreatorPath(site, service, creatorId);
   const goUp = useGoUp();
   const goBack = useNavigate();
   // Shown over another page: Backspace closes it, back to that page.
@@ -529,8 +530,7 @@ export function PostPage() {
   const ordered = [...wanted, ...skippedGroups];
   // Skipped files (even if already on disk): Prev/Next in the viewer pass
   // over them; clicking one still opens it.
-  // Archives and other files the viewer can't show are passed over too
-  // (clicking one opens it with its own app instead).
+  // Unextracted archives and other unsupported files are passed over.
   const items: ViewerItem[] = ordered.map((g) => {
     const it = { ...viewerItem(g), details: { post: { site, service, creatorId, postId }, file: g } };
     return g.version
@@ -545,6 +545,9 @@ export function PostPage() {
   function viewerItem(g: FileGroup): ViewerItem {
     const { file: f, local: l, skipReason } = g;
     const skip = !!skipReason || !canView(g);
+    if (l && extractedFolder(g)) {
+      return { src: localSrc(l.id), name: l.name, kind: "archive", localId: l.id, archiveFolder: l.id, skipped: skip };
+    }
     return l && l.unreachable
       ? { src: f.url, name: f.name, kind: viewKind(f.kind, f.name), thumbhash: f.thumbhash, skipped: skip, inHydrus: true, hydrusOnly: true, unreachable: true }
       : l
@@ -687,12 +690,15 @@ export function PostPage() {
   // instead of as a grid of small thumbnails.
   const featured = wanted.length > 0 && wanted.length <= 3 && wanted.every((g) => g.file.kind === "image" || g.file.kind === "video");
   // Mount raw sources only for visible previews with a slot under the video limit.
-  const previewKey = (g: FileGroup, i: number) =>
-    postVideos && viewing == null && !browsing && !g.skipReason
-      && g.file.kind === "video" && !!previewSrc(g)
-      && ((g.local && !g.local.unreachable) || !thumbFile(g).thumbUrl)
-      ? `${postId}:${i}:${g.file.url}` : undefined;
-  const previewTargets = JSON.stringify(ordered.map(previewKey).filter(Boolean));
+  const previewKey = (g: FileGroup, i: number, details = false) =>
+    postVideos && viewing == null && !browsing && g.file.kind === "video" && !!previewSrc(g)
+      && (details
+        ? !!g.local && !g.local.unreachable && !g.local.hydrusOnly && !thumbFile(g).thumbUrl
+        : !g.skipReason && ((g.local && !g.local.unreachable) || !thumbFile(g).thumbUrl))
+      ? `${details ? "details:" : ""}${postId}:${i}:${g.file.url}` : undefined;
+  const previewTargets = JSON.stringify(ordered.flatMap((g, i) => [
+    previewKey(g, i), showDetails ? previewKey(g, i, true) : undefined,
+  ]).filter(Boolean));
   useEffect(() => {
     const root = previewRoot.current;
     setVisibleVideos([]);
@@ -738,7 +744,7 @@ export function PostPage() {
   }, [previewTargets, featured]);
   const activeVideos = new Set(videoLimit > 0 ? visibleVideos.slice(0, videoLimit) : visibleVideos);
   const loadPreviewVideo = (g: FileGroup, i: number) => activeVideos.has(previewKey(g, i) ?? "");
-  const postLink = (id: string) => `/p/${site}/${service}/${encodeURIComponent(creatorId)}/${encodeURIComponent(id)}`;
+  const postLink = (id: string) => appPostPath(site, service, creatorId, id);
   // Newer/older posts: from the list the creator page showed (its search
   // and filters) when it passed one, else the site's own order.
   const location = useLocation();
@@ -850,7 +856,7 @@ export function PostPage() {
   const tile = (g: FileGroup, i: number) => {
     const f = g.file;
     // An extracted archive: its folder, opened with one click.
-    const folder = g.local && isArchiveName(g.local.name) ? g.local.extractedTo : null;
+    const folder = extractedFolder(g);
     if (folder) {
       const deleted = g.local!.dest === folder;
       return (
@@ -963,7 +969,7 @@ export function PostPage() {
           textFrom={merged && p ? (p as MergedPostDetail).textFrom : undefined}
           onAll={() => nav(postLink(postId), { replace: true, state: { ...(location.state as object | null), only: false, postNav: { ...postNav, only: false } } })}
           onSite={(c) =>
-            nav(`/p/${c.site}/${service}/${encodeURIComponent(c.creatorId)}/${encodeURIComponent(postId)}`, {
+            nav(appPostPath(c.site, service, c.creatorId, postId), {
               replace: true,
               // That site's own neighbours, not the merged list's.
               state: { ...(location.state as object | null), only: true, postNav: undefined },
@@ -1048,7 +1054,7 @@ export function PostPage() {
                     key={t}
                     className="badge tag-link"
                     title={`${p.creatorName ?? "This creator"}'s posts tagged “${t}”`}
-                    to={`/c/${site}/${service}/${encodeURIComponent(creatorId)}?tag=${encodeURIComponent(t)}`}
+                    to={`${appCreatorPath(site, service, creatorId)}?tag=${encodeURIComponent(t)}`}
                   >
                     #{t}
                   </Link>
@@ -1058,7 +1064,7 @@ export function PostPage() {
             {playbackFallback && (
               <p className="muted">
                 The original isn’t available in full.{" "}
-                <Link to={`/p/${playbackFallback.site}/${playbackFallback.service}/${encodeURIComponent(playbackFallback.creatorId)}/${encodeURIComponent(playbackFallback.postId)}`}>
+                <Link to={appPostPath(playbackFallback.site, playbackFallback.service, playbackFallback.creatorId, playbackFallback.postId)}>
                   Open lower version: {playbackFallback.title}
                 </Link>
               </p>
@@ -1277,23 +1283,6 @@ export function PostPage() {
             />
           )}
 
-          {showDetails && ordered.length > 0 && (
-            <PostFileDetails
-              post={{ site, service, creatorId, postId }}
-              files={ordered}
-              onOpen={(i) => openTile(ordered[i], i)}
-              thumb={(g) => (
-                <FileThumb
-                  f={thumbFile(g as FileGroup)}
-                  src={previewSrc(g as FileGroup)}
-                  showVideos={postVideos}
-                  still={g.local && !g.local.unreachable && (g.file.kind !== "video" || g.local.hydrusOnly) ? thumbSrc(g.local.id) : null}
-                  libraryId={g.local && !g.local.unreachable && !g.local.hydrusOnly ? g.local.id : undefined}
-                />
-              )}
-            />
-          )}
-
           {(p.passwords?.length ?? 0) > 0 && (
             <div className="card passwords">
               {p.passwords!.map((pw) => (
@@ -1335,6 +1324,25 @@ export function PostPage() {
             local={local.data ?? []}
           />
           {p.autoTags && <AutoTagRow tags={p.autoTags} files={p.files} />}
+
+          {showDetails && ordered.length > 0 && (
+            <PostFileDetails
+              post={{ site, service, creatorId, postId }}
+              files={ordered}
+              onOpen={(i) => openTile(ordered[i], i)}
+              videoPreviewKey={(g, i) => previewKey(g as FileGroup, i, true)}
+              thumb={(g, i) => (
+                <FileThumb
+                  f={thumbFile(g as FileGroup)}
+                  src={previewSrc(g as FileGroup)}
+                  showVideos={postVideos}
+                  loadVideo={activeVideos.has(previewKey(g as FileGroup, i, true) ?? "")}
+                  still={g.local && !g.local.unreachable && (g.file.kind !== "video" || g.local.hydrusOnly) ? thumbSrc(g.local.id) : null}
+                  libraryId={g.local && !g.local.unreachable && !g.local.hydrusOnly ? g.local.id : undefined}
+                />
+              )}
+            />
+          )}
         </>
       )}
       {p && viewing != null && (

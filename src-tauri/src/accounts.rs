@@ -46,6 +46,9 @@ pub struct LinkedAccount {
     pub site: Option<SiteId>,
     /// A site is known to have it (in its creator list).
     pub known: bool,
+    /// Enabled mirrors that index this account and don't report zero posts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub available_sites: Vec<SiteId>,
     pub followed: bool,
     /// The site that listed the link.
     pub source: String,
@@ -321,18 +324,7 @@ impl Core {
         found.sort();
         found
             .into_iter()
-            .map(|(svc, id)| {
-                let (site, known, name) = self.where_is(&svc, &id)?;
-                Ok(LinkedAccount {
-                    name: name.or_else(|| self.stored_link_name(&svc, &id)).unwrap_or_else(|| id.clone()),
-                    followed: false,
-                    service: svc,
-                    id,
-                    site,
-                    known,
-                    source: "removed".into(),
-                })
-            })
+            .map(|key| self.resolve_linked_account(key, None, false, "removed".into()))
             .collect()
     }
 
@@ -350,6 +342,20 @@ impl Core {
             .optional()
             .ok()
             .flatten()
+    }
+
+    fn resolve_linked_account(
+        &self,
+        (service, id): (String, String),
+        link_name: Option<String>,
+        followed: bool,
+        source: String,
+    ) -> Result<LinkedAccount> {
+        let (site, known, local_name) = self.where_is(&service, &id)?;
+        let name = link_name.filter(|n| !n.is_empty()).or(local_name)
+            .or_else(|| self.stored_link_name(&service, &id))
+            .unwrap_or_else(|| id.clone());
+        Ok(LinkedAccount { service, id, name, site, known, available_sites: Vec::new(), followed, source })
     }
 
     /// Accounts to link by hand: a creator link of a Kemono-family site
@@ -392,17 +398,9 @@ impl Core {
         let followed = self.followed_keys()?;
         let mut found: Vec<LinkedAccount> = keys
             .into_iter()
-            .map(|(svc, id)| {
-                let (site, known, name) = self.where_is(&svc, &id)?;
-                Ok(LinkedAccount {
-                    name: name.or_else(|| self.stored_link_name(&svc, &id)).unwrap_or_else(|| id.clone()),
-                    followed: followed.contains(&(svc.clone(), id.clone())),
-                    service: svc,
-                    id,
-                    site,
-                    known,
-                    source: String::new(),
-                })
+            .map(|key| {
+                let is_followed = followed.contains(&key);
+                self.resolve_linked_account(key, None, is_followed, String::new())
             })
             .collect::<Result<_>>()?;
         // The same name first, then names that start with it.
@@ -504,21 +502,31 @@ impl Core {
             rows
         };
         let followed = self.followed_keys()?;
-        rows.into_iter()
+        let mut accounts: Vec<LinkedAccount> = rows.into_iter()
             .map(|(svc, id, name, source)| {
-                let (site, known, local_name) = self.where_is(&svc, &id)?;
-                let name = name.filter(|n| !n.is_empty()).or(local_name).or_else(|| self.stored_link_name(&svc, &id));
-                Ok(LinkedAccount {
-                    followed: followed.contains(&(svc.clone(), id.clone())),
-                    name: name.unwrap_or_else(|| id.clone()),
-                    service: svc,
-                    id,
-                    site,
-                    known,
-                    source,
-                })
+                let key = (svc, id);
+                let is_followed = followed.contains(&key);
+                self.resolve_linked_account(key, name, is_followed, source)
             })
-            .collect()
+            .collect::<Result<_>>()?;
+        if !accounts.is_empty() {
+            let settings = self.settings();
+            let conn = self.db.conn()?;
+            let mut indexed = conn.prepare_cached(
+                "SELECT 1 FROM creators WHERE site = ?1 AND service = ?2 AND id = ?3
+                 AND (post_count IS NULL OR post_count > 0)",
+            )?;
+            for account in &mut accounts {
+                for site in settings.ordered_sites() {
+                    if settings.site_enabled(site) && site.services().contains(&account.service.as_str())
+                        && indexed.exists(params![site.as_str(), account.service, account.id])?
+                    {
+                        account.available_sites.push(site);
+                    }
+                }
+            }
+        }
+        Ok(accounts)
     }
 
     /// The site an account opens on: the first in the user's order whose
@@ -1010,6 +1018,7 @@ impl Core {
                     name: other_name,
                     site: osite,
                     known,
+                    available_sites: Vec::new(),
                     followed: false,
                     source: String::new(),
                 },

@@ -4,7 +4,7 @@ import { useUrlState } from "../lib/urlState";
 import { useParams } from "react-router-dom";
 import { CreatorHydrusPicker, CreatorHydrusTags } from "../components/HydrusPicker";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type FeedCursor, type Page, type Post, type PostNav } from "../lib/api";
+import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type FeedCursor, type Post, type PostNav } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
 import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
 import { formatBytes, formatDate, formatRelative } from "../lib/media";
@@ -55,7 +55,7 @@ export function CreatorPage() {
   const creator = useQuery({ queryKey: ["creator", site, service, creatorId], queryFn: () => api.creator(r) });
   // The same person on other platforms (the sites' "Linked accounts").
   const accounts = useQuery({
-    queryKey: ["linkedAccounts", service, creatorId],
+    queryKey: ["linkedAccounts", service, creatorId, site],
     queryFn: () => api.linkedAccounts(r),
     staleTime: 3600_000,
   });
@@ -173,7 +173,7 @@ export function CreatorPage() {
   // Booru downloads: shown as their file and booru post.
   const booruCards = new Map(libItems.filter((lp) => lp.booru).map((lp) => [lp.post.id, lp as typeof lp & { booru: NonNullable<typeof lp.booru> }]));
   const onlineItems: Post[] = merged
-    ? uniquePages(mergedPosts.data?.pages.map((p) => ({ items: p.items as Post[], offset: 0, nextOffset: 0, total: null, hasMore: false }) as Page<Post>), (p) => p.id)
+    ? uniquePages(mergedPosts.data?.pages, (p) => p.id)
     : uniquePages(posts.data?.pages, (p) => p.id);
   // Which sites a listed post is on (merged list): the shown copy first.
   // A post met again on a later page (its dates differ by site) adds its
@@ -310,7 +310,8 @@ export function CreatorPage() {
               <CreatorSites
                 current={c}
                 others={elsewhere.data ?? []}
-                merged={multi ? merged : undefined}
+                merged={onlyParam !== "1" && !dms}
+                hasCopies={multi}
                 onMerged={(on) => setOnly(on ? "" : "1")}
                 accounts={accounts.data}
                 away={!!booruRow || booruAll}
@@ -356,16 +357,10 @@ export function CreatorPage() {
               </div>
             )}
           </div>
-          {/* The boorus get a row of their own under the name: the list grows wide. */}
-          <div className="creator-sites hero-boorus">
-            <CreatorBooruCircles rows={boorus.rows} open={booruRow ? booruRow.booru : booruAll ? "all" : null} checking={boorus.checking} onOpen={setBooru} />
-          </div>
           <div className="hero-actions">
             <button className="btn" onClick={() => dlAll.mutate()} disabled={dlAll.isPending}>
               ⤓ Download all
             </button>
-            <CreatorHydrusPicker site={site} service={service} creatorId={creatorId} />
-            <CreatorHydrusTags site={site} service={service} creatorId={creatorId} />
             <SkipMenu
               builtIn={(prefs.data?.skipPreviewGifs ? 1 : 0) + (prefs.data?.skipRedgifsCopies ? 1 : 0)}
               filter={savedFilter.data?.length ? savedFilter.data.map((x) => `${x.keep ? "keep" : "skip"} ${x.text}`).join(", ") : null}
@@ -401,6 +396,15 @@ export function CreatorPage() {
             >
               ⋯
             </button>
+          </div>
+          <div className="hero-secondary">
+            <div className="creator-sites hero-boorus">
+              <CreatorBooruCircles rows={boorus.rows} open={booruRow ? booruRow.booru : booruAll ? "all" : null} checking={boorus.checking} onOpen={setBooru} />
+            </div>
+            <div className="hero-hydrus">
+              <CreatorHydrusPicker site={site} service={service} creatorId={creatorId} />
+              <CreatorHydrusTags site={site} service={service} creatorId={creatorId} />
+            </div>
           </div>
         </div>
       </div>

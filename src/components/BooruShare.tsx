@@ -6,6 +6,7 @@ import { ask } from "../lib/ask";
 import { formatBytes, formatRelative } from "../lib/media";
 import { notify } from "./Toasts";
 import { useStatusSnapshot } from "../lib/status";
+import { usePersistent } from "../lib/usePersistent";
 import { StatusJobs } from "./StatusPanel";
 
 const exportKey = ["exportBooruCache"];
@@ -88,6 +89,7 @@ function PackProgress({ label, progress }: { label: string; progress?: BooruShar
 export function BooruShare() {
   const qc = useQueryClient();
   const [exportSite, setExportSite] = useState("");
+  const [perBooruOpen, setPerBooruOpen] = usePersistent("booru-share-per-booru-open", true);
   const [cleanupMode, setCleanupMode] = useState<ArchiveCleanupMode>(() => {
     const saved = localStorage.getItem(archiveReviewPreference);
     return saved === "auto" ? "auto" : saved === "review" || saved === "1" ? "review" : "off";
@@ -293,7 +295,7 @@ export function BooruShare() {
               are new to you, plus temporary import space. Actual growth depends on tags and how much you already have.
             </p>
           )}
-          <details open>
+          <details open={perBooruOpen} onToggle={(e) => setPerBooruOpen(e.currentTarget.open)}>
             <summary className="small muted">One booru at a time</summary>
             <table className="table small booru-share-table">
               <thead>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useDismissiblePopover } from "../lib/useDismissiblePopover";
 import { Switch } from "./Switch";
 
 export interface HideOption {
@@ -10,19 +10,7 @@ export interface HideOption {
 
 /** "Hide posts ▾": which posts the creator page leaves out, one toggle per line. */
 export function HideMenu({ options }: { options: HideOption[] }) {
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", away);
-    document.addEventListener("keydown", esc);
-    return () => {
-      document.removeEventListener("mousedown", away);
-      document.removeEventListener("keydown", esc);
-    };
-  }, [open]);
+  const { open, setOpen, box } = useDismissiblePopover();
   if (!options.length) return null;
   const count = options.filter((o) => o.checked).length;
   return (
