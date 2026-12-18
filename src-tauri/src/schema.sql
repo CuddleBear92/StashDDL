@@ -173,6 +173,15 @@ CREATE TABLE IF NOT EXISTS library_files (
 CREATE INDEX IF NOT EXISTS library_files_post ON library_files (site, service, creator_id, post_id);
 CREATE INDEX IF NOT EXISTS library_files_dest ON library_files (dest);
 
+-- Historical download proof for the contents identified by this SHA-256.
+-- This is not a claim about what is currently on disk.
+CREATE TABLE IF NOT EXISTS download_hash_checks (
+    sha256          BLOB PRIMARY KEY CHECK (length(sha256) = 32),
+    sha_verified_at INTEGER,
+    md5_verified_at INTEGER,
+    CHECK (sha_verified_at IS NOT NULL OR md5_verified_at IS NOT NULL)
+) WITHOUT ROWID;
+
 -- Only hashes affected by a deletion/replacement need thumbnail cleanup.
 CREATE TABLE IF NOT EXISTS library_thumb_gc (
     sha256    TEXT PRIMARY KEY,

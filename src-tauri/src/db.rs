@@ -53,7 +53,7 @@ impl Drop for Conn {
 const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 22;
+const SCHEMA_VERSION: i64 = 23;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;

@@ -489,6 +489,8 @@ export interface FileDetails {
     height: number | null;
     durationMs: number | null;
     checkedAt: number | null;
+    downloadShaVerifiedAt: number | null;
+    downloadMd5VerifiedAt: number | null;
   } | null;
   download: {
     id: number;

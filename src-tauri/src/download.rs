@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use r2d2_sqlite::rusqlite::{params, OptionalExtension};
+use r2d2_sqlite::rusqlite::{self, params, OptionalExtension};
 use reqwest::header::RANGE;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -1408,7 +1408,7 @@ pub(crate) fn sha_in_path(url: &str) -> Option<String> {
 
 /// A file on disk in the library with the job's known SHA-256 or MD5 (from
 /// any post, site or booru), other than the job's own place.
-fn known_copy(core: &Core, job: &Job) -> Option<String> {
+fn known_copy(core: &Core, job: &Job) -> Option<(String, String, String)> {
     let sha = job.sha256.clone().or_else(|| sha_in_path(&job.url)).map(|h| h.to_ascii_lowercase());
     let md5 = job.md5.as_ref().map(|h| h.to_ascii_lowercase());
     if sha.is_none() && md5.is_none() {
@@ -1431,8 +1431,10 @@ fn known_copy(core: &Core, job: &Job) -> Option<String> {
         .collect();
     drop(st);
     drop(conn);
-    found.into_iter().find(|d| {
-        verify_existing(Path::new(d), sha.as_deref(), md5.as_deref())
+    found.into_iter().find_map(|d| {
+        let (actual_sha, actual_md5) =
+            matching_hashes(Path::new(&d), sha.as_deref(), md5.as_deref())?;
+        Some((d, actual_sha, actual_md5))
     })
 }
 
@@ -1529,10 +1531,10 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         if sha.is_some() || md5.is_some() {
             let dest = job.dest.clone();
             let checked = tokio::task::spawn_blocking(move || {
-                verify_existing(&dest, sha.as_deref(), md5.as_deref())
+                matching_hashes(&dest, sha.as_deref(), md5.as_deref())
             }).await.map_err(|e| Error::other(e.to_string()))?;
-            if checked {
-                log_verified_checksum(job.id, "reused destination file", job.sha256.is_some(), job.md5.is_some());
+            if let Some((sha, md5)) = checked {
+                remember_checked_copy(core, job, &sha, &md5, job.sha256.is_some(), "reused destination file")?;
                 return Ok(());
             }
             // Not our verified file. Leave its bytes and any library
@@ -1553,10 +1555,11 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
     // A database hash is a candidate, not proof of the bytes on disk.
     if !job.preserve_existing && (job.sha256.is_some() || job.md5.is_some() || sha_in_path(&job.url).is_some()) {
         let (owner, candidate) = (Arc::clone(core), job.clone());
-        if let Some(existing) = tokio::task::spawn_blocking(move || known_copy(&owner, &candidate))
+        if let Some((existing, sha, md5)) = tokio::task::spawn_blocking(move || known_copy(&owner, &candidate))
             .await.map_err(|e| Error::other(e.to_string()))?
         {
-            log_verified_checksum(job.id, "reused library file", job.sha256.is_some() || sha_in_path(&job.url).is_some(), job.md5.is_some());
+            let checked_sha = job.sha256.is_some() || sha_in_path(&job.url).is_some();
+            remember_checked_copy(core, job, &sha, &md5, checked_sha, "reused library file")?;
             return Err(Error::Duplicate(existing));
         }
     }
@@ -2232,13 +2235,26 @@ pub(crate) fn hashes_of(path: &Path) -> std::io::Result<(String, String)> {
 
 /// Check actual bytes before reusing a file with an advertised checksum.
 pub(crate) fn verify_existing(path: &Path, sha: Option<&str>, md5: Option<&str>) -> bool {
-    if sha.is_none() && md5.is_none() {
-        return true;
-    }
-    hashes_of(path).is_ok_and(|(actual_sha, actual_md5)| {
-        sha.is_none_or(|h| h.eq_ignore_ascii_case(&actual_sha))
-            && md5.is_none_or(|h| h.eq_ignore_ascii_case(&actual_md5))
-    })
+    (sha.is_none() && md5.is_none()) || matching_hashes(path, sha, md5).is_some()
+}
+
+fn matching_hashes(path: &Path, sha: Option<&str>, md5: Option<&str>) -> Option<(String, String)> {
+    let actual = hashes_of(path).ok()?;
+    (sha.is_none_or(|h| h.eq_ignore_ascii_case(&actual.0))
+        && md5.is_none_or(|h| h.eq_ignore_ascii_case(&actual.1)))
+        .then_some(actual)
+}
+
+fn remember_checked_copy(core: &Core, job: &Job, sha: &str, md5: &str, checked_sha: bool, stage: &str) -> Result<()> {
+    let conn = core.db.conn()?;
+    conn.execute(
+        "UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
+        params![job.id, sha, md5],
+    )?;
+    let checked_md5 = job.md5.is_some();
+    log_verified_checksum(job.id, stage, checked_sha, checked_md5);
+    save_hash_check(&conn, job.id, sha, checked_sha, checked_md5);
+    Ok(())
 }
 
 pub(crate) fn verified_sibling(conn: &rusqlite::Connection, path: &Path) -> Result<PathBuf> {
@@ -2346,10 +2362,14 @@ async fn finish_external(core: &Core, job: &Job, part: &Path) -> Result<()> {
         return Err(e);
     }
     promote_verified(part, &job.dest, job.preserve_existing).await?;
-    core.db.conn()?.execute(
-        "UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
-        params![job.id, sha, md5],
-    )?;
+    {
+        let conn = core.db.conn()?;
+        conn.execute(
+            "UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
+            params![job.id, sha, md5],
+        )?;
+        save_job_hash_check(&conn, job, &sha, &md5);
+    }
     if job.preserve_existing {
         return Ok(());
     }
@@ -2423,14 +2443,22 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
     }
     note_booru_md5(core, job, &md5);
     if crate::boorus::is_booru_post(&job.post_id) {
-        return finalize_booru(core, job, part, &sha, &md5).await;
+        let result = finalize_booru(core, job, part, &sha, &md5).await;
+        if matches!(&result, Ok(()) | Err(Error::Duplicate(_))) {
+            if let Ok(conn) = core.db.conn() {
+                save_job_hash_check(&conn, job, &sha, &md5);
+            }
+        }
+        return result;
     }
     if job.preserve_existing {
         promote_verified(part, &job.dest, true).await?;
-        core.db.conn()?.execute(
+        let conn = core.db.conn()?;
+        conn.execute(
             "UPDATE downloads SET md5 = ?2, sha256 = ?3 WHERE id = ?1",
             params![job.id, md5, sha],
         )?;
+        save_job_hash_check(&conn, job, &sha, &md5);
         return Ok(());
     }
     // Another site's copy is in its place: the larger one stays.
@@ -2446,6 +2474,10 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
                 .is_some_and(|h| h.eq_ignore_ascii_case(&sha));
             if same {
                 let _ = tokio::fs::remove_file(part).await;
+                let conn = core.db.conn()?;
+                conn.execute("UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
+                    params![job.id, sha, md5])?;
+                save_job_hash_check(&conn, job, &sha, &md5);
                 return Err(Error::Duplicate(dest_s));
             }
             if new_len <= old.len() {
@@ -2468,10 +2500,12 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
     tokio::fs::rename(part, &job.dest).await?;
     // Both hashes are kept for every file (a site's own SHA-256 was
     // checked above, so it's the same).
-    core.db.conn()?.execute(
+    let conn = core.db.conn()?;
+    conn.execute(
         "UPDATE downloads SET md5 = ?2, sha256 = COALESCE(sha256, ?3) WHERE id = ?1",
         params![job.id, md5, sha],
     )?;
+    save_job_hash_check(&conn, job, &sha, &md5);
     Ok(())
 }
 
@@ -2576,11 +2610,38 @@ fn check_hashes(job: &Job, sha: &str, md5: &str, stage: &str) -> Result<()> {
             );
         }
     }
-    log_verified_checksum(
-        job.id, stage, job.sha256.is_some(),
-        job.md5.as_deref().is_some_and(|expected| expected.eq_ignore_ascii_case(md5)),
-    );
+    let (checked_sha, checked_md5) = matched_job_hashes(job, sha, md5);
+    log_verified_checksum(job.id, stage, checked_sha, checked_md5);
     Ok(())
+}
+
+fn matched_job_hashes(job: &Job, sha: &str, md5: &str) -> (bool, bool) {
+    (
+        job.sha256.as_deref().is_some_and(|expected| expected.eq_ignore_ascii_case(sha)),
+        job.md5.as_deref().is_some_and(|expected| expected.eq_ignore_ascii_case(md5)),
+    )
+}
+
+fn save_job_hash_check(conn: &rusqlite::Connection, job: &Job, sha: &str, md5: &str) {
+    let (checked_sha, checked_md5) = matched_job_hashes(job, sha, md5);
+    save_hash_check(conn, job.id, sha, checked_sha, checked_md5);
+}
+
+fn save_hash_check(conn: &rusqlite::Connection, id: i64, sha: &str, checked_sha: bool, checked_md5: bool) {
+    if !checked_sha && !checked_md5 {
+        return;
+    }
+    let at = now();
+    if let Err(e) = conn.execute(
+        "INSERT INTO download_hash_checks (sha256, sha_verified_at, md5_verified_at)
+         VALUES (unhex(?1), ?2, ?3)
+         ON CONFLICT(sha256) DO UPDATE SET
+           sha_verified_at = COALESCE(excluded.sha_verified_at, sha_verified_at),
+           md5_verified_at = COALESCE(excluded.md5_verified_at, md5_verified_at)",
+        params![sha, checked_sha.then_some(at), checked_md5.then_some(at)],
+    ) {
+        log::warn!("download {id}: could not save hash verification: {e}");
+    }
 }
 
 fn log_verified_checksum(id: i64, stage: &str, sha: bool, md5: bool) {
@@ -3429,6 +3490,37 @@ mod library_tests {
             settings,
             crate::storage::Dirs::for_test(tmp),
         ))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn download_hash_verification_survives_reopening_library() {
+        let port = server().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(tmp.path(), &app);
+        let mut hashes = super::Hashes::default();
+        hashes.update(&vec![42u8; 200 * 1024]);
+        let (sha256, md5) = hashes.finish();
+        let mut fixture = post(port, "verified", &["payload"]);
+        fixture.files[0].md5 = Some(md5);
+        core.enqueue_post(&fixture, "Tester", 0).unwrap();
+        super::fill_slots(&core).unwrap();
+
+        let start = Instant::now();
+        let lib_id = loop {
+            let details = core.file_details(fixture.site, &fixture.service, &fixture.creator_id, &fixture.id).unwrap();
+            if let Some(id) = details.first().and_then(|d| d.library.as_ref()).map(|l| l.id) {
+                break id;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "download did not finish");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        drop(core);
+        let reopened = core_for(tmp.path(), &app);
+        let details = reopened.library_file_details(lib_id).unwrap().unwrap().library.unwrap();
+        assert_eq!(details.sha256.as_deref(), Some(sha256.as_str()));
+        assert!(details.download_md5_verified_at.is_some());
+        assert!(details.download_sha_verified_at.is_none(), "computed SHA is not an expected SHA");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -211,6 +211,15 @@ export function FileDetailRows({ f, d: cached, loading }: { f: DetailsFile; d?: 
     ) : null,
   );
   add("MD5", md5 && <Copyable value={md5} what="MD5" />);
+  const shaChecked = time(lib?.downloadShaVerifiedAt);
+  const md5Checked = time(lib?.downloadMd5VerifiedAt);
+  add("Download hash check", (shaChecked || md5Checked) && (
+    <span title="A saved verification for these bytes, not a fresh check of the file on disk">
+      {shaChecked && shaChecked === md5Checked
+        ? `SHA-256 and MD5 · ${shaChecked}`
+        : [shaChecked && `SHA-256 · ${shaChecked}`, md5Checked && `MD5 · ${md5Checked}`].filter(Boolean).join(" / ")}
+    </span>
+  ));
   add("Uploaded", time(uploaded));
   add("Downloaded", time(lib?.completedAt));
   add("File modified", time(disk?.exists ? disk.modified : null));
