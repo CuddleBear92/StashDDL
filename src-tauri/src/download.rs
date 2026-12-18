@@ -293,19 +293,18 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
         // claim can start on the paused source. Running downloads drain.
         let paused = core.paused_download_sources.lock();
         skip.extend(paused.iter().cloned());
-        // External hosts with all their slots taken.
-        skip.extend(
-            core.site_slots
-                .lock()
-                .iter()
-                .filter(|(k, v)| SiteId::parse(k).is_err() && v.0 >= source_limit(&s, k))
-                .map(|(k, _)| k.clone()),
-        );
+        // Capacity is not a hold: a full Booru may hand off its file.
+        let full: Vec<String> = core.site_slots
+            .lock()
+            .iter()
+            .filter(|(k, v)| SiteId::parse(k).is_err() && v.0 >= source_limit(&s, k))
+            .map(|(k, _)| k.clone())
+            .collect();
         if let Some(end) = core.holds.next_end() {
             let w = Duration::from_secs((end - now()).max(1) as u64);
             wait = Some(wait.map_or(w, |x: Duration| x.min(w)));
         }
-        let Some(job) = claim_next(core, &blocked, &skip, &paused)? else {
+        let Some(job) = claim_next(core, &blocked, &skip, &paused, &full)? else {
             break;
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -348,6 +347,7 @@ fn claim_next(
     blocked: &[&str],
     skip: &[String],
     paused: &HashSet<String>,
+    full: &[String],
 ) -> Result<Option<Job>> {
     let conn = core.db.conn()?;
     let s = core.settings();
@@ -379,7 +379,9 @@ fn claim_next(
     // on hold, switched off or full. Decided by where each file downloads
     // from, so a MEGA link in a post of a busy site still starts.
     let mut shut: Vec<&str> = blocked.to_vec();
-    shut.extend(skip.iter().map(|k| k.as_str()));
+    shut.extend(skip.iter().map(String::as_str));
+    shut.extend(full.iter().map(String::as_str)
+        .filter(|k| !share || crate::boorus::Booru::from_source(k).is_none()));
     let quoted = |v: &mut dyn Iterator<Item = &str>| {
         v.map(|b| format!("'{}'", b.replace('\'', "''"))).collect::<Vec<_>>().join(",")
     };
@@ -458,13 +460,18 @@ fn claim_next(
             // MD5, as cached) and fewer files running, when sharing load.
             if on_booru(url) && share {
                 let own = crate::sources::source_of(url, site);
-                if let Some(alt) = md5.as_deref().and_then(|m| other_booru_copy(core, &conn, &own, m, skip)) {
+                if skip.contains(&own) {
+                    continue;
+                }
+                let own_full = full.contains(&own);
+                if let Some(alt) = md5.as_deref().and_then(|m| other_booru_copy(core, &conn, &own, m, skip, own_full)) {
                     break 'found (*id, Some(alt));
                 }
             }
             // A linked file (MEGA, ...) is the same link whichever post has it.
             if crate::external::detect(url).is_some() || on_booru(url) {
-                if !skip.contains(&crate::sources::source_of(url, site)) {
+                let source = crate::sources::source_of(url, site);
+                if !skip.contains(&source) && !full.contains(&source) {
                     break 'found (*id, None);
                 }
                 continue;
@@ -576,11 +583,11 @@ fn other_booru_copy(
     own: &str,
     md5: &str,
     skip: &[String],
+    own_full: bool,
 ) -> Option<(String, String)> {
     use crate::boorus::{Booru, Family};
     let running = |k: &str| core.site_slots.lock().get(k).map_or(0, |x| x.0);
     let own_running = running(own);
-    let own_full = skip.iter().any(|k| k == own);
     // An idle booru gets its own file.
     if own_running == 0 && !own_full {
         return None;
@@ -2660,6 +2667,57 @@ fn clear_where(core: &Core, cond: &str) -> Result<usize> {
 mod tests {
     use super::{host_of, sha256_of};
     use sha2::{Digest, Sha256};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn full_booru_can_hand_off_without_bypassing_holds_or_limits() {
+        use super::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.path().join("test.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let mut settings = crate::settings::Settings::default();
+        settings.max_concurrent_downloads = 2;
+        settings.share_download_load = true;
+        settings.boorus.sites.entry("safebooruorg".into()).or_default().enabled = true;
+        let core = Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(tmp.path()));
+        let conn = core.db.conn().unwrap();
+        const OWN: &str = "booru-danbooru";
+        const ALT: &str = "booru-safebooruorg";
+        const URL: &str = "https://cdn.donmai.us/original/synthetic.jpg";
+        const COPY: &str = "https://safebooru.org/images/synthetic.jpg";
+        const MD5: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let mega = format!("https://mega.nz/file/abcdefgh#{}", "a".repeat(43));
+        assert_eq!(crate::sources::source_of(URL, "cumst"), OWN);
+        assert_eq!(crate::sources::source_of(COPY, "cumst"), ALT);
+        assert_eq!(crate::sources::source_of(&mega, "cumst"), "mega");
+        conn.execute("INSERT INTO downloads(id,site,service,creator_id,creator_name,post_id,url,dest,name,created_at,updated_at,md5) VALUES(1,'cumst','onlyfans','fixture','fixture','fixture',?1,'synthetic.jpg','synthetic.jpg',0,0,?2)", params![URL, MD5]).unwrap();
+        core.site_slots.lock().insert(OWN.into(), (2, Instant::now()));
+        let full = vec![OWN.to_string()];
+        let empty = HashSet::new();
+        assert!(claim_next(&core, &[], &[], &empty, &full).unwrap().is_none());
+        conn.execute("INSERT INTO booru_posts(booru,post_id,md5,url,file_url,fetched_at,md5_ok) VALUES('safebooruorg','1',?1,'https://safebooru.org/index.php',?2,0,0)", params![MD5, COPY]).unwrap();
+        assert!(claim_next(&core, &[], &[], &empty, &full).unwrap().is_none());
+        conn.execute("UPDATE booru_posts SET md5_ok=1 WHERE booru='safebooruorg'", []).unwrap();
+        let paused = HashSet::from([OWN.to_string()]);
+        assert!(claim_next(&core, &[], &[OWN.into()], &paused, &full).unwrap().is_none());
+        assert!(claim_next(&core, &[], &[ALT.into()], &empty, &full).unwrap().is_none());
+        core.site_slots.lock().insert(ALT.into(), (2, Instant::now()));
+        assert!(claim_next(&core, &[], &[], &empty, &full).unwrap().is_none());
+        core.site_slots.lock().remove(ALT);
+        conn.execute_batch("INSERT INTO creator_links VALUES('cumst','onlyfans','fixture','coomer','fixture',0); INSERT INTO file_mirrors VALUES('name:synthetic.jpg','coomer','onlyfans','fixture','fixture','https://coomer.st/data/synthetic.jpg',0);").unwrap();
+        assert!(claim_next(&core, &[], &[OWN.into()], &empty, &full).unwrap().is_none());
+        conn.execute("INSERT INTO downloads(id,site,service,creator_id,creator_name,post_id,url,dest,name,created_at,updated_at,md5,status) VALUES(2,'cumst','onlyfans','fixture','fixture','other',?1,'other.jpg','other.jpg',0,0,?2,'active')", params![COPY, MD5]).unwrap();
+        assert!(claim_next(&core, &[], &[], &empty, &full).unwrap().is_none());
+        conn.execute("DELETE FROM downloads WHERE id=2", []).unwrap();
+        let job = claim_next(&core, &[], &[], &empty, &full).unwrap().unwrap();
+        assert_eq!(job.via.as_deref(), Some(ALT));
+        assert_eq!(job.url, COPY);
+        assert_eq!(job.source(), ALT);
+        conn.execute("UPDATE downloads SET status='queued', url=?1, md5=NULL WHERE id=1", [&mega]).unwrap();
+        let job = claim_next(&core, &["cumst"], &[], &empty, &full).unwrap().unwrap();
+        assert!(job.via.is_none());
+        assert_eq!(job.source(), "mega");
+    }
 
     #[test]
     fn remember_only_explicitly_removed_unfinished_booru_jobs() {
