@@ -23,6 +23,7 @@ import { ShortcutsCard } from "../components/ShortcutsCard";
 import { HydrusTagRules } from "../components/HydrusTagRules";
 import { useTauriEvent } from "../lib/events";
 import { LibraryCheckRow } from "../components/LibraryCheckRow";
+import { LibraryVerifyCard } from "../components/LibraryVerifyCard";
 import { useLocation } from "react-router-dom";
 import hydrusLogo from "../assets/hydrus.svg";
 import { BoorusCard } from "../components/Boorus";
@@ -822,6 +823,8 @@ export function SettingsPage() {
                 </>
               )}
             </section>
+
+            <LibraryVerifyCard />
 
             <section className="card">
               <h2>Library thumbnails</h2>

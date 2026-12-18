@@ -2218,7 +2218,7 @@ pub(crate) fn verify_existing(path: &Path, sha: Option<&str>, md5: Option<&str>)
     })
 }
 
-fn verified_sibling(conn: &crate::db::Conn, path: &Path) -> Result<PathBuf> {
+fn verified_sibling(conn: &rusqlite::Connection, path: &Path) -> Result<PathBuf> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let mut taken = conn.prepare_cached(
@@ -2238,6 +2238,65 @@ fn verified_sibling(conn: &crate::db::Conn, path: &Path) -> Result<PathBuf> {
         }
     }
     Err(Error::other("No free filename for the verified copy"))
+}
+
+/// Queue the exact file behind an affected post. No other attachment or
+/// previous copy is touched; the normal worker checks the saved SHA-256.
+pub(crate) fn queue_verified_repair(core: &Core, library_id: i64, expected_sha: &str, scanned_path: &Path) -> Result<bool> {
+    if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(false);
+    }
+    let mut conn = core.db.conn()?;
+    let tx = conn.write_transaction()?;
+    let Some((site, service, creator, post, url, old)) = tx.query_row(
+        "SELECT site, service, creator_id, post_id, url, dest FROM library_files
+         WHERE id = ?1 AND sha256 = ?2 COLLATE NOCASE AND missing_at IS NULL
+           AND dest <> '' AND (extracted_to IS NULL OR dest <> extracted_to)",
+        params![library_id, expected_sha],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)),
+    ).optional()? else { return Ok(false) };
+    if Path::new(&old) != scanned_path
+        || !url::Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+    {
+        return Ok(false);
+    }
+    if tx.prepare_cached(
+        "SELECT 1 FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4
+           AND url = ?5 AND status IN ('queued', 'active', 'paused') LIMIT 1",
+    )?.exists(params![site, service, creator, post, url])? {
+        return Ok(false);
+    }
+    let dest = verified_sibling(&tx, scanned_path)?;
+    let now = now();
+    let found: Option<i64> = tx.query_row(
+        "SELECT id FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND url = ?5
+           AND status IN ('done', 'failed') ORDER BY id DESC LIMIT 1",
+        params![site, service, creator, post, url], |r| r.get(0),
+    ).optional()?;
+    if let Some(id) = found {
+        // A paused worker can still be winding down after its queue row changed.
+        if core.active.lock().contains_key(&id) { return Ok(false); }
+        tx.execute(
+            "UPDATE downloads SET dest = ?2, sha256 = ?3, md5 = NULL, total_bytes = NULL, status = 'queued',
+             preserve_existing = 1, via = NULL, fallbacks = NULL, done_bytes = 0, attempts = 0, next_attempt_at = 0,
+             error = NULL, updated_at = ?4 WHERE id = ?1",
+            params![id, dest.to_string_lossy(), expected_sha, now],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT INTO downloads (site, service, creator_id, creator_name, post_id, url, dest, name, sha256,
+                status, preserve_existing, created_at, updated_at, quality, original_url, revision, uploaded)
+             SELECT site, service, creator_id, creator_id, post_id, url, ?2, name, ?3,
+                'queued', 1, ?4, ?4, quality, original_url, revision, uploaded
+             FROM library_files WHERE id = ?1",
+            params![library_id, dest.to_string_lossy(), expected_sha, now],
+        )?;
+    }
+    tx.commit()?;
+    core.dl_wake.notify_one();
+    let _ = core.app.emit("downloads-changed", ());
+    Ok(true)
 }
 
 async fn promote_verified(part: &Path, dest: &Path, preserve_existing: bool) -> Result<()> {

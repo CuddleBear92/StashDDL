@@ -2049,6 +2049,26 @@ pub async fn cancel_library_check() {
 }
 
 #[tauri::command]
+pub fn library_verify_status() -> crate::library_verify::Verification {
+    crate::library_verify::status()
+}
+
+#[tauri::command]
+pub fn start_library_verify(core: S<'_>) -> crate::library_verify::Verification {
+    crate::library_verify::start(core.inner().clone())
+}
+
+#[tauri::command]
+pub fn cancel_library_verify() {
+    crate::library_verify::cancel();
+}
+
+#[tauri::command]
+pub async fn repair_library_mismatches(core: S<'_>, run_id: u64) -> Result<crate::library_verify::RepairResult> {
+    blocking(core, move |c| crate::library_verify::queue_repairs(c, run_id)).await
+}
+
+#[tauri::command]
 pub async fn delete_posts_content(
     core: S<'_>,
     site_id: String,

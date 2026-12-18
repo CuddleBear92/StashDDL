@@ -1363,6 +1363,25 @@ export interface LibraryCheck {
   error?: string | null;
 }
 
+export interface LibraryVerification {
+  runId: number;
+  running: boolean;
+  repairing: boolean;
+  cancelled: boolean;
+  total: number;
+  checked: number;
+  matched: number;
+  mismatched: number;
+  archiveMismatched: number;
+  missing: number;
+  unreadable: number;
+  unverified: number;
+  changed: number;
+  repairable: number;
+  examples: string[];
+  error?: string | null;
+}
+
 export interface VersionRule {
   markers: string[];
   windowHours: number;
@@ -1880,6 +1899,10 @@ export const api = {
   checkLibraryFiles: (hash: boolean) => invoke<LibraryCheck>("check_library_files", { hash }),
   libraryCheckStatus: () => invoke<LibraryCheck>("library_check_status"),
   cancelLibraryCheck: () => invoke<void>("cancel_library_check"),
+  libraryVerifyStatus: () => invoke<LibraryVerification>("library_verify_status"),
+  startLibraryVerify: () => invoke<LibraryVerification>("start_library_verify"),
+  cancelLibraryVerify: () => invoke<void>("cancel_library_verify"),
+  repairLibraryMismatches: (runId: number) => invoke<{ queued: number; skipped: number; failed: number }>("repair_library_mismatches", { runId }),
   versionRule: (r: Ref) => invoke<VersionRule | null>("version_rule", r),
   setVersionRule: (r: Ref, rule: VersionRule | null) => invoke<VersionResult>("set_version_rule", { ...r, rule }),
   versionPreview: (r: Ref, rule: VersionRule) => invoke<VersionPreview>("version_preview", { ...r, rule }),

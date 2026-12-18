@@ -44,6 +44,7 @@ mod hydrus_push;
 mod hydrus_store;
 mod links;
 mod linkscan;
+mod library_verify;
 mod media;
 mod mirror_store;
 mod mirrors;
@@ -439,6 +440,10 @@ pub fn run() {
             commands::dismiss_gif_suggestion,
             commands::library_check_status,
             commands::cancel_library_check,
+            commands::library_verify_status,
+            commands::start_library_verify,
+            commands::cancel_library_verify,
+            commands::repair_library_mismatches,
             commands::version_suggestion,
             commands::lower_versions,
             commands::version_playback_fallback,
