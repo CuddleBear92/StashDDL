@@ -5,11 +5,17 @@
 //! place only when the whole archive came out, so a wrong password or a
 //! broken archive never leaves half an extraction behind.
 
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
+
+/// Relative path -> (bytes written, SHA-256). Kept only after a successful attempt.
+pub type MemberHashes = HashMap<String, (u64, String)>;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", tag = "status")]
@@ -21,13 +27,15 @@ pub enum Outcome {
         password: Option<String>,
         /// The archive was deleted afterwards (Settings).
         archive_deleted: bool,
+        #[serde(skip)]
+        member_hashes: Option<MemberHashes>,
     },
     /// Encrypted, and none of the passwords tried worked.
     NeedsPassword { tried: usize },
 }
 
 enum Attempt {
-    Ok(usize),
+    Ok(usize, Option<MemberHashes>),
     BadPassword,
 }
 
@@ -231,13 +239,14 @@ pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
             Kind::Rar => rar_extract(&archive, &tmp, *pw),
         };
         match attempt {
-            Ok(Attempt::Ok(files)) => {
+            Ok(Attempt::Ok(files, member_hashes)) => {
                 std::fs::rename(&tmp, &dest)?;
                 return Ok(Outcome::Done {
                     dest: dest.to_string_lossy().into_owned(),
                     files,
                     password: pw.map(str::to_string),
                     archive_deleted: false,
+                    member_hashes,
                 });
             }
             Ok(Attempt::BadPassword) => locked = true,
@@ -260,6 +269,7 @@ fn zip_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt>
     let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)
         .map_err(|e| Error::other(format!("zip: {e}")))?;
     let mut files = 0;
+    let mut hashes = MemberHashes::new();
     for i in 0..zip.len() {
         let entry = match pw {
             Some(p) => zip.by_index_decrypt(i, p.as_bytes()),
@@ -277,7 +287,7 @@ fn zip_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt>
         let Some(rel) = entry.enclosed_name() else {
             continue;
         };
-        let out = dest.join(rel);
+        let out = dest.join(&rel);
         if entry.is_dir() {
             std::fs::create_dir_all(&out)?;
             continue;
@@ -286,17 +296,38 @@ fn zip_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt>
             std::fs::create_dir_all(parent)?;
         }
         let mut f = std::fs::File::create(&out)?;
-        if let Err(e) = std::io::copy(&mut entry, &mut f) {
-            // A wrong ZipCrypto password can pass the header check and only
-            // fail on the data.
-            if pw.is_some() || entry.encrypted() {
-                return Ok(Attempt::BadPassword);
+        match copy_with_sha256(&mut entry, &mut f) {
+            Ok(member) => {
+                // Keep the last write for duplicate paths, including empty files.
+                hashes.insert(rel.to_string_lossy().replace('\\', "/"), member);
             }
-            return Err(e.into());
+            // A wrong ZipCrypto password can pass the header check and only fail on the data.
+            Err(_) if pw.is_some() || entry.encrypted() => return Ok(Attempt::BadPassword),
+            Err(e) => return Err(e.into()),
         }
         files += 1;
     }
-    Ok(Attempt::Ok(files))
+    Ok(Attempt::Ok(files, Some(hashes)))
+}
+
+fn copy_with_sha256(reader: &mut impl Read, writer: &mut impl Write) -> io::Result<(u64, String)> {
+    struct HashWriter<'a, W> {
+        writer: &'a mut W,
+        sha: Sha256,
+    }
+    impl<W: Write> Write for HashWriter<'_, W> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let n = self.writer.write(bytes)?;
+            self.sha.update(&bytes[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.writer.flush()
+        }
+    }
+    let mut writer = HashWriter { writer, sha: Sha256::new() };
+    let n = io::copy(reader, &mut writer)?;
+    Ok((n, hex::encode(writer.sha.finalize())))
 }
 
 fn sevenz_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt> {
@@ -310,7 +341,7 @@ fn sevenz_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attem
         None => sevenz_rust2::decompress_file(archive, dest),
     };
     match r {
-        Ok(()) => Ok(Attempt::Ok(count_files(dest))),
+        Ok(()) => Ok(Attempt::Ok(count_files(dest), None)),
         Err(E::PasswordRequired) | Err(E::MaybeBadPassword(_)) => Ok(Attempt::BadPassword),
         Err(e) => Err(Error::other(format!("7z: {e}"))),
     }
@@ -346,7 +377,7 @@ fn rar_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt>
             files += 1;
         }
     }
-    Ok(Attempt::Ok(files))
+    Ok(Attempt::Ok(files, None))
 }
 
 fn count_files(dir: &Path) -> usize {
@@ -418,10 +449,13 @@ mod tests {
                 dest,
                 files,
                 password,
+                member_hashes: Some(hashes),
                 ..
             } => {
                 assert_eq!(password.as_deref(), Some("feeltheglamourinpink"));
                 assert_eq!(files, 2);
+                assert_eq!(hashes.len(), 2);
+                assert_eq!(hashes["set/render 01.png"], (6, hex::encode(Sha256::digest(b"pixels"))));
                 let dest = PathBuf::from(dest);
                 assert_eq!(dest, d.join("TPATB_All_Dolled_Up"));
                 assert_eq!(
@@ -442,6 +476,29 @@ mod tests {
             .unwrap()
             .flatten()
             .all(|e| !e.file_name().to_string_lossy().ends_with(".extracting")));
+    }
+
+    #[test]
+    fn zip_hashes_large_member_and_records_empty_member() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("multi-chunk.zip");
+        let chunk = vec![0x42; 128 * 1024];
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("large.bin", opts).unwrap();
+        let mut expected = Sha256::new();
+        for _ in 0..24 {
+            zip.write_all(&chunk).unwrap();
+            expected.update(&chunk);
+        }
+        zip.start_file("empty.txt", opts).unwrap();
+        zip.finish().unwrap();
+        let Outcome::Done { files, member_hashes: Some(hashes), .. } = extract(&archive, &[]).unwrap() else {
+            panic!("ZIP did not produce hashes");
+        };
+        assert_eq!(files, 2);
+        assert_eq!(hashes["large.bin"], (24 * chunk.len() as u64, hex::encode(expected.finalize())));
+        assert_eq!(hashes["empty.txt"].0, 0);
     }
 
     #[test]

@@ -108,20 +108,26 @@ fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
 /// Hash every file in `folder` (the extracted archive `archive_id`) and
 /// record them, then hash the creator's files that could match. Blocking.
 pub fn index(core: &Core, archive_id: i64, folder: &Path) -> Result<usize> {
+    index_members(core, archive_id, folder, None)
+}
+
+fn index_members(
+    core: &Core,
+    archive_id: i64,
+    folder: &Path,
+    member_hashes: Option<crate::extract::MemberHashes>,
+) -> Result<usize> {
     let mut files = Vec::new();
     walk(folder, folder, &mut files);
-    let mut rows = Vec::with_capacity(files.len());
-    for (rel, path) in files {
-        let Ok(size) = std::fs::metadata(&path).map(|m| m.len() as i64) else {
-            continue;
-        };
-        if size == 0 {
-            continue;
-        }
-        if let Ok(sha) = crate::download::sha256_of(&path) {
-            rows.push((rel, size, sha));
-        }
-    }
+    // Compare paths, not bytes. If the filesystem normalized or aliased a
+    // name, fall back to hashing the final files instead of guessing.
+    let rows = matched_member_rows(&files, member_hashes).unwrap_or_else(|| {
+        files.into_iter().filter_map(|(rel, path)| {
+            let size = std::fs::metadata(&path).ok()?.len();
+            if size == 0 { return None; }
+            Some((rel, size as i64, crate::download::sha256_of(&path).ok()?))
+        }).collect()
+    });
     let mut conn = core.db.conn()?;
     let tx = conn.transaction()?;
     tx.execute(
@@ -140,6 +146,20 @@ pub fn index(core: &Core, archive_id: i64, folder: &Path) -> Result<usize> {
     drop(conn);
     hash_candidates(core, archive_id, None)?;
     Ok(rows.len())
+}
+
+fn matched_member_rows(
+    files: &[(String, std::path::PathBuf)],
+    member_hashes: Option<crate::extract::MemberHashes>,
+) -> Option<Vec<(String, i64, String)>> {
+    let mut hashes = member_hashes?;
+    if files.len() != hashes.len() { return None; }
+    let mut rows = Vec::with_capacity(files.len());
+    for (rel, _) in files {
+        let (size, sha) = hashes.remove(rel)?;
+        if size > 0 { rows.push((rel.clone(), size as i64, sha)); }
+    }
+    Some(rows)
 }
 
 /// Library files of the archive's creator (or only of `post_id`) have no
@@ -329,10 +349,10 @@ fn extract_and_index(
     path: &Path,
     passwords: &[String],
 ) -> Result<crate::extract::Outcome> {
-    let outcome = crate::extract::extract(path, passwords)?;
-    // Hash what came out so the creator's loose copies link to it.
-    if let crate::extract::Outcome::Done { dest, .. } = &outcome {
-        if let Err(e) = index(core, id, Path::new(dest)) {
+    let mut outcome = crate::extract::extract(path, passwords)?;
+    // Match loose copies using the hashes the ZIP writer already computed.
+    if let crate::extract::Outcome::Done { dest, member_hashes, .. } = &mut outcome {
+        if let Err(e) = index_members(core, id, Path::new(dest), member_hashes.take()) {
             log::warn!("indexing extracted archive {id}: {e}");
         }
     }
@@ -426,6 +446,7 @@ pub async fn extract_file(
                 files,
                 password,
                 archive_deleted,
+                member_hashes: None,
             })
         }
         r => r,
