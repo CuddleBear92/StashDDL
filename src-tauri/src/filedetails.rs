@@ -102,15 +102,19 @@ fn disk(path: &str) -> DiskDetails {
 }
 
 const LIBRARY_COLUMNS: &str = "url, id, dest, name, sha256, md5, size, completed_at, uploaded, quality, original_url,
-    extracted_to, revision, missing_at, width, height, duration_ms, checked_at";
+    extracted_to, revision, missing_at, width, height, duration_ms, checked_at, post_id";
 
 fn library_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, LibraryDetails)> {
+    let dest: String = r.get(2)?;
+    let name: String = r.get(3)?;
+    let post_id: String = r.get(18)?;
+    let name = crate::boorus::resolved_saved_name(&post_id, &name, &dest).unwrap_or(name);
     Ok((
         r.get::<_, String>(0)?,
         LibraryDetails {
             id: r.get(1)?,
-            dest: r.get(2)?,
-            name: r.get(3)?,
+            dest,
+            name,
             sha256: r.get(4)?,
             md5: r.get(5)?,
             size: r.get(6)?,

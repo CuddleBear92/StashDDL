@@ -3564,11 +3564,16 @@ pub fn booru_card(
     let (b, id) = parse_queue_post_id(post_id)?;
     let file: Option<(i64, String, Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT id, name, md5, sha256 FROM library_files
+            "SELECT id, name, md5, sha256, dest FROM library_files
              WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND missing_at IS NULL
              ORDER BY id LIMIT 1",
             params![site.as_str(), service, creator_id, post_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| {
+                let name: String = r.get(1)?;
+                let dest: String = r.get(4)?;
+                let name = resolved_saved_name(post_id, &name, &dest).unwrap_or(name);
+                Ok((r.get(0)?, name, r.get(2)?, r.get(3)?))
+            },
         )
         .optional()
         .ok()
@@ -3770,6 +3775,22 @@ pub fn booru_file_path(download_root: &str, sha256: &str, ext: &str) -> std::pat
 /// Whether a queued post id is a booru post's.
 pub fn is_booru_post(post_id: &str) -> bool {
     post_id.starts_with("booru-")
+}
+
+/// A known-copy hit can link a queued "<id>.bin" to already saved media
+/// without resolving the Booru page. Preserve the post name, using the
+/// existing local media extension instead of its placeholder.
+pub(crate) fn resolved_saved_name(post_id: &str, name: &str, dest: &str) -> Option<String> {
+    let (_, id) = post_id.strip_prefix("booru-")?.rsplit_once('-')?;
+    let (stem, ext) = name.rsplit_once('.')?;
+    if stem != id || !ext.eq_ignore_ascii_case("bin") {
+        return None;
+    }
+    let ext = std::path::Path::new(dest).extension()?.to_str()?;
+    if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) || ext.eq_ignore_ascii_case("bin") {
+        return None;
+    }
+    Some(format!("{stem}.{}", ext.to_ascii_lowercase()))
 }
 
 /// The download queue's post id for a booru post's file.
@@ -5068,6 +5089,21 @@ mod tests {
     }
 
     /// A booru download's queue post id reads back as its booru and post.
+    #[test]
+    fn only_known_booru_placeholders_use_the_saved_extension() {
+        let name = |post, stem, dest| super::resolved_saved_name(post, stem, dest);
+        assert_eq!(name("booru-rule34us-1", "1.bin", r"X:\Library\hash.MP4").as_deref(), Some("1.mp4"));
+        assert_eq!(name("booru-rule34us-1", "1.bin", "hash.webm").as_deref(), Some("1.webm"));
+        assert_eq!(name("booru-rule34us-1", "1.bin", "hash.png").as_deref(), Some("1.png"));
+        assert_eq!(name("booru-rule34us-1", "1.bin", "hash.bin"), None);
+        assert_eq!(name("booru-rule34us-1", "1.bin", "no-extension"), None);
+        assert_eq!(name("booru-rule34us-1", "1.bin", "hash.flac").as_deref(), Some("1.flac"));
+        assert_eq!(name("booru-rule34us-1", "1.bin", "hash.something").as_deref(), Some("1.something"));
+        assert_eq!(name("booru-rule34us-1", "something.bin", "hash.mp4"), None);
+        assert_eq!(name("booru-rule34us-1", "1.webm", "hash.mp4"), None);
+        assert_eq!(name("1", "1.bin", "hash.mp4"), None);
+    }
+
     #[test]
     fn queue_post_ids_read_back() {
         let x = Booru::all()[0];

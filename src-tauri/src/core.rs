@@ -2681,6 +2681,9 @@ impl Core {
             // The library says whether it's on disk: the folder isn't read
             // (slow on a NAS, and a busy drive isn't a missing file).
             let (on_disk, mut f) = f?;
+            if let Some(name) = crate::boorus::resolved_saved_name(post_id, &f.name, &f.dest) {
+                f.name = name;
+            }
             f.hydrus_note = crate::hydrus_push::note_for_on(conn, f.id);
             if on_disk {
                 f.in_hydrus = f.sha256.as_deref().is_some_and(|h| {
@@ -2802,20 +2805,26 @@ impl Core {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| existing.to_string());
+        let (post_id, saved_name): (String, String) = conn.query_row(
+            "SELECT post_id, name FROM downloads WHERE id = ?1",
+            [download_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let corrected_name = crate::boorus::resolved_saved_name(&post_id, &saved_name, existing);
         conn.execute(
             "UPDATE downloads SET status = 'done', error = ?2, total_bytes = COALESCE(?3, total_bytes),
-               done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?4 WHERE id = ?1",
+               done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?4, name = COALESCE(?5, name)
+             WHERE id = ?1",
             params![
                 download_id,
-                if crate::boorus::is_booru_post(
-                    &conn.query_row("SELECT post_id FROM downloads WHERE id = ?1", [download_id], |r| r.get::<_, String>(0))?,
-                ) {
+                if crate::boorus::is_booru_post(&post_id) {
                     format!("Same file as “{shown}”, already downloaded; the booru post now points at it.")
                 } else {
                     format!("Same file as “{shown}”, already downloaded; linked to it, not kept twice.")
                 },
                 size,
-                now()
+                now(),
+                corrected_name.as_deref()
             ],
         )?;
         conn.execute(
@@ -2824,12 +2833,17 @@ impl Core {
              ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
                dest = excluded.dest, sha256 = excluded.sha256, size = excluded.size, completed_at = excluded.completed_at,
                md5 = COALESCE(excluded.md5, md5), uploaded = COALESCE(excluded.uploaded, uploaded),
-               missing_at = NULL, checked_at = excluded.completed_at",
-            params![download_id, existing, size, now()],
+               missing_at = NULL, checked_at = excluded.completed_at,
+               name = CASE WHEN library_files.name = ?6 THEN COALESCE(?5, library_files.name) ELSE library_files.name END",
+            params![download_id, existing, size, now(), corrected_name.as_deref(), saved_name],
         )?;
         drop(conn);
-        if let Err(e) = self.adopt_real_name(download_id, existing) {
-            log::warn!("could not rename {existing}: {e}");
+        // A corrected placeholder still isn't an original filename to
+        // adopt for the copy other posts already share.
+        if corrected_name.is_none() {
+            if let Err(e) = self.adopt_real_name(download_id, existing) {
+                log::warn!("could not rename {existing}: {e}");
+            }
         }
         Ok(())
     }
@@ -7587,6 +7601,29 @@ mod favorites_tests {
             }
             drop(held);
         }
+    }
+
+    #[test]
+    fn saved_booru_placeholder_uses_its_existing_media_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.path().join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let core = Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(tmp.path()));
+        db.conn().unwrap().execute(
+            "INSERT INTO library_files (id, site, service, creator_id, post_id, url, dest, name, sha256, md5, completed_at)
+             VALUES (1, 'kemono', 'booru', 'test', 'booru-rule34us-912', 'https://example.invalid/post', 'already-saved.mp4', '912.bin', 'fixture-sha', 'fixture-md5', 1)",
+            [],
+        ).unwrap();
+        let q = super::LibraryQuery { boorus: "only".into(), kinds: vec!["video".into()], ..Default::default() };
+        let p = core.library_search(&q, 0, 10).unwrap();
+        assert_eq!(p.total, Some(1));
+        assert_eq!(p.items[0].booru.as_ref().unwrap().name.as_deref(), Some("912.mp4"));
+        let lib = core.library_file_details(1).unwrap().unwrap().library.unwrap();
+        assert_eq!(lib.name, "912.mp4");
+        assert_eq!(lib.dest, "already-saved.mp4");
+        let stored: String = db.conn().unwrap().query_row("SELECT name FROM library_files WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(stored, "912.bin"); // Old rows work without a migration or file access.
     }
 
     #[test]
