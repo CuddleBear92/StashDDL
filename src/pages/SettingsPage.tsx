@@ -41,6 +41,7 @@ const TABS = [
   { id: "display", label: "User Interface" },
   { id: "shortcuts", label: "Shortcuts" },
   { id: "storage", label: "Storage & cache" },
+  { id: "maintenance", label: "Database & maintenance" },
   { id: "updates", label: "Updates & log" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
@@ -824,8 +825,6 @@ export function SettingsPage() {
               )}
             </section>
 
-            <LibraryVerifyCard />
-
             <section className="card">
               <h2>Library thumbnails</h2>
               <p className="muted small">Saved previews are separate from the browsing thumbnail cache and its limit.</p>
@@ -920,6 +919,11 @@ export function SettingsPage() {
                 Clear cache
               </button>
             </section>
+            </SettingsGroup>
+          )}
+          {show("maintenance") && (
+            <SettingsGroup id="maintenance" searching={searching}>
+              <LibraryVerifyCard />
             </SettingsGroup>
           )}
           {show("updates") && (
