@@ -194,11 +194,9 @@ mod tests {
 
     #[test]
     fn finds_files_under_other_names_and_folders() {
-        let root = std::env::temp_dir().join(format!("stashddl-ondisk-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = tempfile::tempdir().unwrap();
         let mut s = Settings::default();
-        s.download_root = root.to_string_lossy().into_owned();
+        s.download_root = root.path().to_string_lossy().into_owned();
         let mut post = crate::paths::tests::post();
         post.id = "777".into();
         let f = |name: &str, url: &str, size: Option<i64>| {
@@ -234,11 +232,10 @@ mod tests {
         std::fs::write(old.join("b.png"), b"wrong size").unwrap();
         std::fs::write(old.join("dup.png"), b"xx").unwrap();
         std::fs::write(old.join("c.png.part"), b"xx").unwrap();
-        let db = crate::db::Db::open(&root.join("test.db")).unwrap();
+        let db = crate::db::Db::open(&root.path().join("test.db")).unwrap();
         let conn = db.conn().unwrap();
         let wanted: Vec<(usize, &MediaFile)> = post.files.iter().enumerate().collect();
         let got = find(&conn, &s, &post, &pp, &wanted, &HashSet::new());
-        let _ = std::fs::remove_dir_all(&root);
         assert_eq!(got.keys().cloned().collect::<Vec<_>>(), vec!["u1".to_string()]);
     }
 }

@@ -452,16 +452,8 @@ mod tests {
 
     #[test]
     fn invalid_field_keeps_other_settings_and_preserves_raw_copy() {
-        let mut path = std::env::temp_dir();
-        path.push(format!(
-            "stashddl-settings-recovery-{}-{}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-        ));
-        let db = Db::open(&path).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("settings.db")).unwrap();
         let original = r#"{"downloadRoot":"/my-library","postTemplate":"{title}/{date}",
             "maxConcurrentDownloads":"from-a-newer-build","updateChannel":"future",
             "proxy":{"mode":"none","host":"saved-proxy","port":"invalid"}}"#;
@@ -487,9 +479,6 @@ mod tests {
             db.get_setting(RECOVERY_KEY).unwrap().as_deref(),
             Some(original)
         );
-
-        drop(db);
-        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
