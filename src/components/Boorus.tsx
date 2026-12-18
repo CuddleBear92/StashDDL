@@ -1164,7 +1164,7 @@ export function BooruGallery({
         {row.search && (
           <button
             className="btn small"
-            onClick={() => queueAll.mutate()}
+            onClick={async () => { if (await ask(`Queue all eligible posts for ${creatorName} on ${name}?`)) queueAll.mutate(); }}
             disabled={queueAll.isPending}
             title={`Download the original file of every post of this search on ${name} (not the blacklisted ones, nor ones already downloaded)`}
           >
@@ -1268,7 +1268,7 @@ export function MergedBooruGallery({
         {found.length > 0 && (
           <button
             className="btn small"
-            onClick={() => queueAll.mutate()}
+            onClick={async () => { if (await ask(`Queue all eligible posts for ${creatorName} from every matched booru?`)) queueAll.mutate(); }}
             disabled={queueAll.isPending}
             title="Download every post's original file from all of these boorus (each file once; not the blacklisted ones, nor ones already downloaded)"
           >
