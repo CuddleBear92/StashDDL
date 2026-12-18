@@ -697,7 +697,10 @@ fn move_file(core: &Core, from: &Path, to: &Path, p: &mut MoveProgress) -> Resul
     }
     if let Ok(there) = std::fs::metadata(to) {
         let same = there.len() == m.len()
-            && crate::download::sha256_of(from).ok() == crate::download::sha256_of(to).ok();
+            && matches!(
+                (crate::download::sha256_of(from), crate::download::sha256_of(to)),
+                (Ok(a), Ok(b)) if a == b
+            );
         // StashDDL's own post.json and link files: the same post's copy
         // from another site (merging into one folder) says the same.
         let own = from.file_name() == to.file_name()
