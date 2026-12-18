@@ -1532,6 +1532,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
                 verify_existing(&dest, sha.as_deref(), md5.as_deref())
             }).await.map_err(|e| Error::other(e.to_string()))?;
             if checked {
+                log_verified_checksum(job.id, "reused destination file", job.sha256.is_some(), job.md5.is_some());
                 return Ok(());
             }
             // Not our verified file. Leave its bytes and any library
@@ -1555,6 +1556,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         if let Some(existing) = tokio::task::spawn_blocking(move || known_copy(&owner, &candidate))
             .await.map_err(|e| Error::other(e.to_string()))?
         {
+            log_verified_checksum(job.id, "reused library file", job.sha256.is_some() || sha_in_path(&job.url).is_some(), job.md5.is_some());
             return Err(Error::Duplicate(existing));
         }
     }
@@ -2339,7 +2341,7 @@ async fn finish_external(core: &Core, job: &Job, part: &Path) -> Result<()> {
         .await
         .map_err(|e| Error::other(e.to_string()))??;
     // The host told us the file's hash: the download must match it.
-    if let Err(e) = check_hashes(job, &sha, &md5) {
+    if let Err(e) = check_hashes(job, &sha, &md5, "staged external download") {
         let _ = tokio::fs::remove_file(part).await;
         return Err(e);
     }
@@ -2415,7 +2417,7 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
             message: format!("{label} sent its banner picture instead of the file (asked too often)"),
         });
     }
-    if let Err(e) = check_hashes(job, &sha, &md5) {
+    if let Err(e) = check_hashes(job, &sha, &md5, "download stream") {
         let _ = tokio::fs::remove_file(part).await;
         return Err(e);
     }
@@ -2556,7 +2558,7 @@ async fn finalize_booru(core: &Core, job: &Job, part: &Path, sha: &str, md5: &st
 /// MD5 as wrong). Another booru's copy (load sharing) that doesn't match
 /// isn't the file wanted: it fails, and the file comes from its own booru.
 /// A SHA-256 must always match.
-fn check_hashes(job: &Job, sha: &str, md5: &str) -> Result<()> {
+fn check_hashes(job: &Job, sha: &str, md5: &str, stage: &str) -> Result<()> {
     if let Some(expected) = &job.sha256 {
         if !expected.eq_ignore_ascii_case(sha) {
             return Err(Error::other(format!("checksum mismatch (expected {expected}, got {sha})")));
@@ -2574,7 +2576,21 @@ fn check_hashes(job: &Job, sha: &str, md5: &str) -> Result<()> {
             );
         }
     }
+    log_verified_checksum(
+        job.id, stage, job.sha256.is_some(),
+        job.md5.as_deref().is_some_and(|expected| expected.eq_ignore_ascii_case(md5)),
+    );
     Ok(())
+}
+
+fn log_verified_checksum(id: i64, stage: &str, sha: bool, md5: bool) {
+    let verified = match (sha, md5) {
+        (true, true) => "SHA-256 and MD5",
+        (true, false) => "SHA-256",
+        (false, true) => "MD5",
+        (false, false) => return,
+    };
+    log::info!("download {id}: {stage} verified against expected {verified}");
 }
 
 /// Note whether a booru's listed MD5 was the file's. A copy from another

@@ -3840,10 +3840,15 @@ impl Core {
             return Ok(0);
         }
         let tx = conn.transaction()?;
+        let mut verified = 0;
         for (_, f) in &candidates {
             let Some((path, len)) = found.get(&f.url) else {
                 continue;
             };
+            // ondisk::find checked the actual bytes if a checksum was provided.
+            if f.sha256.is_some() || f.md5.is_some() {
+                verified += 1;
+            }
             tx.execute(
                 "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, md5, uploaded)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
@@ -3863,7 +3868,10 @@ impl Core {
             )?;
         }
         tx.commit()?;
-        log::info!("post {}: {} file(s) already in the folder, recorded", post.id, found.len());
+        log::info!(
+            "post {}: reused {} existing file(s); {verified} verified against an expected checksum",
+            post.id, found.len(),
+        );
         self.hydrus.push_wake.notify_one();
         let _ = self.app.emit("downloads-changed", ());
         Ok(found.len())
