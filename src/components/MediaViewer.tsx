@@ -616,7 +616,7 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
         {f.archiveFolder != null && onOpenArchive ? (
           <button className="viewer-archive" onClick={(e) => { e.stopPropagation(); onOpenArchive(); }}>
             <span className="file-icon file-glyph archive"><FolderGlyph size={60} /><span className="file-ext">EXTRACTED</span></span>
-            <b className="ellipsis">{f.name}</b>
+            <b>{f.name}</b>
             <span className="muted small">{archiveNote ?? "View extracted files"}</span>
           </button>
         ) : booruFile && !fileName.data ? (
