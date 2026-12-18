@@ -61,6 +61,10 @@ export function extractedSrc(archiveId: number, relPath: string): string {
   return `${mediaBases[archiveId % mediaBases.length]}/x/${archiveId}/${encodeURIComponent(relPath)}`;
 }
 
+export function extractedThumbSrc(archiveId: number, relPath: string): string {
+  return `${mediaBases[archiveId % mediaBases.length]}/xt/${archiveId}/${encodeURIComponent(relPath)}`;
+}
+
 export function kindFromName(name: string): MediaKind {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
   if (["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "jfif"].includes(ext)) return "image";

@@ -279,8 +279,8 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
             continue;
         }
         let dest = match (ok_token, first) {
-            // /<token>/x/<archive id>/<path>: a file extracted from an archive.
-            (true, Some("x")) => {
+            // /x is the original; /xt is its gallery thumbnail.
+            (true, Some(route @ ("x" | "xt"))) => {
                 let id = segs.next().and_then(|s| s.parse::<i64>().ok());
                 let rel = segs.next().map(|r| {
                     urlencoding::decode(r)
@@ -288,7 +288,10 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                         .unwrap_or_default()
                 });
                 match (id, rel) {
-                    (Some(id), Some(rel)) => extracted_file(&core, id, &rel),
+                    (Some(id), Some(rel)) => match extracted_file(&core, id, &rel) {
+                        Some(path) if route == "xt" => extracted_thumb(&core, id, path).await,
+                        path => path,
+                    },
                     _ => None,
                 }
             }
@@ -719,19 +722,56 @@ pub fn library_video_still(core: &Core, id: i64, key: Option<&str>, frame: Optio
     // Include the source stat so an in-flight frame cannot overwrite a changed source.
     let name = format!("{}:{}", out.file_name().and_then(|s| s.to_str()).unwrap_or_default(),
         legacy.file_name().and_then(|s| s.to_str()).unwrap_or_default());
-    if !out.is_file() && !reuse_flat_webp(&flat, &out) {
-        if let Some(encoded) = frame.filter(|_| key == Some(name.as_str())) {
+    if !out.is_file() { reuse_flat_webp(&flat, &out); }
+    let ready = save_video_frame(&out, &name, key, frame)?;
+    // Keep the old JPEG as a fallback until a newly captured WebP exists.
+    if ready { let _ = std::fs::remove_file(legacy); }
+    Ok(Some(VideoStillStatus { key: name, ready }))
+}
+
+fn save_video_frame(out: &Path, name: &str, key: Option<&str>, frame: Option<&str>) -> crate::error::Result<bool> {
+    if !out.is_file() {
+        if let Some(encoded) = frame.filter(|_| key == Some(name)) {
             use crate::error::Error;
             if encoded.len() > 3 * 1024 * 1024 { return Err(Error::other("Video still is too large")); }
             let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|e| Error::other(e.to_string()))?;
             let webp = frame_as_webp(&bytes).map_err(Error::other)?;
-            write_small_thumbnail(&out, &webp)?;
+            write_small_thumbnail(out, &webp)?;
         }
     }
-    let ready = out.is_file();
-    // Keep the old JPEG as a fallback until a newly captured WebP exists.
-    if ready { let _ = std::fs::remove_file(legacy); }
+    Ok(out.is_file())
+}
+
+/// A cache key for this exact path and stat, not a hash of the file's contents.
+fn extracted_thumb_path(core: &Core, id: i64, path: &str, meta: &std::fs::Metadata) -> Option<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let key = hex::encode(Sha256::digest(format!("{id}:{modified}:{}:{path}", meta.len()).as_bytes()));
+    Some(core.dirs.thumbs.join(format!("extracted-{key}.webp")))
+}
+
+pub fn extracted_video_still(core: &Core, id: i64, rel: &str, key: Option<&str>, frame: Option<&str>) -> crate::error::Result<Option<VideoStillStatus>> {
+    let Some(path) = extracted_file(core, id, rel) else { return Ok(None) };
+    if !mime_for(Path::new(&path)).starts_with("video/") { return Ok(None); }
+    let meta = std::fs::metadata(&path)?;
+    let Some(out) = extracted_thumb_path(core, id, &path, &meta) else { return Ok(None) };
+    let name = out.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+    let ready = save_video_frame(&out, &name, key, frame)?;
     Ok(Some(VideoStillStatus { key: name, ready }))
+}
+
+async fn extracted_thumb(core: &Core, id: i64, path: String) -> Option<String> {
+    let source = Path::new(&path);
+    let mime = mime_for(source);
+    let meta = std::fs::metadata(source).ok()?;
+    let out = extracted_thumb_path(core, id, &path, &meta)?;
+    if mime.starts_with("video/") {
+        return out.is_file().then(|| out.to_string_lossy().into_owned());
+    }
+    if !mime.starts_with("image/") { return None; }
+    let gif = mime == "image/gif";
+    let fallback = (!gif).then(|| path.clone());
+    render_small_thumb(path, out, None, gif, fallback).await
 }
 
 /// Validate capture dimensions even when the browser already encoded WebP.
@@ -818,6 +858,10 @@ async fn small_thumb(core: &Core, id: i64, path: String) -> Option<String> {
     let dir = library_thumbs_dir(core);
     let legacy = dir.join(format!("{id}-{}-{stamp}.webp", meta.len()));
     let out = hashed_thumbnail(core, id, Path::new(&path)).unwrap_or_else(|| legacy.clone());
+    render_small_thumb(path, out, Some(legacy), gif, fallback).await
+}
+
+async fn render_small_thumb(path: String, out: std::path::PathBuf, legacy: Option<std::path::PathBuf>, gif: bool, fallback: Option<String>) -> Option<String> {
     if out.is_file() {
         return Some(out.to_string_lossy().into_owned());
     }
@@ -830,7 +874,7 @@ async fn small_thumb(core: &Core, id: i64, path: String) -> Option<String> {
     let (src, dst) = (path.clone(), out.clone());
     let made = tokio::task::spawn_blocking(move || {
         // Existing image thumbnails already are WebP; reuse without encoding.
-        if legacy != dst && legacy.is_file() {
+        if let Some(legacy) = legacy.filter(|p| p != &dst && p.is_file()) {
             return Ok(if reuse_flat_webp(&legacy, &dst) { dst } else { legacy });
         }
         shrink(Path::new(&src), &dst, gif)?;

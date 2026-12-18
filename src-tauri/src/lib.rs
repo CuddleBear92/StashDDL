@@ -468,6 +468,8 @@ pub fn run() {
             commands::archive_links,
             commands::open_extracted_folder,
             commands::list_extracted,
+            commands::extracted_file_details,
+            commands::extracted_video_still,
             commands::download_sources,
             commands::download_holds,
             commands::release_download_hold,

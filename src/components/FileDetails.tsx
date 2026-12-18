@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, externalHost, isArchiveName, type FileDetails, type LocalFile, type MediaFile, type SiteId } from "../lib/api";
+import { api, externalHost, isArchiveName, type ExtractedDetails, type FileDetails, type LocalFile, type MediaFile, type MediaKind, type SiteId } from "../lib/api";
 import { formatBytes, formatDateTime, formatDuration } from "../lib/media";
 import { notify } from "./Toasts";
 
@@ -60,6 +60,37 @@ function Copyable({ value, what, mono = true }: { value: string; what: string; m
 
 const time = (ts: number | null | undefined) => (ts ? formatDateTime(ts) : null);
 const dims = (w?: number | null, h?: number | null) => (w && h ? `${w}×${h}` : null);
+
+function DetailRowList({ rows, loading }: { rows: [string, ReactNode][]; loading?: boolean }) {
+  return (
+    <dl className="fd-rows">
+      {rows.map(([k, v]) => (
+        <div key={k} className="fd-row">
+          <dt>{k}</dt>
+          <dd>{v}</dd>
+        </div>
+      ))}
+      {loading && <div className="muted small">Reading what's stored…</div>}
+    </dl>
+  );
+}
+
+export function ExtractedFileRows({ name, kind, info, loading }: { name: string; kind: MediaKind; info?: ExtractedDetails; loading?: boolean }) {
+  const rows: [string, ReactNode][] = [["Name", <Copyable value={name} what="Name" mono={false} />], ["Kind", kind]];
+  if (info) {
+    rows.unshift(["Status", <span className="fd-ok">Extracted</span>]);
+    rows.push(["Size", <>{formatBytes(info.size)} <span className="muted">({info.size.toLocaleString()} bytes)</span></>]);
+    const dimensions = dims(info.width, info.height);
+    const duration = formatDuration(info.durationMs);
+    if (dimensions) rows.push(["Dimensions", dimensions]);
+    if (duration) rows.push(["Duration", duration]);
+    if (info.sha256) rows.push(["Indexed SHA-256", <Copyable value={info.sha256} what="SHA-256" />]);
+    if (info.md5) rows.push(["MD5", <Copyable value={info.md5} what="MD5" />]);
+    rows.push(["Other saved copies", info.matchingFiles == null ? "Not indexed" : info.matchingFiles ? info.matchingFiles.toLocaleString() : "None known"]);
+    rows.push(["Path", <span className="fd-url"><Copyable value={info.path} what="Path" /><button className="link small" onClick={() => void revealItemInDir(info.path)} title="Show in its folder">📂</button></span>]);
+  }
+  return <DetailRowList rows={rows} loading={loading} />;
+}
 
 function statusOf(f: DetailsFile, d?: FileDetails): { text: string; tone: "ok" | "warn" | "err" | "" } {
   if (d?.library) {
@@ -217,17 +248,7 @@ export function FileDetailRows({ f, d, loading }: { f: DetailsFile; d?: FileDeta
     add("Error", dl.error && <span className="fd-err">{dl.error}</span>);
   }
 
-  return (
-    <dl className="fd-rows">
-      {rows.map(([k, v]) => (
-        <div key={k} className="fd-row">
-          <dt>{k}</dt>
-          <dd>{v}</dd>
-        </div>
-      ))}
-      {loading && <div className="muted small">Reading what's stored…</div>}
-    </dl>
-  );
+  return <DetailRowList rows={rows} loading={loading} />;
 }
 
 /** Every file of a post with its details, in the post's order. */

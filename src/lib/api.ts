@@ -686,6 +686,17 @@ export interface ExtractedListing {
   files: { relPath: string; name: string; size: number }[];
 }
 
+export interface ExtractedDetails {
+  path: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  sha256: string | null;
+  md5: string | null;
+  matchingFiles: number | null;
+}
+
 export const isArchiveName = (name: string) => /\.(zip|7z|rar)$|\.7z\.\d+$|\.r\d\d$/i.test(name);
 
 export type ExtractOutcome =
@@ -1752,6 +1763,7 @@ export const api = {
   openLocalFolder: (id: number) => invoke<void>("open_local_folder", { id }),
   openExtractedFolder: (id: number) => invoke<void>("open_extracted_folder", { id }),
   listExtracted: (id: number) => invoke<ExtractedListing>("list_extracted", { id }),
+  extractedFileDetails: (id: number, rel: string) => invoke<ExtractedDetails>("extracted_file_details", { id, rel }),
   downloadSources: () => invoke<SourceInfo[]>("download_sources"),
   downloadHolds: () => invoke<HoldState>("download_holds"),
   /** Lift a source's hold, or (no source) the full-drive hold. */

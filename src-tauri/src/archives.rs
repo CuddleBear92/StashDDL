@@ -71,6 +71,44 @@ pub struct ExtractedListing {
     pub files: Vec<ExtractedFile>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedDetails {
+    path: String,
+    size: u64,
+    width: Option<u32>,
+    height: Option<u32>,
+    duration_ms: Option<i64>,
+    sha256: Option<String>,
+    md5: Option<String>,
+    matching_files: Option<i64>,
+}
+
+/// Inspect one member on demand. Reuse the archive index; never reread the
+/// whole member just to show its details or look up already-cached tags.
+pub fn extracted_details(core: &Core, archive_id: i64, rel: &str) -> Result<ExtractedDetails> {
+    let path = crate::media::extracted_file(core, archive_id, rel).ok_or(crate::error::Error::NotFound)?;
+    let size = std::fs::metadata(&path)?.len();
+    let media = crate::fileinfo::media_info(Path::new(&path)).unwrap_or_default();
+    let conn = core.db.conn()?;
+    let sha256: Option<String> = conn.query_row(
+        "SELECT sha256 FROM archive_files WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3",
+        params![archive_id, rel, size as i64], |r| r.get(0),
+    ).optional()?;
+    let (md5, matching_files) = if let Some(sha) = sha256.as_deref() {
+        let (md5, count): (Option<String>, i64) = conn.query_row(
+            "SELECT CASE WHEN COUNT(DISTINCT lower(md5)) = 1 THEN MIN(lower(md5)) END, COUNT(DISTINCT dest) FROM library_files
+             WHERE sha256 IN (?1, upper(?1)) AND missing_at IS NULL AND extracted_to IS NULL AND dest != ?2",
+            params![sha, path], |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        (md5, Some(count))
+    } else {
+        (None, None)
+    };
+    Ok(ExtractedDetails { path, size, width: media.width, height: media.height,
+        duration_ms: media.duration_ms, sha256, md5, matching_files })
+}
+
 /// The files an archive (library id) was extracted into, read from disk.
 pub fn list_extracted(core: &Core, archive_id: i64) -> Result<ExtractedListing> {
     let folder =
@@ -542,6 +580,12 @@ mod tests {
         assert_eq!(l.archives.len(), 1);
         let a = &l.archives[0];
         assert_eq!((a.archive_id, a.members, a.matched), (4, 3, 2));
+        let member = super::extracted_details(&core, 4, "sub/b.png").unwrap();
+        assert_eq!(member.size, 7);
+        assert_eq!(member.matching_files, Some(1));
+        assert_eq!(member.sha256, Some(crate::download::sha256_of(&pack.join("sub/b.png")).unwrap()));
+        let unmatched = super::extracted_details(&core, 4, "extra.png").unwrap();
+        assert_eq!(unmatched.matching_files, Some(0));
         let mut posts: Vec<_> = a
             .posts
             .iter()

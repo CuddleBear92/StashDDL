@@ -656,6 +656,16 @@ pub async fn list_extracted(core: S<'_>, id: i64) -> Result<crate::archives::Ext
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
+#[tauri::command]
+pub async fn extracted_file_details(core: S<'_>, id: i64, rel: String) -> Result<crate::archives::ExtractedDetails> {
+    blocking(core, move |core| crate::archives::extracted_details(core, id, &rel)).await
+}
+
+#[tauri::command]
+pub async fn extracted_video_still(core: S<'_>, id: i64, rel: String, key: Option<String>, frame: Option<String>) -> Result<Option<crate::media::VideoStillStatus>> {
+    blocking(core, move |core| crate::media::extracted_video_still(core, id, &rel, key.as_deref(), frame.as_deref())).await
+}
+
 /// Open the folder an archive was extracted into.
 #[tauri::command]
 pub async fn open_extracted_folder(

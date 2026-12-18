@@ -15,7 +15,7 @@ import { ask } from "../lib/ask";
 import { kindFromName, relayed, remote } from "../lib/media";
 import { holdLoopVideos } from "./LoopVideo";
 import { PdfView, type PdfMode } from "./PdfView";
-import { FileDetailRows, LibraryFileRows, detailsFor, useFileDetails, type BooruFileInfo, type DetailsFile, type PostKey } from "./FileDetails";
+import { ExtractedFileRows, FileDetailRows, LibraryFileRows, detailsFor, useFileDetails, type BooruFileInfo, type DetailsFile, type PostKey } from "./FileDetails";
 import { usePersistent } from "../lib/usePersistent";
 import { inTextField, isKey, isWheel, useShortcuts, wheelBinding } from "../lib/shortcuts";
 
@@ -32,6 +32,7 @@ export interface ViewerItem {
   thumbhash?: string | null;
   /** Set when the file is on disk (download id). */
   localId?: number;
+  extracted?: { archiveId: number; relPath: string };
   dest?: string;
   /** Lower-quality stand-in, e.g. "720p". */
   quality?: string | null;
@@ -320,7 +321,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onTagSearch, onPre
   const itemKey = f?.details
     ? JSON.stringify([index, f.details.post.site, f.details.post.service, f.details.post.creatorId, f.details.post.postId, f.details.file.file.url])
     : f?.booru ? JSON.stringify([index, f.booru.url, f.booru.postId]) : null;
-  const local = f?.localId != null;
+  const local = f?.localId != null || !!f?.extracted;
   const attachVideo = useCallback((v: HTMLVideoElement | null) => {
     if (!v || !src) return;
     video.current = v;
@@ -643,7 +644,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onTagSearch, onPre
           ),
         )}
       </div>
-      {showInfo && (f.details || f.hashes || f.booru) && (
+      {showInfo && (f.extracted || f.details || f.hashes || f.booru) && (
         <ViewerDetails item={f} index={index} count={items.length} onTagSearch={onTagSearch && ((tag) => {
           onTagSearch(tag);
           close();
@@ -724,7 +725,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onTagSearch, onPre
             Delete
           </button>
         )}
-        {(f.details || f.hashes || f.booru) && (
+        {(f.extracted || f.details || f.hashes || f.booru) && (
           <button className={showInfo ? "on" : undefined} onClick={() => setShowInfo(!showInfo)} title="File details: hashes, sizes, dates, paths (I)">
             ⓘ Details
           </button>
@@ -746,10 +747,18 @@ function ViewerDetails({ item: it, index, count, onTagSearch }: {
   const item = it.details;
   const q = useFileDetails(item?.post);
   const d = item ? detailsFor(q.data, item.file) : undefined;
+  const extracted = it.extracted;
+  const member = useQuery({
+    queryKey: ["extractedFileDetails", extracted?.archiveId, extracted?.relPath],
+    queryFn: () => api.extractedFileDetails(extracted!.archiveId, extracted!.relPath),
+    enabled: !!extracted,
+    staleTime: 30_000,
+    retry: false,
+  });
   // The booru tags of this file: by its library file or hashes.
   const libraryId = it.hashes?.libraryId ?? d?.library?.id ?? item?.file.local?.id ?? null;
-  const md5 = it.hashes?.md5 ?? d?.library?.md5 ?? item?.file.sources.map((s) => s.md5).find(Boolean) ?? null;
-  const sha256 = it.hashes?.sha256 ?? d?.library?.sha256 ?? item?.file.sources.map((s) => s.sha256).find(Boolean) ?? null;
+  const md5 = member.data?.md5 ?? it.hashes?.md5 ?? d?.library?.md5 ?? item?.file.sources.map((s) => s.md5).find(Boolean) ?? null;
+  const sha256 = member.data?.sha256 ?? it.hashes?.sha256 ?? d?.library?.sha256 ?? item?.file.sources.map((s) => s.sha256).find(Boolean) ?? null;
   return (
     <aside className="viewer-details" onClick={(e) => e.stopPropagation()}>
       <div className="viewer-details-head">
@@ -760,7 +769,9 @@ function ViewerDetails({ item: it, index, count, onTagSearch }: {
         {it.name}
       </div>
       {q.isError && <div className="err small">{String(q.error)}</div>}
-      {item ? <FileDetailRows f={item.file} d={d} loading={q.isLoading} /> : <LibraryFileRows booru={it.booru} libraryId={libraryId} />}
+      {member.isError && <div className="err small">{String(member.error)}</div>}
+      {extracted ? <ExtractedFileRows name={it.name} kind={it.kind} info={member.data} loading={member.isLoading} />
+        : item ? <FileDetailRows f={item.file} d={d} loading={q.isLoading} /> : <LibraryFileRows booru={it.booru} libraryId={libraryId} />}
       <FileBooruTags libraryId={libraryId} md5={md5} sha256={sha256} onTagSearch={onTagSearch} />
     </aside>
   );
