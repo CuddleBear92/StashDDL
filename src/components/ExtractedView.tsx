@@ -1,15 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import { extractedSrc, extractedThumbSrc, formatBytes, kindFromName } from "../lib/media";
+import { archiveMembers, extractedThumbSrc, formatBytes } from "../lib/media";
 import { FileIcon } from "./FileIcon";
 import { VideoStill } from "./VideoStill";
-import { MediaViewer, type ViewerItem } from "./MediaViewer";
-
-const byPath = (a: { relPath: string }, b: { relPath: string }) =>
-  a.relPath.localeCompare(b.relPath, undefined, { numeric: true, sensitivity: "base" });
-
-const housekeeping = /^(?:thumbs\.db|desktop\.ini|\.ds_store)$/i;
+import { MediaViewer } from "./MediaViewer";
 
 function ExtractedVideoPreview({ src, archiveId, relPath, name }: { src: string; archiveId: number; relPath: string; name: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -32,15 +27,8 @@ function ExtractedVideoPreview({ src, archiveId, relPath, name }: { src: string;
 export function ExtractedView({ archiveId, name, onClose }: { archiveId: number; name: string; onClose: () => void }) {
   const listing = useQuery({ queryKey: ["extracted", archiveId], queryFn: () => api.listExtracted(archiveId) });
   const [viewing, setViewing] = useState<number | null>(null);
-  const files = useMemo(() => (listing.data?.files ?? []).filter(f => !housekeeping.test(f.name)).sort(byPath), [listing.data]);
-  const sep = listing.data?.folder.includes("\\") ? "\\" : "/";
-  const items: ViewerItem[] = files.map((f) => ({
-    src: extractedSrc(archiveId, f.relPath),
-    name: f.relPath,
-    kind: kindFromName(f.name),
-    extracted: { archiveId, relPath: f.relPath },
-    dest: `${listing.data!.folder}${sep}${f.relPath.split("/").join(sep)}`,
-  }));
+  const files = useMemo(() => archiveMembers(archiveId, listing.data), [archiveId, listing.data]);
+  const items = useMemo(() => files.map((f) => f.item), [files]);
   useEffect(() => {
     // Esc or Backspace closes it (before the post page takes Backspace).
     const onKey = (e: KeyboardEvent) => {

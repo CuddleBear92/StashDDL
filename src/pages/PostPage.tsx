@@ -94,7 +94,8 @@ interface FileGroup {
 
 // Encrypted share URLs need the downloader; the viewer can't stream them.
 const needsDownload = (g: FileGroup) => (!g.local || g.local.unreachable) && ["MEGA", "Filen"].includes(externalHost(g.file.url) ?? "");
-const canView = (g: FileGroup) => inViewer(g.file) && !needsDownload(g);
+const extractedFolder = (g: FileGroup) => g.local && !g.local.unreachable && isArchiveName(g.local.name) ? g.local.extractedTo : null;
+const canView = (g: FileGroup) => !!extractedFolder(g) || (inViewer(g.file) && !needsDownload(g));
 
 /** A tile holding two versions of a file: the main one (kept, shown first)
  * and the other (e.g. the one a twin line skips), switched on the tile. */
@@ -529,8 +530,7 @@ export function PostPage() {
   const ordered = [...wanted, ...skippedGroups];
   // Skipped files (even if already on disk): Prev/Next in the viewer pass
   // over them; clicking one still opens it.
-  // Archives and other files the viewer can't show are passed over too
-  // (clicking one opens it with its own app instead).
+  // Unextracted archives and other unsupported files are passed over.
   const items: ViewerItem[] = ordered.map((g) => {
     const it = { ...viewerItem(g), details: { post: { site, service, creatorId, postId }, file: g } };
     return g.version
@@ -545,6 +545,9 @@ export function PostPage() {
   function viewerItem(g: FileGroup): ViewerItem {
     const { file: f, local: l, skipReason } = g;
     const skip = !!skipReason || !canView(g);
+    if (l && extractedFolder(g)) {
+      return { src: localSrc(l.id), name: l.name, kind: "archive", localId: l.id, archiveFolder: l.id, skipped: skip };
+    }
     return l && l.unreachable
       ? { src: f.url, name: f.name, kind: viewKind(f.kind, f.name), thumbhash: f.thumbhash, skipped: skip, inHydrus: true, hydrusOnly: true, unreachable: true }
       : l
@@ -853,7 +856,7 @@ export function PostPage() {
   const tile = (g: FileGroup, i: number) => {
     const f = g.file;
     // An extracted archive: its folder, opened with one click.
-    const folder = g.local && isArchiveName(g.local.name) ? g.local.extractedTo : null;
+    const folder = extractedFolder(g);
     if (folder) {
       const deleted = g.local!.dest === folder;
       return (

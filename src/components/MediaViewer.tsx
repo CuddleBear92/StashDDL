@@ -1,6 +1,6 @@
 import { ShareDrag } from "./ShareDrag";
 import type React from "react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FileBooruTags } from "./BooruTags";
 import { useQuery } from "@tanstack/react-query";
@@ -10,9 +10,10 @@ import { api, BLOCKED_FILE, externalHost, type MediaKind, type SiteId } from "..
 import { FileBlockMenu, type FileBlockMenuState } from "./FileBlockMenu";
 import { SITE_LABELS } from "../lib/site";
 import { Thumb } from "./Thumb";
+import { FolderGlyph } from "./FileIcon";
 import { notify } from "./Toasts";
 import { ask } from "../lib/ask";
-import { kindFromName, relayed, remote } from "../lib/media";
+import { archiveMembers, kindFromName, relayed, remote } from "../lib/media";
 import { holdLoopVideos } from "./LoopVideo";
 import { PdfView, type PdfMode } from "./PdfView";
 import { ExtractedFileRows, FileDetailRows, LibraryFileRows, detailsFor, useFileDetails, type BooruFileInfo, type DetailsFile, type PostKey } from "./FileDetails";
@@ -33,6 +34,8 @@ export interface ViewerItem {
   /** Set when the file is on disk (download id). */
   localId?: number;
   extracted?: { archiveId: number; relPath: string };
+  /** An extracted archive tile in the parent sequence, not a media URL. */
+  archiveFolder?: number;
   dest?: string;
   /** Lower-quality stand-in, e.g. "720p". */
   quality?: string | null;
@@ -128,8 +131,55 @@ async function setFullscreen(on: boolean) {
 
 const NO_ZOOM = { s: 1, x: 0, y: 0 };
 
-/** Full-screen viewer. Downloaded files play from disk; the rest stream from the site. */
-export function MediaViewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked }: Props) {
+/** One viewer with a reversible detour through an extracted folder. */
+export function MediaViewer(props: Props) {
+  const archiveId = props.items[props.index]?.archiveFolder;
+  const [opened, setOpened] = useState<number>();
+  const [memberIndex, setMemberIndex] = useState(0);
+  const entering = archiveId != null && opened === archiveId;
+  const listing = useQuery({
+    queryKey: ["extracted", archiveId],
+    queryFn: () => api.listExtracted(archiveId!),
+    enabled: entering,
+    retry: false,
+    staleTime: 15_000,
+  });
+  const members = useMemo(() => entering
+    ? archiveMembers(archiveId, listing.data).map((f) => f.item).filter((it) =>
+      it.kind === "image" || it.kind === "video" || it.kind === "audio" || it.kind === "pdf")
+    : [], [archiveId, entering, listing.data]);
+  const leave = () => setOpened(undefined);
+  if (members[memberIndex]) {
+    const advance = () => {
+      leave();
+      const after = nearbyIndices(props.items, props.index, 1, 1)[0];
+      if (after != null) props.onIndex(after);
+      else props.onNextPost?.();
+    };
+    return <Viewer items={members} index={memberIndex} onIndex={setMemberIndex}
+      onClose={leave} onArchiveExit={(step) => step === 1 ? advance() : leave()} />;
+  }
+  const archiveNote = entering
+    ? listing.isFetching ? "Reading the extracted folder…"
+      : listing.isError ? "Couldn’t open the folder. Click to try again."
+      : "No viewable files in this folder."
+    : undefined;
+  return <Viewer {...props}
+    onIndex={(i) => { leave(); props.onIndex(i); }}
+    onOpenArchive={archiveId == null ? undefined : () => {
+      setMemberIndex(0);
+      setOpened(archiveId);
+      if (listing.isError) void listing.refetch();
+    }}
+    archiveNote={archiveNote} />;
+}
+
+/** Downloaded files play from disk; the rest stream from the site. */
+function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked, onOpenArchive, onArchiveExit, archiveNote }: Props & {
+  onOpenArchive?: () => void;
+  onArchiveExit?: (step: -1 | 1) => void;
+  archiveNote?: string;
+}) {
   const item = items[index];
   const booruFile = item?.booruFile;
   const fileName = useQuery({
@@ -386,7 +436,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onTagSearch, onPre
   const after = ahead[0] ?? items.length;
   const atStart = before < 0;
   const atEnd = after >= items.length;
-  const prevFile = atStart ? onPrevPost : () => onIndex(before);
+  const prevFile = atStart ? (onArchiveExit ? () => onArchiveExit(-1) : onPrevPost) : () => onIndex(before);
   const galleryKey = JSON.stringify([index, f?.link?.url ?? f?.src]);
   const pendingPage = useRef<object | null>(null);
   const [pageMove, setPageMove] = useState<{ key: string; result: number | "error" | null } | null>(null);
@@ -429,7 +479,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onTagSearch, onPre
   }, [pageMove, galleryKey, gallery, after, items.length, onIndex]);
   useLayoutEffect(() => () => { pendingPage.current = null; }, []);
   const nextFile = pageMove ? undefined : atEnd
-    ? (onNextPost ?? (gallery?.hasMore ? loadMore : undefined))
+    ? (onArchiveExit ? () => onArchiveExit(1) : onNextPost ?? (gallery?.hasMore ? loadMore : undefined))
     : () => onIndex(after);
   // A PDF: next / previous turn its pages first, then move on to the files
   // around it. Coming back to one from the file after it starts at its end.
@@ -456,7 +506,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onTagSearch, onPre
     ...(upcoming ?? []).slice(0, AHEAD - ahead.length),
     ...behind.map((i) => items[i]),
   ].filter((it) => preloadable(it) && it.src !== f?.src);
-  const canDelete = f?.localId != null && !!onDeleted;
+  const canDelete = f?.localId != null && f.archiveFolder == null && !!onDeleted;
   const remove = async () => {
     if (!f || f.localId == null || !onDeleted) return;
     if (!(await ask(`Delete “${f.name}” from disk?\n\nIt won't be downloaded again by post or bulk downloads. You can allow it again from the post page.`)))
@@ -540,7 +590,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onTagSearch, onPre
         onContextMenu={(e) => {
           // Block the file (and delete it, if downloaded) from here.
           const d = f.details;
-          if (!d || f.hydrusOnly) return;
+          if (!d || f.hydrusOnly || f.archiveFolder != null) return;
           e.preventDefault();
           e.stopPropagation();
           const skip = d.file.skipReason;
@@ -563,7 +613,13 @@ export function MediaViewer({ items, index, onIndex, onClose, onTagSearch, onPre
           if (onEmptySpace(e)) close();
         }}
       >
-        {booruFile && !fileName.data ? (
+        {f.archiveFolder != null && onOpenArchive ? (
+          <button className="viewer-archive" onClick={(e) => { e.stopPropagation(); onOpenArchive(); }}>
+            <span className="file-icon file-glyph archive"><FolderGlyph size={60} /><span className="file-ext">EXTRACTED</span></span>
+            <b className="ellipsis">{f.name}</b>
+            <span className="muted small">{archiveNote ?? "View extracted files"}</span>
+          </button>
+        ) : booruFile && !fileName.data ? (
           <div className="viewer-note" role="status">
             {fileName.isFetching ? "Finding the file…" : <>
               Couldn't load the file from this booru.{" "}
@@ -652,7 +708,7 @@ export function MediaViewer({ items, index, onIndex, onClose, onTagSearch, onPre
       )}
       <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
         <button disabled={!prev} onClick={() => prev?.()}>
-          {pdf && pdfPage > 1 ? "‹ Page" : atStart && onPrevPost ? "‹ Newer post" : "‹ Prev"}
+          {pdf && pdfPage > 1 ? "‹ Page" : atStart && onArchiveExit ? "‹ Archive" : atStart && onPrevPost ? "‹ Newer post" : "‹ Prev"}
         </button>
         {pdf && pdfPages > 0 && (
           <>
@@ -708,18 +764,20 @@ export function MediaViewer({ items, index, onIndex, onClose, onTagSearch, onPre
           {f.quality && <span className="badge warn" title="Only a lower-quality version could be downloaded">LQ {f.quality}</span>}
         </span>
         <button disabled={!next} onClick={() => next?.()}>
-          {pdf && pdfPage < pdfPages ? "Page ›" : pageMove ? "Loading…" : atEnd && onNextPost ? "Older post ›" : "Next ›"}
+          {pdf && pdfPage < pdfPages ? "Page ›" : pageMove ? "Loading…" : atEnd && onArchiveExit ? "Continue ›" : atEnd && onNextPost ? "Older post ›" : "Next ›"}
         </button>
         {pageNote?.key === galleryKey && <span className="muted" role="status">{pageNote.text}</span>}
         {actions?.(index)}
-        {f.localId != null && <button onClick={() => api.openLocalFile(f.localId!).catch((e) => notify(String(e), "err"))}>Open</button>}
-        <ShareDrag key={`${f.localId ?? ""}:${f.name}`} items={[{
+        {f.localId != null && f.archiveFolder == null && <button onClick={() => api.openLocalFile(f.localId!).catch((e) => notify(String(e), "err"))}>Open</button>}
+        {f.archiveFolder == null && <ShareDrag key={`${f.localId ?? ""}:${f.name}`} items={[{
           id: f.hydrusOnly || f.unreachable ? null : f.localId,
           size: f.details?.file.local?.size,
           url: f.booru?.fileUrl ?? f.details?.file.file.url ?? (f.localId == null ? f.src : null),
           page: f.booru?.url ?? f.link?.url,
-        }]} />
-        {f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
+        }]} />}
+        {f.archiveFolder != null
+          ? <button onClick={() => api.openExtractedFolder(f.archiveFolder!).catch((err) => notify(String(err), "err"))}>Open folder</button>
+          : f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
         {canDelete && (
           <button className="danger" title="Delete from disk and never download it again (Delete key)" onClick={() => void remove()}>
             Delete
