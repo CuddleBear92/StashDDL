@@ -4872,9 +4872,17 @@ impl Core {
                dest = excluded.dest, name = excluded.name, sha256 = excluded.sha256, size = excluded.size,
                completed_at = excluded.completed_at, quality = excluded.quality, original_url = excluded.original_url,
                revision = excluded.revision, md5 = excluded.md5, uploaded = excluded.uploaded,
+               width = CASE WHEN library_files.dest != excluded.dest THEN NULL ELSE width END,
+               height = CASE WHEN library_files.dest != excluded.dest THEN NULL ELSE height END,
+               duration_ms = CASE WHEN library_files.dest != excluded.dest THEN NULL ELSE duration_ms END,
                missing_at = NULL, checked_at = excluded.completed_at",
             params![download_id, now()],
         )?;
+        if conn.query_row("SELECT preserve_existing FROM downloads WHERE id = ?1", [download_id], |r| r.get::<_, bool>(0))? {
+            // A verified sibling must not trigger automatic cleanup of the
+            // mismatched copy or other potentially related files.
+            return Ok(());
+        }
         let row: Option<(String, String, String, String, String, Option<String>)> = conn
             .query_row(
                 "SELECT site, service, creator_id, post_id, url, quality FROM downloads WHERE id = ?1",

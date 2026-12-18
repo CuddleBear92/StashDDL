@@ -38,6 +38,7 @@ struct Job {
     /// The MD5 the host gave (Gofile), or the one worked out earlier.
     md5: Option<String>,
     attempts: i64,
+    preserve_existing: bool,
     site: String,
     service: String,
     creator_id: String,
@@ -530,7 +531,7 @@ fn claim_next(
         .query_row(
             "UPDATE downloads SET status = 'active', updated_at = ?1, via = ?3
              WHERE id = ?2 AND status = 'queued'
-             RETURNING id, url, dest, sha256, attempts, site, service, creator_id, post_id, name, md5",
+             RETURNING id, url, dest, sha256, attempts, site, service, creator_id, post_id, name, md5, preserve_existing",
             params![now(), id, via_site],
             |r| {
                 Ok(Job {
@@ -545,6 +546,7 @@ fn claim_next(
                     post_id: r.get(8)?,
                     name: r.get(9)?,
                     md5: r.get(10)?,
+                    preserve_existing: r.get(11)?,
                     via: None,
                 })
             },
@@ -865,6 +867,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             } else if (attempts >= MAX_ATTEMPTS && !outage
                 || permanent
                 || attempts >= MAX_OUTAGE_ATTEMPTS)
+                && !job.preserve_existing
                 && switch_to_fallback(core, &mut conn, job, &e)?
             {
                 // The original can't be had: a lower-quality version is queued instead.
@@ -1405,7 +1408,11 @@ fn known_copy(core: &Core, job: &Job) -> Option<String> {
         .ok()?
         .filter_map(|r| r.ok())
         .collect();
-    found.into_iter().find(|d| Path::new(d).is_file())
+    drop(st);
+    drop(conn);
+    found.into_iter().find(|d| {
+        verify_existing(Path::new(d), sha.as_deref(), md5.as_deref())
+    })
 }
 
 /// A file that gets less than `SLOW_BYTES` in `SLOW_WINDOW` (a server that
@@ -1495,17 +1502,40 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
     if let Some(dir) = job.dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
-    if tokio::fs::metadata(&job.dest)
-        .await
-        .is_ok_and(|m| m.len() > 0)
-        && !network.run(other_sites_copy(core, job)).await?
-    {
-        return Ok(()); // already there
+    if tokio::fs::metadata(&job.dest).await.is_ok_and(|m| m.len() > 0) {
+        let sha = job.sha256.clone();
+        let md5 = job.md5.clone();
+        if sha.is_some() || md5.is_some() {
+            let dest = job.dest.clone();
+            let checked = tokio::task::spawn_blocking(move || {
+                verify_existing(&dest, sha.as_deref(), md5.as_deref())
+            }).await.map_err(|e| Error::other(e.to_string()))?;
+            if checked {
+                return Ok(());
+            }
+            // Not our verified file. Leave its bytes and any library
+            // references untouched, and download the original beside it.
+            let conn = core.db.conn()?;
+            let dest = verified_sibling(&conn, &job.dest)?;
+            let n = conn.execute(
+                "UPDATE downloads SET dest = ?2, done_bytes = 0, preserve_existing = 1 WHERE id = ?1 AND status = 'active'",
+                params![job.id, dest.to_string_lossy()],
+            )?;
+            if n == 0 { return Err(Error::other("Download is no longer active")); }
+            job.dest = dest;
+            job.preserve_existing = true;
+        } else if !network.run(other_sites_copy(core, job)).await? {
+            return Ok(()); // no advertised checksum; legacy path
+        }
     }
-    // The library has this file already (by the hash the site or booru
-    // gave, or the one in its path): link it instead of fetching it again.
-    if let Some(existing) = known_copy(core, job) {
-        return Err(Error::Duplicate(existing));
+    // A database hash is a candidate, not proof of the bytes on disk.
+    if !job.preserve_existing && (job.sha256.is_some() || job.md5.is_some() || sha_in_path(&job.url).is_some()) {
+        let (owner, candidate) = (Arc::clone(core), job.clone());
+        if let Some(existing) = tokio::task::spawn_blocking(move || known_copy(&owner, &candidate))
+            .await.map_err(|e| Error::other(e.to_string()))?
+        {
+            return Err(Error::Duplicate(existing));
+        }
     }
     // The user blocked this file (by its hash, anywhere).
     if let Some(sha) = job.sha256.clone().or_else(|| sha_in_path(&job.url)) {
@@ -1519,7 +1549,8 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         }
     }
     // Hydrus has it already (or the user deleted it there): nothing to fetch.
-    if let Some(e) = network.run(crate::hydrus_push::precheck(
+    if !job.preserve_existing {
+        if let Some(e) = network.run(crate::hydrus_push::precheck(
         core,
         &job.site,
         &job.service,
@@ -1530,8 +1561,9 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         Some(&job.url),
     ))
     .await?
-    {
-        return Err(e);
+        {
+            return Err(e);
+        }
     }
     // rule34.us and rule34.xyz: the post page gives the file (rule34.us
     // lists leave its type out) and the tags (rule34.xyz lists leave them
@@ -2175,23 +2207,70 @@ pub(crate) fn hashes_of(path: &Path) -> std::io::Result<(String, String)> {
     Ok(h.finish())
 }
 
+/// Check actual bytes before reusing a file with an advertised checksum.
+pub(crate) fn verify_existing(path: &Path, sha: Option<&str>, md5: Option<&str>) -> bool {
+    if sha.is_none() && md5.is_none() {
+        return true;
+    }
+    hashes_of(path).is_ok_and(|(actual_sha, actual_md5)| {
+        sha.is_none_or(|h| h.eq_ignore_ascii_case(&actual_sha))
+            && md5.is_none_or(|h| h.eq_ignore_ascii_case(&actual_md5))
+    })
+}
+
+fn verified_sibling(conn: &crate::db::Conn, path: &Path) -> Result<PathBuf> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut taken = conn.prepare_cached(
+        "SELECT 1 FROM downloads WHERE dest = ?1 COLLATE NOCASE
+         UNION ALL SELECT 1 FROM library_files WHERE dest = ?1 COLLATE NOCASE LIMIT 1",
+    )?;
+    for n in 1..=100 {
+        let label = if n == 1 { "verified".to_string() } else { format!("verified {n}") };
+        let sibling = path.with_file_name(format!("{stem} [{label}]{ext}"));
+        match std::fs::symlink_metadata(&sibling) {
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        if !taken.exists([sibling.to_string_lossy()])? {
+            return Ok(sibling);
+        }
+    }
+    Err(Error::other("No free filename for the verified copy"))
+}
+
+async fn promote_verified(part: &Path, dest: &Path, preserve_existing: bool) -> Result<()> {
+    if !preserve_existing {
+        return Ok(tokio::fs::rename(part, dest).await?);
+    }
+    let (part, dest) = (part.to_path_buf(), dest.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        tempfile::TempPath::try_from_path(part)?.persist_noclobber(dest).map_err(|e| e.error)
+    }).await.map_err(|e| Error::other(e.to_string()))??;
+    Ok(())
+}
+
 /// An external file is complete: keep its hash (hosts don't give one), and
 /// drop it if the post already has the same file from another host.
 async fn finish_external(core: &Core, job: &Job, part: &Path) -> Result<()> {
-    tokio::fs::rename(part, &job.dest).await?;
-    let dest = job.dest.clone();
-    let (sha, md5) = tokio::task::spawn_blocking(move || hashes_of(&dest))
+    let staged = part.to_path_buf();
+    let (sha, md5) = tokio::task::spawn_blocking(move || hashes_of(&staged))
         .await
         .map_err(|e| Error::other(e.to_string()))??;
     // The host told us the file's hash: the download must match it.
     if let Err(e) = check_hashes(job, &sha, &md5) {
-        let _ = tokio::fs::remove_file(&job.dest).await;
+        let _ = tokio::fs::remove_file(part).await;
         return Err(e);
     }
+    promote_verified(part, &job.dest, job.preserve_existing).await?;
     core.db.conn()?.execute(
         "UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
         params![job.id, sha, md5],
     )?;
+    if job.preserve_existing {
+        return Ok(());
+    }
     let size = std::fs::metadata(&job.dest).map(|m| m.len() as i64)?;
     let dest = job.dest.to_string_lossy().into_owned();
     for other in core.same_size_in_post(
@@ -2264,6 +2343,14 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
     if crate::boorus::is_booru_post(&job.post_id) {
         return finalize_booru(core, job, part, &sha, &md5).await;
     }
+    if job.preserve_existing {
+        promote_verified(part, &job.dest, true).await?;
+        core.db.conn()?.execute(
+            "UPDATE downloads SET md5 = ?2, sha256 = ?3 WHERE id = ?1",
+            params![job.id, md5, sha],
+        )?;
+        return Ok(());
+    }
     // Another site's copy is in its place: the larger one stays.
     if let Ok(old) = tokio::fs::metadata(&job.dest).await {
         if old.len() > 0 {
@@ -2327,9 +2414,17 @@ async fn finalize_booru(core: &Core, job: &Job, part: &Path, sha: &str, md5: &st
             |r| r.get(0),
         )
         .optional()?;
-    if let Some(existing) = have.filter(|d| Path::new(d).is_file()) {
-        let _ = tokio::fs::remove_file(part).await;
-        return Err(Error::Duplicate(existing));
+    if let Some(existing) = have {
+        let (path, expected) = (PathBuf::from(&existing), sha.to_owned());
+        if tokio::task::spawn_blocking(move || verify_existing(&path, Some(&expected), None))
+            .await.map_err(|e| Error::other(e.to_string()))?
+        {
+            // Keep the computed hashes when returning through record_duplicate.
+            core.db.conn()?.execute("UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
+                params![job.id, sha, md5])?;
+            let _ = tokio::fs::remove_file(part).await;
+            return Err(Error::Duplicate(existing));
+        }
     }
     let root = crate::storage::absolute_root(&core.dirs, &core.settings().download_root)
         .to_string_lossy()
@@ -2339,16 +2434,26 @@ async fn finalize_booru(core: &Core, job: &Job, part: &Path, sha: &str, md5: &st
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_else(|| "bin".into());
-    let dest = crate::boorus::booru_file_path(&root, sha, &ext);
-    let dest_s = dest.to_string_lossy().into_owned();
-    if dest.is_file() {
-        let _ = tokio::fs::remove_file(part).await;
-        return Err(Error::Duplicate(dest_s));
+    let mut dest = crate::boorus::booru_file_path(&root, sha, &ext);
+    let occupied = std::fs::symlink_metadata(&dest).is_ok();
+    if occupied {
+        let (path, expected) = (dest.clone(), sha.to_owned());
+        if tokio::task::spawn_blocking(move || verify_existing(&path, Some(&expected), None))
+            .await.map_err(|e| Error::other(e.to_string()))?
+        {
+            core.db.conn()?.execute("UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
+                params![job.id, sha, md5])?;
+            let _ = tokio::fs::remove_file(part).await;
+            return Err(Error::Duplicate(dest.to_string_lossy().into_owned()));
+        }
+        let conn = core.db.conn()?;
+        dest = verified_sibling(&conn, &dest)?;
     }
+    let dest_s = dest.to_string_lossy().into_owned();
     if let Some(dir) = dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
-    tokio::fs::rename(part, &dest).await?;
+    promote_verified(part, &dest, occupied || job.preserve_existing).await?;
     let conn = core.db.conn()?;
     // An old finished entry for a file that's since gone holds the name.
     conn.execute(

@@ -288,6 +288,7 @@ impl Db {
             // v14: version rules' tiers (markers downloaded together).
             add_column_if_missing(&conn, "version_rules", "joined")?;
         }
+        add_typed_column_if_missing(&conn, "downloads", "preserve_existing", "INTEGER NOT NULL DEFAULT 0")?;
         // Version rules that look in descriptions too.
         add_typed_column_if_missing(&conn, "version_rules", "in_text", "INTEGER NOT NULL DEFAULT 0")?;
         if version < 15 {
