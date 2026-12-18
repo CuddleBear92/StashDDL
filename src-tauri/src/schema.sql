@@ -202,9 +202,27 @@ CREATE TABLE IF NOT EXISTS archive_files (
     rel_path   TEXT NOT NULL,
     size       INTEGER NOT NULL,
     sha256     TEXT NOT NULL,
+    mtime_ns   INTEGER,
     PRIMARY KEY (archive_id, rel_path)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS archive_files_sha ON archive_files (sha256);
+
+CREATE TRIGGER IF NOT EXISTS archive_thumb_gc_member_delete
+AFTER DELETE ON archive_files
+WHEN length(OLD.sha256) = 64
+BEGIN
+    INSERT INTO library_thumb_gc (sha256, retry_at) VALUES (lower(OLD.sha256), unixepoch() + 300)
+    ON CONFLICT(sha256) DO UPDATE SET retry_at = excluded.retry_at;
+END;
+
+CREATE TRIGGER IF NOT EXISTS archive_thumb_gc_archive_delete
+AFTER DELETE ON library_files
+BEGIN
+    INSERT INTO library_thumb_gc (sha256, retry_at)
+    SELECT DISTINCT lower(sha256), unixepoch() + 300 FROM archive_files
+    WHERE archive_id = OLD.id AND length(sha256) = 64
+    ON CONFLICT(sha256) DO UPDATE SET retry_at = excluded.retry_at;
+END;
 
 -- The password that opened an extracted archive (a library file), kept
 -- whatever its source (the post text, the site, typed in) so it isn't lost

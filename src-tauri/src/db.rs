@@ -53,7 +53,7 @@ impl Drop for Conn {
 const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -401,6 +401,9 @@ impl Db {
                       AND f.md5 IS NOT NULL AND b.md5 != f.md5
                  );"
             )?;
+        }
+        if version < 22 {
+            add_typed_column_if_missing(&conn, "archive_files", "mtime_ns", "INTEGER")?;
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;

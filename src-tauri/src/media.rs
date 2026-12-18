@@ -301,7 +301,7 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
                 });
                 match (id, rel) {
                     (Some(id), Some(rel)) => match extracted_file(&core, id, &rel) {
-                        Some(path) if route == "xt" => extracted_thumb(&core, id, path).await,
+                        Some(path) if route == "xt" => extracted_thumb(&core, id, rel, path).await,
                         path => path,
                     },
                     _ => None,
@@ -796,29 +796,76 @@ fn extracted_thumb_path(core: &Core, id: i64, path: &str, meta: &std::fs::Metada
     Some(core.dirs.thumbs.join(format!("extracted-{key}.webp")))
 }
 
+// Archive members and loose library files share a preview only when the member
+// still matches its indexed bytes. Old indexes did not record an mtime, so
+// verify those once on demand before publishing to the shared cache.
+fn extracted_index_hash(core: &Core, id: i64, rel: &str, path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    let stamp = crate::archives::member_mtime(meta)?;
+    let size = i64::try_from(meta.len()).ok()?;
+    let conn = core.db.conn().ok()?;
+    let (sha, indexed_stamp): (String, Option<i64>) = conn.query_row(
+        "SELECT sha256, mtime_ns FROM archive_files WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3",
+        rusqlite::params![id, rel, size],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).ok()?;
+    drop(conn);
+    if let Some(indexed_stamp) = indexed_stamp {
+        return (indexed_stamp == stamp).then_some(sha);
+    }
+    if !crate::download::sha256_of(path).ok()?.eq_ignore_ascii_case(&sha) {
+        return None;
+    }
+    let after = std::fs::metadata(path).ok()?;
+    if after.len() != meta.len() || crate::archives::member_mtime(&after) != Some(stamp) {
+        return None;
+    }
+    core.db.conn().ok()?.execute(
+        "UPDATE archive_files SET mtime_ns = ?4
+         WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3 AND sha256 = ?5 AND mtime_ns IS NULL",
+        rusqlite::params![id, rel, size, stamp, sha],
+    ).ok()?;
+    Some(sha)
+}
+
+fn extracted_thumb_paths(core: &Core, id: i64, rel: &str, path: &str, meta: &std::fs::Metadata) -> Option<(PathBuf, PathBuf)> {
+    let legacy = extracted_thumb_path(core, id, path, meta)?;
+    let out = extracted_index_hash(core, id, rel, Path::new(path), meta)
+        .and_then(|sha| sharded_thumbnail(&library_thumbs_dir(core), &sha))
+        .unwrap_or_else(|| legacy.clone());
+    Some((out, legacy))
+}
+
 pub fn extracted_video_still(core: &Core, id: i64, rel: &str, key: Option<&str>, frame: Option<&str>) -> crate::error::Result<Option<VideoStillStatus>> {
     let Some(path) = extracted_file(core, id, rel) else { return Ok(None) };
     if !mime_for(Path::new(&path)).starts_with("video/") { return Ok(None); }
     let meta = std::fs::metadata(&path)?;
-    let Some(out) = extracted_thumb_path(core, id, &path, &meta) else { return Ok(None) };
-    let name = out.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+    let Some((out, legacy)) = extracted_thumb_paths(core, id, rel, &path, &meta) else { return Ok(None) };
+    let name = format!("{}:{}", out.file_name().and_then(|s| s.to_str()).unwrap_or_default(),
+        legacy.file_name().and_then(|s| s.to_str()).unwrap_or_default());
+    if !out.is_file() { reuse_flat_webp(&legacy, &out); }
     let ready = save_video_frame(&out, &name, key, frame)?;
     Ok(Some(VideoStillStatus { key: name, ready }))
 }
 
-async fn extracted_thumb(core: &Core, id: i64, path: String) -> Option<String> {
+async fn extracted_thumb(core: &Arc<Core>, id: i64, rel: String, path: String) -> Option<String> {
     let source = Path::new(&path);
     let mime = mime_for(source);
     let meta = std::fs::metadata(source).ok()?;
-    if mime.starts_with("video/") {
-        let out = extracted_thumb_path(core, id, &path, &meta)?;
-        return out.is_file().then(|| out.to_string_lossy().into_owned());
-    }
-    if !mime.starts_with("image/") { return None; }
-    let Some(gif) = small_picture_kind(source, meta.len(), core.settings().small_thumb_over_mb) else { return Some(path) };
-    let fallback = (!gif).then(|| path.clone());
-    let Some(out) = extracted_thumb_path(core, id, &path, &meta) else { return fallback };
-    render_small_thumb(path, out, None, gif, fallback).await
+    let video = mime.starts_with("video/");
+    if !video && !mime.starts_with("image/") { return None; }
+    let gif = if video { false } else {
+        let Some(gif) = small_picture_kind(source, meta.len(), core.settings().small_thumb_over_mb) else { return Some(path) };
+        gif
+    };
+    let fallback = (!video && !gif).then(|| path.clone());
+    let paths = {
+        let Ok(_turn) = SHRINKING.acquire().await else { return fallback };
+        let (core, path) = (core.clone(), path.clone());
+        tokio::task::spawn_blocking(move || extracted_thumb_paths(&core, id, &rel, &path, &meta)).await.ok().flatten()
+    };
+    let Some((out, legacy)) = paths else { return fallback };
+    if video { return out.is_file().then(|| out.to_string_lossy().into_owned()); }
+    render_small_thumb(path, out, Some(legacy), gif, fallback).await
 }
 
 /// Validate capture dimensions even when the browser already encoded WebP.
@@ -1080,7 +1127,11 @@ pub(crate) fn prune_sharded_thumbs(core: &Core) -> crate::error::Result<usize> {
             continue;
         };
         let shared = tx.prepare_cached(
-            "SELECT 1 FROM library_files WHERE sha256 IN (?1, upper(?1)) LIMIT 1",
+            "SELECT 1 FROM library_files WHERE sha256 IN (?1, upper(?1))
+             UNION ALL
+             SELECT 1 FROM archive_files af JOIN library_files a ON a.id = af.archive_id
+             WHERE af.sha256 IN (?1, upper(?1)) AND a.extracted_to IS NOT NULL
+             LIMIT 1",
         )?.exists([&hash])?;
         let mut retain = false;
         if !shared {
@@ -1210,6 +1261,37 @@ mod video_still_tests {
         assert_eq!(resp.headers()["content-type"], "image/webp");
         assert_eq!(resp.bytes().await.unwrap().as_ref(), std::fs::read(&webp).unwrap());
         assert_eq!(std::fs::read(&source).unwrap(), b"original synthetic video bytes");
+
+        // An old archive index can reuse this exact preview without recapturing it.
+        let folder = tmp.join("extracted");
+        std::fs::create_dir(&folder).unwrap();
+        let member = folder.join("copy.mp4");
+        std::fs::copy(&source, &member).unwrap();
+        let conn = core.db.conn().unwrap();
+        conn.execute(
+            "INSERT INTO library_files (id,site,service,creator_id,post_id,url,dest,name,completed_at,extracted_to)
+             VALUES (8,'cumst','onlyfans','test','test','https://example.invalid/archive',?1,'archive.zip',1,?1)",
+            [folder.to_str().unwrap()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO archive_files(archive_id, rel_path, size, sha256) VALUES(8,'copy.mp4',?1,?2)",
+            rusqlite::params![std::fs::metadata(&member).unwrap().len() as i64, hash],
+        ).unwrap();
+        drop(conn);
+        let extracted = super::extracted_video_still(&core, 8, "copy.mp4", None, None).unwrap().unwrap();
+        assert!(extracted.ready);
+        let r = client.get(format!("{}/xt/8/copy.mp4", bases[0])).send().await.unwrap();
+        assert_eq!(r.bytes().await.unwrap().as_ref(), std::fs::read(&webp).unwrap());
+
+        // A same-size replacement may not publish under the old archive hash.
+        std::fs::write(&member, vec![b'x'; std::fs::metadata(&source).unwrap().len() as usize]).unwrap();
+        std::fs::File::options().write(true).open(&member).unwrap().set_times(
+            std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)),
+        ).unwrap();
+        let changed = super::extracted_video_still(&core, 8, "copy.mp4", Some(&extracted.key), Some(&encoded)).unwrap().unwrap();
+        assert_ne!(changed.key, extracted.key);
+        assert!(!changed.ready);
+
         std::fs::write(&source, b"new version").unwrap();
         core.db.conn().unwrap().execute("UPDATE library_files SET sha256=?1 WHERE id=7", [crate::download::sha256_of(&source).unwrap()]).unwrap();
         let replaced = super::library_video_still(&core, 7, Some(&before.key), Some(&encoded)).unwrap().unwrap();

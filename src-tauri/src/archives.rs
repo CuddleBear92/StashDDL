@@ -163,9 +163,9 @@ fn index_members(
     // name, fall back to hashing the final files instead of guessing.
     let rows = matched_member_rows(&files, member_hashes).unwrap_or_else(|| {
         files.into_iter().filter_map(|(rel, path)| {
-            let size = std::fs::metadata(&path).ok()?.len();
-            if size == 0 { return None; }
-            Some((rel, size as i64, crate::download::sha256_of(&path).ok()?))
+            let meta = std::fs::metadata(&path).ok()?;
+            if meta.len() == 0 { return None; }
+            Some((rel, meta.len() as i64, crate::download::sha256_of(&path).ok()?, member_mtime(&meta)))
         }).collect()
     });
     let mut conn = core.db.conn()?;
@@ -176,10 +176,11 @@ fn index_members(
     )?;
     {
         let mut st = tx.prepare(
-            "INSERT OR REPLACE INTO archive_files (archive_id, rel_path, size, sha256) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO archive_files (archive_id, rel_path, size, sha256, mtime_ns)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
-        for (rel, size, sha) in &rows {
-            st.execute(params![archive_id, rel, size, sha])?;
+        for (rel, size, sha, mtime) in &rows {
+            st.execute(params![archive_id, rel, size, sha, mtime])?;
         }
     }
     tx.commit()?;
@@ -188,16 +189,22 @@ fn index_members(
     Ok(rows.len())
 }
 
+pub(crate) fn member_mtime(meta: &std::fs::Metadata) -> Option<i64> {
+    i64::try_from(meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos()).ok()
+}
+
 fn matched_member_rows(
     files: &[(String, std::path::PathBuf)],
     member_hashes: Option<crate::extract::MemberHashes>,
-) -> Option<Vec<(String, i64, String)>> {
+) -> Option<Vec<(String, i64, String, Option<i64>)>> {
     let mut hashes = member_hashes?;
     if files.len() != hashes.len() { return None; }
     let mut rows = Vec::with_capacity(files.len());
-    for (rel, _) in files {
+    for (rel, path) in files {
         let (size, sha) = hashes.remove(rel)?;
-        if size > 0 { rows.push((rel.clone(), size as i64, sha)); }
+        let meta = std::fs::metadata(path).ok()?;
+        if size != meta.len() { return None; }
+        if size > 0 { rows.push((rel.clone(), size as i64, sha, member_mtime(&meta))); }
     }
     Some(rows)
 }
