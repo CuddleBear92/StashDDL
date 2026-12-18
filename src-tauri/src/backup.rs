@@ -97,18 +97,41 @@ impl<R: Read, F: FnMut(u64)> Read for Counting<R, F> {
     }
 }
 
+/// User-facing copies omit saved passwords; local optimizer recovery keeps them.
+#[derive(Clone, Copy)]
+pub(crate) enum SavedPasswords {
+    Omit,
+    Keep,
+}
+
+impl SavedPasswords {
+    /// Only call on a detached copy. Secure delete overwrites the removed records,
+    /// not merely the index that locates them.
+    pub(crate) fn apply(self, conn: &rusqlite::Connection) -> Result<()> {
+        if matches!(self, Self::Omit) {
+            // These copies are discarded on error, so don't put old records in a journal.
+            conn.execute_batch(
+                "PRAGMA journal_mode=OFF; PRAGMA secure_delete=ON;
+                 DELETE FROM saved_logins; PRAGMA journal_mode=DELETE;",
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// Back up the database as it is now, for `version` (the running app's).
 /// `progress` gets 0–100; `threads` limits the cores used for packing.
 /// Keeps the newest `keep` backups.
-pub fn create(
+pub(crate) fn create(
     db: &Db,
     data: &Path,
     version: &str,
     keep: usize,
     threads: u32,
+    passwords: SavedPasswords,
     progress: impl FnMut(u8),
 ) -> Result<PathBuf> {
-    create_with_skip(db, data, version, keep, threads, progress, None)
+    create_with_skip(db, data, version, keep, threads, passwords, progress, None)
 }
 
 fn skipping(skip: Option<&AtomicBool>) -> bool {
@@ -121,6 +144,7 @@ pub(crate) fn create_with_skip(
     version: &str,
     keep: usize,
     threads: u32,
+    passwords: SavedPasswords,
     mut progress: impl FnMut(u8),
     skip: Option<Arc<AtomicBool>>,
 ) -> Result<PathBuf> {
@@ -200,6 +224,12 @@ pub(crate) fn create_with_skip(
     let packed = (|| -> Result<()> {
         if skipping(skip.as_deref()) {
             return Err(Error::other("database backup skipped"));
+        }
+        if matches!(passwords, SavedPasswords::Omit) {
+            let conn = rusqlite::Connection::open_with_flags(
+                &snapshot, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            )?;
+            passwords.apply(&conn)?;
         }
         use sevenz_rust2::encoder_options::Lzma2Options;
         use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration};
@@ -385,6 +415,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn public_backup_and_export_omit_passwords_but_optimizer_copies_keep_them() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path();
+        let live = data.join(crate::storage::DB_FILE);
+        let db = Db::open(&live).unwrap();
+        db.set_setting("probe", "kept").unwrap();
+        const PASSWORD: &str = "disposable-password-42";
+        db.conn().unwrap().execute(
+            "INSERT INTO saved_logins (kind, target, username, password, saved_at)
+             VALUES ('site', 'test', 'user', ?1, 1)",
+            [PASSWORD],
+        ).unwrap();
+        let stored = |path: &Path| {
+            let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let values = conn.query_row("SELECT count(*) FROM saved_logins", [], |r| r.get::<_, i64>(0)).unwrap();
+            let probe = conn.query_row("SELECT value FROM settings WHERE key='probe'", [], |r| r.get::<_, String>(0)).unwrap();
+            let bytes = std::fs::read(path).unwrap();
+            let plaintext = bytes.windows(PASSWORD.len()).any(|bytes| bytes == PASSWORD.as_bytes());
+            assert_eq!(probe, "kept");
+            (values, plaintext)
+        };
+        for (keep, policy) in [(false, SavedPasswords::Omit), (true, SavedPasswords::Keep)] {
+            let archive = create(&db, data, "0.2.1", 4, 1, policy, |_| {}).unwrap();
+            let extracted = tempfile::tempdir().unwrap();
+            sevenz_rust2::decompress_file(&archive, extracted.path()).unwrap();
+            assert_eq!(stored(&extracted.path().join(ENTRY)), (i64::from(keep), keep));
+            for legacy in [false, true] {
+                let export = data.join(format!("copy-{keep}-{legacy}.db"));
+                crate::booru_url_store::export_copy(&db, &export, legacy, policy).unwrap();
+                assert_eq!(stored(&export), (i64::from(keep), keep));
+            }
+        }
+        let conn = db.conn().unwrap();
+        assert_eq!(conn.query_row("SELECT password FROM saved_logins", [], |r| r.get::<_, String>(0)).unwrap(), PASSWORD);
+    }
+
+    #[test]
     fn skipping_update_backup_cleans_its_files_and_leaves_next_backup_enabled() {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().to_path_buf();
@@ -394,10 +461,10 @@ mod tests {
             "CREATE TABLE sample (data BLOB);
              INSERT INTO sample VALUES (randomblob(1048576));",
         ).unwrap();
-        let old = create(&db, &data, "0.2.1", 2, 1, |_| {}).unwrap();
+        let old = create(&db, &data, "0.2.1", 2, 1, SavedPasswords::Keep, |_| {}).unwrap();
         for threshold in [0, 41] {
             let skip = Arc::new(AtomicBool::new(false));
-            let result = create_with_skip(&db, &data, "0.2.2", 2, 1, |progress| {
+            let result = create_with_skip(&db, &data, "0.2.2", 2, 1, SavedPasswords::Omit, |progress| {
                 if progress >= threshold {
                     skip.store(true, Ordering::SeqCst);
                 }
@@ -408,7 +475,7 @@ mod tests {
             assert!(old.is_file());
             assert_eq!(db.get_setting("probe").unwrap().as_deref(), Some("unchanged"));
         }
-        assert!(create(&db, &data, "0.2.2", 2, 1, |_| {}).unwrap().is_file());
+        assert!(create(&db, &data, "0.2.2", 2, 1, SavedPasswords::Omit, |_| {}).unwrap().is_file());
         assert_eq!(list(&data).len(), 2);
     }
 
@@ -433,11 +500,11 @@ mod tests {
     fn backup_labels_snapshot_layout_and_leaves_old_archives_unknown() {
         let data = tempfile::tempdir().unwrap();
         let db = Db::open(&data.path().join(crate::storage::DB_FILE)).unwrap();
-        let original = create(&db, data.path(), "0.2.1", 4, 1, |_| {}).unwrap();
+        let original = create(&db, data.path(), "0.2.1", 4, 1, SavedPasswords::Keep, |_| {}).unwrap();
         let compact = data.path().join("compact.db");
-        crate::booru_url_store::export_copy(&db, &compact, false).unwrap();
+        crate::booru_url_store::export_copy(&db, &compact, false, SavedPasswords::Keep).unwrap();
         let compact = Db::open(&compact).unwrap();
-        let packed = create(&compact, data.path(), "0.2.1", 4, 1, |_| {}).unwrap();
+        let packed = create(&compact, data.path(), "0.2.1", 4, 1, SavedPasswords::Keep, |_| {}).unwrap();
         std::fs::write(dir(data.path()).join("stashddl-v0.2.1-old.7z"), "").unwrap();
         let listed = list(data.path());
         let layout = |path: &Path| listed.iter()
@@ -455,13 +522,13 @@ mod tests {
         let db = Db::open(&data.join(crate::storage::DB_FILE)).unwrap();
         db.set_setting("probe", "one").unwrap();
         let mut seen = Vec::new();
-        let first = create(&db, &data, "0.2.1", 2, 2, |p| seen.push(p)).unwrap();
+        let first = create(&db, &data, "0.2.1", 2, 2, SavedPasswords::Keep, |p| seen.push(p)).unwrap();
         assert_eq!(seen.last(), Some(&100));
         assert!(first.file_name().unwrap().to_string_lossy().starts_with("stashddl-v0.2.1-"));
         // Rotation keeps the newest two.
         for v in ["0.2.2", "0.2.3"] {
             std::thread::sleep(std::time::Duration::from_millis(20));
-            let p = create(&db, &data, v, 2, 2, |_| {}).unwrap();
+            let p = create(&db, &data, v, 2, 2, SavedPasswords::Keep, |_| {}).unwrap();
             // Distinct times for the sort.
             let t = std::time::SystemTime::now() + std::time::Duration::from_secs(v.len() as u64 + v.as_bytes()[4] as u64);
             std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();

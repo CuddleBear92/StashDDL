@@ -1287,7 +1287,7 @@ pub async fn get_accounts(core: S<'_>) -> Result<Vec<AccountInfo>> {
 #[tauri::command]
 pub async fn login(core: S<'_>, site_id: String, username: String, password: String, remember: Option<bool>) -> Result<()> {
     core.login(site(&site_id)?, &username, &password).await?;
-    crate::logins::after_login(core.inner(), crate::logins::SITE, &site_id, &username, &password, remember.unwrap_or(true))
+    crate::logins::after_login(core.inner(), crate::logins::SITE, &site_id, &username, &password, remember)
 }
 
 /// A remembered login (user name and password) for a login form.
@@ -1317,7 +1317,7 @@ pub async fn host_login(
 ) -> Result<()> {
     core.host_login(&host, &username, &password, code.as_deref())
         .await?;
-    crate::logins::after_login(core.inner(), crate::logins::HOST, &host, &username, &password, remember.unwrap_or(true))
+    crate::logins::after_login(core.inner(), crate::logins::HOST, &host, &username, &password, remember)
 }
 
 #[tauri::command]
@@ -1555,7 +1555,7 @@ pub async fn export_database_copy(core: S<'_>, path: String, legacy: bool) -> Re
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _work = core.update_gate.begin_work().ok_or_else(|| crate::error::Error::other("an update is waiting"))?;
-        crate::booru_url_store::export_copy(&core.db, std::path::Path::new(&path), legacy)
+        crate::booru_url_store::export_copy(&core.db, std::path::Path::new(&path), legacy, crate::backup::SavedPasswords::Omit)
     }).await.map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
@@ -2588,7 +2588,7 @@ pub async fn booru_lookup_post(
 #[tauri::command]
 pub async fn booru_login(core: S<'_>, booru: String, user: String, pass: String, remember: Option<bool>) -> Result<String> {
     let session = crate::boorus::booru_login(&core.http, booru_key(&booru)?, &user, &pass).await?;
-    crate::logins::after_login(core.inner(), crate::logins::BOORU, &booru, &user, &pass, remember.unwrap_or(true))?;
+    crate::logins::after_login(core.inner(), crate::logins::BOORU, &booru, &user, &pass, remember)?;
     Ok(session)
 }
 

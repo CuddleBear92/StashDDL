@@ -433,6 +433,7 @@ async fn backup_before(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
             &version,
             keep,
             threads,
+            crate::backup::SavedPasswords::Omit,
             |p| emit_backup_state(&app2, attempt, p),
             Some(skip_worker),
         )
@@ -463,7 +464,7 @@ pub async fn backup_now(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<crate::
     let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
     let (db, data, app2) = (core.db.clone(), core.dirs.data.clone(), app.clone());
     let path = tokio::task::spawn_blocking(move || {
-        crate::backup::create(&db, &data, &version, keep, cores, |p| {
+        crate::backup::create(&db, &data, &version, keep, cores, crate::backup::SavedPasswords::Omit, |p| {
             let _ = app2.emit("backup-progress", p);
         })
     })

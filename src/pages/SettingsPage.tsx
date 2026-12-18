@@ -1014,6 +1014,7 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
   return (
     <section className="card">
       <h2>Database backups</h2>
+      <p className="muted small">New update backups, manual backups, and exported database copies omit remembered sign-in passwords. You may need to sign in again after restoring. Copies can still contain active sessions, API keys, and other private settings.</p>
       <OptimizeDatabaseButton />
       <label className="check">
         <input type="checkbox" checked={s.updateBackups} onChange={(e) => set("updateBackups", e.target.checked)} />

@@ -4,11 +4,11 @@ import { api, type LoginKind } from "../lib/api";
 import { notify } from "./Toasts";
 
 /** The remembered login for a form: fills the user name and password once
- *  it's read, and the "Remember password" box (on by default). */
+ *  it's read. The "Remember password" box is opt-in for new logins. */
 export function useSavedLogin(kind: LoginKind, target: string, setUser: (v: string) => void, setPass: (v: string) => void) {
   const qc = useQueryClient();
   const saved = useQuery({ queryKey: ["savedLogin", kind, target], queryFn: () => api.savedLogin(kind, target), staleTime: 60_000 });
-  const [remember, setRemember] = useState(true);
+  const [rememberChoice, setRemember] = useState<boolean | null>(null);
   useEffect(() => {
     if (!saved.data) return;
     setUser(saved.data.username);
@@ -18,11 +18,12 @@ export function useSavedLogin(kind: LoginKind, target: string, setUser: (v: stri
   const forget = async () => {
     await api.forgetSavedLogin(kind, target);
     setPass("");
+    setRemember(false);
     qc.invalidateQueries({ queryKey: ["savedLogin", kind, target] });
     notify("Saved password forgotten");
   };
   const refresh = () => qc.invalidateQueries({ queryKey: ["savedLogin", kind, target] });
-  return { saved: saved.data ?? null, remember, setRemember, forget, refresh };
+  return { saved: saved.data ?? null, remember: rememberChoice ?? !!saved.data, setRemember, forget, refresh };
 }
 
 /** The "Remember password" box, with a way to forget a saved one. */

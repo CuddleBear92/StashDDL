@@ -119,12 +119,12 @@ pub fn forget(core: &Core, kind: &str, target: &str) -> Result<()> {
     Ok(())
 }
 
-/// Save or forget after a login the user made (remember: the form's box).
-pub fn after_login(core: &Core, kind: &str, target: &str, username: &str, password: &str, remember: bool) -> Result<()> {
-    if remember {
-        save(core, kind, target, username, password)
-    } else {
-        forget(core, kind, target)
+/// Only an explicit choice changes saved credentials; missing means leave them alone.
+pub fn after_login(core: &Core, kind: &str, target: &str, username: &str, password: &str, remember: Option<bool>) -> Result<()> {
+    match remember {
+        Some(true) => save(core, kind, target, username, password),
+        Some(false) => forget(core, kind, target),
+        None => Ok(()),
     }
 }
 
