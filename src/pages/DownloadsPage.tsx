@@ -16,6 +16,8 @@ import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { SourceIcon } from "../components/SourceIcon";
 import { notify } from "../components/Toasts";
 
+const EMPTY_HISTORY: number[] = [];
+
 const TABS: { id: DownloadStatus | undefined; label: string }[] = [
   { id: undefined, label: "All" },
   // Running downloads first, then what's waiting in the queue.
@@ -121,7 +123,7 @@ export function DownloadsPage() {
       <header className="page-head">
         <div className="dl-hero">
           <div className="dl-hero-top">
-            <SpeedGraph history={net?.history ?? []} className="dl-hero-graph" />
+            <SpeedGraph history={net?.history ?? EMPTY_HISTORY} className="dl-hero-graph" />
             <h1>Downloads</h1>
             <div className="dl-hero-stats">
               <div>

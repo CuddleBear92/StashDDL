@@ -1,5 +1,5 @@
 import { appCreatorPath } from "../lib/nav";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -54,6 +54,7 @@ function TagChips({ tags, title, onTagSearch }: { tags: string[]; title?: (t: st
   const navigate = useNavigate();
   const location = useLocation();
   const [menu, setMenu] = useState<{ tag: string; x: number; y: number } | null>(null);
+  const menuBox = useRef<HTMLDivElement>(null);
   // Tags that are a mirror-site creator's artist tag: ✓ when followed.
   const creators = useTagCreators();
   const params = new URLSearchParams(location.search);
@@ -68,12 +69,17 @@ function TagChips({ tags, title, onTagSearch }: { tags: string[]; title?: (t: st
     if (!menu) return;
     const close = () => setMenu(null);
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setMenu(null);
-    window.addEventListener("click", close);
+    const outsideClick = (e: MouseEvent) => {
+      if (!menuBox.current?.contains(e.target as Node)) close();
+    };
+    window.addEventListener("click", outsideClick, true);
+    window.addEventListener("contextmenu", outsideClick, true);
     window.addEventListener("blur", close);
     window.addEventListener("resize", close);
     window.addEventListener("keydown", onKey);
     return () => {
-      window.removeEventListener("click", close);
+      window.removeEventListener("click", outsideClick, true);
+      window.removeEventListener("contextmenu", outsideClick, true);
       window.removeEventListener("blur", close);
       window.removeEventListener("resize", close);
       window.removeEventListener("keydown", onKey);
@@ -121,7 +127,7 @@ function TagChips({ tags, title, onTagSearch }: { tags: string[]; title?: (t: st
             const excluded = terms.includes(`-${term}`);
             const without = terms.filter((x) => x !== term && x !== `-${term}`);
             return (
-              <div className="context-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+              <div ref={menuBox} className="context-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
                 <button onClick={() => (setMenu(null), searchBoorus(term))}>Search the boorus for {term}</button>
                 {current && !has && (
                   <button onClick={() => (setMenu(null), searchBoorus([...without, term].join(" ")))}>Add to this search</button>

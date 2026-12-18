@@ -11,13 +11,11 @@ export function SpeedGraph({ history, className, faint }: { history: number[]; c
   const data = useRef<{ values: number[]; at: number }>({ values: [], at: 0 });
   const wake = useRef<() => void>(() => {});
 
-  // A new sample: start scrolling it in.
-  const last = history.length ? history[history.length - 1] : -1;
+  // A full history can shift even when its newest value stays the same.
   useEffect(() => {
     data.current = { values: history.slice(), at: performance.now() };
     wake.current();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [history.length, last]);
+  }, [history]);
 
   useEffect(() => {
     const c = canvas.current;
