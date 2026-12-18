@@ -6740,12 +6740,12 @@ impl Core {
         creator_id: &str,
     ) -> Result<usize> {
         let mut network = self.http.network.enter()?;
-        let key = format!("sync:{}:{}:{}", site.as_str(), service, creator_id);
         let (name, auto_download): (String, bool) = self.db.conn()?.query_row(
             "SELECT name, auto_download FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
             params![site.as_str(), service, creator_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let key = crate::activity::new_job_key("sync");
         self.emit_job("sync", key.clone(), format!("Checking {name}…"), false);
         // Keep the nested sync and post-detail futures off the IPC stack.
         // Storing them inline can overflow the Windows worker's stack.
@@ -6776,7 +6776,10 @@ impl Core {
             self.emit_job("sync", key, format!("{name}: network paused"), true);
             return Err(Error::NetworkPaused);
         }
-        let conn = self.db.conn()?;
+        let stop_on_db_error = |e: &Error| {
+            self.emit_job("sync", key.clone(), format!("{name}: {e}"), true);
+        };
+        let conn = self.db.conn().inspect_err(stop_on_db_error)?;
         match &result {
             Ok((n, fresh_name)) => {
                 conn.execute(
@@ -6792,7 +6795,7 @@ impl Core {
                         fresh_name,
                         *n as i64
                     ],
-                )?;
+                ).map_err(Error::from).inspect_err(stop_on_db_error)?;
                 let msg = if *n > 0 {
                     format!("{name}: {n} new posts")
                 } else {
@@ -6805,7 +6808,7 @@ impl Core {
                     "UPDATE subscriptions SET last_checked = ?4, last_error = ?5
                      WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
                     params![site.as_str(), service, creator_id, now(), e.to_string()],
-                )?;
+                ).map_err(Error::from).inspect_err(stop_on_db_error)?;
                 self.emit_job("sync", key, format!("{name}: {e}"), true);
             }
         }

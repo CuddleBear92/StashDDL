@@ -301,7 +301,7 @@ impl Core {
             .map(|f| f.creator)
             .filter(|c| to.services().contains(&c.service.as_str()))
             .collect();
-        let key = format!("cross:{}:{}", from.as_str(), to.as_str());
+        let key = crate::activity::new_job_key("cross");
         let (from_l, to_l) = (from.label(), to.label());
         let mut r = CrossImport {
             checked: favorites.len(),
@@ -323,7 +323,10 @@ impl Core {
             match self.counterpart(from, &c.service, &c.id, to).await {
                 Ok(Some(o)) => {
                     r.found += 1;
-                    if !self.is_subscribed(to, &o.service, &o.id)?
+                    let subscribed = self.is_subscribed(to, &o.service, &o.id).inspect_err(|e| {
+                        self.emit_job("cross", key.clone(), format!("{from_l} favorites → {to_l}: {e}"), true);
+                    })?;
+                    if !subscribed
                         && self
                             .subscribe(to, &o.service, &o.id, backfill, true)
                             .await
@@ -458,11 +461,13 @@ impl Core {
                 false,
             );
             // A stored miss is looked up again.
-            self.db.conn()?.execute(
+            self.db.conn().and_then(|conn| Ok(conn.execute(
                 "DELETE FROM creator_links WHERE site = ?1 AND service = ?2 AND creator_id = ?3
                  AND other_site = ?4 AND other_id IS NULL",
                 params![site.as_str(), service, id, to.as_str()],
-            )?;
+            )?)).inspect_err(|e| {
+                self.emit_job("link", key.clone(), format!("My creators lookup stopped: {e}"), true);
+            })?;
             match self.counterpart(*site, service, id, *to).await {
                 Ok(Some(_)) => out.found += 1,
                 Ok(None) => {}

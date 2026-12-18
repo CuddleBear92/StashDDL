@@ -37,6 +37,12 @@ struct JobRegistry {
 static JOBS: LazyLock<Mutex<JobRegistry>> = LazyLock::new(Default::default);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+/// Keys for jobs that can overlap even when they target the same creator.
+pub(crate) fn new_job_key(kind: &str) -> String {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{kind}:{id}")
+}
+
 /// A job shown while this lives.
 pub struct Running(u64);
 
@@ -295,6 +301,19 @@ pub fn usage() -> Option<Usage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_keyed_jobs_end_independently() {
+        let first = new_job_key("sync");
+        let second = new_job_key("sync");
+        keyed("sync", &first, "Checking overlap A", false);
+        keyed("sync", &second, "Checking overlap B", false);
+        keyed("sync", &first, "Database error", true);
+        let remaining = jobs();
+        keyed("sync", &second, "Up to date", true);
+        assert!(!remaining.iter().any(|j| j.label == "Checking overlap A"));
+        assert!(remaining.iter().any(|j| j.label == "Checking overlap B"));
+    }
 
     #[test]
     fn keyed_jobs_come_and_go() {
