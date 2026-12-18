@@ -87,9 +87,11 @@ pub struct ExtractedDetails {
 /// Inspect one member on demand. Reuse the archive index; never reread the
 /// whole member just to show its details or look up already-cached tags.
 pub fn extracted_details(core: &Core, archive_id: i64, rel: &str) -> Result<ExtractedDetails> {
-    let path = crate::media::extracted_file(core, archive_id, rel).ok_or(crate::error::Error::NotFound)?;
-    let size = std::fs::metadata(&path)?.len();
-    let media = crate::fileinfo::media_info(Path::new(&path)).unwrap_or_default();
+    let (path, resolved) = crate::media::extracted_file_paths(core, archive_id, rel)
+        .ok_or(crate::error::Error::NotFound)?;
+    let size = std::fs::metadata(&resolved)?.len();
+    let media = crate::fileinfo::media_info(&resolved).unwrap_or_default();
+    let path = path.to_string_lossy().into_owned();
     let conn = core.db.conn()?;
     let sha256: Option<String> = conn.query_row(
         "SELECT sha256 FROM archive_files WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3",
@@ -98,8 +100,8 @@ pub fn extracted_details(core: &Core, archive_id: i64, rel: &str) -> Result<Extr
     let (md5, matching_files) = if let Some(sha) = sha256.as_deref() {
         let (md5, count): (Option<String>, i64) = conn.query_row(
             "SELECT CASE WHEN COUNT(DISTINCT lower(md5)) = 1 THEN MIN(lower(md5)) END, COUNT(DISTINCT dest) FROM library_files
-             WHERE sha256 IN (?1, upper(?1)) AND missing_at IS NULL AND extracted_to IS NULL AND dest != ?2",
-            params![sha, path], |r| Ok((r.get(0)?, r.get(1)?)),
+             WHERE sha256 IN (?1, upper(?1)) AND missing_at IS NULL AND extracted_to IS NULL AND dest NOT IN (?2, ?3)",
+            params![sha, path, resolved.to_string_lossy()], |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         (md5, Some(count))
     } else {

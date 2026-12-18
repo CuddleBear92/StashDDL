@@ -18,7 +18,7 @@ use base64::Engine as _;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::SeekFrom;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use r2d2_sqlite::rusqlite::OptionalExtension;
@@ -100,9 +100,21 @@ pub fn extracted_folder_of(core: &Core, id: i64) -> Option<std::path::PathBuf> {
 /// A file inside an archive's extracted folder (`rel` is relative to it),
 /// only if it really is inside that folder.
 pub fn extracted_file(core: &Core, id: i64, rel: &str) -> Option<String> {
-    let root = extracted_folder_of(core, id)?.canonicalize().ok()?;
-    let p = root.join(rel).canonicalize().ok()?;
-    (p.starts_with(&root) && p.is_file()).then(|| p.to_string_lossy().into_owned())
+    let (_, resolved) = extracted_file_paths(core, id, rel)?;
+    Some(resolved.to_string_lossy().into_owned())
+}
+
+/// Keep the stored path for Explorer, but validate against the resolved path
+/// and use that resolved path for I/O (including Windows long paths).
+pub(crate) fn extracted_file_paths(core: &Core, id: i64, rel: &str) -> Option<(PathBuf, PathBuf)> {
+    checked_member_paths(&extracted_folder_of(core, id)?, rel)
+}
+
+fn checked_member_paths(folder: &Path, rel: &str) -> Option<(PathBuf, PathBuf)> {
+    let path = folder.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let root = folder.canonicalize().ok()?;
+    let resolved = path.canonicalize().ok()?;
+    (resolved.starts_with(root) && resolved.is_file()).then_some((path, resolved))
 }
 
 /// Path of a library file (by library id), if it is still on disk as a file.
@@ -594,6 +606,40 @@ mod tests {
         assert_eq!(parse_range("bytes=-10", 100), Some((90, 99)));
         assert_eq!(parse_range("bytes=100-", 100), None);
         assert_eq!(parse_range("items=0-1", 100), None);
+    }
+
+    #[test]
+    fn extracted_members_keep_the_folder_path_but_validate_the_target() {
+        use super::checked_member_paths;
+        use std::fs;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("archive");
+        let member = root.join("sub folder").join("image.png");
+        fs::create_dir_all(member.parent().unwrap()).unwrap();
+        fs::write(&member, b"member").unwrap();
+        fs::write(tmp.path().join("outside.png"), b"outside").unwrap();
+
+        // Preserve the configured spelling rather than exposing the canonical path.
+        let configured = root.join("sub folder").join("..");
+        let (path, resolved) = checked_member_paths(&configured, "sub folder/image.png").unwrap();
+        assert_eq!(path, configured.join("sub folder").join("image.png"));
+        assert_eq!(resolved, member.canonicalize().unwrap());
+
+        assert!(checked_member_paths(&root, "sub folder").is_none());
+        assert!(checked_member_paths(&root, "missing.png").is_none());
+        assert!(checked_member_paths(&root, "../outside.png").is_none());
+
+        #[cfg(unix)]
+        {
+            let alias = tmp.path().join("mapped");
+            std::os::unix::fs::symlink(&root, &alias).unwrap();
+            let (path, _) = checked_member_paths(&alias, "sub folder/image.png").unwrap();
+            assert_eq!(path, alias.join("sub folder").join("image.png"));
+
+            std::os::unix::fs::symlink(tmp.path().join("outside.png"), root.join("link.png")).unwrap();
+            assert!(checked_member_paths(&root, "link.png").is_none());
+        }
     }
 
     /// A remote file streams through `/r/`, with its Range and headers.

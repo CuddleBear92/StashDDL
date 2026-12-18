@@ -87,7 +87,7 @@ export function ExtractedFileRows({ name, kind, info, loading }: { name: string;
     if (info.sha256) rows.push(["Indexed SHA-256", <Copyable value={info.sha256} what="SHA-256" />]);
     if (info.md5) rows.push(["MD5", <Copyable value={info.md5} what="MD5" />]);
     rows.push(["Other saved copies", info.matchingFiles == null ? "Not indexed" : info.matchingFiles ? info.matchingFiles.toLocaleString() : "None known"]);
-    rows.push(["Path", <span className="fd-url"><Copyable value={info.path} what="Path" /><button className="link small" onClick={() => void revealItemInDir(info.path)} title="Show in its folder">📂</button></span>]);
+    rows.push(["Path", <span className="fd-url"><Copyable value={info.path} what="Path" /><button className="link small" onClick={() => void revealItemInDir(info.path).catch((e) => notify(`Could not show file in folder: ${e}`, "err"))} title="Show in its folder">📂</button></span>]);
   }
   return <DetailRowList rows={rows} loading={loading} />;
 }
