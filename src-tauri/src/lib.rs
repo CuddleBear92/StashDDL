@@ -543,6 +543,7 @@ pub fn run() {
             commands::refresh_index,
             commands::download_post,
             commands::download_post_selection,
+            commands::post_queued_files,
             commands::download_creator,
             commands::list_downloads,
             commands::download_summary,

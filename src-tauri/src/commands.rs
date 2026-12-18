@@ -1099,6 +1099,24 @@ pub async fn download_post(
         .await
 }
 
+/// Only current queue identities; unlike file details, this does not touch the download drive.
+#[tauri::command]
+pub async fn post_queued_files(
+    core: S<'_>,
+    service: String,
+    post_id: String,
+) -> Result<Vec<(String, Option<String>)>> {
+    let conn = core.db.conn()?;
+    let mut st = conn.prepare_cached(
+        "SELECT url, sha256 FROM downloads WHERE service = ?1 AND post_id = ?2
+           AND status IN ('queued', 'active', 'paused')",
+    )?;
+    let rows = st
+        .query_map(rusqlite::params![service, post_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
 #[tauri::command]
 pub async fn download_post_selection(
     core: S<'_>,

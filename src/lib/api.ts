@@ -1817,6 +1817,8 @@ export const api = {
     invoke<number>("download_post_selection", { ...r, postId, allMirrors, urls }),
   /** Download a post from every site that has it, each file once. */
   downloadMergedPost: (r: Ref, postId: string) => invoke<number>("download_merged_post", { ...r, postId }),
+  postQueuedFiles: (service: string, postId: string) =>
+    invoke<[string, string | null][]>("post_queued_files", { service, postId }),
   downloadCreator: (r: Ref) => invoke<void>("download_creator", r),
   downloads: (status?: DownloadStatus, limit = 300, offset = 0) =>
     invoke<DownloadRow[]>("list_downloads", { status: status ?? null, limit, offset }),

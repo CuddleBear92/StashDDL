@@ -539,7 +539,15 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
       if (isKey(e, keys["viewer.version"]) && f?.version && onOtherVersion) return act(flipVersion);
       if (isKey(e, keys["viewer.details"]) && (f?.details || f?.hashes || f?.booru)) return act(() => setShowInfo(!showInfo));
       if (isKey(e, keys["viewer.fullscreen"])) return act(toggleFull);
-      if (isKey(e, keys["viewer.download"]) && onDownload) return act(() => { if (!e.repeat) onDownload(index); });
+      if (isKey(e, keys["viewer.download"]) && onDownload) {
+        // Let Enter activate a focused control once, not also the file shortcut.
+        const control = (e.key === "Enter" || e.key === " ") && e.composedPath().some((node) =>
+          node instanceof Element && node.matches("button, a[href], [role=button], [role=menuitem], summary"),
+        );
+        if (blockMenu || document.querySelector('dialog[open], [role="dialog"]')) return;
+        if (control && !e.repeat) return;
+        return act(() => { if (!e.repeat) onDownload(index); });
+      }
       if (isKey(e, keys["viewer.delete"]) && canDelete) return act(() => { if (!e.repeat) void remove(); });
       if (f?.kind === "image") {
         if (isKey(e, keys["viewer.zoomIn"])) return act(() => zoomBy(1.25));

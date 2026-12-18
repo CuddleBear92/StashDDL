@@ -34,7 +34,7 @@ import { SourceIcon } from "../components/SourceIcon";
 import { PostSites } from "../components/CreatorSites";
 import { PostFileDetails } from "../components/FileDetails";
 import { PostBoorus } from "../components/Boorus";
-import { inTextField, isKey, useShortcuts } from "../lib/shortcuts";
+import { inTextField, isKey, showBinding, useShortcuts } from "../lib/shortcuts";
 
 
 interface PostLinkProgress {
@@ -400,8 +400,18 @@ export function PostPage() {
     queryKey: ["archiveLinks", site, service, creatorId, postId],
     queryFn: () => api.archiveLinks(r, postId),
   });
+  const viewerQueue = useQuery({
+    queryKey: ["postQueuedFiles", service, postId],
+    queryFn: () => api.postQueuedFiles(service, postId),
+    enabled: viewing != null,
+  });
+  const viewerRequest = useRef(false);
+  useTauriEvent("downloads-changed", () => {
+    if (viewing != null) void viewerQueue.refetch();
+  });
   // Pick up files as soon as their downloads finish.
   useTauriEvent("download-status", () => {
+    if (viewing != null) void viewerQueue.refetch();
     local.refetch();
     states.refetch();
     archiveLinks.refetch();
@@ -586,6 +596,23 @@ export function PostPage() {
     }
   };
   const canQueue = (g: FileGroup) => !g.local && !g.skipReason;
+  const viewerQueued = (f: MediaFile) => viewerQueue.data?.some(([url, sha]) =>
+    url === f.url || (!!f.sha256 && f.sha256.toLowerCase() === sha?.toLowerCase()),
+  );
+  const downloadViewerFile = async (i: number) => {
+    const g = ordered[i];
+    if (!g || !canQueue(g) || !canView(g) || !viewerQueue.isSuccess || viewerQueued(g.file)
+      || downloadSelection.isPending || viewerRequest.current) return;
+    viewerRequest.current = true;
+    try {
+      await downloadSelection.mutateAsync([g.file.url]);
+      await Promise.all([viewerQueue.refetch(), local.refetch()]);
+    } catch {
+      // downloadSelection reports the error.
+    } finally {
+      viewerRequest.current = false;
+    }
+  };
   const onTileClick = (e: MouseEvent, g: FileGroup, i: number) => {
     if (e.ctrlKey || e.metaKey || e.shiftKey) {
       if (!canQueue(g)) return;
@@ -1374,6 +1401,22 @@ export function PostPage() {
           onDeleted={refreshFiles}
           onBlocked={refreshFiles}
           upcoming={upcoming}
+          onDownload={(i) => void downloadViewerFile(i)}
+          actions={(i) => {
+            const g = ordered[i];
+            if (!g || !canQueue(g) || !canView(g)) return null;
+            if (viewerQueued(g.file)) return <span className="badge">Queued</span>;
+            const binding = showBinding(keys["viewer.download"]);
+            return (
+              <button
+                disabled={!viewerQueue.isSuccess || downloadSelection.isPending}
+                title={binding === "Off" ? "Download this file" : `Download this file (${binding})`}
+                onClick={() => void downloadViewerFile(i)}
+              >
+                ⬇ Download
+              </button>
+            );
+          }}
           onOtherVersion={(i) => {
             const t = ordered[i]?.version;
             if (t) flipVersion(t);
