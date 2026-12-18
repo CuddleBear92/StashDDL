@@ -1899,6 +1899,18 @@ pub async fn extract_archive(
     crate::archives::extract_file(core.inner(), id, password, None).await
 }
 
+/// Read cheap archive metadata for a saved library file, when File details requests it.
+#[tauri::command]
+pub async fn library_archive_summary(core: S<'_>, id: i64) -> Result<Option<crate::extract::ArchiveSummary>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = crate::media::dest_for_id(&core, id)?;
+        crate::extract::archive_summary(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| crate::error::Error::other(e.to_string()))
+}
+
 // ---- download sources ---------------------------------------------------------
 
 #[tauri::command]

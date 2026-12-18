@@ -459,6 +459,13 @@ export interface TagPreviewPost {
   fileNames: Record<string, string>;
 }
 
+/** Archive header counts and declared size, without extraction. */
+export interface ArchiveSummary {
+  files: number;
+  folders: number;
+  unpackedBytes: number;
+}
+
 /** What StashDDL keeps about one of a post's files (File details). */
 export interface FileDetails {
   url: string;
@@ -1913,6 +1920,7 @@ export const api = {
   changelog: (page: number) => invoke<Release[]>("changelog", { page }),
   fileDetails: (r: Ref, postId: string) => invoke<FileDetails[]>("file_details", { ...r, postId }),
   libraryFileDetails: (id: number) => invoke<FileDetails | null>("library_file_details", { id }),
+  libraryArchiveSummary: (id: number) => invoke<ArchiveSummary | null>("library_archive_summary", { id }),
   previewPosts: () => invoke<PreviewPost[]>("preview_posts"),
   postBoorus: (r: Ref, postId: string) => invoke<FileBoorus[]>("post_boorus", { ...r, postId }),
   /** Look the post's files up on the boorus that are on now; the number found. */

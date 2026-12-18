@@ -338,6 +338,7 @@ pub fn run() {
             commands::hydrus_creator_overview,
             commands::take_pending_route,
             commands::extract_archive,
+            commands::library_archive_summary,
             commands::get_settings,
             commands::network_status,
             commands::set_network_status,

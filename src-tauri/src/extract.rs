@@ -5,8 +5,8 @@
 //! place only when the whole archive came out, so a wrong password or a
 //! broken archive never leaves half an extraction behind.
 
-use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use std::collections::{HashMap, HashSet};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -16,6 +16,39 @@ use crate::error::{Error, Result};
 
 /// Relative path -> (bytes written, SHA-256). Kept only after a successful attempt.
 pub type MemberHashes = HashMap<String, (u64, String)>;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveSummary {
+    pub files: usize,
+    pub folders: usize,
+    pub unpacked_bytes: u64,
+}
+
+/// ZIP central-directory metadata only: do not open or decode member payloads.
+pub fn archive_summary(path: &Path) -> Option<ArchiveSummary> {
+    if !matches!(kind_of(path), Some(Kind::Zip)) { return None; }
+    let zip = zip::ZipArchive::new(BufReader::new(std::fs::File::open(path).ok()?)).ok()?;
+    let mut summary = ArchiveSummary { files: 0, folders: 0, unpacked_bytes: 0 };
+    let mut folders = HashSet::new();
+    for i in 0..zip.len() {
+        let entry = zip.by_index_data(i).ok()?;
+        let Some(path) = entry.enclosed_name() else { continue };
+        if path.as_os_str().len() > 4096 { return None; }
+        let folder = if entry.is_dir() {
+            path.as_path()
+        } else {
+            summary.files += 1;
+            summary.unpacked_bytes = summary.unpacked_bytes.checked_add(entry.size())?;
+            path.parent().unwrap_or(Path::new(""))
+        };
+        for parent in folder.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
+            if !folders.insert(parent.to_path_buf()) { break; }
+        }
+    }
+    summary.folders = folders.len();
+    Some(summary)
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", tag = "status")]
@@ -428,6 +461,29 @@ mod tests {
         w.start_file("../escape.txt", opts).unwrap();
         w.write_all(b"nope").unwrap();
         w.finish().unwrap();
+    }
+
+    #[test]
+    fn zip_summary_only_reads_metadata_and_counts_implied_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("contents.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        writer.add_directory("empty/", opts).unwrap();
+        writer.add_directory("nested/", opts).unwrap();
+        let encrypted = opts.with_aes_encryption(zip::AesMode::Aes256, "not needed");
+        writer.start_file("nested/implicit/a.bin", encrypted).unwrap();
+        writer.write_all(b"abc").unwrap();
+        writer.start_file("nested/implicit/b.bin", opts.large_file(true)).unwrap();
+        writer.write_all(b"12345").unwrap();
+        writer.start_file("root.txt", opts).unwrap();
+        writer.finish().unwrap();
+        let summary = archive_summary(&path).unwrap();
+        assert_eq!((summary.files, summary.folders, summary.unpacked_bytes), (3, 3, 8));
+        let broken = temp.path().join("broken.zip");
+        std::fs::write(&broken, b"not an archive").unwrap();
+        assert!(archive_summary(&broken).is_none());
+        assert!(archive_summary(&temp.path().join("missing.zip")).is_none());
     }
 
     #[test]
