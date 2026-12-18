@@ -1785,6 +1785,7 @@ async fn pixeldrain_user(http: &Http, key: &str) -> Result<Value> {
         .send()
         .await?;
     let status = resp.status();
+    crate::logins::check_temporary_response("Pixeldrain", status.as_u16())?;
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
         return Err(Error::other(match v["value"].as_str() {

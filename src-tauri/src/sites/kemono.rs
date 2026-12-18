@@ -769,6 +769,7 @@ async fn form_login(http: &Http, site: SiteId, username: &str, password: &str) -
             ("location", "/artists"),
         ]);
     let r = http.send(req).await?;
+    crate::logins::check_temporary_response(site.label(), r.status().as_u16())?;
     let location = r
         .headers()
         .get(reqwest::header::LOCATION)

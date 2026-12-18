@@ -1688,7 +1688,9 @@ async fn sankaku_login(http: &crate::http::Http, b: Booru, user: &str, pass: &st
         .header(reqwest::header::ORIGIN, format!("https://{}", b.host()))
         .json(&serde_json::json!({ "login": user, "password": pass }))
         .timeout(Duration::from_secs(30));
-    let v: Value = http.send(req).await?.json().await?;
+    let r = http.send(req).await?;
+    crate::logins::check_temporary_response(b.host(), r.status().as_u16())?;
+    let v: Value = r.json().await?;
     match text(&v, "access_token") {
         Some(t) if v.get("success").and_then(Value::as_bool).unwrap_or(true) => Ok(t),
         _ => Err(Error::other(format!(
@@ -1736,6 +1738,7 @@ async fn shimmie_login(http: &crate::http::Http, b: Booru, user: &str, pass: &st
         .header(reqwest::header::USER_AGENT, user_agent(b, &BooruAccount::default()))
         .form(&[("user", user), ("pass", pass), ("gobu", "Log In")]);
     let r = http.send(req).await?;
+    crate::logins::check_temporary_response(b.host(), r.status().as_u16())?;
     let mut user_c = None;
     let mut session_c = None;
     for v in r.headers().get_all(reqwest::header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()) {

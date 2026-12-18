@@ -6,7 +6,7 @@
 //! Passwords are kept in the database (the user's choice) and never written
 //! to the log.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock as Lazy};
 use std::time::{Duration, Instant};
 
@@ -31,7 +31,10 @@ const FAILED_WAIT: i64 = 6 * 60 * 60;
 /// refusing the new session too).
 const RENEWED_WAIT: Duration = Duration::from_secs(15 * 60);
 
-static LOST: Lazy<Mutex<HashSet<(String, String)>>> = Lazy::new(Default::default);
+const RETRY_WAIT: Duration = Duration::from_secs(10 * 60);
+
+type LoginKey = (String, String);
+static LOST: Lazy<Mutex<HashMap<LoginKey, Instant>>> = Lazy::new(Default::default);
 static WAKE: Lazy<Notify> = Lazy::new(Notify::new);
 static RENEWED: Lazy<Mutex<HashMap<(String, String), Instant>>> = Lazy::new(Default::default);
 
@@ -56,8 +59,46 @@ pub struct LoginFailed {
 /// A session stopped working (a 401, a booru that shows it logged out, a
 /// MEGA session that ended): log in again with the saved password, if any.
 pub fn lost(kind: &str, target: &str) {
-    LOST.lock().insert((kind.to_string(), target.to_string()));
+    LOST.lock().entry((kind.to_string(), target.to_string())).or_insert_with(Instant::now);
     WAKE.notify_one();
+}
+
+fn transient_status(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429 | 500..=599)
+}
+
+/// Preserve transient HTTP status before a login endpoint interprets the
+/// missing cookie or token as a credential failure.
+pub(crate) fn check_temporary_response(site: &str, status: u16) -> Result<()> {
+    if transient_status(status) {
+        return Err(Error::Api {
+            site: site.to_string(),
+            status,
+            message: "temporary sign-in failure".into(),
+        });
+    }
+    Ok(())
+}
+
+fn temporary_failure(e: &Error) -> bool {
+    match e {
+        Error::Http(e) => e.status().map_or(!e.is_builder(), |s| transient_status(s.as_u16())),
+        Error::Api { status, .. } => transient_status(*status),
+        Error::Unreachable(_) | Error::SourceLimit { .. } => true,
+        _ => false,
+    }
+}
+
+fn take_ready(queue: &mut HashMap<LoginKey, Instant>, now: Instant) -> Vec<LoginKey> {
+    let mut ready = Vec::new();
+    queue.retain(|key, due| {
+        if *due > now {
+            return true;
+        }
+        ready.push(key.clone());
+        false
+    });
+    ready
 }
 
 pub fn save(core: &Core, kind: &str, target: &str, username: &str, password: &str) -> Result<()> {
@@ -188,6 +229,12 @@ async fn renew(core: &Arc<Core>, kind: &str, target: &str) -> Result<bool> {
         Err(e) => {
             let error = e.to_string();
             log::warn!("logging in to {name} again with the saved password failed: {error}");
+            if temporary_failure(&e) {
+                // No credential error or long hold. An unrelated wake or a
+                // repeated "lost" event must not trigger another attempt yet.
+                LOST.lock().insert(key, Instant::now() + RETRY_WAIT);
+                return Ok(false);
+            }
             core.db.conn()?.execute(
                 "UPDATE saved_logins SET failed_at = ?3, error = ?4 WHERE kind = ?1 AND target = ?2",
                 params![kind, target, now(), error],
@@ -209,9 +256,9 @@ pub(crate) fn wake_pending() {
 pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         loop {
-            let _ = tokio::time::timeout(Duration::from_secs(10 * 60), WAKE.notified()).await;
+            let _ = tokio::time::timeout(RETRY_WAIT, WAKE.notified()).await;
             if core.http.network.is_paused() { continue; }
-            let lost: Vec<(String, String)> = LOST.lock().drain().collect();
+            let lost = take_ready(&mut LOST.lock(), Instant::now());
             for (kind, target) in lost {
                 let result = match core.http.network.enter() {
                     Ok(mut network) => network.run(renew(&core, &kind, &target)).await
@@ -219,7 +266,7 @@ pub fn spawn(core: Arc<Core>) {
                     Err(_) => Err(crate::error::Error::NetworkPaused),
                 };
                 if matches!(&result, Err(crate::error::Error::NetworkPaused)) {
-                    LOST.lock().insert((kind, target));
+                    LOST.lock().entry((kind, target)).or_insert_with(Instant::now);
                     continue;
                 }
                 if let Err(e) = result {
@@ -228,4 +275,37 @@ pub fn spawn(core: Arc<Core>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temporary_status_is_not_a_password_refusal() {
+        for status in [408, 425, 429, 500, 502, 503, 504, 599] {
+            let error = check_temporary_response("test", status).unwrap_err();
+            assert!(temporary_failure(&error));
+        }
+        for status in [200, 302, 400, 401, 403, 404] {
+            assert!(check_temporary_response("test", status).is_ok());
+        }
+        assert!(!temporary_failure(&Error::Unauthorized("test".into())));
+        assert!(temporary_failure(&Error::Unreachable("test".into())));
+        assert!(temporary_failure(&Error::source_limit(Some(900), "test")));
+    }
+
+    #[test]
+    fn unrelated_wakes_do_not_pull_a_delayed_login_forward() {
+        let now = Instant::now();
+        let waiting = (SITE.to_string(), "waiting".to_string());
+        let ready = (SITE.to_string(), "ready".to_string());
+        let mut queue = HashMap::from([(waiting.clone(), now + RETRY_WAIT), (ready.clone(), now)]);
+        // A repeated notification uses the same insert rule as lost().
+        queue.entry(waiting.clone()).or_insert(now);
+        assert_eq!(take_ready(&mut queue, now), vec![ready]);
+        assert!(take_ready(&mut queue, now + RETRY_WAIT - Duration::from_secs(1)).is_empty());
+        assert_eq!(take_ready(&mut queue, now + RETRY_WAIT), vec![waiting]);
+        assert!(queue.is_empty());
+    }
 }
