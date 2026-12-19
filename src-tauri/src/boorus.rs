@@ -3457,7 +3457,13 @@ impl Core {
                     if resting(b) {
                         return Err(Error::other(resting_text(b)));
                     }
-                    search_posts(&self.http, b, &acct, search, at.as_deref()).await?
+                    search_posts(&self.http, b, &acct, search, at.as_deref()).await.map_err(|error| {
+                        if mode == BrowseCache::Missing && matches!(error, Error::Unreachable(_) | Error::Http(_)) {
+                            Error::other(format!("Searching for uncached posts requires the site. {error}"))
+                        } else {
+                            error
+                        }
+                    })?
                 };
                 let search = search.to_owned();
                 let result = tauri::async_runtime::spawn_blocking(move || {
