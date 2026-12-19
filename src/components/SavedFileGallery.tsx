@@ -11,6 +11,7 @@ import { InfiniteSentinel } from "./InfiniteSentinel";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 import { FileIcon } from "./FileIcon";
 import { Thumb } from "./Thumb";
+import { VideoStill } from "./VideoStill";
 
 const fileKey = (f: SavedGalleryFile) => JSON.stringify([f.id, f.member]);
 const sourceKey = (s: SavedGallerySource) => JSON.stringify([s.site, s.service, s.creatorId, s.postId]);
@@ -66,6 +67,45 @@ function viewerItem(f: SavedGalleryFile): ViewerItem {
   };
 }
 
+function SavedFileThumb({ file }: { file: SavedGalleryFile }) {
+  const { id, member, kind, name, sha256 } = file;
+  const fallback = <FileIcon name={name} kind={kind} />;
+  if (kind === "video") return <SavedFileVideoThumb id={id} member={member} fallback={fallback} />;
+  const thumb = kind === "image"
+    ? member ? extractedThumbSrc(id, member) : localOnlyThumbSrc(id)
+    : cachedLibraryThumb(sha256);
+  return <Thumb url={thumb} direct retry={false} fallback={fallback} />;
+}
+
+function SavedFileVideoThumb({ id, member, fallback }: {
+  id: number;
+  member: string | null;
+  fallback: React.ReactNode;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!box.current) return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(box.current);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div className="thumb" ref={box}>
+      {visible && !failed
+        ? <VideoStill
+            src={member ? extractedSrc(id, member) : localSrc(id)}
+            libraryId={member ? undefined : id}
+            extracted={member ? { archiveId: id, relPath: member } : undefined}
+            localOnly
+            onError={() => setFailed(true)}
+          />
+        : <div className="thumb-fallback">{fallback}</div>}
+    </div>
+  );
+}
+
 type Paging = { hasMore: boolean; loadedPages: number; fetchMore: () => Promise<number> };
 
 export function SavedFileGrid({ files, columns, gallery }: { files: SavedGalleryFile[]; columns?: number; gallery?: Paging }) {
@@ -87,15 +127,10 @@ export function SavedFileGrid({ files, columns, gallery }: { files: SavedGallery
   return <>
     <div className={columns ? "saved-file-grid saved-file-recent" : "saved-file-grid"}
       style={columns ? { "--saved-cols": columns } as CSSProperties : undefined}>
-      {files.map((f) => {
-        // Home and non-image files use an existing preview only. The full
-        // library grid can make the normal on-demand local image thumbnail.
-        const thumb = columns || f.kind !== "image" ? cachedLibraryThumb(f.sha256)
-          : f.member ? extractedThumbSrc(f.id, f.member) : localOnlyThumbSrc(f.id);
-        return (
+      {files.map((f) => (
           <article className="saved-file-card" key={fileKey(f)}>
             <button className="saved-file-tile" type="button" title={f.name} onClick={() => open(f)}>
-              <Thumb url={thumb} direct retry={false} fallback={<FileIcon name={f.name} kind={f.kind} />} />
+              <SavedFileThumb key={JSON.stringify([f.dest, f.sha256])} file={f} />
               <span className="saved-file-name">{f.name}</span>
             </button>
             {!columns && <details>
@@ -104,8 +139,7 @@ export function SavedFileGrid({ files, columns, gallery }: { files: SavedGallery
               {f.sources.map((s) => <SourceLink key={sourceKey(s)} s={s} />)}
             </details>}
           </article>
-        );
-      })}
+      ))}
     </div>
     {index >= 0 && <MediaViewer
       items={items.map(viewerItem)} index={index} onIndex={(i) => setSelected(items[i] && fileKey(items[i]))}
