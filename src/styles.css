@@ -400,6 +400,8 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .booru-select-list { display: flex; flex-direction: column; max-height: calc(70vh - 40px); overflow-y: auto; }
 .booru-select-list > * { flex-shrink: 0; }
 .booru-select-menu button { white-space: nowrap; }
+.booru-select-label { display: inline-flex; align-items: center; gap: 8px; }
+.booru-select-icon { flex: none; width: 14px; height: 14px; object-fit: contain; text-align: center; line-height: 14px; }
 .booru-select-menu button.on { color: var(--accent); }
 .booru-select-group { position: relative; display: flex; flex-direction: column; }
 .booru-select-parent { display: flex; justify-content: space-between; gap: 10px; }

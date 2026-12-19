@@ -12,6 +12,7 @@ import { formatBytes, formatRelative } from "../lib/media";
 import { useSites } from "../lib/site";
 import { CreatorCard } from "../components/CreatorCard";
 import { BooruLibraryCard, useBoorus } from "../components/Boorus";
+import { BooruSelect } from "../components/BooruSelect";
 import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 
@@ -187,14 +188,13 @@ export function LibraryPage() {
             </datalist>
           )}
           {tab === "boorus" ? (
-            <select value={booruSite} onChange={(e) => setBooruSite(e.target.value)}>
-              <option value="all">All boorus</option>
-              {boorus.byOrder(libBoorus.data ?? [], (k) => k).map((k) => (
-                <option key={k} value={`booru:${k}`}>
-                  {boorus.label(k)}
-                </option>
-              ))}
-            </select>
+            <BooruSelect
+              value={booruSite.startsWith("booru:") ? booruSite.slice(6) : ""}
+              onChange={(key) => setBooruSite(key ? `booru:${key}` : "all")}
+              sites={boorus.byOrder(libBoorus.data ?? [], (k) => k).map((key) => ({ key, label: boorus.label(key) }))}
+              allLabel="All boorus"
+              groupBoards={false}
+            />
           ) : (
             <select value={site} onChange={(e) => setSite(e.target.value as SiteId | "all")}>
               <option value="all">All sites</option>
