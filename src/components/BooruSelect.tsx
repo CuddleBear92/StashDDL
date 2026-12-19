@@ -4,14 +4,16 @@ import { useDismissiblePopover } from "../lib/useDismissiblePopover";
 
 type Opt = { key: string; label: string };
 
-function BoardLabel({ board, label }: { board?: string; label: string }) {
+function BoardLabel({ board, label, group }: { board?: string; label: string; group?: boolean }) {
+  // Static marks only: opening a filter should not contact any board.
   const icon = board ? booruIcon(board) : undefined;
+  const fallback = group || board?.startsWith("borg-") ? "B" : board ? label.charAt(0).toUpperCase() : "•";
   return (
     <span className="booru-select-label">
       {icon
         ? <img className="booru-select-icon" src={icon} alt="" />
-        : <span className="booru-select-icon muted" aria-hidden="true">•</span>}
-      {label}
+        : <span className="booru-select-icon muted" aria-hidden="true">{fallback}</span>}
+      <span className="booru-select-name">{label}</span>
     </span>
   );
 }
@@ -78,7 +80,20 @@ export function BooruSelect({
           setOpen(false);
           return;
         }
-        if (e.target instanceof HTMLInputElement || !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+        if (e.target instanceof HTMLInputElement) return;
+        if (open && e.key.length === 1 && e.key.trim() && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          const buttons = optionButtons();
+          const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+          const next = buttons.slice(at + 1).concat(buttons.slice(0, at + 1)).find((button) =>
+            button.querySelector(".booru-select-name")?.textContent?.toLowerCase().startsWith(e.key.toLowerCase()),
+          );
+          if (next) {
+            e.preventDefault();
+            next.focus();
+          }
+          return;
+        }
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
         if (!open && e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
         e.preventDefault();
         if (!open) {
@@ -120,7 +135,7 @@ export function BooruSelect({
           {boards.length > 0 && (
             <div className="booru-select-group" onMouseEnter={() => setSub(true)}>
               <button type="button" className={`booru-select-parent${current?.key.startsWith("borg-") ? " on" : ""}`} aria-expanded={sub} onClick={() => setSub(true)}>
-                <BoardLabel label={`booru.org (${boards.length})`} />
+                <BoardLabel label={`booru.org (${boards.length})`} group />
                 <span className="muted">▸</span>
               </button>
               {sub && (
