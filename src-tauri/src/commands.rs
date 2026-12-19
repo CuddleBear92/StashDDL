@@ -2339,6 +2339,7 @@ pub async fn status_snapshot(system: bool) -> Result<StatusSnapshot> {
                 done: check.checked.max(0) as u64,
                 total: check.total.max(0) as u64,
                 started: 0,
+                archive: None,
             });
         }
         let scan = crate::linkscan::status();
@@ -2351,6 +2352,7 @@ pub async fn status_snapshot(system: bool) -> Result<StatusSnapshot> {
                 done: 0,
                 total: 0,
                 started: 0,
+                archive: None,
             });
         }
         Ok(StatusSnapshot {
