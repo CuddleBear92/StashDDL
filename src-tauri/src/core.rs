@@ -4916,58 +4916,9 @@ impl Core {
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
             let name = me.creator_name(site, &service, &creator_id).await;
-            let result = async {
-                let posts = me
-                    .all_creator_posts(site, &service, &creator_id, Some(FULL_RESYNC_SECS), |n| {
-                        me.emit_job(
-                            "creator",
-                            key.clone(),
-                            format!("{name}: found {n} posts…"),
-                            false,
-                        )
-                    })
-                    .await?;
-                // Complete posts are skipped; partial ones get their missing
-                // or failed files queued again.
-                let (mut files, mut complete) = (0, 0);
-                for (i, p) in posts.iter().enumerate() {
-                    if me.library_says_complete(site, &service, &creator_id, &p.id)? {
-                        complete += 1;
-                        continue;
-                    }
-                    // Some sites only give real file links in the post detail.
-                    let detail;
-                    // DM lists have no dates, so DMs get their detail too.
-                    let has_external = !Self::required_external_links(p, &me.settings()).is_empty();
-                    let p = if (site.downloads_need_detail() || is_dm_id(&p.id)) && !p.is_detail {
-                        if i % 10 == 0 {
-                            me.emit_job(
-                                "creator",
-                                key.clone(),
-                                format!("{name}: reading posts {}/{}…", i + 1, posts.len()),
-                                false,
-                            );
-                        }
-                        detail = me
-                            .post(site, &service, &creator_id, &p.id)
-                            .await
-                            .unwrap_or_else(|_| p.clone());
-                        &detail
-                    } else if has_external {
-                        detail = me.finish_post(p.clone()).await?;
-                        &detail
-                    } else {
-                        p
-                    };
-                    if me.post_complete(p)? {
-                        complete += 1;
-                        continue;
-                    }
-                    files += me.enqueue_post(p, &name, 0)?;
-                }
-                Ok::<(usize, usize, usize), Error>((posts.len(), files, complete))
-            }
-            .await;
+            let result = me.queue_creator_backfill(site, &service, &creator_id, &name, |message| {
+                me.emit_job("creator", key.clone(), message, false);
+            }).await;
             me.creator_jobs.lock().remove(&key);
             match result {
                 Ok((p, f, c)) => me.emit_job(
@@ -4982,6 +4933,53 @@ impl Core {
             }
         });
         Ok(())
+    }
+
+    /// Explicit backfills consider all posts, not only those that have never
+    /// been handled by the incremental follow checker.
+    async fn queue_creator_backfill(
+        &self, site: SiteId, service: &str, creator_id: &str, name: &str,
+        progress: impl Fn(String),
+    ) -> Result<(usize, usize, usize)> {
+        let posts = self
+            .all_creator_posts(site, service, creator_id, Some(FULL_RESYNC_SECS), |n| {
+                progress(format!("{name}: found {n} posts…"))
+            })
+            .await?;
+        // Complete posts are skipped; partial ones get their missing
+        // or failed files queued again.
+        let (mut files, mut complete) = (0, 0);
+        for (i, p) in posts.iter().enumerate() {
+            if self.library_says_complete(site, service, creator_id, &p.id)? {
+                complete += 1;
+                continue;
+            }
+            // Some sites only give real file links in the post detail.
+            let detail;
+            // DM lists have no dates, so DMs get their detail too.
+            let has_external = !Self::required_external_links(p, &self.settings()).is_empty();
+            let p = if (site.downloads_need_detail() || is_dm_id(&p.id)) && !p.is_detail {
+                if i % 10 == 0 {
+                    progress(format!("{name}: reading posts {}/{}…", i + 1, posts.len()));
+                }
+                detail = self
+                    .post(site, service, creator_id, &p.id)
+                    .await
+                    .unwrap_or_else(|_| p.clone());
+                &detail
+            } else if has_external {
+                detail = self.finish_post(p.clone()).await?;
+                &detail
+            } else {
+                p
+            };
+            if self.post_complete(p)? {
+                complete += 1;
+                continue;
+            }
+            files += self.enqueue_post(p, name, 0)?;
+        }
+        Ok((posts.len(), files, complete))
     }
 
     /// Record a finished download in the library. When an original-quality
@@ -6755,7 +6753,7 @@ impl Core {
                     ),
                 }
             } else {
-                let _ = me.sync_subscription(site, &service, &creator_id).await;
+                let _ = me.sync_subscription_mode(site, &service, &creator_id, true).await;
             }
             let _ = me.app.emit("subscriptions-changed", ());
         });
@@ -6874,17 +6872,36 @@ impl Core {
         service: &str,
         creator_id: &str,
     ) -> Result<usize> {
+        Box::pin(self.sync_subscription_mode(site, service, creator_id, false)).await
+    }
+
+    async fn sync_subscription_mode(
+        &self, site: SiteId, service: &str, creator_id: &str, backfill: bool,
+    ) -> Result<usize> {
         let mut network = self.http.network.enter()?;
         let (name, auto_download): (String, bool) = self.db.conn()?.query_row(
             "SELECT name, auto_download FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
             params![site.as_str(), service, creator_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let backfill = backfill && auto_download;
+        let backfill_key = backfill.then(|| format!("{}:{}:{}", site.as_str(), service, creator_id));
+        if let Some(k) = &backfill_key {
+            if !self.creator_jobs.lock().insert(k.clone()) {
+                return Ok(0); // An explicit bulk run already covers these posts.
+            }
+        }
         let key = crate::activity::new_job_key("sync");
         self.emit_job("sync", key.clone(), format!("Checking {name}…"), false);
         // Keep the nested sync and post-detail futures off the IPC stack.
         // Storing them inline can overflow the Windows worker's stack.
         let result = network.run(Box::pin(async {
+            if backfill {
+                let (posts, files, _) = self.queue_creator_backfill(site, service, creator_id, &name, |message| {
+                    self.emit_job("sync", key.clone(), message, false);
+                }).await?;
+                return Ok((posts, name.clone(), Some(files)));
+            }
             let new_posts = self.new_posts_of(site, service, creator_id).await?;
             let fresh_name = self.creator_name(site, service, creator_id).await;
             if auto_download {
@@ -6905,8 +6922,11 @@ impl Core {
             } else {
                 self.mark_handled(&new_posts)?;
             }
-            Ok::<(usize, String), Error>((new_posts.len(), fresh_name))
+            Ok::<_, Error>((new_posts.len(), fresh_name, None))
         })).await.unwrap_or(Err(Error::NetworkPaused));
+        if let Some(k) = backfill_key {
+            self.creator_jobs.lock().remove(&k);
+        }
         if matches!(&result, Err(Error::NetworkPaused)) {
             self.emit_job("sync", key, format!("{name}: network paused"), true);
             return Err(Error::NetworkPaused);
@@ -6916,7 +6936,7 @@ impl Core {
         };
         let conn = self.db.conn().inspect_err(stop_on_db_error)?;
         match &result {
-            Ok((n, fresh_name)) => {
+            Ok((n, fresh_name, backfilled)) => {
                 conn.execute(
                     "UPDATE subscriptions SET last_checked = ?4, last_error = NULL, name = ?5,
                        last_new_count = CASE WHEN ?6 > 0 THEN ?6 ELSE last_new_count END,
@@ -6928,10 +6948,12 @@ impl Core {
                         creator_id,
                         now(),
                         fresh_name,
-                        *n as i64
+                        if backfilled.is_some() { 0 } else { *n as i64 }
                     ],
                 ).map_err(Error::from).inspect_err(stop_on_db_error)?;
-                let msg = if *n > 0 {
+                let msg = if let Some(files) = backfilled {
+                    format!("{name}: queued {files} files from {n} existing posts")
+                } else if *n > 0 {
                     format!("{name}: {n} new posts")
                 } else {
                     format!("{name}: up to date")
@@ -6948,7 +6970,7 @@ impl Core {
             }
         }
         let _ = self.app.emit("subscriptions-changed", ());
-        result.map(|(n, _)| n)
+        result.map(|(n, _, _)| n)
     }
 
     /// Subscriptions whose last check is older than the sync interval.
@@ -7965,6 +7987,102 @@ mod favorites_tests {
             Some((501, full_at))
         );
         drop(core);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn explicit_refollow_backfills_even_when_handled_and_unchanged() {
+        use crate::sites::{MediaFile, MediaKind};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&temp.path().join("test.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let (site, service, creator_id) = (SiteId::Pawchive, "patreon", "12116330");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        // Only the unchecked follow may ask for the list. Checked follow
+        // must use the complete local index when the watermark hasn't moved.
+        let listener = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let len = socket.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..len]).contains("/posts?o=0"));
+            let body = br#"[{"id":"10","user":"12116330","service":"patreon","title":"fixture","published":500}]"#;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+            socket.write_all(body).await.unwrap();
+        });
+        let mut settings = Settings {
+            download_root: temp.path().join("dl").to_string_lossy().into_owned(),
+            write_metadata: false,
+            write_link_files: false,
+            ..Default::default()
+        };
+        settings.base_urls.insert(site.as_str().into(), base.clone());
+        http.apply_settings(&settings);
+        let core = Arc::new(Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(temp.path())));
+        let mut who = creator(creator_id);
+        who.updated = 500;
+        core.upsert_creators(&[who]).unwrap();
+        let profile_key = format!("{}|0|{base}/api/v1/{service}/user/{creator_id}/profile", site.as_str());
+        db.cache_put(&profile_key, br#"{"id":"12116330","service":"patreon","updated":500}"#).unwrap();
+
+        let count = || db.conn().unwrap().query_row("SELECT COUNT(*) FROM downloads", [], |r| r.get::<_, i64>(0)).unwrap();
+        let check_completed = || async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let checked: i64 = db.conn().unwrap().query_row(
+                        "SELECT last_checked FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                        params![site.as_str(), service, creator_id], |r| r.get(0),
+                    ).unwrap();
+                    if checked > 0 { break; }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }).await.expect("follow job should finish");
+        };
+
+        core.subscribe_one(site, service, creator_id, false, true).await.unwrap();
+        check_completed().await;
+        listener.await.unwrap();
+        assert_eq!(count(), 0);
+        assert!(core.is_handled(site, service, creator_id, "10").unwrap());
+        core.unsubscribe(site, service, creator_id).unwrap();
+
+        let mut fixture = post("10", "fixture", 500);
+        fixture.is_detail = true;
+        for (name, sha) in [("saved.png", "a".repeat(64)), ("missing.png", "b".repeat(64))] {
+            fixture.files.push(MediaFile {
+                url: format!("https://assets.invalid/{name}"),
+                name: name.into(), kind: MediaKind::Image,
+                sha256: Some(sha), size: Some(4),
+                preview_only: false, alternates: vec![],
+                thumb_url: None, thumbhash: None, md5: None,
+                uploaded: None, width: None, height: None, duration_ms: None,
+            });
+        }
+        core.store_posts(std::slice::from_ref(&fixture)).unwrap();
+        let dest = temp.path().join("saved.png");
+        std::fs::write(&dest, b"keep").unwrap();
+        let saved = &fixture.files[0];
+        db.conn().unwrap().execute(
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at)
+             VALUES (?1, ?2, ?3, '10', ?4, ?5, ?6, ?7, 4, 0)",
+            params![site.as_str(), service, creator_id, saved.url, dest.to_string_lossy(), saved.name, saved.sha256],
+        ).unwrap();
+        core.mark_synced(site, service, creator_id, 500, true).unwrap();
+        let watermark = core.creator_sync(site, service, creator_id).unwrap();
+        assert!(core.new_posts_of(site, service, creator_id).await.unwrap().is_empty());
+
+        core.subscribe_one(site, service, creator_id, true, true).await.unwrap();
+        check_completed().await;
+        assert_eq!(count(), 1);
+        let url: String = db.conn().unwrap().query_row(
+            "SELECT url FROM downloads WHERE post_id = '10' AND status = 'queued'", [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(url, fixture.files[1].url);
+        assert_eq!(std::fs::read(dest).unwrap(), b"keep");
+        assert_eq!(core.creator_sync(site, service, creator_id).unwrap(), watermark);
+        assert!(core.is_handled(site, service, creator_id, "10").unwrap());
     }
 
     #[test]
