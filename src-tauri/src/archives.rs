@@ -399,12 +399,13 @@ fn extract_and_index(
     passwords: &[String],
     job: &crate::activity::Running,
     name: &str,
+    automatic: bool,
 ) -> Result<crate::extract::Outcome> {
     job.archive_phase(name, "Unpacking");
     let mut reported_at = std::time::Instant::now();
     let mut reported_bytes = 0;
     let mut speed = 0f64;
-    let mut outcome = crate::extract::extract_with_progress(path, passwords, |done, total| {
+    let mut outcome = crate::extract::extract_with_progress(path, passwords, automatic, |done, total| {
         if done == 0 {
             reported_at = std::time::Instant::now();
             reported_bytes = 0;
@@ -442,6 +443,17 @@ pub async fn extract_file(
     password: Option<String>,
     delete: Option<bool>,
 ) -> Result<crate::extract::Outcome> {
+    extract_file_mode(core, id, password, delete, None).await
+}
+
+struct VerifiedArchive {
+    dest: String,
+    sha256: String,
+}
+
+async fn extract_file_mode(
+    core: &std::sync::Arc<Core>, id: i64, password: Option<String>, delete: Option<bool>, automatic: Option<VerifiedArchive>,
+) -> Result<crate::extract::Outcome> {
     let dest = crate::media::dest_for_id(core, id).ok_or(crate::error::Error::NotFound)?;
     let name = std::path::Path::new(&dest)
         .file_name()
@@ -452,17 +464,48 @@ pub async fn extract_file(
     let owner = core.clone();
     // Own the reservation and queue turn even if the invoking view disappears.
     tauri::async_runtime::spawn(async move {
-        extract_queued(&owner, id, password, delete, job, name).await
+        extract_queued(&owner, id, password, delete, job, name, automatic).await
     }).await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+pub fn after_archive_download(core: &std::sync::Arc<Core>, download_id: i64) -> Result<()> {
+    let mut conn = core.db.conn()?;
+    if !conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM archive_download_requests WHERE download_id = ?1)",
+        [download_id], |r| r.get::<_, bool>(0),
+    )? { return Ok(()); }
+    let tx = conn.write_transaction()?;
+    let library: Option<(i64, VerifiedArchive)> = tx.query_row(
+        "SELECT l.id, l.dest, l.sha256 FROM archive_download_requests request
+         JOIN downloads d ON d.id = request.download_id
+         JOIN library_files l ON l.site = d.site AND l.service = d.service AND l.creator_id = d.creator_id
+           AND l.post_id = d.post_id AND l.url = d.url AND l.dest = d.dest
+         WHERE d.id = ?1 AND d.status = 'done' AND d.quality IS NULL AND d.revision IS NULL
+           AND l.quality IS NULL AND l.revision IS NULL AND l.missing_at IS NULL AND l.extracted_to IS NULL
+           AND length(l.sha256) = 64 AND l.sha256 = d.sha256 COLLATE NOCASE",
+        [download_id], |r| Ok((r.get(0)?, VerifiedArchive { dest: r.get(1)?, sha256: r.get(2)? })),
+    ).optional()?;
+    tx.execute("DELETE FROM archive_download_requests WHERE download_id = ?1", [download_id])?;
+    tx.commit()?;
+    drop(conn);
+    if let Some((id, archive)) = library.filter(|(_, a)| crate::extract::automatic_archive(&a.dest)) {
+        let owner = core.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = extract_file_mode(&owner, id, None, Some(false), Some(archive)).await {
+                log::warn!("could not automatically extract archive {id}: {e}");
+            }
+        });
+    }
+    Ok(())
 }
 
 async fn extract_queued(
     core: &std::sync::Arc<Core>,
     id: i64, password: Option<String>, delete: Option<bool>,
-    job: crate::activity::Running, name: String,
+    job: crate::activity::Running, name: String, automatic: Option<VerifiedArchive>,
 ) -> Result<crate::extract::Outcome> {
     let _turn = EXTRACT_QUEUE.lock().await;
-    let result = extract_inner(core, id, password, delete, std::sync::Arc::new(job), &name).await;
+    let result = extract_inner(core, id, password, delete, std::sync::Arc::new(job), &name, automatic).await;
     let msg = match &result {
         Ok(crate::extract::Outcome::Done { files, archive_deleted, .. }) => {
             if *archive_deleted { format!("Extracted {files} files from {name} and deleted it") }
@@ -481,10 +524,25 @@ async fn extract_queued(
 async fn extract_inner(
     core: &std::sync::Arc<Core>,
     id: i64, password: Option<String>, delete: Option<bool>,
-    job: std::sync::Arc<crate::activity::Running>, name: &str,
+    job: std::sync::Arc<crate::activity::Running>, name: &str, automatic: Option<VerifiedArchive>,
 ) -> Result<crate::extract::Outcome> {
     job.archive_phase(name, "Preparing");
     let dest = crate::media::dest_for_id(core, id).ok_or(crate::error::Error::NotFound)?;
+    if let Some(expected) = &automatic {
+        let conn = core.db.conn()?;
+        let (sha, md5, filename, site, service, creator): (String, Option<String>, String, String, String, String) =
+            conn.query_row("SELECT sha256, md5, name, site, service, creator_id FROM library_files
+                WHERE id = ?1 AND extracted_to IS NULL", [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+        drop(conn);
+        if expected.dest != dest || !expected.sha256.eq_ignore_ascii_case(&sha) {
+            return Err(crate::error::Error::other("The library archive changed after downloading"));
+        }
+        if core.blocked_download(Some(&sha), md5.as_deref(), &filename, (&site, &service, &creator)).is_some() {
+            return Err(crate::error::Error::other("The archive is blocked"));
+        }
+    }
+    let automatic = automatic.is_some();
     let mut passwords: Vec<String> = password
         .into_iter()
         .map(|p| p.trim().to_string())
@@ -514,7 +572,7 @@ async fn extract_inner(
     let tries = passwords.clone();
     let work = job.clone();
     let title = name.to_owned();
-    let result = tokio::task::spawn_blocking(move || extract_and_index(&core2, id, &path, &tries, &work, &title))
+    let result = tokio::task::spawn_blocking(move || extract_and_index(&core2, id, &path, &tries, &work, &title, automatic))
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?;
     let result = match result {
@@ -527,7 +585,7 @@ async fn extract_inner(
                     let work = job.clone();
                     let title = name.to_owned();
                     tokio::task::spawn_blocking(move || {
-                        extract_and_index(&core2, id, &path, &[p], &work, &title).map(|o| match o {
+                        extract_and_index(&core2, id, &path, &[p], &work, &title, automatic).map(|o| match o {
                             crate::extract::Outcome::NeedsPassword { tried: t } => {
                                 crate::extract::Outcome::NeedsPassword { tried: tried + t }
                             }

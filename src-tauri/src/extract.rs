@@ -243,14 +243,23 @@ pub fn extracted_folder(archive: &Path) -> Option<PathBuf> {
     Some(dest_for(&archive, false)).filter(|d| d.is_dir())
 }
 
+pub fn automatic_archive(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if name.ends_with(".zip") || name.ends_with(".7z") { return true; }
+    name.strip_suffix(".rar").is_some_and(|stem| {
+        !stem.rsplit_once(".part").is_some_and(|(_, number)|
+            !number.is_empty() && number.bytes().all(|n| n.is_ascii_digit()))
+    })
+}
+
 /// Extract `archive`, trying no password and then each of `passwords`.
 #[cfg(test)]
 pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
-    extract_with_progress(archive, passwords, |_, _| {})
+    extract_with_progress(archive, passwords, false, |_, _| {})
 }
 
 pub fn extract_with_progress(
-    archive: &Path, passwords: &[String], mut progress: impl FnMut(u64, u64),
+    archive: &Path, passwords: &[String], automatic: bool, mut progress: impl FnMut(u64, u64),
 ) -> Result<Outcome> {
     let kind = kind_of(archive).ok_or_else(|| Error::other("not a zip, 7z or rar archive"))?;
     let archive = if kind == Kind::Rar {
@@ -260,6 +269,8 @@ pub fn extract_with_progress(
     };
     let dest = dest_for(&archive, true);
     let parent = dest.parent().unwrap_or(Path::new("."));
+    let pretty: String = dest.file_name().and_then(|n| n.to_str()).unwrap_or("Archive").chars().take(32).collect();
+    let prefix = if automatic { format!("{pretty} (extracted)-") } else { ".extracting-".into() };
     let candidates: Vec<Option<&str>> = std::iter::once(None)
         .chain(passwords.iter().map(|p| Some(p.as_str())))
         .collect();
@@ -267,7 +278,7 @@ pub fn extract_with_progress(
     let mut locked = false;
     for pw in &candidates {
         // Own a fresh staging directory; don't remove a predictable path.
-        let tmp = tempfile::Builder::new().prefix(".extracting-").tempdir_in(parent)?;
+        let tmp = tempfile::Builder::new().prefix(&prefix).tempdir_in(parent)?;
         progress(0, 0);
         let attempt = match kind {
             Kind::Zip => zip_extract(&archive, tmp.path(), *pw, &mut progress),
@@ -276,9 +287,15 @@ pub fn extract_with_progress(
         };
         match attempt {
             Ok(Attempt::Ok(files, member_hashes)) => {
-                std::fs::rename(tmp.path(), &dest)?;
+                let output = if automatic {
+                    // A newly allocated directory stays at its unique initial path.
+                    tmp.keep()
+                } else {
+                    std::fs::rename(tmp.path(), &dest)?;
+                    dest
+                };
                 return Ok(Outcome::Done {
-                    dest: dest.to_string_lossy().into_owned(),
+                    dest: output.to_string_lossy().into_owned(),
                     files,
                     password: pw.map(str::to_string),
                     archive_deleted: false,
@@ -503,6 +520,31 @@ mod tests {
     }
 
     #[test]
+    fn automatic_extract_preserves_existing_and_cleans_failed_output() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("sample.zip");
+        let existing = fixture.path().join("sample");
+        std::fs::create_dir(&existing).unwrap();
+        std::fs::write(existing.join("existing.txt"), "unchanged").unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&source).unwrap());
+        zip.start_file("new.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"new contents").unwrap();
+        zip.finish().unwrap();
+        let output = extract_with_progress(&source, &[], true, |_, _| {}).unwrap();
+        let Outcome::Done { dest, .. } = output else { panic!("must extract") };
+        assert_ne!(Path::new(&dest), existing);
+        assert_eq!(std::fs::read_to_string(existing.join("existing.txt")).unwrap(), "unchanged");
+        assert_eq!(std::fs::read_to_string(Path::new(&dest).join("new.txt")).unwrap(), "new contents");
+        assert!(source.is_file());
+        let before = std::fs::read_dir(fixture.path()).unwrap().count();
+        std::fs::write(&source, b"not an archive").unwrap();
+        assert!(extract_with_progress(&source, &[], true, |_, _| {}).is_err());
+        assert_eq!(std::fs::read_dir(fixture.path()).unwrap().count(), before);
+        assert!(!automatic_archive("data.part01.rar"));
+        assert!(!automatic_archive("data.7z.001"));
+    }
+
+    #[test]
     fn reports_uncompressed_progress_before_a_large_single_member_finishes() {
         let fixture = tempfile::tempdir().unwrap();
         let source = fixture.path().join("data.zip");
@@ -513,7 +555,7 @@ mod tests {
         zip.finish().unwrap();
         let mut middle = false;
         let mut last = 0;
-        let output = extract_with_progress(&source, &[], |done, total| {
+        let output = extract_with_progress(&source, &[], false, |done, total| {
             if total != 0 { assert_eq!(total, bytes.len() as u64); }
             middle |= done > 0 && done < total;
             last = done;

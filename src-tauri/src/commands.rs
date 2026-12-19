@@ -1158,8 +1158,14 @@ pub async fn download_post_selection(
     post_id: String,
     all_mirrors: bool,
     urls: Vec<String>,
+    extract_after: Option<bool>,
 ) -> Result<usize> {
-    core.download_post_selection(site(&site_id)?, &service, &creator_id, &post_id, all_mirrors, urls)
+    let site = site(&site_id)?;
+    if extract_after.unwrap_or(false) {
+        core.download_post_selection_mode(site, &service, &creator_id, &post_id, all_mirrors, urls, true)
+    } else {
+        core.download_post_selection(site, &service, &creator_id, &post_id, all_mirrors, urls)
+    }
 }
 
 #[tauri::command]

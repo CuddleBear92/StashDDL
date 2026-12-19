@@ -33,6 +33,7 @@ export function FileBlockMenu({
   onChanged,
   onAllow,
   onDownload,
+  onDownloadAndExtract,
 }: {
   at: FileBlockMenuState;
   post: { site: SiteId; service: string; creatorId: string; id: string };
@@ -40,6 +41,7 @@ export function FileBlockMenu({
   onChanged: () => void;
   onAllow: (url: string, name: string) => void;
   onDownload?: (urls: string[]) => void;
+  onDownloadAndExtract?: (url: string) => void;
 }) {
   useEffect(() => {
     const close = () => onClose();
@@ -60,6 +62,9 @@ export function FileBlockMenu({
   const f = at.files[0];
   const urls = at.downloadUrls ?? [];
   const multi = urls.length > 1;
+  const archive = urls.length === 1 && at.localId == null && !at.blocked
+    && at.files.find((file) => file.url === urls[0] && !file.previewOnly
+      && /\.(zip|7z|rar)$/i.test(file.name) && !/\.part\d+\.rar$/i.test(file.name));
   const block = async () => {
     onClose();
     if (
@@ -81,7 +86,7 @@ export function FileBlockMenu({
   return createPortal(
     <div
       className="context-menu"
-      style={{ left: Math.min(at.x, window.innerWidth - 250), top: Math.min(at.y, window.innerHeight - 120) }}
+      style={{ left: Math.min(at.x, window.innerWidth - 250), top: Math.min(at.y, window.innerHeight - (archive && onDownloadAndExtract ? 156 : 120)) }}
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
     >
@@ -89,6 +94,11 @@ export function FileBlockMenu({
       {onDownload && urls.length > 0 && (
         <button onClick={() => { onClose(); onDownload(urls); }}>
           {multi ? `Download ${urls.length} selected files` : "Download this file"}
+        </button>
+      )}
+      {archive && onDownloadAndExtract && (
+        <button onClick={() => { onClose(); onDownloadAndExtract(archive.url); }}>
+          Download and extract
         </button>
       )}
       {!multi && at.localPath && (

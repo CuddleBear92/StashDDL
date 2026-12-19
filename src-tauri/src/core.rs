@@ -3936,6 +3936,13 @@ impl Core {
         only: Option<&[String]>,
         defer_previews: bool,
     ) -> Result<usize> {
+        self.enqueue_post_mode_inner(post, creator_name, priority, only, defer_previews, false)
+    }
+
+    fn enqueue_post_mode_inner(
+        &self, post: &Post, creator_name: &str, priority: i64,
+        only: Option<&[String]>, defer_previews: bool, extract_after: bool,
+    ) -> Result<usize> {
         let mut s = self.settings();
         s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
             .to_string_lossy()
@@ -4062,7 +4069,8 @@ impl Core {
             let count = post.files.len();
             for (idx, f) in post.files.iter().enumerate() {
                 let preview = post.is_preview_attachment(f);
-                if (defer_previews && preview) || only.is_some_and(|o| !o.contains(&f.url)) {
+                if (defer_previews && preview) || only.is_some_and(|o| !o.contains(&f.url))
+                    || (extract_after && (preview || !crate::extract::automatic_archive(&f.name))) {
                     continue;
                 }
                 if skip.iter().any(|x| x.url == f.url) {
@@ -4084,14 +4092,24 @@ impl Core {
                 if preview {
                     dest = crate::download::lowq_path(&dest, "preview");
                 }
-                let mut preserve = preview;
+                if extract_after && !crate::extract::automatic_archive(&dest.to_string_lossy()) {
+                    let ext = std::path::Path::new(&f.name).extension()
+                        .ok_or_else(|| crate::error::Error::other("Archive has no file extension"))?;
+                    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+                    name.push(".");
+                    name.push(ext);
+                    dest.set_file_name(name);
+                }
+                let mut preserve = preview || extract_after;
                 let exact_dest: Option<String> = exact.query_row(
                     params![post.site.as_str(), post.service, post.creator_id, post.id, f.url, quality, f.sha256],
                     |r| r.get(0),
                 ).optional()?;
                 if let Some(existing) = exact_dest {
+                    // Never add extraction intent to an ordinary queued or active download.
+                    if extract_after { continue; }
                     dest = std::path::PathBuf::from(existing);
-                } else if conflicting.exists(params![dest.to_string_lossy(), post.site.as_str(),
+                } else if extract_after || conflicting.exists(params![dest.to_string_lossy(), post.site.as_str(),
                     post.service, post.creator_id, post.id, f.sha256])?
                 {
                     dest = crate::download::verified_sibling(&tx, &dest)?;
@@ -4116,7 +4134,7 @@ impl Core {
                     "queued",
                     priority,
                     now(),
-                    (!preview && !f.alternates.is_empty())
+                    (!extract_after && !preview && !f.alternates.is_empty())
                         .then(|| serde_json::to_string(&f.alternates).unwrap_or_default()),
                     f.md5,
                     f.uploaded,
@@ -4124,8 +4142,11 @@ impl Core {
                     preserve,
                 ])?;
                 if inserted > 0 {
+                    if extract_after {
+                        tx.execute("INSERT INTO archive_download_requests (download_id) VALUES (?1)", [tx.last_insert_rowid()])?;
+                    }
                     added += 1;
-                } else {
+                } else if !extract_after {
                     if crate::external::detect(&f.url).is_some() {
                         let old: Option<String> = old_external.query_row(
                             params![dest_s, post.site.as_str(), post.service, post.creator_id, post.id],
@@ -4624,6 +4645,16 @@ impl Core {
         all_mirrors: bool,
         urls: Vec<String>,
     ) -> Result<usize> {
+        self.download_post_selection_mode(site, service, creator_id, post_id, all_mirrors, urls, false)
+    }
+
+    pub(crate) fn download_post_selection_mode(
+        &self, site: SiteId, service: &str, creator_id: &str, post_id: &str, all_mirrors: bool,
+        urls: Vec<String>, extract_after: bool,
+    ) -> Result<usize> {
+        if extract_after && urls.len() != 1 {
+            return Err(crate::error::Error::other("Select one standalone archive to download and extract"));
+        }
         let mut pending: HashSet<String> = urls.into_iter().collect();
         if pending.is_empty() {
             return Ok(0);
@@ -4645,7 +4676,7 @@ impl Core {
             let selected: Vec<String> = post
                 .files
                 .iter()
-                .filter(|f| pending.contains(&f.url))
+                .filter(|f| pending.contains(&f.url) && (!extract_after || (!post.is_preview_attachment(f) && crate::extract::automatic_archive(&f.name))))
                 .map(|f| f.url.clone())
                 .collect();
             if selected.is_empty() {
@@ -4656,7 +4687,7 @@ impl Core {
                 None => self.local_creator(source, service, &cid)?
                     .map_or(cid, |creator| creator.name),
             };
-            total += self.enqueue_post_files(&post, &creator, 10, Some(&selected))?;
+            total += self.enqueue_post_mode_inner(&post, &creator, 10, Some(&selected), false, extract_after)?;
             for url in selected {
                 pending.remove(&url);
             }

@@ -471,6 +471,14 @@ export function PostPage() {
     },
     onError: (e) => notify(String(e), "err"),
   });
+  const downloadArchive = useMutation({
+    mutationFn: (url: string) => api.downloadPostSelection(r, postId, merged, [url], true),
+    onSuccess: (n) => {
+      notify(n > 0 ? "Downloading the archive, then extracting into a new folder" : "Archive already requested or unavailable");
+      void states.refetch();
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
   const p = post.data;
   const description = useMemo(() => {
     if (!p) return null;
@@ -1333,6 +1341,7 @@ export function PostPage() {
               }}
               onAllow={(url, name) => void restore(url, name)}
               onDownload={(urls) => downloadSelection.mutate(urls)}
+              onDownloadAndExtract={downloadArchive.isPending ? undefined : (url) => downloadArchive.mutate(url)}
             />
           )}
 

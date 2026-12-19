@@ -141,6 +141,10 @@ CREATE TABLE IF NOT EXISTS downloads (
     updated_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS downloads_queue ON downloads (status, priority DESC, id);
+CREATE TABLE IF NOT EXISTS archive_download_requests (
+    download_id INTEGER PRIMARY KEY REFERENCES downloads(id) ON DELETE CASCADE,
+    staging TEXT
+);
 CREATE INDEX IF NOT EXISTS downloads_post ON downloads (site, service, creator_id, post_id);
 CREATE INDEX IF NOT EXISTS downloads_platform_post ON downloads (service, post_id, status);
 
