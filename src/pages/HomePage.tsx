@@ -20,6 +20,11 @@ import { SavedFileGrid, SavedSiteFilter, useSavedFileRefresh } from "../componen
 import { usePersistent } from "../lib/usePersistent";
 
 const ACTIVE_KEY = ["downloads", "home-active"];
+const HOME_PANELS = [
+  { key: "active", label: "Active downloads" },
+  { key: "activity", label: "Activity" },
+  { key: "graph", label: "Download graph" },
+] as const;
 
 function Metric({ label, value }: { label: string; value?: string | number | null }) {
   return <div><dt>{label}</dt><dd>{typeof value === "number" ? value.toLocaleString() : value ?? "—"}</dd></div>;
@@ -162,6 +167,7 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings }).data;
   const [savedRows, setRecentRows] = usePersistent("recentSavedRows", 1);
   const recentRows = [0, 1, 2, 3].includes(savedRows) ? savedRows : 1;
+  const [panels, setPanels] = usePersistent<Partial<Record<(typeof HOME_PANELS)[number]["key"], boolean>>>("homePanels", {});
   const status = useStatusSnapshot(false).data;
   const downloads = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, enabled: false }).data;
   const disk = useQuery(diskUsageQuery).data;
@@ -186,14 +192,37 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
             <Link className="btn" to="/downloads">Downloads</Link>
             <Link className="btn ghost" to="/settings#accounts">Account settings</Link>
             <button className="btn ghost" type="button" aria-haspopup="dialog" onClick={() => about.current?.showModal()}>About</button>
-            <label className="row gap small">Recent rows
-              <select value={recentRows} onChange={(e) => setRecentRows(Number(e.target.value))}>
-                <option value="0">Off</option><option value="1">1</option><option value="2">2</option><option value="3">3</option>
-              </select>
-            </label>
+            <button className="btn ghost" type="button" title="Home settings" aria-label="Home settings" aria-haspopup="dialog" popoverTarget="home-settings">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M9.7 3h4.6l.5 2.3 1.7 1 2.3-.7 2.3 4-1.7 1.6v1.9l1.7 1.6-2.3 4-2.3-.7-1.7 1-.5 2.3H9.7l-.5-2.3-1.7-1-2.3.7-2.3-4 1.7-1.6v-1.9L2.9 9.6l2.3-4 2.3.7 1.7-1L9.7 3Z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            </button>
           </div>
         </div>
       </header>
+      <section id="home-settings" className="home-settings-drawer" popover="auto" role="dialog" aria-labelledby="home-settings-title">
+        <div className="row between gap">
+          <h2 id="home-settings-title">Home settings</h2>
+          <button className="icon-btn" type="button" aria-label="Close Home settings" popoverTarget="home-settings" popoverTargetAction="hide">×</button>
+        </div>
+        <p className="muted small">Changes apply immediately and only affect Home.</p>
+        <label className="row between gap">Recently downloaded rows
+          <select value={recentRows} onChange={(e) => setRecentRows(Number(e.target.value))}>
+            <option value="0">Off</option><option value="1">1</option><option value="2">2</option><option value="3">3</option>
+          </select>
+        </label>
+        <fieldset>
+          <legend>Show on Home</legend>
+          {HOME_PANELS.map(({ key, label }) => (
+            <label className="row gap" key={key}>
+              <input type="checkbox" checked={panels?.[key] !== false}
+                onChange={(e) => setPanels({ ...panels, [key]: e.target.checked })} />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+      </section>
       <dialog ref={logo} className="home-logo-dialog" aria-label="StashDDL logo" onClick={(e) => {
         if (e.target === e.currentTarget) e.currentTarget.close();
       }}>
@@ -249,11 +278,11 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
                 </dl>
               </div>
             </div>
-            <DownloadHistory bits={bits} />
+            {panels?.graph !== false && <DownloadHistory bits={bits} />}
           </section>
-          <HomeActivity jobs={status?.jobs} trackBuilds={settings?.autoCheckUpdates ?? false} />
+          {panels?.activity !== false && <HomeActivity jobs={status?.jobs} trackBuilds={settings?.autoCheckUpdates ?? false} />}
         </div>
-        <HomeDownloads active={downloads?.active ?? 0} bits={bits} />
+        {panels?.active !== false && <HomeDownloads active={downloads?.active ?? 0} bits={bits} />}
       </div>
       {recentRows > 0 && <RecentSavedFiles rows={recentRows} />}
     </div>

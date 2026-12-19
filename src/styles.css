@@ -1333,6 +1333,15 @@ video.kept-version {
 .home-logo-dialog::backdrop { background: rgba(0,0,0,.75); }
 .home-logo-dialog .icon-btn { position: absolute; top: 4px; right: 4px; font-size: 20px; line-height: 1; }
 .home-logo-dialog img { display: block; max-width: min(1535px, calc(100vw - 84px)); max-height: calc(100vh - 84px); width: auto; height: auto; }
+.home-settings-drawer {
+  position: fixed; inset: 0 0 0 auto; box-sizing: border-box;
+  width: min(310px, calc(100vw - 24px)); height: 100dvh; max-height: none; margin: 0; padding: 18px;
+  overflow-y: auto; background: var(--bg-2); color: var(--text);
+  border: 0; border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgb(0 0 0 / .28);
+}
+.home-settings-drawer h2 { margin: 0; }
+.home-settings-drawer fieldset { margin: 16px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); }
+.home-settings-drawer fieldset label { padding-block: 4px; }
 .home-intro > div { min-width: 0; }
 .home-intro h1 { font-size: clamp(22px, 3vw, 35px); }
 .home-wordmark { width: 6.2em; max-width: 100%; height: auto; vertical-align: -0.1em; }
@@ -1355,7 +1364,7 @@ video.kept-version {
 .home-dashboard { grid-template-columns: minmax(0, 1fr); }
 .home-dashboard > .card, .home-dashboard-main > .card { min-width: 0; margin-bottom: 0; }
 @container home (width >= 840px) {
-  .home-dashboard { grid-template-columns: minmax(0, 1fr) clamp(280px, 29cqw, 360px); }
+  .home-dashboard:has(> .home-downloads) { grid-template-columns: minmax(0, 1fr) clamp(280px, 29cqw, 360px); }
   /* The stacked Overview and Activity cards set the shared row height. */
   .home-downloads { align-self: stretch; contain: size; }
   .home-downloads .home-active-list { max-height: none; }
