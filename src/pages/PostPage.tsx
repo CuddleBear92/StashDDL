@@ -9,7 +9,7 @@ import { useOverlayClose } from "../lib/overlay";
 import { appCreatorPath, appPostPath, useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type JobEvent, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
+import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type JobEvent, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostCopy, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSites } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDateTime, formatDuration, localSrc, remote, thumbSrc, viewKind } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
@@ -349,7 +349,12 @@ export function PostPage() {
 
   // A creator on several sites: the post as all of them have it, unless
   // opened from one site's list (or that site's icon here).
-  const opened = useLocation().state as { only?: boolean; postNav?: PostNav } | null;
+  const location = useLocation();
+  const opened = location.state as {
+    only?: boolean;
+    postNav?: PostNav;
+    sourcePicker?: { service: string; postId: string; copies: PostCopy[]; anchor: PostCopy };
+  } | null;
   const copies = useQuery({ queryKey: ["creatorCopies", site, service, creatorId], queryFn: () => api.creatorCopies(r), staleTime: 300_000 });
   const merged = (copies.data?.length ?? 0) > 1 && !(opened?.only ?? opened?.postNav?.only);
   const [linkLookups, setLinkLookups] = useState<Record<string, PostLinkProgress>>({});
@@ -378,7 +383,16 @@ export function PostPage() {
     enabled: ready && !merged && (copies.data?.length ?? 0) > 1,
     staleTime: 600_000,
   });
-  const siteRow = ((merged ? (post.data as MergedPostDetail | undefined) : postCopies.data)?.copies ?? []);
+  const knownSources = opened?.sourcePicker;
+  const freshSources = (merged ? (post.data as MergedPostDetail | undefined) : postCopies.data)?.copies ?? [];
+  // An icon switch shares the known copies only for this post. A new anchor
+  // can take time to load and may return only the copies it has cached.
+  const carriedSources = knownSources?.service === service && knownSources.postId === postId
+    && knownSources.copies.some((c) => c.site === site && c.creatorId === creatorId)
+    ? knownSources.copies : [];
+  const siteRow = [...new Map([...carriedSources, ...freshSources].map((c) => [c.site, c])).values()];
+  const anchor = carriedSources.length && knownSources ? knownSources.anchor : { site, creatorId };
+  const sourcePicker = { service, postId, copies: siteRow, anchor };
   // The creator's name while a post loads (same query as the creator page,
   // so it's usually cached already).
   const creatorInfo = useQuery({
@@ -541,6 +555,12 @@ export function PostPage() {
   const needsOriginal = !merged && st?.state === "complete" && local.isSuccess && grouped.wanted.some(
     (g) => (!g.local || !!g.local.quality) && g.sources.some((f) => f.sha256 && !skipped.has(f.url)),
   );
+  // The stored post state can describe a different mirror or a skipped
+  // fallback. Do not label a wanted original as low quality on that basis.
+  const listedOriginalsSaved = st?.state === "lowq" && local.isSuccess && grouped.wanted.length > 0
+    && grouped.wanted.every(({ local: saved, sources }) => saved && !saved.quality && !saved.unreachable
+      && sources.some((f) => !f.previewOnly && !skipped.has(f.url)
+        && (f.sha256 ? f.sha256.toLowerCase() === saved.sha256?.toLowerCase() : f.url === saved.url)));
   const downloaded = st?.state === "complete" && !needsOriginal;
   const hasExtractableArchives = grouped.wanted.some((g) =>
     !g.local && g.sources.some((f) => !skipped.has(f.url) && canDownloadAndExtract(f)));
@@ -826,8 +846,7 @@ export function PostPage() {
   const postLink = (id: string) => appPostPath(site, service, creatorId, id);
   // Newer/older posts: from the list the creator page showed (its search
   // and filters) when it passed one, else the site's own order.
-  const location = useLocation();
-  const postNav = (location.state as { postNav?: PostNav } | null)?.postNav;
+  const postNav = opened?.postNav;
   // Opened from a merged (all sites) list: which site a file came
   // through doesn't matter there.
   const showVia = !merged && !(location.state as { merged?: boolean } | null)?.merged;
@@ -840,7 +859,7 @@ export function PostPage() {
   // new post, at the end it was entered from.
   const goPost = (id: string, dir: "newer" | "older", view = false) => {
     travel = dir;
-    nav(`${postLink(id)}?dir=${dir}${view ? "&view=1" : ""}`, { replace: true, state: location.state });
+    nav(`${postLink(id)}?dir=${dir}${view ? "&view=1" : ""}`, { replace: true, state: { ...location.state, sourcePicker: undefined } });
   };
   // A new post starts with the viewer closed unless asked to open it
   // (declared first so the opening below wins).
@@ -1046,12 +1065,12 @@ export function PostPage() {
           current={site}
           merged={merged}
           textFrom={merged && p ? (p as MergedPostDetail).textFrom : undefined}
-          onAll={() => nav(postLink(postId), { replace: true, state: { ...(location.state as object | null), only: false, postNav: { ...postNav, only: false } } })}
+          onAll={() => nav(appPostPath(anchor.site, service, anchor.creatorId, postId), { replace: true, state: { ...(location.state as object | null), only: false, postNav: { ...postNav, only: false }, sourcePicker } })}
           onSite={(c) =>
             nav(appPostPath(c.site, service, c.creatorId, postId), {
               replace: true,
               // That site's own neighbours, not the merged list's.
-              state: { ...(location.state as object | null), only: true, postNav: undefined },
+              state: { ...(location.state as object | null), only: true, postNav: undefined, sourcePicker },
             })
           }
         />
@@ -1115,6 +1134,8 @@ export function PostPage() {
                     <span className="warn-text">originals from this source aren't saved</span>
                   ) : st.state === "complete" ? (
                     <span className="ok">all files downloaded{st.via && showVia ? ` from ${SITE_LABELS[st.via]}` : ""}</span>
+                  ) : listedOriginalsSaved ? (
+                    <span className="ok">all listed files downloaded</span>
                   ) : st.state === "lowq" ? (
                     <span className="warn-text">
                       all files saved, {st.lowq} only in lower quality (the original couldn't be downloaded)
@@ -1158,7 +1179,7 @@ export function PostPage() {
               >
                 {downloaded
                   ? "✓ Downloaded"
-                  : needsOriginal || st?.state === "lowq"
+                  : needsOriginal || (st?.state === "lowq" && !listedOriginalsSaved)
                     ? "⤓ Try the original quality again"
                     : st?.state === "partial"
                     ? `⤓ Download the ${st.total - st.done} missing file${st.total - st.done === 1 ? "" : "s"}`

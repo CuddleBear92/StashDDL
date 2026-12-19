@@ -280,6 +280,21 @@ pub fn canonical(url: &str) -> Option<String> {
             if !matches!(kind, "file" | "folder") || !rest.contains('#') {
                 return None;
             }
+            if kind == "file" {
+                let (id, key) = rest.split_once('#')?;
+                // Some mirrors flatten link text and the next word together.
+                // This is the fixed format of an ordinary MEGA file URL, not
+                // a folder, child selector, or password-protected share.
+                let url_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+                if id.len() == 8 && id.bytes().all(url_char) {
+                    if let Some((valid, suffix)) = key.split_at_checked(43) {
+                        if !suffix.is_empty() && valid.bytes().all(url_char)
+                            && suffix.bytes().all(|b| b.is_ascii_alphabetic()) {
+                            return Some(format!("https://mega.nz/file/{id}#{valid}"));
+                        }
+                    }
+                }
+            }
             Some(format!("https://mega.nz/{after}"))
         }
         Host::GoogleDrive => {
@@ -2266,6 +2281,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn mega_file_links_do_not_pick_up_adjacent_prose() {
+        let key = "A".repeat(43);
+        let first = format!("https://mega.nz/file/Test0001#{key}");
+        let second = format!("https://mega.nz/file/Test0002#{key}");
+        let html = format!("<a href='{first}'>{first}</a>Black - <a href='{second}'>{second}</a>Honestly");
+        let text = format!("{first}Black - {second}Honestly, some prose");
+        assert_eq!(find_links(&html, &text), [first.clone(), second.clone()]);
+        assert_eq!(find_links("", &text), [first, second]);
+        let folder = "https://mega.nz/folder/Folder01#short/file/Child001";
+        assert_eq!(canonical(folder).as_deref(), Some(folder));
+    }
 
     #[test]
     fn redgifs_links_become_watch_links() {
