@@ -95,7 +95,8 @@ export function DownloadHistory({ bits }: { bits: boolean }) {
   const result = useQuery({
     queryKey: ["downloadHistory", metric, range, end],
     queryFn: () => api.downloadHistory(metric, range, end),
-    enabled: !paused,
+    // Paint an initial snapshot even when automatic refresh is paused.
+    staleTime: paused ? Infinity : 0,
     refetchInterval: paused || end != null ? false : metric === "speed" ? 1000 : 20_000,
     retry: false,
   });
@@ -125,7 +126,7 @@ export function DownloadHistory({ bits }: { bits: boolean }) {
         </>}
       </div>
       {result.isError && !result.data ? <p className="muted small">Could not read download history.</p>
-        : result.isPending && !paused ? <p className="muted small download-history-empty">Loading download history…</p>
+        : result.isPending ? <p className="muted small download-history-empty">Loading download history…</p>
         : <Chart data={result.data} {...{ metric, range, bits, paused }} />}
     </div>
   );
