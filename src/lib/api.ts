@@ -904,6 +904,7 @@ export interface Settings {
   /** Put a stashddl:// link file in each post and creator folder. */
   writeLinkFiles: boolean;
   deleteArchivesAfterExtract: boolean;
+  warmExtractedThumbnails: boolean;
   /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, Filen, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub and Patreon. */
   downloadExternalLinks: boolean;
   skipLowerResolutions: boolean;
@@ -1969,8 +1970,8 @@ export const api = {
   /** Look the post's files up on the boorus that are on now; the number found. */
   booruLookupPost: (r: Ref, postId: string) => invoke<number>("booru_lookup_post", { ...r, postId }),
   booruStats: () => invoke<BooruStats>("booru_stats"),
-  booruTagSuggestions: (word: string, booru: string | null) =>
-    invoke<TagSuggestion[]>("booru_tag_suggestions", { word, booru }),
+  booruTagSuggestions: (word: string, booru: string | null, localOnly = false) =>
+    invoke<TagSuggestion[]>("booru_tag_suggestions", { word, booru, localOnly }),
   booruAccountInfo: (booru: BooruKey, respectCooldown = false) => invoke<BooruAccountInfo | null>("booru_account_info", { booru, respectCooldown }),
   /** Shimmie2 and Sankaku login: the session cookies or token (the password is kept only when remembered). */
   booruLogin: (booru: BooruKey, user: string, pass: string, remember = true) => invoke<string>("booru_login", { booru, user, pass, remember }),

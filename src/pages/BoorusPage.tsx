@@ -4,6 +4,7 @@ import { BooruError } from "../components/BooruError";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type BooruKey, type BooruListed } from "../lib/api";
 import { applyBooruSearchToGaps } from "../lib/booruGaps";
+import { booruCacheSearch } from "../lib/booruCacheSearch";
 import { useUrlState } from "../lib/urlState";
 import { ask } from "../lib/ask";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -28,7 +29,10 @@ export function BoorusPage() {
   const location = useLocation();
   // Each search is a page of its own: Backspace goes back to the one before.
   const setQ = (v: string) => {
-    if (v === q) return;
+    if (v === q) {
+      if (booruCacheSearch(q).cache) void qc.resetQueries({ queryKey: postsKey, exact: true });
+      return;
+    }
     const next = new URLSearchParams(location.search);
     if (v) next.set("q", v);
     else next.delete("q");
@@ -37,25 +41,30 @@ export function BoorusPage() {
   const [only, setOnly] = useUrlState("booru");
   const [text, setText] = useState(q);
   useEffect(() => setText(q), [q]);
-  const postsKey = ["booruBrowse", q, only];
+  const { cache, terms } = booruCacheSearch(q);
+  const queueName = cache ? terms || "Booru cache search" : q;
+  // A live uncached search is classified just before each page is persisted.
+  // Don't refetch earlier pages automatically after those rows become cached.
+  const gapSearch = cache === "cache:no";
+  const postsKey = ["booruBrowse", q, only, ...(gapSearch ? [location.key] : [])];
   const posts = useInfiniteQuery({
     queryKey: postsKey,
     queryFn: async ({ pageParam }) => {
       const page = await api.booruBrowse(q, only || null, pageParam);
-      await applyBooruSearchToGaps(qc, page.items);
+      if (cache !== "cache:yes") await applyBooruSearchToGaps(qc, page.items);
       return page;
     },
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next ?? undefined,
     enabled: !!q.trim(),
-    staleTime: 300_000,
+    staleTime: gapSearch ? Infinity : 300_000,
   });
   const listed: BooruListed[] = posts.data?.pages.flatMap((pg) => pg.items) ?? [];
   const queueListed = useMutation({
-    mutationFn: (eligible: BooruListed[]) => api.queueBooruBrowse(q, eligible),
+    mutationFn: (eligible: BooruListed[]) => api.queueBooruBrowse(queueName, eligible),
     onSuccess: (r) => {
       toldQueued(r, only ? label(only as BooruKey) : "the boorus");
-      qc.invalidateQueries({ queryKey: postsKey });
+      if (!gapSearch) qc.invalidateQueries({ queryKey: postsKey });
     },
     onError: (e) => notify(String(e), "err"),
   });
@@ -79,6 +88,7 @@ export function BoorusPage() {
             booru={only}
             placeholder="Tags (as on the boorus, e.g. some_artist rating:safe)…"
             autoFocus
+            cacheFilters
           />
           <BooruSelect value={only} onChange={setOnly} sites={sites} allLabel="All boorus" />
           <button className="btn small" type="submit">
@@ -109,14 +119,18 @@ export function BoorusPage() {
           the other boorus' posts as small icons.
         </div>
       )}
-      {posts.isError && <BooruError error={posts.error} onRetry={() => void posts.refetch()} />}
+      {cache && <p className="muted small">
+        {cache === "cache:yes" ? "Searching the local Booru cache only." :
+          "Showing live results that were not cached when each page was loaded. This filter needs the site and a missing ID may not be a live post."}
+      </p>}
+      {posts.isError && <BooruError error={posts.error} onRetry={() => void (gapSearch && posts.isFetchNextPageError ? posts.fetchNextPage() : posts.refetch())} />}
       {posts.isLoading && (
         <div className="muted pad">
           <span className="spinner" /> Searching…
         </div>
       )}
       {q.trim() && (
-        <BooruPostGrid postsKey={postsKey} posts={posts} queue={(ps) => api.queueBooruBrowse(q, ps)} />
+        <BooruPostGrid postsKey={postsKey} posts={posts} keepLiveCachePages={gapSearch} queue={(ps) => api.queueBooruBrowse(queueName, ps)} />
       )}
     </div>
   );

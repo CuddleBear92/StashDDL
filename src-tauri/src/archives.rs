@@ -488,6 +488,10 @@ pub async fn extract_file(
                 log::warn!("after extracting archive {id}: {e}");
                 false
             });
+            if core.settings().warm_extracted_thumbnails {
+                job.detail(format!("{name} · Generating thumbnails"));
+                crate::media::warm_extracted_thumbnails(core, id, Path::new(&dest), &job).await;
+            }
             Ok(crate::extract::Outcome::Done {
                 dest,
                 files,

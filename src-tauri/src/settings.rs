@@ -168,6 +168,8 @@ pub struct Settings {
     /// Delete an archive once it was extracted (its folder keeps the post
     /// counted as downloaded). Off by default.
     pub delete_archives_after_extract: bool,
+    /// Warm image and GIF thumbnails after extracting, instead of on first browse.
+    pub warm_extracted_thumbnails: bool,
     /// Download files the post links to on MEGA, Google Drive, catbox,
     /// pixeldrain and Dropbox.
     pub download_external_links: bool,
@@ -327,6 +329,7 @@ impl Default for Settings {
             site_limits: HashMap::new(),
             write_link_files: true,
             delete_archives_after_extract: false,
+            warm_extracted_thumbnails: false,
             download_external_links: true,
             skip_lower_resolutions: true,
             small_thumb_over_mb: 5.0,

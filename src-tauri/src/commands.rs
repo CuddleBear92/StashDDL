@@ -2734,9 +2734,9 @@ pub fn booru_check_close(app: tauri::AppHandle<crate::core::Rt>) {
 }
 
 #[tauri::command]
-pub async fn booru_tag_suggestions(core: S<'_>, word: String, booru: Option<String>) -> Result<Vec<crate::boorus::TagSuggestion>> {
+pub async fn booru_tag_suggestions(core: S<'_>, word: String, booru: Option<String>, local_only: Option<bool>) -> Result<Vec<crate::boorus::TagSuggestion>> {
     let only = booru.filter(|k| !k.is_empty()).and_then(|k| crate::boorus::Booru::parse(&k));
-    core.booru_tag_suggestions(&word, only).await
+    core.booru_tag_suggestions(&word, only, local_only.unwrap_or(false)).await
 }
 
 #[tauri::command]

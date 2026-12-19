@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type TagSuggestion } from "../lib/api";
+import { booruCacheSearch, CACHE_TOKENS, isBooruCacheToken, setBooruCacheToken } from "../lib/booruCacheSearch";
 
 /**
  * Booru search box with tag suggestions for the word being typed: tags of
@@ -14,6 +15,7 @@ export function TagInput({
   placeholder,
   title,
   autoFocus,
+  cacheFilters = false,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -22,6 +24,7 @@ export function TagInput({
   placeholder?: string;
   title?: string;
   autoFocus?: boolean;
+  cacheFilters?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [pick, setPick] = useState(0);
@@ -32,17 +35,24 @@ export function TagInput({
     const t = setTimeout(() => setAsked(word), 300);
     return () => clearTimeout(t);
   }, [word]);
-  const enabled = open && asked.replace(/^[-~]/, "").length >= 2 && !asked.endsWith(":");
+  const cachePrefix = (s: string) => cacheFilters && s.length >= 2 && (s.startsWith("cache:") || "cache".startsWith(s));
+  const cacheHints = open && cachePrefix(word.toLowerCase());
+  const localOnly = cacheFilters && booruCacheSearch(value).cache === "cache:yes";
+  const enabled = open && !(cacheFilters && asked.toLowerCase().startsWith("cache:")) && asked.replace(/^[-~]/, "").length >= 2 && !asked.endsWith(":");
   const tags = useQuery({
-    queryKey: ["booruTags", asked.toLowerCase(), booru],
-    queryFn: () => api.booruTagSuggestions(asked, booru || null),
+    queryKey: ["booruTags", asked.toLowerCase(), booru, localOnly],
+    queryFn: () => api.booruTagSuggestions(asked, booru || null, localOnly),
     enabled,
     staleTime: 3_600_000,
   });
-  const list: TagSuggestion[] = enabled && asked === word ? tags.data ?? [] : [];
-  useEffect(() => setPick(0), [asked]);
+  const hints: TagSuggestion[] = cacheHints
+    ? CACHE_TOKENS.filter((t) => t.startsWith(word.toLowerCase())).map((name) => ({ name, kind: "", remote: false, count: 0 }))
+    : [];
+  const list = [...hints, ...(enabled && asked === word ? tags.data ?? [] : [])];
+  useEffect(() => setPick(0), [word, asked]);
   const choose = (t: TagSuggestion) => {
-    onChange(value.slice(0, value.length - word.length) + t.name);
+    const prefix = value.slice(0, value.length - word.length);
+    onChange(cacheFilters && isBooruCacheToken(t.name) ? setBooruCacheToken(prefix, t.name) : prefix + t.name);
     setOpen(false);
   };
   return (
@@ -85,11 +95,11 @@ export function TagInput({
               className={`row gap${i === pick ? " on" : ""}`}
               onMouseEnter={() => setPick(i)}
               onClick={() => choose(t)}
-              title={t.remote ? "From the booru's tag list" : "Seen on posts here"}
+              title={cacheFilters && isBooruCacheToken(t.name) ? (t.name === "cache:yes" ? "Search the local cache only" : "Search the site for posts not already cached") : t.remote ? "From the booru's tag list" : "Seen on posts here"}
             >
               <span className={`ellipsis tag-kind-${t.kind || "general"}`}>{t.name}</span>
               {t.kind && <span className="muted small">{t.kind}</span>}
-              <span className="muted small tag-count">{formatCount(t.count)}</span>
+              <span className="muted small tag-count">{cacheFilters && isBooruCacheToken(t.name) ? (t.name === "cache:yes" ? "In cache" : "Not in cache") : formatCount(t.count)}</span>
             </button>
           ))}
         </div>

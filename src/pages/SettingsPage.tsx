@@ -505,6 +505,14 @@ export function SettingsPage() {
                 />
                 Delete archives (zip, 7z, rar) after extracting them, to save space
               </label>
+              <label className="check" title="Use the same size cutoff as saved images. Video stills are still made when you browse.">
+                <input
+                  type="checkbox"
+                  checked={s.warmExtractedThumbnails}
+                  onChange={(e) => set("warmExtractedThumbnails", e.target.checked)}
+                />
+                Generate image and GIF thumbnails after extracting archives
+              </label>
             </section>
             </SettingsGroup>
           )}

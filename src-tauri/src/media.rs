@@ -872,6 +872,49 @@ async fn extracted_thumb(core: &Arc<Core>, id: i64, rel: String, path: String) -
     render_small_thumb(path, out, Some(legacy), gif, fallback).await
 }
 
+/// Warm only verified, freshly indexed images and GIFs. Video stills need
+/// the gallery's WebView and stay on demand. A slow archive takes one turn
+/// at a time in the same decoder pool as ordinary thumbnails.
+pub(crate) async fn warm_extracted_thumbnails(core: &Arc<Core>, id: i64, folder: &Path, job: &crate::activity::Running) {
+    let owner = core.clone();
+    let cutoff = core.settings().small_thumb_over_mb;
+    let rows = tokio::task::spawn_blocking(move || -> crate::error::Result<Vec<_>> {
+        let conn = owner.db.conn()?;
+        let mut st = conn.prepare(
+            "SELECT rel_path, size, sha256, mtime_ns FROM archive_files
+             WHERE archive_id = ?1 AND mtime_ns IS NOT NULL AND size > 0 ORDER BY rel_path",
+        )?;
+        let rows = st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64,
+            r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }).await;
+    let Ok(Ok(mut rows)) = rows else { return };
+    rows.retain(|(rel, size, _, _)| small_picture_kind(Path::new(rel), *size, cutoff).is_some());
+    let total = rows.len() as u64;
+    job.progress(0, total);
+    let cache = library_thumbs_dir(core);
+    for (i, (rel, size, sha, stamp)) in rows.into_iter().enumerate() {
+        let (folder, cache, owner) = (folder.to_path_buf(), cache.clone(), core.clone());
+        let candidate = tokio::task::spawn_blocking(move || {
+            let out = sharded_thumbnail(&cache, &sha)?;
+            if out.is_file() { return None; }
+            let (_, source) = checked_member_paths(&folder, &rel)?;
+            let meta = std::fs::metadata(&source).ok()?;
+            if meta.len() != size || crate::archives::member_mtime(&meta) != Some(stamp) {
+                return None;
+            }
+            let gif = small_picture_kind(&source, size, cutoff)?;
+            let path = source.to_string_lossy().into_owned();
+            let legacy = extracted_thumb_path(&owner, id, &path, &meta);
+            Some((path, out, legacy, gif))
+        }).await;
+        if let Ok(Some((path, out, legacy, gif))) = candidate {
+            render_small_thumb(path, out, legacy, gif, None).await;
+        }
+        job.progress(i as u64 + 1, total);
+    }
+}
+
 /// Validate capture dimensions even when the browser already encoded WebP.
 fn frame_as_webp(bytes: &[u8]) -> std::result::Result<Vec<u8>, String> {
     if bytes.len() > 2 * 1024 * 1024 { return Err("Video still is too large".into()); }
@@ -1219,6 +1262,74 @@ mod video_still_tests {
         assert_eq!(kind(Path::new("large.png"), 20_000_000, 0.0), None);
         assert_eq!(kind(Path::new("animated.GIF"), 100, 0.0), Some(true));
         assert_eq!(kind(Path::new("video.mp4"), 20_000_000, 1.0), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn warm_archive_images_uses_the_shared_cache_without_changing_inputs() {
+        use std::path::Path;
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path();
+        let folder = tmp.join("archive");
+        std::fs::create_dir(&folder).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let default = crate::settings::Settings::default();
+        assert!(!default.warm_extracted_thumbnails);
+        let core = Arc::new(crate::core::Core::new(app.handle().clone(), db, http,
+            crate::settings::Settings { small_thumb_over_mb: 0.0, ..default },
+            crate::storage::Dirs::for_test(tmp)));
+
+        let png = folder.join("picture.png");
+        let gif = folder.join("animation.gif");
+        let bad = folder.join("bad.gif");
+        let changed = folder.join("changed.gif");
+        let pixel = image::RgbImage::from_pixel(8, 4, image::Rgb([200u8, 20, 30]));
+        pixel.save(&png).unwrap();
+        let gif_file = std::fs::File::create(&gif).unwrap();
+        image::codecs::gif::GifEncoder::new(gif_file).encode(
+            image::RgbaImage::from_pixel(8, 4, image::Rgba([200u8, 20, 30, 255])).as_raw(),
+            8, 4, image::ExtendedColorType::Rgba8,
+        ).unwrap();
+        std::fs::write(&bad, b"broken GIF").unwrap();
+        std::fs::write(&changed, b"changed").unwrap();
+        let original = std::fs::read(&gif).unwrap();
+        let gif_sha = crate::download::sha256_of(&gif).unwrap();
+        let kind = super::sharded_thumbnail;
+        let cache = super::library_thumbs_dir(&core);
+        let output = kind(&cache, &gif_sha).unwrap();
+
+        core.db.conn().unwrap().execute(
+            "INSERT INTO library_files (id,site,service,creator_id,post_id,url,dest,name,completed_at,extracted_to)
+             VALUES (1,'cumst','onlyfans','test','test','https://example.invalid/archive',?1,'archive.zip',1,?1)",
+            [folder.to_str().unwrap()],
+        ).unwrap();
+        crate::archives::index(&core, 1, &folder).unwrap();
+        std::fs::File::options().write(true).open(&changed).unwrap().set_times(
+            std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)),
+        ).unwrap();
+        let job = crate::activity::start("extract", "Synthetic archive");
+        super::warm_extracted_thumbnails(&core, 1, &folder, &job).await;
+        assert_eq!(std::fs::read(&gif).unwrap(), original);
+        assert_eq!(std::fs::read(&bad).unwrap(), b"broken GIF");
+        for p in [&png, &bad, &changed] {
+            assert!(!kind(&cache, &crate::download::sha256_of(p).unwrap()).unwrap().exists());
+        }
+        let cached = std::fs::read(&output).unwrap();
+        assert_eq!(image::guess_format(&cached).unwrap(), image::ImageFormat::WebP);
+
+        // The extracted gallery and loose library twin point to the warmed file.
+        let path = super::extracted_file(&core, 1, "animation.gif").unwrap();
+        assert_eq!(super::extracted_thumb(&core, 1, "animation.gif".into(), path.clone()).await.as_deref().map(Path::new), Some(output.as_path()));
+        core.db.conn().unwrap().execute(
+            "INSERT INTO library_files (id,site,service,creator_id,post_id,url,dest,name,completed_at,sha256)
+             VALUES (2,'cumst','onlyfans','test','loose','https://example.invalid/loose',?1,'animation.gif',1,?2)",
+            rusqlite::params![path, gif_sha],
+        ).unwrap();
+        assert_eq!(super::small_thumb(&core, 2, path).await.as_deref().map(Path::new), Some(output.as_path()));
+        super::warm_extracted_thumbnails(&core, 1, &folder, &job).await;
+        assert_eq!(std::fs::read(&output).unwrap(), cached);
     }
 
     #[tokio::test(flavor = "multi_thread")]

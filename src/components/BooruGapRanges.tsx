@@ -215,16 +215,16 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
                           <td>
                             {below || rangeSearchSites.has(selected) || (single && singleIdSearchSites.has(selected)) ? (
                               <Link className="btn small"
-                                aria-label={below ? `Search below post ${below} on ${label(selected)}` : `Search ${label(selected)} for ${range}`}
+                                aria-label={below ? `Find uncached posts below ${below} on ${label(selected)}` : `Find uncached ${range} on ${label(selected)}`}
                                 title={below ? "May include posts older than this gap." : undefined}
-                                to={`/boorus?${new URLSearchParams({ q: query, booru: selected })}`}
+                                to={`/boorus?${new URLSearchParams({ q: `cache:no ${query}`, booru: selected })}`}
                                 state={{ back: true }}
                                 onClick={(e) => {
                                   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return;
                                   gapSearchReturn = { key: locationKey, site: selected, scroll: dialog.current?.scrollTop ?? 0 };
                                 }}
                               >
-                                {below ? "Search below" : "Search"}
+                                {below ? "Find uncached below" : "Find uncached"}
                               </Link>
                             ) : <span className="muted">Range search unavailable</span>}
                           </td>

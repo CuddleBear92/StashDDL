@@ -1381,6 +1381,7 @@ export function BooruPostGrid({
   queue,
   postsKey,
   posts,
+  keepLiveCachePages = false,
 }: {
   site?: SiteId;
   service?: string;
@@ -1392,7 +1393,13 @@ export function BooruPostGrid({
   queue?: (ps: BooruListed[]) => Promise<BooruQueued>;
   postsKey: readonly unknown[];
   posts: UseInfiniteQueryResult<InfiniteData<BooruPage>>;
+  /** Live cache misses are classified and then stored; do not replay old pages. */
+  keepLiveCachePages?: boolean;
 }) {
+  const manualPage = keepLiveCachePages && !posts.data?.pages.at(-1)?.items.length;
+  const nextPage = () => {
+    if (posts.hasNextPage && !posts.isFetchingNextPage) void posts.fetchNextPage({ cancelRefetch: false });
+  };
   const qc = useQueryClient();
   const { sites, label } = useBoorus();
   // Boorus whose cards show samples instead of tiny thumbnails (setting).
@@ -1751,13 +1758,17 @@ export function BooruPostGrid({
           );
         })}
       </div>
-      {posts.isSuccess && listed.length === 0 && <div className="muted pad">No posts.</div>}
+      {posts.isSuccess && listed.length === 0 && <div className="muted pad">
+        {keepLiveCachePages && posts.hasNextPage ? "No uncached posts in these pages." : "No posts."}
+      </div>}
       {posts.isSuccess && listed.length > 0 && items.length === 0 && <div className="muted pad">None of the loaded posts match these filters.</div>}
-      <InfiniteSentinel
-        onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage({ cancelRefetch: false })}
-        disabled={!posts.hasNextPage}
-        version={posts.data?.pages.length}
-      />
+      {manualPage && posts.hasNextPage ? (
+        <button type="button" className="btn small" disabled={posts.isFetchingNextPage} onClick={nextPage}>
+          Check next page
+        </button>
+      ) : (
+        <InfiniteSentinel onVisible={nextPage} disabled={!posts.hasNextPage} version={posts.data?.pages.length} />
+      )}
       {posts.isFetchingNextPage && (
         <div className="muted pad">
           <span className="spinner" /> Loading more…
@@ -1778,7 +1789,7 @@ export function BooruPostGrid({
           onDeleted={(f, blacklisted) => {
             const p = listed.find((row) => row.libraryId === f.localId);
             if (p) patch(p, { downloaded: false, libraryId: null, blocked: !!blacklisted || p.blocked });
-            void posts.refetch();
+            if (!keepLiveCachePages) void posts.refetch();
           }}
           onDownload={(i) => {
             const p = viewerPost(i);
