@@ -26,12 +26,17 @@ MEDIA = {
 
 
 def database(root):
-    return root / "StashDDL-data" / "stashddl.db"
+    old = root / "StashDDL-data" / "stashddl.db"
+    new = root / "Argonaut-data" / "argonaut.db"
+    if old.exists() and new.exists():
+        raise SystemExit("The fixture has two databases; neither can safely be chosen.")
+    return new if new.exists() else old
 
 
-def setup(package):
+def setup(package, layout):
     root = Path(tempfile.mkdtemp(prefix=PREFIX))
-    for folder in ("StashDDL-data", "source", "home", "cache", "config", "data", "tmp"):
+    db_path = root / ("Argonaut-data/argonaut.db" if layout == "argonaut" else "StashDDL-data/stashddl.db")
+    for folder in (db_path.parent, "source", "home", "cache", "config", "data", "tmp"):
         (root / folder).mkdir()
     app = root / "StashDDL.AppImage"
     shutil.copyfile(package, app)
@@ -45,7 +50,7 @@ def setup(package):
                  f"color={color}:s=320x180:d=1", *frames, "-threads", "1", root / "source" / name],
                 check=True,
             )
-    with sqlite3.connect(database(root)) as db:
+    with sqlite3.connect(db_path) as db:
         # The installed client creates and migrates the rest of the schema.
         db.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execute("INSERT INTO settings VALUES ('app', ?)", (json.dumps({
@@ -108,7 +113,10 @@ def enqueue(root, batch, port):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("setup").add_argument("appimage")
+    setup_parser = sub.add_parser("setup")
+    setup_parser.add_argument("appimage")
+    setup_parser.add_argument("--layout", choices=("legacy", "argonaut"), default="legacy",
+                              help="Use argonaut only for packages known to support the new data layout.")
     sub.add_parser("launch").add_argument("root")
     queue = sub.add_parser("enqueue")
     queue.add_argument("root")
@@ -116,7 +124,7 @@ def main():
     queue.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     if args.command == "setup":
-        setup(args.appimage)
+        setup(args.appimage, args.layout)
     elif args.command == "launch":
         launch(fixture(args.root))
     else:

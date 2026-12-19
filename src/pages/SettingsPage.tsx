@@ -1007,7 +1007,7 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
     mutationFn: async (legacy: boolean) => {
       const path = await saveDialog({
         title: legacy ? "Save a legacy database copy" : "Save a compact database copy",
-        defaultPath: legacy ? "stashddl-legacy.db" : "stashddl-compact.db",
+        defaultPath: legacy ? "argonaut-legacy.db" : "argonaut-compact.db",
         filters: [{ name: "SQLite database", extensions: ["db"] }],
       });
       return path ? api.exportDatabaseCopy(path, legacy) : null;
@@ -1020,7 +1020,7 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
   const restore = async (name: string, version: string) => {
     if (
       !(await ask(
-        `Restore the database from v${version}'s backup?\n\nThe Argonaut restarts and puts the backup in place of the database: everything since then (follows, downloads list, settings) goes back to how it was. The database it replaces is kept as stashddl.db.before-restore in the data folder. Starting takes a little longer this once.`,
+        `Restore the database from v${version}'s backup?\n\nThe Argonaut restarts and puts the backup in place of the database: everything since then (follows, downloads list, settings) goes back to how it was. The database it replaces is kept as a before-restore copy in the data folder. Starting takes a little longer this once.`,
       ))
     )
       return;

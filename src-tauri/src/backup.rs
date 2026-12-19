@@ -21,7 +21,8 @@ use crate::db::Db;
 use crate::error::{Error, Result};
 
 const DIR: &str = "backups";
-const PREFIX: &str = "stashddl-v";
+const PREFIX: &str = "argonaut-v";
+const LEGACY_PREFIX: &str = "stashddl-v";
 const EXT: &str = ".7z";
 const ENTRY: &str = "stashddl.db";
 const PENDING: &str = "restore-pending";
@@ -43,9 +44,13 @@ pub struct Backup {
     pub optimized: Option<bool>,
 }
 
-/// "stashddl-v0.2.512-2026-12-11_1830.7z" → "0.2.512".
+fn strip_backup_prefix(name: &str) -> Option<&str> {
+    name.strip_prefix(PREFIX).or_else(|| name.strip_prefix(LEGACY_PREFIX))
+}
+
+/// "argonaut-v0.2.512-2026-12-11_1830.7z" → "0.2.512".
 fn version_of(name: &str) -> Option<String> {
-    let rest = name.strip_prefix(PREFIX)?.strip_suffix(EXT)?;
+    let rest = strip_backup_prefix(name)?.strip_suffix(EXT)?;
     Some(rest.split_once('-').map(|(v, _)| v).unwrap_or(rest).to_string())
 }
 
@@ -276,9 +281,9 @@ pub(crate) fn create_with_skip(
     Ok(path)
 }
 
-/// Keep the newest `keep` backups.
+/// Keep the newest `keep` new backups; leave legacy backups untouched.
 fn rotate(data: &Path, keep: usize) {
-    for b in list(data).into_iter().skip(keep.max(1)) {
+    for b in list(data).into_iter().filter(|b| b.name.starts_with(PREFIX)).skip(keep.max(1)) {
         match std::fs::remove_file(dir(data).join(&b.name)) {
             Ok(()) => log::info!("removed old database backup {}", b.name),
             Err(e) => log::warn!("couldn't remove old database backup {}: {e}", b.name),
@@ -290,7 +295,7 @@ fn scratch_pid(name: &str) -> Option<u32> {
     let stamp = if let Some(snapshot) = name.strip_prefix(".snapshot-") {
         snapshot.strip_suffix(".db")?
     } else {
-        let (archive, stamp) = name.strip_prefix(PREFIX)?.strip_suffix(".part")?.rsplit_once(".7z.")?;
+        let (archive, stamp) = strip_backup_prefix(name)?.strip_suffix(".part")?.rsplit_once(".7z.")?;
         if archive.is_empty() {
             return None;
         }
@@ -341,7 +346,7 @@ pub fn mark_restore(data: &Path, name: &str) -> Result<()> {
 
 /// At startup, before the database is opened: put a backup marked for
 /// restoring in its place. The database it replaces is kept as
-/// `stashddl.db.before-restore`.
+/// a file ending in `.before-restore`.
 pub fn apply_pending(data: &Path) {
     let marker = dir(data).join(PENDING);
     let Ok(name) = std::fs::read_to_string(&marker) else { return };
@@ -524,7 +529,7 @@ mod tests {
         let mut seen = Vec::new();
         let first = create(&db, &data, "0.2.1", 2, 2, SavedPasswords::Keep, |p| seen.push(p)).unwrap();
         assert_eq!(seen.last(), Some(&100));
-        assert!(first.file_name().unwrap().to_string_lossy().starts_with("stashddl-v0.2.1-"));
+        assert!(first.file_name().unwrap().to_string_lossy().starts_with("argonaut-v0.2.1-"));
         // Rotation keeps the newest two.
         for v in ["0.2.2", "0.2.3"] {
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -538,8 +543,12 @@ mod tests {
 
         db.set_setting("probe", "two").unwrap();
         let name = list(&data)[0].name.clone();
+        let old_name = name.replacen(PREFIX, LEGACY_PREFIX, 1);
+        std::fs::copy(dir(&data).join(&name), dir(&data).join(&old_name)).unwrap();
+        mark_restore(&data, &old_name).unwrap();
+        assert!(list(&data).iter().any(|b| b.name == old_name));
         drop(db);
-        restore(&data, &name).unwrap();
+        apply_pending(&data);
         let db = Db::open(&data.join(crate::storage::DB_FILE)).unwrap();
         assert_eq!(db.get_setting("probe").unwrap().as_deref(), Some("one"));
         let previous = Db::open(&data.join(format!("{}.before-restore", crate::storage::DB_FILE))).unwrap();

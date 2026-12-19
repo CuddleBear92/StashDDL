@@ -87,10 +87,11 @@ jobs:
           set -euo pipefail
           out=src-tauri/target/release/bundle/portable
           mkdir -p "$out/zip"
-          cp src-tauri/target/release/stashddl.exe "$out/StashDDL_${VERSION}_x64-portable.exe"
-          cp src-tauri/target/release/stashddl.exe "$out/zip/StashDDL.exe"
+          # Older portable builds fetch this exact release asset name.
+          cp src-tauri/target/release/TheArgonaut.exe "$out/StashDDL_${VERSION}_x64-portable.exe"
+          cp src-tauri/target/release/TheArgonaut.exe "$out/zip/TheArgonaut.exe"
           echo "Delete this file to make StashDDL use the system app-data folder." > "$out/zip/portable"
-          (cd "$out/zip" && 7z a -tzip "../StashDDL_${VERSION}_x64-portable.zip" StashDDL.exe portable > /dev/null)
+          (cd "$out/zip" && 7z a -tzip "../StashDDL_${VERSION}_x64-portable.zip" TheArgonaut.exe portable > /dev/null)
           rm -rf "$out/zip"
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             npx tauri signer sign "$out/StashDDL_${VERSION}_x64-portable.exe"

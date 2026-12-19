@@ -2,7 +2,7 @@
 //!
 //! * **Installed** (default): the OS app-data and cache folders.
 //! * **Portable**: a `portable` file next to the executable switches
-//!   everything into `StashDDL-data/` beside it, so the app and its library
+//!   everything into a data folder beside it, so the app and its library
 //!   can live on a USB stick or in a synced folder. A relative download folder
 //!   (default `Downloads`) is resolved against the executable's folder, so it
 //!   survives drive-letter changes.
@@ -20,7 +20,11 @@ use crate::core::Rt;
 use crate::error::{Error, Result};
 
 pub const MARKER: &str = "portable";
+#[cfg(windows)]
+pub(crate) use crate::storage_migration::DB_FILE;
+#[cfg(not(windows))]
 pub const DATA_DIR: &str = "StashDDL-data";
+#[cfg(not(windows))]
 pub const DB_FILE: &str = "stashddl.db";
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,12 +91,11 @@ pub fn resolve(app: &tauri::App<Rt>) -> Result<Dirs> {
         .map_err(|e| Error::other(e.to_string()))?;
     let app_dir = app_dir().unwrap_or_else(|| system_data.clone());
     let portable = app_dir.join(MARKER).is_file();
-    let (data, cache) = if portable {
-        let d = app_dir.join(DATA_DIR);
-        (d.clone(), d.join("cache"))
-    } else {
-        (system_data.clone(), system_cache.clone())
-    };
+    #[cfg(windows)]
+    let data = crate::storage_migration::prepare(&app_dir, &system_data, portable)?;
+    #[cfg(not(windows))]
+    let data = if portable { app_dir.join(DATA_DIR) } else { system_data.clone() };
+    let cache = if portable { data.join("cache") } else { system_cache.clone() };
     std::fs::create_dir_all(&data)?;
     let thumbs = cache.join("thumbs");
     std::fs::create_dir_all(&thumbs)?;
@@ -155,6 +158,9 @@ pub fn switch_mode(d: &Dirs, db: &crate::db::Db, to_portable: bool) -> Result<Pa
     if to_portable == d.portable {
         return Err(Error::other("already in that mode"));
     }
+    #[cfg(windows)]
+    let target_dir = crate::storage_migration::prepare(&d.app_dir, &d.system_data, to_portable)?;
+    #[cfg(not(windows))]
     let target_dir = if to_portable {
         d.app_dir.join(DATA_DIR)
     } else {
@@ -163,12 +169,15 @@ pub fn switch_mode(d: &Dirs, db: &crate::db::Db, to_portable: bool) -> Result<Pa
     std::fs::create_dir_all(&target_dir)
         .map_err(|e| Error::other(format!("can't write to {}: {e}", target_dir.display())))?;
     let target = target_dir.join(DB_FILE);
-    if target.exists() {
+    if target.try_exists()? {
+        #[cfg(windows)]
+        crate::storage_migration::settle_switch_target(&target_dir)?;
         let backup = target_dir.join(format!(
-            "stashddl.backup-{}.db",
+            "argonaut.backup-{}.db",
             chrono::Utc::now().format("%Y%m%d-%H%M%S")
         ));
         std::fs::rename(&target, &backup)?;
+        #[cfg(not(windows))]
         for ext in ["-wal", "-shm"] {
             let _ = std::fs::remove_file(target_dir.join(format!("{DB_FILE}{ext}")));
         }
