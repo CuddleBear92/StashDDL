@@ -269,7 +269,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.db");
         let db = Db::open(&path).unwrap();
-        let hour = floor(now(), HOUR) - HOUR;
+        let hour = floor(now() - DAY, HOUR);
+        // This fixture only reads disk; parallel tests may record live telemetry.
+        let end = Some(hour + HOUR);
         write_buckets(&db.conn().unwrap(), &BTreeMap::from([
             (hour - DAY, Bucket { bytes: 70, files: 0, seconds: 1 }),
             (hour, Bucket { bytes: 140, files: 1, seconds: 1 }),
@@ -279,8 +281,8 @@ mod tests {
         ])).unwrap();
         drop(db);
         let db = Db::open(&path).unwrap();
-        let data = history(&db, Metric::Data, Range::Week, None).unwrap();
-        let files = history(&db, Metric::Files, Range::Week, None).unwrap();
+        let data = history(&db, Metric::Data, Range::Week, end).unwrap();
+        let files = history(&db, Metric::Files, Range::Week, end).unwrap();
         assert_eq!(data.points, vec![(hour - DAY, 70, 1), (hour, 150, 2)]);
         assert_eq!(files.points, vec![(hour - DAY, 0, 1), (hour, 2, 2)]);
         assert_eq!((data.total, files.total), (220, 2));
