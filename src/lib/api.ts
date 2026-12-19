@@ -852,6 +852,7 @@ export interface Settings {
   boorus: BooruSettings;
   dateFormat: DateFormat;
   rememberLastPage: boolean;
+  keepBackgroundAnimations: boolean;
   maxConcurrentDownloads: number;
   paused: boolean;
   /** Hours after a followed creator's last check before it's checked again. */

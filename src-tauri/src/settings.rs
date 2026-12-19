@@ -79,6 +79,8 @@ pub struct Settings {
     pub date_format: String,
     /// Reopen the last internal page at launch instead of Home.
     pub remember_last_page: bool,
+    /// Animate decorative UI in a visible window even when it loses focus.
+    pub keep_background_animations: bool,
     pub max_concurrent_downloads: usize,
     pub paused: bool,
     /// How long after its last check a followed creator is checked again
@@ -289,6 +291,7 @@ impl Default for Settings {
             boorus: Default::default(),
             date_format: "system".into(),
             remember_last_page: false,
+            keep_background_animations: false,
             max_concurrent_downloads: 3,
             paused: false,
             check_interval_hours: 24,

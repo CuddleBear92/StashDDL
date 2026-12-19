@@ -1,3 +1,4 @@
+import { MotionPaused, useBackgroundMotionPaused } from "./lib/uiMotion";
 import { NetworkPause } from "./components/NetworkPause";
 import { useEffect, useState } from "react";
 import stashLogo from "../docs/images/stashddl-logo.svg";
@@ -224,6 +225,7 @@ export function App() {
   const [site, setSiteState] = useState<Source>(loadSite);
   // Dates everywhere follow the setting; pages are drawn again when it changes.
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const motionPaused = useBackgroundMotionPaused(settings.data?.keepBackgroundAnimations ?? false);
   const signIns = useLoginStatuses(settings.data);
   const dateFormat = settings.data?.dateFormat ?? "system";
   setDateFormat(dateFormat);
@@ -239,7 +241,8 @@ export function App() {
     <CurrentSiteContext.Provider value={{ site, setSite }}>
       <BrowserRouter>
         <CreatorMenuProvider>
-        <div className="shell">
+        <MotionPaused.Provider value={motionPaused}>
+        <div className={motionPaused ? "shell motion-paused" : "shell"}>
           <Sidebar signIns={settings.data?.statusPanel ? signIns : undefined} />
           <LinkOpener />
           <RememberLastPage settings={settings.data} />
@@ -273,6 +276,7 @@ export function App() {
           <BooruCheckWaiting />
           <BooruCheckOverlay />
         </div>
+        </MotionPaused.Provider>
         </CreatorMenuProvider>
       </BrowserRouter>
     </CurrentSiteContext.Provider>

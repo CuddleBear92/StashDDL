@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useContext, useEffect, useRef } from "react";
+import { MotionPaused, useReducedMotion } from "../lib/uiMotion";
 
 /**
  * A live network graph: the last couple of minutes of speed, one sample a
@@ -8,6 +9,8 @@ import { useEffect, useRef } from "react";
  */
 export function SpeedGraph({ history, className, faint }: { history: number[]; className?: string; faint?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const paused = useContext(MotionPaused);
+  const reduced = useReducedMotion();
   const data = useRef<{ values: number[]; at: number }>({ values: [], at: 0 });
   const wake = useRef<() => void>(() => {});
 
@@ -19,7 +22,8 @@ export function SpeedGraph({ history, className, faint }: { history: number[]; c
 
   useEffect(() => {
     const c = canvas.current;
-    if (!c) return;
+    // Leave the current canvas bitmap alone, even while samples arrive.
+    if (!c || paused) return;
     const ctx = c.getContext("2d");
     if (!ctx) return;
     const accent = getComputedStyle(c).getPropertyValue("--accent").trim() || "#ec4899";
@@ -49,8 +53,8 @@ export function SpeedGraph({ history, className, faint }: { history: number[]; c
       // raw second-by-second readings make a comb of spikes.
       const shown = smooth(values).slice(-(slots + 1));
       const top = Math.max(1, ...shown) * 1.2;
-      scale = scale === 0 ? top : scale + (top - scale) * 0.08;
-      const p = Math.min(1, (now - at) / 1000);
+      scale = reduced || scale === 0 ? top : scale + (top - scale) * 0.08;
+      const p = reduced ? 1 : Math.min(1, (now - at) / 1000);
       ctx.clearRect(0, 0, w, h);
       // Grid.
       ctx.strokeStyle = "rgba(255,255,255,0.05)";
@@ -108,7 +112,7 @@ export function SpeedGraph({ history, className, faint }: { history: number[]; c
       if (frame) cancelAnimationFrame(frame);
       wake.current = () => {};
     };
-  }, [faint]);
+  }, [faint, paused, reduced]);
 
   return <canvas ref={canvas} className={`speed-graph${className ? ` ${className}` : ""}`} aria-hidden />;
 }

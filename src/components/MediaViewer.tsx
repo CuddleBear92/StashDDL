@@ -132,33 +132,42 @@ async function setFullscreen(on: boolean) {
 }
 
 const NO_ZOOM = { s: 1, x: 0, y: 0 };
+// A speculative read is optional; large originals open without it.
+const ARCHIVE_WARM_LIMIT = 16 * 1024 * 1024;
 
 /** One viewer with a reversible detour through an extracted folder. */
 export function MediaViewer(props: Props) {
   const archiveId = props.items[props.index]?.archiveFolder;
   const [opened, setOpened] = useState<number>();
   const [memberIndex, setMemberIndex] = useState(0);
+  const [entryImage, setEntryImage] = useState<string>();
   const entering = archiveId != null && opened === archiveId;
   const listing = useQuery({
     queryKey: ["extracted", archiveId],
     queryFn: () => api.listExtracted(archiveId!),
-    enabled: entering,
+    enabled: archiveId != null,
     retry: false,
     staleTime: 15_000,
   });
-  const members = useMemo(() => entering
-    ? archiveMembers(archiveId, listing.data).map((f) => f.item).filter((it) =>
-      it.kind === "image" || it.kind === "video" || it.kind === "audio" || it.kind === "pdf")
-    : [], [archiveId, entering, listing.data]);
-  const leave = () => setOpened(undefined);
-  if (members[memberIndex]) {
+  const viewable = useMemo(() => archiveId != null
+    ? archiveMembers(archiveId, listing.data).filter(({ item }) =>
+      item.kind === "image" || item.kind === "video" || item.kind === "audio" || item.kind === "pdf")
+    : [], [archiveId, listing.data]);
+  const members = useMemo(() => viewable.map(({ item }) => item), [viewable]);
+  const first = viewable[0];
+  const warmImage = !entering && !listing.isError && first?.item.kind === "image" && first.size <= ARCHIVE_WARM_LIMIT
+    && !window.matchMedia("(prefers-reduced-motion: reduce)").matches ? first.item.src : undefined;
+  const leave = () => { setOpened(undefined); setEntryImage(undefined); };
+  if (entering && members[memberIndex]) {
     const advance = () => {
       leave();
       const after = nearbyIndices(props.items, props.index, 1, 1)[0];
       if (after != null) props.onIndex(after);
       else props.onNextPost?.();
     };
-    return <Viewer items={members} index={memberIndex} onIndex={setMemberIndex}
+    return <Viewer items={members} index={memberIndex}
+      onIndex={(i) => { setEntryImage(undefined); setMemberIndex(i); }}
+      entryImage={entryImage}
       onClose={leave} onArchiveExit={(step) => step === 1 ? advance() : leave()} />;
   }
   const archiveNote = entering
@@ -168,7 +177,9 @@ export function MediaViewer(props: Props) {
     : undefined;
   return <Viewer {...props}
     onIndex={(i) => { leave(); props.onIndex(i); }}
-    onOpenArchive={archiveId == null ? undefined : () => {
+    warmArchiveImage={warmImage}
+    onOpenArchive={archiveId == null ? undefined : (warm) => {
+      setEntryImage(warm ? warmImage : undefined);
       setMemberIndex(0);
       setOpened(archiveId);
       if (listing.isError) void listing.refetch();
@@ -177,10 +188,12 @@ export function MediaViewer(props: Props) {
 }
 
 /** Downloaded files play from disk; the rest stream from the site. */
-function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked, blockMerged, onOpenArchive, onArchiveExit, archiveNote }: Props & {
-  onOpenArchive?: () => void;
+function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked, blockMerged, onOpenArchive, onArchiveExit, archiveNote, warmArchiveImage, entryImage }: Props & {
+  onOpenArchive?: (warm: boolean) => void;
   onArchiveExit?: (step: -1 | 1) => void;
   archiveNote?: string;
+  warmArchiveImage?: string;
+  entryImage?: string;
 }) {
   const item = items[index];
   const booruFile = item?.booruFile;
@@ -207,6 +220,7 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
   // Zoomed picture: scale and offset (px), reset for each file.
   const [zoom, setZoom] = useState(NO_ZOOM);
   const zoomRef = useRef<HTMLDivElement>(null);
+  const [warmFailed, setWarmFailed] = useState<string>();
   const stageRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const restoreViewerFocus = (e: Event) => {
@@ -654,8 +668,30 @@ It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
           if (onEmptySpace(e)) close();
         }}
       >
+        {/* Keep the same image element on entry, even if it is still loading.
+            The local media response uses no-cache, so replacing the element
+            on click could read the original twice. */}
+        {(f.kind === "image" && f.archiveFolder == null && (!booruFile || fileName.data) || (warmArchiveImage && warmArchiveImage !== warmFailed)) && (
+          <div
+            ref={zoomRef}
+            className={warmArchiveImage ? "viewer-archive-warm" : `viewer-zoom${zoom.s > 1 ? " zoomed" : ""}${entryImage && src === entryImage ? " viewer-archive-enter" : ""}`}
+            aria-hidden={warmArchiveImage ? true : undefined}
+            style={zoom.s > 1 && !warmArchiveImage ? { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})` } : undefined}
+            onMouseDown={warmArchiveImage ? undefined : startDrag}
+            onDoubleClick={warmArchiveImage ? undefined : () => setZoom(NO_ZOOM)}
+            title={!warmArchiveImage && zoom.s > 1 ? `${Math.round(zoom.s * 100)}%: drag to move, double-click to fit` : undefined}
+          >
+            <Thumb key={warmArchiveImage ?? src ?? f.src} url={warmArchiveImage ?? src}
+              thumbhash={warmArchiveImage ? undefined : f.thumbhash} direct className="viewer-img"
+              retry={!warmArchiveImage} onError={() => warmArchiveImage ? setWarmFailed(warmArchiveImage) : fail(src)} />
+          </div>
+        )}
         {f.archiveFolder != null && onOpenArchive ? (
-          <button className="viewer-archive" onClick={(e) => { e.stopPropagation(); onOpenArchive(); }}>
+          <button className="viewer-archive" onClick={(e) => {
+            e.stopPropagation();
+            const img = zoomRef.current?.querySelector("img.loaded");
+            onOpenArchive(!!warmArchiveImage && !!img && !window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+          }}>
             <span className="file-icon file-glyph archive"><FolderGlyph size={60} /><span className="file-ext">EXTRACTED</span></span>
             <b>{f.name}</b>
             <span className="muted small">{archiveNote ?? "View extracted files"}</span>
@@ -708,18 +744,7 @@ It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
           )
         ) : f.kind === "audio" ? (
           <audio key={f.src} src={remote(f.src)} controls autoPlay />
-        ) : f.kind === "image" ? (
-          <div
-            ref={zoomRef}
-            className={`viewer-zoom${zoom.s > 1 ? " zoomed" : ""}`}
-            style={zoom.s > 1 ? { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})` } : undefined}
-            onMouseDown={startDrag}
-            onDoubleClick={() => setZoom(NO_ZOOM)}
-            title={zoom.s > 1 ? `${Math.round(zoom.s * 100)}%: drag to move, double-click to fit` : undefined}
-          >
-            <Thumb key={src ?? f.src} url={src} thumbhash={f.thumbhash} direct className="viewer-img" onError={() => fail(src)} />
-          </div>
-        ) : (
+        ) : f.kind === "image" ? null : (
           <div className="muted">This file type can't be previewed. {f.localId != null && "Use “Open” to view it."}</div>
         )}
         {ownFailed && (elsewhere.isFetching || broken || (!alt && !lower)) && (

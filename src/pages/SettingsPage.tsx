@@ -701,6 +701,11 @@ export function SettingsPage() {
                 Remember last page
               </label>
               <p className="muted small">Reopen the last page at launch, including a creator or post. When off, StashDDL starts on Home.</p>
+              <label className="check">
+                <input type="checkbox" checked={s.keepBackgroundAnimations ?? false} onChange={(e) => set("keepBackgroundAnimations", e.target.checked)} />
+                Keep UI animations running in the background
+              </label>
+              <p className="muted small">Keep the speed graphs and decorative animations moving when the window is visible but not focused. Downloads and speed history always continue.</p>
               <label>
                 Date format <span className="muted small">for every date shown in the app (folder names always use YYYY-MM-DD)</span>
                 <select value={s.dateFormat ?? "system"} onChange={(e) => set("dateFormat", e.target.value as DateFormat)}>
