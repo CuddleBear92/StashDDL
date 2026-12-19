@@ -453,6 +453,9 @@ pub async fn extract_file(
 }
 
 struct VerifiedArchive {
+    download_id: i64,
+    staging: String,
+    resumed: bool,
     dest: String,
     sha256: String,
 }
@@ -555,28 +558,47 @@ async fn extract_file_mode(
 }
 
 pub fn after_archive_download(core: &std::sync::Arc<Core>, download_id: i64) -> Result<()> {
-    let mut conn = core.db.conn()?;
-    if !conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM archive_download_requests WHERE download_id = ?1)",
-        [download_id], |r| r.get::<_, bool>(0),
-    )? { return Ok(()); }
-    let tx = conn.write_transaction()?;
-    let library: Option<(i64, VerifiedArchive)> = tx.query_row(
-        "SELECT l.id, l.dest, l.sha256 FROM archive_download_requests request
+    queue_archive_download(core, download_id, false)
+}
+
+/// A completed transfer can outlive its in-memory extraction reservation.
+pub fn resume_archive_downloads(core: &std::sync::Arc<Core>) -> Result<()> {
+    let conn = core.db.conn()?;
+    let done: Vec<i64> = conn.prepare(
+        "SELECT request.download_id FROM archive_download_requests request
+         JOIN downloads d ON d.id = request.download_id
+         WHERE d.status = 'done' ORDER BY d.updated_at, d.id",
+    )?.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+    drop(conn);
+    for id in done {
+        if let Err(e) = queue_archive_download(core, id, true) {
+            log::warn!("download {id}: could not resume extraction: {e}");
+        }
+    }
+    Ok(())
+}
+
+fn queue_archive_download(core: &std::sync::Arc<Core>, download_id: i64, resumed: bool) -> Result<()> {
+    let conn = core.db.conn()?;
+    let library: Option<(i64, VerifiedArchive)> = conn.query_row(
+        "SELECT l.id, l.dest, l.sha256, request.staging FROM archive_download_requests request
          JOIN downloads d ON d.id = request.download_id
          JOIN library_files l ON l.site = d.site AND l.service = d.service AND l.creator_id = d.creator_id
            AND l.post_id = d.post_id AND l.url = d.url AND l.dest = d.dest
-         WHERE d.id = ?1 AND d.status = 'done' AND d.quality IS NULL AND d.revision IS NULL
+         WHERE d.id = ?1 AND d.status = 'done' AND d.preserve_existing = 1 AND request.staging IS NOT NULL
+           AND d.quality IS NULL AND d.revision IS NULL
            AND l.quality IS NULL AND l.revision IS NULL AND l.missing_at IS NULL AND l.extracted_to IS NULL
            AND length(l.sha256) = 64 AND l.sha256 = d.sha256 COLLATE NOCASE",
-        [download_id], |r| Ok((r.get(0)?, VerifiedArchive { dest: r.get(1)?, sha256: r.get(2)? })),
+        [download_id], |r| Ok((r.get(0)?, VerifiedArchive {
+            download_id, resumed, dest: r.get(1)?, sha256: r.get(2)?, staging: r.get(3)?,
+        })),
     ).optional()?;
-    tx.execute("DELETE FROM archive_download_requests WHERE download_id = ?1", [download_id])?;
-    tx.commit()?;
     drop(conn);
     if let Some((id, archive)) = library.filter(|(_, a)| crate::extract::automatic_archive(&a.dest)) {
         let owner = core.clone();
         tauri::async_runtime::spawn(async move {
+            // Failure to reserve an already-queued archive leaves the request
+            // untouched; only the reserved job can consume it.
             if let Err(e) = extract_file_mode(&owner, id, None, None, Some(archive)).await {
                 log::warn!("could not automatically extract archive {id}: {e}");
             }
@@ -591,7 +613,25 @@ async fn extract_queued(
     job: crate::activity::Running, name: String, automatic: Option<VerifiedArchive>,
 ) -> Result<crate::extract::Outcome> {
     let _turn = EXTRACT_QUEUE.lock().await;
-    let result = extract_inner(core, id, password, delete, std::sync::Arc::new(job), &name, automatic).await;
+    let request = automatic.as_ref().map(|a| (a.download_id, a.staging.clone()));
+    let job = std::sync::Arc::new(job);
+    let result = extract_inner(core, id, password, delete, job.clone(), &name, automatic).await;
+    if let Some((download_id, staging)) = request {
+        // A normal attempt has an outcome (including failure/needs password).
+        // Keep the reservation until the request is consumed. Closing before
+        // that point leaves a pending row for the next launch.
+        if let Err(e) = core.db.conn().and_then(|conn| {
+            // Clearing a download can free its integer id for a new job.
+            // The unique staging directory also has to identify this attempt.
+            conn.execute(
+                "DELETE FROM archive_download_requests WHERE download_id = ?1 AND staging = ?2",
+                params![download_id, staging],
+            )?;
+            Ok(())
+        }) {
+            log::warn!("download {download_id}: could not finish extraction request: {e}");
+        }
+    }
     let msg = match &result {
         Ok(crate::extract::Outcome::Done { files, archive_deleted, .. }) => {
             if *archive_deleted { format!("Extracted {files} files from {name} and deleted it") }
@@ -618,7 +658,9 @@ async fn extract_inner(
         let conn = core.db.conn()?;
         let (sha, md5, filename, site, service, creator): (String, Option<String>, String, String, String, String) =
             conn.query_row("SELECT sha256, md5, name, site, service, creator_id FROM library_files
-                WHERE id = ?1 AND extracted_to IS NULL", [id],
+                WHERE id = ?1 AND extracted_to IS NULL AND missing_at IS NULL AND quality IS NULL AND revision IS NULL
+                  AND EXISTS(SELECT 1 FROM archive_download_requests WHERE download_id = ?2 AND staging = ?3)",
+                params![id, expected.download_id, expected.staging],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
         drop(conn);
         if expected.dest != dest || !expected.sha256.eq_ignore_ascii_case(&sha) {
@@ -630,7 +672,7 @@ async fn extract_inner(
     }
     let automatic_output = automatic.is_some();
     let automatic_delete = automatic_output && core.settings().delete_archives_after_extract;
-    if let Some(expected) = automatic.as_ref().filter(|_| automatic_delete) {
+    if let Some(expected) = automatic.as_ref().filter(|a| a.resumed || automatic_delete) {
         let expected_dest = PathBuf::from(&expected.dest);
         let expected_sha = expected.sha256.clone();
         let exact = tokio::task::spawn_blocking(move || {
@@ -883,9 +925,10 @@ mod tests {
     fn automatic_extract_honors_delete_and_preserves_failed_or_changed_input() {
         use std::io::Write;
         let app = tauri::test::mock_app();
-        for (delete, payload, changed, removed) in [
-            (true, true, false, true), (false, true, false, false),
-            (true, false, false, false), (true, true, true, false),
+        for (delete, payload, changed, removed, resumed) in [
+            (true, true, false, true, false), (false, true, false, false, false),
+            (true, false, false, false, false), (true, true, true, false, false),
+            (false, true, false, false, true), (false, true, true, false, true),
         ] {
             let temp = tempfile::tempdir().unwrap();
             let tmp = temp.path();
@@ -915,13 +958,29 @@ mod tests {
             // This is the library identity and successful download row
             // handed off by the Download and extract button's completion.
             conn.execute(
-                "INSERT INTO downloads (id,site,service,creator_id,creator_name,post_id,url,dest,name,status,created_at,updated_at,sha256)
-                 VALUES (1,'cumst','patreon','c','C','p','https://example.invalid/archive.zip',?1,'archive.zip','done',0,0,?2)",
+                "INSERT INTO downloads (id,site,service,creator_id,creator_name,post_id,url,dest,name,status,created_at,updated_at,sha256,preserve_existing)
+                 VALUES (1,'cumst','patreon','c','C','p','https://example.invalid/archive.zip',?1,'archive.zip','done',0,0,?2,1)",
                 params![zip.to_string_lossy(), sha],
             ).unwrap();
-            conn.execute("INSERT INTO archive_download_requests (download_id) VALUES (1)", []).unwrap();
+            conn.execute("INSERT INTO archive_download_requests (download_id, staging) VALUES (1, 'fixture-staging')", []).unwrap();
             drop(conn);
-            super::after_archive_download(&core, 1).unwrap();
+            if resumed {
+                let reservation = crate::activity::start_archive(1, "archive.zip").unwrap();
+                super::after_archive_download(&core, 1).unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while Arc::strong_count(&core) > 1 {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(db.conn().unwrap().query_row(
+                    "SELECT EXISTS(SELECT 1 FROM archive_download_requests WHERE download_id = 1)",
+                    [], |r| r.get::<_, bool>(0),
+                ).unwrap(), "a refused reservation cannot consume the request");
+                drop(reservation);
+                super::resume_archive_downloads(&core).unwrap();
+            } else {
+                super::after_archive_download(&core, 1).unwrap();
+            }
             // The queued job owns an extra Core reference until completion,
             // including failure where no extracted_to write is expected.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -934,7 +993,18 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             ).unwrap();
             assert_eq!(folder.is_some(), payload && !changed);
+            assert!(!db.conn().unwrap().query_row(
+                "SELECT EXISTS(SELECT 1 FROM archive_download_requests WHERE download_id = 1)",
+                [], |r| r.get::<_, bool>(0),
+            ).unwrap(), "a finished attempt consumes the request");
             if let Some(folder) = &folder {
+                // Simulate an exit after the result reached the library but
+                // before the corresponding request could be consumed.
+                db.conn().unwrap().execute(
+                    "INSERT INTO archive_download_requests (download_id, staging) VALUES (1, 'fixture-staging')", [],
+                ).unwrap();
+                super::resume_archive_downloads(&core).unwrap();
+                assert_eq!(Arc::strong_count(&core), 1, "a recorded extraction must not be repeated");
                 assert_eq!(std::fs::read(std::path::Path::new(folder).join("hello.txt")).unwrap(), b"synthetic example");
             }
             if removed {

@@ -195,6 +195,14 @@ pub fn run() {
             let _ = core.media_base.set(media_base);
             deeplink::start(app.handle(), &core.db);
 
+            {
+                let core = core.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(e) = archives::resume_archive_downloads(&core) {
+                        log::warn!("resuming archive downloads: {e}");
+                    }
+                });
+            }
             download::spawn_supervisor(core.clone());
             mirrors::spawn(core.clone());
             linkscan::spawn(core.clone());
