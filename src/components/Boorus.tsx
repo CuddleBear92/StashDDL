@@ -685,6 +685,23 @@ function BooruCircle({
   );
 }
 
+function mergedBoardCount(rows: CreatorBooru[]) {
+  const boards = rows.filter((r) => r.search && r.count !== 0);
+  let total = 0;
+  let incomplete = false;
+  for (const row of boards) {
+    const progress = row.progress;
+    if (progress?.indexed) total += progress.downloadable;
+    else {
+      total += Math.max(row.count ?? 0, progress?.downloadable ?? 0);
+      if (row.count == null) incomplete = true;
+    }
+  }
+  const label = total || !incomplete ? `~${shortCount(total)}${incomplete ? "*" : ""}` : "?";
+  const title = `${total.toLocaleString()} known or estimated board listings before merging duplicates.${incomplete ? " Some boards have no complete count." : ""}`;
+  return { boards: boards.length, label, title };
+}
+
 /** The boorus in the creator's row (after a divider), each with how many
  * posts it has of them; the open one lit. */
 export function CreatorBooruCircles({
@@ -706,20 +723,21 @@ export function CreatorBooruCircles({
   const found = (r: CreatorBooru) => r.booru === open || (!!r.search && r.count !== 0);
   const shown = all ? rows : rows.filter(found);
   const hidden = rows.length - rows.filter(found).length;
+  const mergedCount = mergedBoardCount(rows);
   if (!shown.length && !hidden) return null;
   return (
     <>
       <span className="sites-divider" aria-hidden="true" />
-      {rows.filter((r) => r.search && r.count !== 0).length > 1 && (
+      {mergedCount.boards > 1 && (
         <span className="booru-slot">
           <BooruCircle
             glyph="✱"
             label="All boorus"
             active={open === "all"}
-            title="All boorus: the creator's posts on every booru, each file once"
+            title={`All boorus: the creator's posts on every booru, each file once. ${mergedCount.title}`}
             onClick={open === "all" ? undefined : () => onOpen("all")}
           />
-          <span className="booru-count" />
+          <span className="booru-count" title={mergedCount.title} aria-label={mergedCount.title}>{mergedCount.label}</span>
         </span>
       )}
       {shown.map((r) => {
