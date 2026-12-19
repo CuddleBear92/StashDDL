@@ -300,8 +300,21 @@ pub struct MergedPostDetail {
     pub post: Post,
     /// The sites that have the post, in the user's order.
     pub copies: Vec<PostCopy>,
-    /// The site whose title and text are shown.
+    /// The site whose title and text were picked first.
     pub text_from: SiteId,
+    /// Other descriptions in full/newest order. Only the client can tell
+    /// whether a description is still visible after HTML sanitization.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub description_alternatives: Vec<PostDescription>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostDescription {
+    site: SiteId,
+    creator_id: String,
+    text: String,
+    html: Option<String>,
 }
 
 /// A picture known only by its hash (no file name of its own): how Kemono
@@ -349,11 +362,11 @@ fn merge_post_copies(
     found: Vec<(SiteId, String, Post)>,
 ) -> Option<MergedPostDetail> {
     let fi = found.iter().position(|(s, _, _)| *s == frame).unwrap_or(0);
+    let rank = |p: &Post| (p.is_detail, p.edited.unwrap_or(p.added));
     let ti = found.iter().position(|(s, _, post)| preferred == Some(*s) && post.is_detail)
         .or_else(|| {
             // Full copies beat teasers. For automatic selection use the source's
             // edit date when present, then archive-added time; order breaks ties.
-            let rank = |p: &Post| (p.is_detail, p.edited.unwrap_or(p.added));
             found.iter().enumerate()
                 .max_by(|(i, a), (j, b)| rank(&a.2).cmp(&rank(&b.2)).then(j.cmp(i)))
                 .map(|(i, _)| i)
@@ -435,9 +448,19 @@ fn merge_post_copies(
     }
     if files.iter().any(|f| !f.preview_only) { post.preview = None; }
     post.files = files;
+    let mut alternatives = found.iter().enumerate().filter(|(i, (_, _, p))| {
+        *i != ti && (!p.text.trim().is_empty() || p.html.as_deref().is_some_and(|h| !h.trim().is_empty()))
+    }).collect::<Vec<_>>();
+    alternatives.sort_by_key(|(_, (_, _, p))| std::cmp::Reverse(rank(p)));
     Some(MergedPostDetail {
         copies: found.iter().map(|(s, c, _)| PostCopy { site: *s, creator_id: c.clone() }).collect(),
         text_from: found[ti].0,
+        description_alternatives: alternatives.into_iter().map(|(_, (site, cid, p))| PostDescription {
+            site: *site,
+            creator_id: cid.clone(),
+            text: p.text.clone(),
+            html: p.html.clone(),
+        }).collect(),
         post,
     })
 }
@@ -1172,6 +1195,30 @@ mod tests {
         let urls: Vec<&str> = m.post.files.iter().map(|f| f.url.as_str()).collect();
         assert_eq!(urls, vec!["https://cum/a", "https://mega.nz/x", "https://paw/b"]);
         assert_eq!(m.copies.len(), 2);
+    }
+
+    #[test]
+    fn alternative_descriptions_keep_the_preferred_title_and_follow_mirror_rank() {
+        let mut preferred = post(SiteId::Cumst, "9", 100, 0);
+        preferred.is_detail = true;
+        preferred.title = "Preferred title".into();
+        preferred.html = Some("<p><br></p>".into());
+        let mut older = post(SiteId::Kemono, "9", 150, 0);
+        older.is_detail = true;
+        older.text = "Older full description".into();
+        let mut newer = post(SiteId::Pawchive, "9", 250, 0);
+        newer.is_detail = true;
+        newer.html = Some("<img src='/post.png'>".into());
+        let detail = merge_post_copies(SiteId::Cumst, Some(SiteId::Cumst), vec![
+            (preferred.site, "a".into(), preferred),
+            (older.site, "b".into(), older),
+            (newer.site, "c".into(), newer),
+        ]).unwrap();
+        assert_eq!(detail.post.title, "Preferred title");
+        assert_eq!(detail.text_from, SiteId::Cumst);
+        assert_eq!(detail.description_alternatives.iter().map(|p| p.site).collect::<Vec<_>>(),
+            [SiteId::Pawchive, SiteId::Kemono]);
+        assert_eq!(detail.description_alternatives[0].creator_id, "c");
     }
 
     #[test]

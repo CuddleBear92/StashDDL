@@ -769,7 +769,8 @@ export interface PostCopy {
 
 /** A post as all of the creator's sites have it: the text of the copy
  * updated last, the files of all of them (each once). */
-export type MergedPostDetail = Post & { copies: PostCopy[]; textFrom: SiteId };
+export type PostDescription = PostCopy & { text: string; html: string | null };
+export type MergedPostDetail = Post & { copies: PostCopy[]; textFrom: SiteId; descriptionAlternatives?: PostDescription[] };
 
 /** Text with no files of its own and no links to files on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile and the other supported file hosts. */
 export function isTextOnly(p: Post): boolean {

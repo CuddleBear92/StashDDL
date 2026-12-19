@@ -10,13 +10,13 @@ import { appCreatorPath, appPostPath, useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
-import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
+import { isSiteId, postPath, siteUrl, useSites } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDateTime, formatDuration, localSrc, remote, thumbSrc, viewKind } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
 import { JustifiedRows } from "../components/JustifiedRows";
 import { ExtractedView } from "../components/ExtractedView";
 import { useTauriEvent } from "../lib/events";
-import { sanitizePostHtml } from "../lib/sanitize";
+import { selectPostDescription } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
 import { VideoStill } from "../components/VideoStill";
 import { FeatureMedia } from "../components/FeatureMedia";
@@ -300,7 +300,8 @@ export function PostPage() {
   const site = isSiteId(params.site) ? params.site : "kemono";
   const { service = "", creatorId = "", postId = "" } = params;
   const r = ref(site, service, creatorId);
-  const info = useSite(site);
+  const sites = useSites().data;
+  const info = sites?.find((s) => s.id === site);
   // Ctrl+C (nothing selected) copies this page's link on the site.
   usePageLink(info ? siteUrl(info, postPath(site, service, creatorId, postId)) : null);
   const nav = useNavigate();
@@ -470,10 +471,14 @@ export function PostPage() {
     onError: (e) => notify(String(e), "err"),
   });
   const p = post.data;
-  const html = useMemo(
-    () => (p?.html ? sanitizePostHtml(p.html, info?.baseUrl ?? "", postVideos) : null),
-    [p?.html, info?.baseUrl, postVideos],
-  );
+  const description = useMemo(() => {
+    if (!p) return null;
+    const combined = merged ? p as MergedPostDetail : undefined;
+    const source = combined?.textFrom ?? site;
+    const cid = combined?.copies.find((c) => c.site === source)?.creatorId ?? creatorId;
+    return selectPostDescription({ site: source, creatorId: cid, html: p.html, text: p.text },
+      combined?.descriptionAlternatives ?? [], (id) => sites?.find((s) => s.id === id)?.baseUrl ?? "", postVideos);
+  }, [p, merged, site, creatorId, sites, postVideos]);
   const st = states.data?.[0];
   // Match by URL, or by content hash when the site's URLs changed since.
   const localByUrl = useMemo(() => {
@@ -1374,7 +1379,10 @@ export function PostPage() {
             onBrowse={(id, name) => setBrowsing({ id, name })}
           />
 
-          <PostBody html={html} text={p.text} site={site} creatorId={creatorId} />
+          {description && <>
+            {description.fallback && <p className="muted small">Description from {SITE_LABELS[description.site]}</p>}
+            <PostBody html={description.html} text={description.text} site={description.site} creatorId={description.creatorId} />
+          </>}
           {p.embed && <EmbedCard embed={p.embed} />}
           <EarlierVersions
             revisions={p.revisions ?? []}

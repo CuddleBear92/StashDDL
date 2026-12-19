@@ -1,5 +1,17 @@
 import DOMPurify from "dompurify";
 import { remote } from "./media";
+import type { PostDescription, SiteId } from "./api";
+
+export function selectPostDescription(
+  primary: PostDescription, alternatives: readonly PostDescription[],
+  baseUrl: (site: SiteId) => string, showVideos: boolean,
+) {
+  for (const candidate of [primary, ...alternatives]) {
+    const html = candidate.html ? sanitizePostHtml(candidate.html, baseUrl(candidate.site), showVideos) : null;
+    if (html || candidate.text.trim()) return { ...candidate, html, fallback: candidate !== primary };
+  }
+  return null;
+}
 
 /**
  * Post bodies are untrusted HTML from third-party sites. They are rendered
