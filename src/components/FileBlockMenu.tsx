@@ -11,6 +11,9 @@ export const confirmNeverDownload = (name: string) => ask(
 This file will be blocked in the post. If its hash is known, that exact file is also blocked elsewhere.`,
 );
 
+export const canDownloadAndExtract = (file: MediaFile) => !file.previewOnly
+  && /\.(zip|7z|rar)$/i.test(file.name) && !/\.part\d+\.rar$/i.test(file.name);
+
 export interface FileBlockMenuState {
   x: number;
   y: number;
@@ -63,8 +66,7 @@ export function FileBlockMenu({
   const urls = at.downloadUrls ?? [];
   const multi = urls.length > 1;
   const archive = urls.length === 1 && at.localId == null && !at.blocked
-    && at.files.find((file) => file.url === urls[0] && !file.previewOnly
-      && /\.(zip|7z|rar)$/i.test(file.name) && !/\.part\d+\.rar$/i.test(file.name));
+    && at.files.find((file) => file.url === urls[0] && canDownloadAndExtract(file));
   const block = async () => {
     onClose();
     if (

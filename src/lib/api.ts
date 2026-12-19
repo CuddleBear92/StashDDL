@@ -1868,11 +1868,11 @@ export const api = {
   indexStatus: () => invoke<IndexStatus[]>("get_index_status"),
   refreshIndex: (siteId: SiteId) => invoke<number>("refresh_index", { siteId }),
 
-  downloadPost: (r: Ref, postId: string) => invoke<number>("download_post", { ...r, postId }),
+  downloadPost: (r: Ref, postId: string, extractArchives = false) => invoke<number>("download_post", { ...r, postId, extractArchives }),
   downloadPostSelection: (r: Ref, postId: string, allMirrors: boolean, urls: string[], extractAfter = false) =>
     invoke<number>("download_post_selection", { ...r, postId, allMirrors, urls, extractAfter }),
   /** Download a post from every site that has it, each file once. */
-  downloadMergedPost: (r: Ref, postId: string) => invoke<number>("download_merged_post", { ...r, postId }),
+  downloadMergedPost: (r: Ref, postId: string, extractArchives = false) => invoke<number>("download_merged_post", { ...r, postId, extractArchives }),
   postQueuedFiles: (service: string, postId: string) =>
     invoke<[string, string | null][]>("post_queued_files", { service, postId }),
   downloadCreator: (r: Ref) => invoke<void>("download_creator", r),

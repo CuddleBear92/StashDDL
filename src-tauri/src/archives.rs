@@ -400,6 +400,7 @@ fn extract_and_index(
     job: &crate::activity::Running,
     name: &str,
     automatic: bool,
+    require_index: bool,
 ) -> Result<crate::extract::Outcome> {
     job.archive_phase(name, "Unpacking");
     let mut reported_at = std::time::Instant::now();
@@ -427,8 +428,13 @@ fn extract_and_index(
     // Match loose copies using the hashes the ZIP writer already computed.
     if let crate::extract::Outcome::Done { dest, member_hashes, .. } = &mut outcome {
         job.archive_phase(name, "Indexing");
-        if let Err(e) = index_members(core, id, Path::new(dest), member_hashes.take()) {
-            log::warn!("indexing extracted archive {id}: {e}");
+        match index_members(core, id, Path::new(dest), member_hashes.take()) {
+            Ok(0) if require_index => {
+                return Err(crate::error::Error::other("No extracted files were indexed; kept the archive"));
+            }
+            Ok(_) => {}
+            Err(e) if require_index => return Err(e),
+            Err(e) => log::warn!("indexing extracted archive {id}: {e}"),
         }
     }
     Ok(outcome)
@@ -449,6 +455,86 @@ pub async fn extract_file(
 struct VerifiedArchive {
     dest: String,
     sha256: String,
+}
+
+// Claim just the verified input, never manual extraction's split volumes. Verify
+// the bytes *after* moving the pathname into a private directory: a file
+// that replaced it cannot be unlinked between a hash check and removal.
+fn finish_automatic_extract(core: &Core, id: i64, folder: &str, expected: &VerifiedArchive) -> Result<bool> {
+    // Recheck the row after the disk work. Do not hold SQLite's writer
+    // lock while hashing a potentially multi-GB archive.
+    let record = |remove: bool| -> Result<bool> {
+        let mut conn = core.db.conn()?;
+        let tx = conn.write_transaction()?;
+        let shared: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM library_files WHERE dest = ?1 COLLATE NOCASE AND id <> ?2)",
+            params![expected.dest, id], |r| r.get(0),
+        )?;
+        let remove = remove && !shared;
+        let updated = tx.execute(
+            "UPDATE library_files SET extracted_to = ?4, extracted_missing_at = NULL,
+                dest = CASE WHEN ?5 THEN ?4 ELSE dest END,
+                size = CASE WHEN ?5 THEN NULL ELSE size END
+             WHERE id = ?1 AND dest = ?2 AND sha256 = ?3 COLLATE NOCASE
+               AND missing_at IS NULL AND extracted_to IS NULL",
+            params![id, expected.dest, expected.sha256, folder, remove],
+        )?;
+        tx.commit()?;
+        Ok(updated == 1 && remove)
+    };
+    let source = Path::new(&expected.dest);
+    let can_claim: bool = core.db.conn()?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM library_files WHERE id = ?1 AND dest = ?2
+            AND sha256 = ?3 COLLATE NOCASE AND missing_at IS NULL AND extracted_to IS NULL)
+          AND NOT EXISTS(SELECT 1 FROM library_files WHERE dest = ?2 COLLATE NOCASE AND id <> ?1)",
+        params![id, expected.dest, expected.sha256], |r| r.get(0),
+    )?;
+    if !can_claim { return record(false); }
+    let Some((parent, name)) = source.parent().zip(source.file_name()) else {
+        return record(false);
+    };
+    if !Path::new(folder).is_dir() || !crate::extract::automatic_archive(&expected.dest)
+        || !std::fs::symlink_metadata(source).is_ok_and(|m| m.is_file()) {
+        return record(false);
+    }
+    let holding = match tempfile::Builder::new().prefix(".stashddl-archive-").tempdir_in(parent) {
+        Ok(dir) => dir,
+        Err(e) => {
+            log::warn!("could not stage cleanup of {}: {e}", source.display());
+            return record(false);
+        }
+    };
+    let held = holding.path().join(name);
+    // Keep before moving anything into this directory, including on panic.
+    let holding = holding.keep();
+    if let Err(e) = std::fs::rename(source, &held) {
+        let _ = std::fs::remove_dir(&holding);
+        log::warn!("could not claim extracted archive {}: {e}", source.display());
+        return record(false);
+    }
+    let verified = std::fs::symlink_metadata(&held).is_ok_and(|m| m.is_file())
+        && crate::download::sha256_of(&held).is_ok_and(|sha| expected.sha256.eq_ignore_ascii_case(&sha));
+    let commit = if verified {
+        record(true).and_then(|remove| {
+            if remove { std::fs::remove_file(&held)?; }
+            Ok(remove)
+        })
+    } else {
+        Err(crate::error::Error::other("The archive changed on disk; kept it without recording extraction"))
+    };
+    if !matches!(&commit, Ok(true)) {
+        // Filesystems without hardlinks, or a new file at source, leave the
+        // held archive untouched at this logged recovery path.
+        if std::fs::symlink_metadata(&held).is_ok_and(|m| m.is_file())
+            && std::fs::hard_link(&held, source).is_ok() {
+            let _ = std::fs::remove_file(&held);
+        }
+        if std::fs::symlink_metadata(&held).is_ok() {
+            log::warn!("kept extracted archive at {}", held.display());
+        }
+    }
+    let _ = std::fs::remove_dir(&holding);
+    commit
 }
 
 async fn extract_file_mode(
@@ -491,7 +577,7 @@ pub fn after_archive_download(core: &std::sync::Arc<Core>, download_id: i64) -> 
     if let Some((id, archive)) = library.filter(|(_, a)| crate::extract::automatic_archive(&a.dest)) {
         let owner = core.clone();
         tauri::async_runtime::spawn(async move {
-            if let Err(e) = extract_file_mode(&owner, id, None, Some(false), Some(archive)).await {
+            if let Err(e) = extract_file_mode(&owner, id, None, None, Some(archive)).await {
                 log::warn!("could not automatically extract archive {id}: {e}");
             }
         });
@@ -542,7 +628,20 @@ async fn extract_inner(
             return Err(crate::error::Error::other("The archive is blocked"));
         }
     }
-    let automatic = automatic.is_some();
+    let automatic_output = automatic.is_some();
+    let automatic_delete = automatic_output && core.settings().delete_archives_after_extract;
+    if let Some(expected) = automatic.as_ref().filter(|_| automatic_delete) {
+        let expected_dest = PathBuf::from(&expected.dest);
+        let expected_sha = expected.sha256.clone();
+        let exact = tokio::task::spawn_blocking(move || {
+            std::fs::symlink_metadata(&expected_dest).is_ok_and(|m| m.is_file())
+                && crate::download::sha256_of(&expected_dest)
+                    .is_ok_and(|sha| expected_sha.eq_ignore_ascii_case(&sha))
+        }).await.map_err(|e| crate::error::Error::other(e.to_string()))?;
+        if !exact {
+            return Err(crate::error::Error::other("The archive changed on disk after downloading"));
+        }
+    }
     let mut passwords: Vec<String> = password
         .into_iter()
         .map(|p| p.trim().to_string())
@@ -572,7 +671,7 @@ async fn extract_inner(
     let tries = passwords.clone();
     let work = job.clone();
     let title = name.to_owned();
-    let result = tokio::task::spawn_blocking(move || extract_and_index(&core2, id, &path, &tries, &work, &title, automatic))
+    let result = tokio::task::spawn_blocking(move || extract_and_index(&core2, id, &path, &tries, &work, &title, automatic_output, automatic_delete))
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?;
     let result = match result {
@@ -585,7 +684,7 @@ async fn extract_inner(
                     let work = job.clone();
                     let title = name.to_owned();
                     tokio::task::spawn_blocking(move || {
-                        extract_and_index(&core2, id, &path, &[p], &work, &title, automatic).map(|o| match o {
+                        extract_and_index(&core2, id, &path, &[p], &work, &title, automatic_output, automatic_delete).map(|o| match o {
                             crate::extract::Outcome::NeedsPassword { tried: t } => {
                                 crate::extract::Outcome::NeedsPassword { tried: tried + t }
                             }
@@ -609,7 +708,15 @@ async fn extract_inner(
             ..
         }) => {
             let delete = delete.unwrap_or_else(|| core.settings().delete_archives_after_extract);
-            let archive_deleted = core.after_extract(id, &dest, delete).unwrap_or_else(|e| {
+            let archive_deleted = if let Some(expected) = automatic.filter(|_| automatic_delete) {
+                let owner = core.clone();
+                let folder = dest.clone();
+                tokio::task::spawn_blocking(move || finish_automatic_extract(&owner, id, &folder, &expected))
+                    .await
+                    .map_err(|e| crate::error::Error::other(e.to_string()))?
+            } else {
+                core.after_extract(id, &dest, delete && !automatic_output)
+            }.unwrap_or_else(|e| {
                 log::warn!("after extracting archive {id}: {e}");
                 false
             });
@@ -770,6 +877,74 @@ mod tests {
             .post_passwords_for_file(7)
             .unwrap()
             .contains(&"fromsite".to_string()));
+    }
+
+    #[test]
+    fn automatic_extract_honors_delete_and_preserves_failed_or_changed_input() {
+        use std::io::Write;
+        let app = tauri::test::mock_app();
+        for (delete, payload, changed, removed) in [
+            (true, true, false, true), (false, true, false, false),
+            (true, false, false, false), (true, true, true, false),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let tmp = temp.path();
+            let db = Db::open(&tmp.join("t.db")).unwrap();
+            let core = Arc::new(Core::new(
+                app.handle().clone(), db.clone(), Arc::new(Http::new(db.clone()).unwrap()),
+                Settings { delete_archives_after_extract: delete, ..Settings::default() },
+                crate::storage::Dirs::for_test(tmp),
+            ));
+            let zip = tmp.join("archive.zip");
+            if payload {
+                let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+                writer.start_file("hello.txt", zip::write::SimpleFileOptions::default()).unwrap();
+                writer.write_all(b"synthetic example").unwrap();
+                writer.finish().unwrap();
+            } else {
+                std::fs::write(&zip, b"invalid zip").unwrap();
+            }
+            let sha = if changed { "a".repeat(64) } else { crate::download::sha256_of(&zip).unwrap() };
+            let original = std::fs::read(&zip).unwrap();
+            let conn = db.conn().unwrap();
+            conn.execute(
+                "INSERT INTO library_files (id,site,service,creator_id,post_id,url,dest,name,completed_at,sha256)
+                 VALUES (1,'cumst','patreon','c','p','https://example.invalid/archive.zip',?1,'archive.zip',0,?2)",
+                params![zip.to_string_lossy(), sha],
+            ).unwrap();
+            // This is the library identity and successful download row
+            // handed off by the Download and extract button's completion.
+            conn.execute(
+                "INSERT INTO downloads (id,site,service,creator_id,creator_name,post_id,url,dest,name,status,created_at,updated_at,sha256)
+                 VALUES (1,'cumst','patreon','c','C','p','https://example.invalid/archive.zip',?1,'archive.zip','done',0,0,?2)",
+                params![zip.to_string_lossy(), sha],
+            ).unwrap();
+            conn.execute("INSERT INTO archive_download_requests (download_id) VALUES (1)", []).unwrap();
+            drop(conn);
+            super::after_archive_download(&core, 1).unwrap();
+            // The queued job owns an extra Core reference until completion,
+            // including failure where no extracted_to write is expected.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while Arc::strong_count(&core) > 1 {
+                assert!(std::time::Instant::now() < deadline, "extraction did not finish");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let (dest, folder): (String, Option<String>) = db.conn().unwrap().query_row(
+                "SELECT dest, extracted_to FROM library_files WHERE id = 1", [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            ).unwrap();
+            assert_eq!(folder.is_some(), payload && !changed);
+            if let Some(folder) = &folder {
+                assert_eq!(std::fs::read(std::path::Path::new(folder).join("hello.txt")).unwrap(), b"synthetic example");
+            }
+            if removed {
+                assert!(!zip.exists());
+                assert_eq!(Some(&dest), folder.as_ref());
+            } else {
+                assert_eq!(std::fs::read(&zip).unwrap(), original);
+                assert_eq!(dest, zip.to_string_lossy());
+            }
+        }
     }
 
     #[test]

@@ -3925,7 +3925,7 @@ impl Core {
         priority: i64,
         only: Option<&[String]>,
     ) -> Result<usize> {
-        self.enqueue_post_mode(post, creator_name, priority, only, false)
+        self.enqueue_post_mode(post, creator_name, priority, only, false, false)
     }
 
     pub(crate) fn enqueue_post_mode(
@@ -3935,13 +3935,7 @@ impl Core {
         priority: i64,
         only: Option<&[String]>,
         defer_previews: bool,
-    ) -> Result<usize> {
-        self.enqueue_post_mode_inner(post, creator_name, priority, only, defer_previews, false)
-    }
-
-    fn enqueue_post_mode_inner(
-        &self, post: &Post, creator_name: &str, priority: i64,
-        only: Option<&[String]>, defer_previews: bool, extract_after: bool,
+        extract_archives: bool,
     ) -> Result<usize> {
         let mut s = self.settings();
         s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
@@ -4069,10 +4063,11 @@ impl Core {
             let count = post.files.len();
             for (idx, f) in post.files.iter().enumerate() {
                 let preview = post.is_preview_attachment(f);
-                if (defer_previews && preview) || only.is_some_and(|o| !o.contains(&f.url))
-                    || (extract_after && (preview || !crate::extract::automatic_archive(&f.name))) {
+                if (defer_previews && preview) || only.is_some_and(|o| !o.contains(&f.url)) {
                     continue;
                 }
+                // Only new standalone originals get an extraction request.
+                let mut extract_after = extract_archives && !preview && crate::extract::automatic_archive(&f.name);
                 if skip.iter().any(|x| x.url == f.url) {
                     continue; // a lower resolution of another file, or a preview GIF
                 }
@@ -4106,8 +4101,11 @@ impl Core {
                     |r| r.get(0),
                 ).optional()?;
                 if let Some(existing) = exact_dest {
-                    // Never add extraction intent to an ordinary queued or active download.
-                    if extract_after { continue; }
+                    // Never add extraction intent to an existing job. Bulk
+                    // downloads can still use their normal retry behavior.
+                    if extract_after && only.is_some() { continue; }
+                    extract_after = false;
+                    preserve = preview;
                     dest = std::path::PathBuf::from(existing);
                 } else if extract_after || conflicting.exists(params![dest.to_string_lossy(), post.site.as_str(),
                     post.service, post.creator_id, post.id, f.sha256])?
@@ -4626,13 +4624,19 @@ impl Core {
         creator_id: &str,
         post_id: &str,
     ) -> Result<usize> {
+        self.download_post_mode(site, service, creator_id, post_id, false).await
+    }
+
+    pub(crate) async fn download_post_mode(
+        &self, site: SiteId, service: &str, creator_id: &str, post_id: &str, extract_archives: bool,
+    ) -> Result<usize> {
         let post = self.post(site, service, creator_id, post_id).await?;
         let name = match &post.creator_name {
             Some(n) => n.clone(),
             None => self.creator_name(site, service, creator_id).await,
         };
         // Manual single-post downloads jump the queue.
-        self.enqueue_post(&post, &name, 10)
+        self.enqueue_post_mode(&post, &name, 10, None, false, extract_archives)
     }
 
     /// Queue only exact file URLs from the cached copies this post can show.
@@ -4687,7 +4691,7 @@ impl Core {
                 None => self.local_creator(source, service, &cid)?
                     .map_or(cid, |creator| creator.name),
             };
-            total += self.enqueue_post_mode_inner(&post, &creator, 10, Some(&selected), false, extract_after)?;
+            total += self.enqueue_post_mode(&post, &creator, 10, Some(&selected), false, extract_after)?;
             for url in selected {
                 pending.remove(&url);
             }
@@ -7761,6 +7765,47 @@ mod favorites_tests {
             embed: None,
             revisions: Vec::new(),
             preview: None,
+        }
+    }
+
+    #[test]
+    fn bulk_extraction_tracks_each_new_standalone_archive_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&temp.path().join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let settings = Settings {
+            download_root: temp.path().join("downloads").to_string_lossy().into_owned(),
+            share_download_load: false,
+            ..Settings::default()
+        };
+        let core = Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(temp.path()));
+        let mut p = post("archive-bulk-test", "Archives", 1);
+        let file = |name: &str, preview: bool| -> crate::sites::MediaFile {
+            serde_json::from_value(serde_json::json!({
+                "url": format!("https://example.invalid/{name}"), "name": name,
+                "kind": if name.ends_with(".png") { "image" } else { "archive" }, "previewOnly": preview,
+            })).unwrap()
+        };
+        p.files = vec![file("old.zip", false)];
+        assert_eq!(core.enqueue_post(&p, "Fixture", 10).unwrap(), 1);
+        db.conn().unwrap().execute("UPDATE downloads SET status = 'failed' WHERE name = 'old.zip'", []).unwrap();
+        p.files.extend([
+            file("one.zip", false), file("two.7z", false), file("still.png", false),
+            file("split.part1.rar", false), file("only-preview.zip", true),
+        ]);
+        core.enqueue_post_mode(&p, "Fixture", 10, None, false, true).unwrap();
+        let conn = db.conn().unwrap();
+        let mut q = conn.prepare(
+            "SELECT name, status, archive_download_requests.download_id IS NOT NULL
+             FROM downloads LEFT JOIN archive_download_requests ON downloads.id = archive_download_requests.download_id
+             ORDER BY name"
+        ).unwrap();
+        let rows: Vec<(String, String, bool)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(rows.iter().filter(|r| r.2).map(|r| r.0.as_str()).collect::<Vec<_>>(), ["one.zip", "two.7z"]);
+        for name in ["old.zip", "still.png", "split.part1.rar"] {
+            assert!(rows.iter().any(|r| r.0 == name && r.1 == "queued" && !r.2), "{rows:?}");
         }
     }
 

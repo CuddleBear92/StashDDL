@@ -5,12 +5,13 @@ import { api, type ActivityJob } from "../lib/api";
 import { formatBytes } from "../lib/media";
 import { formatRate, setWantSystem, useStatusSnapshot } from "../lib/status";
 import { SpeedGraph } from "./SpeedGraph";
+import { ArchiveJobProgress } from "./ArchiveJobProgress";
 
 const COMPACT_JOBS = 3;
 
 export function StatusJobs({ jobs, compact = false }: { jobs: ActivityJob[]; compact?: boolean }) {
   return jobs.map((j) => {
-    const count = j.total > 0 ? `${j.done.toLocaleString()}/${j.total.toLocaleString()}` : "";
+    const count = (compact || !j.archive) && j.total > 0 ? `${j.done.toLocaleString()}/${j.total.toLocaleString()}` : "";
     const exporting = j.kind === "booru-export";
     const hydrus = j.kind === "hydrus";
     const verifyingLibrary = j.kind === "library-verify";
@@ -24,6 +25,12 @@ export function StatusJobs({ jobs, compact = false }: { jobs: ActivityJob[]; com
           {!compact && j.detail && <span className="muted"> · {j.detail}</span>}
         </span>
         {count && <span className="muted status-count">{compact ? `${Math.floor((j.done / j.total) * 100)}%` : countLabel}</span>}
+      </div>
+    );
+    if (j.archive && !compact) return (
+      <div key={j.id} className="status-export-progress">
+        {line}
+        <ArchiveJobProgress job={j} showPhase={false} />
       </div>
     );
     return (exporting || hydrus || verifyingLibrary) && !compact ? (

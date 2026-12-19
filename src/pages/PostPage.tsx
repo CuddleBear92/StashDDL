@@ -16,7 +16,8 @@ import { LoopVideo } from "../components/LoopVideo";
 import { JustifiedRows } from "../components/JustifiedRows";
 import { ExtractedView } from "../components/ExtractedView";
 import { useTauriEvent } from "../lib/events";
-import { formatRate, useStatusSnapshot } from "../lib/status";
+import { useStatusSnapshot } from "../lib/status";
+import { ArchiveJobProgress } from "../components/ArchiveJobProgress";
 import { selectPostDescription } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
 import { VideoStill } from "../components/VideoStill";
@@ -29,7 +30,7 @@ import { EarlierVersions } from "../components/EarlierVersions";
 import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
 import { blockPost, deletePostFiles } from "../components/PostMenu";
-import { FileBlockMenu, type FileBlockMenuState } from "../components/FileBlockMenu";
+import { canDownloadAndExtract, FileBlockMenu, type FileBlockMenuState } from "../components/FileBlockMenu";
 import { refreshLibrary } from "../components/CreatorMenu";
 import { SourceIcon } from "../components/SourceIcon";
 import { PostSites } from "../components/CreatorSites";
@@ -316,9 +317,11 @@ export function PostPage() {
   const [showDetails, setShowDetails] = usePersistent("post-file-details", false);
   const [fileMenu, setFileMenu] = useState<FileBlockMenuState | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [extractArchives, setExtractArchives] = useState(false);
   const selectionAnchor = useRef<string | null>(null);
   useEffect(() => {
     setSelected(new Set());
+    setExtractArchives(false);
     selectionAnchor.current = null;
     setFileMenu(null);
   }, [site, service, creatorId, postId]);
@@ -454,7 +457,7 @@ export function PostPage() {
     }
   };
   const dl = useMutation({
-    mutationFn: () => (merged ? api.downloadMergedPost(r, postId) : api.downloadPost(r, postId)),
+    mutationFn: (extract: boolean) => (merged ? api.downloadMergedPost(r, postId, extract) : api.downloadPost(r, postId, extract)),
     onSuccess: (n) => {
       notify(n > 0 ? `Queued ${n} file${n === 1 ? "" : "s"}` : "Nothing to download: everything is on disk or already in the queue");
       states.refetch();
@@ -539,6 +542,8 @@ export function PostPage() {
     (g) => (!g.local || !!g.local.quality) && g.sources.some((f) => f.sha256 && !skipped.has(f.url)),
   );
   const downloaded = st?.state === "complete" && !needsOriginal;
+  const hasExtractableArchives = grouped.wanted.some((g) =>
+    !g.local && g.sources.some((f) => !skipped.has(f.url) && canDownloadAndExtract(f)));
   // Versions of a file (file rules' twin and pair lines): one tile each,
   // the kept version showing, unless shown apart.
   const [versionsTogether, setVersionsTogether] = usePersistent("postVersionsTogether", true);
@@ -1148,7 +1153,7 @@ export function PostPage() {
             <div className="row gap wrap">
               <button
                 className={`btn ${downloaded ? "" : "primary"}`}
-                onClick={() => dl.mutate()}
+                onClick={() => dl.mutate(extractArchives && hasExtractableArchives)}
                 disabled={dl.isPending || !p.files.length || downloaded}
               >
                 {downloaded
@@ -1159,6 +1164,17 @@ export function PostPage() {
                     ? `⤓ Download the ${st.total - st.done} missing file${st.total - st.done === 1 ? "" : "s"}`
                     : "⤓ Download post"}
               </button>
+              {!downloaded && hasExtractableArchives && (
+                <label className="row gap small" title="Applies to newly queued standalone ZIP, 7z and RAR archives.">
+                  <input
+                    type="checkbox"
+                    checked={extractArchives}
+                    disabled={dl.isPending}
+                    onChange={(e) => setExtractArchives(e.target.checked)}
+                  />
+                  Extract archives after download
+                </label>
+              )}
               <button
                 className="btn ghost"
                 onClick={() => openUrl(siteUrl(info, postPath(site, service, creatorId, postId)))}
@@ -1707,17 +1723,9 @@ function Archives({
             )}
           </span>
         </div>
-        {archiveJob && archiveJob.phase !== "Queued" && (
+        {progress && archiveJob?.phase !== "Queued" && (
           <div className="archive-overlap muted small">
-            <progress aria-label={archiveJob.phase}
-              value={archiveJob.phase === "Unpacking" && archiveJob.unpackedBytes > 0 ? archiveJob.bytesWritten
-                : archiveJob.phase === "Generating thumbnails" && progress?.total ? progress.done : undefined}
-              max={archiveJob.phase === "Unpacking" && archiveJob.unpackedBytes > 0 ? archiveJob.unpackedBytes
-                : archiveJob.phase === "Generating thumbnails" && progress?.total ? progress.total : undefined} />
-            {" "}{archiveJob.phase}
-            {archiveJob.bytesWritten > 0 || archiveJob.unpackedBytes > 0 ? ` · ${formatBytes(archiveJob.bytesWritten)}` : ""}
-            {archiveJob.unpackedBytes > 0 ? ` / ${formatBytes(archiveJob.unpackedBytes)}` : ""}
-            {archiveJob.bytesPerSecond > 0 ? ` · ${formatRate(archiveJob.bytesPerSecond, false)}` : ""}
+            <ArchiveJobProgress job={progress} />
           </div>
         )}
         {o && o.members > 0 && (

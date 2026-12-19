@@ -146,8 +146,9 @@ pub async fn download_merged_post(
     service: String,
     creator_id: String,
     post_id: String,
+    extract_archives: Option<bool>,
 ) -> Result<usize> {
-    core.download_merged_post(site(&site_id)?, &service, &creator_id, &post_id)
+    core.download_merged_post(site(&site_id)?, &service, &creator_id, &post_id, extract_archives.unwrap_or(false))
         .await
 }
 
@@ -1126,7 +1127,11 @@ pub async fn download_post(
     service: String,
     creator_id: String,
     post_id: String,
+    extract_archives: Option<bool>,
 ) -> Result<usize> {
+    if extract_archives.unwrap_or(false) {
+        return core.download_post_mode(site(&site_id)?, &service, &creator_id, &post_id, true).await;
+    }
     core.download_post(site(&site_id)?, &service, &creator_id, &post_id)
         .await
 }

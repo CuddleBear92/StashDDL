@@ -648,6 +648,7 @@ impl Core {
         service: &str,
         creator_id: &str,
         post_id: &str,
+        extract_archives: bool,
     ) -> Result<usize> {
         let mut total = 0;
         let mut any = false;
@@ -686,7 +687,7 @@ impl Core {
                 None => self.creator_name(s, service, &cid).await,
             };
             // Manual single-post downloads jump the queue.
-            match self.enqueue_post_mode(&post, &name, priority, None, true) {
+            match self.enqueue_post_mode(&post, &name, priority, None, true, extract_archives) {
                 Ok(n) => {
                     any = true;
                     total += n;
