@@ -57,14 +57,37 @@ jobs:
           run-id: 50505982382
           github-token: ${{ github.token }}
           path: after
+      - name: Start the fresh portable ZIP on a disposable profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = @(Get-ChildItem after -Recurse -File -Filter '*-portable.zip')
+          if ($zip.Count -ne 1) { throw "Expected one portable ZIP" }
+          $dir = Join-Path $env:RUNNER_TEMP 'Argonaut fresh portable'
+          Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $dir
+          if (!(Test-Path (Join-Path $dir 'portable') -PathType Leaf)) { throw "ZIP has no portable marker" }
+          $exe = Join-Path $dir 'TheArgonaut.exe'
+          $db = Join-Path $dir 'Argonaut-data\argonaut.db'
+          $app = Start-Process -FilePath $exe -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(60)
+            while (!(Test-Path -LiteralPath $db -PathType Leaf)) {
+              if ($app.HasExited -or (Get-Date) -ge $deadline) { throw "Portable launch did not create argonaut.db" }
+              Start-Sleep -Seconds 1
+            }
+            if (Test-Path (Join-Path $dir 'StashDDL-data')) { throw "Created the legacy portable directory" }
+            Write-Host 'The portable ZIP launched TheArgonaut.exe and created Argonaut-data\argonaut.db.'
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id -Force; $app.WaitForExit() }
+          }
       - name: Upgrade a disposable NSIS installation from Testing 464
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          function Installer($directory, $version) {
-            $installers = @(Get-ChildItem $directory -Recurse -File -Filter "*$version*-setup.exe")
-            if ($matches.Count -ne 1) { throw "Expected one NSIS installer for $version in $directory" }
-            $matches[0].FullName
+          function Installer($directory) {
+            $installers = @(Get-ChildItem $directory -Recurse -File -Filter '*-setup.exe')
+            if ($installers.Count -ne 1) { throw "Expected one NSIS installer in $directory" }
+            $installers[0].FullName
           }
           function Run-Installer($file, $arguments) {
             $process = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
@@ -85,7 +108,7 @@ jobs:
           $legacy = Join-Path $data 'stashddl.db'
           $renamed = Join-Path $data 'argonaut.db'
           if ((Test-Path $data) -or (Test-Path $install)) { throw "Test needs a clean runner" }
-          Run-Installer (Installer before '0.2.464') "/S /D=$install"
+          Run-Installer (Installer before) "/S /D=$install"
           Wait-ForFile $beforeExe
           $app = Start-Process -FilePath $beforeExe -PassThru
           try {
@@ -101,7 +124,7 @@ jobs:
             if (!$app.HasExited) { Stop-Process -Id $app.Id -Force; $app.WaitForExit() }
           }
           # No /D on upgrade: the updater relies on the existing registry entry.
-          Run-Installer (Installer after '0.2.465') '/S /UPDATE /R'
+          Run-Installer (Installer after) '/S /UPDATE /R'
           Wait-ForFile $afterExe
           Wait-ForFile $renamed
           if ((Test-Path $beforeExe) -or (Test-Path $legacy)) { throw "Legacy live paths still exist" }
@@ -115,4 +138,4 @@ jobs:
               assert db.execute("PRAGMA quick_check").fetchone() == ("ok",)
           '@ | python - $renamed
           if ($LASTEXITCODE -ne 0) { throw "Migrated database did not preserve the test row" }
-          Write-Host 'Testing 464 -> 465: NSIS relaunched TheArgonaut.exe and argonaut.db kept its original data.'
+          Write-Host 'Testing 464 -> migration preview: NSIS relaunched TheArgonaut.exe and argonaut.db kept its original data.'
