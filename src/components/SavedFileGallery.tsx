@@ -8,6 +8,7 @@ import { cachedLibraryThumb, extractedSrc, extractedThumbSrc, localSrc, localOnl
 import { appPostPath } from "../lib/nav";
 import { useSites } from "../lib/site";
 import { InfiniteSentinel } from "./InfiniteSentinel";
+import { refreshLibrary } from "./CreatorMenu";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 import { FileIcon } from "./FileIcon";
 import { Thumb } from "./Thumb";
@@ -110,6 +111,7 @@ type Paging = { hasMore: boolean; loadedPages: number; fetchMore: () => Promise<
 
 export function SavedFileGrid({ files, columns, gallery }: { files: SavedGalleryFile[]; columns?: number; gallery?: Paging }) {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const [selected, setSelected] = useState<string>();
   const [snapshot, setSnapshot] = useState<SavedGalleryFile[]>();
   const items = (snapshot ?? files).filter(viewable);
@@ -146,6 +148,10 @@ export function SavedFileGrid({ files, columns, gallery }: { files: SavedGallery
     {index >= 0 && <MediaViewer
       items={items.map(viewerItem)} index={index} onIndex={(i) => setSelected(items[i] && fileKey(items[i]))}
       onClose={() => { setSelected(undefined); setSnapshot(undefined); }} gallery={gallery}
+      onDeleted={columns ? undefined : () => {
+        setSelected(undefined);
+        refreshLibrary(qc);
+      }}
       actions={(i) => items[i]?.sources.map((s) => <SourceLink key={sourceKey(s)} s={s} />)}
     />}
   </>;

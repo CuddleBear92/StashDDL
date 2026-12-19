@@ -84,7 +84,7 @@ function HomeDownloads({ active, bits }: { active: number; bits: boolean }) {
         <Link className="link small" to="/downloads">View downloads</Link>
       </div>
       {rows?.length ? (
-        <ul className="home-active-list">
+        <ul className="home-active-list" tabIndex={0} aria-label="Running downloads">
           {rows.map((r) => {
             const p = progress[r.id];
             const done = p?.doneBytes ?? r.doneBytes;

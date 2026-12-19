@@ -11,6 +11,7 @@ import { useTauriEvent } from "../lib/events";
 import { formatBytes, formatRelative } from "../lib/media";
 import { useSites } from "../lib/site";
 import { CreatorCard } from "../components/CreatorCard";
+import { refreshLibrary } from "../components/CreatorMenu";
 import { BooruLibraryCard, useBoorus } from "../components/Boorus";
 import { BooruSelect } from "../components/BooruSelect";
 import { PostCard } from "../components/PostCard";
@@ -395,6 +396,10 @@ export function LibraryPage() {
               index={viewing}
               onIndex={setViewing}
               onClose={() => setViewing(null)}
+              onDeleted={() => {
+                setViewing(null);
+                refreshLibrary(qc);
+              }}
               onTagSearch={tab === "boorus" ? (tag) => setQ(tag.replace(/_/g, " ").trim()) : undefined}
               gallery={{
                 hasMore: posts.hasNextPage,

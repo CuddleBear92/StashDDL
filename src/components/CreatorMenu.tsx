@@ -57,7 +57,7 @@ export function refreshCreatorState(qc: ReturnType<typeof useQueryClient>) {
 
 /** Invalidate everything that shows what's on disk. */
 export function refreshLibrary(qc: ReturnType<typeof useQueryClient>) {
-  for (const key of ["postStates", "post", "localFiles", "creatorLibraryPosts", "managedCreators", "creatorFolder", "deletedCount", "libraryCreators", "libraryPosts", "creatorStats", "dlSummary", "diskUsage", "storageInfo", "downloads", "archiveLinks"]) {
+  for (const key of ["postStates", "post", "localFiles", "creatorLibraryPosts", "managedCreators", "creatorFolder", "deletedCount", "libraryCreators", "libraryPosts", "creatorStats", "dlSummary", "diskUsage", "storageInfo", "downloads", "archiveLinks", "savedFiles", "recentSavedFiles", "blacklist"]) {
     qc.invalidateQueries({ queryKey: [key] });
   }
 }
