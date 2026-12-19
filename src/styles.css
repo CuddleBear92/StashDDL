@@ -1366,7 +1366,7 @@ video.kept-version {
 @container home (width >= 840px) {
   .home-dashboard:has(> .home-downloads) { grid-template-columns: minmax(0, 1fr) clamp(280px, 29cqw, 360px); }
   /* The stacked Overview and Activity cards set the shared row height. */
-  .home-downloads { align-self: stretch; contain: size; }
+  .home-downloads:has(.home-active-list) { align-self: stretch; contain: size; }
   .home-downloads .home-active-list { max-height: none; }
 }
 .home-downloads > :first-child { flex-shrink: 0; }
