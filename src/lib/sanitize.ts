@@ -54,5 +54,11 @@ export function sanitizePostHtml(html: string, baseUrl: string, showVideos = tru
     video.setAttribute("preload", "none");
     video.setAttribute("controls", "");
   });
-  return clean.innerHTML;
+  // Empty formatting (including <br> and &nbsp;) must not create a
+  // description panel. Textless media is still a description.
+  const visibleText = clean.textContent?.replace(/[\u200B\u200C\u200D]/g, "").trim();
+  const hasMedia = clean.querySelector(
+    "img[src], video[src], video[poster], video source[src], audio[controls][src], audio[controls] source[src], svg :is(path, rect, circle, ellipse, line, polyline, polygon, use)",
+  );
+  return visibleText || hasMedia ? clean.innerHTML : "";
 }
