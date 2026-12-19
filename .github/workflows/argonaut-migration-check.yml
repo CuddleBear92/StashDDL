@@ -38,3 +38,81 @@ jobs:
         working-directory: src-tauri
       - run: cargo test --lib backup::tests::backup_rotate_and_restore
         working-directory: src-tauri
+
+  installer-upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: StashDDL-windows
+          run-id: 50504863819
+          github-token: ${{ github.token }}
+          path: before
+      - uses: actions/download-artifact@v4
+        with:
+          name: StashDDL-windows
+          run-id: 50505982382
+          github-token: ${{ github.token }}
+          path: after
+      - name: Upgrade a disposable NSIS installation from Testing 464
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Installer($directory, $version) {
+            $installers = @(Get-ChildItem $directory -Recurse -File -Filter "*$version*-setup.exe")
+            if ($matches.Count -ne 1) { throw "Expected one NSIS installer for $version in $directory" }
+            $matches[0].FullName
+          }
+          function Run-Installer($file, $arguments) {
+            $process = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
+            if (!$process.WaitForExit(180000)) { throw 'Installer did not exit after three minutes' }
+            if ($process.ExitCode -ne 0) { throw "Installer returned $($process.ExitCode)" }
+          }
+          function Wait-ForFile($path) {
+            $deadline = (Get-Date).AddSeconds(60)
+            while (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+              if ((Get-Date) -ge $deadline) { throw "File did not appear: $path" }
+              Start-Sleep -Seconds 1
+            }
+          }
+          $install = Join-Path $env:RUNNER_TEMP 'Argonaut migration smoke'
+          $data = Join-Path $env:APPDATA 'com.cuddlebear92.stashddl'
+          $beforeExe = Join-Path $install 'StashDDL.exe'
+          $afterExe = Join-Path $install 'TheArgonaut.exe'
+          $legacy = Join-Path $data 'stashddl.db'
+          $renamed = Join-Path $data 'argonaut.db'
+          if ((Test-Path $data) -or (Test-Path $install)) { throw "Test needs a clean runner" }
+          Run-Installer (Installer before '0.2.464') "/S /D=$install"
+          Wait-ForFile $beforeExe
+          $app = Start-Process -FilePath $beforeExe -PassThru
+          try {
+            Wait-ForFile $legacy
+            @'
+          import sqlite3, sys
+          with sqlite3.connect(sys.argv[1], timeout=30) as db:
+              db.execute("CREATE TABLE ci_migration_probe (value TEXT NOT NULL)")
+              db.execute("INSERT INTO ci_migration_probe VALUES ('kept across upgrade')")
+          '@ | python - $legacy
+            if ($LASTEXITCODE -ne 0) { throw "Could not seed the legacy database" }
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id -Force; $app.WaitForExit() }
+          }
+          # No /D on upgrade: the updater relies on the existing registry entry.
+          Run-Installer (Installer after '0.2.465') '/S /UPDATE /R'
+          Wait-ForFile $afterExe
+          Wait-ForFile $renamed
+          if ((Test-Path $beforeExe) -or (Test-Path $legacy)) { throw "Legacy live paths still exist" }
+          $launched = @(Get-Process -Name TheArgonaut -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -eq $afterExe })
+          if ($launched.Count -ne 1) { throw "Installer did not relaunch TheArgonaut.exe" }
+          @'
+          import pathlib, sqlite3, sys
+          with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + "?mode=ro", uri=True) as db:
+              assert db.execute("SELECT value FROM ci_migration_probe").fetchall() == [("kept across upgrade",)]
+              assert db.execute("PRAGMA quick_check").fetchone() == ("ok",)
+          '@ | python - $renamed
+          if ($LASTEXITCODE -ne 0) { throw "Migrated database did not preserve the test row" }
+          Write-Host 'Testing 464 -> 465: NSIS relaunched TheArgonaut.exe and argonaut.db kept its original data.'
