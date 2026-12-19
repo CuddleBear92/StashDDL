@@ -70,6 +70,7 @@ def build(root, output, stable, releases):
     assets = output / "assets"
     assets.mkdir(exist_ok=True)
     shutil.copyfile(root / "src/assets/mascot/waiting.webp", assets / "argonaut-mascot.webp")
+    shutil.copyfile(root / "src/assets/argonaut-logo.webp", assets / "argonaut-logo.webp")
     shutil.copyfile(source / "site.css", output / "site.css")
     (output / ".nojekyll").touch()
     testing = next((release for release in releases if release_tag(release, True)), None)
