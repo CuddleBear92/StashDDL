@@ -180,7 +180,7 @@ pub fn switch_mode(d: &Dirs, db: &crate::db::Db, to_portable: bool) -> Result<Pa
     if to_portable {
         std::fs::write(
             &marker,
-            "Delete this file to make StashDDL use the system app-data folder again.\n",
+            "Delete this file to make The Argonaut use the system app-data folder again.\n",
         )
         .map_err(|e| Error::other(format!("can't write {}: {e}", marker.display())))?;
     } else {

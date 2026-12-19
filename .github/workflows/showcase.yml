@@ -6,7 +6,7 @@ on:
     paths:
       - ".github/workflows/showcase.yml"
       - "docs/site/**"
-      - "docs/images/stashddl-logo.png"
+      - "src/assets/mascot/waiting.webp"
       - "docs/screenshots/**"
   workflow_dispatch:
   schedule:

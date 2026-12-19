@@ -80,7 +80,7 @@ export interface PreviewOnly {
 /** A booru's key in src-tauri/data/boorus.json (e.g. "danbooru"). */
 export type BooruKey = string;
 
-/** A booru StashDDL knows (src-tauri/data/boorus.json). */
+/** A booru The Argonaut knows (src-tauri/data/boorus.json). */
 export interface BooruSite {
   key: BooruKey;
   label: string;
@@ -474,7 +474,7 @@ export interface ArchiveSummary {
   unpackedBytes: number;
 }
 
-/** What StashDDL keeps about one of a post's files (File details). */
+/** What The Argonaut keeps about one of a post's files (File details). */
 export interface FileDetails {
   url: string;
   library: {
@@ -1070,7 +1070,7 @@ export interface TagRule {
   namespace: string | null;
 }
 
-/** A kind of tag StashDDL sends to Hydrus. */
+/** A kind of tag The Argonaut sends to Hydrus. */
 export interface TagKind {
   id: string;
   label: string;
@@ -1104,11 +1104,11 @@ export interface HydrusSettings {
   deleteWithHydrus: boolean;
   blockHydrusDeleted: boolean;
   checkAllClients: boolean;
-  /** "Import then clean up": delete StashDDL's copy once Hydrus has the file. */
+  /** "Import then clean up": delete The Argonaut's copy once Hydrus has the file. */
   cleanUp: boolean;
   /** Per-site defaults: site id → client ids ([] = none). */
   siteClients: Record<string, string[]>;
-  /** Archives with more than images and videos: "keep" in StashDDL, or also "import" as they are. */
+  /** Archives with more than images and videos: "keep" in The Argonaut, or also "import" as they are. */
   archiveOther: "keep" | "import";
   /** Delete an archive of only images and videos once Hydrus has what was inside. */
   dropMediaArchives: boolean;
@@ -1162,7 +1162,7 @@ export interface FavoriteCreator {
   creator: Creator;
   /** Followed on any of `sites`. */
   followed: boolean;
-  /** When StashDDL first saw it in the favorites (the sites don't say when it was favorited). */
+  /** When The Argonaut first saw it in the favorites (the sites don't say when it was favorited). */
   favoritedAt: number;
   /** Its place in the site's own favorites list. */
   position: number;
@@ -1730,7 +1730,7 @@ export interface LocalFile {
   revision: string | null;
   /** Hydrus has this file. */
   inHydrus: boolean;
-  /** Only Hydrus has it (StashDDL's own copy is gone); dest is then the
+  /** Only Hydrus has it (The Argonaut's own copy is gone); dest is then the
    * file in Hydrus's storage. */
   hydrusOnly: boolean;
   /** Downloaded through the same post on another site. */

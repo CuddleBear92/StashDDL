@@ -1,3 +1,4 @@
+import { PROJECT_REPO_URL } from "../lib/projectLinks";
 import { buildChannelQuery } from "../lib/status";
 import { useEffect, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -119,7 +120,7 @@ export function ChangelogOverlay({
                   <button
                     className="link small"
                     style={{ marginLeft: "auto" }}
-                    onClick={() => void openUrl(`https://github.com/CuddleBear92/StashDDL/releases/tag/v${r.version}`)}
+                    onClick={() => void openUrl(`${PROJECT_REPO_URL}/releases/tag/v${r.version}`)}
                   >
                     GitHub ↗
                   </button>

@@ -392,7 +392,7 @@ export function SettingsPage() {
         <h1>Settings</h1>
         <div className="row gap save-bar">
           {dirty && <span className="unsaved-note">Unsaved changes</span>}
-          <button className="btn" onClick={() => setShowLog(true)} title="Today's log: what StashDDL has been doing, with errors and warnings marked">
+          <button className="btn" onClick={() => setShowLog(true)} title="Today's log: what The Argonaut has been doing, with errors and warnings marked">
             Log
           </button>
           <button
@@ -440,7 +440,7 @@ export function SettingsPage() {
                     {moving.posts || moving.postsTotal
                       ? `Rearranging downloads… ${(moving.postsDone ?? 0).toLocaleString()} of ${(moving.postsTotal ?? 0).toLocaleString()} posts (${formatBytes(moving.doneBytes)} moved).`
                       : `Moving downloads… ${formatBytes(moving.doneBytes)} of ${formatBytes(moving.totalBytes)}.`}{" "}
-                    Downloads carry on when it's done, and updates wait for it. If StashDDL closes, it carries on at the next start.
+                    Downloads carry on when it's done, and updates wait for it. If The Argonaut closes, it carries on at the next start.
                   </span>
                 </div>
               ) : (
@@ -495,7 +495,7 @@ export function SettingsPage() {
               </label>
               <label className="check">
                 <input type="checkbox" checked={s.writeLinkFiles} onChange={(e) => set("writeLinkFiles", e.target.checked)} />
-                Put a link file in each post folder (named by the post ID) and creator folder (named after the creator) that opens it in StashDDL
+                Put a link file in each post folder (named by the post ID) and creator folder (named after the creator) that opens it in The Argonaut
               </label>
               <label className="check" title="The folder the archive went into keeps the post counted as downloaded, so it isn't downloaded again">
                 <input
@@ -708,7 +708,7 @@ export function SettingsPage() {
                 <input type="checkbox" checked={s.rememberLastPage ?? false} onChange={(e) => set("rememberLastPage", e.target.checked)} />
                 Remember last page
               </label>
-              <p className="muted small">Reopen the last page at launch, including a creator or post. When off, StashDDL starts on Home.</p>
+              <p className="muted small">Reopen the last page at launch, including a creator or post. When off, The Argonaut starts on Home.</p>
               <label className="check">
                 <input type="checkbox" checked={s.keepBackgroundAnimations ?? false} onChange={(e) => set("keepBackgroundAnimations", e.target.checked)} />
                 Keep UI animations running in the background
@@ -823,7 +823,7 @@ export function SettingsPage() {
                         await ask(
                           storage.data!.portable
                             ? "Copy your library and settings to the system app-data folder and restart? The portable data folder is left in place."
-                            : "Copy your library and settings next to the app and restart in portable mode? This creates a 'portable' file and a 'StashDDL-data' folder beside the app.",
+                            : "Copy your library and settings next to the app and restart in portable mode? This creates a 'portable' file and a portable data folder beside the app.",
                         ) && switchMode.mutate(!storage.data!.portable)
                       }
                     >
@@ -943,7 +943,7 @@ export function SettingsPage() {
             <SettingsGroup id="updates" searching={searching}>
             <section className="card">
               <h2>Updates</h2>
-              <p className="muted small">StashDDL {version.data ? `v${version.data}` : ""}</p>
+              <p className="muted small">The Argonaut {version.data ? `v${version.data}` : ""}</p>
               <label className="check">
                 <input type="checkbox" checked={s.autoCheckUpdates} onChange={(e) => set("autoCheckUpdates", e.target.checked)} />
                 Check for new versions automatically, and show release builds in progress on GitHub
@@ -1020,7 +1020,7 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
   const restore = async (name: string, version: string) => {
     if (
       !(await ask(
-        `Restore the database from v${version}'s backup?\n\nStashDDL restarts and puts the backup in place of the database: everything since then (follows, downloads list, settings) goes back to how it was. The database it replaces is kept as stashddl.db.before-restore in the data folder. Starting takes a little longer this once.`,
+        `Restore the database from v${version}'s backup?\n\nThe Argonaut restarts and puts the backup in place of the database: everything since then (follows, downloads list, settings) goes back to how it was. The database it replaces is kept as stashddl.db.before-restore in the data folder. Starting takes a little longer this once.`,
       ))
     )
       return;
@@ -1094,17 +1094,17 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
         </button>
       </div>
       <p className="muted small">
-        These exports do not replace your current database. Use a legacy copy with older StashDDL builds.
+        These exports do not replace your current database. Use a legacy copy with older app builds.
         Copies include local settings and sign-ins, so keep them private.
       </p>
     </section>
   );
 }
 
-/** The folder's drive: StashDDL's files, everything else, free. */
+/** The folder's drive: The Argonaut's files, everything else, free. */
 function DriveUsage({
   d,
-  label = "StashDDL downloads",
+  label = "The Argonaut downloads",
 }: {
   d: Omit<DiskUsage, "libraryFiles"> & { libraryFiles?: number };
   label?: string;
@@ -1184,7 +1184,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
       ...h,
       clients: [
         ...h.clients,
-        { id: "", name: n ? `Hydrus ${n + 1}` : "Hydrus", url: `http://127.0.0.1:${port}`, accessKey: "", enabled: true, tagService: "", storageRoots: [], fileDomains: [], tagRules: {}, presets: [], page: false, pageName: "StashDDL" },
+        { id: "", name: n ? `Hydrus ${n + 1}` : "Hydrus", url: `http://127.0.0.1:${port}`, accessKey: "", enabled: true, tagService: "", storageRoots: [], fileDomains: [], tagRules: {}, presets: [], page: false, pageName: "The Argonaut" },
       ],
     });
   };
@@ -1228,7 +1228,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
         return;
       }
       const ok = await ask(
-        `Delete StashDDL's copy of files Hydrus has?\n\n${planText(plan)}\n\nFrom now on this runs after files are sent. Save the settings to turn it on.`,
+        `Delete The Argonaut's copy of files Hydrus has?\n\n${planText(plan)}\n\nFrom now on this runs after files are sent. Save the settings to turn it on.`,
       );
       if (!ok) return;
     }
@@ -1254,7 +1254,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
     <section className="card" id="hydrus">
       <h2>Hydrus Network</h2>
       <p className="muted small">
-        Connect StashDDL to one or more Hydrus clients through their Client API. In Hydrus, switch the API on under
+        Connect The Argonaut to one or more Hydrus clients through their Client API. In Hydrus, switch the API on under
         services → manage services → client api. Each client has a name and its own access key, and its status shows in
         the lower left of the window. With sending on, every downloaded file goes to the default client with its tags,
         URLs and post text; files Hydrus already has only get the metadata, and files deleted in Hydrus are left alone.
@@ -1338,8 +1338,8 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
           <label>
             Once Hydrus has a file
             <select value={h.cleanUp ? "delete" : "keep"} onChange={(e) => void pickCleanUp(e.target.value === "delete")}>
-              <option value="keep">Keep StashDDL's copy too</option>
-              <option value="delete">Delete StashDDL's copy</option>
+              <option value="keep">Keep The Argonaut's copy too</option>
+              <option value="delete">Delete The Argonaut's copy</option>
             </select>
           </label>
           {h.cleanUp && (
@@ -1367,7 +1367,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
           <label>
             Archives with other files too (PSD, PDF, project files…)
             <select value={h.archiveOther} onChange={(e) => set("hydrus", { ...h, archiveOther: e.target.value as "keep" | "import" })}>
-              <option value="keep">Keep the archive in StashDDL</option>
+              <option value="keep">Keep the archive in The Argonaut</option>
               <option value="import">Also import the archive into Hydrus as it is</option>
             </select>
           </label>
@@ -1395,7 +1395,7 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
               checked={h.deleteInHydrus}
               onChange={(e) => set("hydrus", { ...h, deleteInHydrus: e.target.checked })}
             />
-            Move files I delete in StashDDL to Hydrus's trash{" "}
+            Move files I delete in The Argonaut to Hydrus's trash{" "}
             <span className="muted small">— sent once the client is online</span>
           </label>
           <label className="check">
@@ -1404,9 +1404,9 @@ function HydrusCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k
               checked={h.deleteWithHydrus}
               onChange={(e) => set("hydrus", { ...h, deleteWithHydrus: e.target.checked })}
             />
-            Delete files in StashDDL that I trash or delete in Hydrus{" "}
+            Delete files in The Argonaut that I trash or delete in Hydrus{" "}
             <span className="muted small">
-              — StashDDL's copy is deleted and the file is marked as deleted by you. Hydrus's trash is checked every few
+              — The Argonaut's copy is deleted and the file is marked as deleted by you. Hydrus's trash is checked every few
               minutes; files deleted for good are found within a day
             </span>
           </label>
@@ -1533,7 +1533,7 @@ function HydrusClientRow({
         </label>
       </div>
       <div className="row gap wrap">
-        <button className="btn" onClick={() => void request()} disabled={!!busy} title="Ask Hydrus for a key with the permissions StashDDL needs">
+        <button className="btn" onClick={() => void request()} disabled={!!busy} title="Ask Hydrus for a key with the permissions The Argonaut needs">
           {busy === "request" ? (
             <>
               <span className="spinner" /> Waiting for Hydrus…
@@ -1653,7 +1653,7 @@ function HydrusClientRow({
           <button
             className="btn"
             disabled={busy === "find"}
-            title="Look up the files of posts StashDDL knows but hasn't downloaded (by hash, else by URL). Ones Hydrus has already, e.g. from its own downloaders, count as downloaded and won't be fetched."
+            title="Look up the files of posts The Argonaut knows but hasn't downloaded (by hash, else by URL). Ones Hydrus has already, e.g. from its own downloaders, count as downloaded and won't be fetched."
             onClick={async () => {
               setBusy("find");
               try {

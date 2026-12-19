@@ -601,7 +601,7 @@ pub fn run() {
             commands::clear_cache,
         ])
         .build(tauri::generate_context!())
-        .expect("error while running StashDDL")
+        .expect("error while running The Argonaut")
         .run(|app, event| {
             // A clean exit leaves the database whole and the log file empty.
             if let tauri::RunEvent::Exit = event {

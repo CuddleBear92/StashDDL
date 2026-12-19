@@ -27,7 +27,7 @@ python3 "$qa" enqueue "$root" booru
 ```
 
 The script only inserts queued input into a fresh app-migrated database.
-StashDDL downloads the synthetic images/video over loopback and writes the
+The Argonaut downloads the synthetic images/video over loopback and writes the
 library itself. No site accounts or live posts are needed. Wait up to the
 worker's 10-second polling interval before treating a queue test as stalled.
 The fixture redirects external HTTP(S) to a dead local proxy; run in the

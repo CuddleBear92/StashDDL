@@ -232,7 +232,7 @@ jobs:
             if [ "$PRERELEASE" = "true" ]; then
               KIND="--prerelease --latest=false"; TITLE="The Argonaut v${VERSION} (testing)"
             else
-              KIND="--latest"; TITLE="StashDDL v${VERSION}"
+              KIND="--latest"; TITLE="The Argonaut v${VERSION}"
             fi
             gh release create "v${VERSION}" -R "$GITHUB_REPOSITORY" \
               --title "$TITLE" --notes-file notes.md $KIND --verify-tag \

@@ -188,7 +188,7 @@ export function AllPostsPage({ files = false }: { files?: boolean }) {
       {search && noSearch.length > 0 && (
         <div className="muted small pad">
           {noSearch.map((s) => s.label).join(", ")} can't search all of its posts, so for{" "}
-          {noSearch.length === 1 ? "it" : "them"} this searches the posts StashDDL has already seen.
+          {noSearch.length === 1 ? "it" : "them"} this searches the posts The Argonaut has already seen.
         </div>
       )}
       {errors.length > 0 && <div className="error">Not loaded this time: {errors.join("; ")}</div>}

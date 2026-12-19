@@ -121,7 +121,7 @@ function SiteFeedPage({ site, files }: { site: SiteId; files: boolean }) {
       </RevealHeader>
       {search && info && !info.hasPostSearch && (
         <div className="muted small pad">
-          {info.label} can't search all of its posts, so this searches the posts StashDDL has already seen (followed,
+          {info.label} can't search all of its posts, so this searches the posts The Argonaut has already seen (followed,
           browsed and downloaded creators). To search everything a creator posted, use the search on their page.
         </div>
       )}

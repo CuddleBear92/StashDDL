@@ -1,12 +1,12 @@
+import { PROJECT_REPO_URL } from "../lib/projectLinks";
 import { useState, type RefObject } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import license from "../../LICENSE?raw";
 
-const repo = "https://github.com/CuddleBear92/StashDDL";
 const links = [
-  ["Source on GitHub", repo],
-  ["Issues", `${repo}/issues`],
-  ["Release notes", `${repo}/releases`],
+  ["Source on GitHub", PROJECT_REPO_URL],
+  ["Issues", `${PROJECT_REPO_URL}/issues`],
+  ["Release notes", `${PROJECT_REPO_URL}/releases`],
   ["Support on Ko-fi", "https://ko-fi.com/cuddlebear92"],
 ] as const;
 
@@ -18,7 +18,13 @@ export function AboutDialog({ dialogRef, version, channel }: {
   const [linkError, setLinkError] = useState(false);
 
   return (
-    <dialog ref={dialogRef} className="about-dialog" aria-labelledby="about-title" onClose={() => setLinkError(false)}>
+    <dialog ref={dialogRef} className="about-dialog" aria-labelledby="about-title" onClick={(e) => {
+      if (e.target !== e.currentTarget) return;
+      const { left, top, right, bottom } = e.currentTarget.getBoundingClientRect();
+      if (e.clientX < left || e.clientX >= right || e.clientY < top || e.clientY >= bottom) {
+        e.currentTarget.close();
+      }
+    }} onClose={() => setLinkError(false)}>
       <div className="dialog-head">
         <h2 id="about-title">About The Argonaut</h2>
         <form method="dialog">

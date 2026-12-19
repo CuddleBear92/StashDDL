@@ -46,7 +46,7 @@ export function HydrusConfigs({
   const add = () =>
     onChange([
       ...presets,
-      { id: "", name: `Config ${presets.length + 1}`, sites: [], services: [], fileDomains: [], tagService: "", tagRules: { ...c.tagRules }, page: false, pageName: "StashDDL" },
+      { id: "", name: `Config ${presets.length + 1}`, sites: [], services: [], fileDomains: [], tagService: "", tagRules: { ...c.tagRules }, page: false, pageName: "The Argonaut" },
     ]);
 
   return (
@@ -166,11 +166,11 @@ export function HydrusPageOption({
         <>
           <input
             value={name}
-            placeholder="StashDDL"
+            placeholder="The Argonaut"
             spellCheck={false}
             style={{ width: 180 }}
             onChange={(e) => onChange({ pageName: e.target.value })}
-            onBlur={() => !name.trim() && onChange({ pageName: "StashDDL" })}
+            onBlur={() => !name.trim() && onChange({ pageName: "The Argonaut" })}
           />
           <span className="muted small">Needs the access key's "manage pages" permission (Request access gives it).</span>
         </>

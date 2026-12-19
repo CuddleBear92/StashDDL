@@ -1,3 +1,4 @@
+import { PROJECT_REPO_URL } from "../lib/projectLinks";
 import { appVersionQuery, buildChannelQuery } from "../lib/status";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -5,8 +6,6 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../lib/api";
 import { notify } from "./Toasts";
 import { ChangelogOverlay } from "./ChangelogOverlay";
-
-const REPO_URL = "https://github.com/CuddleBear92/StashDDL";
 
 /** App version in the sidebar. Click: the changelog. Right-click: check for updates. Middle-click: GitHub page. */
 export function VersionBadge() {
@@ -51,7 +50,7 @@ export function VersionBadge() {
       onAuxClick={(e) => {
         if (e.button === 1) {
           e.preventDefault();
-          openUrl(REPO_URL);
+          openUrl(PROJECT_REPO_URL);
         }
       }}
     >

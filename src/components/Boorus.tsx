@@ -55,7 +55,7 @@ export function booruRanker(order: string[] | undefined, all: { key: BooruKey }[
   };
 }
 
-/** The boorus StashDDL knows (src-tauri/data/boorus.json), in the user's
+/** The boorus The Argonaut knows (src-tauri/data/boorus.json), in the user's
  * order, and their names; `byOrder` sorts anything keyed by booru. */
 export function useBoorus() {
   const q = useQuery({ queryKey: ["booruSites"], queryFn: api.booruSites, staleTime: Infinity });
@@ -157,7 +157,7 @@ export function BoorusCard({ s, set, openBooruAccount }: {
         <h2>Boorus</h2>
         <p className="muted small">
           Keeps the booru posts' links and tags for your downloaded images and videos (shown on the post page). Hydrus is
-          always asked first, in the background: the booru links it already has are kept for every booru StashDDL knows, and
+          always asked first, in the background: the booru links it already has are kept for every booru The Argonaut knows, and
           cost the boorus nothing.
         </p>
         <label className="check">
@@ -193,7 +193,7 @@ export function BoorusCard({ s, set, openBooruAccount }: {
             className="btn small"
             onClick={() => forget.mutate()}
             disabled={forget.isPending}
-            title="Boorus get new posts all the time. StashDDL asks again on its own after 60 days."
+            title="Boorus get new posts all the time. The Argonaut asks again on its own after 60 days."
           >
             Ask again about files not found
           </button>
@@ -229,7 +229,7 @@ export function BoorusCard({ s, set, openBooruAccount }: {
             All enabled sites
           </label>
           <p className="small muted">
-            Turn this off to limit which sites StashDDL browses for this cache. Only enabled sites with any required account details appear here.
+            Turn this off to limit which sites The Argonaut browses for this cache. Only enabled sites with any required account details appear here.
             This doesn't change which published caches you follow. Use Save to apply your choices.
           </p>
           {fillSites.length ? (

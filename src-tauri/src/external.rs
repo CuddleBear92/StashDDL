@@ -808,7 +808,7 @@ async fn gofile_turn() -> Result<tokio::sync::MutexGuard<'static, Option<std::ti
     if until > now {
         return Err(Error::source_limit(
             Some((until - now) as u64),
-            "Gofile asked StashDDL to slow down; it's left alone for a while",
+            "Gofile asked The Argonaut to slow down; it's left alone for a while",
         ));
     }
     if let Some(t) = *g {
@@ -831,7 +831,7 @@ fn gofile_back_off(retry_after: Option<u64>) -> Error {
     let len = len.max(retry_after.unwrap_or(0).min(i64::MAX as u64) as i64);
     GOFILE_COOLDOWN_LEN.store(len, Ordering::Relaxed);
     GOFILE_COOLDOWN_UNTIL.store(crate::db::now().saturating_add(len), Ordering::Relaxed);
-    Error::source_limit(Some(len as u64), "Gofile asked StashDDL to slow down")
+    Error::source_limit(Some(len as u64), "Gofile asked The Argonaut to slow down")
 }
 
 async fn gofile_api(
@@ -1507,7 +1507,7 @@ fn gdrive_with_key(url: &str, key: Option<&str>) -> String {
 fn gdrive_availability(resp: &reqwest::Response) -> Result<()> {
     match resp.status().as_u16() {
         429 | 509 => Err(Error::source_limit(crate::sources::retry_after(resp.headers()),
-            "Google Drive asked StashDDL to wait before trying again")),
+            "Google Drive asked The Argonaut to wait before trying again")),
         401 | 403 | 404 => Err(Error::other(
             "Google Drive didn't give access to this file or folder. Check the original link in your browser.",
         )),

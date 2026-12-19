@@ -927,7 +927,7 @@ impl Core {
         std::fs::write(&temp, serde_json::to_vec_pretty(&manifest)?)?;
         std::fs::rename(temp, dir.join(MANIFEST_V2))?;
         self.db.set_setting(EXPORT_RECEIPT, &serde_json::to_string(&ExportReceipt::from_manifest(&manifest, selected))?)
-            .map_err(|e| Error::other(format!("The cache files were exported, but StashDDL could not save the export history: {e}")))?;
+            .map_err(|e| Error::other(format!("The cache files were exported, but The Argonaut could not save the export history: {e}")))?;
         Ok(manifest)
     }
 

@@ -1,6 +1,8 @@
 <p align="center">
-  <img src="docs/images/stashddl-logo.png" alt="StashDDL" width="420">
+  <img src="src/assets/mascot/waiting.webp" alt="" width="144">
 </p>
+<h1 align="center">The Argonaut</h1>
+<p align="center">Formerly StashDDL.</p>
 
 <p align="center">
   A desktop download manager and follow/sync tool for<br>
@@ -34,7 +36,7 @@ a location you choose.
 ## Screenshots
 
 <p align="center">
-  <a href="docs/screenshots/home.png"><img src="docs/screenshots/home.png" alt="StashDDL Home showing library, network, downloads and background activity" width="900"></a>
+  <a href="docs/screenshots/home.png"><img src="docs/screenshots/home.png" alt="The Argonaut Home showing library, network, downloads and background activity" width="900"></a>
 </p>
 
 <details>
@@ -76,7 +78,7 @@ a location you choose.
     host count on their own), so a slow server never holds up the others.
   - A file that gets less than 2 MB in 3 minutes gives its slot back: it tries the same file from the
     post's copy on another site, else waits and tries again later.
-  - Files already in the download folder that StashDDL doesn't know about (from an earlier version,
+  - Files already in the download folder that The Argonaut doesn't know about (from an earlier version,
     another folder pattern or another site's copy of the post) are recognised by name when a post
     is queued, and recorded as downloaded instead of fetched again. *Check files on disk* in
     Settings does the same for every stored post.
@@ -155,7 +157,7 @@ a location you choose.
   (your unsaved rule stays as it is; Esc or Backspace closes it), middle-click to open it on its
   site, filter it by title, and use a line's 👁 to highlight the posts that line matches. The preview
   updates a second after you stop typing.
-  - **Suggestions**: rules are suggested, never applied on their own. StashDDL finds markers in a
+  - **Suggestions**: rules are suggested, never applied on their own. The Argonaut finds markers in a
     creator's titles and tries the rules you saved for other creators (so *HD › SD* set up once is
     offered for the next creator who does the same). This runs on the creator page when it opens,
     shown next to the stats with *Approve*, *Review…* and dismiss. It also runs for everyone in
@@ -187,13 +189,13 @@ a location you choose.
   "Download post" does the same for one post. A file that's already in the post's folder is recorded
   instead of downloaded again.
   - **The library is the record**: posts, creator pages, stats and filters read what's saved from
-    StashDDL's database, not the download folder, so a NAS or network drive (SMB) is barely touched
+    The Argonaut's database, not the download folder, so a NAS or network drive (SMB) is barely touched
     and a slow or busy drive never makes files look missing. The folder is only read when a file is
     opened or downloaded. Each library file keeps its size, SHA-256, MD5, width, height and
     duration (read from the file's header when it's downloaded, for PNG, JPEG, GIF, WebP, MP4/MOV
     and WebM/MKV; no ffmpeg needed).
   - **Check files on disk** (*Settings → Download location*): looks at every library file once, to
-    notice files deleted or moved outside StashDDL (they stop counting) or put back, and fills in
+    notice files deleted or moved outside The Argonaut (they stop counting) or put back, and fills in
     sizes, dimensions and durations of older downloads. *Also work out missing hashes* reads those
     files in full. Nothing is marked missing while the download folder itself can't be reached.
 - **Lower-quality fallback** (cum.st): if a video's original can't be downloaded, the best smaller
@@ -385,7 +387,7 @@ a location you choose.
   The passwords are also saved in the post's `post.json`, so they aren't lost with the database.
 - **Link files**: each post folder gets a `<post id>` link file and each creator folder a
   `<creator id>` one (`.url` on Windows, `.desktop` on Linux, `.webloc` on macOS). Double-click
-  one to open that post or creator in StashDDL. They use `stashddl://` links:
+  one to open that post or creator in The Argonaut. They use `stashddl://` links:
   `stashddl://post/<site>/<service>/<creator id>/<post id>` and
   `stashddl://creator/<site>/<service>/<creator id>`. The app registers the scheme each time it
   starts (installers do too), and a link opened while it runs goes to the open window. Posts
@@ -393,8 +395,8 @@ a location you choose.
 - **Changing the download folder**: Settings → Download location → *Change…*. If there are
   downloads, the app offers to move them to the new folder (running downloads pause meanwhile and
   carry on after) or to leave them where they are and only save new downloads to the new folder.
-  Only StashDDL's own folders are moved, so other things kept in the old folder stay put. A bar
-  shows how full the folder's drive is (StashDDL's downloads, other files, free space), and the
+  Only The Argonaut's own folders are moved, so other things kept in the old folder stay put. A bar
+  shows how full the folder's drive is (The Argonaut's downloads, other files, free space), and the
   Cache section shows the thumbnail cache against its limit.
 - **Portable mode**: put a file named `portable` next to the app, or use Settings → Storage, and
   the database, settings and caches live in `StashDDL-data/` beside it. A relative download folder
@@ -439,7 +441,7 @@ a location you choose.
 - **Hydrus Network** (Settings → Hydrus Network, work in progress toward v0.2, see
   [issue 1](https://github.com/CuddleBear92/StashDDL/issues/1)): connect one or more named Hydrus
   clients through their Client API. *Request access* asks Hydrus for a key with the permissions
-  StashDDL needs (open services → review services → client api → add → from api request in Hydrus
+  The Argonaut needs (open services → review services → client api → add → from api request in Hydrus
   first). Each client gets a status light in the lower left of the window (online, busy, offline,
   needs access), checked every 30 seconds. Hydrus connections never go through the proxy, and a
   self-signed https certificate is accepted.
@@ -450,7 +452,7 @@ a location you choose.
     `<service> id:<creator id>`, `creator:`, `title:`, the post's tags, `filename:` and `page:`
     (only from the file name). URLs: the mirror post, the original post (patreon.com etc.), the file
     URL and a `stashddl://` link. If Hydrus refuses that scheme, an
-    `http://127.0.0.1:47264/open/post/…` link goes instead: StashDDL answers on that port (from
+    `http://127.0.0.1:47264/open/post/…` link goes instead: The Argonaut answers on that port (from
     then on, while it runs) and opens the post. The post text becomes a note such as
     `patreon post`. The queue is the library itself, so while Hydrus is closed files wait and go out
     once it is back. A lower-quality stand-in waits for its original; archives are below.
@@ -463,11 +465,11 @@ a location you choose.
   - **Checking first**: before a download, Hydrus is asked whether it has the file (by SHA-256, or
     MD5 for Gofile). Files it has aren't downloaded; they count as downloaded and still get their
     metadata. Files deleted in Hydrus aren't downloaded again unless you allow it.
-  - **Deletions** (Settings → Hydrus, each off by default): files you delete in StashDDL can go to
-    Hydrus's trash; files you trash or delete in Hydrus can be deleted in StashDDL too, and/or
+  - **Deletions** (Settings → Hydrus, each off by default): files you delete in The Argonaut can go to
+    Hydrus's trash; files you trash or delete in Hydrus can be deleted in The Argonaut too, and/or
     blacklisted by hash. Hydrus's trash is checked every few minutes; files deleted for good are
     found by the daily re-check.
-  - **Dates**: each file gets the earliest date StashDDL knows per web domain as Hydrus's modified
+  - **Dates**: each file gets the earliest date The Argonaut knows per web domain as Hydrus's modified
     time for that domain: the source site's publish date (`patreon.com`, `fanbox.cc`, …, also from
     earlier versions of the post), the mirror's added date (`kemono.su`, …), over every post the
     file is in, and when a file host says it was uploaded (Gofile, Pixeldrain, MEGA, MediaFire,
@@ -477,7 +479,7 @@ a location you choose.
     *Re-check files*): a file deleted in Hydrus is left alone, one imported again gets its metadata.
     Files with no known hash (other hosts) are looked up by URL before downloading. A file only in
     Hydrus plays through its API when its storage folder can't be reached.
-  - **Cleaning up**: *Send to Hydrus, then delete StashDDL's copy* deletes a file from the download
+  - **Cleaning up**: *Send to Hydrus, then delete The Argonaut's copy* deletes a file from the download
     folder once every client it goes to confirms it has it (asked right before deleting) and the
     file on disk still hashes the same. Choosing it shows a dry run first (files, folders and space),
     and *Clean up now…* runs it on demand. The library keeps the record, so the file still counts as
@@ -501,7 +503,7 @@ a location you choose.
     no sites or services ticked is only used by creators set to it. On a creator's page, *Hydrus
     tags ▾* sets the creator to a config (or the default one) instead of picking by site.
   - **Hydrus page**: *Show new files in a Hydrus page* (on the default config or any config) adds
-    each file it sends to a page (tab) in Hydrus, "StashDDL" unless you name it, for reviewing new
+    each file it sends to a page (tab) in Hydrus, the configured page unless you name it, for reviewing new
     files. A page with that name is used, or a file search page is made when there's none (or it
     was closed). It needs the access key's *manage pages* permission: *Request access* asks for it,
     or tick it on the key in Hydrus (review services → client api).
@@ -517,7 +519,7 @@ a location you choose.
     archives are kept and noted on the post page; extracting one by hand sends it again.
   - **In the library**: post tiles and the viewer say when a file is in Hydrus or only in Hydrus,
     and the Downloaded list filters on *In Hydrus* / *Not in Hydrus*.
-  - **Reading from Hydrus's storage**: StashDDL keeps a map of which folder holds each `fXX`
+  - **Reading from Hydrus's storage**: The Argonaut keeps a map of which folder holds each `fXX`
     storage folder (learnt from Hydrus, or from storage folders you enter) and only ever checks the
     paths of files it knows. A file no longer in the download folder plays from Hydrus's copy, also
     while Hydrus is closed. Folders that moved are found again under the known roots; an unplugged
@@ -543,8 +545,8 @@ cum.st does **not** run the Kemono framework. It has its own public, read-only A
 ([OpenAPI spec](https://cum.st/swagger/openapi.yaml)) with a different data model. Both are mapped to
 one internal model. See [docs/API-NOTES.md](docs/API-NOTES.md).
 
-cum.st asks API users not to mass-scrape the catalogue or bulk-mirror media. StashDDL downloads only
-what you choose. cum.st publishes no creator list, so for the merged All sites list StashDDL loads one
+cum.st asks API users not to mass-scrape the catalogue or bulk-mirror media. The Argonaut downloads only
+what you choose. cum.st publishes no creator list, so for the merged All sites list The Argonaut loads one
 in the background from its "recently updated" pages: the first run reads the creators with content
 (about 51k, 50 per page) at an uneven 3 to 9 seconds a page, taking a couple of hours, and picks up
 where it stopped if the app closes. After that, about once an hour, it reads only the pages that are
@@ -612,8 +614,8 @@ Settings → Updates) and shows **Install & restart** in the sidebar when there'
   the ones in progress finish, and the update installs and restarts. While it waits, the sidebar
   offers **Install now** (interrupted files resume after the restart) and **Cancel**.
 - When the update installs while you're in another app (a game, say), it stays out of the way: the
-  Windows installer runs without a window, and StashDDL comes back hidden in the system tray
-  instead of opening over what you're doing. Click the tray icon (or *Open StashDDL* in its menu)
+  Windows installer runs without a window, and The Argonaut comes back hidden in the system tray
+  instead of opening over what you're doing. Click the tray icon (or *Open The Argonaut* in its menu)
   to bring it up. The tray icon is always there, with *Quit* in its menu.
 - Installed Windows builds, macOS and the AppImage update through Tauri's signed updater.
 - The portable Windows build downloads the new signed `…-portable.exe`, checks its signature, swaps
@@ -692,7 +694,7 @@ and copies the whole file for a bug report.
 
 ## Support
 
-[![Support StashDDL on Ko-fi](docs/images/ko-fi.svg)](https://ko-fi.com/cuddlebear92)
+[![Support The Argonaut on Ko-fi](docs/images/ko-fi.svg)](https://ko-fi.com/cuddlebear92)
 
 ## License
 

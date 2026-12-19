@@ -102,7 +102,7 @@ export function UnsupportedHostsCard({ s, set }: { s: Settings; set: Set }) {
         </div>
       </div>
       <p className="muted small">
-        Hosts that posts link to which StashDDL can't download from yet, with a few of the posts. Export the list to
+        Hosts that posts link to which The Argonaut can't download from yet, with a few of the posts. Export the list to
         request support for a host. <b>Ignore</b> hides a host for good (social sites and creator platforms are ignored
         from the start); ignoring takes effect when you save.
       </p>

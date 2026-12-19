@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
 
-const BLOCKED: &str = "StashDDL cannot open executable, script or shortcut attachments. Use Show in folder to locate the file.";
+const BLOCKED: &str = "The Argonaut cannot open executable, script or shortcut attachments. Use Show in folder to locate the file.";
 
 fn blocked() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, BLOCKED)

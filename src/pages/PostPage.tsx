@@ -59,7 +59,7 @@ function LinkLookupStatus({ links }: { links: PostLinkProgress[] }) {
       case "found": return link.count ? `Listed ${link.count.toLocaleString()} file${link.count === 1 ? "" : "s"}` : "Link opened, but no files were listed";
       case "locked": return "The post’s passwords didn’t open this link";
       case "timeout": return "Listing timed out. Try Refresh in a few minutes";
-      case "rate-limit": return "The host asked StashDDL to slow down";
+      case "rate-limit": return "The host asked The Argonaut to slow down";
       case "failed": return "Couldn’t open this link";
     }
   };

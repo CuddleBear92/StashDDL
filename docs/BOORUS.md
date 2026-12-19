@@ -1,17 +1,17 @@
 # Boorus
 
-StashDDL looks downloaded images and videos up on boorus by their MD5 hash,
+The Argonaut looks downloaded images and videos up on boorus by their MD5 hash,
 then keeps the booru posts' links and tags. It also finds each creator on the
 boorus and shows their posts there on the creator page. This is issue 22.
 
 ## Based on gallery-dl 1.32.22
 
-The booru support is StashDDL's own Rust code. It was written against
+The booru support is The Argonaut's own Rust code. It was written against
 **gallery-dl 1.32.22** (checked 2026-12-10), which was the reference for the
 API calls, auth, tag kinds and post-page reading. The version is also recorded
 in `src-tauri/data/boorus.json` under `basedOn`. The gallery-dl files used:
 
-| StashDDL family | gallery-dl extractor |
+| The Argonaut family | gallery-dl extractor |
 | --- | --- |
 | `danbooru` | `gallery_dl/extractor/danbooru.py` |
 | `gelbooru` | `gallery_dl/extractor/gelbooru.py`, `gelbooru_v02.py` |
@@ -340,7 +340,7 @@ range** to enter a smaller section of a gap longer than 10,000 IDs.
   remove only verified archives neither references. If the live manifest
   can't be verified, cleanup does nothing. Run it again after the new
   manifest is published to see newly obsolete archives.
-  GitHub Desktop shows tracked deletions; StashDDL does not commit or publish
+  GitHub Desktop shows tracked deletions; The Argonaut does not commit or publish
   them. Give in-flight imports time to finish before pushing deletions.
 - The last export is recorded locally by archive SHA-256. Identical archives
   count as in sync without reimporting them. Settings shows whether the
@@ -355,7 +355,7 @@ range** to enter a smaller section of a gap longer than 10,000 IDs.
   overwrite local progress. Removing a row from a pack does not delete a
   cached local row.
 - Follow a site in **Shared booru cache** to check for published updates
-  while StashDDL is running and fetch just the archives that are missing.
+  while The Argonaut is running and fetch just the archives that are missing.
   Following is off by default, respects the app-wide network pause, and
   does not scrape the site or download media. Unfollowing keeps the posts
   you already imported. The green **In sync** check refers to the published

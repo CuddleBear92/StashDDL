@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import mascot from "../assets/mascot/waiting.webp";
-import legacyLogo from "../../docs/images/stashddl-logo.png";
 import { AboutDialog } from "../components/AboutDialog";
 import { BuildActivity, useBuildActivity } from "../components/BuildTracker";
 import { DownloadHistory } from "../components/DownloadHistory";
@@ -179,7 +178,7 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
   return (
     <div className="page home-page">
       <header className="home-intro">
-        <button type="button" className="home-logo-button" aria-label="View the original StashDDL artwork" aria-haspopup="dialog" onClick={() => logo.current?.showModal()}>
+        <button type="button" className="home-logo-button" aria-label="View The Argonaut mascot" aria-haspopup="dialog" onClick={() => logo.current?.showModal()}>
           <img src={mascot} alt="" width="144" height="156" />
         </button>
         <div>
@@ -222,11 +221,11 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
           ))}
         </fieldset>
       </section>
-      <dialog ref={logo} className="home-logo-dialog" aria-label="Original StashDDL artwork" onClick={(e) => {
+      <dialog ref={logo} className="home-logo-dialog" aria-label="The Argonaut mascot" onClick={(e) => {
         if (e.target === e.currentTarget) e.currentTarget.close();
       }}>
         <button type="button" className="icon-btn" aria-label="Close logo viewer" onClick={() => logo.current?.close()}>×</button>
-        <img src={legacyLogo} width="1535" height="1024" loading="lazy" alt="Original StashDDL mascot and wordmark" />
+        <img src={mascot} width="144" height="156" loading="lazy" alt="The Argonaut mascot" />
       </dialog>
       <AboutDialog dialogRef={about} version={version} channel={channel} />
       <div className="home-dashboard">

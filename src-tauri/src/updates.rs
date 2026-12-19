@@ -525,7 +525,7 @@ pub fn verify_signature(data: &[u8], sig_b64: &str, pubkey_b64: &str) -> Result<
     let sig = minisign_verify::Signature::decode(&decode(sig_b64)?)
         .map_err(|e| Error::other(format!("bad signature: {e}")))?;
     pk.verify(data, &sig, true).map_err(|_| {
-        Error::other("signature check failed: the download was not signed by StashDDL")
+        Error::other("signature check failed: the download was not signed by the app’s release key")
     })
 }
 

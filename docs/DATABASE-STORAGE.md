@@ -1,4 +1,4 @@
-# StashDDL database storage strategy
+# The Argonaut database storage strategy
 
 Keep SQLite. The first priority is to store a long definition once when
 other records can refer to it cheaply. The second is to keep disposable
@@ -43,7 +43,7 @@ work separate from records that users can't reconstruct.
    saved HTTP pages and thumbnails as rebuildable. Measure their size and
    write patterns before moving anything to another file. Hydrus's
    multi-file setup is not a reason to introduce cross-file backup and
-   restore complexity in StashDDL yet.
+   restore complexity in The Argonaut yet.
 4. **Make compaction reversible.** Build and check a separate SQLite
    copy, never rewrite the live file on startup. A legacy copy restores
    ordinary URLs, hash text and tag text without re-querying sites.
