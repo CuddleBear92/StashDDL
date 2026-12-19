@@ -20,13 +20,13 @@ export function AboutDialog({ dialogRef, version, channel }: {
   return (
     <dialog ref={dialogRef} className="about-dialog" aria-labelledby="about-title" onClose={() => setLinkError(false)}>
       <div className="dialog-head">
-        <h2 id="about-title">About StashDDL</h2>
+        <h2 id="about-title">About The Argonaut</h2>
         <form method="dialog">
           <button className="btn small">Close</button>
         </form>
       </div>
       <p className="small muted">{version ? `Version ${version}` : "Version unavailable"}{channel && ` · ${channel}`}</p>
-      <p>A desktop download manager for browsing, following, and syncing creators.</p>
+      <p>The Argonaut, formerly StashDDL, is a desktop download manager for browsing, following, and syncing creators.</p>
       <p>Created by CuddleBear92. Vibe-coded with Claude Code and OpenAI Codex.</p>
 
       <section aria-labelledby="about-stack">

@@ -3,9 +3,8 @@ import { LoginStatusRing, type LoginStatuses } from "../components/LoginStatus";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import stashLogo from "../../docs/images/stashddl-logo.svg";
-import stashLogoPng from "../../docs/images/stashddl-logo.png";
-import stashWordmark from "../assets/stashddl-wordmark.svg";
+import mascot from "../assets/mascot/waiting.webp";
+import legacyLogo from "../../docs/images/stashddl-logo.png";
 import { AboutDialog } from "../components/AboutDialog";
 import { BuildActivity, useBuildActivity } from "../components/BuildTracker";
 import { DownloadHistory } from "../components/DownloadHistory";
@@ -180,11 +179,11 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
   return (
     <div className="page home-page">
       <header className="home-intro">
-        <button type="button" className="home-logo-button" aria-label="View full-size StashDDL logo" aria-haspopup="dialog" onClick={() => logo.current?.showModal()}>
-          <img src={stashLogo} alt="" width="330" height="220" />
+        <button type="button" className="home-logo-button" aria-label="View the original StashDDL artwork" aria-haspopup="dialog" onClick={() => logo.current?.showModal()}>
+          <img src={mascot} alt="" width="144" height="156" />
         </button>
         <div>
-          <h1>Welcome to <img className="home-wordmark" src={stashWordmark} alt="StashDDL" width="1232" height="190" /></h1>
+          <h1>Welcome to <span className="home-wordmark">The Argonaut</span></h1>
           <p className="muted">Browse, pick up your downloads, or watch what the app is doing.</p>
           <div className="row gap wrap">
             <Link className="btn primary" to={`/browse/${site}`}>Browse creators</Link>
@@ -223,11 +222,11 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
           ))}
         </fieldset>
       </section>
-      <dialog ref={logo} className="home-logo-dialog" aria-label="StashDDL logo" onClick={(e) => {
+      <dialog ref={logo} className="home-logo-dialog" aria-label="Original StashDDL artwork" onClick={(e) => {
         if (e.target === e.currentTarget) e.currentTarget.close();
       }}>
         <button type="button" className="icon-btn" aria-label="Close logo viewer" onClick={() => logo.current?.close()}>×</button>
-        <img src={stashLogoPng} width="1535" height="1024" loading="lazy" alt="StashDDL mascot and wordmark" />
+        <img src={legacyLogo} width="1535" height="1024" loading="lazy" alt="Original StashDDL mascot and wordmark" />
       </dialog>
       <AboutDialog dialogRef={about} version={version} channel={channel} />
       <div className="home-dashboard">

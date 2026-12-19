@@ -230,7 +230,7 @@ jobs:
           else
             git push origin "HEAD:refs/tags/v${VERSION}"
             if [ "$PRERELEASE" = "true" ]; then
-              KIND="--prerelease --latest=false"; TITLE="StashDDL v${VERSION} (testing)"
+              KIND="--prerelease --latest=false"; TITLE="The Argonaut v${VERSION} (testing)"
             else
               KIND="--latest"; TITLE="StashDDL v${VERSION}"
             fi
