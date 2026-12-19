@@ -1,7 +1,7 @@
 import { MotionPaused, useBackgroundMotionPaused } from "./lib/uiMotion";
 import { NetworkPause, ResumeNetworkToastAction } from "./components/NetworkPause";
 import { useEffect, useState } from "react";
-import mascot from "./assets/mascot/waiting.webp";
+import argonautLogo from "./assets/argonaut-logo.webp";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Settings } from "./lib/api";
@@ -332,8 +332,7 @@ function Sidebar({ signIns }: { signIns?: LoginStatuses }) {
   return (
     <nav className="sidebar">
       <NavLink to="/" end className="brand" aria-label="The Argonaut Home" title="Home">
-        <img src={mascot} alt="" width={44} height={48} />
-        <span className="brand-name">The Argonaut</span>
+        <img src={argonautLogo} alt="" width={156} height={104} />
       </NavLink>
       <div className="site-switch">
         {/* With two or more sites on: all of them merged, as one more source. */}

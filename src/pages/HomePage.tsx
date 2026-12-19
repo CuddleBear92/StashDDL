@@ -3,7 +3,7 @@ import { LoginStatusRing, type LoginStatuses } from "../components/LoginStatus";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import mascot from "../assets/mascot/waiting.webp";
+import argonautLogo from "../assets/argonaut-logo.webp";
 import { AboutDialog } from "../components/AboutDialog";
 import { BuildActivity, useBuildActivity } from "../components/BuildTracker";
 import { DownloadHistory } from "../components/DownloadHistory";
@@ -178,8 +178,8 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
   return (
     <div className="page home-page">
       <header className="home-intro">
-        <button type="button" className="home-logo-button" aria-label="View The Argonaut mascot" aria-haspopup="dialog" onClick={() => logo.current?.showModal()}>
-          <img src={mascot} alt="" width="144" height="156" />
+        <button type="button" className="home-logo-button" aria-label="View The Argonaut logo" aria-haspopup="dialog" onClick={() => logo.current?.showModal()}>
+          <img src={argonautLogo} alt="" width="1200" height="800" />
         </button>
         <div>
           <h1>Welcome to <span className="home-wordmark">The Argonaut</span></h1>
@@ -221,11 +221,11 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
           ))}
         </fieldset>
       </section>
-      <dialog ref={logo} className="home-logo-dialog" aria-label="The Argonaut mascot" onClick={(e) => {
+      <dialog ref={logo} className="home-logo-dialog" aria-label="The Argonaut logo" onClick={(e) => {
         if (e.target === e.currentTarget) e.currentTarget.close();
       }}>
         <button type="button" className="icon-btn" aria-label="Close logo viewer" onClick={() => logo.current?.close()}>×</button>
-        <img src={mascot} width="144" height="156" loading="lazy" alt="The Argonaut mascot" />
+        <img src={argonautLogo} width="1200" height="800" loading="lazy" alt="The Argonaut logo" />
       </dialog>
       <AboutDialog dialogRef={about} version={version} channel={channel} />
       <div className="home-dashboard">

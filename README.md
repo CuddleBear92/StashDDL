@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src/assets/mascot/waiting.webp" alt="" width="144">
+  <img src="src/assets/argonaut-logo.webp" alt="" width="270">
 </p>
 <h1 align="center">The Argonaut</h1>
 <p align="center">Formerly StashDDL.</p>

@@ -98,7 +98,6 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   display: flex; flex-direction: column; padding: 16px 10px; gap: 2px; overflow-y: auto;
 }
 .sidebar a.brand { justify-content: center; gap: 6px; padding: 0 8px 14px; background: transparent; }
-.brand-name { font-size: 1rem; font-weight: 750; white-space: nowrap; }
 .sidebar a.brand:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .brand img { display: block; max-width: 100%; height: auto; border-radius: 8px; }
 .site-switch { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
@@ -1324,7 +1323,7 @@ video.kept-version {
 .home-intro {
   display: flex; align-items: center; gap: 12px 24px; padding: 4px 0 16px;
 }
-.home-logo-button { width: min(144px, 24%); flex: none; border: 0; padding: 0; background: none; border-radius: 8px; cursor: zoom-in; }
+.home-logo-button { width: min(192px, 26%); flex: none; border: 0; padding: 0; background: none; border-radius: 8px; cursor: zoom-in; }
 .home-logo-button img { display: block; width: 100%; height: auto; }
 .home-logo-button:focus-visible { outline: 2px solid var(--accent); }
 .home-logo-dialog {
