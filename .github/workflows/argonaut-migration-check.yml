@@ -39,6 +39,9 @@ jobs:
       - run: cargo test --lib backup::tests::backup_rotate_and_restore
         working-directory: src-tauri
 
+      - run: cargo test --lib logfile::tests
+        working-directory: src-tauri
+
   installer-upgrade:
     runs-on: windows-latest
     timeout-minutes: 12
