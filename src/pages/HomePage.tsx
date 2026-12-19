@@ -76,7 +76,7 @@ function HomeDownloads({ active, bits }: { active: number; bits: boolean }) {
   }, [rows]);
   return (
     <section className="card home-downloads" aria-labelledby="home-downloads-title">
-      <div className="row between gap">
+      <div className="row between gap wrap">
         <h2 id="home-downloads-title">Active downloads</h2>
         <Link className="link small" to="/downloads">View downloads</Link>
       </div>
@@ -148,56 +148,58 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
         <img src={stashLogoPng} width="1535" height="1024" loading="lazy" alt="StashDDL mascot and wordmark" />
       </dialog>
       <AboutDialog dialogRef={about} version={version} channel={channel} />
-      <section className="card home-overview" aria-labelledby="home-overview-title">
-        <div className="row between gap">
-          <h2 id="home-overview-title">Overview</h2>
-          <div className="row gap wrap"><LoginStatusRing status={signIns} /><NetworkPause /></div>
+      <div className="home-dashboard">
+        <div className="home-dashboard-main">
+          <section className="card home-overview" aria-labelledby="home-overview-title">
+            <div className="row between gap wrap">
+              <h2 id="home-overview-title">Overview</h2>
+              <div className="row gap wrap"><LoginStatusRing status={signIns} /><NetworkPause /></div>
+            </div>
+            <div className="home-overview-grid">
+              <div>
+                <h3>Network this session</h3>
+                <dl className="home-metrics">
+                  <Metric label="Current" value={status && formatRate(status.net.rate, bits)} />
+                  <Metric label="Peak" value={status && formatRate(status.net.peak, bits)} />
+                  <Metric label="Data received" value={status && formatBytes(status.net.total)} />
+                </dl>
+              </div>
+              <div>
+                <h3>Library storage</h3>
+                <dl className="home-metrics">
+                  <Metric label="Files in download folder" value={disk?.libraryFiles} />
+                  <Metric label="Library size" value={disk && formatBytes(disk.libraryBytes)} />
+                  <Metric label="Free on drive" value={disk?.free == null ? null : formatBytes(disk.free)} />
+                </dl>
+              </div>
+              <div>
+                <h3>Downloads{settings?.paused && <span className="muted small"> · Paused</span>}</h3>
+                <dl className="home-metrics">
+                  <Metric label="Active" value={downloads?.active} />
+                  <Metric label="Queued" value={downloads?.queued} />
+                  <Metric label="Paused" value={downloads?.paused} />
+                  <Metric label="Failed" value={downloads?.failed} />
+                  <Metric label="Completed" value={downloads?.done} />
+                </dl>
+              </div>
+              <div>
+                <h3>Client</h3>
+                <dl className="home-metrics">
+                  <Metric label="Version" value={version && `v${version}${channel ? ` · ${channel}` : ""}`} />
+                  <Metric label="Data mode" value={storage && (storage.portable ? "Portable" : "Installed")} />
+                  {settings?.statusSystem && <>
+                    <Metric label="CPU" value={usage && `${usage.cpu.toFixed(1)}%`} />
+                    <Metric label="RAM" value={usage && formatBytes(usage.memory)} />
+                  </>}
+                  <Metric label="Database connections" value={status?.db.inUse} />
+                  {!!status?.db.waiting && <Metric label="Database connections waiting" value={status.db.waiting} />}
+                </dl>
+              </div>
+            </div>
+            {status && <SpeedGraph history={status.net.history} className="home-graph" />}
+          </section>
+          <HomeActivity jobs={status?.jobs} trackBuilds={settings?.autoCheckUpdates ?? false} />
         </div>
-        <div className="home-overview-grid">
-          <div>
-            <h3>Network this session</h3>
-            <dl className="home-metrics">
-              <Metric label="Current" value={status && formatRate(status.net.rate, bits)} />
-              <Metric label="Peak" value={status && formatRate(status.net.peak, bits)} />
-              <Metric label="Data received" value={status && formatBytes(status.net.total)} />
-            </dl>
-          </div>
-          <div>
-            <h3>Library storage</h3>
-            <dl className="home-metrics">
-              <Metric label="Files in download folder" value={disk?.libraryFiles} />
-              <Metric label="Library size" value={disk && formatBytes(disk.libraryBytes)} />
-              <Metric label="Free on drive" value={disk?.free == null ? null : formatBytes(disk.free)} />
-            </dl>
-          </div>
-          <div>
-            <h3>Downloads{settings?.paused && <span className="muted small"> · Paused</span>}</h3>
-            <dl className="home-metrics">
-              <Metric label="Active" value={downloads?.active} />
-              <Metric label="Queued" value={downloads?.queued} />
-              <Metric label="Paused" value={downloads?.paused} />
-              <Metric label="Failed" value={downloads?.failed} />
-              <Metric label="Completed" value={downloads?.done} />
-            </dl>
-          </div>
-          <div>
-            <h3>Client</h3>
-            <dl className="home-metrics">
-              <Metric label="Version" value={version && `v${version}${channel ? ` · ${channel}` : ""}`} />
-              <Metric label="Data mode" value={storage && (storage.portable ? "Portable" : "Installed")} />
-              {settings?.statusSystem && <>
-                <Metric label="CPU" value={usage && `${usage.cpu.toFixed(1)}%`} />
-                <Metric label="RAM" value={usage && formatBytes(usage.memory)} />
-              </>}
-              <Metric label="Database connections" value={status?.db.inUse} />
-              {!!status?.db.waiting && <Metric label="Database connections waiting" value={status.db.waiting} />}
-            </dl>
-          </div>
-        </div>
-        {status && <SpeedGraph history={status.net.history} className="home-graph" />}
-      </section>
-      <div className="home-job-panels">
-        <HomeActivity jobs={status?.jobs} trackBuilds={settings?.autoCheckUpdates ?? false} />
         <HomeDownloads active={downloads?.active ?? 0} bits={bits} />
       </div>
     </div>

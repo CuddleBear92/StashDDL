@@ -26,7 +26,7 @@ export function FollowButton({ site, service, creatorId, merged, countReady }: {
   });
   useEffect(() => {
     if (!justFollowed) return;
-    const t = setTimeout(() => setJustFollowed(false), 1650);
+    const t = setTimeout(() => setJustFollowed(false), 1750);
     return () => clearTimeout(t);
   }, [justFollowed]);
   const done = (now: boolean) => {
