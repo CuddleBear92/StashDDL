@@ -629,7 +629,8 @@ fn other_booru_copy(
     let mut st = conn
         .prepare_cached(
             "SELECT booru, file_url FROM booru_posts_read
-             WHERE md5 = ?1 AND file_url LIKE 'http%' AND hidden IS NULL AND COALESCE(md5_ok, 1) = 1",
+             WHERE md5 = ?1 AND file_url LIKE 'http%' AND hidden IS NULL
+               AND (md5_ok IS NULL OR md5_ok IN (1, '1'))",
         )
         .ok()?;
     let rows: Vec<(String, String)> =
