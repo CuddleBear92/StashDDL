@@ -130,7 +130,9 @@ export function SavedFileGrid({ files, columns, gallery }: { files: SavedGallery
       {files.map((f) => (
           <article className="saved-file-card" key={fileKey(f)}>
             <button className="saved-file-tile" type="button" title={f.name} onClick={() => open(f)}>
-              <SavedFileThumb key={JSON.stringify([f.dest, f.sha256])} file={f} />
+              <div className="post-cover">
+                <SavedFileThumb key={JSON.stringify([f.dest, f.sha256])} file={f} />
+              </div>
               <span className="saved-file-name">{f.name}</span>
             </button>
             {!columns && <details>
