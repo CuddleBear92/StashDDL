@@ -3427,6 +3427,9 @@ impl Core {
     /// `by_user`: deleted by the user (goes to Hydrus's trash too, when
     /// that's on), not a smaller copy cleaned up.
     fn delete_library_file_as(&self, id: i64, by_user: bool, remember: bool, blacklist_hash: bool) -> Result<String> {
+        if crate::activity::archive_busy(id) {
+            return Err(crate::error::Error::other("Wait for the archive extraction to finish"));
+        }
         let mut conn = self.db.conn()?;
         let tx = conn.write_transaction()?;
         type Row = (

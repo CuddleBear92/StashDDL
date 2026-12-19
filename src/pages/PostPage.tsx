@@ -9,13 +9,14 @@ import { useOverlayClose } from "../lib/overlay";
 import { appCreatorPath, appPostPath, useGoUp } from "../lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
+import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type JobEvent, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSites } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDateTime, formatDuration, localSrc, remote, thumbSrc, viewKind } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
 import { JustifiedRows } from "../components/JustifiedRows";
 import { ExtractedView } from "../components/ExtractedView";
 import { useTauriEvent } from "../lib/events";
+import { formatRate, useStatusSnapshot } from "../lib/status";
 import { selectPostDescription } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
 import { VideoStill } from "../components/VideoStill";
@@ -1586,13 +1587,27 @@ function Archives({
   onBrowse: (id: number, name: string) => void;
 }) {
   const [open, setOpen] = useState<number | null>(null);
-  const [busy, setBusy] = useState<number | null>(null);
+  const [busy, setBusy] = useState<number[]>([]);
   const [done, setDone] = useState<Record<number, string>>({});
+  const snapshot = useStatusSnapshot(files.length > 0);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useTauriEvent<JobEvent>("job", (e) => {
+    if (e.kind === "extract" && e.done && files.some((f) => e.key === `extract:${f.id}`)) {
+      void snapshot.refetch();
+      onExtracted();
+    }
+  });
   if (!files.length) return null;
+  const checking = snapshot.isFetching && !snapshot.isFetchedAfterMount;
   const run = async (f: LocalFile, password?: string) => {
-    setBusy(f.id);
+    setBusy((ids) => ids.includes(f.id) ? ids : [...ids, f.id]);
     try {
       const r = await api.extractArchive(f.id, password);
+      if (!mounted.current) return;
       if (r.status === "done") {
         setDone((d) => ({ ...d, [f.id]: r.dest }));
         onExtracted();
@@ -1606,9 +1621,12 @@ function Archives({
         if (pw) await run(f, pw);
       }
     } catch (e) {
-      notify(String(e), "err");
+      if (mounted.current) notify(String(e), "err");
     } finally {
-      setBusy(null);
+      if (mounted.current) {
+        setBusy((ids) => ids.filter((id) => id !== f.id));
+        void snapshot.refetch();
+      }
     }
   };
   return (
@@ -1616,6 +1634,9 @@ function Archives({
       <h3>Archives</h3>
       {files.map((f) => {
         const o = overlap.find((x) => x.archiveId === f.id);
+        const progress = snapshot.data?.jobs.find((j) => j.archive?.libraryId === f.id);
+        const archiveJob = progress?.archive;
+        const working = !!archiveJob || busy.includes(f.id);
         const folder = f.extractedTo ?? done[f.id] ?? null;
         // Deleted after extracting: only its folder is left.
         const gone = !!f.extractedTo && f.dest === f.extractedTo;
@@ -1626,7 +1647,7 @@ function Archives({
             <span className="archive-glyph">
               <ArchiveGlyph />
             </span>{" "}
-            {f.extractedTo ? (
+            {f.extractedTo && !working ? (
               <button className="link-btn" title="Show the extracted files" onClick={() => onBrowse(f.id, f.name)}>
                 {f.name}
               </button>
@@ -1641,7 +1662,7 @@ function Archives({
             <button
               className="btn small ghost danger-text"
               title="Delete from disk and never download it again"
-              disabled={busy !== null}
+              disabled={checking || working}
               onClick={async () => {
                 if (!(await ask(`Delete “${f.name}” from disk?\n\nIt won't be downloaded again by post or bulk downloads.`))) return;
                 try {
@@ -1656,7 +1677,7 @@ function Archives({
               Delete
             </button>
             )}
-            {folder && (
+            {folder && !working && (
               <button
                 className="btn small ghost"
                 onClick={() =>
@@ -1667,18 +1688,29 @@ function Archives({
               </button>
             )}
             {!gone && (
-            <button className="btn small" disabled={busy !== null} onClick={() => run(f)}>
-              {busy === f.id ? (
+            <button className="btn small" disabled={checking || working} onClick={() => run(f)}>
+              {working ? (
                 <>
-                  <span className="spinner" /> Extracting…
+                  <span className="spinner" /> {archiveJob?.phase ?? "Preparing"}…
                 </>
-              ) : (
-                folder ? "Extract again" : "Extract"
-              )}
+              ) : checking ? "Checking…" : folder ? "Extract again" : "Extract"}
             </button>
             )}
           </span>
         </div>
+        {archiveJob && archiveJob.phase !== "Queued" && (
+          <div className="archive-overlap muted small">
+            <progress aria-label={archiveJob.phase}
+              value={archiveJob.phase === "Unpacking" && archiveJob.unpackedBytes > 0 ? archiveJob.bytesWritten
+                : archiveJob.phase === "Generating thumbnails" && progress?.total ? progress.done : undefined}
+              max={archiveJob.phase === "Unpacking" && archiveJob.unpackedBytes > 0 ? archiveJob.unpackedBytes
+                : archiveJob.phase === "Generating thumbnails" && progress?.total ? progress.total : undefined} />
+            {" "}{archiveJob.phase}
+            {archiveJob.bytesWritten > 0 || archiveJob.unpackedBytes > 0 ? ` · ${formatBytes(archiveJob.bytesWritten)}` : ""}
+            {archiveJob.unpackedBytes > 0 ? ` / ${formatBytes(archiveJob.unpackedBytes)}` : ""}
+            {archiveJob.bytesPerSecond > 0 ? ` · ${formatRate(archiveJob.bytesPerSecond, false)}` : ""}
+          </div>
+        )}
         {o && o.members > 0 && (
           <div className="muted small archive-overlap">
             {o.members} files

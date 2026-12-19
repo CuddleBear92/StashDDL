@@ -244,7 +244,14 @@ pub fn extracted_folder(archive: &Path) -> Option<PathBuf> {
 }
 
 /// Extract `archive`, trying no password and then each of `passwords`.
+#[cfg(test)]
 pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
+    extract_with_progress(archive, passwords, |_, _| {})
+}
+
+pub fn extract_with_progress(
+    archive: &Path, passwords: &[String], mut progress: impl FnMut(u64, u64),
+) -> Result<Outcome> {
     let kind = kind_of(archive).ok_or_else(|| Error::other("not a zip, 7z or rar archive"))?;
     let archive = if kind == Kind::Rar {
         first_volume(archive)
@@ -252,28 +259,24 @@ pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
         archive.to_path_buf()
     };
     let dest = dest_for(&archive, true);
-    let tmp = dest.with_file_name(format!(
-        ".{}.extracting",
-        dest.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    ));
+    let parent = dest.parent().unwrap_or(Path::new("."));
     let candidates: Vec<Option<&str>> = std::iter::once(None)
         .chain(passwords.iter().map(|p| Some(p.as_str())))
         .collect();
     let mut last_err: Option<Error> = None;
     let mut locked = false;
     for pw in &candidates {
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp)?;
+        // Own a fresh staging directory; don't remove a predictable path.
+        let tmp = tempfile::Builder::new().prefix(".extracting-").tempdir_in(parent)?;
+        progress(0, 0);
         let attempt = match kind {
-            Kind::Zip => zip_extract(&archive, &tmp, *pw),
-            Kind::SevenZ => sevenz_extract(&archive, &tmp, *pw),
-            Kind::Rar => rar_extract(&archive, &tmp, *pw),
+            Kind::Zip => zip_extract(&archive, tmp.path(), *pw, &mut progress),
+            Kind::SevenZ => sevenz_extract(&archive, tmp.path(), *pw),
+            Kind::Rar => rar_extract(&archive, tmp.path(), *pw),
         };
         match attempt {
             Ok(Attempt::Ok(files, member_hashes)) => {
-                std::fs::rename(&tmp, &dest)?;
+                std::fs::rename(tmp.path(), &dest)?;
                 return Ok(Outcome::Done {
                     dest: dest.to_string_lossy().into_owned(),
                     files,
@@ -286,7 +289,6 @@ pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
             Err(e) => last_err = Some(e),
         }
     }
-    let _ = std::fs::remove_dir_all(&tmp);
     match last_err {
         // Every attempt failed for a reason other than the password (a
         // broken or truncated archive).
@@ -297,10 +299,19 @@ pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
     }
 }
 
-fn zip_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt> {
+fn zip_extract(
+    archive: &Path, dest: &Path, pw: Option<&str>, progress: &mut impl FnMut(u64, u64),
+) -> Result<Attempt> {
     use zip::result::ZipError;
     let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)
         .map_err(|e| Error::other(format!("zip: {e}")))?;
+    // Central directory only: total safe uncompressed member sizes.
+    let total = (0..zip.len()).try_fold(0u64, |sum, i| {
+        let e = zip.by_index_data(i).ok()?;
+        if e.is_dir() || e.enclosed_name().is_none() { Some(sum) } else { sum.checked_add(e.size()) }
+    }).unwrap_or(0);
+    let mut written = 0u64;
+    progress(written, total);
     let mut files = 0;
     let mut hashes = MemberHashes::new();
     for i in 0..zip.len() {
@@ -329,7 +340,10 @@ fn zip_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt>
             std::fs::create_dir_all(parent)?;
         }
         let mut f = std::fs::File::create(&out)?;
-        match copy_with_sha256(&mut entry, &mut f) {
+        match copy_with_sha256(&mut entry, &mut f, |n| {
+            written = written.saturating_add(n as u64);
+            progress(written, total);
+        }) {
             Ok(member) => {
                 // Keep the last write for duplicate paths, including empty files.
                 hashes.insert(rel.to_string_lossy().replace('\\', "/"), member);
@@ -343,22 +357,24 @@ fn zip_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt>
     Ok(Attempt::Ok(files, Some(hashes)))
 }
 
-fn copy_with_sha256(reader: &mut impl Read, writer: &mut impl Write) -> io::Result<(u64, String)> {
-    struct HashWriter<'a, W> {
+fn copy_with_sha256(reader: &mut impl Read, writer: &mut impl Write, progress: impl FnMut(usize)) -> io::Result<(u64, String)> {
+    struct HashWriter<'a, W, F> {
         writer: &'a mut W,
         sha: Sha256,
+        progress: F,
     }
-    impl<W: Write> Write for HashWriter<'_, W> {
+    impl<W: Write, F: FnMut(usize)> Write for HashWriter<'_, W, F> {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             let n = self.writer.write(bytes)?;
             self.sha.update(&bytes[..n]);
+            (self.progress)(n);
             Ok(n)
         }
         fn flush(&mut self) -> io::Result<()> {
             self.writer.flush()
         }
     }
-    let mut writer = HashWriter { writer, sha: Sha256::new() };
+    let mut writer = HashWriter { writer, sha: Sha256::new(), progress };
     let n = io::copy(reader, &mut writer)?;
     Ok((n, hex::encode(writer.sha.finalize())))
 }
@@ -484,6 +500,27 @@ mod tests {
         std::fs::write(&broken, b"not an archive").unwrap();
         assert!(archive_summary(&broken).is_none());
         assert!(archive_summary(&temp.path().join("missing.zip")).is_none());
+    }
+
+    #[test]
+    fn reports_uncompressed_progress_before_a_large_single_member_finishes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("data.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&source).unwrap());
+        zip.start_file("large.bin", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+        let bytes = vec![1u8; 2 * 1024 * 1024];
+        zip.write_all(&bytes).unwrap();
+        zip.finish().unwrap();
+        let mut middle = false;
+        let mut last = 0;
+        let output = extract_with_progress(&source, &[], |done, total| {
+            if total != 0 { assert_eq!(total, bytes.len() as u64); }
+            middle |= done > 0 && done < total;
+            last = done;
+        }).unwrap();
+        assert!(matches!(output, Outcome::Done { files: 1, .. }));
+        assert!(middle);
+        assert_eq!(last, bytes.len() as u64);
     }
 
     #[test]

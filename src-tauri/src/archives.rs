@@ -390,15 +390,42 @@ pub fn post_links(
     Ok(out)
 }
 
+static EXTRACT_QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn extract_and_index(
     core: &Core,
     id: i64,
     path: &Path,
     passwords: &[String],
+    job: &crate::activity::Running,
+    name: &str,
 ) -> Result<crate::extract::Outcome> {
-    let mut outcome = crate::extract::extract(path, passwords)?;
+    job.archive_phase(name, "Unpacking");
+    let mut reported_at = std::time::Instant::now();
+    let mut reported_bytes = 0;
+    let mut speed = 0f64;
+    let mut outcome = crate::extract::extract_with_progress(path, passwords, |done, total| {
+        if done == 0 {
+            reported_at = std::time::Instant::now();
+            reported_bytes = 0;
+            speed = 0.0;
+        } else {
+            let elapsed = reported_at.elapsed();
+            if elapsed < std::time::Duration::from_millis(200) && (total == 0 || done < total) {
+                return;
+            }
+            if elapsed.as_secs_f64() >= 0.2 {
+                let rate = done.saturating_sub(reported_bytes) as f64 / elapsed.as_secs_f64();
+                speed = if speed == 0.0 { rate } else { speed * 0.75 + rate * 0.25 };
+            }
+            reported_at = std::time::Instant::now();
+            reported_bytes = done;
+        }
+        job.archive_bytes(done, total, speed as u64);
+    })?;
     // Match loose copies using the hashes the ZIP writer already computed.
     if let crate::extract::Outcome::Done { dest, member_hashes, .. } = &mut outcome {
+        job.archive_phase(name, "Indexing");
         if let Err(e) = index_members(core, id, Path::new(dest), member_hashes.take()) {
             log::warn!("indexing extracted archive {id}: {e}");
         }
@@ -420,8 +447,44 @@ pub async fn extract_file(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let job = crate::activity::start("extract", "Extracting archive");
-    job.detail(format!("{name} · Preparing"));
+    let job = crate::activity::start_archive(id, &name)
+        .ok_or_else(|| crate::error::Error::other("This archive is already queued or extracting"))?;
+    let owner = core.clone();
+    // Own the reservation and queue turn even if the invoking view disappears.
+    tauri::async_runtime::spawn(async move {
+        extract_queued(&owner, id, password, delete, job, name).await
+    }).await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+async fn extract_queued(
+    core: &std::sync::Arc<Core>,
+    id: i64, password: Option<String>, delete: Option<bool>,
+    job: crate::activity::Running, name: String,
+) -> Result<crate::extract::Outcome> {
+    let _turn = EXTRACT_QUEUE.lock().await;
+    let result = extract_inner(core, id, password, delete, std::sync::Arc::new(job), &name).await;
+    let msg = match &result {
+        Ok(crate::extract::Outcome::Done { files, archive_deleted, .. }) => {
+            if *archive_deleted { format!("Extracted {files} files from {name} and deleted it") }
+            else { format!("Extracted {files} files from {name}") }
+        }
+        Ok(crate::extract::Outcome::NeedsPassword { .. }) => format!("{name} needs a password"),
+        Err(e) => format!("Couldn't extract {name}: {e}"),
+    };
+    core.emit_job("extract", format!("extract:{id}"), msg, true);
+    if matches!(result, Ok(crate::extract::Outcome::Done { .. })) {
+        crate::hydrus_push::archive_changed(core, id);
+    }
+    result
+}
+
+async fn extract_inner(
+    core: &std::sync::Arc<Core>,
+    id: i64, password: Option<String>, delete: Option<bool>,
+    job: std::sync::Arc<crate::activity::Running>, name: &str,
+) -> Result<crate::extract::Outcome> {
+    job.archive_phase(name, "Preparing");
+    let dest = crate::media::dest_for_id(core, id).ok_or(crate::error::Error::NotFound)?;
     let mut passwords: Vec<String> = password
         .into_iter()
         .map(|p| p.trim().to_string())
@@ -446,21 +509,25 @@ pub async fn extract_file(
             passwords.push(p);
         }
     }
-    job.detail(format!("{name} · Unpacking and indexing"));
     let path = std::path::PathBuf::from(&dest);
     let core2 = core.clone();
     let tries = passwords.clone();
-    let result = tokio::task::spawn_blocking(move || extract_and_index(&core2, id, &path, &tries))
+    let work = job.clone();
+    let title = name.to_owned();
+    let result = tokio::task::spawn_blocking(move || extract_and_index(&core2, id, &path, &tries, &work, &title))
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?;
     let result = match result {
         Ok(crate::extract::Outcome::NeedsPassword { tried }) if !ask_site_first => {
+            job.archive_phase(name, "Preparing");
             match core.site_archive_password(id).await {
                 Some(p) if !passwords.contains(&p) => {
                     let path = std::path::PathBuf::from(&dest);
                     let core2 = core.clone();
+                    let work = job.clone();
+                    let title = name.to_owned();
                     tokio::task::spawn_blocking(move || {
-                        extract_and_index(&core2, id, &path, &[p]).map(|o| match o {
+                        extract_and_index(&core2, id, &path, &[p], &work, &title).map(|o| match o {
                             crate::extract::Outcome::NeedsPassword { tried: t } => {
                                 crate::extract::Outcome::NeedsPassword { tried: tried + t }
                             }
@@ -489,7 +556,7 @@ pub async fn extract_file(
                 false
             });
             if core.settings().warm_extracted_thumbnails {
-                job.detail(format!("{name} · Generating thumbnails"));
+                job.archive_phase(name, "Generating thumbnails");
                 crate::media::warm_extracted_thumbnails(core, id, Path::new(&dest), &job).await;
             }
             Ok(crate::extract::Outcome::Done {
@@ -510,27 +577,6 @@ pub async fn extract_file(
         if let Err(e) = core.remember_archive_password(id, p) {
             log::warn!("saving the password of archive {id}: {e}");
         }
-    }
-    let msg = match &result {
-        Ok(crate::extract::Outcome::Done {
-            files,
-            archive_deleted,
-            ..
-        }) => {
-            if *archive_deleted {
-                format!("Extracted {files} files from {name} and deleted it")
-            } else {
-                format!("Extracted {files} files from {name}")
-            }
-        }
-        Ok(crate::extract::Outcome::NeedsPassword { .. }) => format!("{name} needs a password"),
-        Err(e) => format!("Couldn't extract {name}: {e}"),
-    };
-    drop(job);
-    core.emit_job("extract", format!("extract:{id}"), msg, true);
-    // A new extraction: Hydrus looks at the archive again.
-    if matches!(result, Ok(crate::extract::Outcome::Done { .. })) {
-        crate::hydrus_push::archive_changed(core, id);
     }
     result
 }
