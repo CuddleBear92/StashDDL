@@ -213,12 +213,13 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; transition: background .15s, border-color .15s;
 }
 .follow-badge:hover { background: var(--accent-2); border-color: var(--accent-2); }
-.follow-badge.following { background: var(--bg-3); color: var(--text); border-color: var(--line); font-variant-numeric: tabular-nums; }
+.follow-badge.following { display: inline-grid; justify-items: center; background: var(--bg-3); color: var(--text); border-color: var(--line); font-variant-numeric: tabular-nums; }
+.follow-badge.following > :is(.when-idle, .when-hover) { grid-area: 1 / 1; }
 .follow-badge.following .when-idle { display: inline-flex; align-items: center; gap: 6px; }
-.follow-badge.following .when-hover { display: none; }
+.follow-badge.following .when-hover { visibility: hidden; color: var(--err); }
 .follow-badge.following:hover { background: var(--bg-3); border-color: var(--err); }
-.follow-badge.following:hover .when-idle { display: none; }
-.follow-badge.following:hover .when-hover { display: inline; color: var(--err); }
+.follow-badge.following:hover .when-idle { visibility: hidden; }
+.follow-badge.following:hover .when-hover { visibility: visible; }
 .follow-check { color: var(--accent); font-weight: 800; display: inline-block; }
 .follow-badge.complete .follow-check { color: var(--ok); }
 .follow-badge.just { border-color: var(--accent); box-shadow: 0 0 14px 1px color-mix(in srgb, var(--accent) 50%, transparent); }
@@ -240,8 +241,8 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 }
 @keyframes follow-count-in { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: no-preference) {
-  .follow-badge.just:hover .when-idle { display: inline-flex; }
-  .follow-badge.just:hover .when-hover { display: none; }
+  .follow-badge.just:hover .when-idle { visibility: visible; }
+  .follow-badge.just:hover .when-hover { visibility: hidden; }
 }
 @media (prefers-reduced-motion: reduce) {
   .follow-badge.just .follow-check, .follow-badge.just .follow-count { animation: none; }
