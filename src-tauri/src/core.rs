@@ -8452,6 +8452,35 @@ mod favorites_tests {
         only.files = vec![file(rg, "WideOverdueMammoth.mp4")];
         assert!(core.skip_list(&only).is_empty());
 
+        // The exact same file URL can exist in other posts or mirror sites.
+        // The current completed copy, not those failures, decides fallback.
+        let mark_completed_with_other_failures = |url: &str| {
+            let conn = db.conn().unwrap();
+            conn.execute("UPDATE downloads SET status = 'done' WHERE url = ?1", params![url]).unwrap();
+            for (site, same_post, suffix) in [
+                ("cumst", true, "-other-site"),
+                ("pawchive", false, "-other-post"),
+            ] {
+                conn.execute(
+                    "INSERT INTO downloads (site, service, creator_id, creator_name, post_id,
+                     url, dest, name, status, created_at, updated_at)
+                     SELECT ?2, service, creator_id, creator_name,
+                       CASE WHEN ?3 THEN post_id ELSE 'different-post' END,
+                       url, dest || ?4, name, 'failed', created_at, updated_at
+                     FROM downloads WHERE url = ?1 AND status = 'done'",
+                    params![url, site, same_post, suffix],
+                ).unwrap();
+            }
+        };
+        let remove_other_failures = |url: &str| {
+            db.conn().unwrap().execute(
+                "DELETE FROM downloads WHERE url = ?1 AND status = 'failed'", params![url],
+            ).unwrap();
+        };
+        mark_completed_with_other_failures(mega);
+        assert_eq!(core.redgifs_copies(&p), [rg.to_string()]);
+        remove_other_failures(mega);
+
         // The MEGA copy fails for good: the RedGifs copy is queued instead.
         db.conn()
             .unwrap()
@@ -8480,6 +8509,10 @@ mod favorites_tests {
         assert!(skipped[0].reason.starts_with(super::PREVIEW_GIF));
         core.enqueue_post(&g, "aphy3d", 0).unwrap();
         assert!(!urls(&core).contains(&gif.to_string()));
+        mark_completed_with_other_failures(vid);
+        assert!(core.failed_videos(&g).is_empty());
+        assert_eq!(core.queue_gif_backup("pawchive", "patreon", "12116330", "555", vid).unwrap(), 0);
+        remove_other_failures(vid);
         db.conn()
             .unwrap()
             .execute("UPDATE downloads SET status = 'failed' WHERE url = ?1", params![vid])
