@@ -636,25 +636,28 @@ fn emit_status(core: &Core, id: i64) {
     let _ = core.app.emit("download-status", id);
 }
 
-fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result<()> {
+fn finish(core: &Core, job: &Job, result: Result<bool>, cancelled: bool) -> Result<()> {
     // A blocked file whose hash was only known once downloaded.
     let result = match result {
-        Ok(()) => blocked_after(core, job.id).map_or(Ok(()), |sha| Err(Error::Blocked(sha))),
+        Ok(saved) => blocked_after(core, job.id).map_or(Ok(saved), |sha| Err(Error::Blocked(sha))),
         other => other,
     };
     let mut conn = core.db.conn()?;
     match result {
-        Ok(()) => {
+        Ok(saved) => {
             // Record the real size of the finished file, then add it to the library.
             let size = std::fs::metadata(&job.dest).map(|m| m.len() as i64).ok();
-            conn.execute(
+            let finished = conn.execute(
                 "UPDATE downloads SET status = 'done', error = NULL, total_bytes = COALESCE(?3, total_bytes),
-                   done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?2 WHERE id = ?1",
+                   done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?2 WHERE id = ?1 AND status != 'done'",
                 params![job.id, now(), size],
             )?;
             // Hand this connection back first: holding one while taking
             // another can starve the pool when many files finish at once.
             drop(conn);
+            if saved && finished != 0 {
+                crate::download_history::completed();
+            }
             core.holds.succeeded(&job.source());
             if crate::external::detect(&job.url).is_none() && !on_booru(&job.url) {
                 if let Ok(site) = SiteId::parse(job.served_by()) {
@@ -1520,7 +1523,7 @@ async fn booru_post_first(core: &Arc<Core>, job: &mut Job) -> Result<()> {
 /// this attempt (progress resets the count).
 const RECONNECTS: u32 = 5;
 
-async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<String>) -> Result<()> {
+async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<String>) -> Result<bool> {
     let mut network = core.http.network.enter()?;
     if let Some(dir) = job.dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
@@ -1535,7 +1538,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             }).await.map_err(|e| Error::other(e.to_string()))?;
             if let Some((sha, md5)) = checked {
                 remember_checked_copy(core, job, &sha, &md5, job.sha256.is_some(), "reused destination file")?;
-                return Ok(());
+                return Ok(false);
             }
             // Not our verified file. Leave its bytes and any library
             // references untouched, and download the original beside it.
@@ -1549,7 +1552,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             job.dest = dest;
             job.preserve_existing = true;
         } else if !network.run(other_sites_copy(core, job)).await? {
-            return Ok(()); // no advertised checksum; legacy path
+            return Ok(false); // no advertised checksum; legacy path
         }
     }
     // A database hash is a candidate, not proof of the bytes on disk.
@@ -1596,8 +1599,8 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
     // out). Asked only now, once Hydrus and the library haven't got it.
     network.run(booru_post_first(core, job)).await??;
     match crate::external::detect(&job.url) {
-        Some(crate::external::Host::Filen) => return run_filen(core, job, cancel, &mut network).await,
-        Some(_) => return run_external(core, job, cancel, &mut network).await,
+        Some(crate::external::Host::Filen) => return run_filen(core, job, cancel, &mut network).await.map(|()| true),
+        Some(_) => return run_external(core, job, cancel, &mut network).await.map(|()| true),
         None => {}
     }
     let part = part_path(&job.dest);
@@ -1697,7 +1700,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
                     hasher = Hashes::default();
                     hash_file(&part, &mut hasher).await?;
                 }
-                return finalize(core, job, &part, hasher).await;
+                return finalize(core, job, &part, hasher).await.map(|()| true);
             }
             log::info!(
                 "download {}: server can't resume, starting the file over",
@@ -1814,7 +1817,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             ));
         }
         let Some(reason) = dropped else {
-            return finalize(core, job, &part, hasher).await;
+            return finalize(core, job, &part, hasher).await.map(|()| true);
         };
         // The server says the file is there but never sends a byte of it
         // (cum.st has files stored empty): not an outage. Use another

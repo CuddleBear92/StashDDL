@@ -8,7 +8,7 @@ import stashLogoPng from "../../docs/images/stashddl-logo.png";
 import stashWordmark from "../assets/stashddl-wordmark.svg";
 import { AboutDialog } from "../components/AboutDialog";
 import { BuildActivity, useBuildActivity } from "../components/BuildTracker";
-import { SpeedGraph } from "../components/SpeedGraph";
+import { DownloadHistory } from "../components/DownloadHistory";
 import { StatusJobs } from "../components/StatusPanel";
 import { api, type ActivityJob, type Progress } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
@@ -196,7 +196,7 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
                 </dl>
               </div>
             </div>
-            {status && <SpeedGraph history={status.net.history} className="home-graph" />}
+            <DownloadHistory bits={bits} />
           </section>
           <HomeActivity jobs={status?.jobs} trackBuilds={settings?.autoCheckUpdates ?? false} />
         </div>

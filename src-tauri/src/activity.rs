@@ -129,14 +129,13 @@ static RATES: LazyLock<Mutex<Rates>> =
 /// Samples the network counter once a second.
 pub fn spawn_sampler() {
     std::thread::spawn(|| {
-        let start = Instant::now();
-        let mut tick = 0u64;
+        let mut last = Instant::now();
         loop {
-            tick += 1;
-            let due = start + std::time::Duration::from_secs(tick);
-            if let Some(d) = due.checked_duration_since(Instant::now()) {
-                std::thread::sleep(d);
-            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let tick = Instant::now();
+            let elapsed = tick.duration_since(last);
+            last = tick;
+            crate::download_history::sample(crate::db::now(), elapsed);
             let total = RECEIVED.load(Ordering::Relaxed);
             let mut r = RATES.lock();
             let rate = total.saturating_sub(r.last);

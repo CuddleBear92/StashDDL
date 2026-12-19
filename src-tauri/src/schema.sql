@@ -6,6 +6,14 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+-- Hourly download measurements (sparse; no invented data before tracking).
+CREATE TABLE IF NOT EXISTS download_history_hours (
+    hour INTEGER PRIMARY KEY,
+    bytes INTEGER NOT NULL,
+    files INTEGER NOT NULL,
+    seconds INTEGER NOT NULL
+);
+
 -- Session cookies per site (from the site's own login endpoint).
 CREATE TABLE IF NOT EXISTS accounts (
     site         TEXT PRIMARY KEY,

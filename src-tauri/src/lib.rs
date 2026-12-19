@@ -1,5 +1,6 @@
 mod accounts;
 pub(crate) mod activity;
+mod download_history;
 mod logins;
 mod allsites;
 mod archives;
@@ -47,6 +48,7 @@ mod links;
 mod linkscan;
 mod library_verify;
 mod media;
+mod pdf_images;
 mod mirror_store;
 mod mirrors;
 mod network_gate;
@@ -184,6 +186,7 @@ pub fn run() {
                 log::info!("database checkpoint at start: {e}");
             }
             core.db.spawn_checkpoints();
+            download_history::start(core.db.clone());
             activity::spawn_sampler();
 
             let media_base = tauri::async_runtime::block_on(media::start(core.clone()))?;
@@ -341,6 +344,9 @@ pub fn run() {
             commands::take_pending_route,
             commands::extract_archive,
             commands::library_archive_summary,
+            pdf_images::begin_pdf_image_export,
+            pdf_images::save_pdf_image,
+            pdf_images::end_pdf_image_export,
             commands::get_settings,
             commands::network_status,
             commands::set_network_status,
@@ -431,6 +437,7 @@ pub fn run() {
             commands::queue_booru_gap_checks,
             commands::booru_cached_gap_ranges,
             commands::status_snapshot,
+            commands::download_history,
             commands::export_booru_cache,
             commands::clean_booru_export_archives,
             commands::import_booru_pack,
@@ -587,6 +594,9 @@ pub fn run() {
             // A clean exit leaves the database whole and the log file empty.
             if let tauri::RunEvent::Exit = event {
                 if let Some(core) = app.try_state::<std::sync::Arc<core::Core>>() {
+                    if let Err(err) = download_history::flush(&core.db, true) {
+                        log::warn!("download history on exit: {err}");
+                    }
                     match core.db.checkpoint(true, 5000) {
                         Ok((log, done)) => log::info!("database checkpoint on exit: {done}/{log} pages"),
                         Err(e) => log::warn!("database checkpoint on exit: {e}"),

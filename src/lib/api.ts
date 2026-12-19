@@ -1581,6 +1581,16 @@ export interface ActivityJob {
   started: number;
 }
 
+export type DownloadHistoryMetric = "speed" | "data" | "files";
+export type DownloadHistoryRange = "minute" | "quarterHour" | "session" | "week" | "month" | "year";
+export interface DownloadHistoryData {
+  from: number;
+  to: number;
+  bucketSeconds: number;
+  points: [at: number, value: number, seconds: number][];
+  total: number;
+}
+
 export interface StatusSnapshot {
   jobs: ActivityJob[];
   /** Bytes read from the network: per second now, this session, the peak
@@ -1838,6 +1848,8 @@ export const api = {
   downloadSummary: () => invoke<QueueSummary>("download_summary"),
   downloadQueueSources: () => invoke<{ key: string; label: string; paused: boolean }[]>("download_queue_sources"),
   setDownloadSourcePaused: (source: string, paused: boolean) => invoke<void>("set_download_source_paused", { source, paused }),
+  downloadHistory: (metric: DownloadHistoryMetric, range: DownloadHistoryRange, end: number | null) =>
+    invoke<DownloadHistoryData>("download_history", { metric, range, end }),
   statusSnapshot: (system: boolean) => invoke<StatusSnapshot>("status_snapshot", { system }),
   pauseDownload: (id: number) => invoke<void>("pause_download", { id }),
   resumeDownload: (id: number) => invoke<void>("resume_download", { id }),

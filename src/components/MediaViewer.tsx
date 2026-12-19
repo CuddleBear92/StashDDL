@@ -733,6 +733,7 @@ It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
           src && (
             <PdfView
               key={src}
+              exportId={f.hydrusOnly ? undefined : f.localId}
               // Read by pdf.js (a fetch), so always through the app's server.
               url={src.startsWith("http://127.0.0.1") ? src : relayed(src)}
               mode={pdfMode}

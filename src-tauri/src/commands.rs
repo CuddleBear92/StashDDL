@@ -2353,6 +2353,20 @@ pub async fn status_snapshot(system: bool) -> Result<StatusSnapshot> {
     .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
+/// Historical download-only metrics. Kept separate from the sidebar poll.
+#[tauri::command]
+pub async fn download_history(
+    core: S<'_>,
+    metric: crate::download_history::Metric,
+    range: crate::download_history::Range,
+    end: Option<i64>,
+) -> Result<crate::download_history::History> {
+    let db = core.db.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::download_history::history(&db, metric, range, end))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
 /// A pasted booru link: the booru and the search that shows it.
 #[tauri::command]
 pub fn booru_link(url: String) -> Option<(String, String)> {
