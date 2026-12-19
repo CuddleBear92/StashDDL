@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/testing]
     # Shared booru cache packs (published by hand) aren't code.
     paths-ignore: ["booru-cache/**"]
   pull_request:
@@ -26,8 +26,8 @@ jobs:
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
           AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
-          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --no-tags --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/checkout"
-          git checkout -q --detach refs/remotes/origin/checkout
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
           git log -1 --oneline
       - name: System dependencies
         run: |
