@@ -69,6 +69,13 @@ export function NetworkPauseNotice() {
   );
 }
 
+export function ResumeNetworkToastAction() {
+  const { state, set, busy, pausing } = useNetworkPause();
+  return state?.paused && !pausing
+    ? <button type="button" className="btn small" disabled={busy} onClick={() => set({ paused: false })}>Resume network</button>
+    : null;
+}
+
 export function LocalHydrusWhilePaused() {
   const { state, set, busy } = useNetworkPause();
   if (!state) return null;

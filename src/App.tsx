@@ -1,5 +1,5 @@
 import { MotionPaused, useBackgroundMotionPaused } from "./lib/uiMotion";
-import { NetworkPause } from "./components/NetworkPause";
+import { NetworkPause, ResumeNetworkToastAction } from "./components/NetworkPause";
 import { useEffect, useState } from "react";
 import stashLogo from "../docs/images/stashddl-logo.svg";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
@@ -272,8 +272,8 @@ export function App() {
             </Routes>
             </PageErrorBoundary>
           </main>
-          <Toasts />
-          <Notifier />
+          <Toasts resumeNetwork={<ResumeNetworkToastAction />} />
+          <Notifier resumeNetwork={<ResumeNetworkToastAction />} />
           <BooruCheckWaiting />
           <BooruCheckOverlay />
         </div>

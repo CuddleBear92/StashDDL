@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { JobEvent } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
@@ -7,8 +7,12 @@ interface Toast extends JobEvent {
   at: number;
 }
 
+const networkPausedMessage = /\bnetwork is paused\b/i;
+
+type ToastActions = { resumeNetwork?: ReactNode };
+
 /** Shows background job progress (index refresh, follow, sync, queueing). */
-export function Toasts() {
+export function Toasts({ resumeNetwork }: ToastActions) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const qc = useQueryClient();
   useTauriEvent<JobEvent>("job", (ev) => {
@@ -26,6 +30,7 @@ export function Toasts() {
         <div key={t.key} className={`toast ${t.done ? "done" : ""}`}>
           {!t.done && <span className="spinner" />}
           <span>{t.message}</span>
+          {t.done && networkPausedMessage.test(t.message) && resumeNetwork}
           <button className="icon-btn" onClick={() => setToasts((ts) => ts.filter((x) => x.key !== t.key))}>
             ×
           </button>
@@ -41,7 +46,7 @@ export function notify(msg: string, kind: "ok" | "err" = "ok") {
   push?.(msg, kind);
 }
 
-export function Notifier() {
+export function Notifier({ resumeNetwork }: ToastActions) {
   const [items, setItems] = useState<{ id: number; msg: string; kind: string }[]>([]);
   push = (msg, kind = "ok") => {
     const id = Date.now() + Math.random();
@@ -52,7 +57,8 @@ export function Notifier() {
     <div className="notifier">
       {items.map((i) => (
         <div key={i.id} className={`toast ${i.kind}`}>
-          {i.msg}
+          <span>{i.msg}</span>
+          {i.kind === "err" && networkPausedMessage.test(i.msg) && resumeNetwork}
         </div>
       ))}
     </div>
