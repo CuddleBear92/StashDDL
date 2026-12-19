@@ -69,6 +69,8 @@ mod settings;
 mod sites;
 mod sources;
 mod storage;
+#[cfg(any(windows, test))]
+mod storage_migration;
 mod sync;
 mod throttle;
 mod thumbs;
@@ -134,8 +136,22 @@ pub fn run() {
             });
         })
         .setup(|app| {
-            // The window first: the rest of setup (links it was opened
-            // with) may show it.
+            // The singleton is already active. Resolve/migrate data before
+            // opening the window, logs, optimizer, or database.
+            let dirs = match storage::resolve(app) {
+                Ok(dirs) => dirs,
+                Err(e) => {
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                    let handle = app.handle().clone();
+                    app.dialog()
+                        .message(e.to_string())
+                        .title("The Argonaut could not open its data")
+                        .kind(MessageDialogKind::Error)
+                        .show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+            };
+            // The rest of setup (links it was opened with) may show the window.
             tray::setup(app)?;
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
@@ -156,7 +172,6 @@ pub fn run() {
                     deeplink::handle(app.handle(), &urls);
                 }
             }
-            let dirs = storage::resolve(app)?;
             logfile::start(&dirs.data);
             log::info!(
                 "data folder: {} ({})",
