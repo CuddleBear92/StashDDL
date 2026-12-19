@@ -50,11 +50,20 @@ function tagAsName(t: string) {
 /** Booru tags you can act on: a click searches the boorus for the tag; the
  *  right-click menu adds or excludes it in the current booru search, or
  *  looks the name up on the mirror sites. */
-function TagChips({ tags, title, onTagSearch }: { tags: string[]; title?: (t: string) => string | undefined; onTagSearch?: (tag: string) => void }) {
+function TagChips({ tags, title, onTagSearch, onTagMenuOpen }: {
+  tags: string[]; title?: (t: string) => string | undefined;
+  onTagSearch?: (tag: string) => void; onTagMenuOpen?: (open: boolean) => void;
+}) {
   const navigate = useNavigate();
   const location = useLocation();
   const [menu, setMenu] = useState<{ tag: string; x: number; y: number } | null>(null);
   const menuBox = useRef<HTMLDivElement>(null);
+  const hasMenu = !!menu;
+  useEffect(() => {
+    if (!hasMenu || !onTagMenuOpen) return;
+    onTagMenuOpen(true);
+    return () => onTagMenuOpen(false);
+  }, [hasMenu, onTagMenuOpen]);
   // Tags that are a mirror-site creator's artist tag: ✓ when followed.
   const creators = useTagCreators();
   const params = new URLSearchParams(location.search);
@@ -170,7 +179,9 @@ function TagChips({ tags, title, onTagSearch }: { tags: string[]; title?: (t: st
   );
 }
 
-export function BooruPostTags({ p, open = false, onTagSearch }: { p: BooruPost; open?: boolean; onTagSearch?: (tag: string) => void }) {
+export function BooruPostTags({ p, open = false, onTagSearch, onTagMenuOpen }: {
+  p: BooruPost; open?: boolean; onTagSearch?: (tag: string) => void; onTagMenuOpen?: (open: boolean) => void;
+}) {
   const [all, setAll] = useState(open);
   const sorted = sortTags(p.tags);
   const named = sorted.filter((t) => tagKind(t) && !t.startsWith("rating:"));
@@ -178,7 +189,7 @@ export function BooruPostTags({ p, open = false, onTagSearch }: { p: BooruPost; 
   if (p.viaHydrus && p.tags.length === 0) return <span className="muted small">Link from Hydrus</span>;
   return (
     <div className="booru-tags">
-      <TagChips tags={all ? sorted : named} onTagSearch={onTagSearch} />
+      <TagChips tags={all ? sorted : named} onTagSearch={onTagSearch} onTagMenuOpen={onTagMenuOpen} />
       {rest.length > 0 && (
         <button className="link small" onClick={() => setAll(!all)}>
           {all ? "fewer" : `+${rest.length} tags`}
@@ -210,11 +221,12 @@ function mergeTags(posts: BooruPost[], label: (k: string) => string) {
 
 /** The tags the boorus have for one file (by its hashes): merged across the
  * boorus by default, or per booru post: for the viewer's details panel. */
-export function FileBooruTags({ libraryId, md5, sha256, onTagSearch }: {
+export function FileBooruTags({ libraryId, md5, sha256, onTagSearch, onTagMenuOpen }: {
   libraryId?: number | null;
   md5?: string | null;
   sha256?: string | null;
   onTagSearch?: (tag: string) => void;
+  onTagMenuOpen?: (open: boolean) => void;
 }) {
   const [perBooru, setPerBooru] = useState(false);
   const q = useQuery({
@@ -251,7 +263,7 @@ export function FileBooruTags({ libraryId, md5, sha256, onTagSearch }: {
         <div className="viewer-booru-post">
           {links}
           <div className="booru-tags">
-            <TagChips tags={merged.tags} title={(t) => merged.from.get(t)?.join(", ")} onTagSearch={onTagSearch} />
+            <TagChips tags={merged.tags} title={(t) => merged.from.get(t)?.join(", ")} onTagSearch={onTagSearch} onTagMenuOpen={onTagMenuOpen} />
           </div>
         </div>
       ) : (
@@ -260,7 +272,7 @@ export function FileBooruTags({ libraryId, md5, sha256, onTagSearch }: {
             <button className="link small" onClick={() => openUrl(p.url)} title="Open the post on the booru">
               {label(p.booru)} #{p.id} ↗
             </button>
-            <BooruPostTags p={p} open={!many} onTagSearch={onTagSearch} />
+            <BooruPostTags p={p} open={!many} onTagSearch={onTagSearch} onTagMenuOpen={onTagMenuOpen} />
           </div>
         ))
       )}

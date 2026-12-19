@@ -132,6 +132,9 @@ async function setFullscreen(on: boolean) {
 }
 
 const NO_ZOOM = { s: 1, x: 0, y: 0 };
+type DetailsMode = "Off" | "Auto" | "Pinned";
+// First press from Off always reveals details for keyboard/touch users.
+const NEXT_DETAILS: Record<DetailsMode, DetailsMode> = { Off: "Pinned", Pinned: "Auto", Auto: "Off" };
 // A speculative read is optional; large originals open without it.
 const ARCHIVE_WARM_LIMIT = 16 * 1024 * 1024;
 
@@ -215,7 +218,29 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
     onClose();
   };
   const [isFull, setIsFull] = useState(fullscreen);
-  const [showInfo, setShowInfo] = usePersistent("viewer-details", false);
+  const [storedDetails, setDetailsMode] = usePersistent<DetailsMode | boolean>("viewer-details", "Off");
+  // Preserve the previous on/off setting when reading an older installation.
+  const detailsMode = storedDetails === true || storedDetails === "Pinned" ? "Pinned" : storedDetails === "Auto" ? "Auto" : "Off";
+  const detailsArea = useRef<HTMLDivElement>(null);
+  const detailsButton = useRef<HTMLButtonElement>(null);
+  const [detailsHover, setDetailsHover] = useState(false);
+  const detailsKey = JSON.stringify([index, f?.src]);
+  const [detailsFocusedItem, setDetailsFocusedItem] = useState<string | null>(null);
+  const detailsFocus = detailsFocusedItem === detailsKey;
+  useEffect(() => setDetailsFocusedItem(null), [detailsKey]);
+  const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const canShowDetails = !!(f?.extracted || f?.details || f?.hashes || f?.booru);
+  const showInfo = detailsMode === "Pinned" || (detailsMode === "Auto" && (detailsHover || detailsFocus || tagMenuOpen));
+  const cycleDetails = () => {
+    if (detailsFocus) detailsButton.current?.focus({ preventScroll: true });
+    setDetailsMode(NEXT_DETAILS[detailsMode]);
+    setDetailsFocusedItem(null);
+  };
+  const trackDetailsPointer = (e: React.PointerEvent) => {
+    if (!detailsArea.current || e.pointerType === "touch" || e.buttons) return;
+    const { left, right, top, bottom } = detailsArea.current.getBoundingClientRect();
+    setDetailsHover(e.clientX >= left && e.clientX <= right && e.clientY >= top && e.clientY <= bottom);
+  };
   const keys = useShortcuts();
   // Zoomed picture: scale and offset (px), reset for each file.
   const [zoom, setZoom] = useState(NO_ZOOM);
@@ -564,7 +589,7 @@ It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing || (e.key === "Escape" && tagMenuOpen)) return;
       const act = (fn: () => void) => {
         e.preventDefault();
         // A handled viewer binding belongs to this overlay, not the
@@ -580,7 +605,7 @@ It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
       if (inTextField(e) && !e.composedPath().some((node) => node instanceof HTMLMediaElement)) return;
       if (isKey(e, keys["viewer.close2"])) return act(close);
       if (isKey(e, keys["viewer.version"]) && f?.version && onOtherVersion) return act(flipVersion);
-      if (isKey(e, keys["viewer.details"]) && (f?.details || f?.hashes || f?.booru)) return act(() => setShowInfo(!showInfo));
+      if (canShowDetails && isKey(e, keys["viewer.details"])) return act(() => { if (!e.repeat) cycleDetails(); });
       if (isKey(e, keys["viewer.fullscreen"])) return act(toggleFull);
       if (isKey(e, keys["viewer.download"]) && onDownload) {
         // Let Enter activate a focused control once, not also the file shortcut.
@@ -617,7 +642,8 @@ It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
   if (!f) return null;
   // On the page's body: a card or panel it's opened from can't box it in.
   return createPortal(
-    <div className={`viewer${isFull ? " full" : ""}`} onClick={close}>
+    <div className={`viewer${isFull ? " full" : ""}`} onClick={close}
+      onPointerMove={trackDetailsPointer} onPointerLeave={() => setDetailsHover(false)}>
       {blockMenu && f.details && (
         <FileBlockMenu
           at={blockMenu}
@@ -767,11 +793,19 @@ It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
           ),
         )}
       </div>
-      {showInfo && (f.extracted || f.details || f.hashes || f.booru) && (
-        <ViewerDetails item={f} index={index} count={items.length} onTagSearch={onTagSearch && ((tag) => {
-          onTagSearch(tag);
-          close();
-        })} />
+      {canShowDetails && detailsMode !== "Off" && (
+        <div className="viewer-details-area" ref={detailsArea}
+          onFocusCapture={(e) => { if (e.currentTarget.contains(e.target)) setDetailsFocusedItem(detailsKey); }}
+          onBlurCapture={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDetailsFocusedItem(null); }}
+        >
+          {showInfo && <ViewerDetails key={detailsKey} item={f} index={index} count={items.length}
+            onTagMenuOpen={setTagMenuOpen}
+            onTagSearch={onTagSearch && ((tag) => {
+              onTagSearch(tag);
+              close();
+            })}
+          />}
+        </div>
       )}
       <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
         <button disabled={!prev} onClick={() => prev?.()}>
@@ -850,9 +884,11 @@ It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
             {canDelete ? "Delete" : "Never download"}
           </button>
         )}
-        {(f.extracted || f.details || f.hashes || f.booru) && (
-          <button className={showInfo ? "on" : undefined} onClick={() => setShowInfo(!showInfo)} title="File details: hashes, sizes, dates, paths (I)">
-            ⓘ Details
+        {canShowDetails && (
+          <button ref={detailsButton} className={detailsMode !== "Off" ? "on" : undefined}
+            aria-expanded={showInfo} onClick={cycleDetails}
+            title={`File details${keys["viewer.details"] ? ` (${keys["viewer.details"]})` : ""} · ${detailsMode}${detailsMode === "Auto" ? ": hover over the right side" : ""} · Switch to ${NEXT_DETAILS[detailsMode]}`}>
+            ⓘ Details: {detailsMode}
           </button>
         )}
         <button onClick={toggleFull} title="Full screen (F); ← → keep moving between files and posts">
@@ -866,8 +902,9 @@ It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
 }
 
 /** The shown file's details, over the right side of the viewer. */
-function ViewerDetails({ item: it, index, count, onTagSearch }: {
+function ViewerDetails({ item: it, index, count, onTagSearch, onTagMenuOpen }: {
   item: ViewerItem; index: number; count: number; onTagSearch?: (tag: string) => void;
+  onTagMenuOpen: (open: boolean) => void;
 }) {
   const item = it.details;
   const q = useFileDetails(item?.post);
@@ -888,7 +925,7 @@ function ViewerDetails({ item: it, index, count, onTagSearch }: {
     <aside className="viewer-details" onClick={(e) => e.stopPropagation()}>
       <div className="viewer-details-head">
         <b>File {index + 1} of {count}</b>
-        <span className="muted small">← → for the others · I hides this</span>
+        <span className="muted small">← → for the others</span>
       </div>
       <div className="small ellipsis" title={it.name}>
         {it.name}
@@ -897,7 +934,7 @@ function ViewerDetails({ item: it, index, count, onTagSearch }: {
       {member.isError && <div className="err small">{String(member.error)}</div>}
       {extracted ? <ExtractedFileRows name={it.name} kind={it.kind} info={member.data} loading={member.isLoading} />
         : item ? <FileDetailRows f={item.file} d={d} loading={q.isLoading} /> : <LibraryFileRows booru={it.booru} libraryId={libraryId} />}
-      <FileBooruTags libraryId={libraryId} md5={md5} sha256={sha256} onTagSearch={onTagSearch} />
+      <FileBooruTags libraryId={libraryId} md5={md5} sha256={sha256} onTagSearch={onTagSearch} onTagMenuOpen={onTagMenuOpen} />
     </aside>
   );
 }

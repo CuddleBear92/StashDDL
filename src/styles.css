@@ -1085,7 +1085,8 @@ video.kept-version {
 .fd-ok { color: var(--ok, #4ade80); }
 .fd-warn { color: var(--warn, #facc15); }
 .fd-err { color: var(--err, #f87171); }
-.viewer-details { position: absolute; top: 12px; right: 12px; bottom: 68px; width: min(440px, 45vw); overflow-y: auto; z-index: 2; background: color-mix(in srgb, var(--bg-2) 94%, transparent); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
+.viewer-details-area { position: absolute; top: 12px; right: 12px; bottom: 68px; width: min(440px, 45vw); z-index: 2; pointer-events: none; }
+.viewer-details { position: absolute; inset: 0; overflow-y: auto; pointer-events: auto; background: color-mix(in srgb, var(--bg-2) 94%, transparent); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
 .viewer-details .fd-row { grid-template-columns: 104px 1fr; }
 .viewer-details-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
 .viewer-bar button.on { border-color: var(--accent); }

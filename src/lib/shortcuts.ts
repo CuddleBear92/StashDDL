@@ -34,7 +34,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "viewer.zoomOut", group: "Media viewer", label: "Zoom out", default: "Minus", input: "key" },
   { id: "viewer.zoomReset", group: "Media viewer", label: "Fit the picture again", default: "0", input: "key", hint: "Double-click does it too" },
   { id: "viewer.fullscreen", group: "Media viewer", label: "Full screen", default: "F", input: "key" },
-  { id: "viewer.details", group: "Media viewer", label: "File details", default: "I", input: "key" },
+  { id: "viewer.details", group: "Media viewer", label: "Cycle file details (Off / Pinned / Auto)", default: "I", input: "key" },
   { id: "viewer.version", group: "Media viewer", label: "Other version of the file", default: "V", input: "key" },
   { id: "viewer.delete", group: "Media viewer", label: "Delete and blacklist", default: "Delete", input: "key", hint: "For a file that isn't downloaded, just blacklist it" },
   { id: "viewer.deleteLocal", group: "Media viewer", label: "Delete the saved copy only", default: "Ctrl+Delete", input: "key", hint: "Does not blacklist the file; it can be downloaded again" },
