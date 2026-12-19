@@ -669,6 +669,7 @@ fn finish(core: &Core, job: &Job, result: Result<bool>, cancelled: bool) -> Resu
                 }
             }
             core.record_in_library(job.id)?;
+            if saved && finished != 0 { let _ = core.app.emit("library-file-completed", job.id); }
             discard_replaced_previews(core, job)?;
         }
         // Paused or removed by the user: the command already set the status.

@@ -258,6 +258,7 @@ export function App() {
               <Route path="/" element={<HomePage signIns={signIns} />} />
               <Route path="/browse/:site" element={<BrowsePage />} />
               <Route path="/feed/:site" element={<FeedPage />} />
+              <Route path="/files/:site" element={<FeedPage files />} />
               <Route path="/c/:site/:service/:id" element={<CreatorPage />} />
               <Route path="/p/:site/:service/:creatorId/:postId" element={<PostPage />} />
               <Route path="/following" element={<FollowingPage />} />
@@ -343,14 +344,14 @@ function Sidebar({ signIns }: { signIns?: LoginStatuses }) {
             className={`${site === id ? "active" : ""}${id !== "all" && enabled.length > 1 ? " site-sub" : ""}`}
             onClick={() => {
               // Clicking the open site on its creator or post list: back to the top.
-              if (site === id && new RegExp(`^/(browse|feed)/${id}/?$`).test(location.pathname)) {
+              if (site === id && new RegExp(`^/(browse|feed|files)/${id}/?$`).test(location.pathname)) {
                 document.querySelector(".content")?.scrollTo({ top: 0, behavior: "smooth" });
                 return;
               }
               setSite(id);
               // Back to where this site was left (creator, filters, scroll);
               // clicking the open site's tab again goes to its creator list.
-              const here = new RegExp(`^/(browse|feed|c|p)/${id}(/|$)`).test(location.pathname);
+              const here = new RegExp(`^/(browse|feed|files|c|p)/${id}(/|$)`).test(location.pathname);
               const p = here ? place(`browse:${id}`, `/browse/${id}`) : place(`site:${id}`, `/browse/${id}`);
               reopen(nav, p.path, p.state);
             }}
@@ -376,6 +377,7 @@ function Sidebar({ signIns }: { signIns?: LoginStatuses }) {
       <div className="nav-group">Browse</div>
       <MemLink section={`browse:${site}`} to={`/browse/${site}`}>Creators</MemLink>
       <MemLink section={`feed:${site}`} to={`/feed/${site}`}>Posts</MemLink>
+      <MemLink section={`files:${site}`} to={`/files/${site}`}>Files</MemLink>
       <MemLink section="page:/boorus" to="/boorus">
         Boorus
       </MemLink>

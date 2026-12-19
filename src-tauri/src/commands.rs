@@ -229,6 +229,11 @@ pub async fn get_post_download_states(
 }
 
 #[tauri::command]
+pub async fn browse_file_index(core: S<'_>, posts: Vec<crate::browse_files::BrowseFilePost>) -> Result<Vec<crate::browse_files::BrowseFileIndex>> {
+    blocking(core, move |core| core.browse_file_index(&posts)).await
+}
+
+#[tauri::command]
 pub async fn creator_post_files(
     core: S<'_>,
     site_id: String,

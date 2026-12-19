@@ -130,7 +130,7 @@ pub(crate) fn extracted_file_paths(core: &Core, id: i64, rel: &str) -> Option<(P
     checked_member_paths(&extracted_folder_of(core, id)?, rel)
 }
 
-fn checked_member_paths(folder: &Path, rel: &str) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn checked_member_paths(folder: &Path, rel: &str) -> Option<(PathBuf, PathBuf)> {
     let path = folder.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
     let root = folder.canonicalize().ok()?;
     let resolved = path.canonicalize().ok()?;
@@ -311,6 +311,12 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
             continue;
         }
         let dest = match (ok_token, first) {
+            // A cache-only thumbnail deliberately avoids fetching or making
+            // anything for the Home gallery.
+            (true, Some("tc")) => segs.next()
+                .and_then(|sha| sharded_thumbnail(&library_thumbs_dir(&core), sha))
+                .filter(|p| p.is_file())
+                .map(|p| p.to_string_lossy().into_owned()),
             // /x is the original; /xt is its gallery thumbnail.
             (true, Some(route @ ("x" | "xt"))) => {
                 let id = segs.next().and_then(|s| s.parse::<i64>().ok());
@@ -330,13 +336,15 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
             // A library file's thumbnail: the file itself on disk (the
             // webview scales it), else Hydrus's thumbnail from its storage
             // or its API.
-            (true, Some("t")) => {
+            (true, Some(route @ ("t" | "tl"))) => {
                 let id = segs.next().and_then(|s| s.parse::<i64>().ok());
                 let found = id.and_then(|id| {
-                    dest_for_id(&core, id)
-                        .or_else(|| crate::hydrus_store::library_thumb_in_hydrus(&core, id))
+                    dest_for_id(&core, id).or_else(|| match route {
+                        "t" => crate::hydrus_store::library_thumb_in_hydrus(&core, id),
+                        _ => None,
+                    })
                 });
-                if found.is_none() {
+                if found.is_none() && route == "t" {
                     if let Some((api, sha)) =
                         id.and_then(|id| crate::hydrus_store::api_source_for_library(&core, id))
                     {

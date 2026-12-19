@@ -15,8 +15,9 @@ import { BooruLibraryCard, useBoorus } from "../components/Boorus";
 import { BooruSelect } from "../components/BooruSelect";
 import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
+import { DownloadedFiles } from "../components/SavedFileGallery";
 
-type Tab = "creators" | "posts" | "boorus";
+type Tab = "creators" | "posts" | "boorus" | "files";
 
 // An IPC call already running can't be aborted. Let it finish, but don't
 // send superseded searches to SQLite or run several scans at once.
@@ -34,7 +35,10 @@ function loadLibraryPosts(query: LibraryQuery, offset: number, signal: AbortSign
 export function LibraryPage() {
   const qc = useQueryClient();
   const sites = useSites();
-  const [tab, setTab] = useState<Tab>(() => (localStorageGet("libraryTab") as Tab) || "creators");
+  const [lastTab] = useState<Tab>(() => (localStorageGet("libraryTab") as Tab) || "creators");
+  const [tabParam, setTabParam] = useUrlState("tab");
+  const tab: Tab = tabParam === "files" || tabParam === "creators" || tabParam === "posts" || tabParam === "boorus" ? tabParam : lastTab;
+  const [fileSite, setFileSite] = useUrlState("fileSite", "all");
   // Search and filters live in the URL, so coming back here restores them.
   const [siteParam, setSiteParam] = useUrlState("site", "all");
   // The Boorus tab picks among the boorus ("booru:<key>"); the others among sites.
@@ -111,14 +115,14 @@ export function LibraryPage() {
   const pickable = useQuery({
     queryKey: ["libraryCreators", site, "", "name"],
     queryFn: () => api.libraryCreators(creatorSite, "", "name"),
-    enabled: tab !== "creators",
+    enabled: tab === "posts" || tab === "boorus",
   });
   const posts = useInfiniteQuery({
     queryKey: ["libraryPosts", query],
     queryFn: ({ pageParam, signal }) => loadLibraryPosts(query, pageParam, signal),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
-    enabled: tab !== "creators",
+    enabled: tab === "posts" || tab === "boorus",
   });
   const postItems = posts.data?.pages.flatMap((p) => p.items) ?? [];
   // Boorus tab: one file per card; the viewer goes through all of them.
@@ -150,24 +154,37 @@ export function LibraryPage() {
     posts: 0,
   });
 
+  const tabs = (
+    <div className="tabs">
+      <button className={tab === "creators" ? "active" : ""} onClick={() => setTabParam("creators")}>
+        Creators
+      </button>
+      <button className={tab === "posts" ? "active" : ""} onClick={() => setTabParam("posts")}>
+        Posts
+      </button>
+      <button className={tab === "files" ? "active" : ""} onClick={() => setTabParam("files")}>
+        Files
+      </button>
+      {!!libBoorus.data?.length && (
+        <button className={tab === "boorus" ? "active" : ""} onClick={() => setTabParam("boorus")}>
+          Boorus
+        </button>
+      )}
+    </div>
+  );
+  if (tab === "files") return (
+    <div className="page">
+      <header className="page-head"><h1>Downloaded</h1>{tabs}</header>
+      <DownloadedFiles site={fileSite} setSite={setFileSite} />
+    </div>
+  );
+
   return (
     <div className="page">
       <RevealHeader>
       <header className="page-head">
         <h1>Downloaded</h1>
-        <div className="tabs">
-          <button className={tab === "creators" ? "active" : ""} onClick={() => setTab("creators")}>
-            Creators
-          </button>
-          <button className={tab === "posts" ? "active" : ""} onClick={() => setTab("posts")}>
-            Posts
-          </button>
-          {!!libBoorus.data?.length && (
-            <button className={tab === "boorus" ? "active" : ""} onClick={() => setTab("boorus")}>
-              Boorus
-            </button>
-          )}
-        </div>
+        {tabs}
         <div className="toolbar">
           <input
             className="search"

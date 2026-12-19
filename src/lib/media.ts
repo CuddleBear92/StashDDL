@@ -55,6 +55,16 @@ export function thumbSrc(downloadId: number): string {
   return `${mediaBases[downloadId % mediaBases.length]}/t/${downloadId}`;
 }
 
+/** Local-only library preview: never falls back to a Hydrus request. */
+export function localOnlyThumbSrc(id: number): string {
+  return `${mediaBases[id % mediaBases.length]}/tl/${id}`;
+}
+
+/** Existing preview only. Home does not open or decode the original file. */
+export function cachedLibraryThumb(sha: string | null): string | undefined {
+  return sha && /^[0-9a-f]{64}$/i.test(sha) ? `${mediaBases[0]}/tc/${sha}` : undefined;
+}
+
 /** URL that streams a file extracted from an archive (by the archive's
  * library id and the file's path inside its folder). */
 export function extractedSrc(archiveId: number, relPath: string): string {

@@ -9,17 +9,18 @@ import { usePersistent } from "../lib/usePersistent";
 import { Switch } from "../components/Switch";
 import { isSiteId, useSite } from "../lib/site";
 import { PostCard } from "../components/PostCard";
+import { BrowseFilesGrid } from "../components/BrowseFilesGrid";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { notify } from "../components/Toasts";
 
 /** Site-wide recent posts / post search. */
-export function FeedPage() {
+export function FeedPage({ files = false }: { files?: boolean }) {
   const { site: raw } = useParams();
-  if (raw === "all") return <AllPostsPage />;
-  return <SiteFeedPage key={raw} site={isSiteId(raw) ? raw : "kemono"} />;
+  if (raw === "all") return <AllPostsPage key={String(files)} files={files} />;
+  return <SiteFeedPage key={`${raw}:${files}`} site={isSiteId(raw) ? raw : "kemono"} files={files} />;
 }
 
-function SiteFeedPage({ site }: { site: SiteId }) {
+function SiteFeedPage({ site, files }: { site: SiteId; files: boolean }) {
   const info = useSite(site);
   // Search and filters live in the URL, so coming back here restores them.
   const [search, setSearch] = useUrlState("q");
@@ -36,7 +37,7 @@ function SiteFeedPage({ site }: { site: SiteId }) {
   const tagFilter = info?.hasTagFeed ? tag : "";
   const [kindParam, setKind] = useUrlState("kind", "posts");
   const kind: "posts" | "dms" = kindParam === "dms" ? "dms" : "posts";
-  const dms = kind === "dms" && !!info?.hasDms;
+  const dms = !files && kind === "dms" && !!info?.hasDms;
 
   const posts = useInfiniteQuery({
     queryKey: ["feed", site, search, sort, dms, tagFilter],
@@ -59,9 +60,9 @@ function SiteFeedPage({ site }: { site: SiteId }) {
       <RevealHeader>
       <header className="page-head">
         <h1>
-          {info?.label} {dms ? "DMs" : "posts"}
+          {info?.label} {files ? "files" : dms ? "DMs" : "posts"}
         </h1>
-        {info?.hasDms && (
+        {!files && info?.hasDms && (
           <div className="tabs">
             <button className={!dms ? "active" : ""} onClick={() => setKind("posts")}>
               Posts
@@ -106,7 +107,7 @@ function SiteFeedPage({ site }: { site: SiteId }) {
             </>
           )}
           <button className="btn">Search</button>
-          <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
+          {!files && <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />}
           {site === "cumst" && (
             <select value={sort} onChange={(e) => setSort(e.target.value)}>
               <option value="">Recent</option>
@@ -126,12 +127,17 @@ function SiteFeedPage({ site }: { site: SiteId }) {
       )}
       {posts.isError && <div className="error">{String(posts.error)}</div>}
       {posts.isLoading && <div className="muted pad"><span className="spinner" /> Loading…</div>}
+      {files ? <BrowseFilesGrid key={JSON.stringify([search, tagFilter, sort])} pages={posts.data?.pages ?? []}
+        hasMore={!!posts.hasNextPage}
+        fetchMore={async () => (await posts.fetchNextPage({ cancelRefetch: false, throwOnError: true })).data?.pages.length ?? 0} /> : (
       <div className="grid posts">
         {items.map((p) => (
           <PostCard key={`${p.service}:${p.creatorId}:${p.id}`} post={p} showCreator onDownload={(p) => dl.mutate(p)} />
         ))}
       </div>
+      )}
       <InfiniteSentinel
+        version={files ? posts.data?.pages.length : undefined}
         onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage()}
         disabled={!posts.hasNextPage}
       />

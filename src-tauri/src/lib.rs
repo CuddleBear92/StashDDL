@@ -23,6 +23,7 @@ mod commands;
 mod core;
 mod creator_search;
 mod creator_post_files;
+mod browse_files;
 mod crosssite;
 mod db;
 mod db_optimization;
@@ -48,6 +49,7 @@ mod links;
 mod linkscan;
 mod library_verify;
 mod media;
+mod saved_file_gallery;
 mod pdf_images;
 mod mirror_store;
 mod mirrors;
@@ -344,6 +346,7 @@ pub fn run() {
             commands::take_pending_route,
             commands::extract_archive,
             commands::library_archive_summary,
+            saved_file_gallery::saved_file_gallery,
             pdf_images::begin_pdf_image_export,
             pdf_images::save_pdf_image,
             pdf_images::end_pdf_image_export,
@@ -358,6 +361,7 @@ pub fn run() {
             commands::get_post,
             commands::get_post_download_states,
             commands::creator_post_files,
+            commands::browse_file_index,
             commands::get_local_files,
             commands::open_local_file,
             commands::drag_library_file,

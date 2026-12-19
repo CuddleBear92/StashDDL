@@ -409,6 +409,10 @@ impl Db {
         if version < 24 {
             add_typed_column_if_missing(&conn, "library_files", "extracted_missing_at", "INTEGER")?;
         }
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS library_files_recent
+             ON library_files (completed_at DESC, id DESC) WHERE missing_at IS NULL;
+             CREATE INDEX IF NOT EXISTS library_archives_recent
+             ON library_files (completed_at DESC, id DESC) WHERE extracted_to IS NOT NULL AND extracted_missing_at IS NULL;")?;
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         }

@@ -7,7 +7,7 @@ const SECTIONS = new Set(["/", "/following", "/downloads", "/accounts", "/settin
 
 export function routeSite(pathname: string): Source | undefined {
   const [kind, site] = pathname.split("/").slice(1);
-  if ((kind === "browse" || kind === "feed") && isSource(site)) return site;
+  if ((kind === "browse" || kind === "feed" || kind === "files") && isSource(site)) return site;
   if ((kind === "c" || kind === "p") && isSiteId(site)) return site;
 }
 
@@ -21,7 +21,7 @@ export function validLastPage(value: string | null, disabledSites: string[]): st
     const path = url.pathname.replace(/\/$/, "") || "/";
     const source = routeSite(path);
     const isDetail = /^\/c\/[^/]+\/[^/]+\/[^/]+$|^\/p\/[^/]+\/[^/]+\/[^/]+\/[^/]+$/.test(path);
-    const isBrowse = /^\/(browse|feed)\/[^/]+$/.test(path);
+    const isBrowse = /^\/(browse|feed|files)\/[^/]+$/.test(path);
     if (!SECTIONS.has(path) && (!source || disabledSites.includes(source) || !(isDetail || isBrowse))) return null;
     // Decode here to reject broken percent-escapes rather than send them to the router.
     decodeURI(url.pathname);

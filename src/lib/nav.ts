@@ -78,12 +78,12 @@ const places = new Map<string, { path: string; state: unknown }>();
 
 /** Sections a location belongs to: its site tab, and its sidebar entry. */
 function sections(pathname: string): string[] {
-  const m = pathname.match(/^\/(browse|feed|c|p)\/([^/]+)/);
+  const m = pathname.match(/^\/(browse|feed|files|c|p)\/([^/]+)/);
   if (m) {
     const [, kind, site] = m;
     const out = [`site:${site}`];
     if (kind === "browse") out.push(`browse:${site}`);
-    if (kind === "feed") out.push(`feed:${site}`);
+    if (kind === "feed" || kind === "files") out.push(`${kind}:${site}`);
     return out;
   }
   return [`page:${pathname}`];

@@ -41,6 +41,12 @@ export interface Creator {
   postCount: number | null;
 }
 
+export interface BrowseFileIndex {
+  files: MediaFile[];
+  saved: { id: number; url: string; name: string; sha256: string | null; quality: string | null;
+    originalUrl: string | null; extracted: boolean; sameSource: boolean }[];
+}
+
 export interface MediaFile {
   url: string;
   /** The source identified this attachment as a preview. */
@@ -1217,6 +1223,29 @@ export interface LibraryPost {
 }
 
 /** Filters and order for Downloaded → Posts. */
+export type SavedGalleryCursor = [number, number, string];
+
+export interface SavedGallerySource {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  booruUrl: string | null;
+  booruLabel: string | null;
+}
+
+export interface SavedGalleryFile {
+  id: number;
+  member: string;
+  name: string;
+  dest: string;
+  kind: MediaKind;
+  completedAt: number;
+  sha256: string | null;
+  archiveName: string | null;
+  sources: SavedGallerySource[];
+}
+
 export interface LibraryQuery {
   site: SiteId | null;
   /** Every word must be in the title, text, tags, creator name or ID. */
@@ -1580,6 +1609,7 @@ export interface ActivityJob {
   /** 0: not known. */
   total: number;
   started: number;
+  archive?: { libraryId: number; phase: string; bytesWritten: number; unpackedBytes: number; bytesPerSecond: number };
 }
 
 export type DownloadHistoryMetric = "speed" | "data" | "files";
@@ -1778,6 +1808,8 @@ export interface JobEvent {
 type Ref = { siteId: SiteId; service: string; creatorId: string };
 
 export const api = {
+  browseFileIndex: (posts: { site: SiteId; service: string; creatorId: string; postId: string }[]) =>
+    invoke<BrowseFileIndex[]>("browse_file_index", { posts }),
   sites: () => invoke<SiteInfo[]>("get_sites"),
   settings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
@@ -1970,6 +2002,8 @@ export const api = {
   siteHealth: () => invoke<SiteHealth[]>("site_health"),
   libraryCreators: (siteId: SiteId | "all", q: string, sort: string) =>
     invoke<LibraryCreator[]>("library_creators", { siteId: siteId === "all" ? null : siteId, q, sort }),
+  savedFileGallery: (site: string, cursor: SavedGalleryCursor | null, limit: number) =>
+    invoke<{ items: SavedGalleryFile[]; next: SavedGalleryCursor | null }>("saved_file_gallery", { site, cursor, limit }),
   libraryPosts: (query: LibraryQuery, offset: number, limit = 60) =>
     invoke<Page<LibraryPost>>("library_posts", { query, offset, limit }),
   managedCreators: () => invoke<ManagedCreator[]>("managed_creators"),

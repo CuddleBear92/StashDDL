@@ -10,6 +10,7 @@ import { pagedProgress, useIndexStatus } from "../lib/indexStatus";
 import { CreatorCard } from "../components/CreatorCard";
 import { CreatorSearchToolbar } from "../components/CreatorSearchToolbar";
 import { PostCard } from "../components/PostCard";
+import { BrowseFilesGrid } from "../components/BrowseFilesGrid";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { Switch } from "../components/Switch";
 import { notify } from "../components/Toasts";
@@ -112,7 +113,7 @@ export function AllCreatorsPage() {
 }
 
 /** The post feeds of every active site, merged newest first. */
-export function AllPostsPage() {
+export function AllPostsPage({ files = false }: { files?: boolean }) {
   const active = useActiveSites();
   const [search, setSearch] = useUrlState("q");
   const [q, setQ] = useState(search);
@@ -147,7 +148,7 @@ export function AllPostsPage() {
     <div className="page">
       <RevealHeader>
       <header className="page-head">
-        <h1>All sites: posts</h1>
+        <h1>All sites: {files ? "files" : "posts"}</h1>
         <form
           className="toolbar"
           onSubmit={(e) => {
@@ -175,7 +176,7 @@ export function AllPostsPage() {
             />
           )}
           <button className="btn">Search</button>
-          <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />
+          {!files && <Switch checked={hideText} onChange={setHideText} label="Hide text-only" title="Hide posts without any images, videos or files" />}
         </form>
         <div className="muted small">
           {active.map((s) => s.label).join(", ")} merged, newest first. A post on several sites is listed once, from the
@@ -193,6 +194,9 @@ export function AllPostsPage() {
       {errors.length > 0 && <div className="error">Not loaded this time: {errors.join("; ")}</div>}
       {posts.isError && <div className="error">{String(posts.error)}</div>}
       {posts.isLoading && <div className="muted pad"><span className="spinner" /> Loading…</div>}
+      {files ? <BrowseFilesGrid key={JSON.stringify([search, tagFilter])} pages={posts.data?.pages ?? []}
+        merged hasMore={!!posts.hasNextPage}
+        fetchMore={async () => (await posts.fetchNextPage({ cancelRefetch: false, throwOnError: true })).data?.pages.length ?? 0} /> : (
       <div className="grid posts">
         {items.map((p) => (
           <PostCard
@@ -204,7 +208,9 @@ export function AllPostsPage() {
           />
         ))}
       </div>
+      )}
       <InfiniteSentinel
+        version={files ? posts.data?.pages.length : undefined}
         onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage()}
         disabled={!posts.hasNextPage}
       />

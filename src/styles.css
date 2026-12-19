@@ -1446,3 +1446,19 @@ video.kept-version {
 .booru-gap-table :is(td, th):last-child { text-align: right; }
 .booru-gap-table .btn { display: inline-block; }
 .booru-gap-more { margin-top: 12px; }
+
+.saved-file-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 128px), 1fr)); gap: 8px; }
+.saved-file-grid.saved-file-recent { grid-template-columns: repeat(var(--saved-cols), minmax(0, 1fr)); }
+.home-page .home-recent { margin-top: 10px; }
+.saved-file-card { min-width: 0; background: var(--bg-2); border-radius: 8px; border: 1px solid var(--line); overflow: hidden; }
+.saved-file-tile { width: 100%; padding: 0; text-align: left; background: none; color: inherit; border: 0; cursor: pointer; display: block; }
+.saved-file-tile:focus-visible { outline-offset: -2px; }
+.saved-file-tile .thumb { width: 100%; aspect-ratio: 1; display: grid; place-items: center; }
+.saved-file-tile .thumb img { width: 100%; height: 100%; object-fit: contain; }
+.saved-file-name, .saved-file-card summary { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 6px; }
+.saved-file-card details a, .saved-file-card details button { display: block; margin: 5px; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  .saved-file-recent .saved-file-card { animation: saved-file-arrive .17s ease-out; }
+}
+.motion-paused .saved-file-card { animation-play-state: paused; }
+@keyframes saved-file-arrive { from { opacity: .4; transform: translateY(3px); } }

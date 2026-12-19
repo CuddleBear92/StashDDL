@@ -16,6 +16,9 @@ import { formatBytes } from "../lib/media";
 import { formatRate, useStatusSnapshot, appVersionQuery, buildChannelQuery, diskUsageQuery, storageInfoQuery } from "../lib/status";
 import { useCurrentSite } from "../lib/site";
 
+import { SavedFileGrid, SavedSiteFilter, useSavedFileRefresh } from "../components/SavedFileGallery";
+import { usePersistent } from "../lib/usePersistent";
+
 const ACTIVE_KEY = ["downloads", "home-active"];
 
 function Metric({ label, value }: { label: string; value?: string | number | null }) {
@@ -109,11 +112,56 @@ function HomeDownloads({ active, bits }: { active: number; bits: boolean }) {
   );
 }
 
+function RecentSavedFiles({ rows }: { rows: number }) {
+  const size = useRef<HTMLElement>(null);
+  const [columns, setColumns] = useState(0);
+  const [site, setSite] = usePersistent("recentSavedSite", "all");
+  useSavedFileRefresh("recentSavedFiles");
+  useEffect(() => {
+    const box = size.current;
+    if (!box) return;
+    const fit = () => {
+      const style = getComputedStyle(box);
+      const width = box.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+      setColumns(Math.max(1, Math.min(24, Math.floor((width + 8) / 136))));
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(box);
+    fit();
+    return () => observer.disconnect();
+  }, []);
+  const limit = rows * columns;
+  const files = useQuery({
+    queryKey: ["recentSavedFiles", site, limit],
+    queryFn: () => api.savedFileGallery(site, null, limit),
+    enabled: columns > 0,
+    placeholderData: (previous, query) => query?.queryKey[1] === site ? previous : undefined,
+  });
+  const allPath = "/library?" + new URLSearchParams({ tab: "files", ...(site === "all" ? {} : { fileSite: site }) });
+  return (
+    <section ref={size} className="card home-recent" aria-labelledby="home-recent-title">
+      <div className="row between gap wrap">
+        <h2 id="home-recent-title">Recently downloaded</h2>
+        <div className="row gap wrap">
+          <SavedSiteFilter site={site} onChange={setSite} />
+          <Link className="link small" to={allPath}>View all</Link>
+        </div>
+      </div>
+      {files.isError ? <p className="error">{String(files.error)}</p>
+        : files.isPending ? <p className="muted">Loading saved files…</p>
+        : files.data.items.length ? <SavedFileGrid key={site} files={files.data.items.slice(0, limit)} columns={columns} />
+        : <p className="muted">No saved files for this source.</p>}
+    </section>
+  );
+}
+
 export function HomePage({ signIns }: { signIns: LoginStatuses }) {
   const about = useRef<HTMLDialogElement>(null);
   const logo = useRef<HTMLDialogElement>(null);
   const { site } = useCurrentSite();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings }).data;
+  const [savedRows, setRecentRows] = usePersistent("recentSavedRows", 1);
+  const recentRows = [0, 1, 2, 3].includes(savedRows) ? savedRows : 1;
   const status = useStatusSnapshot(false).data;
   const downloads = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, enabled: false }).data;
   const disk = useQuery(diskUsageQuery).data;
@@ -138,6 +186,11 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
             <Link className="btn" to="/downloads">Downloads</Link>
             <Link className="btn ghost" to="/settings#accounts">Account settings</Link>
             <button className="btn ghost" type="button" aria-haspopup="dialog" onClick={() => about.current?.showModal()}>About</button>
+            <label className="row gap small">Recent rows
+              <select value={recentRows} onChange={(e) => setRecentRows(Number(e.target.value))}>
+                <option value="0">Off</option><option value="1">1</option><option value="2">2</option><option value="3">3</option>
+              </select>
+            </label>
           </div>
         </div>
       </header>
@@ -202,6 +255,7 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
         </div>
         <HomeDownloads active={downloads?.active ?? 0} bits={bits} />
       </div>
+      {recentRows > 0 && <RecentSavedFiles rows={recentRows} />}
     </div>
   );
 }
