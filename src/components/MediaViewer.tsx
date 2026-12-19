@@ -18,7 +18,7 @@ import { holdLoopVideos } from "./LoopVideo";
 import { PdfView, type PdfMode } from "./PdfView";
 import { ExtractedFileRows, FileDetailRows, LibraryFileRows, detailsFor, useFileDetails, type BooruFileInfo, type DetailsFile, type PostKey } from "./FileDetails";
 import { usePersistent } from "../lib/usePersistent";
-import { inTextField, isKey, isWheel, useShortcuts, wheelBinding } from "../lib/shortcuts";
+import { inTextField, isKey, isWheel, useShortcutSettings, wheelBinding } from "../lib/shortcuts";
 
 export interface ViewerItem {
   /** What the player loads: a media:// URL for local files, else the remote URL. */
@@ -241,7 +241,7 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
     const { left, right, top, bottom } = detailsArea.current.getBoundingClientRect();
     setDetailsHover(e.clientX >= left && e.clientX <= right && e.clientY >= top && e.clientY <= bottom);
   };
-  const keys = useShortcuts();
+  const { keys, reverseWheelNav, reverseWheelZoom } = useShortcutSettings();
   // Zoomed picture: scale and offset (px), reset for each file.
   const [zoom, setZoom] = useState(NO_ZOOM);
   const zoomRef = useRef<HTMLDivElement>(null);
@@ -294,7 +294,7 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
       const b = wheelBinding(e);
       if (isWheel(b, keys["viewer.zoom"]) && f?.kind === "image") {
         e.preventDefault();
-        zoomBy(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
+        zoomBy(Math.exp((reverseWheelZoom ? 1 : -1) * e.deltaY * 0.0015), e.clientX, e.clientY);
         return;
       }
       if (e.ctrlKey) e.preventDefault();
@@ -320,7 +320,7 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
         setPdfPage((n) => Math.max(1, Math.min(pdfPages, n + (down ? steps : -steps))));
         return;
       }
-      if (down) next?.();
+      if (down !== reverseWheelNav) next?.();
       else prev?.();
     };
     stage.addEventListener("wheel", onWheel, { passive: false });

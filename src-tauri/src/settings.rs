@@ -71,6 +71,9 @@ pub struct Settings {
     /// (action id → binding such as "Ctrl+Wheel" or "F"; "" turns one off).
     /// The defaults live in the frontend (lib/shortcuts.ts).
     pub shortcuts: std::collections::BTreeMap<String, String>,
+    /// Reverse the wheel direction for file navigation and picture zoom independently.
+    pub viewer_reverse_wheel_nav: bool,
+    pub viewer_reverse_wheel_zoom: bool,
     /// Boorus: looking files up, accounts, sending to Hydrus.
     pub boorus: crate::boorus::BooruSettings,
     /// How dates are shown in the app: system | iso | dmy-dot | dmy-slash |
@@ -290,6 +293,8 @@ impl Default for Settings {
             write_metadata: true,
             report_broken: false,
             shortcuts: Default::default(),
+            viewer_reverse_wheel_nav: false,
+            viewer_reverse_wheel_zoom: false,
             boorus: Default::default(),
             date_format: "system".into(),
             remember_last_page: false,

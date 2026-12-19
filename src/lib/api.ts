@@ -856,6 +856,8 @@ export interface Settings {
   reportBroken: boolean;
   /** Shortcuts changed from their defaults (action id → binding; "" = off). */
   shortcuts: Record<string, string>;
+  viewerReverseWheelNav: boolean;
+  viewerReverseWheelZoom: boolean;
   boorus: BooruSettings;
   dateFormat: DateFormat;
   rememberLastPage: boolean;

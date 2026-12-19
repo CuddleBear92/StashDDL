@@ -52,9 +52,17 @@ export function resolve(changed: Record<string, string> | undefined): Bindings {
 }
 
 /** The app's shortcuts, as saved (defaults until settings have loaded). */
+export function useShortcutSettings() {
+  const { data } = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Infinity });
+  return {
+    keys: resolve(data?.shortcuts),
+    reverseWheelNav: data?.viewerReverseWheelNav ?? false,
+    reverseWheelZoom: data?.viewerReverseWheelZoom ?? false,
+  };
+}
+
 export function useShortcuts(): Bindings {
-  const q = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Infinity });
-  return resolve(q.data?.shortcuts);
+  return useShortcutSettings().keys;
 }
 
 function mods(e: KeyboardEvent | MouseEvent | React.KeyboardEvent | React.WheelEvent, skipShift = false): string[] {
