@@ -1643,6 +1643,13 @@ export interface IndexStatus {
   total?: number | null;
 }
 
+export type CreatorMediaFilter = "photos" | "gifs" | "videos" | "archives" | "extracted" | "other" | "text";
+
+export interface CreatorPostFiles {
+  kinds: CreatorMediaFilter[];
+  incomplete: boolean;
+}
+
 export interface PostDownloadState {
   postId: string;
   /** Files in the post. */
@@ -1768,6 +1775,8 @@ export const api = {
     invoke<Page<Creator>>("search_creators", { siteId, query }),
   creator: (r: Ref) => invoke<Creator>("get_creator", r),
   creatorPosts: (r: Ref, query: PostQuery) => invoke<Page<Post>>("get_creator_posts", { ...r, query }),
+  creatorPostFiles: (r: Ref, postIds: string[], merged: boolean) =>
+    invoke<Record<string, CreatorPostFiles>>("creator_post_files", { ...r, postIds, merged }),
   creatorTags: (r: Ref) => invoke<TagCount[]>("creator_tags", r),
   siteTags: (siteId: SiteId) => invoke<TagCount[]>("site_tags", { siteId }),
   posts: (siteId: SiteId, query: PostQuery) => invoke<Page<Post>>("get_posts", { siteId, query }),

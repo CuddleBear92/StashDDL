@@ -3,8 +3,8 @@ import { RevealHeader } from "../components/RevealHeader";
 import { useUrlState } from "../lib/urlState";
 import { useParams } from "react-router-dom";
 import { CreatorHydrusPicker, CreatorHydrusTags } from "../components/HydrusPicker";
-import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type FeedCursor, type Post, type PostNav } from "../lib/api";
+import { useInfiniteQuery, useMutation, useQueries, useQuery } from "@tanstack/react-query";
+import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type CreatorMediaFilter, type CreatorPostFiles, type FeedCursor, type JobEvent, type Post, type PostNav } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
 import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
 import { formatBytes, formatDate, formatRelative } from "../lib/media";
@@ -128,16 +128,23 @@ export function CreatorPage() {
     enabled: copies.isFetched,
     staleTime: 60_000,
   });
-  const postQuery = { q: search || undefined, mediaType: mediaType || undefined, dms, tag: tag || undefined };
+  // All posts, "Downloaded" (this creator's posts with files on disk, from
+  // the local library, newest post first) or "Not downloaded" (the site's
+  // list minus posts with files on disk or on their way).
+  const [dlParam, setDlParam] = useUrlState("downloaded");
+  const downloadedOnly = dlParam === "1";
+  const notDownloaded = dlParam === "0";
+  const providerText = site === "cumst" && !merged && !downloadedOnly && mediaType === "text";
+  const postQuery = { q: search || undefined, dms, tag: tag || undefined };
   const posts = useInfiniteQuery({
-    queryKey: ["creatorPosts", site, service, creatorId, search, mediaType, kind, tag],
-    queryFn: ({ pageParam }) => api.creatorPosts(r, { offset: pageParam, ...postQuery }),
+    queryKey: ["creatorPosts", site, service, creatorId, search, providerText, kind, tag],
+    queryFn: ({ pageParam }) => api.creatorPosts(r, { offset: pageParam, ...postQuery, mediaType: providerText ? "text" : undefined }),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
     enabled: copies.isFetched && !merged,
   });
   const mergedPosts = useInfiniteQuery({
-    queryKey: ["mergedCreatorPosts", site, service, creatorId, search, mediaType, tag],
+    queryKey: ["mergedCreatorPosts", site, service, creatorId, search, tag],
     queryFn: ({ pageParam }) => api.mergedCreatorPosts(r, postQuery, pageParam),
     initialPageParam: null as FeedCursor | null,
     getNextPageParam: (last) => last.cursor ?? undefined,
@@ -155,12 +162,6 @@ export function CreatorPage() {
     // Kept while more pages load (not from another creator).
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[3] === creatorId && prevQuery?.queryKey[1] === site ? prev : undefined),
   });
-  // All posts, "Downloaded" (this creator's posts with files on disk, from
-  // the local library, newest post first) or "Not downloaded" (the site's
-  // list minus posts with files on disk or on their way).
-  const [dlParam, setDlParam] = useUrlState("downloaded");
-  const downloadedOnly = dlParam === "1";
-  const notDownloaded = dlParam === "0";
   const libPosts = useInfiniteQuery({
     queryKey: ["creatorLibraryPosts", site, service, creatorId, merged],
     queryFn: ({ pageParam }) => api.creatorLibraryPosts(r, pageParam, 60, merged),
@@ -168,7 +169,15 @@ export function CreatorPage() {
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
     enabled: downloadedOnly,
   });
-  useTauriEvent("download-status", () => downloadedOnly && qc.invalidateQueries({ queryKey: ["creatorLibraryPosts"] }));
+  const refreshFileFilters = () => {
+    void qc.invalidateQueries({ queryKey: ["creatorPostFiles"] });
+    if (downloadedOnly) void qc.invalidateQueries({ queryKey: ["creatorLibraryPosts"] });
+  };
+  useTauriEvent("download-status", refreshFileFilters);
+  useTauriEvent("downloads-changed", refreshFileFilters);
+  useTauriEvent<JobEvent>("job", (e) => {
+    if (e.kind === "extract" && e.done) refreshFileFilters();
+  });
   const libItems = libPosts.data?.pages.flatMap((p) => p.items) ?? [];
   // Booru downloads: shown as their file and booru post.
   const booruCards = new Map(libItems.filter((lp) => lp.booru).map((lp) => [lp.post.id, lp as typeof lp & { booru: NonNullable<typeof lp.booru> }]));
@@ -205,6 +214,7 @@ export function CreatorPage() {
     staleTime: 3600_000,
   });
   const tagInfo = tags.data?.find((t) => t.tag === tag);
+  const localSearch = search.trim().toLowerCase();
   const shown = downloadedOnly
     ? libItems
         // Posts on disk only as lower-quality stand-ins are listed under
@@ -214,7 +224,28 @@ export function CreatorPage() {
         .filter((p) => !info?.hasDms || isDm(p.id) === dms)
         // The site filters the online list; downloaded posts are filtered here.
         .filter((p) => !tag || hasTag(p, tagInfo ?? tag))
+        .filter((p) => !localSearch || [p.id, p.title, p.text, ...p.tags].some((s) => s.toLowerCase().includes(localSearch)))
     : onlineItems;
+  // Each feed page gets its own local metadata query. Scrolling should
+  // not ask the database to reclassify every earlier page.
+  const fileFilterPages = !mediaType ? [] : downloadedOnly
+    ? libPosts.data?.pages.map(({ items }) => items.map(({ post }) => post.id))
+    : (merged ? mergedPosts : posts).data?.pages.map(({ items }) => items.map((p) => p.id));
+  const fileTypes = useQueries({
+    queries: (fileFilterPages ?? []).filter((ids) => ids.length > 0).map((ids, index) => {
+      const postIds = [...new Set(ids)];
+      return {
+        queryKey: ["creatorPostFiles", site, service, creatorId, merged, index, postIds],
+        queryFn: () => api.creatorPostFiles(r, postIds, merged),
+        staleTime: 60_000,
+      };
+    }),
+    combine: (results) => ({
+      data: new Map<string, CreatorPostFiles>(results.flatMap(({ data }) => Object.entries(data ?? {}))),
+      isFetching: results.some((r) => r.isFetching),
+      error: results.find((r) => r.isError)?.error,
+    }),
+  });
   // Downloaded posts have files on disk by definition, so the filter only
   // applies to the online list.
   // "Not downloaded" also leaves out text-only posts (nothing to download),
@@ -233,14 +264,26 @@ export function CreatorPage() {
         // Lower-quality stand-ins only: the originals are still missing.
         return !isTextOnly(p) && (!st || st.state === "lowq" || (st.done === 0 && st.queued === 0));
       })
-    : hideText && !downloadedOnly
+    : hideText && !downloadedOnly && mediaType !== "text"
       ? shown.filter((p) => !isTextOnly(p))
       : shown;
-  const items = hidingLower ? listed.filter((p) => !isSkippedLower(p)) : listed;
+  const eligible = hidingLower ? listed.filter((p) => !isSkippedLower(p)) : listed;
+  let unresolved = 0;
+  const items = !mediaType ? eligible : eligible.filter((p) => {
+    const m = fileTypes.data.get(p.id);
+    if (m?.kinds.includes(mediaType as CreatorMediaFilter)) return true;
+    // The provider explicitly identified these as text-only; don't require
+    // a full detail record for each one. A known saved attachment still wins.
+    if (mediaType === "text" && !downloadedOnly && providerText && m && !m.kinds.length && isTextOnly(p)) return true;
+    if (mediaType !== "extracted" && m?.incomplete) unresolved += 1;
+    return false;
+  });
   const states = downloadedOnly
     ? new Map(libItems.filter((lp) => lp.state).map((lp) => [lp.post.id, lp.state!]))
     : onlineStates;
   const active = downloadedOnly ? libPosts : merged ? mergedPosts : posts;
+  const waitingForTypes = !!mediaType && fileTypes.isFetching;
+  const filterFailed = !!mediaType && !!fileTypes.error;
   // Opened posts move through this same list when it's filtered; with only
   // "Hide text-only" on, through the site's order minus text-only posts.
   const filtered = !!search || !!mediaType || !!tag || downloadedOnly || notDownloaded || dms || hidingLower;
@@ -467,14 +510,16 @@ export function CreatorPage() {
             ))}
           </select>
         ) : null}
-        {site === "cumst" && !downloadedOnly && (
-          <select value={mediaType} onChange={(e) => setMediaType(e.target.value)}>
-            <option value="">All media</option>
-            <option value="photos">Photos</option>
-            <option value="videos">Videos</option>
-            <option value="text">Text only</option>
-          </select>
-        )}
+        <select aria-label="File type" className={mediaType ? "active-filter" : ""} value={mediaType} onChange={(e) => setMediaType(e.target.value)}>
+          <option value="">All files</option>
+          <option value="photos">Images</option>
+          <option value="gifs">GIFs</option>
+          <option value="videos">Videos</option>
+          <option value="archives">Archives</option>
+          <option value="extracted">Extracted archives</option>
+          <option value="other">Other files</option>
+          <option value="text">Text only</option>
+        </select>
         <div
           className="segmented"
           role="group"
@@ -574,9 +619,15 @@ export function CreatorPage() {
           );
         })}
       </div>
+      {unresolved > 0 && <div className="muted small pad-s">
+        Attachment types could not be confirmed for {unresolved.toLocaleString()} loaded {unresolved === 1 ? "post" : "posts"}.
+      </div>}
+      {filterFailed && <div className="error">Couldn’t read attachment types: {String(fileTypes.error)}</div>}
       {!active.isLoading && items.length === 0 && (
         <div className="muted pad">
-          {downloadedOnly
+          {mediaType
+            ? (waitingForTypes || (active.hasNextPage && !filterFailed) ? "Looking for matching posts…" : "No confirmed matches for this file type.")
+            : downloadedOnly
             ? "Nothing from this creator is downloaded yet."
             : notDownloaded && !active.hasNextPage
               ? "Everything here is downloaded."
@@ -587,7 +638,7 @@ export function CreatorPage() {
       )}
       <InfiniteSentinel
         onVisible={() => active.hasNextPage && !active.isFetchingNextPage && active.fetchNextPage()}
-        disabled={!active.hasNextPage}
+        disabled={!active.hasNextPage || waitingForTypes || filterFailed}
         // A page that adds nothing visible (filtered out) looks again, so
         // the list keeps filling while the end of it is on screen.
         version={active.data?.pages.length}

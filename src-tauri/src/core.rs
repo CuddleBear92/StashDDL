@@ -2126,7 +2126,7 @@ impl Core {
     pub fn after_extract(&self, library_id: i64, folder: &str, delete: bool) -> Result<bool> {
         let conn = self.db.conn()?;
         conn.execute(
-            "UPDATE library_files SET extracted_to = ?2 WHERE id = ?1",
+            "UPDATE library_files SET extracted_to = ?2, extracted_missing_at = NULL WHERE id = ?1",
             params![library_id, folder],
         )?;
         if !delete || !std::path::Path::new(folder).is_dir() {
@@ -2156,7 +2156,7 @@ impl Core {
                 }
             }
             conn.execute(
-                "UPDATE library_files SET dest = ?6, size = NULL, extracted_to = ?6
+                "UPDATE library_files SET dest = ?6, size = NULL, extracted_to = ?6, extracted_missing_at = NULL
                  WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND dest = ?5",
                 params![site, service, creator_id, post_id, v, folder],
             )?;

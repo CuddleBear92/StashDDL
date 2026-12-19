@@ -21,6 +21,7 @@ mod ci;
 mod commands;
 mod core;
 mod creator_search;
+mod creator_post_files;
 mod crosssite;
 mod db;
 mod db_optimization;
@@ -350,6 +351,7 @@ pub fn run() {
             commands::get_posts,
             commands::get_post,
             commands::get_post_download_states,
+            commands::creator_post_files,
             commands::get_local_files,
             commands::open_local_file,
             commands::drag_library_file,

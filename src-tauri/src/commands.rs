@@ -229,6 +229,22 @@ pub async fn get_post_download_states(
 }
 
 #[tauri::command]
+pub async fn creator_post_files(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_ids: Vec<String>,
+    merged: bool,
+) -> Result<std::collections::HashMap<String, crate::creator_post_files::CreatorPostFiles>> {
+    let core = core.inner().clone();
+    let site = site(&site_id)?;
+    tauri::async_runtime::spawn_blocking(move || core.creator_post_files(site, &service, &creator_id, &post_ids, merged))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn get_local_files(
     core: S<'_>,
     site_id: String,

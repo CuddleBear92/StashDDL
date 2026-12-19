@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use r2d2_sqlite::rusqlite::OptionalExtension;
+use tauri::Emitter;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -83,18 +84,37 @@ pub fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
 
 /// The folder an archive (library id) was extracted into, if it is there.
 pub fn extracted_folder_of(core: &Core, id: i64) -> Option<std::path::PathBuf> {
-    let dir: Option<String> = core
-        .db
-        .conn()
-        .ok()?
+    let conn = core.db.conn().ok()?;
+    let (dir, was_missing): (Option<String>, bool) = conn
         .query_row(
-            "SELECT extracted_to FROM library_files WHERE id = ?1",
+            "SELECT extracted_to, extracted_missing_at IS NOT NULL FROM library_files WHERE id = ?1",
             [id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .ok()
-        .flatten();
-    dir.map(std::path::PathBuf::from).filter(|d| d.is_dir())
+        .ok()?;
+    let dir = std::path::PathBuf::from(dir?);
+    drop(conn);
+    let exists = match std::fs::metadata(&dir) {
+        Ok(meta) => meta.is_dir(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return None,
+    };
+    // Learn from an existing gallery lookup, not from applying a filter.
+    // A disconnected drive or an unreadable parent does not prove loss.
+    if exists == was_missing && (exists || dir.parent().is_some_and(|p| p.is_dir())) {
+        if let Ok(conn) = core.db.conn() {
+            let changed = conn.execute(
+                "UPDATE library_files SET extracted_missing_at = ?3,
+                   missing_at = CASE WHEN dest = extracted_to THEN ?3 ELSE missing_at END
+                 WHERE id = ?1 AND extracted_to = ?2",
+                r2d2_sqlite::rusqlite::params![id, dir.to_string_lossy(), (!exists).then(crate::db::now)],
+            );
+            if changed.is_ok_and(|n| n > 0) {
+                let _ = core.app.emit("downloads-changed", ());
+            }
+        }
+    }
+    exists.then_some(dir)
 }
 
 /// A file inside an archive's extracted folder (`rel` is relative to it),
