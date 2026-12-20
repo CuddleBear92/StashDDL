@@ -385,9 +385,20 @@ export function LibraryPage() {
               ),
             )}
           </div>
+          {posts.isFetchNextPageError && (
+            <button type="button" className="small" onClick={() => void posts.fetchNextPage({ cancelRefetch: false })}>
+              Retry loading more
+            </button>
+          )}
           <InfiniteSentinel
-            onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage({ cancelRefetch: false })}
-            disabled={!posts.hasNextPage}
+            onVisible={() => {
+              if (posts.hasNextPage && !posts.isFetching && !posts.isFetchNextPageError) {
+                void posts.fetchNextPage({ cancelRefetch: false });
+              }
+            }}
+            disabled={!posts.hasNextPage || posts.isFetching || posts.isFetchNextPageError}
+            version={posts.data?.pages.length}
+            rootSelector=".content"
           />
           {viewing != null && viewerItems[viewing] && (
             <MediaViewer
