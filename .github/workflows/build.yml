@@ -160,7 +160,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          has() { [ -n "$(find "artifacts/StashDDL-$1" -type f 2>/dev/null | head -1)" ]; }
+          has() { [ -n "$(find "artifacts/Argonaut-$1" -type f 2>/dev/null | head -1)" ]; }
           for os in windows linux; do
             if ! has "$os"; then
               echo "::error::The $os build is missing: no release"
@@ -310,7 +310,7 @@ jobs:
         run: eval "$CHECKOUT"
       - uses: actions/download-artifact@v4
         with:
-          name: StashDDL-macos
+          name: Argonaut-macos
           path: mac-artifacts
       - name: Attach macOS files and refresh the updater
         shell: bash
