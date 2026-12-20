@@ -1282,6 +1282,23 @@ pub(crate) fn prune_library_thumbs(core: &Core) -> usize {
 #[cfg(test)]
 mod video_still_tests {
     #[test]
+    fn generated_thumbnail_publish_keeps_existing_file_and_cleans_up_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("example.webp");
+        super::write_small_thumbnail(&out, b"first complete thumbnail").unwrap();
+        super::write_small_thumbnail(&out, b"competing thumbnail").unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"first complete thumbnail");
+
+        // Test a publish failure after staging by exceeding the destination's
+        // filename component limit, without changing permissions.
+        let impossible = dir.path().join("x".repeat(512));
+        assert!(super::write_small_thumbnail(&impossible, b"never published").is_err());
+        let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap()
+            .map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(entries, [out]);
+    }
+
+    #[test]
     fn picture_cutoff_preserves_originals_and_gif_stills() {
         use std::path::Path;
         let kind = super::small_picture_kind;
