@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, COOKIE, RETRY_AFTER, SET_COOKIE};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, COOKIE, RETRY_AFTER, SET_COOKIE};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde_json::Value;
 
@@ -42,6 +42,7 @@ pub struct Http {
     cookies: RwLock<HashMap<SiteId, String>>,
     /// Logged-in sessions on file hosts (e.g. MEGA's session ID), by host key.
     host_sessions: RwLock<HashMap<String, String>>,
+    github_auth: RwLock<Option<HeaderValue>>,
     bases: RwLock<HashMap<SiteId, String>>,
     gates: HashMap<SiteId, tokio::sync::Mutex<Instant>>,
     /// Minimum pause between API requests, per site (ms).
@@ -128,6 +129,19 @@ impl Clients {
     }
 }
 
+fn github_auth_header(token: &str) -> Result<HeaderValue> {
+    let token = token.trim();
+    if token.is_empty() || token.len() > 512
+        || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(Error::other("Enter a GitHub personal access token"));
+    }
+    let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| Error::other("Enter a GitHub personal access token"))?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
 impl Http {
     pub(crate) fn network_prefs(&self) -> NetworkPrefs {
         *self.network_prefs.lock()
@@ -170,6 +184,28 @@ impl Http {
     /// The client for API requests and pages.
     pub fn client(&self) -> reqwest::Client {
         self.clients.read().client.clone()
+    }
+
+    pub(crate) fn has_github_token(&self) -> bool {
+        self.github_auth.read().is_some()
+    }
+
+    pub(crate) fn set_github_token(&self, token: Option<&str>) -> Result<bool> {
+        let header = token.map(github_auth_header).transpose()?;
+        let active = header.is_some();
+        *self.github_auth.write() = header;
+        Ok(active)
+    }
+
+    /// Apply credentials only to GitHub REST metadata, never downloads or other hosts.
+    pub(crate) fn github_metadata(&self, url: &str) -> RequestBuilder {
+        let mut req = self.client().get(url).header(ACCEPT, "application/vnd.github+json");
+        if url.starts_with("https://api.github.com/repos/") {
+            if let Some(auth) = self.github_auth.read().clone() {
+                req = req.header(AUTHORIZATION, auth);
+            }
+        }
+        req
     }
 
     /// The client for file downloads (no content decoding).
@@ -223,6 +259,10 @@ impl Http {
             db,
             cookies: RwLock::new(HashMap::new()),
             host_sessions: RwLock::new(HashMap::new()),
+            github_auth: RwLock::new(
+                std::env::var("ARGONAUT_GITHUB_TOKEN").ok()
+                    .and_then(|token| github_auth_header(&token).ok()),
+            ),
             bases: RwLock::new(HashMap::new()),
             gates,
             min_interval_ms: SiteId::ALL
@@ -657,5 +697,38 @@ mod network_tests {
         drop(http);
         drop(db);
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod github_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn github_token_stays_in_memory_and_only_attaches_to_api_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let http = Http::new(Db::open(&dir.path().join("test.db")).unwrap()).unwrap();
+        http.set_github_token(None).unwrap();
+        let metadata = "https://api.github.com/repos/The-Nautilus-Society/Argonaut/releases";
+        assert!(http.github_metadata(metadata).build().unwrap().headers().get(AUTHORIZATION).is_none());
+
+        http.set_github_token(Some(" github_pat_TEST_123 ")).unwrap();
+        let req = http.github_metadata(metadata).build().unwrap();
+        let auth = req.headers().get(AUTHORIZATION).unwrap();
+        assert_eq!(auth, "Bearer github_pat_TEST_123");
+        assert!(auth.is_sensitive());
+        for url in [
+            "https://api.github.com.example.com/repos/other/project",
+            "http://api.github.com/repos/The-Nautilus-Society/Argonaut/releases",
+            "https://github.com/The-Nautilus-Society/Argonaut/releases/download/testing/latest.json",
+            "https://api.github.com/user",
+        ] {
+            assert!(http.github_metadata(url).build().unwrap().headers().get(AUTHORIZATION).is_none());
+        }
+        assert!(http.client().get(metadata).build().unwrap().headers().get(AUTHORIZATION).is_none());
+        assert!(http.set_github_token(Some("invalid\nvalue")).is_err());
+        assert!(http.has_github_token());
+        http.set_github_token(None).unwrap();
+        assert!(!http.has_github_token());
     }
 }

@@ -1990,6 +1990,8 @@ export const api = {
   /** The test channel of this build (null for releases). */
   buildChannel: () => invoke<string | null>("build_channel"),
   buildStatus: () => invoke<BuildStatus>("build_status"),
+  githubTokenActive: () => invoke<boolean>("github_token_active"),
+  setGithubToken: (token: string | null) => invoke<boolean>("set_github_token", { token }),
   installUpdate: (version?: string) => invoke<void>("install_update", { version }),
   backupsList: () => invoke<DbBackup[]>("backups_list"),
   exportDatabaseCopy: (path: string, legacy: boolean) =>

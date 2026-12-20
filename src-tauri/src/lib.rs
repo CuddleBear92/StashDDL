@@ -538,6 +538,8 @@ pub fn run() {
             commands::backups_open_folder,
             commands::build_channel,
             commands::build_status,
+            commands::github_token_active,
+            commands::set_github_token,
             commands::library_creators,
             commands::library_posts,
             commands::managed_creators,

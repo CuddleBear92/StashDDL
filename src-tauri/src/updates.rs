@@ -315,9 +315,7 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>, selected: Option<s
             return Err(Error::other("turn off automatic installs before choosing a release"));
         }
         if !testing {
-            let request = core.http.client()
-                .get(format!("https://api.github.com/repos/{REPO}/releases/tags/v{v}"))
-                .header("User-Agent", "StashDDL-updater");
+            let request = core.http.github_metadata(&format!("https://api.github.com/repos/{REPO}/releases/tags/v{v}"));
             let response = network.run(request.send()).await??.error_for_status()?;
             let release: serde_json::Value = network.run(response.json()).await??;
             if release["prerelease"] != false || release["draft"] != false {
@@ -1019,15 +1017,20 @@ pub async fn changelog(http: &crate::http::Http, page: u32, portable: bool) -> R
     if let Some((_, _, r)) = CHANGELOG.lock().unwrap().iter().find(|(p, at, _)| *p == key && now - at < 120) {
         return Ok(r.clone());
     }
-    let req = http
-        .client()
-        .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=50&page={page}"))
-        .header("User-Agent", "StashDDL")
-        .header("Accept", "application/vnd.github+json");
+    let req = http.github_metadata(&format!("https://api.github.com/repos/{REPO}/releases?per_page=50&page={page}"));
     let resp = http.send(req).await?;
     let status = resp.status().as_u16();
-    if status == 403 || status == 429 {
+    if status == 401 {
+        return Err(Error::other("GitHub rejected the token. Replace or clear it in Updates & log."));
+    }
+    if status == 429 || (status == 403 && (!http.has_github_token()
+        || resp.headers().get("x-ratelimit-remaining").and_then(|v| v.to_str().ok()) == Some("0")
+        || resp.headers().contains_key("retry-after")))
+    {
         return Err(Error::other("GitHub is limiting requests for now; try again in a while"));
+    }
+    if status == 403 {
+        return Err(Error::other("GitHub denied access. Check the token's read permissions in GitHub."));
     }
     if !(200..300).contains(&status) {
         return Err(Error::other(format!("GitHub answered {status}")));

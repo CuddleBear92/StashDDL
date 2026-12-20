@@ -2,8 +2,8 @@
 //! new version is on its way (and install it as soon as it's published).
 //!
 //! The runs list is fetched at most once a minute with the ETag of the last
-//! answer: an unchanged list comes back as 304, which GitHub doesn't count
-//! against the 60-an-hour limit for anonymous requests.
+//! answer. GitHub does not count authenticated 304 responses toward the
+//! primary rate limit.
 
 use std::sync::Mutex;
 
@@ -141,6 +141,12 @@ pub fn summarize(runs: &[BuildRun], current: &str) -> BuildStatus {
     }
 }
 
+pub(crate) fn reset_backoff() {
+    let mut cache = CACHE.lock().unwrap();
+    cache.not_before = 0;
+    cache.etag = None;
+}
+
 /// The release builds GitHub knows about, refreshed at most once a minute.
 pub async fn status(http: &Http, current: &str, testing: bool) -> BuildStatus {
     let endpoint = format!("https://api.github.com/repos/{REPO}/actions/workflows/build.yml/runs");
@@ -179,7 +185,7 @@ async fn status_at(
             Ok(Fetched::Same) => cache.lock().unwrap().not_before = now + 55,
             Ok(Fetched::Limited(until)) => {
                 cache.lock().unwrap().not_before = until;
-                error = Some("GitHub's limit for anonymous requests was reached".to_string());
+                error = Some("GitHub is limiting requests for now".to_string());
             }
             Err(e) => {
                 cache.lock().unwrap().not_before = now + 120;
@@ -207,11 +213,7 @@ enum Fetched {
 
 async fn fetch(http: &Http, etag: Option<&str>, testing: bool, endpoint: &str) -> Result<Fetched> {
     let filter = if testing { "event=push&per_page=20" } else { "branch=main&per_page=12" };
-    let mut req = http
-        .client()
-        .get(format!("{endpoint}?{filter}"))
-        .header("User-Agent", "StashDDL")
-        .header("Accept", "application/vnd.github+json");
+    let mut req = http.github_metadata(&format!("{endpoint}?{filter}"));
     if let Some(e) = etag {
         req = req.header("If-None-Match", e);
     }
@@ -226,17 +228,24 @@ async fn fetch(http: &Http, etag: Option<&str>, testing: bool, endpoint: &str) -
     if status == 304 {
         return Ok(Fetched::Same);
     }
-    if status == 403 || status == 429 {
-        let reset = header("x-ratelimit-reset")
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or_else(|| crate::db::now() + 600);
+    let retry_after = header("retry-after").and_then(|s| s.parse::<i64>().ok());
+    if status == 401 {
+        return Err(Error::other("GitHub rejected the token. Replace or clear it in Updates & log."));
+    }
+    if status == 429 || (status == 403 &&
+        (!http.has_github_token() || header("x-ratelimit-remaining").as_deref() == Some("0") || retry_after.is_some()))
+    {
+        let now = crate::db::now();
+        let reset = retry_after.map(|s| now.saturating_add(s.max(1)))
+            .or_else(|| header("x-ratelimit-reset").and_then(|s| s.parse::<i64>().ok()).filter(|&s| s > now))
+            .unwrap_or(now + 600);
         return Ok(Fetched::Limited(reset));
     }
     if !(200..300).contains(&status) {
         return Err(Error::other(format!("GitHub answered {status}")));
     }
     let etag = header("etag");
-    // Few anonymous requests left this hour: slow down until the reset.
+    // A few requests left this hour: slow down until the reset.
     let low = header("x-ratelimit-remaining")
         .and_then(|s| s.parse::<i64>().ok())
         .is_some_and(|n| n < 5);
@@ -383,7 +392,7 @@ mod tests {
             let reset = now + 300;
             let reply = github_reply(status, &format!("x-ratelimit-reset: {reset}\r\n"), "");
             let result = poll(&http, &cache, now, false, &reply, None).await;
-            assert!(result.error.unwrap().contains("limit for anonymous requests"));
+            assert!(result.error.unwrap().contains("GitHub is limiting requests"));
             assert_eq!(cache.lock().unwrap().not_before, reset);
 
             let reply = github_reply(status, "", "");

@@ -1541,6 +1541,18 @@ pub async fn open_creator_folder(
 // ---- updates ----------------------------------------------------------------------------
 
 #[tauri::command]
+pub fn github_token_active(core: S<'_>) -> bool {
+    core.http.has_github_token()
+}
+
+#[tauri::command]
+pub fn set_github_token(core: S<'_>, token: Option<String>) -> Result<bool> {
+    let active = core.http.set_github_token(token.as_deref())?;
+    crate::ci::reset_backoff();
+    Ok(active)
+}
+
+#[tauri::command]
 pub async fn build_status(
     app: tauri::AppHandle<crate::core::Rt>,
     core: S<'_>,
