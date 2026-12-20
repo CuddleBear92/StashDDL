@@ -322,6 +322,18 @@ CREATE TABLE IF NOT EXISTS external_links (
     fetched_at INTEGER NOT NULL
 );
 
+-- Files the user downloaded in a Gofile link's own window (no Premium
+-- token): the post's files for that link, and where the window saved each
+-- until the download queue moves it into place.
+CREATE TABLE IF NOT EXISTS gofile_browser_files (
+    url      TEXT PRIMARY KEY,
+    code     TEXT NOT NULL,
+    file     TEXT NOT NULL,
+    staged   TEXT,
+    added_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS gofile_browser_files_code ON gofile_browser_files (code);
+
 -- Per-creator choices.
 CREATE TABLE IF NOT EXISTS creator_prefs (
     site              TEXT NOT NULL,

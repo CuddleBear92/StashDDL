@@ -25,7 +25,7 @@ import { FeatureMedia } from "../components/FeatureMedia";
 import { PostHydrusPicker } from "../components/HydrusPicker";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { ShareDrag } from "../components/ShareDrag";
-import { PostBody } from "../components/PostBody";
+import { gofileShareLinks, PostBody } from "../components/PostBody";
 import { EarlierVersions } from "../components/EarlierVersions";
 import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
@@ -506,6 +506,40 @@ export function PostPage() {
     return selectPostDescription({ site: source, creatorId: cid, html: p.html, text: p.text },
       combined?.descriptionAlternatives ?? [], (id) => sites?.find((s) => s.id === id)?.baseUrl ?? "", postVideos);
   }, [p, merged, site, creatorId, sites, postVideos]);
+  // Gofile links without a Premium token: downloaded in Gofile's own window,
+  // each from the copy of the post whose text has it.
+  const gofileLinks = useMemo(() => {
+    if (!p) return [];
+    const combined = merged ? p as MergedPostDetail : undefined;
+    const mainSite = combined?.textFrom ?? site;
+    const mainCreator = combined?.copies.find((c) => c.site === mainSite)?.creatorId ?? creatorId;
+    const found = new Map<string, { url: string; site: SiteId; creatorId: string }>();
+    const sources = [{ site: mainSite, creatorId: mainCreator, html: p.html, text: p.text, embed: p.embed },
+      ...(combined?.descriptionAlternatives ?? [])];
+    for (const src of sources) {
+      for (const url of gofileShareLinks(src)) {
+        if (!found.has(url)) found.set(url, { url, site: src.site, creatorId: src.creatorId });
+      }
+    }
+    return [...found.values()];
+  }, [p, merged, site, creatorId]);
+  const gofilePremium = useQuery({
+    queryKey: ["hostAccounts", "gofile"],
+    queryFn: async () => (await api.hostAccounts("gofile")).some((account) => !!account.username),
+    enabled: gofileLinks.length > 0,
+    staleTime: 30 * 60_000,
+  });
+  const gofileWindow = gofileLinks.length > 0 && gofilePremium.data === false;
+  const gofileQc = useQueryClient();
+  useTauriEvent<{ phase: string; name?: string }>("gofile-window", (ev) => {
+    if (ev.phase === "saved") {
+      notify(`Saved ${ev.name ?? "the file"} from Gofile`);
+      void gofileQc.invalidateQueries({ queryKey: ["post", site, service, creatorId] });
+      void gofileQc.invalidateQueries({ queryKey: ["localFiles", site, service, creatorId, postId] });
+    } else if (ev.phase === "failed") {
+      notify("A Gofile download didn’t finish", "err");
+    }
+  });
   const st = states.data?.[0];
   // Match by URL, or by content hash when the site's URLs changed since.
   const localByUrl = useMemo(() => {
@@ -1107,7 +1141,22 @@ export function PostPage() {
           </button>
         </div>
       </div>
-      <LinkLookupStatus links={Object.values(linkLookups)} />
+      <LinkLookupStatus links={Object.values(linkLookups).filter((link) =>
+        !(gofileWindow && link.host === "Gofile" && link.phase === "failed"))} />
+      {gofileWindow && (
+        <section className="card stack" aria-label="Gofile downloads">
+          <div className="row gap wrap small">
+            <span>Gofile without a Premium token: download the files in Gofile’s window, and they’re saved to this post.</span>
+            {gofileLinks.map((link, i) => (
+              <button className="btn small" key={link.url} type="button" title={link.url}
+                onClick={() => void api.openGofileWindow(link.site, service, link.creatorId, postId, link.url)
+                  .catch((e) => notify(String(e), "err"))}>
+                Download in Gofile{gofileLinks.length > 1 ? ` (${i + 1})` : ""}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       {post.isLoading && <div className="muted pad"><span className="spinner" /> Loading…</div>}
       {post.isError && <div className="error">{String(post.error)}</div>}
       {p && (

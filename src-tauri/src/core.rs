@@ -2402,6 +2402,14 @@ impl Core {
         passwords: &[String],
         progress: &(dyn Fn(crate::external::ListingProgress) + Sync),
     ) -> Result<Vec<crate::external::ExtFile>> {
+        // Without a Premium token, a Gofile link's files are the ones the
+        // user downloaded in its window; Gofile's API isn't asked.
+        if self.http.host_session(crate::external::GOFILE).is_none() {
+            let caught = crate::gofile_browser::files_for(&*self.db.conn()?, link);
+            if !caught.is_empty() {
+                return Ok(caught);
+            }
+        }
         let cached: Option<(Option<String>, Option<String>, i64)> = self
             .db
             .conn()?
@@ -2490,8 +2498,19 @@ impl Core {
             conn.prepare_cached("SELECT files, error FROM external_links WHERE link = ?1")?;
         for link in links {
             let listing: Option<(Option<String>, Option<String>)> = st
-                .query_row([link], |r| Ok((r.get(0)?, r.get(1)?)))
+                .query_row([&link], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
+            // Files downloaded in the link's Gofile window count as listed.
+            let caught = crate::gofile_browser::files_for(conn, &link);
+            if !caught.is_empty() {
+                if let Some((Some(json), _)) = &listing {
+                    out.files.extend(
+                        serde_json::from_str::<Vec<crate::external::ExtFile>>(json).unwrap_or_default(),
+                    );
+                }
+                out.files.extend(caught);
+                continue;
+            }
             match listing {
                 Some((Some(json), _)) => {
                     let files: Vec<crate::external::ExtFile> =

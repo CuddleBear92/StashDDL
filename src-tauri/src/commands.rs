@@ -2791,6 +2791,21 @@ pub async fn open_booru_check(app: tauri::AppHandle<crate::core::Rt>, host: Stri
     crate::booru_check::open(&app, b, false)
 }
 
+/// Opens a post's Gofile link in its own window; files the user downloads
+/// there are saved as the post's files.
+#[tauri::command]
+pub async fn open_gofile_window(
+    app: tauri::AppHandle<crate::core::Rt>,
+    site: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    link: String,
+) -> Result<()> {
+    let site = crate::sites::SiteId::parse(&site)?;
+    crate::gofile_browser::open(&app, site, service, creator_id, post_id, &link)
+}
+
 /// Where the browser check's view goes in the main window (CSS pixels).
 #[tauri::command]
 pub fn booru_check_bounds(app: tauri::AppHandle<crate::core::Rt>, x: f64, y: f64, w: f64, h: f64) -> Result<()> {

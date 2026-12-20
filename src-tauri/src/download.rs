@@ -2075,6 +2075,12 @@ async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut cr
 /// .part file ends. MEGA data is decrypted on the way in.
 async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut crate::network_gate::Lease<'_>) -> Result<()> {
     let part = job.part();
+    // Downloaded by the user in the link's Gofile window: already here.
+    if let Some(staged) = crate::gofile_browser::staged_for(core, &job.url) {
+        crate::gofile_browser::move_staged(&staged, &part).await?;
+        crate::gofile_browser::taken(core, &job.url);
+        return finish_external(core, job, &part).await;
+    }
     let protected = crate::external::mega_is_protected(&job.url);
     let passwords = if protected { protected_mega_passwords(core, job)? } else { Vec::new() };
     let resolve = || crate::external::source_with_passwords(&core.http, &job.url, &passwords);

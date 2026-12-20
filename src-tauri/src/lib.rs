@@ -38,6 +38,7 @@ mod filen;
 mod extract;
 mod fileinfo;
 mod filehosts;
+mod gofile_browser;
 mod filters;
 mod health;
 mod http;
@@ -425,6 +426,7 @@ pub fn run() {
             commands::queue_booru_browse,
             commands::booru_tag_suggestions,
             commands::open_booru_check,
+            commands::open_gofile_window,
             commands::booru_check_bounds,
             commands::booru_check_close,
             commands::queue_booru_posts,

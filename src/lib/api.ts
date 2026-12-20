@@ -1927,6 +1927,9 @@ export const api = {
   unblockPost: (service: string, postId: string) => invoke<void>("unblock_post", { service, postId }),
   blocks: () => invoke<{ files: BlockedFile[]; posts: BlockedPost[] }>("list_blocks"),
   hostAccounts: (host?: string) => invoke<HostAccountInfo[]>("host_accounts", { host: host ?? null }),
+  /** Opens a post's Gofile link in Gofile's own window; files downloaded there are saved to the post. */
+  openGofileWindow: (site: SiteId, service: string, creatorId: string, postId: string, link: string) =>
+    invoke<void>("open_gofile_window", { site, service, creatorId, postId, link }),
   hostLogin: (host: string, username: string, password: string, code?: string, remember = true) =>
     invoke<void>("host_login", { host, username, password, code: code || null, remember }),
   hostLogout: (host: string) => invoke<void>("host_logout", { host }),
