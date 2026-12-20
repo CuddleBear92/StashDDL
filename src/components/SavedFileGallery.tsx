@@ -124,19 +124,23 @@ function SavedPostMenu({ x, y, sources, onOpen, onClose }: {
     const controller = new AbortController();
     const { signal } = controller;
     window.addEventListener("pointerdown", outside, { signal });
-    document.addEventListener("scroll", outside, { signal, capture: true });
+    window.addEventListener("wheel", outside, { signal, passive: true });
     window.addEventListener("keydown", key, { signal });
     window.addEventListener("blur", onClose, { signal });
     window.addEventListener("resize", onClose, { signal });
     return () => controller.abort();
   }, [onClose]);
 
+  useEffect(() => {
+    box.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, []);
+
   return createPortal(
     <div ref={box} className="context-menu booru-file-links"
       style={{ left: Math.max(0, Math.min(x, window.innerWidth - 240)), top: Math.max(0, Math.min(y, window.innerHeight - Math.min(240, 40 + sources.length * 34))) }}
       onContextMenu={(e) => e.preventDefault()}>
       {sources.length > 1 && <div className="context-title">Open post</div>}
-      {sources.map((source, i) => <button autoFocus={i === 0} key={sourceKey(source)} type="button"
+      {sources.map((source) => <button key={sourceKey(source)} type="button"
         onClick={() => { onClose(); onOpen(source); }}>
         {sources.length === 1 ? "Open post" : label(source)}
       </button>)}
