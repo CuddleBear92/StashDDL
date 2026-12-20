@@ -1546,8 +1546,11 @@ pub fn github_token_active(core: S<'_>) -> bool {
 }
 
 #[tauri::command]
-pub fn set_github_token(core: S<'_>, token: Option<String>) -> Result<bool> {
-    let active = core.http.set_github_token(token.as_deref())?;
+pub async fn set_github_token(core: S<'_>, token: Option<String>) -> Result<bool> {
+    let http = core.http.clone();
+    let active = tauri::async_runtime::spawn_blocking(move || http.set_github_token(token.as_deref()))
+        .await
+        .map_err(|_| crate::error::Error::other("Couldn’t update the GitHub token."))??;
     crate::ci::reset_backoff();
     Ok(active)
 }

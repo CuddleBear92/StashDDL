@@ -1021,7 +1021,7 @@ pub async fn changelog(http: &crate::http::Http, page: u32, portable: bool) -> R
     let resp = http.send(req).await?;
     let status = resp.status().as_u16();
     if status == 401 {
-        return Err(Error::other("GitHub rejected the token. Replace or clear it in Updates & log."));
+        return Err(Error::other("GitHub rejected the token. Replace or clear it in Settings → Accounts."));
     }
     if status == 429 || (status == 403 && (!http.has_github_token()
         || resp.headers().get("x-ratelimit-remaining").and_then(|v| v.to_str().ok()) == Some("0")

@@ -43,6 +43,7 @@ pub struct Http {
     /// Logged-in sessions on file hosts (e.g. MEGA's session ID), by host key.
     host_sessions: RwLock<HashMap<String, String>>,
     github_auth: RwLock<Option<HeaderValue>>,
+    github_auth_change: parking_lot::Mutex<()>,
     bases: RwLock<HashMap<SiteId, String>>,
     gates: HashMap<SiteId, tokio::sync::Mutex<Instant>>,
     /// Minimum pause between API requests, per site (ms).
@@ -129,6 +130,10 @@ impl Clients {
     }
 }
 
+fn github_credential() -> keyring::Result<keyring::Entry> {
+    keyring::Entry::new("The Argonaut", "GitHub API token")
+}
+
 fn github_auth_header(token: &str) -> Result<HeaderValue> {
     let token = token.trim();
     if token.is_empty() || token.len() > 512
@@ -190,8 +195,42 @@ impl Http {
         self.github_auth.read().is_some()
     }
 
+    pub(crate) fn restore_github_token(&self) {
+        if let Ok(entry) = github_credential() {
+            self.restore_github_token_from(&entry);
+        }
+    }
+
+    fn restore_github_token_from(&self, entry: &keyring::Entry) {
+        match entry.get_password() {
+            Ok(token) => {
+                if let Ok(header) = github_auth_header(&token) {
+                    *self.github_auth.write() = Some(header);
+                }
+            }
+            Err(keyring::Error::NoEntry) => {}
+            Err(_) => log::debug!("GitHub token credential store is unavailable"),
+        }
+    }
+
     pub(crate) fn set_github_token(&self, token: Option<&str>) -> Result<bool> {
+        let entry = github_credential()
+            .map_err(|_| Error::other("The system credential store is unavailable."))?;
+        self.save_github_token(&entry, token)
+    }
+
+    fn save_github_token(&self, entry: &keyring::Entry, token: Option<&str>) -> Result<bool> {
         let header = token.map(github_auth_header).transpose()?;
+        // Publish the new header only after storage succeeds. Serialize replacements and clears.
+        let _change = self.github_auth_change.lock();
+        match token {
+            Some(token) => entry.set_password(token.trim()),
+            None => match entry.delete_credential() {
+                Err(keyring::Error::NoEntry) => Ok(()),
+                result => result,
+            },
+        }
+        .map_err(|_| Error::other("Couldn’t update the GitHub token in the system credential store. Check that it’s unlocked."))?;
         let active = header.is_some();
         *self.github_auth.write() = header;
         Ok(active)
@@ -263,6 +302,7 @@ impl Http {
                 std::env::var("ARGONAUT_GITHUB_TOKEN").ok()
                     .and_then(|token| github_auth_header(&token).ok()),
             ),
+            github_auth_change: Default::default(),
             bases: RwLock::new(HashMap::new()),
             gates,
             min_interval_ms: SiteId::ALL
@@ -705,15 +745,20 @@ mod github_metadata_tests {
     use super::*;
 
     #[test]
-    fn github_token_stays_in_memory_and_only_attaches_to_api_metadata() {
+    fn github_token_round_trips_through_vault_and_only_attaches_to_api_metadata() {
         let dir = tempfile::tempdir().unwrap();
-        let http = Http::new(Db::open(&dir.path().join("test.db")).unwrap()).unwrap();
-        http.set_github_token(None).unwrap();
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        let http = Http::new(db.clone()).unwrap();
+        let entry = keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        http.save_github_token(&entry, None).unwrap();
         let metadata = "https://api.github.com/repos/The-Nautilus-Society/Argonaut/releases";
         assert!(http.github_metadata(metadata).build().unwrap().headers().get(AUTHORIZATION).is_none());
 
-        http.set_github_token(Some(" github_pat_TEST_123 ")).unwrap();
-        let req = http.github_metadata(metadata).build().unwrap();
+        http.save_github_token(&entry, Some(" github_pat_TEST_123 ")).unwrap();
+        assert_eq!(entry.get_password().unwrap(), "github_pat_TEST_123");
+        let restarted = Http::new(db).unwrap();
+        restarted.restore_github_token_from(&entry);
+        let req = restarted.github_metadata(metadata).build().unwrap();
         let auth = req.headers().get(AUTHORIZATION).unwrap();
         assert_eq!(auth, "Bearer github_pat_TEST_123");
         assert!(auth.is_sensitive());
@@ -726,9 +771,11 @@ mod github_metadata_tests {
             assert!(http.github_metadata(url).build().unwrap().headers().get(AUTHORIZATION).is_none());
         }
         assert!(http.client().get(metadata).build().unwrap().headers().get(AUTHORIZATION).is_none());
-        assert!(http.set_github_token(Some("invalid\nvalue")).is_err());
-        assert!(http.has_github_token());
-        http.set_github_token(None).unwrap();
-        assert!(!http.has_github_token());
+        assert!(restarted.save_github_token(&entry, Some("invalid\nvalue")).is_err());
+        assert_eq!(entry.get_password().unwrap(), "github_pat_TEST_123");
+        assert!(restarted.has_github_token());
+        restarted.save_github_token(&entry, None).unwrap();
+        assert!(!restarted.has_github_token());
+        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
     }
 }

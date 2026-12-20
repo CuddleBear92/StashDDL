@@ -84,6 +84,8 @@ interface Props {
   onOtherVersion?: (index: number) => void;
   /** More buttons for the file shown (e.g. download a booru post). */
   actions?: (index: number) => React.ReactNode;
+  /** Links to the current file's containing posts, in Media info. */
+  postLinks?: (index: number) => React.ReactNode[] | undefined;
   /** Download the file at this index (the download shortcut, Enter). */
   onDownload?: (index: number) => void;
   /** After a file was blocked or allowed again from the right-click menu. */
@@ -191,7 +193,7 @@ export function MediaViewer(props: Props) {
 }
 
 /** Downloaded files play from disk; the rest stream from the site. */
-function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked, blockMerged, onOpenArchive, onArchiveExit, archiveNote, warmArchiveImage, entryImage }: Props & {
+function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked, postLinks, blockMerged, onOpenArchive, onArchiveExit, archiveNote, warmArchiveImage, entryImage }: Props & {
   onOpenArchive?: (warm: boolean) => void;
   onArchiveExit?: (step: -1 | 1) => void;
   archiveNote?: string;
@@ -799,7 +801,7 @@ It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
           onBlurCapture={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDetailsFocusedItem(null); }}
         >
           {showInfo && <ViewerDetails key={detailsKey} item={f} index={index} count={items.length}
-            onTagMenuOpen={setTagMenuOpen}
+            onTagMenuOpen={setTagMenuOpen} postLinks={postLinks?.(index)}
             onTagSearch={onTagSearch && ((tag) => {
               onTagSearch(tag);
               close();
@@ -902,9 +904,10 @@ It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
 }
 
 /** The shown file's details, over the right side of the viewer. */
-function ViewerDetails({ item: it, index, count, onTagSearch, onTagMenuOpen }: {
+function ViewerDetails({ item: it, index, count, onTagSearch, onTagMenuOpen, postLinks }: {
   item: ViewerItem; index: number; count: number; onTagSearch?: (tag: string) => void;
   onTagMenuOpen: (open: boolean) => void;
+  postLinks?: React.ReactNode[];
 }) {
   const item = it.details;
   const q = useFileDetails(item?.post);
@@ -936,6 +939,12 @@ function ViewerDetails({ item: it, index, count, onTagSearch, onTagMenuOpen }: {
       {member.isError && <div className="err small">{String(member.error)}</div>}
       {extracted ? <ExtractedFileRows name={it.name} kind={it.kind} info={member.data} loading={member.isLoading} />
         : item ? <FileDetailRows f={item.file} d={d} loading={q.isLoading} /> : <LibraryFileRows booru={it.booru} libraryId={libraryId} />}
+      {!!postLinks?.length && <dl className="fd-rows">
+        <div className="fd-row">
+          <dt>{postLinks.length === 1 ? "Post" : "Posts"}</dt>
+          <dd className="stack">{postLinks}</dd>
+        </div>
+      </dl>}
       <FileBooruTags libraryId={libraryId} md5={md5} sha256={sha256} onTagSearch={onTagSearch} onTagMenuOpen={onTagMenuOpen} />
     </aside>
   );

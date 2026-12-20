@@ -29,22 +29,22 @@ function buildTiming(run: BuildRun, typical: number | null | undefined, now: num
 export function useBuildActivity(enabled: boolean) {
   const status = useQuery({ queryKey: ["buildStatus"], queryFn: api.buildStatus, enabled: false }).data;
   const building = useUnreleasedBuilds(status);
-  return { building: enabled ? building : [], typical: status?.typicalSecs };
+  return { building: enabled ? building : [], typical: status?.typicalSecs, platform: status?.platform };
 }
 
-export function BuildActivity({ building, typical }: ReturnType<typeof useBuildActivity>) {
+export function BuildActivity({ building, typical, platform }: ReturnType<typeof useBuildActivity>) {
   const now = Date.now() / 1000;
   if (!building.length) return null;
   return (
     <ul className="home-build-list" aria-label="GitHub Actions release builds">
       {building.map((r) => {
         const { running, elapsed, pct, left } = buildTiming(r, typical, now);
-        const state = running ? `Running${r.startedAt > 0 ? ` · ${minutes(elapsed)} elapsed` : ""}`
+        const state = running ? `${r.step || "Running"}${r.startedAt > 0 ? ` · ${minutes(elapsed)} elapsed` : ""}`
           : r.status === "pending" ? "Waiting for an earlier build" : "Queued · waiting for a runner";
         return (
           <li className="home-build" key={r.number}>
             <div className="home-build-name">
-              <b>GitHub Actions</b>{" "}
+              <b>{platform ? `GitHub Actions · ${platform}` : "GitHub Actions"}</b>{" "}
               <button type="button" className="link" title="Open this run on GitHub" onClick={() => openUrl(r.url)}>v{r.version}</button>
               {r.title && <span className="muted ellipsis" title={r.title}> · {r.title}</span>}
             </div>
@@ -122,10 +122,11 @@ export function BuildTracker() {
   const after = building[building.length - 1];
   const next = after.number > run.number ? after : null;
   const { running, elapsed, pct, left } = buildTiming(run, status.data?.typicalSecs, now);
+  const platform = status.data?.platform;
   const when = !running
     ? "waiting"
     : left == null
-      ? `${minutes(elapsed)} so far`
+      ? run.step || `${minutes(elapsed)} so far`
       : left > 30
         ? `~${minutes(left)} left`
         : "almost done";
@@ -133,7 +134,8 @@ export function BuildTracker() {
     <div
       className="build-tracker status-line"
       title={[
-        `Building v${run.version}: ${run.title}`,
+        `Building v${run.version}${platform ? ` for ${platform}` : ""}: ${run.title}`,
+        run.step,
         !running ? "Waiting for a build machine" : left == null ? `${minutes(elapsed)} so far` : left > 30 ? `About ${minutes(left)} left` : "Almost done…",
         next ? `v${next.version} is queued after it` : "",
         "Click for the build on GitHub",
@@ -143,7 +145,7 @@ export function BuildTracker() {
     >
       <div className={`build-fill${running ? "" : " paused"}`} style={{ width: `${running ? pct ?? 0 : 100}%` }} />
       <button className="build-text ellipsis" onClick={() => openUrl(run.url)}>
-        <b>v{run.version}</b> building · {when}
+        <b>v{run.version}</b> {platform || "building"} · {when}
         {next && ` · +v${next.version}`}
       </button>
       <input

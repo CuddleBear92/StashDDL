@@ -31,7 +31,7 @@ export function UpdateBanner() {
     refetchInterval: (query) => {
       const offer = query.state.data;
       const version = offer?.available && offer.version ? Number(offer.version.split(".").pop()) : 0;
-      return builds?.building.some((run) => run.status === "in_progress" && run.number > version)
+      return (builds?.releaseCheckNumber ?? 0) > version
         ? 60_000 : 6 * 3600_000;
     },
     retry: false,

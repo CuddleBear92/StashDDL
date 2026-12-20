@@ -63,10 +63,56 @@ export function AccountsSettings({ draft, saved, focusBooru, setBooru }: {
       )}
       {draft.downloadExternalLinks && hosts.isLoading && <div className="muted">Loading file-host accounts…</div>}
       {draft.downloadExternalLinks && hosts.isError && <div className="warn-text">Couldn’t load file-host accounts.</div>}
-      {!mirrors.length && !booruSites.length && !fileHosts.length && !hosts.isLoading && (
-        <div className="muted small">No enabled sites or services with sign-in options.</div>
-      )}
+      <div className="account-group">
+        <h3 className="account-group-title">GitHub</h3>
+        <GithubTokenCard />
+      </div>
     </>
+  );
+}
+
+function GithubTokenCard() {
+  const qc = useQueryClient();
+  const [token, setToken] = useState("");
+  const active = useQuery({ queryKey: ["githubTokenActive"], queryFn: api.githubTokenActive });
+  const [pending, setPending] = useState(false);
+  const change = async (value: string | null) => {
+    setPending(true);
+    setToken("");
+    try {
+      qc.setQueryData(["githubTokenActive"], await api.setGithubToken(value));
+      void qc.invalidateQueries({ queryKey: ["buildStatus"] });
+      void qc.invalidateQueries({ queryKey: ["changelog"] });
+    } catch (e) {
+      notify(String(e), "err");
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <section className="card">
+      <h4>GitHub API token (optional)</h4>
+      <p className="muted small">
+        Use a read-only personal access token for release notes and build progress.
+        Argonaut saves it in your system credential store. Signed updates still work without it.
+      </p>
+      <form className="row gap wrap" onSubmit={(e) => {
+        e.preventDefault();
+        if (token.trim() && !pending) void change(token.trim());
+      }}>
+        <input type="password" aria-label="GitHub personal access token" placeholder="GitHub personal access token"
+          autoComplete="off" spellCheck={false} value={token} onChange={(e) => setToken(e.target.value)} maxLength={512} />
+        <button className="btn small" type="submit" disabled={!token.trim() || pending}>
+          {active.data ? "Replace token" : "Save token"}
+        </button>
+        {active.data && <button className="btn ghost small" type="button" disabled={pending}
+          onClick={() => void change(null)}>Clear token</button>}
+        <span className="muted small" role="status">
+          {active.isSuccess ? (active.data ? "Using a GitHub token" : "Using anonymous GitHub access") : ""}
+        </span>
+      </form>
+    </section>
   );
 }
 

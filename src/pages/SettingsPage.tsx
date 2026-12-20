@@ -989,58 +989,12 @@ export function SettingsPage() {
                 each update, so you can go back to how it was.
               </p>
             </section>
-            <GithubTokenCard />
             <BackupsCard s={s} set={set} />
             </SettingsGroup>
           )}
         </div>
       </div>
     </div>
-  );
-}
-
-function GithubTokenCard() {
-  const qc = useQueryClient();
-  const [token, setToken] = useState("");
-  const active = useQuery({ queryKey: ["githubTokenActive"], queryFn: api.githubTokenActive });
-  const [pending, setPending] = useState(false);
-  const change = async (value: string | null) => {
-    setPending(true);
-    setToken("");
-    try {
-      qc.setQueryData(["githubTokenActive"], await api.setGithubToken(value));
-      void qc.invalidateQueries({ queryKey: ["buildStatus"] });
-      void qc.invalidateQueries({ queryKey: ["changelog"] });
-    } catch (e) {
-      notify(String(e), "err");
-    } finally {
-      setPending(false);
-    }
-  };
-
-  return (
-    <section className="card">
-      <h2>GitHub API token (optional)</h2>
-      <p className="muted small">
-        Use a read-only personal access token for release notes and build status. It raises your GitHub API quota,
-        not the polling frequency. The app keeps it only until it exits and still checks for signed updates without it.
-      </p>
-      <form className="row gap wrap" onSubmit={(e) => {
-        e.preventDefault();
-        if (token.trim() && !pending) void change(token.trim());
-      }}>
-        <input type="password" aria-label="GitHub personal access token" placeholder="GitHub personal access token"
-          autoComplete="off" spellCheck={false} value={token} onChange={(e) => setToken(e.target.value)} maxLength={512} />
-        <button className="btn small" type="submit" disabled={!token.trim() || pending}>
-          {active.data ? "Replace token" : "Use token"}
-        </button>
-        {active.data && <button className="btn ghost small" type="button" disabled={pending}
-          onClick={() => void change(null)}>Clear token</button>}
-        <span className="muted small" role="status">
-          {active.isSuccess ? (active.data ? "Token configured for this session" : "Using anonymous GitHub access") : ""}
-        </span>
-      </form>
-    </section>
   );
 }
 

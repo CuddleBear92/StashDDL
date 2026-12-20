@@ -1528,12 +1528,15 @@ export interface BuildRun {
   startedAt: number;
   updatedAt: number;
   url: string;
+  step: string | null;
 }
 
 export interface BuildStatus {
   building: BuildRun[];
   published: BuildRun[];
   typicalSecs: number | null;
+  platform: string | null;
+  releaseCheckNumber: number | null;
   error: string | null;
 }
 

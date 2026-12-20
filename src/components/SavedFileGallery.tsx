@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type SavedGalleryFile, type SavedGallerySource, type SavedGalleryCursor } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
 import { cachedLibraryThumb, extractedSrc, extractedThumbSrc, localSrc, localOnlyThumbSrc, viewKind } from "../lib/media";
-import { appPostPath } from "../lib/nav";
+import { appPostPath, useLinkState } from "../lib/nav";
 import { useSites } from "../lib/site";
 import { InfiniteSentinel } from "./InfiniteSentinel";
 import { refreshLibrary } from "./CreatorMenu";
@@ -13,11 +14,12 @@ import { MediaViewer, type ViewerItem } from "./MediaViewer";
 import { FileIcon } from "./FileIcon";
 import { Thumb } from "./Thumb";
 import { VideoStill } from "./VideoStill";
+import { notify } from "./Toasts";
 
 const fileKey = (f: SavedGalleryFile) => JSON.stringify([f.id, f.member]);
 const sourceKey = (s: SavedGallerySource) => JSON.stringify([s.site, s.service, s.creatorId, s.postId]);
 const postPath = (s: SavedGallerySource) => appPostPath(s.site, s.service, s.creatorId, s.postId);
-const label = (s: SavedGallerySource) => s.booruLabel ? `${s.booruLabel} post` : `${s.site} · ${s.service} · #${s.postId}`;
+const label = (s: SavedGallerySource) => s.booruLabel ? `${s.booruLabel} · #${s.postId.slice(s.postId.lastIndexOf("-") + 1)}` : `${s.site} · ${s.service} · #${s.postId}`;
 
 function SourceLink({ s }: { s: SavedGallerySource }) {
   return s.booruUrl
@@ -107,16 +109,65 @@ function SavedFileVideoThumb({ id, member, fallback }: {
   );
 }
 
+function SavedPostMenu({ x, y, sources, onOpen, onClose }: {
+  x: number; y: number; sources: SavedGallerySource[];
+  onOpen: (source: SavedGallerySource) => void; onClose: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const outside = (e: Event) => {
+      if (e.target instanceof Node && !box.current?.contains(e.target)) onClose();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    const controller = new AbortController();
+    const { signal } = controller;
+    window.addEventListener("pointerdown", outside, { signal });
+    document.addEventListener("scroll", outside, { signal, capture: true });
+    window.addEventListener("keydown", key, { signal });
+    window.addEventListener("blur", onClose, { signal });
+    window.addEventListener("resize", onClose, { signal });
+    return () => controller.abort();
+  }, [onClose]);
+
+  return createPortal(
+    <div ref={box} className="context-menu booru-file-links"
+      style={{ left: Math.max(0, Math.min(x, window.innerWidth - 240)), top: Math.max(0, Math.min(y, window.innerHeight - Math.min(240, 40 + sources.length * 34))) }}
+      onContextMenu={(e) => e.preventDefault()}>
+      {sources.length > 1 && <div className="context-title">Open post</div>}
+      {sources.map((source, i) => <button autoFocus={i === 0} key={sourceKey(source)} type="button"
+        onClick={() => { onClose(); onOpen(source); }}>
+        {sources.length === 1 ? "Open post" : label(source)}
+      </button>)}
+    </div>, document.body,
+  );
+}
+
 type Paging = { hasMore: boolean; loadedPages: number; fetchMore: () => Promise<number> };
 
 export function SavedFileGrid({ files, columns, gallery }: { files: SavedGalleryFile[]; columns?: number; gallery?: Paging }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const linkState = useLinkState();
+  const [postMenu, setPostMenu] = useState<{ x: number; y: number; sources: SavedGallerySource[] }>();
   const [selected, setSelected] = useState<string>();
   const [snapshot, setSnapshot] = useState<SavedGalleryFile[]>();
   const items = (snapshot ?? files).filter(viewable);
   const index = items.findIndex((f) => fileKey(f) === selected);
+  const openPost = (s: SavedGallerySource) => {
+    if (!s.booruUrl) {
+      navigate(postPath(s), { state: linkState });
+      return;
+    }
+    const url = s.booruUrl;
+    void api.booruLink(url).then((b) => {
+      if (b) navigate(`/boorus?${new URLSearchParams({ q: b[1], booru: b[0] })}`, { state: linkState });
+      else return openUrl(url);
+    }).catch((e) => notify(String(e), "err"));
+  };
   const open = (f: SavedGalleryFile) => {
+    setPostMenu(undefined);
     if (viewable(f)) {
       if (columns) setSnapshot(files);
       setSelected(fileKey(f));
@@ -131,7 +182,13 @@ export function SavedFileGrid({ files, columns, gallery }: { files: SavedGallery
       style={columns ? { "--saved-cols": columns } as CSSProperties : undefined}>
       {files.map((f) => (
           <article className="saved-file-card" key={fileKey(f)}>
-            <button className="saved-file-tile" type="button" title={f.name} onClick={() => open(f)}>
+            <button className="saved-file-tile" type="button" title={f.name} onClick={() => open(f)}
+              onContextMenu={(e) => {
+                if (!f.sources.length) { setPostMenu(undefined); return; }
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                setPostMenu({ x: e.clientX || rect.left, y: e.clientY || rect.bottom, sources: f.sources });
+              }}>
               <div className="post-cover">
                 <SavedFileThumb key={JSON.stringify([f.dest, f.sha256])} file={f} />
               </div>
@@ -145,6 +202,7 @@ export function SavedFileGrid({ files, columns, gallery }: { files: SavedGallery
           </article>
       ))}
     </div>
+    {postMenu && <SavedPostMenu {...postMenu} onOpen={openPost} onClose={() => setPostMenu(undefined)} />}
     {index >= 0 && <MediaViewer
       items={items.map(viewerItem)} index={index} onIndex={(i) => setSelected(items[i] && fileKey(items[i]))}
       onClose={() => { setSelected(undefined); setSnapshot(undefined); }} gallery={gallery}
@@ -152,6 +210,9 @@ export function SavedFileGrid({ files, columns, gallery }: { files: SavedGallery
         setSelected(undefined);
         refreshLibrary(qc);
       }}
+      postLinks={(i) => items[i]?.sources.map((s) => s.booruUrl
+        ? <button key={sourceKey(s)} className="link-btn" type="button" onClick={() => openPost(s)}>{label(s)}</button>
+        : <Link key={sourceKey(s)} to={postPath(s)} state={linkState}>{label(s)}</Link>)}
       actions={(i) => items[i]?.sources.map((s) => <SourceLink key={sourceKey(s)} s={s} />)}
     />}
   </>;
