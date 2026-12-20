@@ -2806,6 +2806,19 @@ pub async fn open_gofile_window(
     crate::gofile_browser::open(&app, site, service, creator_id, post_id, &link)
 }
 
+/// The post's Gofile links and how many files were saved from each window.
+#[tauri::command]
+pub async fn gofile_post_links(
+    core: State<'_, Arc<Core>>,
+    site: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<Vec<crate::gofile_browser::PostLink>> {
+    let site = crate::sites::SiteId::parse(&site)?;
+    crate::gofile_browser::post_links(&core, site, &service, &creator_id, &post_id)
+}
+
 /// Where the browser check's view goes in the main window (CSS pixels).
 #[tauri::command]
 pub fn booru_check_bounds(app: tauri::AppHandle<crate::core::Rt>, x: f64, y: f64, w: f64, h: f64) -> Result<()> {

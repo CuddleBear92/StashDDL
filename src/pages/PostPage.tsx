@@ -7,7 +7,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import { canGoBack, useBackspace } from "../lib/useBackspace";
 import { useOverlayClose } from "../lib/overlay";
 import { appCreatorPath, appPostPath, useGoUp } from "../lib/nav";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type JobEvent, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostCopy, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
 import { isSiteId, postPath, siteUrl, useSites } from "../lib/site";
@@ -25,7 +25,7 @@ import { FeatureMedia } from "../components/FeatureMedia";
 import { PostHydrusPicker } from "../components/HydrusPicker";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { ShareDrag } from "../components/ShareDrag";
-import { gofileShareLinks, PostBody } from "../components/PostBody";
+import { PostBody } from "../components/PostBody";
 import { EarlierVersions } from "../components/EarlierVersions";
 import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
@@ -507,22 +507,29 @@ export function PostPage() {
       combined?.descriptionAlternatives ?? [], (id) => sites?.find((s) => s.id === id)?.baseUrl ?? "", postVideos);
   }, [p, merged, site, creatorId, sites, postVideos]);
   // Gofile links without a Premium token: downloaded in Gofile's own window,
-  // each from the copy of the post whose text has it.
+  // from each copy of the post that has them, with what was saved so far.
+  const gofileCopies = useMemo<[SiteId, string][]>(() => (merged && copies.data?.length
+    ? copies.data.map(([s, id]) => [s, id] as [SiteId, string])
+    : [[site, creatorId]]), [merged, copies.data, site, creatorId]);
+  const gofileLinkQueries = useQueries({
+    queries: gofileCopies.map(([s, id]) => ({
+      queryKey: ["gofileLinks", s, service, id, postId],
+      queryFn: () => api.gofilePostLinks(s, service, id, postId),
+      enabled: !!p,
+      staleTime: 60_000,
+    })),
+  });
   const gofileLinks = useMemo(() => {
-    if (!p) return [];
-    const combined = merged ? p as MergedPostDetail : undefined;
-    const mainSite = combined?.textFrom ?? site;
-    const mainCreator = combined?.copies.find((c) => c.site === mainSite)?.creatorId ?? creatorId;
-    const found = new Map<string, { url: string; site: SiteId; creatorId: string }>();
-    const sources = [{ site: mainSite, creatorId: mainCreator, html: p.html, text: p.text, embed: p.embed },
-      ...(combined?.descriptionAlternatives ?? [])];
-    for (const src of sources) {
-      for (const url of gofileShareLinks(src)) {
-        if (!found.has(url)) found.set(url, { url, site: src.site, creatorId: src.creatorId });
+    const found = new Map<string, { url: string; site: SiteId; creatorId: string; caught: number }>();
+    gofileLinkQueries.forEach((q, i) => {
+      for (const link of q.data ?? []) {
+        const old = found.get(link.url);
+        if (!old) found.set(link.url, { ...link, site: gofileCopies[i][0], creatorId: gofileCopies[i][1] });
+        else old.caught = Math.max(old.caught, link.caught);
       }
-    }
+    });
     return [...found.values()];
-  }, [p, merged, site, creatorId]);
+  }, [gofileCopies, gofileLinkQueries]);
   const gofilePremium = useQuery({
     queryKey: ["hostAccounts", "gofile"],
     queryFn: async () => (await api.hostAccounts("gofile")).some((account) => !!account.username),
@@ -530,12 +537,16 @@ export function PostPage() {
     staleTime: 30 * 60_000,
   });
   const gofileWindow = gofileLinks.length > 0 && gofilePremium.data === false;
+  const gofileCaught = gofileLinks.reduce((n, link) => n + link.caught, 0);
+  // The first link nothing was saved from yet is the one to open next.
+  const gofileNext = gofileLinks.find((link) => link.caught === 0);
   const gofileQc = useQueryClient();
   useTauriEvent<{ phase: string; name?: string }>("gofile-window", (ev) => {
     if (ev.phase === "saved") {
       notify(`Saved ${ev.name ?? "the file"} from Gofile`);
       void gofileQc.invalidateQueries({ queryKey: ["post", site, service, creatorId] });
       void gofileQc.invalidateQueries({ queryKey: ["localFiles", site, service, creatorId, postId] });
+      void gofileQc.invalidateQueries({ queryKey: ["gofileLinks"] });
     } else if (ev.phase === "failed") {
       notify("A Gofile download didn’t finish", "err");
     }
@@ -1146,12 +1157,20 @@ export function PostPage() {
       {gofileWindow && (
         <section className="card stack" aria-label="Gofile downloads">
           <div className="row gap wrap small">
-            <span>Gofile without a Premium token: download the files in Gofile’s window, and they’re saved to this post.</span>
+            <span>
+              Gofile without a Premium token: open a link and click Download on each file in Gofile’s window.
+              Each one is saved to this post as it finishes; the window stays open for the next.
+              {gofileCaught > 0 && <> <strong>{gofileCaught} saved so far.</strong></>}
+            </span>
+          </div>
+          <div className="row gap wrap small">
             {gofileLinks.map((link, i) => (
-              <button className="btn small" key={link.url} type="button" title={link.url}
+              <button className={`btn small${link.caught === 0 && link.url === gofileNext?.url ? " primary" : ""}`}
+                key={link.url} type="button" title={link.url}
                 onClick={() => void api.openGofileWindow(link.site, service, link.creatorId, postId, link.url)
                   .catch((e) => notify(String(e), "err"))}>
-                Download in Gofile{gofileLinks.length > 1 ? ` (${i + 1})` : ""}
+                {gofileLinks.length > 1 ? `Link ${i + 1}` : "Open in Gofile"}
+                {link.caught > 0 ? ` · ✓ ${link.caught} saved` : ""}
               </button>
             ))}
           </div>

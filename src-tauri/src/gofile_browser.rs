@@ -102,6 +102,15 @@ fn staging_dir(core: &Core) -> PathBuf {
     core.dirs.data.join("gofile-browser")
 }
 
+/// The window's title: what to do, and how many files were saved so far.
+fn window_title(saved: usize) -> String {
+    match saved {
+        0 => "Gofile — click Download on each file; The Argonaut saves them to the post".into(),
+        1 => "Gofile — 1 file saved to the post; click Download on the next".into(),
+        n => format!("Gofile — {n} files saved to the post; click Download on the next"),
+    }
+}
+
 /// A fresh path in the staging folder for a caught file.
 fn new_staging_path(core: &Core, name: &str) -> Option<PathBuf> {
     let nanos = std::time::SystemTime::now()
@@ -177,6 +186,41 @@ async fn move_file(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A Gofile link of a post and how many of its files were saved from its
+/// window so far.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostLink {
+    pub url: String,
+    pub caught: usize,
+}
+
+/// The post's Gofile links (the ones its downloads look up), with progress.
+pub fn post_links(
+    core: &Core,
+    site: SiteId,
+    service: &str,
+    creator_id: &str,
+    post_id: &str,
+) -> Result<Vec<PostLink>> {
+    let conn = core.db.conn()?;
+    let Some(post) = Core::cached_post_on(&conn, site, service, creator_id, post_id)? else {
+        return Ok(Vec::new());
+    };
+    let post = core.with_cached_extras(&conn, post);
+    let mut out: Vec<PostLink> = Vec::new();
+    for link in Core::required_external_links(&post, &core.settings()) {
+        let Some(code) = share_code(&link) else { continue };
+        let url = format!("{GOFILE_PAGE}{code}");
+        if out.iter().any(|l| l.url == url) {
+            continue;
+        }
+        let caught = files_for(&conn, &url).len();
+        out.push(PostLink { url, caught });
+    }
+    Ok(out)
+}
+
 /// Opens a Gofile link of a post in its own window. Files downloaded there
 /// are saved as that post's files.
 pub fn open(
@@ -203,9 +247,9 @@ pub fn open(
         .parse()
         .map_err(|_| Error::other("bad Gofile link"))?;
     let network = core.http.network.clone();
-    let (core2, app2, code2) = (core.clone(), app.clone(), code.clone());
+    let (core2, app2, code2, label2) = (core.clone(), app.clone(), code.clone(), label.clone());
     WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
-        .title("Gofile — download files here; The Argonaut saves them to the post")
+        .title(&window_title(files_for(&*core.db.conn()?, link).len()))
         .inner_size(1100.0, 780.0)
         // Gofile's own pages, its file servers and what its page loads; the
         // network pause stops it like everything else.
@@ -279,7 +323,7 @@ pub fn open(
                     let _ = app2.emit("gofile-window", serde_json::json!({ "phase": "failed" }));
                     return true;
                 }
-                let (core, app) = (core2.clone(), app2.clone());
+                let (core, app, label) = (core2.clone(), app2.clone(), label2.clone());
                 tauri::async_runtime::spawn(async move {
                     let staged = if moved_in {
                         match new_staging_path(&core, &p.name) {
@@ -292,7 +336,15 @@ pub fn open(
                     match staged.and_then(|path| take_in(&core, &p, &path)) {
                         Ok(n) => {
                             log::info!("Gofile window: {} saved to its post ({n} queued)", p.name);
-                            let _ = app.emit("gofile-window", serde_json::json!({ "phase": "saved", "name": p.name }));
+                            let saved = core
+                                .db
+                                .conn()
+                                .map(|c| files_for(&c, &format!("{GOFILE_PAGE}{}", p.code)).len())
+                                .unwrap_or(0);
+                            if let Some(w) = app.get_webview_window(&label) {
+                                let _ = w.set_title(&window_title(saved));
+                            }
+                            let _ = app.emit("gofile-window", serde_json::json!({ "phase": "saved", "name": p.name, "link": format!("{GOFILE_PAGE}{}", p.code), "saved": saved }));
                         }
                         Err(e) => {
                             log::warn!("Gofile window: could not take in {}: {e}", p.name);

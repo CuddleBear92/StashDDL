@@ -2456,7 +2456,7 @@ impl Core {
         result
     }
 
-    fn required_external_links(post: &Post, settings: &Settings) -> Vec<String> {
+    pub(crate) fn required_external_links(post: &Post, settings: &Settings) -> Vec<String> {
         if !settings.download_external_links {
             return Vec::new();
         }

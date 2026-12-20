@@ -427,6 +427,7 @@ pub fn run() {
             commands::booru_tag_suggestions,
             commands::open_booru_check,
             commands::open_gofile_window,
+            commands::gofile_post_links,
             commands::booru_check_bounds,
             commands::booru_check_close,
             commands::queue_booru_posts,

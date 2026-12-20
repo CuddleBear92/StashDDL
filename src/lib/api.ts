@@ -1928,6 +1928,8 @@ export const api = {
   blocks: () => invoke<{ files: BlockedFile[]; posts: BlockedPost[] }>("list_blocks"),
   hostAccounts: (host?: string) => invoke<HostAccountInfo[]>("host_accounts", { host: host ?? null }),
   /** Opens a post's Gofile link in Gofile's own window; files downloaded there are saved to the post. */
+  gofilePostLinks: (site: SiteId, service: string, creatorId: string, postId: string) =>
+    invoke<{ url: string; caught: number }[]>("gofile_post_links", { site, service, creatorId, postId }),
   openGofileWindow: (site: SiteId, service: string, creatorId: string, postId: string, link: string) =>
     invoke<void>("open_gofile_window", { site, service, creatorId, postId, link }),
   hostLogin: (host: string, username: string, password: string, code?: string, remember = true) =>

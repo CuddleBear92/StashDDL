@@ -28,34 +28,6 @@ function linkify(text: string): (string | { url: string })[] {
   return out;
 }
 
-/** The Gofile share links in a post's text (gofile.io/d/{code}), for the
- * Gofile window. Query strings and fragments from posts aren't passed on. */
-export function gofileShareLinks(post: { html: string | null; text: string; embed?: { url: string } | null }): string[] {
-  const urls = linkify(post.text).flatMap((part) => typeof part === "string" ? [] : [part.url]);
-  if (post.html && /gofile\.io/i.test(post.html)) {
-    const template = document.createElement("template");
-    template.innerHTML = post.html;
-    for (const anchor of template.content.querySelectorAll("a[href]")) {
-      urls.push(anchor.getAttribute("href") ?? "");
-    }
-  }
-  if (post.embed?.url) urls.push(post.embed.url);
-  const links = new Set<string>();
-  for (const url of urls) {
-    let parsed: URL;
-    try {
-      parsed = new URL(url.startsWith("//") ? `https:${url}` : url);
-    } catch {
-      continue;
-    }
-    if (!["http:", "https:"].includes(parsed.protocol) ||
-      !["gofile.io", "www.gofile.io"].includes(parsed.host) ||
-      parsed.username || parsed.password || !/^\/d\/[a-z0-9-]+\/?$/i.test(parsed.pathname)) continue;
-    links.add(`https://gofile.io${parsed.pathname.replace(/\/$/, "")}`);
-  }
-  return [...links];
-}
-
 const postRoute = (t: LinkTarget) =>
   appPostPath(t.site, t.service, t.creatorId, t.postId);
 
