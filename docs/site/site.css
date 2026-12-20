@@ -20,7 +20,7 @@ h3{font-size:1.45rem}
 .navlinks a{text-decoration:none}
 .hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;min-height:34rem;gap:2rem;padding-block:3.6rem 3rem}
 .hero-visual{display:grid;place-items:center;min-height:23rem;background:radial-gradient(ellipse at center,#572642 0%,#331d31 39%,transparent 72%)}
-.hero-visual img{width:min(100%,30rem)}
+.hero-visual img{width:min(100%,29rem)}
 .hero h1{font-size:clamp(4.2rem,10.3vw,8.8rem);line-height:.95;letter-spacing:-.075em;margin-block:1rem 1.45rem}
 .hero h1 em{color:var(--accent);font-style:normal}
 .eyebrow,.index{font-size:.76rem;font-weight:750;text-transform:uppercase;letter-spacing:.14em}
@@ -56,5 +56,5 @@ h3{font-size:1.45rem}
 .release-link{display:inline-block;margin-top:.35rem;font-size:.88rem}
 .footer{margin-top:4rem;border-top:1px solid var(--outline);color:var(--muted);font-size:.88rem}
 .footer strong{color:var(--text)}
-@media (max-width:47rem){.hero,.features{grid-template-columns:1fr}.hero{gap:.5rem;padding-block:2.7rem 1.6rem}.hero-visual{min-height:0}.hero-visual img{width:min(100%,20rem);margin:auto}.hero h1{line-height:.96;letter-spacing:-.075em;overflow-wrap:normal}.hero h1 em{display:inline-block}}
+@media (max-width:47rem){.hero,.features{grid-template-columns:1fr}.hero{gap:.5rem;padding-block:2.7rem 1.6rem}.hero-visual{min-height:0}.hero h1{line-height:.96;letter-spacing:-.075em;overflow-wrap:normal}.hero h1 em{display:inline-block}}
 @media (max-width:35rem){.wrap{width:calc(100% - 2rem)}.gallery,.releases{grid-template-columns:1fr}.hero h1{font-size:clamp(3.25rem,13vw,4.6rem)}.navlinks{gap:.55rem .9rem}}

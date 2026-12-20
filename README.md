@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/CuddleBear92/StashDDL/releases/latest"><b>Download</b></a> ·
+  <a href="https://the-nautilus-society.github.io/Argonaut/">Project website</a> ·
   <a href="#features">Features</a> ·
   <a href="#known-gaps">Known gaps</a> ·
   <a href="#releases-and-updates">Releases and updates</a>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the dependency-free StashDDL showcase from repository assets and release metadata."""
+"""Build the dependency-free The Argonaut showcase from repository assets and release metadata."""
 import argparse
 from html import escape
 import json
@@ -8,7 +8,7 @@ import re
 import shutil
 from urllib.parse import quote
 
-REPO = "https://github.com/CuddleBear92/StashDDL"
+REPO = "https://github.com/The-Nautilus-Society/Argonaut"
 GALLERY = (
     ("all-sites-creators.png", "Browse creators", "Search and switch among creator sources."),
     ("creator-page.png", "Creator pages", "Follow creators, review posts, and queue downloads."),
@@ -69,7 +69,8 @@ def build(root, output, stable, releases):
     output.mkdir(parents=True, exist_ok=True)
     assets = output / "assets"
     assets.mkdir(exist_ok=True)
-    shutil.copyfile(root / "docs/images/stashddl-logo.png", assets / "stashddl-logo.png")
+    shutil.copyfile(root / "src/assets/mascot/waiting.webp", assets / "argonaut-mascot.webp")
+    shutil.copyfile(source / "argonaut-logo.webp", assets / "argonaut-logo.webp")
     shutil.copyfile(source / "site.css", output / "site.css")
     (output / ".nojekyll").touch()
     testing = next((release for release in releases if release_tag(release, True)), None)
@@ -84,7 +85,7 @@ def build(root, output, stable, releases):
         shot_assets.mkdir(exist_ok=True)
         shutil.copyfile(home, shot_assets / home.name)
         markup = markup.replace("<!-- HERO_SCREEN -->", '<section class="wrap" aria-label="App preview">' +
-                                gallery_shot(home.name, "StashDDL Home", "See your library, downloads, and app activity at a glance.", True) + "</section>")
+                                gallery_shot(home.name, "The Argonaut Home", "See your library, downloads, and app activity at a glance.", True) + "</section>")
         shots = []
         for file, label, description in GALLERY:
             if (screenshot_source / file).is_file():
