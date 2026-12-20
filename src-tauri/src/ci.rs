@@ -568,7 +568,7 @@ mod tests {
     async fn tracks_only_native_package_and_keeps_signed_check_hint() {
         let dir = tempfile::tempdir().unwrap();
         let http = Http::new(crate::db::Db::open(&dir.path().join("test.db")).unwrap()).unwrap();
-        http.set_github_token(Some("fixture_only")).unwrap();
+        http.set_github_fixture_token(Some("fixture_only")).unwrap();
         let cache = Mutex::new(Cache::default());
         let (os, package_name) = platform().unwrap();
         let runs_path = "/actions/workflows/build.yml/runs?branch=main&per_page=12";
@@ -609,7 +609,7 @@ mod tests {
         assert!(still_done.building.is_empty());
         assert_eq!(still_done.release_check_number, Some(2));
 
-        http.set_github_token(None).unwrap();
+        http.set_github_fixture_token(None).unwrap();
         let anonymous = poll_responses(&http, &cache, 265, false, &[
             (runs_path, Some("\"runs\""), &unchanged),
         ]).await;

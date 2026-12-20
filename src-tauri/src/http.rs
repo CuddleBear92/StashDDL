@@ -236,6 +236,12 @@ impl Http {
         Ok(active)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_github_fixture_token(&self, token: Option<&str>) -> Result<()> {
+        *self.github_auth.write() = token.map(github_auth_header).transpose()?;
+        Ok(())
+    }
+
     /// Apply credentials only to GitHub REST metadata, never downloads or other hosts.
     pub(crate) fn github_metadata(&self, url: &str) -> RequestBuilder {
         let mut req = self.client().get(url).header(ACCEPT, "application/vnd.github+json");
