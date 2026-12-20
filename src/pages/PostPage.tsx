@@ -34,7 +34,7 @@ import { canDownloadAndExtract, FileBlockMenu, type FileBlockMenuState } from ".
 import { refreshLibrary } from "../components/CreatorMenu";
 import { SourceIcon } from "../components/SourceIcon";
 import { PostSites } from "../components/CreatorSites";
-import { fileDetailsKey, PostFileDetails } from "../components/FileDetails";
+import { fileDetailsKey, PostFileDetails, SkippedFileGroup } from "../components/FileDetails";
 import { PostBoorus } from "../components/Boorus";
 import { inTextField, isKey, showBinding, useShortcuts } from "../lib/shortcuts";
 
@@ -315,6 +315,7 @@ export function PostPage() {
   const videoLimit = settings.data?.cardVideosMax ?? 0;
   const keys = useShortcuts();
   const [showDetails, setShowDetails] = usePersistent("post-file-details", false);
+  const [compactSkipped, setCompactSkipped] = usePersistent("post-compact-skipped", false);
   const [fileMenu, setFileMenu] = useState<FileBlockMenuState | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [extractArchives, setExtractArchives] = useState(false);
@@ -1384,10 +1385,22 @@ export function PostPage() {
 
           {skippedGroups.length > 0 && (
             <>
-              <div className="muted small skipped-head">Skipped ({skippedGroups.length})</div>
-              <div className="gallery gallery-small">
-                {skippedGroups.map((g, i) => tile(g, wanted.length + i))}
-              </div>
+              <label className="check small">
+                <input type="checkbox" checked={compactSkipped} onChange={(e) => setCompactSkipped(e.target.checked)} />
+                Compact skipped files
+              </label>
+              {compactSkipped ? (
+                <SkippedFileGroup key={`${site}:${service}:${creatorId}:${postId}`} files={skippedGroups}>
+                  {() => <div className="gallery gallery-small">{skippedGroups.map((g, i) => tile(g, wanted.length + i))}</div>}
+                </SkippedFileGroup>
+              ) : (
+                <>
+                  <div className="muted small skipped-head">Skipped ({skippedGroups.length})</div>
+                  <div className="gallery gallery-small">
+                    {skippedGroups.map((g, i) => tile(g, wanted.length + i))}
+                  </div>
+                </>
+              )}
             </>
           )}
 

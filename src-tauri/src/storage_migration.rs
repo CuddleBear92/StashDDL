@@ -141,12 +141,24 @@ fn move_new(from: &Path, to: &Path) -> Result<()> {
         let name = p.file_name().ok_or_else(|| Error::other("migration path has no file name"))?;
         Ok(local_parent(p)?.join(name).as_os_str().encode_wide().chain(Some(0)).collect())
     };
-    let from = wide(from)?;
-    let to = wide(to)?;
+    let wide_from = wide(from)?;
+    let wide_to = wide(to)?;
     // MoveFileW fails if the destination already exists. Do not use the
     // replacing MoveFileEx form or a copy+delete fallback.
-    unsafe { MoveFileW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr())) }
-        .map_err(|e| Error::other(format!("Windows could not rename the data: {e}")))
+    unsafe { MoveFileW(PCWSTR(wide_from.as_ptr()), PCWSTR(wide_to.as_ptr())) }
+        .map_err(|e| Error::other(rename_failure(from, to, e.code().0, &e)))
+}
+
+#[cfg(any(windows, test))]
+fn rename_failure(from: &Path, to: &Path, code: i32, error: impl std::fmt::Display) -> String {
+    // The Windows binding wraps GetLastError in a FACILITY_WIN32 HRESULT.
+    let hint = match code as u32 {
+        // Access denied / sharing / lock violation.
+        0x8007_0005 | 0x8007_0020 | 0x8007_0021 =>
+            "\nFully quit all copies of The Argonaut and StashDDL, including in the system tray, then try again. If it still fails, restart Windows and retry before changing permissions on these paths or their parent folder",
+        _ => "",
+    };
+    format!("Windows could not rename \"{}\" to \"{}\": {error}{hint}", from.display(), to.display())
 }
 
 #[cfg(all(test, not(windows)))]
@@ -237,6 +249,19 @@ mod tests {
         let conn = Connection::open_with_flags(dir.join(DB_FILE), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let s: String = conn.query_row("SELECT value FROM settings", [], |r| r.get(0)).unwrap();
         assert_eq!(s, "preserve me");
+    }
+
+    #[test]
+    fn rename_failure_identifies_paths_and_suggests_retry_only_for_lock_or_access() {
+        let from = Path::new("C:/portable/StashDDL-data");
+        let to = Path::new("C:/portable/Argonaut-data");
+        for code in [0x8007_0005_u32, 0x8007_0020, 0x8007_0021, 0x8007_00b7] {
+            let message = rename_failure(from, to, code as i32, "system error");
+            assert!(message.contains("C:/portable/StashDDL-data"));
+            assert!(message.contains("C:/portable/Argonaut-data"));
+            assert!(message.contains("system error"));
+            assert_eq!(message.contains("system tray"), code != 0x8007_00b7);
+        }
     }
 
     #[test]

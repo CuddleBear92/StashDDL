@@ -125,6 +125,8 @@ jobs:
     needs: [version, build]
     if: ${{ !cancelled() && needs.version.outputs.release == 'true' }}
     runs-on: ubuntu-latest
+    outputs:
+      macos_published: ${{ steps.publish.outputs.macos_published }}
     concurrency:
       group: stashddl-release-assets
       queue: max
@@ -220,7 +222,10 @@ jobs:
           ls -la dist
 
       - name: Tag and publish
+        id: publish
         shell: bash
+        env:
+          MAC: ${{ steps.builds.outputs.mac }}
         run: |
           set -euo pipefail
           if gh release view "v${VERSION}" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
@@ -237,6 +242,18 @@ jobs:
             gh release create "v${VERSION}" -R "$GITHUB_REPOSITORY" \
               --title "$TITLE" --notes-file notes.md $KIND --verify-tag \
               dist/*
+          fi
+
+          if [ "$MAC" = "true" ] && compgen -G "dist/*.dmg" > /dev/null; then
+            # Unsigned packages do not need an updater entry. If a signature
+            # is present, keep the repair job unless all Mac entries made it.
+            if ! compgen -G "dist/*.app.tar.gz.sig" > /dev/null ||
+               jq -e --arg version "$VERSION" '
+                 .version == $version and
+                 ([.platforms["darwin-aarch64"], .platforms["darwin-x86_64"], .platforms["darwin-universal"]]
+                  | all((.url // "") != "" and (.signature // "") != ""))' dist/latest.json > /dev/null; then
+              echo "macos_published=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       # The testing channel's feed: the pre-release `testing` holds one
@@ -273,7 +290,9 @@ jobs:
   attach-macos:
     name: Add macOS to release
     needs: [version, release, macos-release]
-    if: ${{ needs.version.outputs.release == 'true' }}
+    # Retries can supply a rebuilt artifact or repair an existing version's
+    # testing manifest, so only suppress the duplicate upload on the first run.
+    if: ${{ needs.version.outputs.release == 'true' && (github.run_attempt != '1' || needs.release.outputs.macos_published != 'true') }}
     runs-on: ubuntu-latest
     concurrency:
       group: stashddl-release-assets

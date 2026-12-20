@@ -770,11 +770,7 @@ mod tests {
         p
     }
 
-    #[test]
-    fn rearranges_files_folders_and_the_library() {
-        let workspace = tempfile::tempdir().unwrap();
-        let tmp = workspace.path();
-        let app = tauri::test::mock_app();
+    fn test_core(tmp: &Path, app: &tauri::App<crate::core::Rt>) -> (Core, Settings) {
         let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
         let old_s = Settings {
@@ -782,13 +778,93 @@ mod tests {
             creator_template: "{site}/{service}/{creator}".into(),
             ..Default::default()
         };
-        let core = Arc::new(Core::new(
+        let core = Core::new(
             app.handle().clone(),
             db,
             http,
             old_s.clone(),
             crate::storage::Dirs::for_test(tmp),
-        ));
+        );
+        (core, old_s)
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn move_file_only_discards_verified_duplicates_or_own_sidecars() {
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
+        let app = tauri::test::mock_app();
+        let (core, _) = test_core(tmp, &app);
+        let source = tmp.join("source");
+        let target = tmp.join("target");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&target).unwrap();
+
+        for (label, name, contents, unreadable, remove) in [
+            ("identical", "asset.bin", b"same".as_slice(), [false, false], true),
+            ("different bytes", "asset.bin", b"diff", [false, false], false),
+            ("different size", "asset.bin", b"longer", [false, false], false),
+            ("cannot read source", "asset.bin", b"same", [true, false], false),
+            ("cannot read destination", "asset.bin", b"same", [false, true], false),
+            ("cannot read either", "asset.bin", b"same", [true, true], false),
+            ("generated sidecar", "post.json", b"diff", [false, false], true),
+        ] {
+            let from = source.join(name);
+            let to = target.join(name);
+            std::fs::write(&from, b"same").unwrap();
+            std::fs::write(&to, contents).unwrap();
+            let locked: Vec<_> = [&from, &to].into_iter().zip(unreadable)
+                .filter_map(|(path, lock)| lock.then_some(path)).collect();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                for path in &locked {
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).unwrap();
+                }
+            }
+            #[cfg(windows)]
+            let handles: Vec<_> = {
+                use std::os::windows::fs::OpenOptionsExt;
+                locked.iter().map(|path| std::fs::OpenOptions::new().read(true).share_mode(0)
+                    .open(path).unwrap()).collect()
+            };
+
+            // Exercise content-read errors, not the early "missing source" path.
+            assert_eq!(std::fs::metadata(&from).unwrap().len(), 4, "{label}");
+            assert_eq!(std::fs::metadata(&to).unwrap().len(), contents.len() as u64, "{label}");
+            for (path, lock) in [&from, &to].into_iter().zip(unreadable) {
+                assert_eq!(std::fs::File::open(path).is_err(), lock, "{label}");
+            }
+            let mut progress = MoveProgress::default();
+            let result = move_file(&core, &from, &to, &mut progress);
+            #[cfg(windows)]
+            drop(handles);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                for path in locked.into_iter().filter(|path| path.exists()) {
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+                }
+            }
+            result.unwrap();
+            assert_eq!(std::fs::read(&to).unwrap(), contents, "{label}");
+            assert_eq!(progress.files, u64::from(remove), "{label}");
+            if remove {
+                assert!(!from.exists(), "{label}");
+                assert!(progress.conflicts.is_empty(), "{label}");
+            } else {
+                assert_eq!(std::fs::read(&from).unwrap(), b"same", "{label}");
+                assert_eq!(progress.conflicts, [from.to_string_lossy().into_owned()], "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn rearranges_files_folders_and_the_library() {
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
+        let app = tauri::test::mock_app();
+        let (core, old_s) = test_core(tmp, &app);
 
         let a = post("1", 1_767_744_000, &["a.png", "b.png"]);
         let pp = paths::post_paths(&old_s, &a, "Artist");

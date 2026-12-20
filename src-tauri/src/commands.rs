@@ -2292,6 +2292,16 @@ pub async fn booru_cached_gap_ranges(core: S<'_>, booru: String, after_id: Optio
 }
 
 #[tauri::command]
+pub async fn export_booru_gaps(
+    core: S<'_>, booru: String, urls: bool, expected_count: String, path: Option<String>,
+) -> Result<Option<String>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::booru_gap_browser::export(&core.db, &booru, urls, &expected_count, path.as_deref().map(std::path::Path::new))
+    }).await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn queue_booru_gap_check(core: S<'_>, booru: String, low_id: i64, high_id: i64) -> Result<()> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || core.queue_booru_gap_check(&booru, low_id, high_id))

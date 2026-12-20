@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, externalHost, isArchiveName, type ExtractedDetails, type FileDetails, type LocalFile, type MediaFile, type MediaKind, type SiteId } from "../lib/api";
+import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, type ExtractedDetails, type FileDetails, type LocalFile, type MediaFile, type MediaKind, type SiteId } from "../lib/api";
 import { formatBytes, formatDateTime, formatDuration } from "../lib/media";
 import { notify } from "./Toasts";
 
@@ -275,6 +275,20 @@ export function FileDetailRows({ f, d: cached, loading }: { f: DetailsFile; d?: 
   return <DetailRowList rows={rows} loading={loading} />;
 }
 
+/** Mount skipped previews only while the native disclosure is open. */
+export function SkippedFileGroup({ files, children }: { files: readonly DetailsFile[]; children: () => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  if (!files.length) return null;
+  const blacklisted = files.filter((f) => f.skipReason === BLOCKED_FILE || f.skipReason === BLOCKED_POST).length;
+  const skipped = files.length - blacklisted;
+  const summary = skipped && blacklisted ? `${skipped} skipped · ${blacklisted} blacklisted`
+    : `${files.length} file${files.length === 1 ? "" : "s"} ${blacklisted ? "blacklisted" : "skipped"}`;
+  return <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <summary className="muted small skipped-head">{summary}</summary>
+    {open && children()}
+  </details>;
+}
+
 /** Every file of a post with its details, in the post's order. */
 export function PostFileDetails({
   post,
@@ -290,18 +304,22 @@ export function PostFileDetails({
   videoPreviewKey?: (f: DetailsFile, i: number) => string | undefined;
 }) {
   const q = useFileDetails(post);
+  const fileRow = (f: DetailsFile, i: number) => (
+    <div key={f.file.url} className="fd-file">
+      <button className="fd-thumb" data-post-video={videoPreviewKey?.(f, i)} onClick={() => onOpen?.(i)} title="Open in the viewer">
+        {thumb(f, i)}
+        <span className="fd-index">{i + 1}</span>
+      </button>
+      <FileDetailRows f={f} d={detailsFor(q.data, f)} loading={q.isLoading} />
+    </div>
+  );
   return (
     <div className="card fd-post">
       {q.isError && <div className="err small">{String(q.error)}</div>}
-      {files.map((f, i) => (
-        <div key={f.file.url} className="fd-file">
-          <button className="fd-thumb" data-post-video={videoPreviewKey?.(f, i)} onClick={() => onOpen?.(i)} title="Open in the viewer">
-            {thumb(f, i)}
-            <span className="fd-index">{i + 1}</span>
-          </button>
-          <FileDetailRows f={f} d={detailsFor(q.data, f)} loading={q.isLoading} />
-        </div>
-      ))}
+      {files.map((f, i) => !f.skipReason && fileRow(f, i))}
+      <SkippedFileGroup key={JSON.stringify(post)} files={files.filter((f) => f.skipReason)}>
+        {() => files.map((f, i) => !!f.skipReason && fileRow(f, i))}
+      </SkippedFileGroup>
     </div>
   );
 }

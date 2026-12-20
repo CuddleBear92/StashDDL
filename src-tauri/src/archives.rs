@@ -89,13 +89,14 @@ pub struct ExtractedDetails {
 pub fn extracted_details(core: &Core, archive_id: i64, rel: &str) -> Result<ExtractedDetails> {
     let (path, resolved) = crate::media::extracted_file_paths(core, archive_id, rel)
         .ok_or(crate::error::Error::NotFound)?;
-    let size = std::fs::metadata(&resolved)?.len();
+    let meta = std::fs::metadata(&resolved)?;
+    let size = meta.len();
     let media = crate::fileinfo::media_info(&resolved).unwrap_or_default();
     let path = path.to_string_lossy().into_owned();
     let conn = core.db.conn()?;
     let sha256: Option<String> = conn.query_row(
-        "SELECT sha256 FROM archive_files WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3",
-        params![archive_id, rel, size as i64], |r| r.get(0),
+        "SELECT sha256 FROM archive_files WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3 AND mtime_ns = ?4",
+        params![archive_id, rel, size as i64, member_mtime(&meta)], |r| r.get(0),
     ).optional()?;
     let (md5, matching_files) = if let Some(sha) = sha256.as_deref() {
         let (md5, count): (Option<String>, i64) = conn.query_row(
@@ -877,6 +878,17 @@ mod tests {
             (4, "Pack.zip", "p3")
         );
         assert!(tmp.join("p2/b.png").exists(), "nothing is deleted");
+
+        // A same-length external edit must not keep the old cached matches.
+        let changed_path = pack.join("sub/b.png");
+        let before = std::fs::metadata(&changed_path).unwrap().modified().unwrap();
+        std::fs::write(&changed_path, b"not PNG").unwrap();
+        std::fs::File::options().write(true).open(&changed_path).unwrap().set_times(
+            std::fs::FileTimes::new().set_modified(before - std::time::Duration::from_secs(60)),
+        ).unwrap();
+        let changed = super::extracted_details(&core, 4, "sub/b.png").unwrap();
+        assert_eq!(changed.size, member.size);
+        assert_eq!((changed.sha256, changed.md5, changed.matching_files), (None, None, None));
     }
 
     #[test]

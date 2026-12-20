@@ -2,20 +2,14 @@
 //! Run with `cargo test -- --ignored --nocapture`.
 
 mod api {
-    use crate::db::Db;
-    use crate::http::Http;
+    use super::api_http;
     use crate::sites::{kemono, onlyhaven, CreatorQuery, PostQuery, SiteId};
-
-    fn http() -> Http {
-        let path = std::env::temp_dir().join(format!("stashddl-test-{}.db", std::process::id()));
-        Http::new(Db::open(&path).unwrap()).unwrap()
-    }
 
     /// One page of cum.st's "recently updated" creators with content.
     #[tokio::test]
     #[ignore]
     async fn cumst_updated_creators_page() {
-        let http = http();
+        let (_workspace, http) = api_http();
         let (items, total) = onlyhaven::updated_creators(&http, SiteId::Cumst, 0).await.unwrap();
         println!("total {total:?}, first {:?}", items.first().map(|c| (&c.name, c.updated)));
         assert_eq!(items.len(), 50);
@@ -28,7 +22,7 @@ mod api {
     #[tokio::test]
     #[ignore]
     async fn gofile_links() {
-        let http = http();
+        let (_workspace, http) = api_http();
         let token = std::env::var("STASHDDL_TEST_GOFILE_TOKEN").expect("provide a Premium API token");
         let link = std::env::var("STASHDDL_TEST_GOFILE_LINK").expect("provide a safe test-file link");
         crate::external::gofile_login(&http, &token).await.unwrap();
@@ -45,7 +39,7 @@ mod api {
     #[tokio::test]
     #[ignore]
     async fn catboxcloud_pack() {
-        let http = http();
+        let (_workspace, http) = api_http();
         let link = std::env::var("STASHDDL_TEST_CATBOX_LINK").expect("set STASHDDL_TEST_CATBOX_LINK");
         let password = std::env::var("STASHDDL_TEST_CATBOX_PASSWORD")
             .expect("set STASHDDL_TEST_CATBOX_PASSWORD");
@@ -67,7 +61,7 @@ mod api {
     #[tokio::test]
     #[ignore]
     async fn kemono_family() {
-        let http = http();
+        let (_workspace, http) = api_http();
         for site in [SiteId::Kemono, SiteId::Coomer] {
             let feed = kemono::posts(&http, site, &PostQuery::default())
                 .await
@@ -123,7 +117,7 @@ mod api {
     #[tokio::test]
     #[ignore]
     async fn onlyhaven() {
-        let http = http();
+        let (_workspace, http) = api_http();
         let site = SiteId::Cumst;
         let cs = onlyhaven::search_creators(
             &http,
@@ -337,8 +331,8 @@ mod e2e {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn e2e_kemono_index_search() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-e2e-idx-{}", std::process::id()));
-        std::fs::create_dir_all(&tmp).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("test.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -347,7 +341,7 @@ mod e2e {
             db,
             http,
             Settings::default(),
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
         for site in [SiteId::Kemono, SiteId::Coomer] {
             let t = Instant::now();
@@ -377,7 +371,6 @@ mod e2e {
         let t = Instant::now();
         let n = core.refresh_index(SiteId::Kemono).await.unwrap();
         println!("re-index (upsert) of {n} in {:?}", t.elapsed());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 
@@ -491,8 +484,8 @@ mod blacklist_paging {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn blacklist_does_not_duplicate_across_pages() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-blp-{}", std::process::id()));
-        std::fs::create_dir_all(&tmp).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -501,7 +494,7 @@ mod blacklist_paging {
             db,
             http,
             Settings::default(),
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
         let site = SiteId::Cumst;
         let q = |offset| CreatorQuery {
@@ -547,7 +540,6 @@ mod blacklist_paging {
             .filter(|c| ids.contains(&(&c.service, &c.id)))
             .count();
         println!("with the old offset, page 2 would repeat {old_dups} creator(s)");
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 
@@ -714,8 +706,8 @@ mod health_check {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn check_all_sites() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-health-{}", std::process::id()));
-        std::fs::create_dir_all(&tmp).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -724,7 +716,7 @@ mod health_check {
             db,
             http,
             Settings::default(),
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
         let checks = futures_util::future::join_all(
             SiteId::ALL
@@ -744,7 +736,6 @@ mod health_check {
                 );
             }
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 
@@ -949,8 +940,8 @@ mod link_resolution {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn resolves_source_links() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-links-{}", std::process::id()));
-        std::fs::create_dir_all(&tmp).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -959,7 +950,7 @@ mod link_resolution {
             db,
             http,
             Settings::default(),
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
 
         // The example: a Pawchive post linking to the creator's own Patreon post.
@@ -1048,7 +1039,6 @@ mod link_resolution {
             }
         }
         println!("cum.st resolved links checked: {checked}");
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 
@@ -1123,8 +1113,8 @@ mod crosssite {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn finds_the_same_creator_across_sites() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-cross-{}", std::process::id()));
-        std::fs::create_dir_all(&tmp).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -1133,7 +1123,7 @@ mod crosssite {
             db,
             http,
             Settings::default(),
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
         use SiteId::*;
         let cases: &[(SiteId, &str, &str, SiteId, Option<&str>)] = &[
@@ -1179,7 +1169,6 @@ mod crosssite {
             .await
             .unwrap();
         assert_eq!(back.unwrap().id, "144649089");
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// A file whose server is down comes from the same post on another site
@@ -1276,9 +1265,8 @@ mod crosssite {
     #[ignore]
     async fn links_my_creators() {
         use r2d2_sqlite::rusqlite::params;
-        let tmp = std::env::temp_dir().join(format!("stashddl-linkmine-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -1287,7 +1275,7 @@ mod crosssite {
             db.clone(),
             http,
             Settings::default(),
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
         let conn = db.conn().unwrap();
         // Followed on Pawchive; downloaded from on cum.st.
@@ -1327,7 +1315,6 @@ mod crosssite {
         assert!(has("pawchive", "kemono", "84167799"));
         assert!(has("pawchive", "cumst", "9728757"));
         assert!(has("cumst", "coomer", "belledelphine"));
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// Every site lists a creator's tags and filters their posts by one.
@@ -1335,9 +1322,8 @@ mod crosssite {
     #[ignore]
     async fn tags_on_every_site() {
         use crate::sites::PostQuery;
-        let tmp = std::env::temp_dir().join(format!("stashddl-tags-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -1346,7 +1332,7 @@ mod crosssite {
             db,
             http,
             Settings::default(),
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         ));
         use SiteId::*;
         for (site, service, id) in [
@@ -1407,7 +1393,6 @@ mod crosssite {
                 "{site:?}"
             );
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 
@@ -1576,9 +1561,8 @@ mod creator_sync {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn second_read_uses_the_stored_list() {
-        let tmp = std::env::temp_dir().join(format!("stashddl-cs-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tmp = workspace.path();
         let app = tauri::test::mock_app();
         let db = Db::open(&tmp.join("t.db")).unwrap();
         let http = Arc::new(Http::new(db.clone()).unwrap());
@@ -1587,7 +1571,7 @@ mod creator_sync {
             db,
             http,
             Settings::default(),
-            crate::storage::Dirs::for_test(&tmp),
+            crate::storage::Dirs::for_test(tmp),
         );
         let (site, svc, cid) = (SiteId::Pawchive, "patreon", "84167799");
         let t = Instant::now();
@@ -1616,7 +1600,6 @@ mod creator_sync {
             .unwrap();
         assert_eq!(page.total, Some(first.len() as i64));
         assert_eq!(page.items.len(), 100.min(first.len()));
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 
@@ -1678,7 +1661,7 @@ mod boorus {
     #[tokio::test]
     #[ignore]
     async fn booru_md5_lookups() {
-        let http = super::api_http();
+        let (_workspace, http) = super::api_http();
         for (b, md5) in [
             (Booru::parse("danbooru").unwrap(), "c259c173a95ae3d28b280907810150be"),
             (Booru::parse("safebooruorg").unwrap(), "7e1c6fb33146e04492cb41f398bd48e6"),
@@ -1704,7 +1687,7 @@ mod boorus {
     #[tokio::test]
     #[ignore]
     async fn booru_creator_search() {
-        let http = super::api_http();
+        let (_workspace, http) = super::api_http();
         let acct = BooruAccount::default();
         // (Danbooru hides a banned artist's files without an account.)
         for (key, artist) in [("danbooru", "ixy"), ("safebooruorg", "sakimichan"), ("e621", "sakimichan"), ("yandere", "sakimichan"), ("konachan", "sakimichan")] {
@@ -1727,7 +1710,7 @@ mod boorus {
     #[tokio::test]
     #[ignore]
     async fn booru_search_uncounted() {
-        let http = super::api_http();
+        let (_workspace, http) = super::api_http();
         let acct = BooruAccount::default();
         for (key, search) in [("rule34hentai", "Ivy_Valentine"), ("tbib", "fox_ears"), ("xbooru", "blonde_hair"), ("sakugabooru", "effects")] {
             let b = Booru::parse(key).unwrap();
@@ -1757,7 +1740,7 @@ mod boorus {
     #[tokio::test]
     #[ignore]
     async fn booru_page_counts() {
-        let http = super::api_http();
+        let (_workspace, http) = super::api_http();
         let acct = BooruAccount::default();
         for (k, q) in [("rule34hentai", "dross"), ("rule34us", "dross")] {
             let b = Booru::parse(k).unwrap();
@@ -1771,7 +1754,7 @@ mod boorus {
     #[tokio::test]
     #[ignore]
     async fn booru_tag_lookup() {
-        let http = super::api_http();
+        let (_workspace, http) = super::api_http();
         let acct = BooruAccount::default();
         for key in ["danbooru", "gelbooru", "e621", "yandere"] {
             let Some(b) = Booru::parse(key) else { continue };
@@ -1784,7 +1767,7 @@ mod boorus {
     #[tokio::test]
     #[ignore]
     async fn booru_sankaku() {
-        let http = super::api_http();
+        let (_workspace, http) = super::api_http();
         let acct = BooruAccount::default();
         let chan = Booru::parse("sankaku").unwrap();
         let p = lookup_md5(&http, chan, &acct, "52b6ea098c38bdd2a9fa5e0ddfb02abb").await.unwrap().expect("post");
@@ -1811,7 +1794,7 @@ mod boorus {
     #[tokio::test]
     #[ignore]
     async fn booru_rule34_us_xyz() {
-        let http = super::api_http();
+        let (_workspace, http) = super::api_http();
         let acct = BooruAccount::default();
         let us = Booru::parse("rule34us").unwrap();
         let md5 = "40647d2e5403ee4837c5eb271f950cb0";
@@ -1849,7 +1832,22 @@ mod boorus {
     }
 }
 
-fn api_http() -> crate::http::Http {
-    let path = std::env::temp_dir().join(format!("stashddl-btest-{}.db", std::process::id()));
-    crate::http::Http::new(crate::db::Db::open(&path).unwrap()).unwrap()
+fn api_http() -> (tempfile::TempDir, crate::http::Http) {
+    let workspace = tempfile::tempdir().unwrap();
+    let db = crate::db::Db::open(&workspace.path().join("test.db")).unwrap();
+    (workspace, crate::http::Http::new(db).unwrap())
+}
+
+#[test]
+fn api_workspaces_are_isolated_and_cleaned_up() {
+    let path = {
+        let (workspace, http) = api_http();
+        let (other, other_http) = api_http();
+        assert_ne!(workspace.path(), other.path());
+        http.store("workspace-test", "only in the first workspace");
+        assert_eq!(http.stored("workspace-test").as_deref(), Some("only in the first workspace"));
+        assert!(other_http.stored("workspace-test").is_none());
+        workspace.path().to_path_buf()
+    };
+    assert!(!path.exists());
 }

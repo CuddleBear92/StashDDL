@@ -1,6 +1,6 @@
 //! Inspect holes in the local cache only. Absence is not evidence of a
 //! downloadable, hidden, deleted, or even allocated post.
-use std::sync::Mutex;
+use std::{io::{BufWriter, Write}, path::Path, sync::Mutex};
 
 use r2d2_sqlite::rusqlite::Connection;
 use serde::Serialize;
@@ -9,6 +9,8 @@ use crate::boorus::{Booru, Family};
 use crate::error::{Error, Result};
 
 const PAGE_SIZE: usize = 100;
+const CLIPBOARD_LIMIT: u64 = 2 * 1024 * 1024;
+const FILE_LIMIT: u64 = 512 * 1024 * 1024;
 // Serialize expensive scans without making a second request wait in a worker.
 // One scan takes O(posts) memory (8 bytes per numeric ID before allocator slack).
 static SCAN: Mutex<()> = Mutex::new(());
@@ -38,6 +40,7 @@ pub struct GapRange {
 pub struct GapPage {
     ranges: Vec<GapRange>,
     next_after_id: Option<String>,
+    missing_count: String,
 }
 
 fn positive_id(value: &str) -> Option<u64> {
@@ -52,8 +55,8 @@ fn positive_id(value: &str) -> Option<u64> {
     value.parse().ok()
 }
 
-fn scan_page(conn: &Connection, key: &str, after: Option<u64>) -> Result<GapPage> {
-    let ids = {
+fn sorted_ids(conn: &Connection, key: &str, after: Option<u64>) -> Result<Vec<u64>> {
+    let mut ids = {
         // This projection and site equality are covered by the existing
         // (booru, post_id) primary-key index. Do not read post payloads.
         let mut query = conn.prepare("SELECT post_id FROM booru_posts WHERE booru = ?1")?;
@@ -71,42 +74,58 @@ fn scan_page(conn: &Connection, key: &str, after: Option<u64>) -> Result<GapPage
         }
         ids
     };
-    Ok(group_page(ids, PAGE_SIZE))
+    ids.sort_unstable();
+    Ok(ids)
 }
 
-fn group_page(mut ids: Vec<u64>, limit: usize) -> GapPage {
-    ids.sort_unstable();
+fn scan_page(conn: &Connection, key: &str, after: Option<u64>) -> Result<GapPage> {
+    Ok(page_from_sorted(&sorted_ids(conn, key, after)?, PAGE_SIZE))
+}
+
+fn missing_ranges(ids: &[u64]) -> impl Iterator<Item = (u64, u64)> + '_ {
+    ids.windows(2).filter_map(|pair| {
+        let (a, b) = (pair[0], pair[1]);
+        (b - a > 1).then(|| (a + 1, b - 1))
+    })
+}
+
+fn missing_count(ids: &[u64]) -> u64 {
+    missing_ranges(ids).map(|(low, high)| high - low + 1).sum()
+}
+
+fn page_from_sorted(ids: &[u64], limit: usize) -> GapPage {
     let mut page = GapPage {
         ranges: Vec::new(),
         next_after_id: None,
+        missing_count: missing_count(ids).to_string(),
     };
     let mut last_upper = None;
-    for pair in ids.windows(2) {
-        let (prev, next) = (pair[0], pair[1]);
-        if next - prev <= 1 {
-            continue;
-        }
+    for (low, high) in missing_ranges(ids) {
         if page.ranges.len() == limit {
             page.next_after_id = last_upper.map(|id: u64| id.to_string());
             break;
         }
         page.ranges.push(GapRange {
-            start_id: (prev + 1).to_string(),
-            end_id: (next - 1).to_string(),
+            start_id: low.to_string(),
+            end_id: high.to_string(),
         });
         // The next scan starts at this known post, retaining a real left
         // boundary. Never infer a gap at a fabricated or now-deleted cursor.
-        last_upper = Some(next);
+        last_upper = Some(high + 1);
     }
     page
 }
 
-pub fn page(conn: &Connection, booru: &str, after_id: Option<&str>) -> Result<GapPage> {
-    let b = Booru::all()
+fn board(booru: &str) -> Result<Booru> {
+    Booru::all()
         .iter()
         .copied()
         .find(|&b| b.key() == booru && supported(b))
-        .ok_or_else(|| Error::other("this booru does not have a numeric cache-gap view"))?;
+        .ok_or_else(|| Error::other("this booru does not have a numeric cache-gap view"))
+}
+
+pub fn page(conn: &Connection, booru: &str, after_id: Option<&str>) -> Result<GapPage> {
+    let b = board(booru)?;
     let after = after_id
         .map(|id| positive_id(id).ok_or_else(|| Error::other("invalid cache-gap cursor")))
         .transpose()?;
@@ -116,9 +135,110 @@ pub fn page(conn: &Connection, booru: &str, after_id: Option<&str>) -> Result<Ga
     scan_page(conn, b.key(), after)
 }
 
+fn write_gaps(
+    out: &mut impl Write, ids: &[u64], urls: bool, post_url: impl Fn(&str) -> String,
+) -> std::io::Result<()> {
+    if !urls { out.write_all(b"[")?; }
+    let mut first = true;
+    for (low, high) in missing_ranges(ids) {
+        for id in low..=high {
+            if urls {
+                writeln!(out, "{}", post_url(&id.to_string()))?;
+            } else {
+                if !first { out.write_all(b",")?; }
+                write!(out, "{id}")?;
+                first = false;
+            }
+        }
+    }
+    if !urls { out.write_all(b"]")?; }
+    Ok(())
+}
+
+pub fn export(
+    db: &crate::db::Db, booru: &str, urls: bool, expected_count: &str, path: Option<&Path>,
+) -> Result<Option<String>> {
+    let b = board(booru)?;
+    let _guard = SCAN.try_lock().map_err(|_| Error::other("a cache-gap scan is already running"))?;
+    let ids = {
+        let conn = db.conn()?;
+        sorted_ids(&conn, b.key(), None)?
+    };
+    let count = missing_count(&ids);
+    if count.to_string() != expected_count {
+        return Err(Error::other("the gap count changed; refresh gaps before exporting"));
+    }
+    // Bound output before writing. A bogus provider ID must not lead to a
+    // massive allocation or fill a drive. One line/token per ID.
+    let bytes_per_id = if urls { b.post_url("18446744073709551615").len() as u64 + 1 } else { 21 };
+    let estimate = count.saturating_mul(bytes_per_id).saturating_add(2);
+    if let Some(path) = path {
+        if estimate > FILE_LIMIT {
+            return Err(Error::other("the estimated export exceeds the 512 MiB file limit"));
+        }
+        let dir = path.parent().filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| Error::other("choose a destination folder"))?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        {
+            let mut out = BufWriter::new(tmp.as_file_mut());
+            write_gaps(&mut out, &ids, urls, |id| b.post_url(id))?;
+            out.flush()?;
+        }
+        tmp.persist_noclobber(path)
+            .map_err(|e| Error::other(format!("could not save export: {}; choose a new file name", e.error)))?;
+        Ok(None)
+    } else {
+        if estimate > CLIPBOARD_LIMIT {
+            return Err(Error::other("too many gaps to copy to the clipboard; use Save as .txt"));
+        }
+        let mut out = Vec::new();
+        write_gaps(&mut out, &ids, urls, |id| b.post_url(id))?;
+        String::from_utf8(out).map(Some).map_err(|e| Error::other(e.to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_keeps_exact_digits_and_is_not_limited_to_the_first_page() {
+        let mut out = Vec::new();
+        let ids: Vec<_> = (0..=110).map(|i| 9_007_199_254_740_992 + i * 2).collect();
+        assert_eq!(page_from_sorted(&ids, PAGE_SIZE).ranges.len(), 100);
+        assert_eq!(missing_count(&ids), 110);
+        write_gaps(&mut out, &ids, false, |_| unreachable!()).unwrap();
+        let json = String::from_utf8(out).unwrap();
+        assert!(json.starts_with("[9007199254740993,9007199254740995,"));
+        assert!(json.ends_with(",9007199254741211]"));
+        assert_eq!(json.split(',').count(), 110);
+        for pattern in ["https://a.example/posts/", "https://b.example/post?id="] {
+            let mut out = Vec::new();
+            write_gaps(&mut out, &[4, 6, 8], true, |id| format!("{pattern}{id}")).unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), format!("{pattern}5\n{pattern}7\n"));
+        }
+        let mut out = Vec::new();
+        write_gaps(&mut out, &[1], false, |_| unreachable!()).unwrap();
+        assert_eq!(out, b"[]");
+    }
+
+    #[test]
+    fn export_checks_snapshot_count_and_does_not_overwrite_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("fixture.db")).unwrap();
+        db.conn().unwrap().execute_batch(
+            "INSERT INTO booru_posts(booru, post_id, url, fetched_at) VALUES ('danbooru','4','',0), ('danbooru','8','',0)"
+        ).unwrap();
+        assert_eq!(export(&db, "danbooru", false, "3", None).unwrap().as_deref(), Some("[5,6,7]"));
+        assert!(export(&db, "danbooru", false, "4", None).is_err());
+        let file = dir.path().join("gaps.txt");
+        assert_eq!(export(&db, "danbooru", true, "3", Some(&file)).unwrap(), None);
+        let contents = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(contents.lines().count(), 3);
+        assert!(contents.lines().next().unwrap().ends_with("/posts/5"));
+        assert!(export(&db, "danbooru", false, "3", Some(&file)).is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), contents);
+    }
 
     #[test]
     fn cache_gap_scan_is_site_scoped_exact_and_bounded_by_present_ids() {
@@ -148,7 +268,7 @@ mod tests {
             scan_page(&conn, "high", None).unwrap().ranges,
             [g("9007199254740993", "9007199254740994")]
         );
-        let near_max = group_page(vec![u64::MAX, u64::MAX - 3, u64::MAX - 1], 100);
+        let near_max = page_from_sorted(&[u64::MAX - 3, u64::MAX - 1, u64::MAX], 100);
         assert_eq!(
             near_max.ranges,
             [g("18446744073709551613", "18446744073709551613")]
@@ -157,10 +277,10 @@ mod tests {
 
     #[test]
     fn cursor_is_only_present_when_another_range_exists() {
-        let ids = vec![30, 10, 12, 21, 25, 24];
-        let first = group_page(ids.clone(), 2);
+        let ids = [10, 12, 21, 24, 25, 30];
+        let first = page_from_sorted(&ids, 2);
         assert_eq!(first.next_after_id.as_deref(), Some("21"));
-        let rest = group_page(ids.into_iter().filter(|&id| id >= 21).collect(), 2);
+        let rest = page_from_sorted(&ids[2..], 2);
         assert_eq!(rest.next_after_id, None);
         assert_eq!(rest.ranges.len(), 2);
         assert_eq!(rest.ranges[0].start_id, "22");

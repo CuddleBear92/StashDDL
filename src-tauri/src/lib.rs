@@ -463,6 +463,7 @@ pub fn run() {
             commands::queue_booru_gap_check,
             commands::queue_booru_gap_checks,
             commands::booru_cached_gap_ranges,
+            commands::export_booru_gaps,
             commands::status_snapshot,
             commands::download_history,
             commands::export_booru_cache,

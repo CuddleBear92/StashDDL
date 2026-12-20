@@ -170,13 +170,18 @@ export function DownloadedFiles({ site, setSite }: { site: string; setSite: (s: 
     {files.isError && <p className="error">{String(files.error)}</p>}
     {files.isPending && <p className="muted">Loading saved files…</p>}
     {files.isSuccess && !items.length && !files.hasNextPage && <p className="empty">No saved files for this source.</p>}
+    {files.isFetchNextPageError && <button type="button" className="btn small"
+      onClick={() => void files.fetchNextPage({ cancelRefetch: false })}>Retry loading more</button>}
     <SavedFileGrid key={site} files={items} gallery={{
       hasMore: files.hasNextPage, loadedPages: files.data?.pages.length ?? 0,
       fetchMore: async () => (await files.fetchNextPage({ cancelRefetch: false, throwOnError: true })).data?.pages.length ?? 0,
     }} />
-    <InfiniteSentinel disabled={!files.hasNextPage} version={files.data?.pages.length}
+    <InfiniteSentinel disabled={!files.hasNextPage || files.isFetching || files.isFetchNextPageError}
+      version={files.data?.pages.length} rootSelector=".content"
       onVisible={() => {
-        if (files.hasNextPage && !files.isFetchingNextPage) void files.fetchNextPage({ cancelRefetch: false });
+        if (files.hasNextPage && !files.isFetching && !files.isFetchNextPageError) {
+          void files.fetchNextPage({ cancelRefetch: false });
+        }
       }} />
   </>;
 }

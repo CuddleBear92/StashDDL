@@ -918,9 +918,11 @@ function ViewerDetails({ item: it, index, count, onTagSearch, onTagMenuOpen }: {
     retry: false,
   });
   // The booru tags of this file: by its library file or hashes.
-  const libraryId = it.hashes?.libraryId ?? d?.library?.id ?? item?.file.local?.id ?? null;
-  const md5 = member.data?.md5 ?? it.hashes?.md5 ?? d?.library?.md5 ?? item?.file.sources.map((s) => s.md5).find(Boolean) ?? null;
-  const sha256 = member.data?.sha256 ?? it.hashes?.sha256 ?? d?.library?.sha256 ?? item?.file.sources.map((s) => s.sha256).find(Boolean) ?? null;
+  const libraryId = extracted ? null : it.hashes?.libraryId ?? d?.library?.id ?? item?.file.local?.id ?? null;
+  const md5 = extracted ? member.data?.md5 ?? null
+    : it.hashes?.md5 ?? d?.library?.md5 ?? item?.file.sources.map((s) => s.md5).find(Boolean) ?? null;
+  const sha256 = extracted ? member.data?.sha256 ?? null
+    : it.hashes?.sha256 ?? d?.library?.sha256 ?? item?.file.sources.map((s) => s.sha256).find(Boolean) ?? null;
   return (
     <aside className="viewer-details" onClick={(e) => e.stopPropagation()}>
       <div className="viewer-details-head">
