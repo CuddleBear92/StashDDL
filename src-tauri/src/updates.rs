@@ -6,7 +6,8 @@
 //! * The portable Windows build replaces its own exe: it downloads
 //!   `StashDDL_<v>_x64-portable.exe` from the same release, verifies the
 //!   minisign signature against the public key embedded in the app, renames
-//!   the running exe to `.old`, writes the new one in its place and relaunches.
+//!   the running exe to `.old`, installs the replacement and relaunches.
+//!   A legacy default filename is migrated on a supported upgrade.
 //! * .deb/.rpm installs are owned by the system package manager, so they only
 //!   get a link to the release page.
 
@@ -578,18 +579,70 @@ async fn download_portable(app: &AppHandle<Rt>, core: &Core, version: &str) -> R
     Ok(bytes)
 }
 
+fn portable_update_target(exe: &std::path::Path, version: &str) -> PathBuf {
+    let branded = semver::Version::parse(version)
+        .is_ok_and(|v| v >= semver::Version::new(0, 2, 470));
+    if branded && exe.file_name().and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("stashddl.exe"))
+    {
+        let renamed = exe.with_file_name("TheArgonaut.exe");
+        // Preserve any existing sibling, including a link or a directory.
+        if std::fs::symlink_metadata(&renamed).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return renamed;
+        }
+    }
+    exe.to_owned()
+}
+
+fn replace_portable(
+    exe: &std::path::Path,
+    target: &std::path::Path,
+    bytes: &[u8],
+    launch: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+) -> Result<()> {
+    use std::{fs, io::Write};
+
+    let old = old_exe_path(exe);
+    let _ = fs::remove_file(&old);
+    // Keep the previous exe in the same folder so a failed write or launch
+    // can be rolled back. On a rename it is also a manual rollback copy.
+    fs::rename(exe, &old)?;
+    let mut created = false;
+    let install = (|| {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(target)?;
+        created = true;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        launch(target)
+    })();
+    if let Err(err) = install {
+        if created {
+            let _ = fs::remove_file(target);
+        }
+        let rollback = match fs::symlink_metadata(exe) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::rename(&old, exe),
+            Err(e) => Err(e),
+            Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the original path is occupied")),
+        };
+        if let Err(rollback) = rollback {
+            return Err(Error::other(format!(
+                "portable update failed: {err}; could not restore the previous executable from {}: {rollback}",
+                old.display(),
+            )));
+        }
+        return Err(err.into());
+    }
+    Ok(())
+}
+
 fn swap_portable(app: &AppHandle<Rt>, version: &str, bytes: &[u8]) -> Result<()> {
     let exe = std::env::current_exe()?;
-    let old = old_exe_path(&exe);
-    let _ = std::fs::remove_file(&old);
-    // A running exe can be renamed (not overwritten) on Windows.
-    std::fs::rename(&exe, &old)?;
-    if let Err(e) = std::fs::write(&exe, bytes) {
-        let _ = std::fs::rename(&old, &exe);
-        return Err(e.into());
-    }
-    log::info!("portable update to {version} written, relaunching");
-    std::process::Command::new(&exe).spawn()?;
+    let target = portable_update_target(&exe, version);
+    replace_portable(&exe, &target, bytes, |path| {
+        log::info!("portable update to {version} written, relaunching {}", path.display());
+        std::process::Command::new(path).spawn().map(|_| ())
+    })?;
     app.exit(0);
     Ok(())
 }
@@ -597,6 +650,50 @@ fn swap_portable(app: &AppHandle<Rt>, version: &str, bytes: &[u8]) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_rename_keeps_custom_and_occupied_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("StashDDL.exe");
+        let branded = dir.path().join("TheArgonaut.exe");
+        let custom = dir.path().join("My Media.exe");
+        assert_eq!(portable_update_target(&legacy, "0.2.471"), branded);
+        assert_eq!(portable_update_target(&legacy, "0.2.433"), legacy);
+        assert_eq!(portable_update_target(&custom, "0.2.471"), custom);
+        std::fs::write(&branded, b"existing copy").unwrap();
+        assert_eq!(portable_update_target(&legacy, "0.2.471"), legacy);
+        std::fs::write(&legacy, b"previous build").unwrap();
+        assert!(replace_portable(&legacy, &branded, b"new build", |_| unreachable!()).is_err());
+        assert_eq!(std::fs::read(&branded).unwrap(), b"existing copy");
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"previous build");
+    }
+
+    #[test]
+    fn portable_rename_launches_new_name_and_rolls_back_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("stashddl.exe");
+        let branded = portable_update_target(&legacy, "0.2.471");
+        std::fs::write(&legacy, b"previous build").unwrap();
+        assert!(replace_portable(&legacy, &branded, b"new build", |_| {
+            Err(std::io::Error::other("could not launch"))
+        }).is_err());
+        assert!(!branded.exists());
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"previous build");
+
+        replace_portable(&legacy, &branded, b"new build", |path| {
+            assert_eq!(path, branded);
+            assert_eq!(std::fs::read(path)?, b"new build");
+            Ok(())
+        }).unwrap();
+        assert!(!legacy.exists());
+        assert_eq!(std::fs::read(old_exe_path(&legacy)).unwrap(), b"previous build");
+        assert_eq!(portable_update_target(&branded, "0.2.472"), branded);
+        replace_portable(&branded, &branded, b"next build", |path| {
+            assert_eq!(path, branded);
+            assert_eq!(std::fs::read(path)?, b"next build");
+            Ok(())
+        }).unwrap();
+    }
 
     #[test]
     fn embedded_pubkey_parses() {
