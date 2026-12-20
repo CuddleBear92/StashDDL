@@ -142,6 +142,9 @@ pub struct Settings {
     pub post_videos: bool,
     /// Per-file attachment limit for drag-and-drop, in MiB. Zero is unlimited.
     pub drag_file_limit_mb: u32,
+    /// Least seconds between Gofile API requests; each wait adds up to
+    /// three random seconds.
+    pub gofile_spacing_secs: u32,
     /// The status panel in the sidebar: network speed, background jobs,
     /// downloads, database holds.
     pub status_panel: bool,
@@ -321,6 +324,7 @@ impl Default for Settings {
             card_videos_max: 0,
             post_videos: true,
             drag_file_limit_mb: 0,
+            gofile_spacing_secs: 5,
             status_panel: true,
             status_bits: false,
             status_system: true,

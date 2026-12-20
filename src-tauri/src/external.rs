@@ -8,7 +8,7 @@
 //! decrypted while streaming (AES-128-CTR, so resuming at any byte works).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::LazyLock;
 
 use aes::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
@@ -789,12 +789,32 @@ fn gofile_parts(url: &str) -> Option<(String, Option<String>)> {
     Some((c[1].to_string(), c.get(2).map(|m| m.as_str().to_string())))
 }
 
-/// Gofile's API is called one request at a time, a couple of seconds apart,
+/// Gofile's API is called one request at a time, at least 5 seconds apart
+/// by default (see Settings),
 /// and not at all for a while after it asks to slow down (it blocks
 /// addresses that keep going, for the browser too).
 static GOFILE_GATE: tokio::sync::Mutex<Option<std::time::Instant>> =
     tokio::sync::Mutex::const_new(None);
-const GOFILE_SPACING: std::time::Duration = std::time::Duration::from_millis(2000);
+/// Least seconds between requests (Settings), 5 unless changed.
+static GOFILE_SPACING_SECS: AtomicU64 = AtomicU64::new(5);
+/// Each wait adds up to this much at random, so requests aren't evenly spaced.
+const GOFILE_JITTER_MS: u64 = 3000;
+
+pub fn set_gofile_spacing(secs: u32) {
+    GOFILE_SPACING_SECS.store(u64::from(secs.clamp(1, 600)), Ordering::Relaxed);
+}
+
+/// The wait before the next Gofile request: the set spacing plus 0-3 s.
+fn gofile_spacing() -> std::time::Duration {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default());
+    let jitter = h.finish() % (GOFILE_JITTER_MS + 1);
+    std::time::Duration::from_millis(GOFILE_SPACING_SECS.load(Ordering::Relaxed) * 1000 + jitter)
+}
 /// Until when (unix time) Gofile isn't asked anything; and how long the
 /// last such pause was, doubled each time it asks again.
 static GOFILE_COOLDOWN_UNTIL: AtomicI64 = AtomicI64::new(0);
@@ -812,7 +832,7 @@ async fn gofile_turn() -> Result<tokio::sync::MutexGuard<'static, Option<std::ti
         ));
     }
     if let Some(t) = *g {
-        let left = GOFILE_SPACING.saturating_sub(t.elapsed());
+        let left = gofile_spacing().saturating_sub(t.elapsed());
         if !left.is_zero() {
             tokio::time::sleep(left).await;
         }
@@ -2259,6 +2279,18 @@ fn mega_code(code: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gofile_spacing_is_the_setting_plus_up_to_three_seconds() {
+        super::set_gofile_spacing(5);
+        for _ in 0..50 {
+            let ms = super::gofile_spacing().as_millis();
+            assert!((5000..=8000).contains(&ms), "{ms}");
+        }
+        super::set_gofile_spacing(0);
+        assert!(super::gofile_spacing().as_millis() >= 1000);
+        super::set_gofile_spacing(5);
+    }
+
     #[test]
     fn only_a_removed_mega_file_is_gone() {
         use crate::error::Error;

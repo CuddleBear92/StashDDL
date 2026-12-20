@@ -894,6 +894,8 @@ export interface Settings {
   cardVideosMax: number;
   postVideos: boolean;
   dragFileLimitMb: number;
+  /** Least seconds between Gofile API requests (plus up to 3 random seconds). */
+  gofileSpacingSecs: number;
   /** The sidebar status panel (speed, jobs, downloads, database). */
   statusPanel: boolean;
   /** Speeds in Mb/s instead of MB/s. */

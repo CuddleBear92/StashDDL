@@ -251,6 +251,7 @@ impl Http {
         for site in SiteId::ALL {
             self.min_interval_ms[&site].store(s.limits(site).api_gap_ms, Ordering::Relaxed);
         }
+        crate::external::set_gofile_spacing(s.gofile_spacing_secs);
         let mut bases = self.bases.write();
         bases.clear();
         for site in SiteId::ALL {

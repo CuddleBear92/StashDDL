@@ -555,6 +555,16 @@ export function SettingsPage() {
                 <input type="checkbox" checked={s.downloadExternalLinks} onChange={(e) => set("downloadExternalLinks", e.target.checked)} />
                 Also download files a post links to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, Filen, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub (videos) and Patreon file links
               </label>
+              <label>
+                Gofile request spacing (seconds)
+                <input type="number" min={1} max={600}
+                  value={s.gofileSpacingSecs}
+                  onChange={(e) => set("gofileSpacingSecs", Math.min(600, Math.max(1, Math.floor(+e.target.value || 5))))} />
+              </label>
+              <p className="muted small">
+                Gofile is asked one thing at a time, at least this many seconds apart plus up to 3 random seconds
+                (5 means 5 to 8 seconds). Whenever Gofile asks to slow down, it's left alone for 15 minutes or more.
+              </p>
               <label className="check" title="Only when the file names are the same apart from the resolution (1080p, 4K, 720p, 2160p, UHD...) and the videos are the same length">
                 <input type="checkbox" checked={s.skipLowerResolutions} onChange={(e) => set("skipLowerResolutions", e.target.checked)} />
                 Skip lower resolutions when a post has the same video in a higher one (e.g. 1080p next to 4K)
