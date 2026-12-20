@@ -27,7 +27,8 @@ export function RevealHeader({ children, hideTop = 0, className }: { children: R
     let up = 0;
     let stuck = false;
     const apply = (animate: boolean) => {
-      el.style.transition = animate ? "transform .28s cubic-bezier(.2, .8, .2, 1)" : "none";
+      el.style.transition = animate && !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "transform .28s cubic-bezier(.2, .8, .2, 1)" : "none";
       el.style.transform = offset ? `translateY(${-offset}px)` : "";
     };
     const onScroll = () => {

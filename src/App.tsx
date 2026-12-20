@@ -30,6 +30,7 @@ import { StatusPanel } from "./components/StatusPanel";
 import { VersionBadge } from "./components/VersionBadge";
 import { HydrusLights } from "./components/HydrusLights";
 import { ScrollRestorer } from "./components/ScrollRestorer";
+import { BackToTop } from "./components/BackToTop";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { AllSitesIcon, SiteDot } from "./components/CreatorSites";
 import { usePersistent } from "./lib/usePersistent";
@@ -251,7 +252,7 @@ export function App() {
           <LoginWatcher />
           <MouseKeys />
           <ScrollRestorer />
-          <main className="content" key={dateFormat}>
+          <main className="content" key={dateFormat} tabIndex={-1}>
             <ThumbnailMigrationBanner />
             <PageErrorBoundary>
             <Routes>
@@ -271,6 +272,7 @@ export function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
             </PageErrorBoundary>
+            <BackToTop />
           </main>
           <Toasts resumeNetwork={<ResumeNetworkToastAction />} />
           <Notifier resumeNetwork={<ResumeNetworkToastAction />} />

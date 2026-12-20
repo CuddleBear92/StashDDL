@@ -326,9 +326,8 @@ export function CreatorPage() {
           </button>
         </div>
       )}
-      {/* The banner (180 px, its border, and 60 px behind the avatar) stays
-          out of sight when the header comes back on scrolling up. */}
-      <RevealHeader hideTop={131}>
+      {/* Keep the 180 px banner and its top border above the compact header. */}
+      <RevealHeader hideTop={181}>
       <div
         className="creator-hero"
         onContextMenu={(e) => menu({ site, service, id: creatorId, name: c?.displayName || c?.name || creatorId }, e)}
