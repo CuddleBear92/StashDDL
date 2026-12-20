@@ -45,6 +45,7 @@ pub struct BuildStatus {
     pub error: Option<String>,
 }
 
+#[derive(Default)]
 struct Cache {
     etag: Option<String>,
     runs: Vec<BuildRun>,
@@ -142,10 +143,21 @@ pub fn summarize(runs: &[BuildRun], current: &str) -> BuildStatus {
 
 /// The release builds GitHub knows about, refreshed at most once a minute.
 pub async fn status(http: &Http, current: &str, testing: bool) -> BuildStatus {
+    let endpoint = format!("https://api.github.com/repos/{REPO}/actions/workflows/build.yml/runs");
+    status_at(http, current, testing, &CACHE, crate::db::now(), &endpoint).await
+}
+
+async fn status_at(
+    http: &Http,
+    current: &str,
+    testing: bool,
+    cache: &Mutex<Cache>,
+    now: i64,
+    endpoint: &str,
+) -> BuildStatus {
     let major_minor = current.rsplit_once('.').map(|(a, _)| a).unwrap_or("0.1");
-    let now = crate::db::now();
     let (etag, wait) = {
-        let mut c = CACHE.lock().unwrap();
+        let mut c = cache.lock().unwrap();
         if c.testing != testing {
             // The channel changed: a different list.
             c.testing = testing;
@@ -157,25 +169,25 @@ pub async fn status(http: &Http, current: &str, testing: bool) -> BuildStatus {
     };
     let mut error = None;
     if !wait && !http.network.is_paused() {
-        match fetch(http, etag.as_deref(), testing).await {
+        match fetch(http, etag.as_deref(), testing, endpoint).await {
             Ok(Fetched::Changed { runs, etag, low_quota_reset }) => {
-                let mut c = CACHE.lock().unwrap();
+                let mut c = cache.lock().unwrap();
                 c.runs = parse_runs(&runs, major_minor, testing);
                 c.etag = etag;
                 c.not_before = (now + 55).max(low_quota_reset.unwrap_or_default());
             }
-            Ok(Fetched::Same) => CACHE.lock().unwrap().not_before = now + 55,
+            Ok(Fetched::Same) => cache.lock().unwrap().not_before = now + 55,
             Ok(Fetched::Limited(until)) => {
-                CACHE.lock().unwrap().not_before = until;
+                cache.lock().unwrap().not_before = until;
                 error = Some("GitHub's limit for anonymous requests was reached".to_string());
             }
             Err(e) => {
-                CACHE.lock().unwrap().not_before = now + 120;
+                cache.lock().unwrap().not_before = now + 120;
                 error = Some(e.to_string());
             }
         }
     }
-    let runs = CACHE.lock().unwrap().runs.clone();
+    let runs = cache.lock().unwrap().runs.clone();
     BuildStatus {
         error,
         ..summarize(&runs, current)
@@ -193,13 +205,11 @@ enum Fetched {
     Limited(i64),
 }
 
-async fn fetch(http: &Http, etag: Option<&str>, testing: bool) -> Result<Fetched> {
+async fn fetch(http: &Http, etag: Option<&str>, testing: bool, endpoint: &str) -> Result<Fetched> {
     let filter = if testing { "event=push&per_page=20" } else { "branch=main&per_page=12" };
     let mut req = http
         .client()
-        .get(format!(
-            "https://api.github.com/repos/{REPO}/actions/workflows/build.yml/runs?{filter}"
-        ))
+        .get(format!("{endpoint}?{filter}"))
         .header("User-Agent", "StashDDL")
         .header("Accept", "application/vnd.github+json");
     if let Some(e) = etag {
@@ -276,5 +286,112 @@ mod tests {
         );
         assert_eq!(s.typical_secs, Some(700));
         assert!(summarize(&runs, "0.1.46").building.is_empty());
+    }
+
+    // Use the real HTTP decoder and polling path, without spending GitHub quota.
+    async fn poll(
+        http: &Http,
+        cache: &Mutex<Cache>,
+        now: i64,
+        testing: bool,
+        reply: &str,
+        etag: Option<&str>,
+    ) -> BuildStatus {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/runs", listener.local_addr().unwrap());
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = String::new();
+            let mut reader = tokio::io::BufReader::new(&mut stream);
+            let mut line = String::new();
+            loop {
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                request.push_str(&line);
+                line.clear();
+            }
+            let filter = if testing { "event=push&per_page=20" } else { "branch=main&per_page=12" };
+            assert!(request.starts_with(&format!("GET /runs?{filter} ")));
+            let request = request.to_ascii_lowercase();
+            assert_eq!(
+                request.lines().find_map(|l| l.strip_prefix("if-none-match: ")),
+                etag,
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        };
+        let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(server, status_at(http, "0.2.1", testing, cache, now, &endpoint))
+        }).await.expect("local GitHub polling fixture timed out");
+        result
+    }
+
+    fn github_reply(status: &str, headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+        )
+    }
+
+    #[tokio::test]
+    async fn github_poll_respects_quota_etag_pause_and_channel() {
+        const NOW: i64 = 1_000;
+        const RESET: i64 = 2_000;
+        const NO_SERVER: &str = "http://127.0.0.1:0/runs";
+        let dir = tempfile::tempdir().unwrap();
+        let http = Http::new(crate::db::Db::open(&dir.path().join("test.db")).unwrap()).unwrap();
+        let cache = Mutex::new(Cache::default());
+        let body = r#"{"workflow_runs":[{"event":"push","head_branch":"main","run_number":2,"status":"in_progress"}]}"#;
+        let ordinary = github_reply("200 OK", "ETag: \"first\"\r\nx-ratelimit-remaining: 20\r\nx-ratelimit-reset: 2000\r\n", body);
+        let result = poll(&http, &cache, NOW, false, &ordinary, None).await;
+        assert_eq!(result.building[0].number, 2);
+        assert_eq!(cache.lock().unwrap().not_before, NOW + 55);
+
+        let unchanged = github_reply("304 Not Modified", "", "");
+        let result = poll(&http, &cache, NOW + 55, false, &unchanged, Some("\"first\"")).await;
+        assert_eq!(result.building[0].number, 2);
+        assert_eq!(cache.lock().unwrap().not_before, NOW + 110);
+
+        let low = github_reply("200 OK", "ETag: \"near\"\r\nx-ratelimit-remaining: 4\r\nx-ratelimit-reset: 2000\r\n", body);
+        poll(&http, &cache, NOW + 110, false, &low, Some("\"first\"")).await;
+        assert_eq!(cache.lock().unwrap().not_before, RESET);
+        let result = status_at(&http, "0.2.1", false, &cache, RESET - 1, NO_SERVER).await;
+        assert_eq!(result.building[0].number, 2);
+        assert!(result.error.is_none());
+
+        let missing = github_reply("200 OK", "x-ratelimit-remaining: 4\r\n", body);
+        let result = poll(&http, &cache, RESET - 1, true, &missing, None).await;
+        assert_eq!(result.building[0].number, 2);
+        assert_eq!(cache.lock().unwrap().not_before, RESET + 54);
+
+        http.network.set_paused(true);
+        let result = status_at(&http, "0.2.1", true, &cache, RESET + 54, NO_SERVER).await;
+        assert!(result.error.is_none());
+        assert_eq!(cache.lock().unwrap().not_before, RESET + 54);
+    }
+
+    #[tokio::test]
+    async fn github_throttling_uses_reset_or_ten_minute_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let http = Http::new(crate::db::Db::open(&dir.path().join("test.db")).unwrap()).unwrap();
+        for status in ["403 Forbidden", "429 Too Many Requests"] {
+            let cache = Mutex::new(Cache::default());
+            let now = crate::db::now();
+            let reset = now + 300;
+            let reply = github_reply(status, &format!("x-ratelimit-reset: {reset}\r\n"), "");
+            let result = poll(&http, &cache, now, false, &reply, None).await;
+            assert!(result.error.unwrap().contains("limit for anonymous requests"));
+            assert_eq!(cache.lock().unwrap().not_before, reset);
+
+            let reply = github_reply(status, "", "");
+            let before = crate::db::now();
+            let result = poll(&http, &cache, reset, false, &reply, None).await;
+            assert!(result.error.is_some());
+            let until = cache.lock().unwrap().not_before;
+            assert!((before + 600..=crate::db::now() + 600).contains(&until));
+        }
     }
 }
