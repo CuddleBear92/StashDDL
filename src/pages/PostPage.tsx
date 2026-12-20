@@ -25,7 +25,7 @@ import { FeatureMedia } from "../components/FeatureMedia";
 import { PostHydrusPicker } from "../components/HydrusPicker";
 import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { ShareDrag } from "../components/ShareDrag";
-import { gofileShareLinks, PostBody } from "../components/PostBody";
+import { PostBody } from "../components/PostBody";
 import { EarlierVersions } from "../components/EarlierVersions";
 import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
@@ -506,21 +506,6 @@ export function PostPage() {
     return selectPostDescription({ site: source, creatorId: cid, html: p.html, text: p.text },
       combined?.descriptionAlternatives ?? [], (id) => sites?.find((s) => s.id === id)?.baseUrl ?? "", postVideos);
   }, [p, merged, site, creatorId, sites, postVideos]);
-  const gofileLinks = useMemo(() => {
-    if (!p) return [];
-    const alternatives = merged ? (p as MergedPostDetail).descriptionAlternatives ?? [] : [];
-    return [...new Set([p, ...alternatives].flatMap(gofileShareLinks))];
-  }, [p, merged]);
-  // The host-account lookup is local for Gofile. Saving a key already checks its Premium tier.
-  const gofileAccount = useQuery({
-    queryKey: ["hostAccounts", "gofile"],
-    queryFn: async () => (await api.hostAccounts("gofile")).some((account) => !!account.username),
-    enabled: gofileLinks.length > 0,
-    staleTime: 30 * 60_000,
-  });
-  const gofileLookupFailed = Object.values(linkLookups).some((link) => link.host === "Gofile" && link.phase === "failed");
-  const gofileInBrowser = gofileLinks.length > 0 &&
-    (gofileAccount.data === false || gofileAccount.isError || gofileLookupFailed);
   const st = states.data?.[0];
   // Match by URL, or by content hash when the site's URLs changed since.
   const localByUrl = useMemo(() => {
@@ -1122,21 +1107,7 @@ export function PostPage() {
           </button>
         </div>
       </div>
-      <LinkLookupStatus links={Object.values(linkLookups).filter((link) =>
-        !(gofileInBrowser && gofileAccount.data === false && link.host === "Gofile"))} />
-      {gofileInBrowser && (
-        <section className="card stack" aria-label="Gofile downloads">
-          <div className="row gap wrap small">
-            <span>Download on Gofile without an API token.</span>
-            {gofileLinks.map((url, i) => (
-              <button className="btn small" key={url} type="button" title={url}
-                onClick={() => void openUrl(url).catch(() => notify("Couldn’t open Gofile in your browser", "err"))}>
-                Open in Gofile{gofileLinks.length > 1 ? ` (${i + 1})` : ""} ↗
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
+      <LinkLookupStatus links={Object.values(linkLookups)} />
       {post.isLoading && <div className="muted pad"><span className="spinner" /> Loading…</div>}
       {post.isError && <div className="error">{String(post.error)}</div>}
       {p && (

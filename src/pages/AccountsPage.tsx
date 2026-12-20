@@ -281,7 +281,7 @@ function HostAccountCard({ account }: { account: HostAccountInfo }) {
               </button>
             )}
             <span className="muted small account-hint">
-              {account.host === "gofile" ? "Optional: add a Gofile Premium token for in-app downloads. Without a key, use Open in Gofile on the post."
+              {account.host === "gofile" ? "Use the token from your Gofile Premium profile and keep it private; free links can still open in your browser."
                 : account.apiKey ? "Create a key at pixeldrain.com → Account → API keys."
                   : "MEGA can take a few seconds to sign in. Two-step login requires a fresh code."}
             </span>
