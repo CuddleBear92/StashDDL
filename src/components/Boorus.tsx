@@ -1129,6 +1129,8 @@ export function BooruGallery({
   });
   // Each page listed is kept: the rings and the follow count move with it.
   const pages = posts.data?.pages.length ?? 0;
+  const loadedPosts = new Set(posts.data?.pages.flatMap((page) => page.items.map((post) => post.id))).size;
+  const count = row.count != null && row.count >= loadedPosts ? row.count : null;
   useEffect(() => {
     if (!pages) return;
     qc.invalidateQueries({ queryKey: ["creatorBoorus", service, creatorId] });
@@ -1159,7 +1161,7 @@ export function BooruGallery({
           )}
         </form>
         <span className="muted small">
-          {row.count != null && `${row.count.toLocaleString()} post${row.count === 1 ? "" : "s"} · `}
+          {count != null ? `${count.toLocaleString()} post${count === 1 ? "" : "s"} · ` : row.search && "Post count unknown · "}
           {FOUND_BY[row.source]}
         </span>
         {row.source === "user" && (

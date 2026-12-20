@@ -2392,6 +2392,12 @@ fn last_page(re: &regex::Regex, html: &str) -> Option<i64> {
 
 static XML_COUNT: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"<posts\b[^>]*\bcount="(\d+)""#).unwrap());
 
+fn sankaku_post_count(tag: &Value) -> Option<i64> {
+    ["total_post_count", "post_count"]
+        .into_iter()
+        .find_map(|key| int(tag, key).filter(|&n| n >= 0))
+}
+
 /// How many posts a search finds (None: the booru doesn't say).
 pub(crate) async fn post_count(http: &crate::http::Http, b: Booru, acct: &BooruAccount, search: &str) -> Result<Option<i64>> {
     let base = b.api_base();
@@ -2475,7 +2481,7 @@ pub(crate) async fn post_count(http: &crate::http::Http, b: Booru, acct: &BooruA
                 return Ok(None);
             }
             let t = sankaku_tag(http, b, acct, search.trim()).await?;
-            Some(t.and_then(|t| int(&t, "total_post_count").or_else(|| int(&t, "post_count"))).unwrap_or(0))
+            t.as_ref().and_then(sankaku_post_count)
         }
         Family::Gelbooru => {
             let q = [
@@ -5235,6 +5241,14 @@ mod tests {
         );
     }
     use serde_json::json;
+
+    #[test]
+    fn sankaku_keeps_explicit_zero_but_not_a_missing_count() {
+        assert_eq!(sankaku_post_count(&serde_json::json!({"tagName": "fixture"})), None);
+        assert_eq!(sankaku_post_count(&serde_json::json!({"total_post_count": 0})), Some(0));
+        assert_eq!(sankaku_post_count(&serde_json::json!({"total_post_count": -1, "post_count": "7"})), Some(7));
+        assert_eq!(sankaku_post_count(&serde_json::json!({"total_post_count": 19, "post_count": 7})), Some(19));
+    }
 
     #[test]
     fn sankaku_file_fetched_apart() {
