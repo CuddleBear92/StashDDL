@@ -8,7 +8,7 @@ import { AboutDialog } from "../components/AboutDialog";
 import { BuildActivity, useBuildActivity } from "../components/BuildTracker";
 import { DownloadHistory } from "../components/DownloadHistory";
 import { StatusJobs } from "../components/StatusPanel";
-import { api, type ActivityJob, type Progress } from "../lib/api";
+import { api, type ActivityJob, type Progress, type StatusSnapshot } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
 import { formatBytes } from "../lib/media";
 import { formatRate, useStatusSnapshot, appVersionQuery, buildChannelQuery, diskUsageQuery, storageInfoQuery } from "../lib/status";
@@ -28,11 +28,26 @@ function Metric({ label, value }: { label: string; value?: string | number | nul
   return <div><dt>{label}</dt><dd>{typeof value === "number" ? value.toLocaleString() : value ?? "—"}</dd></div>;
 }
 
-function HomeActivity({ jobs, trackBuilds }: { jobs?: ActivityJob[]; trackBuilds: boolean }) {
+function HomeActivity({ jobs, db, trackBuilds }: {
+  jobs?: ActivityJob[];
+  db?: StatusSnapshot["db"];
+  trackBuilds: boolean;
+}) {
   const builds = useBuildActivity(trackBuilds);
   return (
     <section className="card home-activity" aria-labelledby="home-activity-title">
       <h2 id="home-activity-title">Activity</h2>
+      {db && (db.held.length > 0 || db.waiting > 0) && (
+        <div>
+          <div className="status-line warn-text">
+            <span className="status-dot-mini db" />
+            <span>Database busy{db.waiting > 0 && ` · ${db.waiting} waiting`}</span>
+          </div>
+          {db.held.map((h, i) => (
+            <div key={i} className="status-line warn-text" title={h.at}>{h.area}: held {h.secs.toFixed(1)} s</div>
+          ))}
+        </div>
+      )}
       {!!jobs?.length && <StatusJobs jobs={jobs} />}
       <BuildActivity {...builds} />
       {!jobs?.length && !builds.building.length && <div className="muted small">{jobs ? "No background jobs running." : "Activity unavailable."}</div>}
@@ -278,7 +293,7 @@ export function HomePage({ signIns }: { signIns: LoginStatuses }) {
             </div>
             {panels?.graph !== false && <DownloadHistory bits={bits} />}
           </section>
-          {panels?.activity !== false && <HomeActivity jobs={status?.jobs} trackBuilds={settings?.autoCheckUpdates ?? false} />}
+          {panels?.activity !== false && <HomeActivity jobs={status?.jobs} db={status?.db} trackBuilds={settings?.autoCheckUpdates ?? false} />}
         </div>
         {panels?.active !== false && <HomeDownloads active={downloads?.active ?? 0} bits={bits} />}
       </div>
