@@ -41,7 +41,7 @@ pub(crate) fn read(core: &Core) -> Result<Option<CacheSnapshot>> {
         .and_then(|json| serde_json::from_str(json).ok()))
 }
 
-fn count(conn: &Connection, counted_at: i64) -> Result<CacheSnapshot> {
+fn count(conn: &Connection, counted_at: i64, mut progress: impl FnMut(u64)) -> Result<CacheSnapshot> {
     let mut st = conn.prepare(
         "SELECT CASE WHEN typeof(md5)='text' AND length(md5) = 32 AND md5 NOT GLOB '*[^0-9A-Fa-f]*'
                        THEN lower(md5) END AS hash, booru, COUNT(*)
@@ -53,6 +53,7 @@ fn count(conn: &Connection, counted_at: i64) -> Result<CacheSnapshot> {
         ..CacheSnapshot::default()
     };
     let mut last = [0; 32];
+    let mut next_report = 100_000;
     while let Some(r) = rows.next()? {
         let board_value = r.get_ref(1)?;
         let board = board_value
@@ -77,7 +78,12 @@ fn count(conn: &Connection, counted_at: i64) -> Result<CacheSnapshot> {
             site.hashes.posts_without_md5 += posts;
             snapshot.total.hashes.posts_without_md5 += posts;
         }
+        if snapshot.total.posts >= next_report {
+            progress(snapshot.total.posts);
+            next_report = snapshot.total.posts + 100_000;
+        }
     }
+    progress(snapshot.total.posts);
     Ok(snapshot)
 }
 
@@ -90,7 +96,7 @@ pub(crate) fn recount(core: &Core) -> Result<CacheSnapshot> {
         .begin_work()
         .ok_or_else(|| Error::other("An update is waiting."))?;
     let job = crate::activity::start("booru-cache-stats", "Counting Booru cache posts and files");
-    job.detail("Reading local metadata only");
+    job.detail("Reading and sorting local metadata");
     let counted_at = crate::db::now();
     let path = core
         .db
@@ -105,8 +111,12 @@ pub(crate) fn recount(core: &Core) -> Result<CacheSnapshot> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.pragma_update(None, "temp_store", 1)?;
-        count(&conn, counted_at)?
+        count(&conn, counted_at, |rows| {
+            job.detail("Counting grouped posts");
+            job.progress(rows, 0);
+        })?
     };
+    job.detail("Saving the count");
     core.db
         .set_setting(KEY, &serde_json::to_string(&snapshot)?)?;
     Ok(snapshot)
@@ -139,7 +149,9 @@ mod tests {
             )
             .unwrap();
         }
-        let got = count(&conn, 42).unwrap();
+        let mut progress = Vec::new();
+        let got = count(&conn, 42, |posts| progress.push(posts)).unwrap();
+        assert_eq!(progress.last(), Some(&6));
         assert_eq!(
             got.total,
             CacheCounts {

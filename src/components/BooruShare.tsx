@@ -184,7 +184,8 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
   const busy = progress != null || dl.isPending || offline.isPending;
   const showing = progress && progress.phase !== "local" ? progress.booru : dl.isPending ? dl.variables : undefined;
   const exporting = useIsMutating({ mutationKey: exportKey }) > 0;
-  const snapshot = useStatusSnapshot(exporting).data;
+  const snapshot = useStatusSnapshot(exporting || recount.isPending).data;
+  const countJob = recount.isPending ? snapshot?.jobs.find((j) => j.kind === "booru-cache-stats") : undefined;
   const exportJobs = exporting ? snapshot?.jobs.filter((j) => j.kind === "booru-export") ?? [] : [];
   const cleanup = useMutation({
     mutationFn: async (args: { dir?: string; approved?: string[]; automatically?: boolean }) => {
@@ -266,7 +267,15 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
               ? `Counted ${formatRelative(local.countedAt)}`
               : stats.isLoading ? "Loading saved counts…" : "No saved count yet"}</span>
           </div>
-          {recount.isPending && <p className="small muted" role="status">Reading local metadata. Large caches may take a while.</p>}
+          {recount.isPending && (
+            <div className="booru-share-progress">
+              <progress aria-label="Counting local Booru cache" />
+              <div className="small muted" role="status">
+                {countJob?.detail || "Starting local count"}
+                {!!countJob?.done && ` · ${number(countJob.done)} posts counted`}
+              </div>
+            </div>
+          )}
           {(recount.isError || stats.isError) && <p className="small err" role="alert">{String(recount.error ?? stats.error)}</p>}
         </SummaryCard>
         <SummaryCard title="Published shared cache" posts={all?.posts} hashes={all?.hashCounts}>
