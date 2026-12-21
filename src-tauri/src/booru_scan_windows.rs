@@ -65,10 +65,14 @@ impl Window {
 }
 
 fn rows(value: &Value) -> Result<&[Value]> {
-    value
-        .as_array()
-        .map(Vec::as_slice)
-        .ok_or_else(|| Error::other("The site did not return a complete JSON post page."))
+    value.as_array().map(Vec::as_slice).ok_or_else(|| Error::other(match value {
+        Value::Null => "The site returned no JSON post list.",
+        Value::String(body) if body.trim_start().starts_with('<') => {
+            "The site returned a web page instead of a JSON post list."
+        }
+        Value::Object(_) => "The site returned a JSON object instead of a post list.",
+        _ => "The site did not return a complete JSON post page.",
+    }))
 }
 
 struct LegacyPost {
@@ -137,6 +141,7 @@ pub(crate) struct ScanRow {
     seen: i64,
     cached: i64,
     problem: Option<String>,
+    manual_reviewed: bool,
 }
 
 #[derive(Serialize)]
@@ -149,12 +154,27 @@ pub(crate) struct ScanStatus {
 pub(crate) fn status(core: &Core, board: &str) -> Result<ScanStatus> {
     let b = board_for_scan(board)?;
     let conn = core.db.conn()?;
+    let windows = status_rows(&conn, board)?;
+    let enabled = core.settings().boorus.cache_fill_account(b).is_some();
+    Ok(ScanStatus { enabled, windows })
+}
+
+fn status_rows(conn: &Connection, board: &str) -> Result<Vec<ScanRow>> {
     let mut stmt = conn.prepare(
-        "SELECT w.window, w.state, w.page, COUNT(p.source_id), COUNT(p.post_id), w.problem
-         FROM (SELECT * FROM booru_scan_windows WHERE booru=?1
-               ORDER BY queued_at DESC,window DESC LIMIT 100) w LEFT JOIN booru_scan_posts p
-           ON p.booru=w.booru AND p.window=w.window
-         GROUP BY w.booru,w.window ORDER BY w.queued_at DESC,w.window DESC",
+        "WITH recent AS (
+             SELECT window, MAX(touched) AS touched FROM (
+                 SELECT window, queued_at AS touched FROM booru_scan_windows WHERE booru=?1
+                 UNION ALL
+                 SELECT window, reviewed_at AS touched FROM booru_scan_manual_reviews WHERE booru=?1
+             ) GROUP BY window ORDER BY touched DESC, window DESC LIMIT 100
+         )
+         SELECT r.window, COALESCE(w.state,'unscanned'), COALESCE(w.page,1),
+                COUNT(p.source_id), COUNT(p.post_id), w.problem, m.window IS NOT NULL
+         FROM recent r
+         LEFT JOIN booru_scan_windows w ON w.booru=?1 AND w.window=r.window
+         LEFT JOIN booru_scan_posts p ON p.booru=w.booru AND p.window=w.window
+         LEFT JOIN booru_scan_manual_reviews m ON m.booru=?1 AND m.window=r.window
+         GROUP BY r.window ORDER BY r.touched DESC, r.window DESC",
     )?;
     let windows = stmt
         .query_map([board], |r| {
@@ -165,11 +185,37 @@ pub(crate) fn status(core: &Core, board: &str) -> Result<ScanStatus> {
                 seen: r.get(3)?,
                 cached: r.get(4)?,
                 problem: r.get(5)?,
+                manual_reviewed: r.get(6)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let enabled = core.settings().boorus.cache_fill_account(b).is_some();
-    Ok(ScanStatus { enabled, windows })
+    Ok(windows)
+}
+
+pub(crate) fn mark_reviewed(core: &Core, board: &str, key: &str, reviewed: bool) -> Result<()> {
+    board_for_scan(board)?;
+    let conn = core.db.conn()?;
+    set_manual_review(
+        &conn, board, key, reviewed, Utc::now().date_naive(), crate::db::now(),
+    )
+}
+
+fn set_manual_review(
+    conn: &Connection, board: &str, key: &str, reviewed: bool, today: NaiveDate, now: i64,
+) -> Result<()> {
+    Window::parse(board, key, today)?;
+    if reviewed {
+        conn.execute(
+            "INSERT OR IGNORE INTO booru_scan_manual_reviews(booru,window,reviewed_at) VALUES (?1,?2,?3)",
+            params![board,key,now],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM booru_scan_manual_reviews WHERE booru=?1 AND window=?2",
+            params![board,key],
+        )?;
+    }
+    Ok(())
 }
 
 fn board_for_scan(board: &str) -> Result<Booru> {
@@ -448,6 +494,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn unexpected_post_pages_fail_closed_without_echoing_site_data() {
+        for (value, message) in [
+            (Value::Null, "no JSON post list"),
+            (json!("<html>private body</html>"), "a web page"),
+            (json!({"error": "private body"}), "a JSON object"),
+        ] {
+            let err = rows(&value).unwrap_err().to_string();
+            assert!(err.contains(message), "{err}");
+            assert!(!err.contains("private body"));
+            assert!(legacy_page(&value, 1, 500, None).is_err());
+        }
+        assert!(legacy_page(&json!([]), 1, 500, None).unwrap().is_empty());
+    }
+
+    #[test]
     fn numeric_bounds_and_repeat_are_checked_before_advancing() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
         assert_eq!(
@@ -491,6 +552,61 @@ mod tests {
             100
         )
         .is_err());
+    }
+
+    #[test]
+    fn manual_review_is_persistent_and_does_not_change_scan_progress() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("review.db");
+        {
+            let db = crate::db::Db::open(&path).unwrap();
+            let conn = db.conn().unwrap();
+            // Simulate an existing profile that predates manual review.
+            conn.execute_batch("DROP TABLE booru_scan_manual_reviews;
+                INSERT INTO booru_scan_windows(booru,window,queued_at,state,page,listed,floor,problem)
+                 VALUES ('sankaku','1',1,'partial',3,1,92,'Resume later'),
+                        ('sankaku','1001',1,'queued',2,0,1100,NULL),
+                        ('sankaku','1501',1,'scanned',3,1,NULL,NULL);
+                INSERT INTO booru_scan_posts(booru,window,source_id,post_id,checked)
+                 VALUES ('sankaku','1','92','Abc1',1);").unwrap();
+        }
+        {
+            let db = crate::db::Db::open(&path).unwrap();
+            let conn = db.conn().unwrap();
+            for key in ["1", "501", "1001", "1501"] {
+                for _ in 0..2 {
+                    set_manual_review(&conn, "sankaku", key, true, today, 2).unwrap();
+                }
+            }
+            assert!(set_manual_review(&conn, "sankaku", "500", true, today, 2).is_err());
+            assert!(set_manual_review(&conn, "idolcomplex", "2026-12-21", true, today, 2).is_err());
+            assert!(set_manual_review(&conn, "danbooru", "1", true, today, 2).is_err());
+            set_manual_review(&conn, "idolcomplex", "2026-12-20", true, today, 2).unwrap();
+            assert_eq!(status_rows(&conn,"idolcomplex").unwrap().len(), 1);
+        }
+        let db = crate::db::Db::open(&path).unwrap();
+        let conn = db.conn().unwrap();
+        let rows = status_rows(&conn, "sankaku").unwrap();
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|r| r.manual_reviewed));
+        let partial = rows.iter().find(|r| r.key == "1").unwrap();
+        assert_eq!((partial.state.as_str(), partial.page, partial.seen, partial.cached,
+                    partial.problem.as_deref()), ("partial", 3, 1, 1, Some("Resume later")));
+        assert!(rows.iter().any(|r| r.key == "501" && r.state == "unscanned" && r.seen == 0));
+        assert!(rows.iter().any(|r| r.key == "1001" && r.state == "queued" && r.page == 2));
+        assert!(rows.iter().any(|r| r.key == "1501" && r.state == "scanned"));
+        for key in ["1", "501", "1001", "1501"] {
+            set_manual_review(&conn, "sankaku", key, false, today, 3).unwrap();
+        }
+        let restored = status_rows(&conn, "sankaku").unwrap();
+        assert_eq!(restored.len(), 3);
+        assert!(restored.iter().all(|r| !r.manual_reviewed && r.key != "501"));
+        let progress: (i64, bool, i64) = conn.query_row(
+            "SELECT page,listed,floor FROM booru_scan_windows WHERE booru='sankaku' AND window='1'",
+            [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+        ).unwrap();
+        assert_eq!(progress, (3, true, 92));
     }
 
     #[test]

@@ -823,6 +823,14 @@ CREATE TABLE IF NOT EXISTS booru_scan_windows (
     PRIMARY KEY(booru, window)
 ) WITHOUT ROWID;
 
+-- A user review is not evidence that the scanner completed the window.
+CREATE TABLE IF NOT EXISTS booru_scan_manual_reviews (
+    booru TEXT NOT NULL,
+    window TEXT NOT NULL,
+    reviewed_at INTEGER NOT NULL,
+    PRIMARY KEY(booru, window)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS booru_scan_posts (
     booru TEXT NOT NULL,
     window TEXT NOT NULL,
