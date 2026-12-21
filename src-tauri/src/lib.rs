@@ -86,6 +86,139 @@ use tauri::Manager;
 
 use crate::core::Core;
 
+fn start_background_workers(core: Arc<Core>) {
+    core.db.spawn_checkpoints();
+    {
+        let core = core.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(e) = archives::resume_archive_downloads(&core) {
+                log::warn!("resuming archive downloads: {e}");
+            }
+        });
+    }
+    download::spawn_supervisor(core.clone());
+    mirrors::spawn(core.clone());
+    linkscan::spawn(core.clone());
+    reports::spawn(core.clone());
+    previews::spawn(core.clone());
+    boorus::spawn(core.clone());
+    sync::spawn_scheduler(core.clone());
+    hydrus::spawn(core.clone());
+    hydrus_push::spawn(core.clone());
+    booru_fill::spawn(core.clone());
+    booru_share::spawn(core.clone());
+    logins::spawn(core.clone());
+    // A rearranging into a new folder pattern that didn't finish
+    // (app closed, updated or crashed): carry on.
+    tauri::async_runtime::spawn(relayout::resume_pending(core.clone()));
+    core.check_version_suggestions_later();
+    // My creators' stats worked out ahead, so the page opens fast.
+    {
+        let core = core.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = core.managed_creators() {
+                log::warn!("My creators ahead of time: {e}");
+            }
+            if let Err(e) = core.sync_all_rule_blocks() {
+                log::warn!("file rules to blacklist: {e}");
+            }
+        });
+    }
+    // Creator lists loaded page by page (cum.st): checked now and
+    // then, each run decides whether it's due.
+    {
+        let core = core.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            loop {
+                for site in sites::SiteId::ALL {
+                    if !site.has_creator_index() && !core.http.network.is_paused() {
+                        core.ensure_creator_pages(site);
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
+            }
+        });
+    }
+
+    // Followed creators' linked accounts (other platforms), read
+    // slowly in the background and kept.
+    {
+        let core = core.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
+            if let Err(e) = core.import_bundled_links() {
+                log::warn!("bundled linked accounts: {e}");
+            }
+            if let Err(e) = core.ensure_account_groups() {
+                log::warn!("account groups: {e}");
+            }
+            loop {
+                // Followed creators first, then everyone else
+                // (Settings), a few seconds apart.
+                let n = if core.http.network.is_paused() { 0 } else { core.check_followed_links(30).await };
+                if n > 0 {
+                    log::info!("linked accounts: read {n} lists of followed creators");
+                }
+                let (m, failed) = if n == 0 { core.map_linked_accounts(100).await } else { (0, false) };
+                let pause = if failed {
+                    30 * 60
+                } else if n > 0 || m > 0 {
+                    60
+                } else {
+                    20 * 60
+                };
+                tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
+            }
+        });
+    }
+
+    // Hash-based thumbnail cleanup visits only files queued by a library change.
+    let thumbnails = core.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let core = thumbnails.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = media::prune_sharded_thumbs(&core) {
+                    log::warn!("library thumbnail cleanup: {e}");
+                }
+            }).await;
+        }
+    });
+
+    // Housekeeping off the main thread.
+    let hk = core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cap = hk.settings().thumb_cache_mb;
+        match thumbs::prune(&hk.thumbs_dir, cap) {
+            Ok((bytes, removed)) => {
+                log::info!("thumb cache: {} MB, pruned {removed}", bytes / 1_048_576)
+            }
+            Err(e) => log::warn!("thumb cache prune failed: {e}"),
+        }
+        match media::prune_library_thumbs(&hk) {
+            0 => {}
+            n => log::info!("library thumbnails: removed {n} of files no longer there"),
+        }
+        match hk.prune_post_cache(hk.settings().post_cache_mb) {
+            Ok((_, 0)) => {}
+            Ok((bytes, n)) => {
+                log::info!("post cache: {} MB, pruned {n} posts", bytes / 1_048_576)
+            }
+            Err(e) => log::warn!("post cache prune failed: {e}"),
+        }
+        let _ = hk.db.cache_prune(14 * 24 * 3600);
+        match hk.backfill_link_files() {
+            Ok(0) => {}
+            Ok(n) => log::info!("wrote link files for {n} downloaded posts"),
+            Err(e) => log::warn!("link file backfill failed: {e}"),
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     env_logger::Builder::from_env(
@@ -204,7 +337,6 @@ pub fn run() {
             if let Err(e) = core.db.checkpoint(true, 2000) {
                 log::info!("database checkpoint at start: {e}");
             }
-            core.db.spawn_checkpoints();
             download_history::start(core.db.clone());
             activity::spawn_sampler();
 
@@ -212,135 +344,11 @@ pub fn run() {
             let _ = core.media_base.set(media_base);
             deeplink::start(app.handle(), &core.db);
 
-            {
-                let core = core.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(e) = archives::resume_archive_downloads(&core) {
-                        log::warn!("resuming archive downloads: {e}");
-                    }
-                });
-            }
-            download::spawn_supervisor(core.clone());
-            mirrors::spawn(core.clone());
-            linkscan::spawn(core.clone());
-            reports::spawn(core.clone());
-            previews::spawn(core.clone());
-            boorus::spawn(core.clone());
-            sync::spawn_scheduler(core.clone());
-            hydrus::spawn(core.clone());
-            hydrus_push::spawn(core.clone());
-            booru_fill::spawn(core.clone());
-            booru_share::spawn(core.clone());
-            logins::spawn(core.clone());
-            // A rearranging into a new folder pattern that didn't finish
-            // (app closed, updated or crashed): carry on.
-            tauri::async_runtime::spawn(relayout::resume_pending(core.clone()));
-            core.check_version_suggestions_later();
-            // My creators' stats worked out ahead, so the page opens fast.
-            {
-                let core = core.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                    if let Err(e) = core.managed_creators() {
-                        log::warn!("My creators ahead of time: {e}");
-                    }
-                    if let Err(e) = core.sync_all_rule_blocks() {
-                        log::warn!("file rules to blacklist: {e}");
-                    }
-                });
-            }
-            // Creator lists loaded page by page (cum.st): checked now and
-            // then, each run decides whether it's due.
-            {
-                let core = core.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                    loop {
-                        for site in sites::SiteId::ALL {
-                            if !site.has_creator_index() && !core.http.network.is_paused() {
-                                core.ensure_creator_pages(site);
-                            }
-                        }
-                        tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
-                    }
-                });
-            }
-
-            // Followed creators' linked accounts (other platforms), read
-            // slowly in the background and kept.
-            {
-                let core = core.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
-                    if let Err(e) = core.import_bundled_links() {
-                        log::warn!("bundled linked accounts: {e}");
-                    }
-                    if let Err(e) = core.ensure_account_groups() {
-                        log::warn!("account groups: {e}");
-                    }
-                    loop {
-                        // Followed creators first, then everyone else
-                        // (Settings), a few seconds apart.
-                        let n = if core.http.network.is_paused() { 0 } else { core.check_followed_links(30).await };
-                        if n > 0 {
-                            log::info!("linked accounts: read {n} lists of followed creators");
-                        }
-                        let (m, failed) = if n == 0 { core.map_linked_accounts(100).await } else { (0, false) };
-                        let pause = if failed {
-                            30 * 60
-                        } else if n > 0 || m > 0 {
-                            60
-                        } else {
-                            20 * 60
-                        };
-                        tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
-                    }
-                });
-            }
-
-            // Hash-based thumbnail cleanup visits only files queued by a library change.
-            let thumbnails = core.clone();
+            // Give the foreground UI and database reads a head start before
+            // resuming queued transfers or starting automated scans.
             tauri::async_runtime::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    interval.tick().await;
-                    let core = thumbnails.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        if let Err(e) = media::prune_sharded_thumbs(&core) {
-                            log::warn!("library thumbnail cleanup: {e}");
-                        }
-                    }).await;
-                }
-            });
-
-            // Housekeeping off the main thread.
-            let hk = core.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let cap = hk.settings().thumb_cache_mb;
-                match thumbs::prune(&hk.thumbs_dir, cap) {
-                    Ok((bytes, removed)) => {
-                        log::info!("thumb cache: {} MB, pruned {removed}", bytes / 1_048_576)
-                    }
-                    Err(e) => log::warn!("thumb cache prune failed: {e}"),
-                }
-                match media::prune_library_thumbs(&hk) {
-                    0 => {}
-                    n => log::info!("library thumbnails: removed {n} of files no longer there"),
-                }
-                match hk.prune_post_cache(hk.settings().post_cache_mb) {
-                    Ok((_, 0)) => {}
-                    Ok((bytes, n)) => {
-                        log::info!("post cache: {} MB, pruned {n} posts", bytes / 1_048_576)
-                    }
-                    Err(e) => log::warn!("post cache prune failed: {e}"),
-                }
-                let _ = hk.db.cache_prune(14 * 24 * 3600);
-                match hk.backfill_link_files() {
-                    Ok(0) => {}
-                    Ok(n) => log::info!("wrote link files for {n} downloaded posts"),
-                    Err(e) => log::warn!("link file backfill failed: {e}"),
-                }
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                start_background_workers(core);
             });
             Ok(())
         })
