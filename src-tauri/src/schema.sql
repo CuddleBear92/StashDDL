@@ -823,6 +823,10 @@ CREATE TABLE IF NOT EXISTS booru_scan_windows (
     PRIMARY KEY(booru, window)
 ) WITHOUT ROWID;
 
+-- The scan worker only considers already queued windows, newest first.
+CREATE INDEX IF NOT EXISTS booru_scan_active ON booru_scan_windows(booru, queued_at DESC, length(window) DESC, window DESC)
+WHERE state = 'queued';
+
 -- A user review is not evidence that the scanner completed the window.
 CREATE TABLE IF NOT EXISTS booru_scan_manual_reviews (
     booru TEXT NOT NULL,

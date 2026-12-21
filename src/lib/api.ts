@@ -2184,6 +2184,8 @@ export const api = {
     invoke<void>("set_booru_scan_queued", { booru, key, queued }),
   markBooruScanWindowReviewed: (booru: string, key: string, reviewed: boolean) =>
     invoke<void>("mark_booru_scan_window_reviewed", { booru, key, reviewed }),
+  queueBooruScanRange: (booru: string, start: string, end: string) =>
+    invoke<number>("queue_booru_scan_range", { booru, start, end }),
   booruScanPosts: (booru: string, key: string, after: string | null) =>
     invoke<{ sourceId: string; postId?: string; checked: boolean }[]>("booru_scan_posts", { booru, key, after }),
   booruCachedGapRanges: (booru: string, afterId: string | null) =>

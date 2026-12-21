@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 type Window = Awaited<ReturnType<typeof api.booruScanStatus>>["windows"][number];
 const DAY_MS = 86_400_000;
 const IDS_PER_WINDOW = 500;
+const MAX_BULK_WINDOWS = 500;
 
 function windowStart(key: string, numeric: boolean): number | null {
   if (numeric) {
@@ -38,16 +39,41 @@ function groupWindows(windows: Window[], numeric: boolean): Window[][] {
   return groups;
 }
 
+const MONTH_AND_YEAR = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone: "UTC" });
+
+function dateRangeLabel(start: string, end: string): string {
+  if (start === end) return start;
+  if (start.endsWith("-01")) {
+    const date = new Date(`${start}T00:00:00Z`);
+    const year = start.slice(0, 4);
+    if (start === `${year}-01-01` && end === `${year}-12-31`) return year;
+    const next = new Date(date);
+    next.setUTCMonth(next.getUTCMonth() + 1);
+    if (new Date(next.getTime() - DAY_MS).toISOString().slice(0, 10) === end) {
+      return MONTH_AND_YEAR.format(date);
+    }
+  }
+  return `${start} – ${end}`;
+}
+
 export function BooruScanWindows({ booru }: { booru: string }) {
   const numeric = booru === "sankaku";
   const yesterday = new Date(Date.now() - DAY_MS).toISOString().slice(0, 10);
   const [key, setKey] = useState(numeric ? "1" : yesterday);
   const [opened, setOpened] = useState("");
+  const [rangeMode, setRangeMode] = useState<"range" | "year">("range");
+  const [firstKey, setFirstKey] = useState("");
+  const [lastKey, setLastKey] = useState("");
+  const [year, setYear] = useState("");
   const qc = useQueryClient();
   const queryKey = ["booruScanStatus", booru];
   const status = useQuery({ queryKey, queryFn: () => api.booruScanStatus(booru), refetchInterval: 5_000 });
   const change = useMutation({
     mutationFn: ({ key, queued }: { key: string; queued: boolean }) => api.setBooruScanQueued(booru, key, queued),
+    onSettled: () => qc.invalidateQueries({ queryKey }),
+  });
+  const bulk = useMutation({
+    mutationFn: ({ start, end }: { start: string; end: string }) => api.queueBooruScanRange(booru, start, end),
     onSettled: () => qc.invalidateQueries({ queryKey }),
   });
   const review = useMutation({
@@ -64,9 +90,17 @@ export function BooruScanWindows({ booru }: { booru: string }) {
   const valid = windowStart(key, numeric) !== null && (numeric || key <= yesterday);
   const windows = status.data?.windows ?? [];
   const selected = windows.find((w) => w.key === key);
-  const mutating = change.isPending || review.isPending;
+  const mutating = change.isPending || review.isPending || bulk.isPending;
+  const byYear = !numeric && rangeMode === "year";
+  const fullYear = /^\d{4}$/.test(year);
+  const start = byYear && fullYear ? `${year}-01-01` : byYear ? "" : firstKey;
+  const end = byYear && fullYear ? `${year}-12-31` : byYear ? "" : lastKey;
+  const rangeStart = windowStart(start, numeric);
+  const rangeEnd = windowStart(end, numeric);
+  const count = rangeStart !== null && rangeEnd !== null && rangeEnd >= rangeStart && (numeric || end <= yesterday)
+    ? (rangeEnd - rangeStart) / (numeric ? IDS_PER_WINDOW : DAY_MS) + 1 : 0;
   const title = (key: string, end = key) => numeric
-    ? `${key}–${Number(end) + IDS_PER_WINDOW - 1}` : key === end ? key : `${key} – ${end}`;
+    ? `${key}–${Number(end) + IDS_PER_WINDOW - 1}` : dateRangeLabel(key, end);
   const row = (w: Window) => (
     <tr key={w.key}>
       <td>{title(w.key)}</td>
@@ -122,10 +156,47 @@ export function BooruScanWindows({ booru }: { booru: string }) {
           </button>
         )}
       </form>
+      <details className="small">
+        <summary>{numeric ? "Queue an ID range" : "Queue a date range or year"}</summary>
+        <form className="row gap wrap" onSubmit={(e) => {
+          e.preventDefault();
+          if (count > 0 && count <= MAX_BULK_WINDOWS && status.data?.enabled && !mutating) bulk.mutate({ start, end });
+        }}>
+          {!numeric && <label>Period{" "}
+            <select value={rangeMode} onChange={(e) => setRangeMode(e.target.value === "year" ? "year" : "range")}>
+              <option value="range">Date range (UTC)</option><option value="year">Entire year (UTC)</option>
+            </select>
+          </label>}
+          {byYear ? <label>Year{" "}
+            <input value={year} onChange={(e) => setYear(e.target.value)} inputMode="numeric"
+              pattern="[0-9]{4}" placeholder="2025" required />
+          </label> : <>
+            <label>{numeric ? "First window start" : "First upload day"}{" "}
+              <input type={numeric ? "number" : "date"} min={numeric ? 1 : undefined}
+                step={numeric ? IDS_PER_WINDOW : undefined} max={numeric ? undefined : yesterday}
+                value={firstKey} onChange={(e) => setFirstKey(e.target.value)} required />
+            </label>
+            <label>{numeric ? "Last window start" : "Last upload day"}{" "}
+              <input type={numeric ? "number" : "date"} min={numeric ? 1 : firstKey || undefined}
+                step={numeric ? IDS_PER_WINDOW : undefined} max={numeric ? undefined : yesterday}
+                value={lastKey} onChange={(e) => setLastKey(e.target.value)} required />
+            </label>
+          </>}
+          {count > 0 && <span className="muted">{title(start, end)} · {count.toLocaleString()} windows</span>}
+          <button className="btn small" disabled={!count || count > MAX_BULK_WINDOWS || !status.data?.enabled || mutating}>
+            {bulk.isPending ? "Queuing…" : "Queue range"}
+          </button>
+        </form>
+        <p className="muted">{numeric ? "Enter the aligned starts of both 500-ID windows." : "Both days are included. The current UTC day cannot be queued."} Scans use the usual background pace.</p>
+        {count > MAX_BULK_WINDOWS && <p className="muted">Choose at most {MAX_BULK_WINDOWS} windows per request.</p>}
+        {bulk.isSuccess && <p role="status">{bulk.data.toLocaleString()} windows newly queued.</p>}
+        {bulk.isError && <p className="err" role="alert">{String(bulk.error)}</p>}
+      </details>
       {status.data && !status.data.enabled && <p className="muted">Enable background cache filling for this Booru to scan. Viewing existing coverage is local.</p>}
       {status.isError && <p className="err" role="alert">{String(status.error)}</p>}
       {change.isError && <p className="err" role="alert">{String(change.error)}</p>}
       {review.isError && <p className="err" role="alert">{String(review.error)}</p>}
+      {windows.length >= 1_000 && <p className="muted">Showing up to 1,000 windows, including queued scans.</p>}
       <table className="table small booru-gap-table">
         {headers}
         <tbody>{groupWindows(windows, numeric).map((group) => {

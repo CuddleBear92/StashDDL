@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 
 const WIDTH: i64 = 500;
 const MAX_PAGES: i64 = 500;
+const MAX_QUEUED: usize = 500;
 
 pub(crate) const SITES: [&str; 2] = ["sankaku", "idolcomplex"];
 
@@ -162,19 +163,22 @@ pub(crate) fn status(core: &Core, board: &str) -> Result<ScanStatus> {
 fn status_rows(conn: &Connection, board: &str) -> Result<Vec<ScanRow>> {
     let mut stmt = conn.prepare(
         "WITH recent AS (
-             SELECT window, MAX(touched) AS touched FROM (
-                 SELECT window, queued_at AS touched FROM booru_scan_windows WHERE booru=?1
+             SELECT window, MAX(touched) AS touched, MAX(active) AS active FROM (
+                 SELECT window, queued_at AS touched, state='queued' AS active
+                   FROM booru_scan_windows WHERE booru=?1
                  UNION ALL
-                 SELECT window, reviewed_at AS touched FROM booru_scan_manual_reviews WHERE booru=?1
-             ) GROUP BY window ORDER BY touched DESC, window DESC LIMIT 100
+                 SELECT window, reviewed_at AS touched, 0 AS active
+                   FROM booru_scan_manual_reviews WHERE booru=?1
+             ) GROUP BY window ORDER BY active DESC, touched DESC, window DESC LIMIT 1000
          )
          SELECT r.window, COALESCE(w.state,'unscanned'), COALESCE(w.page,1),
-                COUNT(p.source_id), COUNT(p.post_id), w.problem, m.window IS NOT NULL
+                (SELECT COUNT(*) FROM booru_scan_posts p WHERE p.booru=?1 AND p.window=r.window),
+                (SELECT COUNT(*) FROM booru_scan_posts p WHERE p.booru=?1 AND p.window=r.window AND p.post_id IS NOT NULL),
+                w.problem, m.window IS NOT NULL
          FROM recent r
          LEFT JOIN booru_scan_windows w ON w.booru=?1 AND w.window=r.window
-         LEFT JOIN booru_scan_posts p ON p.booru=w.booru AND p.window=w.window
          LEFT JOIN booru_scan_manual_reviews m ON m.booru=?1 AND m.window=r.window
-         GROUP BY r.window ORDER BY r.touched DESC, r.window DESC",
+         ORDER BY r.active DESC, r.touched DESC, r.window DESC",
     )?;
     let windows = stmt
         .query_map([board], |r| {
@@ -233,7 +237,15 @@ pub(crate) fn set_queued(core: &Core, board: &str, key: &str, queued: bool) -> R
         )?;
         return Ok(());
     }
-    Window::parse(board, key, Utc::now().date_naive())?;
+    enqueue_range(core, b, board, key, key).map(|_| ())
+}
+
+pub(crate) fn queue_range(core: &Core, board: &str, start: &str, end: &str) -> Result<usize> {
+    enqueue_range(core, board_for_scan(board)?, board, start, end)
+}
+
+fn enqueue_range(core: &Core, b: Booru, board: &str, start: &str, end: &str) -> Result<usize> {
+    let keys = range_keys(board, start, end, Utc::now().date_naive())?;
     if core.settings().boorus.cache_fill_account(b).is_none() {
         return Err(Error::other(
             "Enable background cache filling for this Booru first.",
@@ -241,29 +253,66 @@ pub(crate) fn set_queued(core: &Core, board: &str, key: &str, queued: bool) -> R
     }
     let mut conn = core.db.conn()?;
     let tx = conn.write_transaction()?;
-    let count: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM booru_scan_windows WHERE booru=?1 AND state='queued' AND window<>?2",
-        params![board, key],
-        |r| r.get(0),
-    )?;
-    if count >= 25 {
-        return Err(Error::other("This site's queue is full (25 windows)."));
+    let added = queue_keys(&tx, board, &keys, crate::db::now())?;
+    tx.commit()?;
+    Ok(added)
+}
+
+fn range_keys(board: &str, start: &str, end: &str, today: NaiveDate) -> Result<Vec<String>> {
+    let first = Window::parse(board, start, today)?;
+    let last = Window::parse(board, end, today)?;
+    let size = |lo: i64, hi: i64, width: i64| {
+        if lo > hi {
+            return Err(Error::other("The last scan window must not precede the first."));
+        }
+        let count = (hi - lo) / width + 1;
+        if count > MAX_QUEUED as i64 {
+            return Err(Error::other("Choose at most 500 scan windows at a time."));
+        }
+        Ok(count)
+    };
+    match (first, last) {
+        (Window::Ids { low: lo, .. }, Window::Ids { low: hi, .. }) => {
+            Ok((0..size(lo, hi, WIDTH)?).map(|i| (lo + i * WIDTH).to_string()).collect())
+        }
+        (Window::Day { start: lo, .. }, Window::Day { start: hi, .. }) => {
+            (0..size(lo, hi, 86400)?).map(|i| {
+                DateTime::<Utc>::from_timestamp(lo + i * 86400, 0)
+                    .map(|day| day.format("%Y-%m-%d").to_string())
+                    .ok_or_else(|| Error::other("Choose a valid UTC day range."))
+            }).collect()
+        }
+        _ => Err(Error::other("Scan windows use different range types.")),
     }
+}
+
+fn queue_keys(
+    tx: &rusqlite::Transaction<'_>, board: &str, keys: &[String], now: i64,
+) -> Result<usize> {
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM booru_scan_windows WHERE booru=?1 AND state='queued'",
+        [board], |r| r.get(0),
+    )?;
     // A completed enumeration may have unresolved legacy IDs. Retry only
     // those mappings, not the legacy pages already read successfully.
-    tx.execute(
+    let mut reset_unresolved = tx.prepare_cached(
         "UPDATE booru_scan_posts SET checked=0 WHERE booru=?1 AND window=?2 AND post_id IS NULL AND md5 IS NOT NULL AND created IS NOT NULL
          AND EXISTS(SELECT 1 FROM booru_scan_windows WHERE booru=?1 AND window=?2 AND state='partial' AND listed=1)",
-        params![board,key],
     )?;
-    tx.execute(
+    let mut enqueue = tx.prepare_cached(
         "INSERT INTO booru_scan_windows(booru,window,queued_at) VALUES (?1,?2,?3)
          ON CONFLICT(booru,window) DO UPDATE SET state='queued', problem=NULL, queued_at=excluded.queued_at
          WHERE state NOT IN ('scanned','queued')",
-        params![board,key,crate::db::now()],
     )?;
-    tx.commit()?;
-    Ok(())
+    let mut added = 0;
+    for key in keys {
+        reset_unresolved.execute(params![board, key])?;
+        added += enqueue.execute(params![board, key, now])?;
+        if count + added as i64 > MAX_QUEUED as i64 {
+            return Err(Error::other("This site's queue would exceed 500 windows. Pause some or let them finish first."));
+        }
+    }
+    Ok(added)
 }
 
 struct Work {
@@ -428,7 +477,8 @@ pub(crate) async fn fill_step(core: &Core, b: Booru) -> Result<bool> {
         .conn()?
         .query_row(
             "SELECT window,page,listed,floor FROM booru_scan_windows
-         WHERE booru=?1 AND state='queued' ORDER BY queued_at DESC,window DESC LIMIT 1",
+         WHERE booru=?1 AND state='queued'
+         ORDER BY queued_at DESC,length(window) DESC,window DESC LIMIT 1",
             [b.key()],
             |r| {
                 Ok(Work {
@@ -506,6 +556,70 @@ mod tests {
             assert!(legacy_page(&value, 1, 500, None).is_err());
         }
         assert!(legacy_page(&json!([]), 1, 500, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn bulk_windows_are_canonical_inclusive_and_bounded() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        assert_eq!(range_keys("sankaku","501","1501",today).unwrap(), ["501","1001","1501"]);
+        assert_eq!(range_keys("sankaku","1","249501",today).unwrap().len(), 500);
+        assert!(range_keys("sankaku","1","250001",today).is_err());
+        assert!(range_keys("sankaku","1","500",today).is_err());
+        assert!(range_keys("sankaku","0001","501",today).is_err());
+        assert!(range_keys("sankaku","501","1",today).is_err());
+        let leap = range_keys("idolcomplex","2024-01-01","2024-12-31",today).unwrap();
+        assert_eq!(leap.len(), 366);
+        assert_eq!(leap[59], "2024-02-29");
+        assert_eq!(leap.last().unwrap(), "2024-12-31");
+        assert_eq!(range_keys("idolcomplex","2025-01-01","2025-12-31",today).unwrap().len(), 365);
+        assert!(range_keys("idolcomplex","2025-02-29","2025-03-01",today).is_err());
+        assert!(range_keys("idolcomplex","2026-01-01","2026-12-21",today).is_err());
+        assert!(range_keys("idolcomplex","2025-12-31","2025-01-01",today).is_err());
+    }
+
+    #[test]
+    fn bulk_queue_keeps_existing_work_and_never_partially_enqueues() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("bulk.db")).unwrap();
+        let mut conn = db.conn().unwrap();
+        let leap = range_keys("idolcomplex","2024-01-01","2024-12-31",today).unwrap();
+        let tx = conn.transaction().unwrap();
+        assert_eq!(queue_keys(&tx,"idolcomplex",&leap,100).unwrap(), 366);
+        assert_eq!(queue_keys(&tx,"idolcomplex",&leap,101).unwrap(), 0);
+        tx.commit().unwrap();
+        assert_eq!(status_rows(&conn, "idolcomplex").unwrap().len(), 366);
+
+        conn.execute_batch("INSERT INTO booru_scan_windows (booru,window,queued_at,state,page,listed,floor)
+          VALUES ('sankaku','1',1,'scanned',9,1,2), ('sankaku','250001',1,'partial',4,1,250050);
+          INSERT INTO booru_scan_posts(booru,window,source_id,md5,created,checked)
+          VALUES ('sankaku','250001','250050','test',5,1);").unwrap();
+        let initial = range_keys("sankaku","1","249501",today).unwrap();
+        let tx = conn.transaction().unwrap();
+        assert_eq!(queue_keys(&tx,"sankaku",&initial,101).unwrap(), 499);
+        tx.commit().unwrap();
+        let extra = range_keys("sankaku","250001","250501",today).unwrap();
+        let tx = conn.transaction().unwrap();
+        assert!(queue_keys(&tx,"sankaku",&extra,102).is_err());
+        tx.rollback().unwrap();
+        assert_eq!(conn.query_row("SELECT state FROM booru_scan_windows WHERE booru='sankaku' AND window='250001'",
+            [], |r| r.get::<_, String>(0)).unwrap(), "partial");
+        assert_eq!(conn.query_row("SELECT checked FROM booru_scan_posts WHERE booru='sankaku' AND window='250001'",
+            [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+
+        let tx = conn.transaction().unwrap();
+        assert_eq!(queue_keys(&tx,"sankaku",&extra[..1],103).unwrap(), 1);
+        assert_eq!(queue_keys(&tx,"sankaku",&extra[..1],104).unwrap(), 0);
+        tx.commit().unwrap();
+        let saved: (i64, bool, i64, i64) = conn.query_row(
+            "SELECT page,listed,floor,queued_at FROM booru_scan_windows WHERE booru='sankaku' AND window='250001'",
+            [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+        ).unwrap();
+        assert_eq!(saved, (4, true, 250050, 103));
+        assert_eq!(conn.query_row("SELECT checked FROM booru_scan_posts WHERE booru='sankaku' AND window='250001'",
+            [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT state FROM booru_scan_windows WHERE booru='sankaku' AND window='1'",
+            [], |r| r.get::<_, String>(0)).unwrap(), "scanned");
     }
 
     #[test]
