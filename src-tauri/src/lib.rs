@@ -485,6 +485,8 @@ pub fn run() {
             commands::queue_booru_gap_check,
             commands::booru_scan_status,
             commands::set_booru_scan_queued,
+            commands::queue_booru_scan_range,
+            commands::mark_booru_scan_window_reviewed,
             commands::booru_scan_posts,
             commands::queue_booru_gap_checks,
             commands::booru_cached_gap_ranges,

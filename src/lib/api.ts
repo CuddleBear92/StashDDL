@@ -2179,9 +2179,13 @@ export const api = {
   importBooruPacks: (paths: string[]) => invoke<PeerBooruImport>("import_booru_pack", { paths }),
   booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
   booruScanStatus: (booru: string) =>
-    invoke<{ enabled: boolean; windows: { key: string; state: string; page: number; seen: number; cached: number; problem?: string }[] }>("booru_scan_status", { booru }),
+    invoke<{ enabled: boolean; windows: { key: string; state: string; page: number; seen: number; cached: number; problem?: string; manualReviewed: boolean }[] }>("booru_scan_status", { booru }),
   setBooruScanQueued: (booru: string, key: string, queued: boolean) =>
     invoke<void>("set_booru_scan_queued", { booru, key, queued }),
+  markBooruScanWindowReviewed: (booru: string, key: string, reviewed: boolean) =>
+    invoke<void>("mark_booru_scan_window_reviewed", { booru, key, reviewed }),
+  queueBooruScanRange: (booru: string, start: string, end: string) =>
+    invoke<number>("queue_booru_scan_range", { booru, start, end }),
   booruScanPosts: (booru: string, key: string, after: string | null) =>
     invoke<{ sourceId: string; postId?: string; checked: boolean }[]>("booru_scan_posts", { booru, key, after }),
   booruCachedGapRanges: (booru: string, afterId: string | null) =>
