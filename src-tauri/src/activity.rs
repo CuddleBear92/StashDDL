@@ -25,6 +25,18 @@ pub struct Job {
     /// 0: not known.
     pub total: u64,
     pub started: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive: Option<ArchiveJob>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveJob {
+    pub library_id: i64,
+    pub phase: &'static str,
+    pub bytes_written: u64,
+    pub unpacked_bytes: u64,
+    pub bytes_per_second: u64,
 }
 
 #[derive(Default)]
@@ -37,6 +49,12 @@ struct JobRegistry {
 static JOBS: LazyLock<Mutex<JobRegistry>> = LazyLock::new(Default::default);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+/// Keys for jobs that can overlap even when they target the same creator.
+pub(crate) fn new_job_key(kind: &str) -> String {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{kind}:{id}")
+}
+
 /// A job shown while this lives.
 pub struct Running(u64);
 
@@ -44,12 +62,47 @@ pub fn start(kind: &'static str, label: impl Into<String>) -> Running {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     JOBS.lock().jobs.insert(
         id,
-        Job { id, kind: kind.to_string(), label: label.into(), detail: String::new(), done: 0, total: 0, started: crate::db::now() },
+        Job { id, kind: kind.to_string(), label: label.into(), detail: String::new(), done: 0, total: 0, started: crate::db::now(), archive: None },
     );
     Running(id)
 }
 
+pub fn archive_busy(library_id: i64) -> bool {
+    JOBS.lock().jobs.values().any(|j| j.archive.as_ref().is_some_and(|a| a.library_id == library_id))
+}
+
+pub fn start_archive(library_id: i64, name: &str) -> Option<Running> {
+    let mut registry = JOBS.lock();
+    if registry.jobs.values().any(|j| j.archive.as_ref().is_some_and(|a| a.library_id == library_id)) {
+        return None;
+    }
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    registry.jobs.insert(id, Job {
+        id, kind: "extract".into(), label: "Extracting archive".into(), detail: format!("{name} · Queued"),
+        done: 0, total: 0, started: crate::db::now(),
+        archive: Some(ArchiveJob { library_id, phase: "Queued", bytes_written: 0, unpacked_bytes: 0, bytes_per_second: 0 }),
+    });
+    Some(Running(id))
+}
+
 impl Running {
+    pub fn archive_phase(&self, name: &str, phase: &'static str) {
+        if let Some(j) = JOBS.lock().jobs.get_mut(&self.0) {
+            if let Some(a) = &mut j.archive {
+                *a = ArchiveJob { library_id: a.library_id, phase, bytes_written: 0, unpacked_bytes: 0, bytes_per_second: 0 };
+            }
+            j.detail = format!("{name} · {phase}");
+        }
+    }
+
+    pub fn archive_bytes(&self, written: u64, total: u64, speed: u64) {
+        if let Some(a) = JOBS.lock().jobs.get_mut(&self.0).and_then(|j| j.archive.as_mut()) {
+            a.bytes_written = written;
+            a.unpacked_bytes = total;
+            a.bytes_per_second = speed;
+        }
+    }
+
     pub fn detail(&self, s: impl Into<String>) {
         if let Some(j) = JOBS.lock().jobs.get_mut(&self.0) {
             j.detail = s.into();
@@ -87,6 +140,7 @@ pub fn keyed(kind: &str, key: &str, message: &str, done: bool) {
         done: 0,
         total: 0,
         started: crate::db::now(),
+        archive: None,
     });
     j.label = message.to_string();
 }
@@ -123,14 +177,13 @@ static RATES: LazyLock<Mutex<Rates>> =
 /// Samples the network counter once a second.
 pub fn spawn_sampler() {
     std::thread::spawn(|| {
-        let start = Instant::now();
-        let mut tick = 0u64;
+        let mut last = Instant::now();
         loop {
-            tick += 1;
-            let due = start + std::time::Duration::from_secs(tick);
-            if let Some(d) = due.checked_duration_since(Instant::now()) {
-                std::thread::sleep(d);
-            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let tick = Instant::now();
+            let elapsed = tick.duration_since(last);
+            last = tick;
+            crate::download_history::sample(crate::db::now(), elapsed);
             let total = RECEIVED.load(Ordering::Relaxed);
             let mut r = RATES.lock();
             let rate = total.saturating_sub(r.last);
@@ -295,6 +348,33 @@ pub fn usage() -> Option<Usage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_name_archives_reserve_and_clear_by_library_id() {
+        let first = start_archive(996_415, "same.zip").unwrap();
+        let other = start_archive(996_416, "same.zip").unwrap();
+        assert!(start_archive(996_415, "same.zip").is_none());
+        first.archive_phase("same.zip", "Unpacking");
+        first.archive_bytes(5, 50, 10);
+        assert_eq!(jobs().iter().filter_map(|j| j.archive.as_ref()).find(|a| a.library_id == 996_415).unwrap().bytes_written, 5);
+        drop(first);
+        assert!(!archive_busy(996_415));
+        assert!(archive_busy(996_416));
+        drop(other);
+    }
+
+    #[test]
+    fn overlapping_keyed_jobs_end_independently() {
+        let first = new_job_key("sync");
+        let second = new_job_key("sync");
+        keyed("sync", &first, "Checking overlap A", false);
+        keyed("sync", &second, "Checking overlap B", false);
+        keyed("sync", &first, "Database error", true);
+        let remaining = jobs();
+        keyed("sync", &second, "Up to date", true);
+        assert!(!remaining.iter().any(|j| j.label == "Checking overlap A"));
+        assert!(remaining.iter().any(|j| j.label == "Checking overlap B"));
+    }
 
     #[test]
     fn keyed_jobs_come_and_go() {

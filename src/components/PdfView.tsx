@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { extractPdfImages } from "../lib/pdfImages";
+import { notify } from "./Toasts";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 
 /** pdf.js, loaded the first time a PDF is shown (it's large). */
@@ -18,6 +21,7 @@ export type PdfMode = "page" | "scroll";
  *  width ("scroll"). `page` is 1-based; scrolling reports the page in view. */
 export function PdfView({
   url,
+  exportId,
   mode,
   page,
   onPage,
@@ -25,6 +29,7 @@ export function PdfView({
   onError,
 }: {
   url: string;
+  exportId?: number;
   mode: PdfMode;
   page: number;
   onPage: (n: number) => void;
@@ -54,8 +59,45 @@ export function PdfView({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);
-  if (!doc) return <div className="muted pdf-loading">Loading the PDF…</div>;
-  return mode === "page" ? <OnePage doc={doc} page={page} /> : <AllPages doc={doc} page={page} onPage={onPage} />;
+  const running = useRef<AbortController | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
+  useEffect(() => () => running.current?.abort(), []);
+  const extract = async () => {
+    if (exportId == null || running.current) return;
+    const controller = new AbortController();
+    running.current = controller;
+    const { signal } = controller;
+    setProgress("Choose an output folder…");
+    try {
+      const folder = await open({ multiple: false, directory: true, title: "Choose PDF image output folder" });
+      if (typeof folder !== "string" || signal.aborted) return;
+      setProgress("Preparing image extraction…");
+      const result = await extractPdfImages(await pdfjs(), url, exportId, folder, signal, (current, pages, saved) => {
+        if (!signal.aborted) setProgress(`Page ${current} of ${pages} · ${saved} saved`);
+      });
+      const skipped = result.skipped ? ` ${result.skipped} unsupported or unreadable image${result.skipped === 1 ? " was" : "s were"} skipped.` : "";
+      if (result.saved) notify(`${result.canceled ? "Stopped after exporting" : "Exported"} ${result.saved} image${result.saved === 1 ? "" : "s"} to ${folder}.${skipped}`);
+      else if (!result.canceled) notify(result.skipped ? `No supported embedded images found.${skipped}` : "This PDF contains no embedded raster images.");
+    } catch (err) {
+      if (!signal.aborted) notify(String(err), "err");
+    } finally {
+      running.current = null;
+      setProgress(null);
+    }
+  };
+  const body = !doc ? <div className="muted pdf-loading">Loading the PDF…</div>
+    : mode === "page" ? <OnePage doc={doc} page={page} /> : <AllPages doc={doc} page={page} onPage={onPage} />;
+  if (exportId == null) return body;
+  return (
+    <div className="pdf-with-tools">
+      <div className="pdf-image-tools" onClick={(event) => event.stopPropagation()}>
+        <button type="button" className="btn" disabled={progress !== null} onClick={() => void extract()}>Extract images…</button>
+        {progress && <><span className="muted small" role="status">{progress}</span>
+          <button type="button" className="btn" onClick={() => running.current?.abort()}>Cancel</button></>}
+      </div>
+      {body}
+    </div>
+  );
 }
 
 /** Cancel a pending page lookup or active canvas render on cleanup. */

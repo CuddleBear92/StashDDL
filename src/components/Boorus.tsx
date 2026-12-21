@@ -43,6 +43,7 @@ import { BooruShare } from "./BooruShare";
 import { BooruGapCheck } from "./BooruGapCheck";
 import { BooruGapRanges } from "./BooruGapRanges";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
+import { SavedCredentialField } from "./SavedCredential";
 
 export { booruIcon };
 
@@ -55,7 +56,7 @@ export function booruRanker(order: string[] | undefined, all: { key: BooruKey }[
   };
 }
 
-/** The boorus StashDDL knows (src-tauri/data/boorus.json), in the user's
+/** The boorus The Argonaut knows (src-tauri/data/boorus.json), in the user's
  * order, and their names; `byOrder` sorts anything keyed by booru. */
 export function useBoorus() {
   const q = useQuery({ queryKey: ["booruSites"], queryFn: api.booruSites, staleTime: Infinity });
@@ -69,6 +70,7 @@ export function useBoorus() {
 }
 
 const NO_ACCOUNT: BooruAccount = { enabled: false, user: "", apiKey: "" };
+const BOORU_KEY_SAVED = "<stored in system credential vault>";
 
 type SetSetting = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 
@@ -157,7 +159,7 @@ export function BoorusCard({ s, set, openBooruAccount }: {
         <h2>Boorus</h2>
         <p className="muted small">
           Keeps the booru posts' links and tags for your downloaded images and videos (shown on the post page). Hydrus is
-          always asked first, in the background: the booru links it already has are kept for every booru StashDDL knows, and
+          always asked first, in the background: the booru links it already has are kept for every booru The Argonaut knows, and
           cost the boorus nothing.
         </p>
         <label className="check">
@@ -193,7 +195,7 @@ export function BoorusCard({ s, set, openBooruAccount }: {
             className="btn small"
             onClick={() => forget.mutate()}
             disabled={forget.isPending}
-            title="Boorus get new posts all the time. StashDDL asks again on its own after 60 days."
+            title="Boorus get new posts all the time. The Argonaut asks again on its own after 60 days."
           >
             Ask again about files not found
           </button>
@@ -229,7 +231,7 @@ export function BoorusCard({ s, set, openBooruAccount }: {
             All enabled sites
           </label>
           <p className="small muted">
-            Turn this off to limit which sites StashDDL browses for this cache. Only enabled sites with any required account details appear here.
+            Turn this off to limit which sites The Argonaut browses for this cache. Only enabled sites with any required account details appear here.
             This doesn't change which published caches you follow. Use Save to apply your choices.
           </p>
           {fillSites.length ? (
@@ -422,14 +424,15 @@ export function BooruLoginCard({ site: x, account: a, saved, highlighted, set }:
               value={a.user}
               onChange={(e) => set({ user: e.target.value.trim() })}
             />
-            <input
-              type="password"
-              aria-label="API key"
-              placeholder={"API key" + (x.needsAccount ? "" : " (optional)")}
-              title={x.keyHelp ?? undefined}
-              value={a.apiKey}
-              onChange={(e) => set({ apiKey: e.target.value.trim() })}
-            />
+            <SavedCredentialField saved={a.apiKey === BOORU_KEY_SAVED} label="Key">
+              <input type="password" aria-label="API key" autoComplete="off"
+                placeholder={"API key" + (x.needsAccount ? "" : " (optional)")}
+                title={x.keyHelp ?? undefined} value={a.apiKey === BOORU_KEY_SAVED ? "" : a.apiKey}
+                onChange={(e) => set({ apiKey: e.target.value.trim() })} />
+            </SavedCredentialField>
+            {a.apiKey === BOORU_KEY_SAVED && (
+              <button type="button" className="btn small" onClick={() => set({ apiKey: "" })}>Remove key</button>
+            )}
             {(!a.user || !a.apiKey) && (
               <a href="#" className="small link" onClick={(e) => { e.preventDefault(); void openUrl(accountPage(x.family, x.host)); }}>
                 Find API key ↗
@@ -464,13 +467,13 @@ function PasswordLogin({ booru, help, a, persisted, set }: { booru: BooruKey; he
   const login = useMutation({
     mutationFn: () => api.booruLogin(booru, user.trim(), pass, saved.remember),
     onSuccess: (session) => {
-      if (!saved.remember) setPass("");
+      setPass("");
       saved.refresh();
       set({ user: user.trim(), apiKey: session });
     },
   });
   const info = useQuery({
-    queryKey: ["booruAccount", booru, a.user, a.apiKey],
+    queryKey: ["booruAccount", booru, a.user, !!a.apiKey],
     queryFn: () => api.booruAccountInfo(booru),
     enabled: persisted && !!a.user && !!a.apiKey,
     staleTime: 60 * 60_000,
@@ -491,6 +494,11 @@ function PasswordLogin({ booru, help, a, persisted, set }: { booru: BooruKey; he
         <button className="btn small" onClick={() => set({ apiKey: "" })}>
           Log out
         </button>
+        {persisted && saved.saved && (
+          <button className="link small" type="button" onClick={() => void saved.forget()}>
+            Forget password and log out
+          </button>
+        )}
       </div>
     );
   }
@@ -500,12 +508,15 @@ function PasswordLogin({ booru, help, a, persisted, set }: { booru: BooruKey; he
         className="row gap wrap"
         onSubmit={(e) => {
           e.preventDefault();
-          if (user.trim() && pass) login.mutate();
+          if (user.trim() && (pass || saved.matches(user.trim()))) login.mutate();
         }}
       >
         <input placeholder="User name" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="username" />
-        <input type="password" placeholder="Password" title={help ?? undefined} value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="current-password" />
-        <button className="btn small" type="submit" disabled={!user.trim() || !pass || login.isPending}>
+        <SavedCredentialField saved={saved.matches(user.trim()) && !pass} label="Password">
+          <input type="password" placeholder="Password" title={help ?? undefined} value={pass}
+            onChange={(e) => setPass(e.target.value)} autoComplete="current-password" />
+        </SavedCredentialField>
+        <button className="btn small" type="submit" disabled={!user.trim() || (!pass && !saved.matches(user.trim())) || login.isPending}>
           {login.isPending ? "Logging in…" : "Log in"}
         </button>
         <RememberBox login={saved} />
@@ -528,7 +539,7 @@ function hiddenWhy(name: string, why: BooruPost["hidden"]) {
 /** Signed-in account and level (Danbooru-family boorus). */
 function BooruAccountLine({ booru, a }: { booru: BooruKey; a: BooruAccount }) {
   const q = useQuery({
-    queryKey: ["booruAccount", booru, a.user, a.apiKey],
+    queryKey: ["booruAccount", booru, a.user, !!a.apiKey],
     queryFn: () => api.booruAccountInfo(booru),
     enabled: a.enabled && !!a.user && !!a.apiKey,
     staleTime: 60 * 60_000,
@@ -685,6 +696,23 @@ function BooruCircle({
   );
 }
 
+function mergedBoardCount(rows: CreatorBooru[]) {
+  const boards = rows.filter((r) => r.search && r.count !== 0);
+  let total = 0;
+  let incomplete = false;
+  for (const row of boards) {
+    const progress = row.progress;
+    if (progress?.indexed) total += progress.downloadable;
+    else {
+      total += Math.max(row.count ?? 0, progress?.downloadable ?? 0);
+      if (row.count == null) incomplete = true;
+    }
+  }
+  const label = total || !incomplete ? `~${shortCount(total)}${incomplete ? "*" : ""}` : "?";
+  const title = `${total.toLocaleString()} known or estimated board listings before merging duplicates.${incomplete ? " Some boards have no complete count." : ""}`;
+  return { boards: boards.length, label, title };
+}
+
 /** The boorus in the creator's row (after a divider), each with how many
  * posts it has of them; the open one lit. */
 export function CreatorBooruCircles({
@@ -706,20 +734,21 @@ export function CreatorBooruCircles({
   const found = (r: CreatorBooru) => r.booru === open || (!!r.search && r.count !== 0);
   const shown = all ? rows : rows.filter(found);
   const hidden = rows.length - rows.filter(found).length;
+  const mergedCount = mergedBoardCount(rows);
   if (!shown.length && !hidden) return null;
   return (
     <>
       <span className="sites-divider" aria-hidden="true" />
-      {rows.filter((r) => r.search && r.count !== 0).length > 1 && (
+      {mergedCount.boards > 1 && (
         <span className="booru-slot">
           <BooruCircle
             glyph="✱"
             label="All boorus"
             active={open === "all"}
-            title="All boorus: the creator's posts on every booru, each file once"
+            title={`All boorus: the creator's posts on every booru, each file once. ${mergedCount.title}`}
             onClick={open === "all" ? undefined : () => onOpen("all")}
           />
-          <span className="booru-count" />
+          <span className="booru-count" title={mergedCount.title} aria-label={mergedCount.title}>{mergedCount.label}</span>
         </span>
       )}
       {shown.map((r) => {
@@ -1111,6 +1140,8 @@ export function BooruGallery({
   });
   // Each page listed is kept: the rings and the follow count move with it.
   const pages = posts.data?.pages.length ?? 0;
+  const loadedPosts = new Set(posts.data?.pages.flatMap((page) => page.items.map((post) => post.id))).size;
+  const count = row.count != null && row.count >= loadedPosts ? row.count : null;
   useEffect(() => {
     if (!pages) return;
     qc.invalidateQueries({ queryKey: ["creatorBoorus", service, creatorId] });
@@ -1141,7 +1172,7 @@ export function BooruGallery({
           )}
         </form>
         <span className="muted small">
-          {row.count != null && `${row.count.toLocaleString()} post${row.count === 1 ? "" : "s"} · `}
+          {count != null ? `${count.toLocaleString()} post${count === 1 ? "" : "s"} · ` : row.search && "Post count unknown · "}
           {FOUND_BY[row.source]}
         </span>
         {row.source === "user" && (
@@ -1381,6 +1412,7 @@ export function BooruPostGrid({
   queue,
   postsKey,
   posts,
+  keepLiveCachePages = false,
 }: {
   site?: SiteId;
   service?: string;
@@ -1392,7 +1424,13 @@ export function BooruPostGrid({
   queue?: (ps: BooruListed[]) => Promise<BooruQueued>;
   postsKey: readonly unknown[];
   posts: UseInfiniteQueryResult<InfiniteData<BooruPage>>;
+  /** Live cache misses are classified and then stored; do not replay old pages. */
+  keepLiveCachePages?: boolean;
 }) {
+  const manualPage = keepLiveCachePages && !posts.data?.pages.at(-1)?.items.length;
+  const nextPage = () => {
+    if (posts.hasNextPage && !posts.isFetchingNextPage) void posts.fetchNextPage({ cancelRefetch: false });
+  };
   const qc = useQueryClient();
   const { sites, label } = useBoorus();
   // Boorus whose cards show samples instead of tiny thumbnails (setting).
@@ -1522,6 +1560,10 @@ export function BooruPostGrid({
     return {
       src: p.libraryId != null ? localSrc(p.libraryId) : p.fileUrl ? relayed(p.fileUrl) : booruFileSrc(p.booru, p.id),
       localId: p.libraryId ?? undefined,
+      neverDownload: p.downloaded || p.blocked || p.tagBlocked ? undefined : async () => {
+        await api.setBooruBlocked(p.booru, p.id, true);
+        patch(p, { blocked: true, queued: false });
+      },
       booruFile: fetchedApart(p) && (!p.fileType || p.libraryId != null) ? { booru: p.booru, id: p.id } : undefined,
       name: file || `${label(p.booru)} ${p.id}`,
       link: { label: `${label(p.booru)} #${p.id}`, url: p.url },
@@ -1747,13 +1789,17 @@ export function BooruPostGrid({
           );
         })}
       </div>
-      {posts.isSuccess && listed.length === 0 && <div className="muted pad">No posts.</div>}
+      {posts.isSuccess && listed.length === 0 && <div className="muted pad">
+        {keepLiveCachePages && posts.hasNextPage ? "No uncached posts in these pages." : "No posts."}
+      </div>}
       {posts.isSuccess && listed.length > 0 && items.length === 0 && <div className="muted pad">None of the loaded posts match these filters.</div>}
-      <InfiniteSentinel
-        onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage({ cancelRefetch: false })}
-        disabled={!posts.hasNextPage}
-        version={posts.data?.pages.length}
-      />
+      {manualPage && posts.hasNextPage ? (
+        <button type="button" className="btn small" disabled={posts.isFetchingNextPage} onClick={nextPage}>
+          Check next page
+        </button>
+      ) : (
+        <InfiniteSentinel onVisible={nextPage} disabled={!posts.hasNextPage} version={posts.data?.pages.length} />
+      )}
       {posts.isFetchingNextPage && (
         <div className="muted pad">
           <span className="spinner" /> Loading more…
@@ -1771,6 +1817,11 @@ export function BooruPostGrid({
           }}
           onIndex={setViewing}
           onClose={() => setViewing(null)}
+          onDeleted={(f, blacklisted) => {
+            const p = listed.find((row) => row.libraryId === f.localId);
+            if (p) patch(p, { downloaded: false, libraryId: null, blocked: !!blacklisted || p.blocked });
+            if (!keepLiveCachePages) void posts.refetch();
+          }}
           onDownload={(i) => {
             const p = viewerPost(i);
             const fresh = p && (items.find((x) => same(x, p)) ?? p);

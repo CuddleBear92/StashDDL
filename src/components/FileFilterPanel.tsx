@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { useDebounced } from "../lib/useDebounced";
+import { memo, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type CreatorPrefs, type FileRule, type RuleFile, type RulePost, type SiteId } from "../lib/api";
 import { ask } from "../lib/ask";
@@ -8,15 +9,6 @@ import { FileIcon } from "./FileIcon";
 import { Thumb } from "./Thumb";
 import { notify } from "./Toasts";
 import { PostOverlay, type OverlayPost } from "./PostOverlay";
-
-function useDebounced<T>(value: T, ms: number): T {
-  const [v, setV] = useState(value);
-  useEffect(() => {
-    const t = window.setTimeout(() => setV(value), ms);
-    return () => window.clearTimeout(t);
-  }, [value, ms]);
-  return v;
-}
 
 const blank = (keep = false): FileRule => ({ keep, text: "", regex: false, twin: true, merge: true });
 const usable = (rules: FileRule[]) => rules.filter((r) => r.text.trim());

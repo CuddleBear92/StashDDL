@@ -1,6 +1,6 @@
-# StashDDL v0.2: Hydrus Network
+# The Argonaut v0.2: Hydrus Network
 
-StashDDL can now send what it downloads to [Hydrus Network](https://hydrusnetwork.github.io/hydrus/),
+The Argonaut can now send what it downloads to [Hydrus Network](https://hydrusnetwork.github.io/hydrus/),
 with tags, notes, URLs and dates, and can leave the files to Hydrus once they're in.
 (Tracking issue: [#1](https://github.com/CuddleBear92/StashDDL/issues/1).)
 
@@ -10,13 +10,13 @@ with tags, notes, URLs and dates, and can leave the files to Hydrus once they're
    (45869 by default).
 2. In Hydrus, open *services → review services → client api → add → from api request*. Leave the
    window open.
-3. In StashDDL, open *Settings → Hydrus Network* and add a client: a name, the address
+3. In The Argonaut, open *Settings → Hydrus Network* and add a client: a name, the address
    (`http://127.0.0.1:45869` when Hydrus runs on the same computer), then *Request access*.
-   Approve the request in Hydrus. StashDDL asks only for the permissions it uses.
+   Approve the request in Hydrus. The Argonaut asks only for the permissions it uses.
 4. Turn on *Send downloaded files to the default client*. The status light in the lower left
    shows whether the client is online, busy, offline or needs access.
 
-Files already in your StashDDL library are sent too. While Hydrus is closed, files wait and go out
+Files already in your The Argonaut library are sent too. While Hydrus is closed, files wait and go out
 when it's back.
 
 ## What gets sent
@@ -29,7 +29,7 @@ when it's back.
   and tag services (*Tag kinds*). Only objective kinds (creator id, title, page) can go to a
   public tag repository, and only after a confirmation.
 - **URLs**: the mirror's post, the original post (patreon.com, fanbox.cc, …), the file URL, and a
-  link that opens the post in StashDDL.
+  link that opens the post in The Argonaut.
 - **Notes**: the post text (e.g. a `patreon post` note), and archive passwords.
 - **Dates**: the earliest date known per web domain becomes Hydrus's modified time for that
   domain. That is the source site's publish date, the mirror's added date, and the upload date
@@ -52,10 +52,10 @@ updated in Hydrus too.
 
 ## Saving downloads and disk space
 
-- **Checking first**: before downloading, StashDDL asks Hydrus whether it has the file (by
+- **Checking first**: before downloading, The Argonaut asks Hydrus whether it has the file (by
   SHA-256, MD5 for Gofile, or URL). Files Hydrus has aren't downloaded again.
 - **Find files it has** marks files of known posts that Hydrus already has as downloaded.
-- **Send to Hydrus, then delete StashDDL's copy** removes files from the download folder once
+- **Send to Hydrus, then delete The Argonaut's copy** removes files from the download folder once
   every client they go to confirms it has them. A dry run shows what would go first. The library
   keeps its records, so these files still count as downloaded and play from Hydrus.
 - **Reading from Hydrus's storage**: a file only in Hydrus plays from Hydrus's own file storage,
@@ -73,5 +73,5 @@ updated in Hydrus too.
   version. Older Hydrus versions that can't set times or choose file domains still get everything
   else.
 - If Hydrus refuses `stashddl://` links, an `http://127.0.0.1:47264/open/…` link is sent instead.
-  StashDDL answers it while it runs.
-- Tags aren't synced back from Hydrus into StashDDL.
+  The Argonaut answers it while it runs.
+- Tags aren't synced back from Hydrus into The Argonaut.

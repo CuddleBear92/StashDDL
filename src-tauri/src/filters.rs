@@ -626,6 +626,7 @@ impl Core {
                 let f: Vec<crate::external::ExtFile> = f;
                 found.extend(f);
             }
+            found.extend(crate::gofile_browser::files_for(conn, &link));
         }
         merge_external_files(&mut p, found);
         p

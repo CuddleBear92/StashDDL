@@ -74,11 +74,11 @@ pub fn setup(app: &tauri::App<Rt>) -> tauri::Result<()> {
         }
         b.build()?;
     }
-    let open = MenuItem::with_id(app, "open", "Open StashDDL", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open The Argonaut", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
     let mut tray = TrayIconBuilder::with_id("main")
-        .tooltip("StashDDL")
+        .tooltip("The Argonaut")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, ev| match ev.id().as_ref() {

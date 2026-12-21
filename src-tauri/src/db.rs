@@ -53,7 +53,7 @@ impl Drop for Conn {
 const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 22;
+const SCHEMA_VERSION: i64 = 26;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -288,6 +288,7 @@ impl Db {
             // v14: version rules' tiers (markers downloaded together).
             add_column_if_missing(&conn, "version_rules", "joined")?;
         }
+        add_typed_column_if_missing(&conn, "downloads", "preserve_existing", "INTEGER NOT NULL DEFAULT 0")?;
         // Version rules that look in descriptions too.
         add_typed_column_if_missing(&conn, "version_rules", "in_text", "INTEGER NOT NULL DEFAULT 0")?;
         if version < 15 {
@@ -405,6 +406,13 @@ impl Db {
         if version < 22 {
             add_typed_column_if_missing(&conn, "archive_files", "mtime_ns", "INTEGER")?;
         }
+        if version < 24 {
+            add_typed_column_if_missing(&conn, "library_files", "extracted_missing_at", "INTEGER")?;
+        }
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS library_files_recent
+             ON library_files (completed_at DESC, id DESC) WHERE missing_at IS NULL;
+             CREATE INDEX IF NOT EXISTS library_archives_recent
+             ON library_files (completed_at DESC, id DESC) WHERE extracted_to IS NOT NULL AND extracted_missing_at IS NULL;")?;
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         }

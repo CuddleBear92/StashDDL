@@ -533,9 +533,9 @@ impl crate::core::Core {
             })
             .collect();
         Ok(serde_json::to_string_pretty(&serde_json::json!({
-            "about": "External link hosts seen in posts that StashDDL can't download from yet. \
+            "about": "External link hosts seen in posts that The Argonaut can't download from yet. \
                       Each has the number of posts seen linking to it and example links with their posts.",
-            "app": format!("StashDDL {}", env!("CARGO_PKG_VERSION")),
+            "app": format!("The Argonaut {}", env!("CARGO_PKG_VERSION")),
             "exportedAt": chrono::Utc::now().to_rfc3339(),
             "hosts": list,
         }))?)

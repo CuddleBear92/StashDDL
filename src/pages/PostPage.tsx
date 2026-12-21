@@ -7,16 +7,18 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import { canGoBack, useBackspace } from "../lib/useBackspace";
 import { useOverlayClose } from "../lib/overlay";
 import { appCreatorPath, appPostPath, useGoUp } from "../lib/nav";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
-import { isSiteId, postPath, siteUrl, useSite } from "../lib/site";
+import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, isArchiveName, isDm, postDisplayTitle, ref, isTextOnly, type ArchiveOverlap, type AutoTags, type JobEvent, type LocalFile, type MediaFile, type MergedPostDetail, type Post, type PostCopy, type PostEmbed, type PostNav, type SiteId, type TwinPair } from "../lib/api";
+import { isSiteId, postPath, siteUrl, useSites } from "../lib/site";
 import { cached, formatBytes, formatDate, formatDateTime, formatDuration, localSrc, remote, thumbSrc, viewKind } from "../lib/media";
 import { LoopVideo } from "../components/LoopVideo";
 import { JustifiedRows } from "../components/JustifiedRows";
 import { ExtractedView } from "../components/ExtractedView";
 import { useTauriEvent } from "../lib/events";
-import { sanitizePostHtml } from "../lib/sanitize";
+import { useStatusSnapshot } from "../lib/status";
+import { ArchiveJobProgress } from "../components/ArchiveJobProgress";
+import { selectPostDescription } from "../lib/sanitize";
 import { Thumb } from "../components/Thumb";
 import { VideoStill } from "../components/VideoStill";
 import { FeatureMedia } from "../components/FeatureMedia";
@@ -28,13 +30,13 @@ import { EarlierVersions } from "../components/EarlierVersions";
 import { copyText, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
 import { blockPost, deletePostFiles } from "../components/PostMenu";
-import { FileBlockMenu, type FileBlockMenuState } from "../components/FileBlockMenu";
+import { canDownloadAndExtract, FileBlockMenu, type FileBlockMenuState } from "../components/FileBlockMenu";
 import { refreshLibrary } from "../components/CreatorMenu";
 import { SourceIcon } from "../components/SourceIcon";
 import { PostSites } from "../components/CreatorSites";
-import { PostFileDetails } from "../components/FileDetails";
+import { fileDetailsKey, PostFileDetails, SkippedFileGroup } from "../components/FileDetails";
 import { PostBoorus } from "../components/Boorus";
-import { inTextField, isKey, useShortcuts } from "../lib/shortcuts";
+import { inTextField, isKey, showBinding, useShortcuts } from "../lib/shortcuts";
 
 
 interface PostLinkProgress {
@@ -57,7 +59,7 @@ function LinkLookupStatus({ links }: { links: PostLinkProgress[] }) {
       case "found": return link.count ? `Listed ${link.count.toLocaleString()} file${link.count === 1 ? "" : "s"}` : "Link opened, but no files were listed";
       case "locked": return "The post’s passwords didn’t open this link";
       case "timeout": return "Listing timed out. Try Refresh in a few minutes";
-      case "rate-limit": return "The host asked StashDDL to slow down";
+      case "rate-limit": return "The host asked The Argonaut to slow down";
       case "failed": return "Couldn’t open this link";
     }
   };
@@ -300,7 +302,8 @@ export function PostPage() {
   const site = isSiteId(params.site) ? params.site : "kemono";
   const { service = "", creatorId = "", postId = "" } = params;
   const r = ref(site, service, creatorId);
-  const info = useSite(site);
+  const sites = useSites().data;
+  const info = sites?.find((s) => s.id === site);
   // Ctrl+C (nothing selected) copies this page's link on the site.
   usePageLink(info ? siteUrl(info, postPath(site, service, creatorId, postId)) : null);
   const nav = useNavigate();
@@ -312,11 +315,14 @@ export function PostPage() {
   const videoLimit = settings.data?.cardVideosMax ?? 0;
   const keys = useShortcuts();
   const [showDetails, setShowDetails] = usePersistent("post-file-details", false);
+  const [compactSkipped, setCompactSkipped] = usePersistent("post-compact-skipped", false);
   const [fileMenu, setFileMenu] = useState<FileBlockMenuState | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [extractArchives, setExtractArchives] = useState(false);
   const selectionAnchor = useRef<string | null>(null);
   useEffect(() => {
     setSelected(new Set());
+    setExtractArchives(false);
     selectionAnchor.current = null;
     setFileMenu(null);
   }, [site, service, creatorId, postId]);
@@ -344,7 +350,12 @@ export function PostPage() {
 
   // A creator on several sites: the post as all of them have it, unless
   // opened from one site's list (or that site's icon here).
-  const opened = useLocation().state as { only?: boolean; postNav?: PostNav } | null;
+  const location = useLocation();
+  const opened = location.state as {
+    only?: boolean;
+    postNav?: PostNav;
+    sourcePicker?: { service: string; postId: string; copies: PostCopy[]; anchor: PostCopy };
+  } | null;
   const copies = useQuery({ queryKey: ["creatorCopies", site, service, creatorId], queryFn: () => api.creatorCopies(r), staleTime: 300_000 });
   const merged = (copies.data?.length ?? 0) > 1 && !(opened?.only ?? opened?.postNav?.only);
   const [linkLookups, setLinkLookups] = useState<Record<string, PostLinkProgress>>({});
@@ -373,7 +384,16 @@ export function PostPage() {
     enabled: ready && !merged && (copies.data?.length ?? 0) > 1,
     staleTime: 600_000,
   });
-  const siteRow = ((merged ? (post.data as MergedPostDetail | undefined) : postCopies.data)?.copies ?? []);
+  const knownSources = opened?.sourcePicker;
+  const freshSources = (merged ? (post.data as MergedPostDetail | undefined) : postCopies.data)?.copies ?? [];
+  // An icon switch shares the known copies only for this post. A new anchor
+  // can take time to load and may return only the copies it has cached.
+  const carriedSources = knownSources?.service === service && knownSources.postId === postId
+    && knownSources.copies.some((c) => c.site === site && c.creatorId === creatorId)
+    ? knownSources.copies : [];
+  const siteRow = [...new Map([...carriedSources, ...freshSources].map((c) => [c.site, c])).values()];
+  const anchor = carriedSources.length && knownSources ? knownSources.anchor : { site, creatorId };
+  const sourcePicker = { service, postId, copies: siteRow, anchor };
   // The creator's name while a post loads (same query as the creator page,
   // so it's usually cached already).
   const creatorInfo = useQuery({
@@ -400,15 +420,43 @@ export function PostPage() {
     queryKey: ["archiveLinks", site, service, creatorId, postId],
     queryFn: () => api.archiveLinks(r, postId),
   });
+  const viewerQueue = useQuery({
+    queryKey: ["postQueuedFiles", service, postId],
+    queryFn: () => api.postQueuedFiles(service, postId),
+    enabled: viewing != null,
+  });
+  const viewerRequest = useRef(false);
+  const detailsRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const invalidateDetails = () =>
+    qc.invalidateQueries({ queryKey: fileDetailsKey({ site, service, creatorId, postId }), exact: true });
+  const queueDetailsRefresh = () => {
+    // File details may read the download drive. Combine bursts of status events.
+    if (detailsRefreshTimer.current != null) return;
+    detailsRefreshTimer.current = setTimeout(() => {
+      detailsRefreshTimer.current = null;
+      void invalidateDetails();
+    }, 300);
+  };
+  useEffect(() => () => {
+    if (detailsRefreshTimer.current != null) clearTimeout(detailsRefreshTimer.current);
+    detailsRefreshTimer.current = null;
+  }, [site, service, creatorId, postId]);
+  useTauriEvent("downloads-changed", () => {
+    if (viewing != null) void viewerQueue.refetch();
+    queueDetailsRefresh();
+  });
   // Pick up files as soon as their downloads finish.
   useTauriEvent("download-status", () => {
+    if (viewing != null) void viewerQueue.refetch();
     local.refetch();
     states.refetch();
     archiveLinks.refetch();
+    queueDetailsRefresh();
   });
   // After a file was deleted or allowed again: its file, the post's skip
   // list and download state all change.
   const refreshFiles = () => {
+    void invalidateDetails();
     local.refetch();
     states.refetch();
     archiveLinks.refetch();
@@ -424,7 +472,7 @@ export function PostPage() {
     }
   };
   const dl = useMutation({
-    mutationFn: () => (merged ? api.downloadMergedPost(r, postId) : api.downloadPost(r, postId)),
+    mutationFn: (extract: boolean) => (merged ? api.downloadMergedPost(r, postId, extract) : api.downloadPost(r, postId, extract)),
     onSuccess: (n) => {
       notify(n > 0 ? `Queued ${n} file${n === 1 ? "" : "s"}` : "Nothing to download: everything is on disk or already in the queue");
       states.refetch();
@@ -441,11 +489,68 @@ export function PostPage() {
     },
     onError: (e) => notify(String(e), "err"),
   });
+  const downloadArchive = useMutation({
+    mutationFn: (url: string) => api.downloadPostSelection(r, postId, merged, [url], true),
+    onSuccess: (n) => {
+      notify(n > 0 ? "Downloading the archive, then extracting into a new folder" : "Archive already requested or unavailable");
+      void states.refetch();
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
   const p = post.data;
-  const html = useMemo(
-    () => (p?.html ? sanitizePostHtml(p.html, info?.baseUrl ?? "", postVideos) : null),
-    [p?.html, info?.baseUrl, postVideos],
-  );
+  const description = useMemo(() => {
+    if (!p) return null;
+    const combined = merged ? p as MergedPostDetail : undefined;
+    const source = combined?.textFrom ?? site;
+    const cid = combined?.copies.find((c) => c.site === source)?.creatorId ?? creatorId;
+    return selectPostDescription({ site: source, creatorId: cid, html: p.html, text: p.text },
+      combined?.descriptionAlternatives ?? [], (id) => sites?.find((s) => s.id === id)?.baseUrl ?? "", postVideos);
+  }, [p, merged, site, creatorId, sites, postVideos]);
+  // Gofile links without a Premium token: downloaded in Gofile's own window,
+  // from each copy of the post that has them, with what was saved so far.
+  const gofileCopies = useMemo<[SiteId, string][]>(() => (merged && copies.data?.length
+    ? copies.data.map(([s, id]) => [s, id] as [SiteId, string])
+    : [[site, creatorId]]), [merged, copies.data, site, creatorId]);
+  const gofileLinkQueries = useQueries({
+    queries: gofileCopies.map(([s, id]) => ({
+      queryKey: ["gofileLinks", s, service, id, postId],
+      queryFn: () => api.gofilePostLinks(s, service, id, postId),
+      enabled: !!p,
+      staleTime: 60_000,
+    })),
+  });
+  const gofileLinks = useMemo(() => {
+    const found = new Map<string, { url: string; site: SiteId; creatorId: string; caught: number }>();
+    gofileLinkQueries.forEach((q, i) => {
+      for (const link of q.data ?? []) {
+        const old = found.get(link.url);
+        if (!old) found.set(link.url, { ...link, site: gofileCopies[i][0], creatorId: gofileCopies[i][1] });
+        else old.caught = Math.max(old.caught, link.caught);
+      }
+    });
+    return [...found.values()];
+  }, [gofileCopies, gofileLinkQueries]);
+  const gofilePremium = useQuery({
+    queryKey: ["hostAccounts", "gofile"],
+    queryFn: async () => (await api.hostAccounts("gofile")).some((account) => !!account.username),
+    enabled: gofileLinks.length > 0,
+    staleTime: 30 * 60_000,
+  });
+  const gofileWindow = gofileLinks.length > 0 && gofilePremium.data === false;
+  const gofileCaught = gofileLinks.reduce((n, link) => n + link.caught, 0);
+  // The first link nothing was saved from yet is the one to open next.
+  const gofileNext = gofileLinks.find((link) => link.caught === 0);
+  const gofileQc = useQueryClient();
+  useTauriEvent<{ phase: string; name?: string }>("gofile-window", (ev) => {
+    if (ev.phase === "saved") {
+      notify(`Saved ${ev.name ?? "the file"} from Gofile`);
+      void gofileQc.invalidateQueries({ queryKey: ["post", site, service, creatorId] });
+      void gofileQc.invalidateQueries({ queryKey: ["localFiles", site, service, creatorId, postId] });
+      void gofileQc.invalidateQueries({ queryKey: ["gofileLinks"] });
+    } else if (ev.phase === "failed") {
+      notify("A Gofile download didn’t finish", "err");
+    }
+  });
   const st = states.data?.[0];
   // Match by URL, or by content hash when the site's URLs changed since.
   const localByUrl = useMemo(() => {
@@ -458,9 +563,13 @@ export function PostPage() {
     // them by hash, else by name and size.
     const byNameSize = new Map(full.filter((l) => l.size).map((l) => [`${l.name.toLowerCase()}|${l.size}`, l]));
     for (const f of post.data?.files ?? []) {
-      if (m.has(f.url)) continue;
       const h = f.sha256?.toLowerCase();
-      const hit = (h && byHash.get(h)) || (f.size ? byNameSize.get(`${f.name.toLowerCase()}|${f.size}`) : undefined);
+      const direct = m.get(f.url);
+      if (direct && (!h || !direct.sha256 || direct.sha256.toLowerCase() === h)) continue;
+      m.delete(f.url);
+      // Once a source gives a SHA-256, a same-name file on another
+      // mirror must match it, even if its byte count happens to match.
+      const hit = h ? byHash.get(h) : f.size ? byNameSize.get(`${f.name.toLowerCase()}|${f.size}`) : undefined;
       if (hit) m.set(f.url, hit);
     }
     // Another version of a file (file rules' twins) downloaded because the
@@ -478,10 +587,29 @@ export function PostPage() {
   const postBlocked = (p?.skipped ?? []).some((x) => x.reason === BLOCKED_POST);
   // One entry per file (copies from several sources merged), wanted files
   // first by name, then the skipped ones (their own row).
-  const grouped = useMemo(
-    () => groupFiles(p?.files ?? [], localByUrl, skipped, twins),
-    [p?.files, localByUrl, skipped, twins],
+  const grouped = useMemo(() => {
+    const files = p?.files ?? [];
+    // A post-wide preview marker describes the site's own attachments,
+    // not files the creator links to on MEGA or other external hosts.
+    return groupFiles(
+      p?.preview ? files.map((f) => f.previewOnly || externalHost(f.url) ? f : { ...f, previewOnly: true }) : files,
+      localByUrl, skipped, twins,
+    );
+  }, [p?.files, p?.preview, localByUrl, skipped, twins]);
+  // The grid's aggregate state can come from another mirror of the post.
+  // On one source's page, don't let that block a missing known original.
+  const needsOriginal = !merged && st?.state === "complete" && local.isSuccess && grouped.wanted.some(
+    (g) => (!g.local || !!g.local.quality) && g.sources.some((f) => f.sha256 && !skipped.has(f.url)),
   );
+  // The stored post state can describe a different mirror or a skipped
+  // fallback. Do not label a wanted original as low quality on that basis.
+  const listedOriginalsSaved = st?.state === "lowq" && local.isSuccess && grouped.wanted.length > 0
+    && grouped.wanted.every(({ local: saved, sources }) => saved && !saved.quality && !saved.unreachable
+      && sources.some((f) => !f.previewOnly && !skipped.has(f.url)
+        && (f.sha256 ? f.sha256.toLowerCase() === saved.sha256?.toLowerCase() : f.url === saved.url)));
+  const downloaded = st?.state === "complete" && !needsOriginal;
+  const hasExtractableArchives = grouped.wanted.some((g) =>
+    !g.local && g.sources.some((f) => !skipped.has(f.url) && canDownloadAndExtract(f)));
   // Versions of a file (file rules' twin and pair lines): one tile each,
   // the kept version showing, unless shown apart.
   const [versionsTogether, setVersionsTogether] = usePersistent("postVersionsTogether", true);
@@ -571,6 +699,23 @@ export function PostPage() {
     }
   };
   const canQueue = (g: FileGroup) => !g.local && !g.skipReason;
+  const viewerQueued = (f: MediaFile) => viewerQueue.data?.some(([url, sha]) =>
+    url === f.url || (!!f.sha256 && f.sha256.toLowerCase() === sha?.toLowerCase()),
+  );
+  const downloadViewerFile = async (i: number) => {
+    const g = ordered[i];
+    if (!g || !canQueue(g) || !canView(g) || !viewerQueue.isSuccess || viewerQueued(g.file)
+      || downloadSelection.isPending || viewerRequest.current) return;
+    viewerRequest.current = true;
+    try {
+      await downloadSelection.mutateAsync([g.file.url]);
+      await Promise.all([viewerQueue.refetch(), local.refetch()]);
+    } catch {
+      // downloadSelection reports the error.
+    } finally {
+      viewerRequest.current = false;
+    }
+  };
   const onTileClick = (e: MouseEvent, g: FileGroup, i: number) => {
     if (e.ctrlKey || e.metaKey || e.shiftKey) {
       if (!canQueue(g)) return;
@@ -747,8 +892,7 @@ export function PostPage() {
   const postLink = (id: string) => appPostPath(site, service, creatorId, id);
   // Newer/older posts: from the list the creator page showed (its search
   // and filters) when it passed one, else the site's own order.
-  const location = useLocation();
-  const postNav = (location.state as { postNav?: PostNav } | null)?.postNav;
+  const postNav = opened?.postNav;
   // Opened from a merged (all sites) list: which site a file came
   // through doesn't matter there.
   const showVia = !merged && !(location.state as { merged?: boolean } | null)?.merged;
@@ -761,7 +905,7 @@ export function PostPage() {
   // new post, at the end it was entered from.
   const goPost = (id: string, dir: "newer" | "older", view = false) => {
     travel = dir;
-    nav(`${postLink(id)}?dir=${dir}${view ? "&view=1" : ""}`, { replace: true, state: location.state });
+    nav(`${postLink(id)}?dir=${dir}${view ? "&view=1" : ""}`, { replace: true, state: { ...location.state, sourcePicker: undefined } });
   };
   // A new post starts with the viewer closed unless asked to open it
   // (declared first so the opening below wins).
@@ -967,12 +1111,12 @@ export function PostPage() {
           current={site}
           merged={merged}
           textFrom={merged && p ? (p as MergedPostDetail).textFrom : undefined}
-          onAll={() => nav(postLink(postId), { replace: true, state: { ...(location.state as object | null), only: false, postNav: { ...postNav, only: false } } })}
+          onAll={() => nav(appPostPath(anchor.site, service, anchor.creatorId, postId), { replace: true, state: { ...(location.state as object | null), only: false, postNav: { ...postNav, only: false }, sourcePicker } })}
           onSite={(c) =>
             nav(appPostPath(c.site, service, c.creatorId, postId), {
               replace: true,
               // That site's own neighbours, not the merged list's.
-              state: { ...(location.state as object | null), only: true, postNav: undefined },
+              state: { ...(location.state as object | null), only: true, postNav: undefined, sourcePicker },
             })
           }
         />
@@ -1008,7 +1152,30 @@ export function PostPage() {
           </button>
         </div>
       </div>
-      <LinkLookupStatus links={Object.values(linkLookups)} />
+      <LinkLookupStatus links={Object.values(linkLookups).filter((link) =>
+        !(gofileWindow && link.host === "Gofile" && link.phase === "failed"))} />
+      {gofileWindow && (
+        <section className="card stack" aria-label="Gofile downloads">
+          <div className="row gap wrap small">
+            <span>
+              Gofile without a Premium token: open a link and click Download on each file in Gofile’s window.
+              Each one is saved to this post as it finishes; the window stays open for the next.
+              {gofileCaught > 0 && <> <strong>{gofileCaught} saved so far.</strong></>}
+            </span>
+          </div>
+          <div className="row gap wrap small">
+            {gofileLinks.map((link, i) => (
+              <button className={`btn small${link.caught === 0 && link.url === gofileNext?.url ? " primary" : ""}`}
+                key={link.url} type="button" title={link.url}
+                onClick={() => void api.openGofileWindow(link.site, service, link.creatorId, postId, link.url)
+                  .catch((e) => notify(String(e), "err"))}>
+                {gofileLinks.length > 1 ? `Link ${i + 1}` : "Open in Gofile"}
+                {link.caught > 0 ? ` · ✓ ${link.caught} saved` : ""}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       {post.isLoading && <div className="muted pad"><span className="spinner" /> Loading…</div>}
       {post.isError && <div className="error">{String(post.error)}</div>}
       {p && (
@@ -1032,8 +1199,12 @@ export function PostPage() {
               {st && (
                 <>
                   {" "}·{" "}
-                  {st.state === "complete" ? (
+                  {needsOriginal ? (
+                    <span className="warn-text">originals from this source aren't saved</span>
+                  ) : st.state === "complete" ? (
                     <span className="ok">all files downloaded{st.via && showVia ? ` from ${SITE_LABELS[st.via]}` : ""}</span>
+                  ) : listedOriginalsSaved ? (
+                    <span className="ok">all listed files downloaded</span>
                   ) : st.state === "lowq" ? (
                     <span className="warn-text">
                       all files saved, {st.lowq} only in lower quality (the original couldn't be downloaded)
@@ -1071,18 +1242,29 @@ export function PostPage() {
             )}
             <div className="row gap wrap">
               <button
-                className={`btn ${st?.state === "complete" ? "" : "primary"}`}
-                onClick={() => dl.mutate()}
-                disabled={dl.isPending || !p.files.length || st?.state === "complete"}
+                className={`btn ${downloaded ? "" : "primary"}`}
+                onClick={() => dl.mutate(extractArchives && hasExtractableArchives)}
+                disabled={dl.isPending || !p.files.length || downloaded}
               >
-                {st?.state === "complete"
+                {downloaded
                   ? "✓ Downloaded"
-                  : st?.state === "lowq"
+                  : needsOriginal || (st?.state === "lowq" && !listedOriginalsSaved)
                     ? "⤓ Try the original quality again"
                     : st?.state === "partial"
                     ? `⤓ Download the ${st.total - st.done} missing file${st.total - st.done === 1 ? "" : "s"}`
                     : "⤓ Download post"}
               </button>
+              {!downloaded && hasExtractableArchives && (
+                <label className="row gap small" title="Applies to newly queued standalone ZIP, 7z and RAR archives.">
+                  <input
+                    type="checkbox"
+                    checked={extractArchives}
+                    disabled={dl.isPending}
+                    onChange={(e) => setExtractArchives(e.target.checked)}
+                  />
+                  Extract archives after download
+                </label>
+              )}
               <button
                 className="btn ghost"
                 onClick={() => openUrl(siteUrl(info, postPath(site, service, creatorId, postId)))}
@@ -1186,12 +1368,13 @@ export function PostPage() {
             </div>
           </header>
 
-          {p.preview && (
-            <div className="preview-only-bar small" title="StashDDL keeps a list of these under Settings → Sites & network">
-              <b>Previews only.</b>{" "}
-              {p.preview.sameAs
-                ? `These are the same low-resolution preview files ${SITE_LABELS[p.preview.sameAs]} marks as previews only: the full-size files are missing here too.`
-                : `${SITE_LABELS[p.site]} has only low-resolution previews of these files${p.preview.state ? ` (${p.preview.state})` : ""}, so they may not download. StashDDL reads the post again daily and notes when the full files arrive.`}
+          {(p.preview || p.files.some((f) => f.previewOnly)) && (
+            <div className="preview-only-bar small">
+              <b>{p.preview ? "Previews only." : "Includes preview attachments."}</b>{" "}
+              {p.preview?.sameAs
+                ? `These match the previews on ${SITE_LABELS[p.preview.sameAs]}.`
+                : "The source marks these attachments as previews."}{" "}
+              Full attachments and supported linked files are tried first. Previews do not count as originals.
             </div>
           )}
 
@@ -1264,15 +1447,28 @@ export function PostPage() {
               }}
               onAllow={(url, name) => void restore(url, name)}
               onDownload={(urls) => downloadSelection.mutate(urls)}
+              onDownloadAndExtract={downloadArchive.isPending ? undefined : (url) => downloadArchive.mutate(url)}
             />
           )}
 
           {skippedGroups.length > 0 && (
             <>
-              <div className="muted small skipped-head">Skipped ({skippedGroups.length})</div>
-              <div className="gallery gallery-small">
-                {skippedGroups.map((g, i) => tile(g, wanted.length + i))}
-              </div>
+              <label className="check small">
+                <input type="checkbox" checked={compactSkipped} onChange={(e) => setCompactSkipped(e.target.checked)} />
+                Compact skipped files
+              </label>
+              {compactSkipped ? (
+                <SkippedFileGroup key={`${site}:${service}:${creatorId}:${postId}`} files={skippedGroups}>
+                  {() => <div className="gallery gallery-small">{skippedGroups.map((g, i) => tile(g, wanted.length + i))}</div>}
+                </SkippedFileGroup>
+              ) : (
+                <>
+                  <div className="muted small skipped-head">Skipped ({skippedGroups.length})</div>
+                  <div className="gallery gallery-small">
+                    {skippedGroups.map((g, i) => tile(g, wanted.length + i))}
+                  </div>
+                </>
+              )}
             </>
           )}
 
@@ -1311,7 +1507,10 @@ export function PostPage() {
             onBrowse={(id, name) => setBrowsing({ id, name })}
           />
 
-          <PostBody html={html} text={p.text} site={site} creatorId={creatorId} />
+          {description && <>
+            {description.fallback && <p className="muted small">Description from {SITE_LABELS[description.site]}</p>}
+            <PostBody html={description.html} text={description.text} site={description.site} creatorId={description.creatorId} />
+          </>}
           {p.embed && <EmbedCard embed={p.embed} />}
           <EarlierVersions
             revisions={p.revisions ?? []}
@@ -1355,7 +1554,24 @@ export function PostPage() {
           onNextPost={olderId ? () => goPost(olderId, "older", true) : undefined}
           onDeleted={refreshFiles}
           onBlocked={refreshFiles}
+          blockMerged={merged}
           upcoming={upcoming}
+          onDownload={(i) => void downloadViewerFile(i)}
+          actions={(i) => {
+            const g = ordered[i];
+            if (!g || !canQueue(g) || !canView(g)) return null;
+            if (viewerQueued(g.file)) return <span className="badge">Queued</span>;
+            const binding = showBinding(keys["viewer.download"]);
+            return (
+              <button
+                disabled={!viewerQueue.isSuccess || downloadSelection.isPending}
+                title={binding === "Off" ? "Download this file" : `Download this file (${binding})`}
+                onClick={() => void downloadViewerFile(i)}
+              >
+                ⬇ Download
+              </button>
+            );
+          }}
           onOtherVersion={(i) => {
             const t = ordered[i]?.version;
             if (t) flipVersion(t);
@@ -1498,13 +1714,27 @@ function Archives({
   onBrowse: (id: number, name: string) => void;
 }) {
   const [open, setOpen] = useState<number | null>(null);
-  const [busy, setBusy] = useState<number | null>(null);
+  const [busy, setBusy] = useState<number[]>([]);
   const [done, setDone] = useState<Record<number, string>>({});
+  const snapshot = useStatusSnapshot(files.length > 0);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useTauriEvent<JobEvent>("job", (e) => {
+    if (e.kind === "extract" && e.done && files.some((f) => e.key === `extract:${f.id}`)) {
+      void snapshot.refetch();
+      onExtracted();
+    }
+  });
   if (!files.length) return null;
+  const checking = snapshot.isFetching && !snapshot.isFetchedAfterMount;
   const run = async (f: LocalFile, password?: string) => {
-    setBusy(f.id);
+    setBusy((ids) => ids.includes(f.id) ? ids : [...ids, f.id]);
     try {
       const r = await api.extractArchive(f.id, password);
+      if (!mounted.current) return;
       if (r.status === "done") {
         setDone((d) => ({ ...d, [f.id]: r.dest }));
         onExtracted();
@@ -1518,9 +1748,12 @@ function Archives({
         if (pw) await run(f, pw);
       }
     } catch (e) {
-      notify(String(e), "err");
+      if (mounted.current) notify(String(e), "err");
     } finally {
-      setBusy(null);
+      if (mounted.current) {
+        setBusy((ids) => ids.filter((id) => id !== f.id));
+        void snapshot.refetch();
+      }
     }
   };
   return (
@@ -1528,6 +1761,9 @@ function Archives({
       <h3>Archives</h3>
       {files.map((f) => {
         const o = overlap.find((x) => x.archiveId === f.id);
+        const progress = snapshot.data?.jobs.find((j) => j.archive?.libraryId === f.id);
+        const archiveJob = progress?.archive;
+        const working = !!archiveJob || busy.includes(f.id);
         const folder = f.extractedTo ?? done[f.id] ?? null;
         // Deleted after extracting: only its folder is left.
         const gone = !!f.extractedTo && f.dest === f.extractedTo;
@@ -1538,7 +1774,7 @@ function Archives({
             <span className="archive-glyph">
               <ArchiveGlyph />
             </span>{" "}
-            {f.extractedTo ? (
+            {f.extractedTo && !working ? (
               <button className="link-btn" title="Show the extracted files" onClick={() => onBrowse(f.id, f.name)}>
                 {f.name}
               </button>
@@ -1553,7 +1789,7 @@ function Archives({
             <button
               className="btn small ghost danger-text"
               title="Delete from disk and never download it again"
-              disabled={busy !== null}
+              disabled={checking || working}
               onClick={async () => {
                 if (!(await ask(`Delete “${f.name}” from disk?\n\nIt won't be downloaded again by post or bulk downloads.`))) return;
                 try {
@@ -1568,7 +1804,7 @@ function Archives({
               Delete
             </button>
             )}
-            {folder && (
+            {folder && !working && (
               <button
                 className="btn small ghost"
                 onClick={() =>
@@ -1579,18 +1815,21 @@ function Archives({
               </button>
             )}
             {!gone && (
-            <button className="btn small" disabled={busy !== null} onClick={() => run(f)}>
-              {busy === f.id ? (
+            <button className="btn small" disabled={checking || working} onClick={() => run(f)}>
+              {working ? (
                 <>
-                  <span className="spinner" /> Extracting…
+                  <span className="spinner" /> {archiveJob?.phase ?? "Preparing"}…
                 </>
-              ) : (
-                folder ? "Extract again" : "Extract"
-              )}
+              ) : checking ? "Checking…" : folder ? "Extract again" : "Extract"}
             </button>
             )}
           </span>
         </div>
+        {progress && archiveJob?.phase !== "Queued" && (
+          <div className="archive-overlap muted small">
+            <ArchiveJobProgress job={progress} />
+          </div>
+        )}
         {o && o.members > 0 && (
           <div className="muted small archive-overlap">
             {o.members} files

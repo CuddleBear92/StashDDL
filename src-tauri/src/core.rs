@@ -768,8 +768,10 @@ impl Core {
     }
 
     pub fn update_settings(&self, mut s: Settings) -> Result<Settings> {
+        let old_proxy = self.settings().proxy;
+        s.proxy.prepare_password(&old_proxy)?;
         // A proxy setting that can't be used isn't saved.
-        if s.proxy != self.settings().proxy {
+        if s.proxy != old_proxy {
             crate::proxy::apply(reqwest::Client::builder(), &s.proxy)?.build()?;
         }
         s.hydrus.normalize();
@@ -788,11 +790,14 @@ impl Core {
         };
         crate::boorus::register_boards(&s.boorus.booru_org);
         let old_hydrus = self.settings().hydrus;
+        s.hydrus.apply_access_key_edits(&self.db, &old_hydrus)?;
         let hydrus_changed = s.hydrus != old_hydrus;
         s.download_root = storage::portable_relative(&self.dirs, s.download_root.trim());
         if s.download_root.is_empty() {
             s.download_root = storage::default_download_root(&self.dirs);
         }
+        s.apply_booru_key_changes(&self.db, &self.settings())?;
+        s.proxy.persist_password(&self.db, &old_proxy)?;
         s.save(&self.db)?;
         let sources_changed = self.settings().disabled_sources != s.disabled_sources;
         self.http.apply_settings(&s);
@@ -1883,6 +1888,26 @@ impl Core {
         Ok((self.post_cache_bytes()?.0, gone.len()))
     }
 
+    /// Upgrade old indexes that counted an explicitly marked preview as full.
+    /// Never delete a file or alter the original hash.
+    fn note_preview_downloads(&self, post: &Post) -> Result<()> {
+        let conn = self.db.conn()?;
+        let mut lib = conn.prepare_cached(
+            "UPDATE library_files SET quality = 'preview' WHERE site = ?1 AND service = ?2
+               AND creator_id = ?3 AND post_id = ?4 AND url = ?5 AND quality IS NULL",
+        )?;
+        let mut queue = conn.prepare_cached(
+            "UPDATE downloads SET quality = 'preview' WHERE site = ?1 AND service = ?2
+               AND creator_id = ?3 AND post_id = ?4 AND url = ?5 AND quality IS NULL AND status = 'done'",
+        )?;
+        for f in post.files.iter().filter(|f| post.is_preview_attachment(f)) {
+            let key = params![post.site.as_str(), post.service, post.creator_id, post.id, f.url];
+            lib.execute(key)?;
+            queue.execute(key)?;
+        }
+        Ok(())
+    }
+
     /// What every copy of a post gets before it's shown: the creator's name,
     /// links' files, passwords, and the rules' skips and versions.
     async fn finish_post(&self, mut p: Post) -> Result<Post> {
@@ -1902,6 +1927,9 @@ impl Core {
         self.add_post_extras(&mut p).await;
         if let Some(v) = self.preview_of(site, service, creator_id, post_id) {
             p.preview = Some(v);
+        }
+        if p.preview.is_some() || p.files.iter().any(|f| f.preview_only) {
+            self.note_preview_downloads(&p)?;
         }
         p.skipped = self.skip_list(&p);
         p.versions = self.file_rules_of(&p).pairs;
@@ -2103,7 +2131,7 @@ impl Core {
     pub fn after_extract(&self, library_id: i64, folder: &str, delete: bool) -> Result<bool> {
         let conn = self.db.conn()?;
         conn.execute(
-            "UPDATE library_files SET extracted_to = ?2 WHERE id = ?1",
+            "UPDATE library_files SET extracted_to = ?2, extracted_missing_at = NULL WHERE id = ?1",
             params![library_id, folder],
         )?;
         if !delete || !std::path::Path::new(folder).is_dir() {
@@ -2133,7 +2161,7 @@ impl Core {
                 }
             }
             conn.execute(
-                "UPDATE library_files SET dest = ?6, size = NULL, extracted_to = ?6
+                "UPDATE library_files SET dest = ?6, size = NULL, extracted_to = ?6, extracted_missing_at = NULL
                  WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND dest = ?5",
                 params![site, service, creator_id, post_id, v, folder],
             )?;
@@ -2379,6 +2407,14 @@ impl Core {
         passwords: &[String],
         progress: &(dyn Fn(crate::external::ListingProgress) + Sync),
     ) -> Result<Vec<crate::external::ExtFile>> {
+        // Without a Premium token, a Gofile link's files are the ones the
+        // user downloaded in its window; Gofile's API isn't asked.
+        if self.http.host_session(crate::external::GOFILE).is_none() {
+            let caught = crate::gofile_browser::files_for(&*self.db.conn()?, link);
+            if !caught.is_empty() {
+                return Ok(caught);
+            }
+        }
         let cached: Option<(Option<String>, Option<String>, i64)> = self
             .db
             .conn()?
@@ -2425,7 +2461,7 @@ impl Core {
         result
     }
 
-    fn required_external_links(post: &Post, settings: &Settings) -> Vec<String> {
+    pub(crate) fn required_external_links(post: &Post, settings: &Settings) -> Vec<String> {
         if !settings.download_external_links {
             return Vec::new();
         }
@@ -2467,8 +2503,19 @@ impl Core {
             conn.prepare_cached("SELECT files, error FROM external_links WHERE link = ?1")?;
         for link in links {
             let listing: Option<(Option<String>, Option<String>)> = st
-                .query_row([link], |r| Ok((r.get(0)?, r.get(1)?)))
+                .query_row([&link], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
+            // Files downloaded in the link's Gofile window count as listed.
+            let caught = crate::gofile_browser::files_for(conn, &link);
+            if !caught.is_empty() {
+                if let Some((Some(json), _)) = &listing {
+                    out.files.extend(
+                        serde_json::from_str::<Vec<crate::external::ExtFile>>(json).unwrap_or_default(),
+                    );
+                }
+                out.files.extend(caught);
+                continue;
+            }
             match listing {
                 Some((Some(json), _)) => {
                     let files: Vec<crate::external::ExtFile> =
@@ -2989,9 +3036,8 @@ impl Core {
                     .sha256
                     .clone()
                     .or_else(|| crate::download::sha_in_path(&f.url));
-                let gone = deleted.iter().any(|(site, url, h)| {
-                    (*site == post.site.as_str() && *url == f.url) || (h.is_some() && *h == sha)
-                });
+            // A merged post's exact attachment URL may belong to another mirror.
+            let gone = deleted.iter().any(|(_, url, h)| *url == f.url || (h.is_some() && *h == sha));
                 if gone && !out.iter().any(|x| x.url == f.url) {
                     out.push(crate::variants::SkippedFile {
                         url: f.url.clone(),
@@ -3391,12 +3437,23 @@ impl Core {
     /// Delete a downloaded file from disk and remember it, so no post or
     /// bulk download fetches it again.
     pub fn delete_library_file(&self, id: i64) -> Result<String> {
-        self.delete_library_file_as(id, true)
+        self.delete_library_file_as(id, true, true, false)
+    }
+
+    pub fn delete_library_copy(&self, id: i64) -> Result<String> {
+        self.delete_library_file_as(id, false, false, false)
+    }
+
+    pub fn delete_viewer_file(&self, id: i64) -> Result<String> {
+        self.delete_library_file_as(id, true, true, true)
     }
 
     /// `by_user`: deleted by the user (goes to Hydrus's trash too, when
     /// that's on), not a smaller copy cleaned up.
-    fn delete_library_file_as(&self, id: i64, by_user: bool) -> Result<String> {
+    fn delete_library_file_as(&self, id: i64, by_user: bool, remember: bool, blacklist_hash: bool) -> Result<String> {
+        if crate::activity::archive_busy(id) {
+            return Err(crate::error::Error::other("Wait for the archive extraction to finish"));
+        }
         let mut conn = self.db.conn()?;
         let tx = conn.write_transaction()?;
         type Row = (
@@ -3415,10 +3472,10 @@ impl Core {
                 // stand-in: deleting it means not wanting that file. A GIF
                 // or another version that stood in is a file of its own.
                 "SELECT site, service, creator_id, post_id,
-                        CASE WHEN dest LIKE '% [LQ %' THEN COALESCE(original_url, url) ELSE url END,
+                        CASE WHEN ?2 AND dest LIKE '% [LQ %' THEN COALESCE(original_url, url) ELSE url END,
                         dest, name, sha256
                  FROM library_files WHERE id = ?1",
-                [id],
+                params![id, remember],
                 |r| {
                     Ok((
                         r.get(0)?,
@@ -3439,10 +3496,18 @@ impl Core {
         let shared: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM library_files WHERE dest = ?1 AND NOT
                (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5
-                AND (id = ?6 OR url = ?7 OR COALESCE(original_url = ?7, 0))))",
-            params![dest, site, service, creator_id, post_id, id, url],
+                AND (id = ?6 OR (?8 AND (url = ?7 OR COALESCE(original_url = ?7, 0))))))",
+            params![dest, site, service, creator_id, post_id, id, url, remember],
             |r| r.get(0),
         )?;
+        if !remember {
+            let busy: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM downloads WHERE status='active'
+                   AND (dest=?1 OR (site=?2 AND service=?3 AND creator_id=?4 AND post_id=?5 AND url=?6)))",
+                params![dest, site, service, creator_id, post_id, url], |r| r.get(0),
+            )?;
+            if busy { return Err(Error::other("This file is downloading. Pause it before removing the saved copy.")); }
+        }
         if !shared {
             match std::fs::remove_file(&dest) {
                 Ok(()) => {}
@@ -3451,31 +3516,50 @@ impl Core {
             }
         }
         let sha = sha.or_else(|| crate::download::sha_in_path(&url));
-        tx.execute(
-            "INSERT OR REPLACE INTO deleted_files
-               (site, service, creator_id, post_id, url, name, sha256, deleted_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![site, service, creator_id, post_id, url, name, sha, now()],
-        )?;
+        if remember {
+            tx.execute(
+                "INSERT OR REPLACE INTO deleted_files
+                   (site, service, creator_id, post_id, url, name, sha256, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![site, service, creator_id, post_id, url, name, sha, now()],
+            )?;
+        }
+        if let Some(h) = sha.as_deref().filter(|h| blacklist_hash && h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())) {
+            let md5: Option<String> = tx.query_row("SELECT md5 FROM library_files WHERE id = ?1", [id], |r| r.get(0))?;
+            tx.execute(
+                "INSERT OR IGNORE INTO blocked_files (sha256,name,site,service,creator_id,post_id,url,source,added_at,md5)
+                 VALUES (lower(?1),?2,?3,?4,?5,?6,?7,'you',?8,lower(?9))",
+                params![h, name, site, service, creator_id, post_id, url, now(), md5],
+            )?;
+            tx.execute("DELETE FROM downloads WHERE sha256=?1 COLLATE NOCASE AND status IN ('queued','failed','paused')", [h])?;
+        }
         // Every copy of it from this post (an LQ stand-in and its original).
         tx.execute(
             "DELETE FROM library_files WHERE site = ?1 AND service = ?2 AND creator_id = ?3
-               AND post_id = ?4 AND (id = ?5 OR url = ?6 OR original_url = ?6)",
-            params![site, service, creator_id, post_id, id, url],
+               AND post_id = ?4 AND (id = ?5 OR (?7 AND (url = ?6 OR original_url = ?6)))",
+            params![site, service, creator_id, post_id, id, url, remember],
         )?;
-        tx.execute(
-            "DELETE FROM downloads WHERE (dest = ?1 AND NOT ?7)
-               OR (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5
-                   AND (url = ?6 OR dest = ?1))",
-            params![dest, site, service, creator_id, post_id, url, shared],
-        )?;
-        // The post is complete with one file fewer.
-        tx.execute(
-            "UPDATE library_posts SET file_count = MAX(0, file_count - 1)
-             WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
-            params![site, service, creator_id, post_id],
-        )?;
-        let trash = if by_user && !shared {
+        if remember {
+            tx.execute(
+                "DELETE FROM downloads WHERE (dest = ?1 AND NOT ?7)
+                   OR (site = ?2 AND service = ?3 AND creator_id = ?4 AND post_id = ?5
+                       AND (url = ?6 OR dest = ?1))",
+                params![dest, site, service, creator_id, post_id, url, shared],
+            )?;
+            // The post is complete with one file fewer.
+            tx.execute(
+                "UPDATE library_posts SET file_count = MAX(0, file_count - 1)
+                 WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+                params![site, service, creator_id, post_id],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM downloads WHERE site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4
+                   AND (url=?5 OR (dest=?6 AND NOT ?7)) AND status != 'active'",
+                params![site, service, creator_id, post_id, url, dest, shared],
+            )?;
+        }
+        let trash = if by_user && remember && !shared {
             match sha.as_ref() {
                 Some(h) => !tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM library_files WHERE sha256 IN (lower(?1), upper(?1)))",
@@ -3524,6 +3608,10 @@ impl Core {
                AND post_id = ?4 AND url = ?5",
             params![site.as_str(), service, creator_id, post_id, url],
         )?;
+        if n == 0 {
+            n = conn.execute("DELETE FROM deleted_files WHERE post_id = ?1 AND service = ?2 AND url = ?3",
+                params![post_id, service, url])?;
+        }
         // Also when it was deleted from the same post on another site.
         if n == 0 {
             if let Some(h) = crate::download::sha_in_path(url) {
@@ -3644,11 +3732,10 @@ impl Core {
         // Only original-quality files count; a lower-quality stand-in means
         // the original should still be tried.
         local.iter().filter(|l| l.quality.is_none()).any(|l| {
-            l.url == f.url
-                || key(&l.url) == key(&f.url)
-                || (f.sha256.is_some()
-                    && l.sha256.as_deref().map(str::to_ascii_lowercase)
-                        == f.sha256.as_deref().map(str::to_ascii_lowercase))
+            if let (Some(expected), Some(saved)) = (f.sha256.as_deref(), l.sha256.as_deref()) {
+                return expected.eq_ignore_ascii_case(saved);
+            }
+            l.url == f.url || key(&l.url) == key(&f.url)
         })
     }
 
@@ -3802,6 +3889,7 @@ impl Core {
             .enumerate()
             .filter(|(_, f)| {
                 only.is_none_or(|o| o.contains(&f.url))
+                    && !post.is_preview_attachment(f)
                     && !skip.iter().any(|x| x.url == f.url)
                     && !f.sha256.as_ref().is_some_and(|h| elsewhere.contains(h))
                     && !Self::file_in_library(&local, f)
@@ -3817,10 +3905,15 @@ impl Core {
             return Ok(0);
         }
         let tx = conn.transaction()?;
+        let mut verified = 0;
         for (_, f) in &candidates {
             let Some((path, len)) = found.get(&f.url) else {
                 continue;
             };
+            // ondisk::find checked the actual bytes if a checksum was provided.
+            if f.sha256.is_some() || f.md5.is_some() {
+                verified += 1;
+            }
             tx.execute(
                 "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, md5, uploaded)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
@@ -3840,18 +3933,33 @@ impl Core {
             )?;
         }
         tx.commit()?;
-        log::info!("post {}: {} file(s) already in the folder, recorded", post.id, found.len());
+        log::info!(
+            "post {}: reused {} existing file(s); {verified} verified against an expected checksum",
+            post.id, found.len(),
+        );
         self.hydrus.push_wake.notify_one();
         let _ = self.app.emit("downloads-changed", ());
         Ok(found.len())
     }
 
-    fn enqueue_post_files(
+    pub(crate) fn enqueue_post_files(
         &self,
         post: &Post,
         creator_name: &str,
         priority: i64,
         only: Option<&[String]>,
+    ) -> Result<usize> {
+        self.enqueue_post_mode(post, creator_name, priority, only, false, false)
+    }
+
+    pub(crate) fn enqueue_post_mode(
+        &self,
+        post: &Post,
+        creator_name: &str,
+        priority: i64,
+        only: Option<&[String]>,
+        defer_previews: bool,
+        extract_archives: bool,
     ) -> Result<usize> {
         let mut s = self.settings();
         s.download_root = storage::absolute_root(&self.dirs, &s.download_root)
@@ -3870,6 +3978,11 @@ impl Core {
             &listed
         };
         let skip = self.skip_list(post);
+        // Preview metadata already loaded for this source must override old
+        // "full" bookkeeping, without deleting or inspecting the file.
+        if post.files.iter().any(|f| post.is_preview_attachment(f)) {
+            self.note_preview_downloads(post)?;
+        }
         // Tagged now, from what's stored (a few ms), so the tags are there
         // when its files are.
         let _ = self.auto_tags(post);
@@ -3934,15 +4047,16 @@ impl Core {
             let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO downloads
                    (site, service, creator_id, creator_name, post_id, post_title, url, dest, name, sha256, total_bytes,
-                    status, priority, created_at, updated_at, fallbacks, md5, uploaded)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15, ?16, ?17)",
+                     status, priority, created_at, updated_at, fallbacks, md5, uploaded, quality, preserve_existing)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15, ?16, ?17, ?18, ?19)",
             )?;
             // An existing entry for this file: retry it unless it's running
             // or waiting. A "done" one isn't in the library (else it was
             // skipped above): the download finds it if it's in the folder.
             let mut requeue = tx.prepare_cached(
                 "UPDATE downloads SET status = 'queued', attempts = 0, next_attempt_at = 0, error = NULL,
-                   priority = MAX(priority, ?2), updated_at = ?3
+                   priority = MAX(priority, ?2), updated_at = ?3,
+                   sha256 = COALESCE(?4, sha256), md5 = CASE WHEN ?4 IS NOT NULL THEN ?5 ELSE COALESCE(?5, md5) END
                  WHERE dest = ?1 AND status IN ('failed', 'paused', 'done')",
             )?;
             let mut old_external = tx.prepare_cached(
@@ -3955,21 +4069,74 @@ impl Core {
                     md5 = ?6, uploaded = ?7, fallbacks = ?8, done_bytes = 0
                  WHERE dest = ?1",
             )?;
+            let mut exact = tx.prepare_cached(
+                "SELECT dest FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3
+                   AND post_id = ?4 AND url = ?5 AND quality IS ?6 AND revision IS NULL
+                   AND (sha256 IS NULL OR ?7 IS NULL OR sha256 = ?7 COLLATE NOCASE)
+                 ORDER BY id DESC LIMIT 1",
+            )?;
+            let mut conflicting = tx.prepare_cached(
+                "SELECT 1 FROM downloads WHERE dest = ?1
+                 AND (site != ?2 OR service != ?3 OR creator_id != ?4 OR post_id != ?5
+                    OR (sha256 IS NOT NULL AND ?6 IS NOT NULL AND sha256 != ?6 COLLATE NOCASE))",
+            )?;
+            let mut full_twin = tx.prepare_cached(
+                "SELECT 1 FROM library_files WHERE service = ?1 AND post_id = ?2 AND missing_at IS NULL
+                   AND quality IS NULL AND revision IS NULL AND lower(trim(name)) = lower(trim(?3)) LIMIT 1",
+            )?;
             let count = post.files.len();
             for (idx, f) in post.files.iter().enumerate() {
-                if only.is_some_and(|o| !o.contains(&f.url)) {
+                let preview = post.is_preview_attachment(f);
+                if (defer_previews && preview) || only.is_some_and(|o| !o.contains(&f.url)) {
                     continue;
                 }
+                // Only new standalone originals get an extraction request.
+                let mut extract_after = extract_archives && !preview && crate::extract::automatic_archive(&f.name);
                 if skip.iter().any(|x| x.url == f.url) {
                     continue; // a lower resolution of another file, or a preview GIF
                 }
                 if on_other_site(f) {
                     continue; // the same post's file, from another site
                 }
-                if Self::file_in_library(&local, f) {
-                    continue; // already downloaded (possibly under an older folder layout)
+                if Self::file_in_library(&local, f)
+                    || (preview && (full_twin.exists(params![post.service, post.id, f.name])?
+                        || local.iter().any(|l| l.quality.as_deref() == Some("preview")
+                            && (l.url == f.url || f.sha256.as_deref().zip(l.sha256.as_deref())
+                                .is_some_and(|(a,b)| a.eq_ignore_ascii_case(b))))))
+                {
+                    continue;
                 }
-                let dest = pp.post_dir.join(paths::file_name(&s, post, f, idx, count));
+                let quality = preview.then_some("preview");
+                let mut dest = pp.post_dir.join(paths::file_name(&s, post, f, idx, count));
+                if preview {
+                    dest = crate::download::lowq_path(&dest, "preview");
+                }
+                if extract_after && !crate::extract::automatic_archive(&dest.to_string_lossy()) {
+                    let ext = std::path::Path::new(&f.name).extension()
+                        .ok_or_else(|| crate::error::Error::other("Archive has no file extension"))?;
+                    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+                    name.push(".");
+                    name.push(ext);
+                    dest.set_file_name(name);
+                }
+                let mut preserve = preview || extract_after;
+                let exact_dest: Option<String> = exact.query_row(
+                    params![post.site.as_str(), post.service, post.creator_id, post.id, f.url, quality, f.sha256],
+                    |r| r.get(0),
+                ).optional()?;
+                if let Some(existing) = exact_dest {
+                    // Never add extraction intent to an existing job. Bulk
+                    // downloads can still use their normal retry behavior.
+                    if extract_after && only.is_some() { continue; }
+                    extract_after = false;
+                    preserve = preview;
+                    dest = std::path::PathBuf::from(existing);
+                } else if extract_after || conflicting.exists(params![dest.to_string_lossy(), post.site.as_str(),
+                    post.service, post.creator_id, post.id, f.sha256])?
+                {
+                    dest = crate::download::verified_sibling(&tx, &dest)?;
+                    preserve = true;
+                }
                 let dest_s = dest.to_string_lossy().into_owned();
                 // A file in the folder that `take_in_from_disk` didn't
                 // recognise is still found by the download itself, which
@@ -3989,14 +4156,19 @@ impl Core {
                     "queued",
                     priority,
                     now(),
-                    (!f.alternates.is_empty())
+                    (!extract_after && !preview && !f.alternates.is_empty())
                         .then(|| serde_json::to_string(&f.alternates).unwrap_or_default()),
                     f.md5,
                     f.uploaded,
+                    quality,
+                    preserve,
                 ])?;
                 if inserted > 0 {
+                    if extract_after {
+                        tx.execute("INSERT INTO archive_download_requests (download_id) VALUES (?1)", [tx.last_insert_rowid()])?;
+                    }
                     added += 1;
-                } else {
+                } else if !extract_after {
                     if crate::external::detect(&f.url).is_some() {
                         let old: Option<String> = old_external.query_row(
                             params![dest_s, post.site.as_str(), post.service, post.creator_id, post.id],
@@ -4016,7 +4188,7 @@ impl Core {
                             ])?;
                         }
                     }
-                    added += requeue.execute(params![dest_s, priority, now()])?;
+                    added += requeue.execute(params![dest_s, priority, now(), f.sha256, f.md5])?;
                 }
             }
         }
@@ -4191,7 +4363,7 @@ impl Core {
         let key = params![post.id, post.service, post.site.as_str()];
         let mut st = conn.prepare_cached(
             "SELECT sha256, url FROM library_files
-             WHERE post_id = ?1 AND service = ?2 AND site != ?3 AND missing_at IS NULL",
+             WHERE post_id = ?1 AND service = ?2 AND site != ?3 AND missing_at IS NULL AND quality IS NOT 'preview'",
         )?;
         let rows = st.query_map(key, |r| {
             Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
@@ -4203,7 +4375,7 @@ impl Core {
         }
         let mut st = conn.prepare_cached(
             "SELECT sha256, url FROM downloads
-             WHERE post_id = ?1 AND service = ?2 AND site != ?3 AND status IN ('queued', 'active', 'paused')",
+             WHERE post_id = ?1 AND service = ?2 AND site != ?3 AND quality IS NOT 'preview' AND status IN ('queued', 'active', 'paused')",
         )?;
         let rows = st.query_map(key, |r| {
             Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
@@ -4476,13 +4648,19 @@ impl Core {
         creator_id: &str,
         post_id: &str,
     ) -> Result<usize> {
+        self.download_post_mode(site, service, creator_id, post_id, false).await
+    }
+
+    pub(crate) async fn download_post_mode(
+        &self, site: SiteId, service: &str, creator_id: &str, post_id: &str, extract_archives: bool,
+    ) -> Result<usize> {
         let post = self.post(site, service, creator_id, post_id).await?;
         let name = match &post.creator_name {
             Some(n) => n.clone(),
             None => self.creator_name(site, service, creator_id).await,
         };
         // Manual single-post downloads jump the queue.
-        self.enqueue_post(&post, &name, 10)
+        self.enqueue_post_mode(&post, &name, 10, None, false, extract_archives)
     }
 
     /// Queue only exact file URLs from the cached copies this post can show.
@@ -4495,6 +4673,16 @@ impl Core {
         all_mirrors: bool,
         urls: Vec<String>,
     ) -> Result<usize> {
+        self.download_post_selection_mode(site, service, creator_id, post_id, all_mirrors, urls, false)
+    }
+
+    pub(crate) fn download_post_selection_mode(
+        &self, site: SiteId, service: &str, creator_id: &str, post_id: &str, all_mirrors: bool,
+        urls: Vec<String>, extract_after: bool,
+    ) -> Result<usize> {
+        if extract_after && urls.len() != 1 {
+            return Err(crate::error::Error::other("Select one standalone archive to download and extract"));
+        }
         let mut pending: HashSet<String> = urls.into_iter().collect();
         if pending.is_empty() {
             return Ok(0);
@@ -4516,7 +4704,7 @@ impl Core {
             let selected: Vec<String> = post
                 .files
                 .iter()
-                .filter(|f| pending.contains(&f.url))
+                .filter(|f| pending.contains(&f.url) && (!extract_after || (!post.is_preview_attachment(f) && crate::extract::automatic_archive(&f.name))))
                 .map(|f| f.url.clone())
                 .collect();
             if selected.is_empty() {
@@ -4527,7 +4715,7 @@ impl Core {
                 None => self.local_creator(source, service, &cid)?
                     .map_or(cid, |creator| creator.name),
             };
-            total += self.enqueue_post_files(&post, &creator, 10, Some(&selected))?;
+            total += self.enqueue_post_mode(&post, &creator, 10, Some(&selected), false, extract_after)?;
             for url in selected {
                 pending.remove(&url);
             }
@@ -4790,58 +4978,9 @@ impl Core {
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
             let name = me.creator_name(site, &service, &creator_id).await;
-            let result = async {
-                let posts = me
-                    .all_creator_posts(site, &service, &creator_id, Some(FULL_RESYNC_SECS), |n| {
-                        me.emit_job(
-                            "creator",
-                            key.clone(),
-                            format!("{name}: found {n} posts…"),
-                            false,
-                        )
-                    })
-                    .await?;
-                // Complete posts are skipped; partial ones get their missing
-                // or failed files queued again.
-                let (mut files, mut complete) = (0, 0);
-                for (i, p) in posts.iter().enumerate() {
-                    if me.library_says_complete(site, &service, &creator_id, &p.id)? {
-                        complete += 1;
-                        continue;
-                    }
-                    // Some sites only give real file links in the post detail.
-                    let detail;
-                    // DM lists have no dates, so DMs get their detail too.
-                    let has_external = !Self::required_external_links(p, &me.settings()).is_empty();
-                    let p = if (site.downloads_need_detail() || is_dm_id(&p.id)) && !p.is_detail {
-                        if i % 10 == 0 {
-                            me.emit_job(
-                                "creator",
-                                key.clone(),
-                                format!("{name}: reading posts {}/{}…", i + 1, posts.len()),
-                                false,
-                            );
-                        }
-                        detail = me
-                            .post(site, &service, &creator_id, &p.id)
-                            .await
-                            .unwrap_or_else(|_| p.clone());
-                        &detail
-                    } else if has_external {
-                        detail = me.finish_post(p.clone()).await?;
-                        &detail
-                    } else {
-                        p
-                    };
-                    if me.post_complete(p)? {
-                        complete += 1;
-                        continue;
-                    }
-                    files += me.enqueue_post(p, &name, 0)?;
-                }
-                Ok::<(usize, usize, usize), Error>((posts.len(), files, complete))
-            }
-            .await;
+            let result = me.queue_creator_backfill(site, &service, &creator_id, &name, |message| {
+                me.emit_job("creator", key.clone(), message, false);
+            }).await;
             me.creator_jobs.lock().remove(&key);
             match result {
                 Ok((p, f, c)) => me.emit_job(
@@ -4858,6 +4997,53 @@ impl Core {
         Ok(())
     }
 
+    /// Explicit backfills consider all posts, not only those that have never
+    /// been handled by the incremental follow checker.
+    async fn queue_creator_backfill(
+        &self, site: SiteId, service: &str, creator_id: &str, name: &str,
+        progress: impl Fn(String),
+    ) -> Result<(usize, usize, usize)> {
+        let posts = self
+            .all_creator_posts(site, service, creator_id, Some(FULL_RESYNC_SECS), |n| {
+                progress(format!("{name}: found {n} posts…"))
+            })
+            .await?;
+        // Complete posts are skipped; partial ones get their missing
+        // or failed files queued again.
+        let (mut files, mut complete) = (0, 0);
+        for (i, p) in posts.iter().enumerate() {
+            if self.library_says_complete(site, service, creator_id, &p.id)? {
+                complete += 1;
+                continue;
+            }
+            // Some sites only give real file links in the post detail.
+            let detail;
+            // DM lists have no dates, so DMs get their detail too.
+            let has_external = !Self::required_external_links(p, &self.settings()).is_empty();
+            let p = if (site.downloads_need_detail() || is_dm_id(&p.id)) && !p.is_detail {
+                if i % 10 == 0 {
+                    progress(format!("{name}: reading posts {}/{}…", i + 1, posts.len()));
+                }
+                detail = self
+                    .post(site, service, creator_id, &p.id)
+                    .await
+                    .unwrap_or_else(|_| p.clone());
+                &detail
+            } else if has_external {
+                detail = self.finish_post(p.clone()).await?;
+                &detail
+            } else {
+                p
+            };
+            if self.post_complete(p)? {
+                complete += 1;
+                continue;
+            }
+            files += self.enqueue_post(p, name, 0)?;
+        }
+        Ok((posts.len(), files, complete))
+    }
+
     /// Record a finished download in the library. When an original-quality
     /// file completes, any lower-quality stand-in for it is deleted.
     pub fn record_in_library(&self, download_id: i64) -> Result<()> {
@@ -4872,9 +5058,17 @@ impl Core {
                dest = excluded.dest, name = excluded.name, sha256 = excluded.sha256, size = excluded.size,
                completed_at = excluded.completed_at, quality = excluded.quality, original_url = excluded.original_url,
                revision = excluded.revision, md5 = excluded.md5, uploaded = excluded.uploaded,
+               width = CASE WHEN library_files.dest != excluded.dest THEN NULL ELSE width END,
+               height = CASE WHEN library_files.dest != excluded.dest THEN NULL ELSE height END,
+               duration_ms = CASE WHEN library_files.dest != excluded.dest THEN NULL ELSE duration_ms END,
                missing_at = NULL, checked_at = excluded.completed_at",
             params![download_id, now()],
         )?;
+        if conn.query_row("SELECT preserve_existing FROM downloads WHERE id = ?1", [download_id], |r| r.get::<_, bool>(0))? {
+            // A verified sibling must not trigger automatic cleanup of the
+            // mismatched copy or other potentially related files.
+            return Ok(());
+        }
         let row: Option<(String, String, String, String, String, Option<String>)> = conn
             .query_row(
                 "SELECT site, service, creator_id, post_id, url, quality FROM downloads WHERE id = ?1",
@@ -4929,7 +5123,8 @@ impl Core {
         // name can't tell them apart.
         let mut st = conn.prepare(
             "SELECT id, site, dest, sha256 FROM library_files
-             WHERE service = ?1 AND post_id = ?2 AND lower(trim(name)) = lower(trim(?3)) AND missing_at IS NULL",
+             WHERE service = ?1 AND post_id = ?2 AND lower(trim(name)) = lower(trim(?3))
+               AND missing_at IS NULL AND quality IS NULL",
         )?;
         let same: Vec<(i64, String, String, Option<String>)> = st
             .query_map(params![service, post_id, name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -4957,7 +5152,7 @@ impl Core {
                 "{name}: {} copy is larger ({mine} vs {theirs} bytes); deleting the smaller one",
                 if theirs < mine { &site } else { &osite }
             );
-            self.delete_library_file_as(smaller, false)?;
+            self.delete_library_file_as(smaller, false, true, false)?;
             if smaller == id {
                 break;
             }
@@ -6620,7 +6815,7 @@ impl Core {
                     ),
                 }
             } else {
-                let _ = me.sync_subscription(site, &service, &creator_id).await;
+                let _ = me.sync_subscription_mode(site, &service, &creator_id, true).await;
             }
             let _ = me.app.emit("subscriptions-changed", ());
         });
@@ -6739,17 +6934,36 @@ impl Core {
         service: &str,
         creator_id: &str,
     ) -> Result<usize> {
+        Box::pin(self.sync_subscription_mode(site, service, creator_id, false)).await
+    }
+
+    async fn sync_subscription_mode(
+        &self, site: SiteId, service: &str, creator_id: &str, backfill: bool,
+    ) -> Result<usize> {
         let mut network = self.http.network.enter()?;
-        let key = format!("sync:{}:{}:{}", site.as_str(), service, creator_id);
         let (name, auto_download): (String, bool) = self.db.conn()?.query_row(
             "SELECT name, auto_download FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
             params![site.as_str(), service, creator_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let backfill = backfill && auto_download;
+        let backfill_key = backfill.then(|| format!("{}:{}:{}", site.as_str(), service, creator_id));
+        if let Some(k) = &backfill_key {
+            if !self.creator_jobs.lock().insert(k.clone()) {
+                return Ok(0); // An explicit bulk run already covers these posts.
+            }
+        }
+        let key = crate::activity::new_job_key("sync");
         self.emit_job("sync", key.clone(), format!("Checking {name}…"), false);
         // Keep the nested sync and post-detail futures off the IPC stack.
         // Storing them inline can overflow the Windows worker's stack.
         let result = network.run(Box::pin(async {
+            if backfill {
+                let (posts, files, _) = self.queue_creator_backfill(site, service, creator_id, &name, |message| {
+                    self.emit_job("sync", key.clone(), message, false);
+                }).await?;
+                return Ok((posts, name.clone(), Some(files)));
+            }
             let new_posts = self.new_posts_of(site, service, creator_id).await?;
             let fresh_name = self.creator_name(site, service, creator_id).await;
             if auto_download {
@@ -6770,15 +6984,21 @@ impl Core {
             } else {
                 self.mark_handled(&new_posts)?;
             }
-            Ok::<(usize, String), Error>((new_posts.len(), fresh_name))
+            Ok::<_, Error>((new_posts.len(), fresh_name, None))
         })).await.unwrap_or(Err(Error::NetworkPaused));
+        if let Some(k) = backfill_key {
+            self.creator_jobs.lock().remove(&k);
+        }
         if matches!(&result, Err(Error::NetworkPaused)) {
             self.emit_job("sync", key, format!("{name}: network paused"), true);
             return Err(Error::NetworkPaused);
         }
-        let conn = self.db.conn()?;
+        let stop_on_db_error = |e: &Error| {
+            self.emit_job("sync", key.clone(), format!("{name}: {e}"), true);
+        };
+        let conn = self.db.conn().inspect_err(stop_on_db_error)?;
         match &result {
-            Ok((n, fresh_name)) => {
+            Ok((n, fresh_name, backfilled)) => {
                 conn.execute(
                     "UPDATE subscriptions SET last_checked = ?4, last_error = NULL, name = ?5,
                        last_new_count = CASE WHEN ?6 > 0 THEN ?6 ELSE last_new_count END,
@@ -6790,10 +7010,12 @@ impl Core {
                         creator_id,
                         now(),
                         fresh_name,
-                        *n as i64
+                        if backfilled.is_some() { 0 } else { *n as i64 }
                     ],
-                )?;
-                let msg = if *n > 0 {
+                ).map_err(Error::from).inspect_err(stop_on_db_error)?;
+                let msg = if let Some(files) = backfilled {
+                    format!("{name}: queued {files} files from {n} existing posts")
+                } else if *n > 0 {
                     format!("{name}: {n} new posts")
                 } else {
                     format!("{name}: up to date")
@@ -6805,12 +7027,12 @@ impl Core {
                     "UPDATE subscriptions SET last_checked = ?4, last_error = ?5
                      WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
                     params![site.as_str(), service, creator_id, now(), e.to_string()],
-                )?;
+                ).map_err(Error::from).inspect_err(stop_on_db_error)?;
                 self.emit_job("sync", key, format!("{name}: {e}"), true);
             }
         }
         let _ = self.app.emit("subscriptions-changed", ());
-        result.map(|(n, _)| n)
+        result.map(|(n, _, _)| n)
     }
 
     /// Subscriptions whose last check is older than the sync interval.
@@ -6840,13 +7062,27 @@ impl Core {
     // ---- accounts -----------------------------------------------------------------
 
     pub fn restore_sessions(&self) -> Result<()> {
-        let conn = self.db.conn()?;
-        let mut st = conn.prepare("SELECT host, session FROM host_accounts")?;
-        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-            let (host, session) = row?;
-            self.http.set_host_session(&host, Some(session));
+        let hosts = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare("SELECT host, session FROM host_accounts")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (host, legacy) in hosts {
+            let session = if host_uses_api_key(&host) {
+                match crate::credential_vault::get(&self.db, "file-host-key", &host, Some(&legacy)) {
+                    Ok(key) => key,
+                    Err(_) => {
+                        log::warn!("Could not restore a file-host API key from the system credential store");
+                        None
+                    }
+                }
+            } else {
+                Some(legacy)
+            };
+            self.http.set_host_session(&host, session);
         }
-        drop(st);
+        let conn = self.db.conn()?;
         let mut st = conn.prepare("SELECT site, cookies FROM accounts")?;
         for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (site, cookies) = row?;
@@ -6882,18 +7118,11 @@ impl Core {
             Family::Kemono => kemono::login(&self.http, site, username, password).await?,
             Family::OnlyHaven => onlyhaven::login(&self.http, site, username, password).await?,
         };
-        if site.family() == Family::OnlyHaven {
-            // Make sure the session really works before saving it.
-            self.http.set_cookies(site, Some(cookies.clone()));
-            if !onlyhaven::logged_in(&self.http, site)
-                .await
-                .unwrap_or(false)
-            {
-                self.http.set_cookies(site, None);
-                return Err(Error::other(
-                    "logged in, but the site doesn't recognise the session",
-                ));
-            }
+        // Validate the candidate without replacing the working session.
+        if site.family() == Family::OnlyHaven
+            && !onlyhaven::logged_in(&self.http, site, Some(&cookies)).await?
+        {
+            return Err(Error::other("logged in, but the site doesn't recognise the session"));
         }
         self.db.conn()?.execute(
             "INSERT INTO accounts (site, username, cookies, logged_in_at) VALUES (?1, ?2, ?3, ?4)
@@ -6914,13 +7143,13 @@ impl Core {
             if only.is_some_and(|only| only != host) {
                 continue;
             }
-            let row: Option<(String, i64, String)> = self
+            let row: Option<(String, i64)> = self
                 .db
                 .conn()?
                 .query_row(
-                    "SELECT username, logged_in_at, session FROM host_accounts WHERE host = ?1",
+                    "SELECT username, logged_in_at FROM host_accounts WHERE host = ?1",
                     [host],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
             let mut info = HostAccountInfo {
@@ -6932,7 +7161,7 @@ impl Core {
                 quota: None,
                 quota_error: None,
             };
-            if let Some((user, at, session)) = row {
+            if let (Some((user, at)), Some(session)) = (row, self.http.host_session(host)) {
                 info.username = Some(user);
                 info.logged_in_at = Some(at);
                 if host == GOFILE {
@@ -6975,11 +7204,16 @@ impl Core {
             crate::external::GOFILE => crate::external::gofile_login(&self.http, &session).await?,
             _ => username.trim().to_string(),
         };
+        let api_key = host_uses_api_key(host);
+        if api_key {
+            crate::credential_vault::set(&self.db, "file-host-key", host, Some(&session))?;
+        }
         self.db.conn()?.execute(
             "INSERT INTO host_accounts (host, username, session, logged_in_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(host) DO UPDATE SET username = excluded.username, session = excluded.session,
+             ON CONFLICT(host) DO UPDATE SET username = excluded.username,
+               session = CASE WHEN ?5 THEN host_accounts.session ELSE excluded.session END,
                logged_in_at = excluded.logged_in_at",
-            params![host, username, session, now()],
+            params![host, username, if api_key { "" } else { &session }, now(), api_key],
         )?;
         self.http.set_host_session(host, Some(session));
         self.clear_gofile_listings(host)?;
@@ -6992,9 +7226,11 @@ impl Core {
                 crate::external::mega_logout(&self.http, &sid).await;
             }
         }
-        self.db
-            .conn()?
-            .execute("DELETE FROM host_accounts WHERE host = ?1", [host])?;
+        if host_uses_api_key(host) {
+            crate::credential_vault::set(&self.db, "file-host-key", host, None)?;
+        } else {
+            self.db.conn()?.execute("DELETE FROM host_accounts WHERE host = ?1", [host])?;
+        }
         self.http.set_host_session(host, None);
         self.clear_gofile_listings(host)?;
         Ok(())
@@ -7571,6 +7807,47 @@ mod favorites_tests {
     }
 
     #[test]
+    fn bulk_extraction_tracks_each_new_standalone_archive_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&temp.path().join("t.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let settings = Settings {
+            download_root: temp.path().join("downloads").to_string_lossy().into_owned(),
+            share_download_load: false,
+            ..Settings::default()
+        };
+        let core = Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(temp.path()));
+        let mut p = post("archive-bulk-test", "Archives", 1);
+        let file = |name: &str, preview: bool| -> crate::sites::MediaFile {
+            serde_json::from_value(serde_json::json!({
+                "url": format!("https://example.invalid/{name}"), "name": name,
+                "kind": if name.ends_with(".png") { "image" } else { "archive" }, "previewOnly": preview,
+            })).unwrap()
+        };
+        p.files = vec![file("old.zip", false)];
+        assert_eq!(core.enqueue_post(&p, "Fixture", 10).unwrap(), 1);
+        db.conn().unwrap().execute("UPDATE downloads SET status = 'failed' WHERE name = 'old.zip'", []).unwrap();
+        p.files.extend([
+            file("one.zip", false), file("two.7z", false), file("still.png", false),
+            file("split.part1.rar", false), file("only-preview.zip", true),
+        ]);
+        core.enqueue_post_mode(&p, "Fixture", 10, None, false, true).unwrap();
+        let conn = db.conn().unwrap();
+        let mut q = conn.prepare(
+            "SELECT name, status, archive_download_requests.download_id IS NOT NULL
+             FROM downloads LEFT JOIN archive_download_requests ON downloads.id = archive_download_requests.download_id
+             ORDER BY name"
+        ).unwrap();
+        let rows: Vec<(String, String, bool)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(rows.iter().filter(|r| r.2).map(|r| r.0.as_str()).collect::<Vec<_>>(), ["one.zip", "two.7z"]);
+        for name in ["old.zip", "still.png", "split.part1.rar"] {
+            assert!(rows.iter().any(|r| r.0 == name && r.1 == "queued" && !r.2), "{rows:?}");
+        }
+    }
+
+    #[test]
     fn mismatch_library_query_uses_only_one_connection() {
         let temp = tempfile::tempdir().unwrap();
         let tmp = temp.path().to_path_buf();
@@ -7673,6 +7950,7 @@ mod favorites_tests {
         let core = Core::new(app.handle().clone(), db.clone(), http, Settings::default(), crate::storage::Dirs::for_test(&tmp));
         let file = |sha: &str| MediaFile {
             url: format!("https://x/{sha}.jpg"),
+            preview_only: false,
             alternates: vec![],
             name: "a.jpg".into(),
             kind: MediaKind::Image,
@@ -7828,6 +8106,102 @@ mod favorites_tests {
         drop(core);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn explicit_refollow_backfills_even_when_handled_and_unchanged() {
+        use crate::sites::{MediaFile, MediaKind};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&temp.path().join("test.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let (site, service, creator_id) = (SiteId::Pawchive, "patreon", "12116330");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        // Only the unchecked follow may ask for the list. Checked follow
+        // must use the complete local index when the watermark hasn't moved.
+        let listener = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let len = socket.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..len]).contains("/posts?o=0"));
+            let body = br#"[{"id":"10","user":"12116330","service":"patreon","title":"fixture","published":500}]"#;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+            socket.write_all(body).await.unwrap();
+        });
+        let mut settings = Settings {
+            download_root: temp.path().join("dl").to_string_lossy().into_owned(),
+            write_metadata: false,
+            write_link_files: false,
+            ..Default::default()
+        };
+        settings.base_urls.insert(site.as_str().into(), base.clone());
+        http.apply_settings(&settings);
+        let core = Arc::new(Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(temp.path())));
+        let mut who = creator(creator_id);
+        who.updated = 500;
+        core.upsert_creators(&[who]).unwrap();
+        let profile_key = format!("{}|0|{base}/api/v1/{service}/user/{creator_id}/profile", site.as_str());
+        db.cache_put(&profile_key, br#"{"id":"12116330","service":"patreon","updated":500}"#).unwrap();
+
+        let count = || db.conn().unwrap().query_row("SELECT COUNT(*) FROM downloads", [], |r| r.get::<_, i64>(0)).unwrap();
+        let check_completed = || async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let checked: i64 = db.conn().unwrap().query_row(
+                        "SELECT last_checked FROM subscriptions WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                        params![site.as_str(), service, creator_id], |r| r.get(0),
+                    ).unwrap();
+                    if checked > 0 { break; }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }).await.expect("follow job should finish");
+        };
+
+        core.subscribe_one(site, service, creator_id, false, true).await.unwrap();
+        check_completed().await;
+        listener.await.unwrap();
+        assert_eq!(count(), 0);
+        assert!(core.is_handled(site, service, creator_id, "10").unwrap());
+        core.unsubscribe(site, service, creator_id).unwrap();
+
+        let mut fixture = post("10", "fixture", 500);
+        fixture.is_detail = true;
+        for (name, sha) in [("saved.png", "a".repeat(64)), ("missing.png", "b".repeat(64))] {
+            fixture.files.push(MediaFile {
+                url: format!("https://assets.invalid/{name}"),
+                name: name.into(), kind: MediaKind::Image,
+                sha256: Some(sha), size: Some(4),
+                preview_only: false, alternates: vec![],
+                thumb_url: None, thumbhash: None, md5: None,
+                uploaded: None, width: None, height: None, duration_ms: None,
+            });
+        }
+        core.store_posts(std::slice::from_ref(&fixture)).unwrap();
+        let dest = temp.path().join("saved.png");
+        std::fs::write(&dest, b"keep").unwrap();
+        let saved = &fixture.files[0];
+        db.conn().unwrap().execute(
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at)
+             VALUES (?1, ?2, ?3, '10', ?4, ?5, ?6, ?7, 4, 0)",
+            params![site.as_str(), service, creator_id, saved.url, dest.to_string_lossy(), saved.name, saved.sha256],
+        ).unwrap();
+        core.mark_synced(site, service, creator_id, 500, true).unwrap();
+        let watermark = core.creator_sync(site, service, creator_id).unwrap();
+        assert!(core.new_posts_of(site, service, creator_id).await.unwrap().is_empty());
+
+        core.subscribe_one(site, service, creator_id, true, true).await.unwrap();
+        check_completed().await;
+        assert_eq!(count(), 1);
+        let url: String = db.conn().unwrap().query_row(
+            "SELECT url FROM downloads WHERE post_id = '10' AND status = 'queued'", [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(url, fixture.files[1].url);
+        assert_eq!(std::fs::read(dest).unwrap(), b"keep");
+        assert_eq!(core.creator_sync(site, service, creator_id).unwrap(), watermark);
+        assert!(core.is_handled(site, service, creator_id, "10").unwrap());
+    }
+
     #[test]
     fn posts_without_a_publish_date_sort_by_their_best_date() {
         let temp = tempfile::tempdir().unwrap();
@@ -7895,6 +8269,7 @@ mod favorites_tests {
         let file = |url: &str, name: &str| MediaFile {
             kind: MediaKind::Video,
             url: url.into(),
+            preview_only: false,
             alternates: vec![],
             name: name.into(),
             thumb_url: None,
@@ -7942,6 +8317,7 @@ mod favorites_tests {
         let file = |h: &str, name: &str| MediaFile {
             kind: MediaKind::Image,
             url: format!("https://kemono.cr/data/{}/{}/{h}.png", &h[..2], &h[2..4]),
+            preview_only: false,
             alternates: vec![],
             name: name.into(),
             thumb_url: None,
@@ -8062,6 +8438,7 @@ mod favorites_tests {
         let file = |url: &str, name: &str| MediaFile {
             kind: MediaKind::Video,
             url: url.into(),
+            preview_only: false,
             alternates: vec![],
             name: name.into(),
             thumb_url: None,
@@ -8113,6 +8490,35 @@ mod favorites_tests {
         only.files = vec![file(rg, "WideOverdueMammoth.mp4")];
         assert!(core.skip_list(&only).is_empty());
 
+        // The exact same file URL can exist in other posts or mirror sites.
+        // The current completed copy, not those failures, decides fallback.
+        let mark_completed_with_other_failures = |url: &str| {
+            let conn = db.conn().unwrap();
+            conn.execute("UPDATE downloads SET status = 'done' WHERE url = ?1", params![url]).unwrap();
+            for (site, same_post, suffix) in [
+                ("cumst", true, "-other-site"),
+                ("pawchive", false, "-other-post"),
+            ] {
+                conn.execute(
+                    "INSERT INTO downloads (site, service, creator_id, creator_name, post_id,
+                     url, dest, name, status, created_at, updated_at)
+                     SELECT ?2, service, creator_id, creator_name,
+                       CASE WHEN ?3 THEN post_id ELSE 'different-post' END,
+                       url, dest || ?4, name, 'failed', created_at, updated_at
+                     FROM downloads WHERE url = ?1 AND status = 'done'",
+                    params![url, site, same_post, suffix],
+                ).unwrap();
+            }
+        };
+        let remove_other_failures = |url: &str| {
+            db.conn().unwrap().execute(
+                "DELETE FROM downloads WHERE url = ?1 AND status = 'failed'", params![url],
+            ).unwrap();
+        };
+        mark_completed_with_other_failures(mega);
+        assert_eq!(core.redgifs_copies(&p), [rg.to_string()]);
+        remove_other_failures(mega);
+
         // The MEGA copy fails for good: the RedGifs copy is queued instead.
         db.conn()
             .unwrap()
@@ -8141,6 +8547,10 @@ mod favorites_tests {
         assert!(skipped[0].reason.starts_with(super::PREVIEW_GIF));
         core.enqueue_post(&g, "aphy3d", 0).unwrap();
         assert!(!urls(&core).contains(&gif.to_string()));
+        mark_completed_with_other_failures(vid);
+        assert!(core.failed_videos(&g).is_empty());
+        assert_eq!(core.queue_gif_backup("pawchive", "patreon", "12116330", "555", vid).unwrap(), 0);
+        remove_other_failures(vid);
         db.conn()
             .unwrap()
             .execute("UPDATE downloads SET status = 'failed' WHERE url = ?1", params![vid])
@@ -8452,6 +8862,7 @@ pub(crate) fn merge_external_files(p: &mut Post, found: Vec<crate::external::Ext
         p.files.push(MediaFile {
             kind: MediaKind::from_name(&f.name),
             url: f.url,
+            preview_only: false,
             alternates: vec![],
             name: f.name,
             thumb_url: None,
@@ -8830,4 +9241,8 @@ mod user_db_timing {
             }
         }
     }
+}
+
+fn host_uses_api_key(host: &str) -> bool {
+    matches!(host, crate::external::GOFILE | crate::external::PIXELDRAIN)
 }

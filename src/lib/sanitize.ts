@@ -1,5 +1,17 @@
 import DOMPurify from "dompurify";
 import { remote } from "./media";
+import type { PostDescription, SiteId } from "./api";
+
+export function selectPostDescription(
+  primary: PostDescription, alternatives: readonly PostDescription[],
+  baseUrl: (site: SiteId) => string, showVideos: boolean,
+) {
+  for (const candidate of [primary, ...alternatives]) {
+    const html = candidate.html ? sanitizePostHtml(candidate.html, baseUrl(candidate.site), showVideos) : null;
+    if (html || candidate.text.trim()) return { ...candidate, html, fallback: candidate !== primary };
+  }
+  return null;
+}
 
 /**
  * Post bodies are untrusted HTML from third-party sites. They are rendered
@@ -54,5 +66,11 @@ export function sanitizePostHtml(html: string, baseUrl: string, showVideos = tru
     video.setAttribute("preload", "none");
     video.setAttribute("controls", "");
   });
-  return clean.innerHTML;
+  // Empty formatting (including <br> and &nbsp;) must not create a
+  // description panel. Textless media is still a description.
+  const visibleText = clean.textContent?.replace(/[\u200B\u200C\u200D]/g, "").trim();
+  const hasMedia = clean.querySelector(
+    "img[src], video[src], video[poster], video source[src], audio[controls][src], audio[controls] source[src], svg :is(path, rect, circle, ellipse, line, polyline, polygon, use)",
+  );
+  return visibleText || hasMedia ? clean.innerHTML : "";
 }

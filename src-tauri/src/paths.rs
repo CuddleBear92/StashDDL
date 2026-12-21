@@ -304,6 +304,7 @@ pub(crate) mod tests {
             PathBuf::from("/dl/patreon/Some Artist/2026-01-07 Hello_ World _ Part_ [999]")
         );
         let f = MediaFile {
+            preview_only: false,
             alternates: vec![],
             url: String::new(),
             name: "image.PNG".into(),

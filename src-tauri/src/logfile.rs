@@ -1,6 +1,6 @@
 //! The log on disk: one text file a day in `logs/` next to the database
-//! (`stashddl-2026-12-10.log`). Days before today are zipped
-//! (`stashddl-2026-12-09.zip`) at start and when the day changes.
+//! (`argonaut-2026-12-10.log`). Days before today are zipped
+//! (`argonaut-2026-12-09.zip`) at start and when the day changes.
 //!
 //! Lines go to stderr as before and to the file. Lines written before the
 //! data folder is known are kept and written once it is.
@@ -13,7 +13,8 @@ use std::sync::Mutex;
 use serde::Serialize;
 
 pub const DIR: &str = "logs";
-const PREFIX: &str = "stashddl-";
+const PREFIX: &str = "argonaut-";
+const LEGACY_PREFIX: &str = "stashddl-";
 /// Most of the log the viewer shows; the copy button gets the whole file.
 const VIEW_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -147,13 +148,13 @@ fn compress_old(dir: &Path, today: &str) -> io::Result<usize> {
     Ok(n)
 }
 
-/// `stashddl-2026-12-10.log` → `2026-12-10`.
+/// Recognize dated text logs from before and after the rename.
 fn day_of(path: &Path, ext: &str) -> Option<String> {
     if path.extension()?.to_str()? != ext {
         return None;
     }
     let stem = path.file_stem()?.to_str()?;
-    let day = stem.strip_prefix(PREFIX)?;
+    let day = stem.strip_prefix(PREFIX).or_else(|| stem.strip_prefix(LEGACY_PREFIX))?;
     (day.len() == 10 && day.as_bytes()[4] == b'-').then(|| day.to_string())
 }
 
@@ -173,12 +174,11 @@ pub fn latest(data: &Path, full: bool) -> io::Result<LogText> {
     let dir = data.join(DIR);
     let mut path = file_for(&dir, &today());
     if !path.exists() {
-        let mut days: Vec<(String, PathBuf)> = fs::read_dir(&dir)?
+        if let Some((_, p)) = fs::read_dir(&dir)?
             .flatten()
             .filter_map(|e| Some((day_of(&e.path(), "log")?, e.path())))
-            .collect();
-        days.sort();
-        if let Some((_, p)) = days.pop() {
+            .max()
+        {
             path = p;
         }
     }
@@ -213,21 +213,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn latest_falls_back_to_the_newest_text_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(DIR);
+        fs::create_dir(&dir).unwrap();
+        fs::write(file_for(&dir, "2000-12-08"), "old\n").unwrap();
+        fs::write(dir.join("stashddl-2002-12-03.zip"), "not a log").unwrap();
+        fs::write(dir.join("stashddl-2001-01-02.log"), "new\n").unwrap();
+        fs::write(dir.join("other.log"), "unrelated").unwrap();
+        assert_eq!(latest(tmp.path(), false).unwrap().text, "new\n");
+        let current = file_for(&dir, &today());
+        assert_eq!(file_for(&dir, "2026-12-10"), dir.join("argonaut-2026-12-10.log"));
+        fs::write(current, "today\n").unwrap();
+        assert_eq!(latest(tmp.path(), false).unwrap().text, "today\n");
+    }
+
+    #[test]
     fn old_days_are_zipped_and_today_kept() {
-        let dir = std::env::temp_dir().join(format!("stashddl-logs-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(file_for(&dir, "2026-12-08"), "old line\n").unwrap();
-        fs::write(file_for(&dir, "2026-12-10"), "today\n").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let legacy = dir.join("stashddl-2026-12-08.log");
+        fs::write(&legacy, "old line\n").unwrap();
+        fs::write(dir.join("stashddl-2026-12-07.zip"), "existing archive").unwrap();
+        fs::write(file_for(dir, "2026-12-10"), "today\n").unwrap();
         fs::write(dir.join("other.log"), "x").unwrap();
-        assert_eq!(compress_old(&dir, "2026-12-10").unwrap(), 1);
-        assert!(!file_for(&dir, "2026-12-08").exists());
-        assert!(file_for(&dir, "2026-12-10").exists());
+        assert_eq!(compress_old(dir, "2026-12-10").unwrap(), 1);
+        assert!(!legacy.exists());
+        assert_eq!(fs::read(dir.join("stashddl-2026-12-07.zip")).unwrap(), b"existing archive");
+        assert!(file_for(dir, "2026-12-10").exists());
         assert!(dir.join("other.log").exists());
-        let mut zip = zip::ZipArchive::new(File::open(dir.join("stashddl-2026-12-08.zip")).unwrap()).unwrap();
+        let mut zip = zip::ZipArchive::new(File::open(dir.join("argonaut-2026-12-08.zip")).unwrap()).unwrap();
         let mut s = String::new();
-        zip.by_name("stashddl-2026-12-08.log").unwrap().read_to_string(&mut s).unwrap();
+        zip.by_name("argonaut-2026-12-08.log").unwrap().read_to_string(&mut s).unwrap();
         assert_eq!(s, "old line\n");
-        let _ = fs::remove_dir_all(&dir);
     }
 }

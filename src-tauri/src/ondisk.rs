@@ -156,7 +156,10 @@ pub fn find(
         }
         if let Some((_, p, len)) = disk
             .iter()
-            .find(|(n, p, len)| !used.contains(p) && size_ok(f, *len) && pick(n))
+            .find(|(n, p, len)| {
+                !used.contains(p) && size_ok(f, *len) && pick(n)
+                    && crate::download::verify_existing(p, f.sha256.as_deref(), f.md5.as_deref())
+            })
         {
             used.insert(p.clone());
             found.insert(f.url.clone(), (p.clone(), *len));
@@ -193,16 +196,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_files_under_other_names_and_folders() {
-        let root = std::env::temp_dir().join(format!("stashddl-ondisk-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+    fn a_filename_cannot_vouch_for_different_bytes() {
+        let root = tempfile::tempdir().unwrap();
         let mut s = Settings::default();
-        s.download_root = root.to_string_lossy().into_owned();
+        s.download_root = root.path().to_string_lossy().into_owned();
+        let mut post = crate::paths::tests::post();
+        post.id = "778".into();
+        post.files = vec![MediaFile {
+            preview_only: false,
+            alternates: vec![],
+            url: "https://example.test/original.png".into(),
+            name: "original.png".into(),
+            kind: crate::sites::MediaKind::Image,
+            thumb_url: None, thumbhash: None, sha256: None, md5: None,
+            uploaded: None, size: None, width: None, height: None, duration_ms: None,
+        }];
+        let pp = paths::post_paths(&s, &post, "Someone");
+        std::fs::create_dir_all(&pp.post_dir).unwrap();
+        let expected = root.path().join("original.bin");
+        std::fs::write(&expected, b"original").unwrap();
+        let (sha, md5) = crate::download::hashes_of(&expected).unwrap();
+        post.files[0].sha256 = Some(sha.clone());
+        post.files[0].md5 = Some(md5);
+        post.files[0].size = None;
+        let path = pp.post_dir.join(paths::file_name(&s, &post, &post.files[0], 0, 1));
+        let named_by_hash = pp.post_dir.join(format!("{sha}.png"));
+        std::fs::write(&path, b"corrupted").unwrap();
+        std::fs::write(&named_by_hash, b"also wrong").unwrap();
+        let db = crate::db::Db::open(&root.path().join("test.db")).unwrap();
+        let conn = db.conn().unwrap();
+        let wanted = [(0, &post.files[0])];
+        assert!(find(&conn, &s, &post, &pp, &wanted, &HashSet::new()).is_empty());
+        std::fs::copy(expected, &named_by_hash).unwrap();
+        let accepted = find(&conn, &s, &post, &pp, &wanted, &HashSet::new());
+        assert_eq!(accepted[&post.files[0].url].0, named_by_hash);
+        assert_eq!(std::fs::read(path).unwrap(), b"corrupted");
+    }
+
+    #[test]
+    fn finds_files_under_other_names_and_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        s.download_root = root.path().to_string_lossy().into_owned();
         let mut post = crate::paths::tests::post();
         post.id = "777".into();
         let f = |name: &str, url: &str, size: Option<i64>| {
             MediaFile {
+                preview_only: false,
                 alternates: vec![],
                 url: url.into(),
                 name: name.into(),
@@ -234,11 +274,10 @@ mod tests {
         std::fs::write(old.join("b.png"), b"wrong size").unwrap();
         std::fs::write(old.join("dup.png"), b"xx").unwrap();
         std::fs::write(old.join("c.png.part"), b"xx").unwrap();
-        let db = crate::db::Db::open(&root.join("test.db")).unwrap();
+        let db = crate::db::Db::open(&root.path().join("test.db")).unwrap();
         let conn = db.conn().unwrap();
         let wanted: Vec<(usize, &MediaFile)> = post.files.iter().enumerate().collect();
         let got = find(&conn, &s, &post, &pp, &wanted, &HashSet::new());
-        let _ = std::fs::remove_dir_all(&root);
         assert_eq!(got.keys().cloned().collect::<Vec<_>>(), vec!["u1".to_string()]);
     }
 }

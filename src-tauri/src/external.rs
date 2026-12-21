@@ -8,7 +8,7 @@
 //! decrypted while streaming (AES-128-CTR, so resuming at any byte works).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::LazyLock;
 
 use aes::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
@@ -279,6 +279,21 @@ pub fn canonical(url: &str) -> Option<String> {
             let (kind, rest) = after.split_once('/')?;
             if !matches!(kind, "file" | "folder") || !rest.contains('#') {
                 return None;
+            }
+            if kind == "file" {
+                let (id, key) = rest.split_once('#')?;
+                // Some mirrors flatten link text and the next word together.
+                // This is the fixed format of an ordinary MEGA file URL, not
+                // a folder, child selector, or password-protected share.
+                let url_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+                if id.len() == 8 && id.bytes().all(url_char) {
+                    if let Some((valid, suffix)) = key.split_at_checked(43) {
+                        if !suffix.is_empty() && valid.bytes().all(url_char)
+                            && suffix.bytes().all(|b| b.is_ascii_alphabetic()) {
+                            return Some(format!("https://mega.nz/file/{id}#{valid}"));
+                        }
+                    }
+                }
             }
             Some(format!("https://mega.nz/{after}"))
         }
@@ -774,12 +789,32 @@ fn gofile_parts(url: &str) -> Option<(String, Option<String>)> {
     Some((c[1].to_string(), c.get(2).map(|m| m.as_str().to_string())))
 }
 
-/// Gofile's API is called one request at a time, a couple of seconds apart,
+/// Gofile's API is called one request at a time, at least 5 seconds apart
+/// by default (see Settings),
 /// and not at all for a while after it asks to slow down (it blocks
 /// addresses that keep going, for the browser too).
 static GOFILE_GATE: tokio::sync::Mutex<Option<std::time::Instant>> =
     tokio::sync::Mutex::const_new(None);
-const GOFILE_SPACING: std::time::Duration = std::time::Duration::from_millis(2000);
+/// Least seconds between requests (Settings), 5 unless changed.
+static GOFILE_SPACING_SECS: AtomicU64 = AtomicU64::new(5);
+/// Each wait adds up to this much at random, so requests aren't evenly spaced.
+const GOFILE_JITTER_MS: u64 = 3000;
+
+pub fn set_gofile_spacing(secs: u32) {
+    GOFILE_SPACING_SECS.store(u64::from(secs.clamp(1, 600)), Ordering::Relaxed);
+}
+
+/// The wait before the next Gofile request: the set spacing plus 0-3 s.
+fn gofile_spacing() -> std::time::Duration {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default());
+    let jitter = h.finish() % (GOFILE_JITTER_MS + 1);
+    std::time::Duration::from_millis(GOFILE_SPACING_SECS.load(Ordering::Relaxed) * 1000 + jitter)
+}
 /// Until when (unix time) Gofile isn't asked anything; and how long the
 /// last such pause was, doubled each time it asks again.
 static GOFILE_COOLDOWN_UNTIL: AtomicI64 = AtomicI64::new(0);
@@ -793,11 +828,11 @@ async fn gofile_turn() -> Result<tokio::sync::MutexGuard<'static, Option<std::ti
     if until > now {
         return Err(Error::source_limit(
             Some((until - now) as u64),
-            "Gofile asked StashDDL to slow down; it's left alone for a while",
+            "Gofile asked The Argonaut to slow down; it's left alone for a while",
         ));
     }
     if let Some(t) = *g {
-        let left = GOFILE_SPACING.saturating_sub(t.elapsed());
+        let left = gofile_spacing().saturating_sub(t.elapsed());
         if !left.is_zero() {
             tokio::time::sleep(left).await;
         }
@@ -816,7 +851,7 @@ fn gofile_back_off(retry_after: Option<u64>) -> Error {
     let len = len.max(retry_after.unwrap_or(0).min(i64::MAX as u64) as i64);
     GOFILE_COOLDOWN_LEN.store(len, Ordering::Relaxed);
     GOFILE_COOLDOWN_UNTIL.store(crate::db::now().saturating_add(len), Ordering::Relaxed);
-    Error::source_limit(Some(len as u64), "Gofile asked StashDDL to slow down")
+    Error::source_limit(Some(len as u64), "Gofile asked The Argonaut to slow down")
 }
 
 async fn gofile_api(
@@ -1492,7 +1527,7 @@ fn gdrive_with_key(url: &str, key: Option<&str>) -> String {
 fn gdrive_availability(resp: &reqwest::Response) -> Result<()> {
     match resp.status().as_u16() {
         429 | 509 => Err(Error::source_limit(crate::sources::retry_after(resp.headers()),
-            "Google Drive asked StashDDL to wait before trying again")),
+            "Google Drive asked The Argonaut to wait before trying again")),
         401 | 403 | 404 => Err(Error::other(
             "Google Drive didn't give access to this file or folder. Check the original link in your browser.",
         )),
@@ -1785,6 +1820,7 @@ async fn pixeldrain_user(http: &Http, key: &str) -> Result<Value> {
         .send()
         .await?;
     let status = resp.status();
+    crate::logins::check_temporary_response("Pixeldrain", status.as_u16())?;
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
         return Err(Error::other(match v["value"].as_str() {
@@ -2244,6 +2280,18 @@ fn mega_code(code: i64) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn gofile_spacing_is_the_setting_plus_up_to_three_seconds() {
+        super::set_gofile_spacing(5);
+        for _ in 0..50 {
+            let ms = super::gofile_spacing().as_millis();
+            assert!((5000..=8000).contains(&ms), "{ms}");
+        }
+        super::set_gofile_spacing(0);
+        assert!(super::gofile_spacing().as_millis() >= 1000);
+        super::set_gofile_spacing(5);
+    }
+
+    #[test]
     fn only_a_removed_mega_file_is_gone() {
         use crate::error::Error;
         assert!(super::mega_gone(&Error::other(super::mega_code(-9))));
@@ -2265,6 +2313,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn mega_file_links_do_not_pick_up_adjacent_prose() {
+        let key = "A".repeat(43);
+        let first = format!("https://mega.nz/file/Test0001#{key}");
+        let second = format!("https://mega.nz/file/Test0002#{key}");
+        let html = format!("<a href='{first}'>{first}</a>Black - <a href='{second}'>{second}</a>Honestly");
+        let text = format!("{first}Black - {second}Honestly, some prose");
+        assert_eq!(find_links(&html, &text), [first.clone(), second.clone()]);
+        assert_eq!(find_links("", &text), [first, second]);
+        let folder = "https://mega.nz/folder/Folder01#short/file/Child001";
+        assert_eq!(canonical(folder).as_deref(), Some(folder));
+    }
 
     #[test]
     fn redgifs_links_become_watch_links() {

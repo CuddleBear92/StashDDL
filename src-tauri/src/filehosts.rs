@@ -595,7 +595,7 @@ async fn pornhub_source(http: &Http, link: &str) -> Result<Source> {
     if let Some((_, u)) = defs.iter().find(|(f, u)| f == "mp4" && !u.contains("get_media") && u.starts_with("http")) {
         return Ok(direct(u.clone(), headers()));
     }
-    Err(Error::other("Pornhub only offers this video as a stream, which StashDDL can't save yet"))
+    Err(Error::other("Pornhub only offers this video as a stream, which The Argonaut can't save yet"))
 }
 
 // ---- Patreon -------------------------------------------------------------------
@@ -1191,7 +1191,7 @@ async fn workupload_page(c: &reqwest::Client, url: &str) -> Result<String> {
     }
     Err(Error::source_limit(
         Some(600),
-        "Workupload's bot check didn't let StashDDL through",
+        "Workupload's bot check didn't let The Argonaut through",
     ))
 }
 

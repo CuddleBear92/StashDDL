@@ -20,7 +20,7 @@ export function BooruError({ error, onRetry }: { error: unknown; onRetry?: () =>
       {check && host && (
         <button
           className="btn small"
-          title="Opens the site in a window: pass its check (and log in if you like), then close the window. StashDDL then uses that window's cookies for this booru."
+          title="Opens the site in a window: pass its check (and log in if you like), then close the window. The Argonaut then uses that window's cookies for this booru."
           onClick={() =>
             invoke("open_booru_check", { host })
               .then(() => notify(`Pass the check on ${host}: it closes by itself when done`))

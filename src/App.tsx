@@ -1,6 +1,7 @@
-import { NetworkPause } from "./components/NetworkPause";
+import { MotionPaused, useBackgroundMotionPaused } from "./lib/uiMotion";
+import { NetworkPause, ResumeNetworkToastAction } from "./components/NetworkPause";
 import { useEffect, useState } from "react";
-import stashLogo from "../docs/images/stashddl-logo.svg";
+import argonautLogo from "./assets/argonaut-logo.webp";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Settings } from "./lib/api";
@@ -29,6 +30,7 @@ import { StatusPanel } from "./components/StatusPanel";
 import { VersionBadge } from "./components/VersionBadge";
 import { HydrusLights } from "./components/HydrusLights";
 import { ScrollRestorer } from "./components/ScrollRestorer";
+import { BackToTop } from "./components/BackToTop";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { AllSitesIcon, SiteDot } from "./components/CreatorSites";
 import { usePersistent } from "./lib/usePersistent";
@@ -94,6 +96,7 @@ function LoginWatcher() {
     void qc.invalidateQueries({ queryKey: ["savedLogin", kind, target] });
     if (kind === "site") {
       void qc.invalidateQueries({ queryKey: ["accounts"] });
+      void qc.invalidateQueries({ queryKey: ["savedSiteAccounts", target] });
       void qc.invalidateQueries({ queryKey: ["favorites", target] });
     } else if (kind === "booru") {
       // Renewal saves a new session; the settings change updates that site's query key.
@@ -104,6 +107,7 @@ function LoginWatcher() {
   });
   useTauriEvent<{ label: string; error: string }>("login-failed", (f) => {
     qc.invalidateQueries({ queryKey: ["savedLogin"] });
+    qc.invalidateQueries({ queryKey: ["savedSiteAccounts"] });
     notify(`Couldn't log in to ${f.label} again with the saved password (${f.error}): log in under Settings → Accounts`, "err");
   });
   return null;
@@ -224,6 +228,7 @@ export function App() {
   const [site, setSiteState] = useState<Source>(loadSite);
   // Dates everywhere follow the setting; pages are drawn again when it changes.
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const motionPaused = useBackgroundMotionPaused(settings.data?.keepBackgroundAnimations ?? false);
   const signIns = useLoginStatuses(settings.data);
   const dateFormat = settings.data?.dateFormat ?? "system";
   setDateFormat(dateFormat);
@@ -239,7 +244,8 @@ export function App() {
     <CurrentSiteContext.Provider value={{ site, setSite }}>
       <BrowserRouter>
         <CreatorMenuProvider>
-        <div className="shell">
+        <MotionPaused.Provider value={motionPaused}>
+        <div className={motionPaused ? "shell motion-paused" : "shell"}>
           <Sidebar signIns={settings.data?.statusPanel ? signIns : undefined} />
           <LinkOpener />
           <RememberLastPage settings={settings.data} />
@@ -248,13 +254,14 @@ export function App() {
           <LoginWatcher />
           <MouseKeys />
           <ScrollRestorer />
-          <main className="content" key={dateFormat}>
+          <main className="content" key={dateFormat} tabIndex={-1}>
             <ThumbnailMigrationBanner />
             <PageErrorBoundary>
             <Routes>
               <Route path="/" element={<HomePage signIns={signIns} />} />
               <Route path="/browse/:site" element={<BrowsePage />} />
               <Route path="/feed/:site" element={<FeedPage />} />
+              <Route path="/files/:site" element={<FeedPage files />} />
               <Route path="/c/:site/:service/:id" element={<CreatorPage />} />
               <Route path="/p/:site/:service/:creatorId/:postId" element={<PostPage />} />
               <Route path="/following" element={<FollowingPage />} />
@@ -267,12 +274,14 @@ export function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
             </PageErrorBoundary>
+            <BackToTop />
           </main>
-          <Toasts />
-          <Notifier />
+          <Toasts resumeNetwork={<ResumeNetworkToastAction />} />
+          <Notifier resumeNetwork={<ResumeNetworkToastAction />} />
           <BooruCheckWaiting />
           <BooruCheckOverlay />
         </div>
+        </MotionPaused.Provider>
         </CreatorMenuProvider>
       </BrowserRouter>
     </CurrentSiteContext.Provider>
@@ -326,8 +335,8 @@ function Sidebar({ signIns }: { signIns?: LoginStatuses }) {
 
   return (
     <nav className="sidebar">
-      <NavLink to="/" end className="brand" aria-label="StashDDL Home" title="Home">
-        <img src={stashLogo} alt="" width={150} height={100} />
+      <NavLink to="/" end className="brand" aria-label="The Argonaut Home" title="Home">
+        <img src={argonautLogo} alt="" width={156} height={104} />
       </NavLink>
       <div className="site-switch">
         {/* With two or more sites on: all of them merged, as one more source. */}
@@ -339,14 +348,14 @@ function Sidebar({ signIns }: { signIns?: LoginStatuses }) {
             className={`${site === id ? "active" : ""}${id !== "all" && enabled.length > 1 ? " site-sub" : ""}`}
             onClick={() => {
               // Clicking the open site on its creator or post list: back to the top.
-              if (site === id && new RegExp(`^/(browse|feed)/${id}/?$`).test(location.pathname)) {
+              if (site === id && new RegExp(`^/(browse|feed|files)/${id}/?$`).test(location.pathname)) {
                 document.querySelector(".content")?.scrollTo({ top: 0, behavior: "smooth" });
                 return;
               }
               setSite(id);
               // Back to where this site was left (creator, filters, scroll);
               // clicking the open site's tab again goes to its creator list.
-              const here = new RegExp(`^/(browse|feed|c|p)/${id}(/|$)`).test(location.pathname);
+              const here = new RegExp(`^/(browse|feed|files|c|p)/${id}(/|$)`).test(location.pathname);
               const p = here ? place(`browse:${id}`, `/browse/${id}`) : place(`site:${id}`, `/browse/${id}`);
               reopen(nav, p.path, p.state);
             }}
@@ -372,6 +381,7 @@ function Sidebar({ signIns }: { signIns?: LoginStatuses }) {
       <div className="nav-group">Browse</div>
       <MemLink section={`browse:${site}`} to={`/browse/${site}`}>Creators</MemLink>
       <MemLink section={`feed:${site}`} to={`/feed/${site}`}>Posts</MemLink>
+      <MemLink section={`files:${site}`} to={`/files/${site}`}>Files</MemLink>
       <MemLink section="page:/boorus" to="/boorus">
         Boorus
       </MemLink>

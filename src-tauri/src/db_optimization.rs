@@ -177,13 +177,13 @@ fn optimize(data: &Path, version: &str) -> Result<()> {
     job.detail("Backing up the original database");
     job.progress(0, 100);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) as u32;
-    let saved = backup::create(&db, data, version, usize::MAX, threads, |pct| {
+    let saved = backup::create(&db, data, version, usize::MAX, threads, backup::SavedPasswords::Keep, |pct| {
         job.progress(pct.into(), 100)
     })?;
     fs::File::options().write(true).open(saved)?.sync_all()?;
     drop(job);
 
-    booru_url_store::export_copy(&db, &candidate, false)?;
+    booru_url_store::export_copy(&db, &candidate, false, backup::SavedPasswords::Keep)?;
     let job = activity::start("db-optimize", "Optimizing the database");
     job.detail("Activating the verified copy");
     let (log, copied) = db.checkpoint(true, 5000)?;

@@ -300,8 +300,21 @@ pub struct MergedPostDetail {
     pub post: Post,
     /// The sites that have the post, in the user's order.
     pub copies: Vec<PostCopy>,
-    /// The site whose title and text are shown.
+    /// The site whose title and text were picked first.
     pub text_from: SiteId,
+    /// Other descriptions in full/newest order. Only the client can tell
+    /// whether a description is still visible after HTML sanitization.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub description_alternatives: Vec<PostDescription>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostDescription {
+    site: SiteId,
+    creator_id: String,
+    text: String,
+    html: Option<String>,
 }
 
 /// A picture known only by its hash (no file name of its own): how Kemono
@@ -319,10 +332,12 @@ pub(crate) fn hash_named(f: &crate::sites::MediaFile) -> bool {
 /// pictures are taken as the other copy's when that copy has at least as
 /// many named pictures more than this one has. Returns their links.
 pub(crate) fn text_picture_twins(copies: &[&Post]) -> std::collections::HashSet<String> {
-    let named = |p: &Post| p.files.iter().filter(|f| f.kind == crate::sites::MediaKind::Image && !hash_named(f)).count();
+    let named = |p: &Post| p.files.iter().filter(|f|
+        f.kind == crate::sites::MediaKind::Image && !hash_named(f) && !p.is_preview_attachment(f)
+    ).count();
     let mut out = std::collections::HashSet::new();
     for (i, p) in copies.iter().enumerate() {
-        let bare: Vec<&str> = p.files.iter().filter(|f| hash_named(f)).map(|f| f.url.as_str()).collect();
+        let bare: Vec<&str> = p.files.iter().filter(|f| hash_named(f) && !p.is_preview_attachment(f)).map(|f| f.url.as_str()).collect();
         if bare.is_empty() {
             continue;
         }
@@ -347,11 +362,11 @@ fn merge_post_copies(
     found: Vec<(SiteId, String, Post)>,
 ) -> Option<MergedPostDetail> {
     let fi = found.iter().position(|(s, _, _)| *s == frame).unwrap_or(0);
+    let rank = |p: &Post| (p.is_detail, p.edited.unwrap_or(p.added));
     let ti = found.iter().position(|(s, _, post)| preferred == Some(*s) && post.is_detail)
         .or_else(|| {
             // Full copies beat teasers. For automatic selection use the source's
             // edit date when present, then archive-added time; order breaks ties.
-            let rank = |p: &Post| (p.is_detail, p.edited.unwrap_or(p.added));
             found.iter().enumerate()
                 .max_by(|(i, a), (j, b)| rank(&a.2).cmp(&rank(&b.2)).then(j.cmp(i)))
                 .map(|(i, _)| i)
@@ -387,26 +402,37 @@ fn merge_post_copies(
     // smaller). Each earlier file stands for one later file of its name,
     // so posts of "image.png"s keep as many as the fullest copy has.
     let mut names_before: std::collections::HashMap<String, usize> = Default::default();
-    for (_, _, p) in &found {
-        let mut names = Vec::new();
-        for f in &p.files {
-            let keys = key_of(f);
-            let name = f.name.trim().to_lowercase();
-            let left = names_before.get_mut(&name).filter(|n| **n > 0);
-            let same = twins.contains(&f.url) || keys.iter().any(|k| seen.contains(k));
-            if same || left.is_some() {
-                if let Some(n) = left {
-                    *n -= 1;
+    // Preserve configured mirror order among full sources, but no preview
+    // can hide another source's same-named full file.
+    let mut full_names = std::collections::HashSet::new();
+    for preview in [false, true] {
+        for (_, _, p) in &found {
+            let mut names = Vec::new();
+            for f in p.files.iter().filter(|f| p.is_preview_attachment(f) == preview) {
+                let keys = key_of(f);
+                let name = f.name.trim().to_lowercase();
+                if preview && full_names.contains(&name) { continue; }
+                let left = names_before.get_mut(&name).filter(|n| **n > 0);
+                let same = twins.contains(&f.url) || keys.iter().any(|k| seen.contains(k));
+                if same || left.is_some() {
+                    if !preview {
+                        if let Some(n) = left { *n -= 1; }
+                    }
+                    continue;
                 }
-                continue;
+                seen.extend(keys);
+                if !preview { full_names.insert(name.clone()); }
+                names.push(name);
+                let mut f = f.clone();
+                f.preview_only = preview;
+                files.push(f);
             }
-            seen.extend(keys);
-            names.push(name);
-            files.push(f.clone());
+            for n in names {
+                *names_before.entry(n).or_insert(0) += 1;
+            }
         }
-        for n in names {
-            *names_before.entry(n).or_insert(0) += 1;
-        }
+    }
+    for (_, _, p) in &found {
         for pw in &p.passwords {
             if !post.passwords.contains(pw) {
                 post.passwords.push(pw.clone());
@@ -420,10 +446,21 @@ fn merge_post_copies(
             post.creator_name = p.creator_name.clone();
         }
     }
+    if files.iter().any(|f| !f.preview_only) { post.preview = None; }
     post.files = files;
+    let mut alternatives = found.iter().enumerate().filter(|(i, (_, _, p))| {
+        *i != ti && (!p.text.trim().is_empty() || p.html.as_deref().is_some_and(|h| !h.trim().is_empty()))
+    }).collect::<Vec<_>>();
+    alternatives.sort_by_key(|(_, (_, _, p))| std::cmp::Reverse(rank(p)));
     Some(MergedPostDetail {
         copies: found.iter().map(|(s, c, _)| PostCopy { site: *s, creator_id: c.clone() }).collect(),
         text_from: found[ti].0,
+        description_alternatives: alternatives.into_iter().map(|(_, (site, cid, p))| PostDescription {
+            site: *site,
+            creator_id: cid.clone(),
+            text: p.text.clone(),
+            html: p.html.clone(),
+        }).collect(),
         post,
     })
 }
@@ -611,6 +648,7 @@ impl Core {
         service: &str,
         creator_id: &str,
         post_id: &str,
+        extract_archives: bool,
     ) -> Result<usize> {
         let mut total = 0;
         let mut any = false;
@@ -633,13 +671,23 @@ impl Core {
         }
         // Copies that lack files another has: reported to their site.
         self.report_missing_files(service, &posts.iter().map(|(s, c, p)| (*s, c.clone(), p)).collect::<Vec<_>>());
-        for (s, cid, post) in posts {
+        // Every full candidate must be in the queue before a preview can run.
+        // The downloader holds marked previews while those jobs remain pending.
+        let mut deferred = Vec::new();
+        let candidates = posts.len() as i64;
+        for (position, (s, cid, post)) in posts.into_iter().enumerate() {
+            let priority = 10 + candidates - position as i64 - 1;
+            let previews: Vec<_> = post.files.iter().filter(|f| post.is_preview_attachment(f))
+                .map(|f| f.url.clone()).collect();
+            if !previews.is_empty() {
+                deferred.push((s, cid.clone(), post.clone(), previews, priority));
+            }
             let name = match &post.creator_name {
                 Some(n) => n.clone(),
                 None => self.creator_name(s, service, &cid).await,
             };
             // Manual single-post downloads jump the queue.
-            match self.enqueue_post(&post, &name, 10) {
+            match self.enqueue_post_mode(&post, &name, priority, None, true, extract_archives) {
                 Ok(n) => {
                     any = true;
                     total += n;
@@ -649,6 +697,17 @@ impl Core {
                         first_err = Some(e);
                     }
                 }
+            }
+        }
+        for (s, cid, post, urls, priority) in deferred {
+            let name = match &post.creator_name {
+                Some(n) => n.clone(),
+                None => self.creator_name(s, service, &cid).await,
+            };
+            match self.enqueue_post_files(&post, &name, priority, Some(&urls)) {
+                Ok(n) => { any = true; total += n; }
+                Err(e) if first_err.is_none() => first_err = Some(e),
+                Err(_) => {}
             }
         }
         match (any, first_err) {
@@ -1085,6 +1144,25 @@ mod tests {
     }
 
     #[test]
+    fn marked_preview_cannot_hide_a_full_copy_even_when_ranked_first() {
+        let mut low = post(SiteId::Cumst, "9", 200, 1);
+        low.files[0].name = "page.png".into();
+        low.files[0].url = "https://preview.example/page.png".into();
+        low.files[0].preview_only = true;
+        low.files[0].sha256 = Some("a".repeat(64));
+        let mut high = post(SiteId::Pawchive, "9", 100, 1);
+        high.files[0].name = "page.png".into();
+        high.files[0].url = "https://full.example/page.png".into();
+        high.files[0].sha256 = Some("b".repeat(64));
+        let merged = merge_post_copies(SiteId::Cumst, Some(SiteId::Cumst), vec![
+            (SiteId::Cumst, "a".into(), low), (SiteId::Pawchive, "b".into(), high),
+        ]).unwrap();
+        assert_eq!(merged.post.files.len(), 1);
+        assert_eq!(merged.post.files[0].url, "https://full.example/page.png");
+        assert!(!merged.post.files[0].preview_only);
+    }
+
+    #[test]
     fn post_copies_merge_files_and_take_the_newest_text() {
         let f = |url: &str, sha: Option<&str>| {
             let mut x = post(SiteId::Kemono, "1", 0, 1).files.remove(0);
@@ -1118,6 +1196,30 @@ mod tests {
         let urls: Vec<&str> = m.post.files.iter().map(|f| f.url.as_str()).collect();
         assert_eq!(urls, vec!["https://cum/a", "https://mega.nz/x", "https://paw/b"]);
         assert_eq!(m.copies.len(), 2);
+    }
+
+    #[test]
+    fn alternative_descriptions_keep_the_preferred_title_and_follow_mirror_rank() {
+        let mut preferred = post(SiteId::Cumst, "9", 100, 0);
+        preferred.is_detail = true;
+        preferred.title = "Preferred title".into();
+        preferred.html = Some("<p><br></p>".into());
+        let mut older = post(SiteId::Kemono, "9", 150, 0);
+        older.is_detail = true;
+        older.text = "Older full description".into();
+        let mut newer = post(SiteId::Pawchive, "9", 250, 0);
+        newer.is_detail = true;
+        newer.html = Some("<img src='/post.png'>".into());
+        let detail = merge_post_copies(SiteId::Cumst, Some(SiteId::Cumst), vec![
+            (preferred.site, "a".into(), preferred),
+            (older.site, "b".into(), older),
+            (newer.site, "c".into(), newer),
+        ]).unwrap();
+        assert_eq!(detail.post.title, "Preferred title");
+        assert_eq!(detail.text_from, SiteId::Cumst);
+        assert_eq!(detail.description_alternatives.iter().map(|p| p.site).collect::<Vec<_>>(),
+            [SiteId::Pawchive, SiteId::Kemono]);
+        assert_eq!(detail.description_alternatives[0].creator_id, "c");
     }
 
     #[test]
@@ -1186,6 +1288,7 @@ mod tests {
     fn post(site: SiteId, id: &str, added: i64, files: usize) -> Post {
         let file = crate::sites::MediaFile {
             url: format!("https://x/{id}"),
+            preview_only: false,
             alternates: vec![],
             name: "a.jpg".into(),
             kind: crate::sites::MediaKind::Image,

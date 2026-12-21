@@ -811,7 +811,7 @@ fn verdict(core: &Core, found: Vec<(&'static str, String, String)>, any: bool) -
 }
 
 /// No hash known (a file on another host): whether Hydrus has a file from
-/// this URL, as its own downloaders or StashDDL told it.
+/// this URL, as its own downloaders or The Argonaut told it.
 async fn precheck_url(core: &Core, targets: &[HydrusClient], url: &str, any: bool) -> Option<Error> {
     let mut found: Vec<(&'static str, String, String)> = Vec::new();
     for c in targets {
@@ -1079,7 +1079,7 @@ fn ext_of(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Hydrus can read StashDDL's files itself when it runs on this computer.
+/// Hydrus can read The Argonaut's files itself when it runs on this computer.
 fn is_local(url: &str) -> bool {
     url::Url::parse(url)
         .ok()
@@ -1783,7 +1783,7 @@ async fn send_one(
                     message,
                     ..
                 }) => {
-                    // Its http stand-in instead, served by StashDDL itself.
+                    // Its http stand-in instead, served by The Argonaut itself.
                     log::info!("hydrus {}: no stashddl:// links ({message})", c.name);
                     session.no_app_links = true;
                     crate::deeplink::want_http_links(&core.app, &core.db);
@@ -1920,7 +1920,7 @@ fn domain_of(url: &str) -> Option<String> {
     Some(host.strip_prefix("www.").unwrap_or(&host).to_string())
 }
 
-/// The earliest date StashDDL knows for a file on each web domain: the
+/// The earliest date The Argonaut knows for a file on each web domain: the
 /// source service's publish date (and its earlier versions'), when each
 /// mirror added it, over every post the file is in, and when file hosts
 /// say it was uploaded to them.
@@ -2475,7 +2475,7 @@ async fn send_archive(
             None => return skipped("not on disk".into()),
         }
     } else if !crate::extract::is_archive(path) {
-        return skipped("an archive type StashDDL can't open".into());
+        return skipped("an archive type The Argonaut can't open".into());
     } else if crate::extract::is_later_volume(path) {
         return skipped("part of a split archive (sent with its first part)".into());
     } else if let Some(f) = crate::media::extracted_folder_of(core, row.id) {
@@ -2935,7 +2935,7 @@ fn record_found(
 
 /// Files whose state hasn't been checked for a day are looked up again (a
 /// batch at a time), since files get deleted or imported in Hydrus outside
-/// StashDDL. A sent file deleted there is left alone from then on; one
+/// The Argonaut. A sent file deleted there is left alone from then on; one
 /// imported again gets its metadata again.
 async fn recheck_states(core: &Arc<Core>, c: &HydrusClient) -> Result<usize> {
     const BATCH: i64 = 200;
@@ -4036,7 +4036,7 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
-        c.access_key = Api::new(&c).unwrap().request_access("StashDDL test").await.unwrap();
+        c.access_key = Api::new(&c).unwrap().request_access("The Argonaut test").await.unwrap();
         let mut s = core.settings();
         s.hydrus.clients = vec![c.clone()];
         s.hydrus.default_client = c.id.clone();
@@ -4162,7 +4162,7 @@ mod tests {
             }
         }
 
-        // The other calls StashDDL makes.
+        // The other calls The Argonaut makes.
         let path = api.file_path(&new).await.unwrap();
         println!("file_path: {path:?}");
         assert!(path.is_some_and(|p| std::path::Path::new(&p).exists()));
@@ -4193,7 +4193,7 @@ mod tests {
         println!("add_file_stream: {streamed:?}");
         assert!(matches!(streamed.status, 1 | 2));
         let up_hash = streamed.hash.clone().unwrap();
-        // Deleted in Hydrus: StashDDL must not see it as present.
+        // Deleted in Hydrus: The Argonaut must not see it as present.
         let r = reqwest::Client::new()
             .post(format!("{}/add_files/delete_files", c.url.trim_end_matches('/')))
             .header("Hydrus-Client-API-Access-Key", &c.access_key)
@@ -4528,7 +4528,7 @@ mod tests {
         s.hydrus.default_client = c.id.clone();
         core.update_settings(s).unwrap();
 
-        // Direct reading: with StashDDL's copy gone, the file is read from
+        // Direct reading: with The Argonaut's copy gone, the file is read from
         // Hydrus's storage folder (learnt from Hydrus).
         std::fs::remove_file(tmp.join("dl/had.png")).unwrap();
         let p = crate::hydrus_store::library_file_in_hydrus(&core, ids["had.png"])

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use r2d2_sqlite::rusqlite::{params, OptionalExtension};
+use r2d2_sqlite::rusqlite::{self, params, OptionalExtension};
 use reqwest::header::RANGE;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -38,6 +38,9 @@ struct Job {
     /// The MD5 the host gave (Gofile), or the one worked out earlier.
     md5: Option<String>,
     attempts: i64,
+    preserve_existing: bool,
+    extract_after: bool,
+    archive_stage: Option<PathBuf>,
     site: String,
     service: String,
     creator_id: String,
@@ -49,6 +52,11 @@ struct Job {
 }
 
 impl Job {
+    fn part(&self) -> PathBuf {
+        self.archive_stage.as_ref().map(|dir| dir.join("payload.part"))
+            .unwrap_or_else(|| part_path(&self.dest))
+    }
+
     /// The site whose servers serve this file (and whose slot it takes).
     fn served_by(&self) -> &str {
         self.via.as_deref().unwrap_or(&self.site)
@@ -293,19 +301,18 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
         // claim can start on the paused source. Running downloads drain.
         let paused = core.paused_download_sources.lock();
         skip.extend(paused.iter().cloned());
-        // External hosts with all their slots taken.
-        skip.extend(
-            core.site_slots
-                .lock()
-                .iter()
-                .filter(|(k, v)| SiteId::parse(k).is_err() && v.0 >= source_limit(&s, k))
-                .map(|(k, _)| k.clone()),
-        );
+        // Capacity is not a hold: a full Booru may hand off its file.
+        let full: Vec<String> = core.site_slots
+            .lock()
+            .iter()
+            .filter(|(k, v)| SiteId::parse(k).is_err() && v.0 >= source_limit(&s, k))
+            .map(|(k, _)| k.clone())
+            .collect();
         if let Some(end) = core.holds.next_end() {
             let w = Duration::from_secs((end - now()).max(1) as u64);
             wait = Some(wait.map_or(w, |x: Duration| x.min(w)));
         }
-        let Some(job) = claim_next(core, &blocked, &skip, &paused)? else {
+        let Some(job) = claim_next(core, &blocked, &skip, &paused, &full)? else {
             break;
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -323,12 +330,15 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
                 log::error!("download {id}: could not record result: {e}");
             }
             // Saved: note its details and update the post's post.json.
-            let done = core.db.conn().ok().and_then(|c| {
-                c.query_row("SELECT status = 'done' FROM downloads WHERE id = ?1", [id], |r| r.get::<_, bool>(0))
-                    .ok()
+            let row = core.db.conn().and_then(|c| {
+                Ok(c.query_row("SELECT status = 'done' FROM downloads WHERE id = ?1", [id], |r| r.get::<_, bool>(0)).optional()?)
             });
+            let done = row.as_ref().ok().copied().flatten();
             if done == Some(true) {
                 crate::fileinfo::file_saved(&core, &job.site, &job.service, &job.creator_id, &job.post_id);
+            }
+            if job.extract_after && matches!(row, Ok(None | Some(true))) {
+                if let Some(stage) = &job.archive_stage { clear_archive_stage(stage); }
             }
             // Keep ownership of the .part file and its row through finish().
             mark_slot(&core, &slot.lock(), false);
@@ -348,6 +358,7 @@ fn claim_next(
     blocked: &[&str],
     skip: &[String],
     paused: &HashSet<String>,
+    full: &[String],
 ) -> Result<Option<Job>> {
     let conn = core.db.conn()?;
     let s = core.settings();
@@ -379,7 +390,9 @@ fn claim_next(
     // on hold, switched off or full. Decided by where each file downloads
     // from, so a MEGA link in a post of a busy site still starts.
     let mut shut: Vec<&str> = blocked.to_vec();
-    shut.extend(skip.iter().map(|k| k.as_str()));
+    shut.extend(skip.iter().map(String::as_str));
+    shut.extend(full.iter().map(String::as_str)
+        .filter(|k| !share || crate::boorus::Booru::from_source(k).is_none()));
     let quoted = |v: &mut dyn Iterator<Item = &str>| {
         v.map(|b| format!("'{}'", b.replace('\'', "''"))).collect::<Vec<_>>().join(",")
     };
@@ -412,8 +425,14 @@ fn claim_next(
     let mut offset = 0;
     let (id, via) = 'found: loop {
         let mut stmt = conn.prepare_cached(&format!(
-            "SELECT d.id, d.url, d.site, d.service, d.creator_id, d.post_id, d.sha256, d.name, d.md5 FROM downloads d
+            "SELECT d.id, d.url, d.site, d.service, d.creator_id, d.post_id, d.sha256, d.name, d.md5,
+                    EXISTS(SELECT 1 FROM archive_download_requests ar WHERE ar.download_id = d.id)
+             FROM downloads d
              WHERE d.status = 'queued' AND d.next_attempt_at <= ?1{cond}{exclude_paused}
+               AND (d.quality IS NOT 'preview' OR NOT EXISTS (
+                    SELECT 1 FROM downloads p WHERE p.service = d.service AND p.post_id = d.post_id
+                      AND p.quality IS NOT 'preview' AND p.revision IS NULL
+                      AND p.status IN ('queued', 'active', 'paused')))
                -- The same file (another booru's post) being fetched now: wait
                -- for it, then link to it instead of fetching it again.
                AND NOT (d.md5 IS NOT NULL AND EXISTS (SELECT 1 FROM downloads r
@@ -430,6 +449,7 @@ fn claim_next(
             Option<String>,
             String,
             Option<String>,
+            bool,
         );
         let rows: Vec<Cand> = stmt
             .query_map(params![now(), page, offset], |r| {
@@ -443,10 +463,11 @@ fn claim_next(
                     r.get(6)?,
                     r.get(7)?,
                     r.get(8)?,
+                    r.get(9)?,
                 ))
             })?
             .collect::<std::result::Result<_, _>>()?;
-        for (id, url, site, service, creator_id, post_id, sha, name, md5) in &rows {
+        for (id, url, site, service, creator_id, post_id, sha, name, md5, extract_after) in &rows {
             // Resume queues the row before its cancelled worker has exited.
             if core.active.lock().contains_key(id) {
                 continue;
@@ -454,17 +475,31 @@ fn claim_next(
             let Ok(own) = SiteId::parse(site) else {
                 continue;
             };
+            // An extraction request was made for one exact attachment. Never
+            // silently switch to a same-name archive from another mirror.
+            if *extract_after {
+                let source = crate::sources::source_of(url, site);
+                if !skip.contains(&source) && !full.contains(&source) {
+                    break 'found (*id, None);
+                }
+                continue;
+            }
             // A booru file: from another booru that has the same file (by
             // MD5, as cached) and fewer files running, when sharing load.
             if on_booru(url) && share {
                 let own = crate::sources::source_of(url, site);
-                if let Some(alt) = md5.as_deref().and_then(|m| other_booru_copy(core, &conn, &own, m, skip)) {
+                if skip.contains(&own) {
+                    continue;
+                }
+                let own_full = full.contains(&own);
+                if let Some(alt) = md5.as_deref().and_then(|m| other_booru_copy(core, &conn, &own, m, skip, own_full)) {
                     break 'found (*id, Some(alt));
                 }
             }
             // A linked file (MEGA, ...) is the same link whichever post has it.
             if crate::external::detect(url).is_some() || on_booru(url) {
-                if !skip.contains(&crate::sources::source_of(url, site)) {
+                let source = crate::sources::source_of(url, site);
+                if !skip.contains(&source) && !full.contains(&source) {
                     break 'found (*id, None);
                 }
                 continue;
@@ -523,7 +558,9 @@ fn claim_next(
         .query_row(
             "UPDATE downloads SET status = 'active', updated_at = ?1, via = ?3
              WHERE id = ?2 AND status = 'queued'
-             RETURNING id, url, dest, sha256, attempts, site, service, creator_id, post_id, name, md5",
+             RETURNING id, url, dest, sha256, attempts, site, service, creator_id, post_id, name, md5, preserve_existing,
+                EXISTS(SELECT 1 FROM archive_download_requests ar WHERE ar.download_id = downloads.id),
+                (SELECT staging FROM archive_download_requests WHERE download_id = downloads.id)",
             params![now(), id, via_site],
             |r| {
                 Ok(Job {
@@ -538,6 +575,9 @@ fn claim_next(
                     post_id: r.get(8)?,
                     name: r.get(9)?,
                     md5: r.get(10)?,
+                    preserve_existing: r.get(11)?,
+                    extract_after: r.get(12)?,
+                    archive_stage: r.get::<_, Option<String>>(13)?.map(PathBuf::from),
                     via: None,
                 })
             },
@@ -576,11 +616,11 @@ fn other_booru_copy(
     own: &str,
     md5: &str,
     skip: &[String],
+    own_full: bool,
 ) -> Option<(String, String)> {
     use crate::boorus::{Booru, Family};
     let running = |k: &str| core.site_slots.lock().get(k).map_or(0, |x| x.0);
     let own_running = running(own);
-    let own_full = skip.iter().any(|k| k == own);
     // An idle booru gets its own file.
     if own_running == 0 && !own_full {
         return None;
@@ -589,7 +629,8 @@ fn other_booru_copy(
     let mut st = conn
         .prepare_cached(
             "SELECT booru, file_url FROM booru_posts_read
-             WHERE md5 = ?1 AND file_url LIKE 'http%' AND hidden IS NULL AND COALESCE(md5_ok, 1) = 1",
+             WHERE md5 = ?1 AND file_url LIKE 'http%' AND hidden IS NULL
+               AND (md5_ok IS NULL OR md5_ok IN (1, '1'))",
         )
         .ok()?;
     let rows: Vec<(String, String)> =
@@ -605,29 +646,46 @@ fn other_booru_copy(
         .min_by_key(|(k, _)| running(k))
 }
 
+fn discard_replaced_previews(core: &Core, job: &Job) -> Result<()> {
+    // A full-quality same-name attachment is now available. Drop only the
+    // queued tickets for confirmed previews, never a preview's actual file.
+    let conn = core.db.conn()?;
+    conn.execute(
+        "DELETE FROM downloads AS p WHERE p.post_id = ?1 AND p.service = ?2
+           AND p.quality = 'preview' AND p.status = 'queued'
+           AND EXISTS (SELECT 1 FROM downloads d WHERE d.id = ?3 AND d.quality IS NULL
+                         AND d.revision IS NULL AND lower(trim(d.name)) = lower(trim(p.name)))",
+        params![job.post_id, job.service, job.id],
+    )?;
+    Ok(())
+}
+
 fn emit_status(core: &Core, id: i64) {
     let _ = core.app.emit("download-status", id);
 }
 
-fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result<()> {
+fn finish(core: &Arc<Core>, job: &Job, result: Result<bool>, cancelled: bool) -> Result<()> {
     // A blocked file whose hash was only known once downloaded.
     let result = match result {
-        Ok(()) => blocked_after(core, job.id).map_or(Ok(()), |sha| Err(Error::Blocked(sha))),
+        Ok(saved) => blocked_after(core, job.id).map_or(Ok(saved), |sha| Err(Error::Blocked(sha))),
         other => other,
     };
     let mut conn = core.db.conn()?;
     match result {
-        Ok(()) => {
+        Ok(saved) => {
             // Record the real size of the finished file, then add it to the library.
             let size = std::fs::metadata(&job.dest).map(|m| m.len() as i64).ok();
-            conn.execute(
+            let finished = conn.execute(
                 "UPDATE downloads SET status = 'done', error = NULL, total_bytes = COALESCE(?3, total_bytes),
-                   done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?2 WHERE id = ?1",
+                   done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?2 WHERE id = ?1 AND status != 'done'",
                 params![job.id, now(), size],
             )?;
             // Hand this connection back first: holding one while taking
             // another can starve the pool when many files finish at once.
             drop(conn);
+            if saved && finished != 0 {
+                crate::download_history::completed();
+            }
             core.holds.succeeded(&job.source());
             if crate::external::detect(&job.url).is_none() && !on_booru(&job.url) {
                 if let Ok(site) = SiteId::parse(job.served_by()) {
@@ -639,6 +697,15 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 }
             }
             core.record_in_library(job.id)?;
+            if saved && finished != 0 { let _ = core.app.emit("library-file-completed", job.id); }
+            if saved && finished != 0 && !cancelled && job.extract_after {
+                if let Err(e) = crate::archives::after_archive_download(core, job.id) {
+                    log::warn!("download {}: could not queue extraction: {e}", job.id);
+                }
+            }
+            if !job.extract_after {
+                discard_replaced_previews(core, job)?;
+            }
         }
         // Paused or removed by the user: the command already set the status.
         Err(_) if cancelled => {
@@ -658,6 +725,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 job.name
             );
             core.record_in_library(job.id)?;
+            discard_replaced_previews(core, job)?;
         }
         // Deleted in Hydrus: never downloaded again, like a file deleted
         // here (the post page can allow it again).
@@ -682,8 +750,10 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             )?;
             conn.execute("DELETE FROM downloads WHERE id = ?1", [job.id])?;
             drop(conn);
-            let _ = std::fs::remove_file(&job.dest);
-            let _ = std::fs::remove_file(part_path(&job.dest));
+            if !job.extract_after {
+                let _ = std::fs::remove_file(&job.dest);
+                let _ = std::fs::remove_file(job.part());
+            }
             log::info!("download {}: {} is a file you blocked; skipped", job.id, job.name);
             let _ = core.app.emit("downloads-changed", ());
         }
@@ -721,6 +791,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
                 job.id
             );
             core.record_duplicate(job.id, &existing)?;
+            discard_replaced_previews(core, job)?;
         }
         Err(Error::NetworkPaused) => {
             record_partial(&conn, job);
@@ -858,6 +929,7 @@ fn finish(core: &Core, job: &Job, result: Result<()>, cancelled: bool) -> Result
             } else if (attempts >= MAX_ATTEMPTS && !outage
                 || permanent
                 || attempts >= MAX_OUTAGE_ATTEMPTS)
+                && !job.preserve_existing
                 && switch_to_fallback(core, &mut conn, job, &e)?
             {
                 // The original can't be had: a lower-quality version is queued instead.
@@ -1035,7 +1107,7 @@ fn switch_to_fallback(core: &Core, conn: &mut crate::db::Conn, job: &Job, err: &
         ],
     )?;
     tx.commit()?;
-    let _ = std::fs::remove_file(part_path(&job.dest));
+    let _ = std::fs::remove_file(job.part());
     log::info!(
         "download {}: original failed, falling back to {}",
         job.id,
@@ -1047,11 +1119,45 @@ fn switch_to_fallback(core: &Core, conn: &mut crate::db::Conn, job: &Job, err: &
 
 /// Store how much of the file is saved, so paused/queued rows show it.
 fn record_partial(conn: &crate::db::Conn, job: &Job) {
-    if let Ok(m) = std::fs::metadata(part_path(&job.dest)) {
+    if job.extract_after && job.archive_stage.is_none() { return; }
+    if let Ok(m) = std::fs::metadata(job.part()) {
         let _ = conn.execute(
             "UPDATE downloads SET done_bytes = ?2 WHERE id = ?1",
             params![job.id, m.len() as i64],
         );
+    }
+}
+
+fn prepare_archive_stage(core: &Core, job: &mut Job) -> Result<()> {
+    if let Some(dir) = &job.archive_stage {
+        if !dir.symlink_metadata()?.file_type().is_dir() {
+            return Err(Error::other("Archive staging is no longer a directory"));
+        }
+        match job.part().symlink_metadata() {
+            Ok(meta) if !meta.file_type().is_file() => return Err(Error::other("Invalid archive partial")),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        return Ok(());
+    }
+    // Keep a private per-transfer directory next to the destination, so
+    // promotion is no-clobber on the same volume. Persist it for resume.
+    let parent = job.dest.parent().ok_or_else(|| Error::other("Missing archive destination parent"))?;
+    let dir = tempfile::Builder::new().prefix(&format!(".archive-{}-", job.id)).tempdir_in(parent)?;
+    let n = core.db.conn()?.execute(
+        "UPDATE archive_download_requests SET staging = ?2 WHERE download_id = ?1 AND staging IS NULL",
+        params![job.id, dir.path().to_string_lossy()],
+    )?;
+    if n == 0 { return Err(Error::other("Archive download is no longer queued")); }
+    job.archive_stage = Some(dir.keep());
+    Ok(())
+}
+
+fn clear_archive_stage(dir: &Path) {
+    // Do not recursively remove arbitrary contents (or follow a replaced symlink).
+    if dir.symlink_metadata().is_ok_and(|m| m.file_type().is_dir()) {
+        let _ = std::fs::remove_file(dir.join("payload.part"));
+        let _ = std::fs::remove_dir(dir);
     }
 }
 
@@ -1377,7 +1483,7 @@ pub(crate) fn sha_in_path(url: &str) -> Option<String> {
 
 /// A file on disk in the library with the job's known SHA-256 or MD5 (from
 /// any post, site or booru), other than the job's own place.
-fn known_copy(core: &Core, job: &Job) -> Option<String> {
+fn known_copy(core: &Core, job: &Job) -> Option<(String, String, String)> {
     let sha = job.sha256.clone().or_else(|| sha_in_path(&job.url)).map(|h| h.to_ascii_lowercase());
     let md5 = job.md5.as_ref().map(|h| h.to_ascii_lowercase());
     if sha.is_none() && md5.is_none() {
@@ -1398,7 +1504,13 @@ fn known_copy(core: &Core, job: &Job) -> Option<String> {
         .ok()?
         .filter_map(|r| r.ok())
         .collect();
-    found.into_iter().find(|d| Path::new(d).is_file())
+    drop(st);
+    drop(conn);
+    found.into_iter().find_map(|d| {
+        let (actual_sha, actual_md5) =
+            matching_hashes(Path::new(&d), sha.as_deref(), md5.as_deref())?;
+        Some((d, actual_sha, actual_md5))
+    })
 }
 
 /// A file that gets less than `SLOW_BYTES` in `SLOW_WINDOW` (a server that
@@ -1483,22 +1595,55 @@ async fn booru_post_first(core: &Arc<Core>, job: &mut Job) -> Result<()> {
 /// this attempt (progress resets the count).
 const RECONNECTS: u32 = 5;
 
-async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<String>) -> Result<()> {
+async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<String>) -> Result<bool> {
     let mut network = core.http.network.enter()?;
     if let Some(dir) = job.dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
-    if tokio::fs::metadata(&job.dest)
-        .await
-        .is_ok_and(|m| m.len() > 0)
-        && !network.run(other_sites_copy(core, job)).await?
-    {
-        return Ok(()); // already there
+    if job.extract_after {
+        match tokio::fs::symlink_metadata(&job.dest).await {
+            Ok(_) => return Err(Error::other("The archive's download destination is already occupied")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
     }
-    // The library has this file already (by the hash the site or booru
-    // gave, or the one in its path): link it instead of fetching it again.
-    if let Some(existing) = known_copy(core, job) {
-        return Err(Error::Duplicate(existing));
+    if tokio::fs::metadata(&job.dest).await.is_ok_and(|m| m.len() > 0) {
+        let sha = job.sha256.clone();
+        let md5 = job.md5.clone();
+        if sha.is_some() || md5.is_some() {
+            let dest = job.dest.clone();
+            let checked = tokio::task::spawn_blocking(move || {
+                matching_hashes(&dest, sha.as_deref(), md5.as_deref())
+            }).await.map_err(|e| Error::other(e.to_string()))?;
+            if let Some((sha, md5)) = checked {
+                remember_checked_copy(core, job, &sha, &md5, job.sha256.is_some(), "reused destination file")?;
+                return Ok(false);
+            }
+            // Not our verified file. Leave its bytes and any library
+            // references untouched, and download the original beside it.
+            let conn = core.db.conn()?;
+            let dest = verified_sibling(&conn, &job.dest)?;
+            let n = conn.execute(
+                "UPDATE downloads SET dest = ?2, done_bytes = 0, preserve_existing = 1 WHERE id = ?1 AND status = 'active'",
+                params![job.id, dest.to_string_lossy()],
+            )?;
+            if n == 0 { return Err(Error::other("Download is no longer active")); }
+            job.dest = dest;
+            job.preserve_existing = true;
+        } else if !network.run(other_sites_copy(core, job)).await? {
+            return Ok(false); // no advertised checksum; legacy path
+        }
+    }
+    // A database hash is a candidate, not proof of the bytes on disk.
+    if !job.preserve_existing && (job.sha256.is_some() || job.md5.is_some() || sha_in_path(&job.url).is_some()) {
+        let (owner, candidate) = (Arc::clone(core), job.clone());
+        if let Some((existing, sha, md5)) = tokio::task::spawn_blocking(move || known_copy(&owner, &candidate))
+            .await.map_err(|e| Error::other(e.to_string()))?
+        {
+            let checked_sha = job.sha256.is_some() || sha_in_path(&job.url).is_some();
+            remember_checked_copy(core, job, &sha, &md5, checked_sha, "reused library file")?;
+            return Err(Error::Duplicate(existing));
+        }
     }
     // The user blocked this file (by its hash, anywhere).
     if let Some(sha) = job.sha256.clone().or_else(|| sha_in_path(&job.url)) {
@@ -1512,7 +1657,8 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         }
     }
     // Hydrus has it already (or the user deleted it there): nothing to fetch.
-    if let Some(e) = network.run(crate::hydrus_push::precheck(
+    if !job.preserve_existing {
+        if let Some(e) = network.run(crate::hydrus_push::precheck(
         core,
         &job.site,
         &job.service,
@@ -1523,19 +1669,23 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         Some(&job.url),
     ))
     .await?
-    {
-        return Err(e);
+        {
+            return Err(e);
+        }
+    }
+    if job.extract_after {
+        prepare_archive_stage(core, job)?;
     }
     // rule34.us and rule34.xyz: the post page gives the file (rule34.us
     // lists leave its type out) and the tags (rule34.xyz lists leave them
     // out). Asked only now, once Hydrus and the library haven't got it.
     network.run(booru_post_first(core, job)).await??;
     match crate::external::detect(&job.url) {
-        Some(crate::external::Host::Filen) => return run_filen(core, job, cancel, &mut network).await,
-        Some(_) => return run_external(core, job, cancel, &mut network).await,
+        Some(crate::external::Host::Filen) => return run_filen(core, job, cancel, &mut network).await.map(|()| true),
+        Some(_) => return run_external(core, job, cancel, &mut network).await.map(|()| true),
         None => {}
     }
-    let part = part_path(&job.dest);
+    let part = job.part();
     let mut hasher = Hashes::default();
     // How many bytes of the .part file `hasher` has seen.
     let mut hashed: u64 = 0;
@@ -1546,7 +1696,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
     let mut furthest: u64 = 0;
     let mut url = job.url.clone();
     let mut refreshed = false;
-    let mut tried_other_site = false;
+    let mut tried_other_site = job.extract_after;
     // Answers that announced a file but sent none of it, in a row.
     let mut empty_answers: u32 = 0;
     // When the last stretch of `SLOW_WINDOW` began, and the bytes on disk then.
@@ -1632,7 +1782,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
                     hasher = Hashes::default();
                     hash_file(&part, &mut hasher).await?;
                 }
-                return finalize(core, job, &part, hasher).await;
+                return finalize(core, job, &part, hasher).await.map(|()| true);
             }
             log::info!(
                 "download {}: server can't resume, starting the file over",
@@ -1749,7 +1899,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             ));
         }
         let Some(reason) = dropped else {
-            return finalize(core, job, &part, hasher).await;
+            return finalize(core, job, &part, hasher).await.map(|()| true);
         };
         // The server says the file is there but never sends a byte of it
         // (cum.st has files stored empty): not an outage. Use another
@@ -1887,7 +2037,7 @@ async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut cr
     let client = crate::filen::client(&core.http)?;
     let file = network.run(crate::filen::selected(&client, &original, child)).await??;
     let total = i64::try_from(file.size()).map_err(|_| Error::other("Filen file too large"))?;
-    let part = part_path(&job.dest);
+    let part = job.part();
     // Retries within this run only reuse verified bytes. Restart after a
     // cancellation/app exit rather than trusting an unauthenticated part.
     let mut out = tokio::fs::File::create(&part).await?;
@@ -1924,7 +2074,13 @@ async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut cr
 /// fresh direct link, then stream it like any other file, resuming where the
 /// .part file ends. MEGA data is decrypted on the way in.
 async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut crate::network_gate::Lease<'_>) -> Result<()> {
-    let part = part_path(&job.dest);
+    let part = job.part();
+    // Downloaded by the user in the link's Gofile window: already here.
+    if let Some(staged) = crate::gofile_browser::staged_for(core, &job.url) {
+        crate::gofile_browser::move_staged(&staged, &part).await?;
+        crate::gofile_browser::taken(core, &job.url);
+        return finish_external(core, job, &part).await;
+    }
     let protected = crate::external::mega_is_protected(&job.url);
     let passwords = if protected { protected_mega_passwords(core, job)? } else { Vec::new() };
     let resolve = || crate::external::source_with_passwords(&core.http, &job.url, &passwords);
@@ -2168,23 +2324,147 @@ pub(crate) fn hashes_of(path: &Path) -> std::io::Result<(String, String)> {
     Ok(h.finish())
 }
 
-/// An external file is complete: keep its hash (hosts don't give one), and
-/// drop it if the post already has the same file from another host.
-async fn finish_external(core: &Core, job: &Job, part: &Path) -> Result<()> {
-    tokio::fs::rename(part, &job.dest).await?;
-    let dest = job.dest.clone();
-    let (sha, md5) = tokio::task::spawn_blocking(move || hashes_of(&dest))
-        .await
-        .map_err(|e| Error::other(e.to_string()))??;
-    // The host told us the file's hash: the download must match it.
-    if let Err(e) = check_hashes(job, &sha, &md5) {
-        let _ = tokio::fs::remove_file(&job.dest).await;
-        return Err(e);
-    }
-    core.db.conn()?.execute(
+/// Check actual bytes before reusing a file with an advertised checksum.
+pub(crate) fn verify_existing(path: &Path, sha: Option<&str>, md5: Option<&str>) -> bool {
+    (sha.is_none() && md5.is_none()) || matching_hashes(path, sha, md5).is_some()
+}
+
+fn matching_hashes(path: &Path, sha: Option<&str>, md5: Option<&str>) -> Option<(String, String)> {
+    let actual = hashes_of(path).ok()?;
+    (sha.is_none_or(|h| h.eq_ignore_ascii_case(&actual.0))
+        && md5.is_none_or(|h| h.eq_ignore_ascii_case(&actual.1)))
+        .then_some(actual)
+}
+
+fn remember_checked_copy(core: &Core, job: &Job, sha: &str, md5: &str, checked_sha: bool, stage: &str) -> Result<()> {
+    let conn = core.db.conn()?;
+    conn.execute(
         "UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
         params![job.id, sha, md5],
     )?;
+    let checked_md5 = job.md5.is_some();
+    log_verified_checksum(job.id, stage, checked_sha, checked_md5);
+    save_hash_check(&conn, job.id, sha, checked_sha, checked_md5);
+    Ok(())
+}
+
+pub(crate) fn verified_sibling(conn: &rusqlite::Connection, path: &Path) -> Result<PathBuf> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut taken = conn.prepare_cached(
+        "SELECT 1 FROM downloads WHERE dest = ?1 COLLATE NOCASE
+         UNION ALL SELECT 1 FROM library_files WHERE dest = ?1 COLLATE NOCASE LIMIT 1",
+    )?;
+    for n in 1..=100 {
+        let label = if n == 1 { "verified".to_string() } else { format!("verified {n}") };
+        let sibling = path.with_file_name(format!("{stem} [{label}]{ext}"));
+        match std::fs::symlink_metadata(&sibling) {
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        if !taken.exists([sibling.to_string_lossy()])? {
+            return Ok(sibling);
+        }
+    }
+    Err(Error::other("No free filename for the verified copy"))
+}
+
+/// Queue the exact file behind an affected post. No other attachment or
+/// previous copy is touched; the normal worker checks the saved SHA-256.
+pub(crate) fn queue_verified_repair(core: &Core, library_id: i64, expected_sha: &str, scanned_path: &Path) -> Result<bool> {
+    if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(false);
+    }
+    let mut conn = core.db.conn()?;
+    let tx = conn.write_transaction()?;
+    let Some((site, service, creator, post, url, old)) = tx.query_row(
+        "SELECT site, service, creator_id, post_id, url, dest FROM library_files
+         WHERE id = ?1 AND sha256 = ?2 COLLATE NOCASE AND missing_at IS NULL
+           AND dest <> '' AND (extracted_to IS NULL OR dest <> extracted_to)",
+        params![library_id, expected_sha],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)),
+    ).optional()? else { return Ok(false) };
+    if Path::new(&old) != scanned_path
+        || !url::Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+    {
+        return Ok(false);
+    }
+    if tx.prepare_cached(
+        "SELECT 1 FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4
+           AND url = ?5 AND status IN ('queued', 'active', 'paused') LIMIT 1",
+    )?.exists(params![site, service, creator, post, url])? {
+        return Ok(false);
+    }
+    let dest = verified_sibling(&tx, scanned_path)?;
+    let now = now();
+    let found: Option<i64> = tx.query_row(
+        "SELECT id FROM downloads WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4 AND url = ?5
+           AND status IN ('done', 'failed') ORDER BY id DESC LIMIT 1",
+        params![site, service, creator, post, url], |r| r.get(0),
+    ).optional()?;
+    if let Some(id) = found {
+        // A paused worker can still be winding down after its queue row changed.
+        if core.active.lock().contains_key(&id) { return Ok(false); }
+        tx.execute(
+            "UPDATE downloads SET dest = ?2, sha256 = ?3, md5 = NULL, total_bytes = NULL, status = 'queued',
+             preserve_existing = 1, via = NULL, fallbacks = NULL, done_bytes = 0, attempts = 0, next_attempt_at = 0,
+             error = NULL, updated_at = ?4 WHERE id = ?1",
+            params![id, dest.to_string_lossy(), expected_sha, now],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT INTO downloads (site, service, creator_id, creator_name, post_id, url, dest, name, sha256,
+                status, preserve_existing, created_at, updated_at, quality, original_url, revision, uploaded)
+             SELECT site, service, creator_id, creator_id, post_id, url, ?2, name, ?3,
+                'queued', 1, ?4, ?4, quality, original_url, revision, uploaded
+             FROM library_files WHERE id = ?1",
+            params![library_id, dest.to_string_lossy(), expected_sha, now],
+        )?;
+    }
+    tx.commit()?;
+    core.dl_wake.notify_one();
+    let _ = core.app.emit("downloads-changed", ());
+    Ok(true)
+}
+
+async fn promote_verified(part: &Path, dest: &Path, preserve_existing: bool) -> Result<()> {
+    if !preserve_existing {
+        return Ok(tokio::fs::rename(part, dest).await?);
+    }
+    let (part, dest) = (part.to_path_buf(), dest.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        tempfile::TempPath::try_from_path(part)?.persist_noclobber(dest).map_err(|e| e.error)
+    }).await.map_err(|e| Error::other(e.to_string()))??;
+    Ok(())
+}
+
+/// An external file is complete: keep its hash (hosts don't give one), and
+/// drop it if the post already has the same file from another host.
+async fn finish_external(core: &Core, job: &Job, part: &Path) -> Result<()> {
+    let staged = part.to_path_buf();
+    let (sha, md5) = tokio::task::spawn_blocking(move || hashes_of(&staged))
+        .await
+        .map_err(|e| Error::other(e.to_string()))??;
+    // The host told us the file's hash: the download must match it.
+    if let Err(e) = check_hashes(job, &sha, &md5, "staged external download") {
+        let _ = tokio::fs::remove_file(part).await;
+        return Err(e);
+    }
+    check_auto_archive_block(core, job, part, &sha, &md5).await?;
+    promote_verified(part, &job.dest, job.preserve_existing).await?;
+    {
+        let conn = core.db.conn()?;
+        conn.execute(
+            "UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
+            params![job.id, sha, md5],
+        )?;
+        save_job_hash_check(&conn, job, &sha, &md5);
+    }
+    if job.preserve_existing {
+        return Ok(());
+    }
     let size = std::fs::metadata(&job.dest).map(|m| m.len() as i64)?;
     let dest = job.dest.to_string_lossy().into_owned();
     for other in core.same_size_in_post(
@@ -2237,6 +2517,17 @@ async fn other_sites_copy(core: &Core, job: &Job) -> bool {
     }
 }
 
+async fn check_auto_archive_block(core: &Core, job: &Job, part: &Path, sha: &str, md5: &str) -> Result<()> {
+    if job.extract_after {
+        if let Some(blocked) = core.blocked_download(Some(sha), Some(md5), &job.name,
+            (&job.site, &job.service, &job.creator_id)) {
+            let _ = tokio::fs::remove_file(part).await;
+            return Err(Error::Blocked(blocked));
+        }
+    }
+    Ok(())
+}
+
 async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result<()> {
     let (sha, md5) = hasher.finish();
     // Sankaku's banner in place of the file: it wants us to slow down. The
@@ -2249,13 +2540,30 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
             message: format!("{label} sent its banner picture instead of the file (asked too often)"),
         });
     }
-    if let Err(e) = check_hashes(job, &sha, &md5) {
+    if let Err(e) = check_hashes(job, &sha, &md5, "download stream") {
         let _ = tokio::fs::remove_file(part).await;
         return Err(e);
     }
     note_booru_md5(core, job, &md5);
     if crate::boorus::is_booru_post(&job.post_id) {
-        return finalize_booru(core, job, part, &sha, &md5).await;
+        let result = finalize_booru(core, job, part, &sha, &md5).await;
+        if matches!(&result, Ok(()) | Err(Error::Duplicate(_))) {
+            if let Ok(conn) = core.db.conn() {
+                save_job_hash_check(&conn, job, &sha, &md5);
+            }
+        }
+        return result;
+    }
+    if job.preserve_existing {
+        check_auto_archive_block(core, job, part, &sha, &md5).await?;
+        promote_verified(part, &job.dest, true).await?;
+        let conn = core.db.conn()?;
+        conn.execute(
+            "UPDATE downloads SET md5 = ?2, sha256 = ?3 WHERE id = ?1",
+            params![job.id, md5, sha],
+        )?;
+        save_job_hash_check(&conn, job, &sha, &md5);
+        return Ok(());
     }
     // Another site's copy is in its place: the larger one stays.
     if let Ok(old) = tokio::fs::metadata(&job.dest).await {
@@ -2270,6 +2578,10 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
                 .is_some_and(|h| h.eq_ignore_ascii_case(&sha));
             if same {
                 let _ = tokio::fs::remove_file(part).await;
+                let conn = core.db.conn()?;
+                conn.execute("UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
+                    params![job.id, sha, md5])?;
+                save_job_hash_check(&conn, job, &sha, &md5);
                 return Err(Error::Duplicate(dest_s));
             }
             if new_len <= old.len() {
@@ -2292,10 +2604,12 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
     tokio::fs::rename(part, &job.dest).await?;
     // Both hashes are kept for every file (a site's own SHA-256 was
     // checked above, so it's the same).
-    core.db.conn()?.execute(
+    let conn = core.db.conn()?;
+    conn.execute(
         "UPDATE downloads SET md5 = ?2, sha256 = COALESCE(sha256, ?3) WHERE id = ?1",
         params![job.id, md5, sha],
     )?;
+    save_job_hash_check(&conn, job, &sha, &md5);
     Ok(())
 }
 
@@ -2320,9 +2634,17 @@ async fn finalize_booru(core: &Core, job: &Job, part: &Path, sha: &str, md5: &st
             |r| r.get(0),
         )
         .optional()?;
-    if let Some(existing) = have.filter(|d| Path::new(d).is_file()) {
-        let _ = tokio::fs::remove_file(part).await;
-        return Err(Error::Duplicate(existing));
+    if let Some(existing) = have {
+        let (path, expected) = (PathBuf::from(&existing), sha.to_owned());
+        if tokio::task::spawn_blocking(move || verify_existing(&path, Some(&expected), None))
+            .await.map_err(|e| Error::other(e.to_string()))?
+        {
+            // Keep the computed hashes when returning through record_duplicate.
+            core.db.conn()?.execute("UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
+                params![job.id, sha, md5])?;
+            let _ = tokio::fs::remove_file(part).await;
+            return Err(Error::Duplicate(existing));
+        }
     }
     let root = crate::storage::absolute_root(&core.dirs, &core.settings().download_root)
         .to_string_lossy()
@@ -2332,16 +2654,26 @@ async fn finalize_booru(core: &Core, job: &Job, part: &Path, sha: &str, md5: &st
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_else(|| "bin".into());
-    let dest = crate::boorus::booru_file_path(&root, sha, &ext);
-    let dest_s = dest.to_string_lossy().into_owned();
-    if dest.is_file() {
-        let _ = tokio::fs::remove_file(part).await;
-        return Err(Error::Duplicate(dest_s));
+    let mut dest = crate::boorus::booru_file_path(&root, sha, &ext);
+    let occupied = std::fs::symlink_metadata(&dest).is_ok();
+    if occupied {
+        let (path, expected) = (dest.clone(), sha.to_owned());
+        if tokio::task::spawn_blocking(move || verify_existing(&path, Some(&expected), None))
+            .await.map_err(|e| Error::other(e.to_string()))?
+        {
+            core.db.conn()?.execute("UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
+                params![job.id, sha, md5])?;
+            let _ = tokio::fs::remove_file(part).await;
+            return Err(Error::Duplicate(dest.to_string_lossy().into_owned()));
+        }
+        let conn = core.db.conn()?;
+        dest = verified_sibling(&conn, &dest)?;
     }
+    let dest_s = dest.to_string_lossy().into_owned();
     if let Some(dir) = dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
-    tokio::fs::rename(part, &dest).await?;
+    promote_verified(part, &dest, occupied || job.preserve_existing).await?;
     let conn = core.db.conn()?;
     // An old finished entry for a file that's since gone holds the name.
     conn.execute(
@@ -2364,7 +2696,7 @@ async fn finalize_booru(core: &Core, job: &Job, part: &Path, sha: &str, md5: &st
 /// MD5 as wrong). Another booru's copy (load sharing) that doesn't match
 /// isn't the file wanted: it fails, and the file comes from its own booru.
 /// A SHA-256 must always match.
-fn check_hashes(job: &Job, sha: &str, md5: &str) -> Result<()> {
+fn check_hashes(job: &Job, sha: &str, md5: &str, stage: &str) -> Result<()> {
     if let Some(expected) = &job.sha256 {
         if !expected.eq_ignore_ascii_case(sha) {
             return Err(Error::other(format!("checksum mismatch (expected {expected}, got {sha})")));
@@ -2382,7 +2714,48 @@ fn check_hashes(job: &Job, sha: &str, md5: &str) -> Result<()> {
             );
         }
     }
+    let (checked_sha, checked_md5) = matched_job_hashes(job, sha, md5);
+    log_verified_checksum(job.id, stage, checked_sha, checked_md5);
     Ok(())
+}
+
+fn matched_job_hashes(job: &Job, sha: &str, md5: &str) -> (bool, bool) {
+    (
+        job.sha256.as_deref().is_some_and(|expected| expected.eq_ignore_ascii_case(sha)),
+        job.md5.as_deref().is_some_and(|expected| expected.eq_ignore_ascii_case(md5)),
+    )
+}
+
+fn save_job_hash_check(conn: &rusqlite::Connection, job: &Job, sha: &str, md5: &str) {
+    let (checked_sha, checked_md5) = matched_job_hashes(job, sha, md5);
+    save_hash_check(conn, job.id, sha, checked_sha, checked_md5);
+}
+
+fn save_hash_check(conn: &rusqlite::Connection, id: i64, sha: &str, checked_sha: bool, checked_md5: bool) {
+    if !checked_sha && !checked_md5 {
+        return;
+    }
+    let at = now();
+    if let Err(e) = conn.execute(
+        "INSERT INTO download_hash_checks (sha256, sha_verified_at, md5_verified_at)
+         VALUES (unhex(?1), ?2, ?3)
+         ON CONFLICT(sha256) DO UPDATE SET
+           sha_verified_at = COALESCE(excluded.sha_verified_at, sha_verified_at),
+           md5_verified_at = COALESCE(excluded.md5_verified_at, md5_verified_at)",
+        params![sha, checked_sha.then_some(at), checked_md5.then_some(at)],
+    ) {
+        log::warn!("download {id}: could not save hash verification: {e}");
+    }
+}
+
+fn log_verified_checksum(id: i64, stage: &str, sha: bool, md5: bool) {
+    let verified = match (sha, md5) {
+        (true, true) => "SHA-256 and MD5",
+        (true, false) => "SHA-256",
+        (false, true) => "MD5",
+        (false, false) => return,
+    };
+    log::info!("download {id}: {stage} verified against expected {verified}");
 }
 
 /// Note whether a booru's listed MD5 was the file's. A copy from another
@@ -2588,18 +2961,22 @@ pub fn remove(core: &Core, id: i64, delete_file: bool) -> Result<()> {
     cancel_active(core, id);
     let mut conn = core.db.conn()?;
     let tx = conn.write_transaction()?;
-    let dest: Option<String> = tx
-        .query_row("SELECT dest FROM downloads WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
+    let dest: Option<(String, bool, Option<String>)> = tx
+        .query_row("SELECT d.dest, a.download_id IS NOT NULL, a.staging
+                     FROM downloads d LEFT JOIN archive_download_requests a ON a.download_id = d.id
+                     WHERE d.id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
     remember_dismissed_booru(&tx, "id = ?1", [id])?;
     tx.execute("DELETE FROM downloads WHERE id = ?1", [id])?;
     tx.commit()?;
-    if let Some(dest) = dest {
+    if let Some((dest, extract_after, stage)) = dest {
         let dest = PathBuf::from(dest);
-        let _ = std::fs::remove_file(part_path(&dest));
-        if delete_file {
+        if extract_after {
+            if let Some(stage) = stage { clear_archive_stage(Path::new(&stage)); }
+        } else {
+            let _ = std::fs::remove_file(part_path(&dest));
+        }
+        if delete_file && !extract_after {
             let _ = std::fs::remove_file(&dest);
         }
     }
@@ -2643,14 +3020,21 @@ fn remember_dismissed_booru(
 fn clear_where(core: &Core, cond: &str) -> Result<usize> {
     let mut conn = core.db.conn()?;
     let tx = conn.write_transaction()?;
-    let parts: Vec<String> = tx.prepare(&format!(
-        "SELECT dest FROM downloads WHERE {cond} AND status != 'done'"
-    ))?.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+    let parts: Vec<(String, bool, Option<String>)> = tx.prepare(&format!(
+        "SELECT d.dest, a.download_id IS NOT NULL, a.staging
+           FROM downloads d LEFT JOIN archive_download_requests a ON a.download_id = d.id
+          WHERE ({cond}) AND d.status != 'done'"
+    ))?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<std::result::Result<_, _>>()?;
     remember_dismissed_booru(&tx, cond, [])?;
     let n = tx.execute(&format!("DELETE FROM downloads WHERE {cond}"), [])?;
     tx.commit()?;
-    for dest in parts {
-        let _ = std::fs::remove_file(part_path(Path::new(&dest)));
+    for (dest, extract_after, stage) in parts {
+        if extract_after {
+            if let Some(stage) = stage { clear_archive_stage(Path::new(&stage)); }
+        } else {
+            let _ = std::fs::remove_file(part_path(Path::new(&dest)));
+        }
     }
     let _ = core.app.emit("downloads-changed", ());
     Ok(n)
@@ -2660,6 +3044,57 @@ fn clear_where(core: &Core, cond: &str) -> Result<usize> {
 mod tests {
     use super::{host_of, sha256_of};
     use sha2::{Digest, Sha256};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn full_booru_can_hand_off_without_bypassing_holds_or_limits() {
+        use super::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.path().join("test.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let mut settings = crate::settings::Settings::default();
+        settings.max_concurrent_downloads = 2;
+        settings.share_download_load = true;
+        settings.boorus.sites.entry("safebooruorg".into()).or_default().enabled = true;
+        let core = Core::new(app.handle().clone(), db, http, settings, crate::storage::Dirs::for_test(tmp.path()));
+        let conn = core.db.conn().unwrap();
+        const OWN: &str = "booru-danbooru";
+        const ALT: &str = "booru-safebooruorg";
+        const URL: &str = "https://cdn.donmai.us/original/synthetic.jpg";
+        const COPY: &str = "https://safebooru.org/images/synthetic.jpg";
+        const MD5: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let mega = format!("https://mega.nz/file/abcdefgh#{}", "a".repeat(43));
+        assert_eq!(crate::sources::source_of(URL, "cumst"), OWN);
+        assert_eq!(crate::sources::source_of(COPY, "cumst"), ALT);
+        assert_eq!(crate::sources::source_of(&mega, "cumst"), "mega");
+        conn.execute("INSERT INTO downloads(id,site,service,creator_id,creator_name,post_id,url,dest,name,created_at,updated_at,md5) VALUES(1,'cumst','onlyfans','fixture','fixture','fixture',?1,'synthetic.jpg','synthetic.jpg',0,0,?2)", params![URL, MD5]).unwrap();
+        core.site_slots.lock().insert(OWN.into(), (2, Instant::now()));
+        let full = vec![OWN.to_string()];
+        let empty = HashSet::new();
+        assert!(claim_next(&core, &[], &[], &empty, &full).unwrap().is_none());
+        conn.execute("INSERT INTO booru_posts(booru,post_id,md5,url,file_url,fetched_at,md5_ok) VALUES('safebooruorg','1',?1,'https://safebooru.org/index.php',?2,0,0)", params![MD5, COPY]).unwrap();
+        assert!(claim_next(&core, &[], &[], &empty, &full).unwrap().is_none());
+        conn.execute("UPDATE booru_posts SET md5_ok=1 WHERE booru='safebooruorg'", []).unwrap();
+        let paused = HashSet::from([OWN.to_string()]);
+        assert!(claim_next(&core, &[], &[OWN.into()], &paused, &full).unwrap().is_none());
+        assert!(claim_next(&core, &[], &[ALT.into()], &empty, &full).unwrap().is_none());
+        core.site_slots.lock().insert(ALT.into(), (2, Instant::now()));
+        assert!(claim_next(&core, &[], &[], &empty, &full).unwrap().is_none());
+        core.site_slots.lock().remove(ALT);
+        conn.execute_batch("INSERT INTO creator_links VALUES('cumst','onlyfans','fixture','coomer','fixture',0); INSERT INTO file_mirrors VALUES('name:synthetic.jpg','coomer','onlyfans','fixture','fixture','https://coomer.st/data/synthetic.jpg',0);").unwrap();
+        assert!(claim_next(&core, &[], &[OWN.into()], &empty, &full).unwrap().is_none());
+        conn.execute("INSERT INTO downloads(id,site,service,creator_id,creator_name,post_id,url,dest,name,created_at,updated_at,md5,status) VALUES(2,'cumst','onlyfans','fixture','fixture','other',?1,'other.jpg','other.jpg',0,0,?2,'active')", params![COPY, MD5]).unwrap();
+        assert!(claim_next(&core, &[], &[], &empty, &full).unwrap().is_none());
+        conn.execute("DELETE FROM downloads WHERE id=2", []).unwrap();
+        let job = claim_next(&core, &[], &[], &empty, &full).unwrap().unwrap();
+        assert_eq!(job.via.as_deref(), Some(ALT));
+        assert_eq!(job.url, COPY);
+        assert_eq!(job.source(), ALT);
+        conn.execute("UPDATE downloads SET status='queued', url=?1, md5=NULL WHERE id=1", [&mega]).unwrap();
+        let job = claim_next(&core, &["cumst"], &[], &empty, &full).unwrap().unwrap();
+        assert!(job.via.is_none());
+        assert_eq!(job.source(), "mega");
+    }
 
     #[test]
     fn remember_only_explicitly_removed_unfinished_booru_jobs() {
@@ -2807,6 +3242,7 @@ mod flaky_server_tests {
             added: 0,
             edited: None,
             files: vec![MediaFile {
+                preview_only: false,
                 alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
                 name: "file.bin".into(),
@@ -2894,6 +3330,7 @@ mod flaky_server_tests {
             added: 0,
             edited: None,
             files: vec![MediaFile {
+                preview_only: false,
                 alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
                 name: "file.bin".into(),
@@ -2991,6 +3428,7 @@ mod flaky_server_tests {
             added: 0,
             edited: None,
             files: vec![MediaFile {
+                preview_only: false,
                 alternates: vec![],
                 url: format!("http://127.0.0.1:{port}/file.bin"),
                 name: "file.bin".into(),
@@ -3119,6 +3557,7 @@ mod library_tests {
             files: files
                 .iter()
                 .map(|f| MediaFile {
+                    preview_only: false,
                     alternates: vec![],
                     url: format!("http://127.0.0.1:{port}/{f}"),
                     name: format!("{f}.bin"),
@@ -3166,6 +3605,37 @@ mod library_tests {
             settings,
             crate::storage::Dirs::for_test(tmp),
         ))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn download_hash_verification_survives_reopening_library() {
+        let port = server().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(tmp.path(), &app);
+        let mut hashes = super::Hashes::default();
+        hashes.update(&vec![42u8; 200 * 1024]);
+        let (sha256, md5) = hashes.finish();
+        let mut fixture = post(port, "verified", &["payload"]);
+        fixture.files[0].md5 = Some(md5);
+        core.enqueue_post(&fixture, "Tester", 0).unwrap();
+        super::fill_slots(&core).unwrap();
+
+        let start = Instant::now();
+        let lib_id = loop {
+            let details = core.file_details(fixture.site, &fixture.service, &fixture.creator_id, &fixture.id).unwrap();
+            if let Some(id) = details.first().and_then(|d| d.library.as_ref()).map(|l| l.id) {
+                break id;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "download did not finish");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        drop(core);
+        let reopened = core_for(tmp.path(), &app);
+        let details = reopened.library_file_details(lib_id).unwrap().unwrap().library.unwrap();
+        assert_eq!(details.sha256.as_deref(), Some(sha256.as_str()));
+        assert!(details.download_md5_verified_at.is_some());
+        assert!(details.download_sha_verified_at.is_none(), "computed SHA is not an expected SHA");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3990,6 +4460,7 @@ mod fallback_tests {
             added: 0,
             edited: None,
             files: vec![MediaFile {
+                preview_only: false,
                 alternates: vec![Alternate {
                     url: format!("http://127.0.0.1:{port}/720p.mp4"),
                     label: "720p".into(),

@@ -41,8 +41,16 @@ export interface Creator {
   postCount: number | null;
 }
 
+export interface BrowseFileIndex {
+  files: MediaFile[];
+  saved: { id: number; url: string; name: string; sha256: string | null; quality: string | null;
+    originalUrl: string | null; extracted: boolean; sameSource: boolean }[];
+}
+
 export interface MediaFile {
   url: string;
+  /** The source identified this attachment as a preview. */
+  previewOnly?: boolean;
   name: string;
   kind: MediaKind;
   thumbUrl: string | null;
@@ -72,7 +80,7 @@ export interface PreviewOnly {
 /** A booru's key in src-tauri/data/boorus.json (e.g. "danbooru"). */
 export type BooruKey = string;
 
-/** A booru StashDDL knows (src-tauri/data/boorus.json). */
+/** A booru The Argonaut knows (src-tauri/data/boorus.json). */
 export interface BooruSite {
   key: BooruKey;
   label: string;
@@ -216,6 +224,7 @@ export interface BooruGapQueueBatch {
 export interface BooruCachedGapRanges {
   ranges: { startId: string; endId: string }[];
   nextAfterId: string | null;
+  missingCount: string;
 }
 
 /** A Danbooru account's level and what it allows. */
@@ -466,7 +475,7 @@ export interface ArchiveSummary {
   unpackedBytes: number;
 }
 
-/** What StashDDL keeps about one of a post's files (File details). */
+/** What The Argonaut keeps about one of a post's files (File details). */
 export interface FileDetails {
   url: string;
   library: {
@@ -487,6 +496,8 @@ export interface FileDetails {
     height: number | null;
     durationMs: number | null;
     checkedAt: number | null;
+    downloadShaVerifiedAt: number | null;
+    downloadMd5VerifiedAt: number | null;
   } | null;
   download: {
     id: number;
@@ -765,7 +776,8 @@ export interface PostCopy {
 
 /** A post as all of the creator's sites have it: the text of the copy
  * updated last, the files of all of them (each once). */
-export type MergedPostDetail = Post & { copies: PostCopy[]; textFrom: SiteId };
+export type PostDescription = PostCopy & { text: string; html: string | null };
+export type MergedPostDetail = Post & { copies: PostCopy[]; textFrom: SiteId; descriptionAlternatives?: PostDescription[] };
 
 /** Text with no files of its own and no links to files on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile and the other supported file hosts. */
 export function isTextOnly(p: Post): boolean {
@@ -845,9 +857,12 @@ export interface Settings {
   reportBroken: boolean;
   /** Shortcuts changed from their defaults (action id → binding; "" = off). */
   shortcuts: Record<string, string>;
+  viewerReverseWheelNav: boolean;
+  viewerReverseWheelZoom: boolean;
   boorus: BooruSettings;
   dateFormat: DateFormat;
   rememberLastPage: boolean;
+  keepBackgroundAnimations: boolean;
   maxConcurrentDownloads: number;
   paused: boolean;
   /** Hours after a followed creator's last check before it's checked again. */
@@ -879,6 +894,8 @@ export interface Settings {
   cardVideosMax: number;
   postVideos: boolean;
   dragFileLimitMb: number;
+  /** Least seconds between Gofile API requests (plus up to 3 random seconds). */
+  gofileSpacingSecs: number;
   /** The sidebar status panel (speed, jobs, downloads, database). */
   statusPanel: boolean;
   /** Speeds in Mb/s instead of MB/s. */
@@ -899,6 +916,7 @@ export interface Settings {
   /** Put a stashddl:// link file in each post and creator folder. */
   writeLinkFiles: boolean;
   deleteArchivesAfterExtract: boolean;
+  warmExtractedThumbnails: boolean;
   /** Download files posts link to on MEGA, Google Drive, catbox, pixeldrain, Dropbox, RedGifs, Gofile, Filen, MediaFire, Bunkr, KrakenFiles, Workupload, files.fm, OneDrive, Catbox Cloud, webmshare, Pixhost, Pornhub and Patreon. */
   downloadExternalLinks: boolean;
   skipLowerResolutions: boolean;
@@ -1003,6 +1021,8 @@ export interface ProxySettings {
   port: number;
   username: string;
   password: string;
+  passwordSaved?: boolean;
+  clearPassword?: boolean;
   /** Hosts that connect directly, comma separated. */
   bypass: string;
 }
@@ -1014,6 +1034,8 @@ export interface HydrusClient {
   /** Client API address, e.g. http://127.0.0.1:45869 */
   url: string;
   accessKey: string;
+  hasAccessKey?: boolean;
+  clearAccessKey?: boolean;
   enabled: boolean;
   /** Tag service the tags go to (service key); empty: "my tags". */
   tagService: string;
@@ -1055,7 +1077,7 @@ export interface TagRule {
   namespace: string | null;
 }
 
-/** A kind of tag StashDDL sends to Hydrus. */
+/** A kind of tag The Argonaut sends to Hydrus. */
 export interface TagKind {
   id: string;
   label: string;
@@ -1089,11 +1111,11 @@ export interface HydrusSettings {
   deleteWithHydrus: boolean;
   blockHydrusDeleted: boolean;
   checkAllClients: boolean;
-  /** "Import then clean up": delete StashDDL's copy once Hydrus has the file. */
+  /** "Import then clean up": delete The Argonaut's copy once Hydrus has the file. */
   cleanUp: boolean;
   /** Per-site defaults: site id → client ids ([] = none). */
   siteClients: Record<string, string[]>;
-  /** Archives with more than images and videos: "keep" in StashDDL, or also "import" as they are. */
+  /** Archives with more than images and videos: "keep" in The Argonaut, or also "import" as they are. */
   archiveOther: "keep" | "import";
   /** Delete an archive of only images and videos once Hydrus has what was inside. */
   dropMediaArchives: boolean;
@@ -1147,7 +1169,7 @@ export interface FavoriteCreator {
   creator: Creator;
   /** Followed on any of `sites`. */
   followed: boolean;
-  /** When StashDDL first saw it in the favorites (the sites don't say when it was favorited). */
+  /** When The Argonaut first saw it in the favorites (the sites don't say when it was favorited). */
   favoritedAt: number;
   /** Its place in the site's own favorites list. */
   position: number;
@@ -1210,6 +1232,29 @@ export interface LibraryPost {
 }
 
 /** Filters and order for Downloaded → Posts. */
+export type SavedGalleryCursor = [number, number, string];
+
+export interface SavedGallerySource {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  booruUrl: string | null;
+  booruLabel: string | null;
+}
+
+export interface SavedGalleryFile {
+  id: number;
+  member: string;
+  name: string;
+  dest: string;
+  kind: MediaKind;
+  completedAt: number;
+  sha256: string | null;
+  archiveName: string | null;
+  sources: SavedGallerySource[];
+}
+
 export interface LibraryQuery {
   site: SiteId | null;
   /** Every word must be in the title, text, tags, creator name or ID. */
@@ -1363,6 +1408,25 @@ export interface LibraryCheck {
   error?: string | null;
 }
 
+export interface LibraryVerification {
+  runId: number;
+  running: boolean;
+  repairing: boolean;
+  cancelled: boolean;
+  total: number;
+  checked: number;
+  matched: number;
+  mismatched: number;
+  archiveMismatched: number;
+  missing: number;
+  unreadable: number;
+  unverified: number;
+  changed: number;
+  repairable: number;
+  examples: string[];
+  error?: string | null;
+}
+
 export interface VersionRule {
   markers: string[];
   windowHours: number;
@@ -1468,12 +1532,15 @@ export interface BuildRun {
   startedAt: number;
   updatedAt: number;
   url: string;
+  step: string | null;
 }
 
 export interface BuildStatus {
   building: BuildRun[];
   published: BuildRun[];
   typicalSecs: number | null;
+  platform: string | null;
+  releaseCheckNumber: number | null;
   error: string | null;
 }
 
@@ -1554,6 +1621,17 @@ export interface ActivityJob {
   /** 0: not known. */
   total: number;
   started: number;
+  archive?: { libraryId: number; phase: string; bytesWritten: number; unpackedBytes: number; bytesPerSecond: number };
+}
+
+export type DownloadHistoryMetric = "speed" | "data" | "files";
+export type DownloadHistoryRange = "minute" | "quarterHour" | "session" | "week" | "month" | "year";
+export interface DownloadHistoryData {
+  from: number;
+  to: number;
+  bucketSeconds: number;
+  points: [at: number, value: number, seconds: number][];
+  total: number;
 }
 
 export interface StatusSnapshot {
@@ -1618,6 +1696,13 @@ export interface IndexStatus {
   total?: number | null;
 }
 
+export type CreatorMediaFilter = "photos" | "gifs" | "videos" | "archives" | "extracted" | "other" | "text";
+
+export interface CreatorPostFiles {
+  kinds: CreatorMediaFilter[];
+  incomplete: boolean;
+}
+
 export interface PostDownloadState {
   postId: string;
   /** Files in the post. */
@@ -1655,7 +1740,7 @@ export interface LocalFile {
   revision: string | null;
   /** Hydrus has this file. */
   inHydrus: boolean;
-  /** Only Hydrus has it (StashDDL's own copy is gone); dest is then the
+  /** Only Hydrus has it (The Argonaut's own copy is gone); dest is then the
    * file in Hydrus's storage. */
   hydrusOnly: boolean;
   /** Downloaded through the same post on another site. */
@@ -1735,6 +1820,8 @@ export interface JobEvent {
 type Ref = { siteId: SiteId; service: string; creatorId: string };
 
 export const api = {
+  browseFileIndex: (posts: { site: SiteId; service: string; creatorId: string; postId: string }[]) =>
+    invoke<BrowseFileIndex[]>("browse_file_index", { posts }),
   sites: () => invoke<SiteInfo[]>("get_sites"),
   settings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
@@ -1743,6 +1830,8 @@ export const api = {
     invoke<Page<Creator>>("search_creators", { siteId, query }),
   creator: (r: Ref) => invoke<Creator>("get_creator", r),
   creatorPosts: (r: Ref, query: PostQuery) => invoke<Page<Post>>("get_creator_posts", { ...r, query }),
+  creatorPostFiles: (r: Ref, postIds: string[], merged: boolean) =>
+    invoke<Record<string, CreatorPostFiles>>("creator_post_files", { ...r, postIds, merged }),
   creatorTags: (r: Ref) => invoke<TagCount[]>("creator_tags", r),
   siteTags: (siteId: SiteId) => invoke<TagCount[]>("site_tags", { siteId }),
   posts: (siteId: SiteId, query: PostQuery) => invoke<Page<Post>>("get_posts", { siteId, query }),
@@ -1791,17 +1880,21 @@ export const api = {
   indexStatus: () => invoke<IndexStatus[]>("get_index_status"),
   refreshIndex: (siteId: SiteId) => invoke<number>("refresh_index", { siteId }),
 
-  downloadPost: (r: Ref, postId: string) => invoke<number>("download_post", { ...r, postId }),
-  downloadPostSelection: (r: Ref, postId: string, allMirrors: boolean, urls: string[]) =>
-    invoke<number>("download_post_selection", { ...r, postId, allMirrors, urls }),
+  downloadPost: (r: Ref, postId: string, extractArchives = false) => invoke<number>("download_post", { ...r, postId, extractArchives }),
+  downloadPostSelection: (r: Ref, postId: string, allMirrors: boolean, urls: string[], extractAfter = false) =>
+    invoke<number>("download_post_selection", { ...r, postId, allMirrors, urls, extractAfter }),
   /** Download a post from every site that has it, each file once. */
-  downloadMergedPost: (r: Ref, postId: string) => invoke<number>("download_merged_post", { ...r, postId }),
+  downloadMergedPost: (r: Ref, postId: string, extractArchives = false) => invoke<number>("download_merged_post", { ...r, postId, extractArchives }),
+  postQueuedFiles: (service: string, postId: string) =>
+    invoke<[string, string | null][]>("post_queued_files", { service, postId }),
   downloadCreator: (r: Ref) => invoke<void>("download_creator", r),
   downloads: (status?: DownloadStatus, limit = 300, offset = 0) =>
     invoke<DownloadRow[]>("list_downloads", { status: status ?? null, limit, offset }),
   downloadSummary: () => invoke<QueueSummary>("download_summary"),
   downloadQueueSources: () => invoke<{ key: string; label: string; paused: boolean }[]>("download_queue_sources"),
   setDownloadSourcePaused: (source: string, paused: boolean) => invoke<void>("set_download_source_paused", { source, paused }),
+  downloadHistory: (metric: DownloadHistoryMetric, range: DownloadHistoryRange, end: number | null) =>
+    invoke<DownloadHistoryData>("download_history", { metric, range, end }),
   statusSnapshot: (system: boolean) => invoke<StatusSnapshot>("status_snapshot", { system }),
   pauseDownload: (id: number) => invoke<void>("pause_download", { id }),
   resumeDownload: (id: number) => invoke<void>("resume_download", { id }),
@@ -1822,14 +1915,19 @@ export const api = {
   syncAll: () => invoke<void>("sync_all"),
 
   accounts: () => invoke<AccountInfo[]>("get_accounts"),
-  login: (siteId: SiteId, username: string, password: string, remember = true) =>
+  login: (siteId: SiteId, username: string, password: string, remember = false) =>
     invoke<void>("login", { siteId, username, password, remember }),
-  /** A remembered login for a form ("site", "host" or "booru"). */
+  savedSiteAccounts: (siteId: SiteId) =>
+    invoke<{ username: string; failed: string | null }[]>("saved_site_accounts", { siteId }),
+  forgetSiteAccount: (siteId: SiteId, username: string) =>
+    invoke<void>("forget_site_account", { siteId, username }),
+  /** A remembered login for a file-host or Booru form. */
   savedLogin: (kind: LoginKind, target: string) =>
-    invoke<{ username: string; password: string; failed: string | null } | null>("saved_login", { kind, target }),
+    invoke<{ username: string; failed: string | null } | null>("saved_login", { kind, target }),
   forgetSavedLogin: (kind: LoginKind, target: string) => invoke<void>("forget_saved_login", { kind, target }),
   logout: (siteId: SiteId) => invoke<void>("logout", { siteId }),
-  deleteLibraryFile: (id: number) => invoke<string>("delete_library_file", { id }),
+  deleteLibraryFile: (id: number, blacklist?: boolean) => invoke<string>("delete_library_file", { id, blacklist }),
+  blockViewerAttachment: (r: Ref, postId: string, url: string, merged: boolean) => invoke<void>("block_viewer_attachment", { ...r, postId, url, merged }),
   undeleteFile: (siteId: SiteId, service: string, creatorId: string, postId: string, url: string) =>
     invoke<void>("undelete_file", { siteId, service, creatorId, postId, url }),
   blockFile: (siteId: SiteId, service: string, creatorId: string, postId: string, url: string, name: string, sha256?: string | null) =>
@@ -1840,6 +1938,11 @@ export const api = {
   unblockPost: (service: string, postId: string) => invoke<void>("unblock_post", { service, postId }),
   blocks: () => invoke<{ files: BlockedFile[]; posts: BlockedPost[] }>("list_blocks"),
   hostAccounts: (host?: string) => invoke<HostAccountInfo[]>("host_accounts", { host: host ?? null }),
+  /** Opens a post's Gofile link in Gofile's own window; files downloaded there are saved to the post. */
+  gofilePostLinks: (site: SiteId, service: string, creatorId: string, postId: string) =>
+    invoke<{ url: string; caught: number }[]>("gofile_post_links", { site, service, creatorId, postId }),
+  openGofileWindow: (site: SiteId, service: string, creatorId: string, postId: string, link: string) =>
+    invoke<void>("open_gofile_window", { site, service, creatorId, postId, link }),
   hostLogin: (host: string, username: string, password: string, code?: string, remember = true) =>
     invoke<void>("host_login", { host, username, password, code: code || null, remember }),
   hostLogout: (host: string) => invoke<void>("host_logout", { host }),
@@ -1880,6 +1983,10 @@ export const api = {
   checkLibraryFiles: (hash: boolean) => invoke<LibraryCheck>("check_library_files", { hash }),
   libraryCheckStatus: () => invoke<LibraryCheck>("library_check_status"),
   cancelLibraryCheck: () => invoke<void>("cancel_library_check"),
+  libraryVerifyStatus: () => invoke<LibraryVerification>("library_verify_status"),
+  startLibraryVerify: () => invoke<LibraryVerification>("start_library_verify"),
+  cancelLibraryVerify: () => invoke<void>("cancel_library_verify"),
+  repairLibraryMismatches: (runId: number) => invoke<{ queued: number; skipped: number; failed: number }>("repair_library_mismatches", { runId }),
   versionRule: (r: Ref) => invoke<VersionRule | null>("version_rule", r),
   setVersionRule: (r: Ref, rule: VersionRule | null) => invoke<VersionResult>("set_version_rule", { ...r, rule }),
   versionPreview: (r: Ref, rule: VersionRule) => invoke<VersionPreview>("version_preview", { ...r, rule }),
@@ -1899,6 +2006,11 @@ export const api = {
   /** The test channel of this build (null for releases). */
   buildChannel: () => invoke<string | null>("build_channel"),
   buildStatus: () => invoke<BuildStatus>("build_status"),
+  legacyCredentialCopies: () => invoke<{ copies: Record<string, number>; removed: number; kept: number }>("legacy_credential_copies"),
+  removeLegacyCredentialCopies: (target: string | null) =>
+    invoke<{ copies: Record<string, number>; removed: number; kept: number }>("remove_legacy_credential_copies", { target }),
+  githubTokenActive: () => invoke<boolean>("github_token_active"),
+  setGithubToken: (token: string | null) => invoke<boolean>("set_github_token", { token }),
   installUpdate: (version?: string) => invoke<void>("install_update", { version }),
   backupsList: () => invoke<DbBackup[]>("backups_list"),
   exportDatabaseCopy: (path: string, legacy: boolean) =>
@@ -1916,6 +2028,8 @@ export const api = {
   siteHealth: () => invoke<SiteHealth[]>("site_health"),
   libraryCreators: (siteId: SiteId | "all", q: string, sort: string) =>
     invoke<LibraryCreator[]>("library_creators", { siteId: siteId === "all" ? null : siteId, q, sort }),
+  savedFileGallery: (site: string, cursor: SavedGalleryCursor | null, limit: number) =>
+    invoke<{ items: SavedGalleryFile[]; next: SavedGalleryCursor | null }>("saved_file_gallery", { site, cursor, limit }),
   libraryPosts: (query: LibraryQuery, offset: number, limit = 60) =>
     invoke<Page<LibraryPost>>("library_posts", { query, offset, limit }),
   managedCreators: () => invoke<ManagedCreator[]>("managed_creators"),
@@ -1938,8 +2052,8 @@ export const api = {
   /** Look the post's files up on the boorus that are on now; the number found. */
   booruLookupPost: (r: Ref, postId: string) => invoke<number>("booru_lookup_post", { ...r, postId }),
   booruStats: () => invoke<BooruStats>("booru_stats"),
-  booruTagSuggestions: (word: string, booru: string | null) =>
-    invoke<TagSuggestion[]>("booru_tag_suggestions", { word, booru }),
+  booruTagSuggestions: (word: string, booru: string | null, localOnly = false) =>
+    invoke<TagSuggestion[]>("booru_tag_suggestions", { word, booru, localOnly }),
   booruAccountInfo: (booru: BooruKey, respectCooldown = false) => invoke<BooruAccountInfo | null>("booru_account_info", { booru, respectCooldown }),
   /** Shimmie2 and Sankaku login: the session cookies or token (the password is kept only when remembered). */
   booruLogin: (booru: BooruKey, user: string, pass: string, remember = true) => invoke<string>("booru_login", { booru, user, pass, remember }),
@@ -2046,6 +2160,8 @@ export const api = {
   booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
   booruCachedGapRanges: (booru: string, afterId: string | null) =>
     invoke<BooruCachedGapRanges>("booru_cached_gap_ranges", { booru, afterId }),
+  exportBooruGaps: (booru: string, urls: boolean, expectedCount: string, path: string | null) =>
+    invoke<string | null>("export_booru_gaps", { booru, urls, expectedCount, path }),
   queueBooruGapCheck: (range: { booru: string; lowId: number; highId: number }) =>
     invoke<void>("queue_booru_gap_check", range),
   queueBooruGapChecks: (args: { booru: string; ranges: BooruGapQueueRange[] }) =>

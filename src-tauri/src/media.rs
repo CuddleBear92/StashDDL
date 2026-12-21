@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use r2d2_sqlite::rusqlite::OptionalExtension;
+use tauri::Emitter;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -83,18 +84,37 @@ pub fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
 
 /// The folder an archive (library id) was extracted into, if it is there.
 pub fn extracted_folder_of(core: &Core, id: i64) -> Option<std::path::PathBuf> {
-    let dir: Option<String> = core
-        .db
-        .conn()
-        .ok()?
+    let conn = core.db.conn().ok()?;
+    let (dir, was_missing): (Option<String>, bool) = conn
         .query_row(
-            "SELECT extracted_to FROM library_files WHERE id = ?1",
+            "SELECT extracted_to, extracted_missing_at IS NOT NULL FROM library_files WHERE id = ?1",
             [id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .ok()
-        .flatten();
-    dir.map(std::path::PathBuf::from).filter(|d| d.is_dir())
+        .ok()?;
+    let dir = std::path::PathBuf::from(dir?);
+    drop(conn);
+    let exists = match std::fs::metadata(&dir) {
+        Ok(meta) => meta.is_dir(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return None,
+    };
+    // Learn from an existing gallery lookup, not from applying a filter.
+    // A disconnected drive or an unreadable parent does not prove loss.
+    if exists == was_missing && (exists || dir.parent().is_some_and(|p| p.is_dir())) {
+        if let Ok(conn) = core.db.conn() {
+            let changed = conn.execute(
+                "UPDATE library_files SET extracted_missing_at = ?3,
+                   missing_at = CASE WHEN dest = extracted_to THEN ?3 ELSE missing_at END
+                 WHERE id = ?1 AND extracted_to = ?2",
+                r2d2_sqlite::rusqlite::params![id, dir.to_string_lossy(), (!exists).then(crate::db::now)],
+            );
+            if changed.is_ok_and(|n| n > 0) {
+                let _ = core.app.emit("downloads-changed", ());
+            }
+        }
+    }
+    exists.then_some(dir)
 }
 
 /// A file inside an archive's extracted folder (`rel` is relative to it),
@@ -110,7 +130,7 @@ pub(crate) fn extracted_file_paths(core: &Core, id: i64, rel: &str) -> Option<(P
     checked_member_paths(&extracted_folder_of(core, id)?, rel)
 }
 
-fn checked_member_paths(folder: &Path, rel: &str) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn checked_member_paths(folder: &Path, rel: &str) -> Option<(PathBuf, PathBuf)> {
     let path = folder.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
     let root = folder.canonicalize().ok()?;
     let resolved = path.canonicalize().ok()?;
@@ -291,6 +311,12 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
             continue;
         }
         let dest = match (ok_token, first) {
+            // A cache-only thumbnail deliberately avoids fetching or making
+            // anything for the Home gallery.
+            (true, Some("tc")) => segs.next()
+                .and_then(|sha| sharded_thumbnail(&library_thumbs_dir(&core), sha))
+                .filter(|p| p.is_file())
+                .map(|p| p.to_string_lossy().into_owned()),
             // /x is the original; /xt is its gallery thumbnail.
             (true, Some(route @ ("x" | "xt"))) => {
                 let id = segs.next().and_then(|s| s.parse::<i64>().ok());
@@ -310,13 +336,15 @@ async fn serve_conn(core: Arc<Core>, sock: TcpStream, token: &str) -> std::io::R
             // A library file's thumbnail: the file itself on disk (the
             // webview scales it), else Hydrus's thumbnail from its storage
             // or its API.
-            (true, Some("t")) => {
+            (true, Some(route @ ("t" | "tl"))) => {
                 let id = segs.next().and_then(|s| s.parse::<i64>().ok());
                 let found = id.and_then(|id| {
-                    dest_for_id(&core, id)
-                        .or_else(|| crate::hydrus_store::library_thumb_in_hydrus(&core, id))
+                    dest_for_id(&core, id).or_else(|| match route {
+                        "t" => crate::hydrus_store::library_thumb_in_hydrus(&core, id),
+                        _ => None,
+                    })
                 });
-                if found.is_none() {
+                if found.is_none() && route == "t" {
                     if let Some((api, sha)) =
                         id.and_then(|id| crate::hydrus_store::api_source_for_library(&core, id))
                     {
@@ -745,12 +773,16 @@ fn hashed_thumbnail(core: &Core, id: i64, source: &Path) -> Option<std::path::Pa
     sharded_thumbnail(&library_thumbs_dir(core), &sha256)
 }
 
-fn video_still_paths(core: &Core, id: i64, source: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
+fn legacy_video_jpeg(core: &Core, id: i64, source: &Path) -> Option<std::path::PathBuf> {
     if !mime_for(source).starts_with("video/") { return None; }
     let meta = std::fs::metadata(source).ok()?;
     if !meta.is_file() { return None; }
     let stamp = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let jpeg = library_thumbs_dir(core).join(format!("{id}-{}-{stamp}-v30.jpg", meta.len()));
+    Some(library_thumbs_dir(core).join(format!("{id}-{}-{stamp}-v30.jpg", meta.len())))
+}
+
+fn video_still_paths(core: &Core, id: i64, source: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
+    let jpeg = legacy_video_jpeg(core, id, source)?;
     let flat = jpeg.with_extension("webp");
     let webp = hashed_thumbnail(core, id, source).unwrap_or_else(|| flat.clone());
     Some((webp, flat, jpeg))
@@ -868,6 +900,49 @@ async fn extracted_thumb(core: &Arc<Core>, id: i64, rel: String, path: String) -
     render_small_thumb(path, out, Some(legacy), gif, fallback).await
 }
 
+/// Warm only verified, freshly indexed images and GIFs. Video stills need
+/// the gallery's WebView and stay on demand. A slow archive takes one turn
+/// at a time in the same decoder pool as ordinary thumbnails.
+pub(crate) async fn warm_extracted_thumbnails(core: &Arc<Core>, id: i64, folder: &Path, job: &crate::activity::Running) {
+    let owner = core.clone();
+    let cutoff = core.settings().small_thumb_over_mb;
+    let rows = tokio::task::spawn_blocking(move || -> crate::error::Result<Vec<_>> {
+        let conn = owner.db.conn()?;
+        let mut st = conn.prepare(
+            "SELECT rel_path, size, sha256, mtime_ns FROM archive_files
+             WHERE archive_id = ?1 AND mtime_ns IS NOT NULL AND size > 0 ORDER BY rel_path",
+        )?;
+        let rows = st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64,
+            r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }).await;
+    let Ok(Ok(mut rows)) = rows else { return };
+    rows.retain(|(rel, size, _, _)| small_picture_kind(Path::new(rel), *size, cutoff).is_some());
+    let total = rows.len() as u64;
+    job.progress(0, total);
+    let cache = library_thumbs_dir(core);
+    for (i, (rel, size, sha, stamp)) in rows.into_iter().enumerate() {
+        let (folder, cache, owner) = (folder.to_path_buf(), cache.clone(), core.clone());
+        let candidate = tokio::task::spawn_blocking(move || {
+            let out = sharded_thumbnail(&cache, &sha)?;
+            if out.is_file() { return None; }
+            let (_, source) = checked_member_paths(&folder, &rel)?;
+            let meta = std::fs::metadata(&source).ok()?;
+            if meta.len() != size || crate::archives::member_mtime(&meta) != Some(stamp) {
+                return None;
+            }
+            let gif = small_picture_kind(&source, size, cutoff)?;
+            let path = source.to_string_lossy().into_owned();
+            let legacy = extracted_thumb_path(&owner, id, &path, &meta);
+            Some((path, out, legacy, gif))
+        }).await;
+        if let Ok(Some((path, out, legacy, gif))) = candidate {
+            render_small_thumb(path, out, legacy, gif, None).await;
+        }
+        job.progress(i as u64 + 1, total);
+    }
+}
+
 /// Validate capture dimensions even when the browser already encoded WebP.
 fn frame_as_webp(bytes: &[u8]) -> std::result::Result<Vec<u8>, String> {
     if bytes.len() > 2 * 1024 * 1024 { return Err("Video still is too large".into()); }
@@ -935,6 +1010,15 @@ fn small_picture_kind(path: &Path, bytes: u64, cutoff_mb: f64) -> Option<bool> {
         .then_some(false)
 }
 
+fn legacy_picture_thumb_name(id: i64, meta: &std::fs::Metadata) -> String {
+    let stamp = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    format!("{id}-{}-{stamp}.webp", meta.len())
+}
+
 /// The thumbnail to serve for a library file on disk: the file itself, or
 /// for a picture over the size setting a small copy of it (made once, kept
 /// for good, made again when the file changes).
@@ -945,14 +1029,8 @@ async fn small_thumb(core: &Core, id: i64, path: String) -> Option<String> {
         return fallback;
     };
     let Some(gif) = small_picture_kind(source, meta.len(), core.settings().small_thumb_over_mb) else { return fallback };
-    let stamp = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    let dir = library_thumbs_dir(core);
-    let legacy = dir.join(format!("{id}-{}-{stamp}.webp", meta.len()));
-    let out = hashed_thumbnail(core, id, Path::new(&path)).unwrap_or_else(|| legacy.clone());
+    let legacy = library_thumbs_dir(core).join(legacy_picture_thumb_name(id, &meta));
+    let out = hashed_thumbnail(core, id, source).unwrap_or_else(|| legacy.clone());
     render_small_thumb(path, out, Some(legacy), gif, fallback).await
 }
 
@@ -1063,13 +1141,11 @@ fn migrate_flat_thumb(core: &Core, id: i64, path: &Path) -> bool {
     let Some(source) = dest_for_id(core, id) else { return false };
     let source = Path::new(&source);
     let Some(target) = hashed_thumbnail(core, id, source) else { return false };
-    if let Some((_, flat, _)) = video_still_paths(core, id, source) {
-        return path == flat && reuse_flat_webp(path, &target);
+    if let Some(jpeg) = legacy_video_jpeg(core, id, source) {
+        return path == jpeg.with_extension("webp") && reuse_flat_webp(path, &target);
     }
     let Ok(meta) = std::fs::metadata(source) else { return false };
-    let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    let expected = format!("{id}-{}-{stamp}.webp", meta.len());
+    let expected = legacy_picture_thumb_name(id, &meta);
     path.file_name().is_some_and(|n| n == expected.as_str()) && reuse_flat_webp(path, &target)
 }
 
@@ -1206,6 +1282,23 @@ pub(crate) fn prune_library_thumbs(core: &Core) -> usize {
 #[cfg(test)]
 mod video_still_tests {
     #[test]
+    fn generated_thumbnail_publish_keeps_existing_file_and_cleans_up_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("example.webp");
+        super::write_small_thumbnail(&out, b"first complete thumbnail").unwrap();
+        super::write_small_thumbnail(&out, b"competing thumbnail").unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"first complete thumbnail");
+
+        // Test a publish failure after staging by exceeding the destination's
+        // filename component limit, without changing permissions.
+        let impossible = dir.path().join("x".repeat(512));
+        assert!(super::write_small_thumbnail(&impossible, b"never published").is_err());
+        let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap()
+            .map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(entries, [out]);
+    }
+
+    #[test]
     fn picture_cutoff_preserves_originals_and_gif_stills() {
         use std::path::Path;
         let kind = super::small_picture_kind;
@@ -1214,6 +1307,74 @@ mod video_still_tests {
         assert_eq!(kind(Path::new("large.png"), 20_000_000, 0.0), None);
         assert_eq!(kind(Path::new("animated.GIF"), 100, 0.0), Some(true));
         assert_eq!(kind(Path::new("video.mp4"), 20_000_000, 1.0), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn warm_archive_images_uses_the_shared_cache_without_changing_inputs() {
+        use std::path::Path;
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path();
+        let folder = tmp.join("archive");
+        std::fs::create_dir(&folder).unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.join("t.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let default = crate::settings::Settings::default();
+        assert!(!default.warm_extracted_thumbnails);
+        let core = Arc::new(crate::core::Core::new(app.handle().clone(), db, http,
+            crate::settings::Settings { small_thumb_over_mb: 0.0, ..default },
+            crate::storage::Dirs::for_test(tmp)));
+
+        let png = folder.join("picture.png");
+        let gif = folder.join("animation.gif");
+        let bad = folder.join("bad.gif");
+        let changed = folder.join("changed.gif");
+        let pixel = image::RgbImage::from_pixel(8, 4, image::Rgb([200u8, 20, 30]));
+        pixel.save(&png).unwrap();
+        let gif_file = std::fs::File::create(&gif).unwrap();
+        image::codecs::gif::GifEncoder::new(gif_file).encode(
+            image::RgbaImage::from_pixel(8, 4, image::Rgba([200u8, 20, 30, 255])).as_raw(),
+            8, 4, image::ExtendedColorType::Rgba8,
+        ).unwrap();
+        std::fs::write(&bad, b"broken GIF").unwrap();
+        std::fs::write(&changed, b"changed").unwrap();
+        let original = std::fs::read(&gif).unwrap();
+        let gif_sha = crate::download::sha256_of(&gif).unwrap();
+        let kind = super::sharded_thumbnail;
+        let cache = super::library_thumbs_dir(&core);
+        let output = kind(&cache, &gif_sha).unwrap();
+
+        core.db.conn().unwrap().execute(
+            "INSERT INTO library_files (id,site,service,creator_id,post_id,url,dest,name,completed_at,extracted_to)
+             VALUES (1,'cumst','onlyfans','test','test','https://example.invalid/archive',?1,'archive.zip',1,?1)",
+            [folder.to_str().unwrap()],
+        ).unwrap();
+        crate::archives::index(&core, 1, &folder).unwrap();
+        std::fs::File::options().write(true).open(&changed).unwrap().set_times(
+            std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)),
+        ).unwrap();
+        let job = crate::activity::start("extract", "Synthetic archive");
+        super::warm_extracted_thumbnails(&core, 1, &folder, &job).await;
+        assert_eq!(std::fs::read(&gif).unwrap(), original);
+        assert_eq!(std::fs::read(&bad).unwrap(), b"broken GIF");
+        for p in [&png, &bad, &changed] {
+            assert!(!kind(&cache, &crate::download::sha256_of(p).unwrap()).unwrap().exists());
+        }
+        let cached = std::fs::read(&output).unwrap();
+        assert_eq!(image::guess_format(&cached).unwrap(), image::ImageFormat::WebP);
+
+        // The extracted gallery and loose library twin point to the warmed file.
+        let path = super::extracted_file(&core, 1, "animation.gif").unwrap();
+        assert_eq!(super::extracted_thumb(&core, 1, "animation.gif".into(), path.clone()).await.as_deref().map(Path::new), Some(output.as_path()));
+        core.db.conn().unwrap().execute(
+            "INSERT INTO library_files (id,site,service,creator_id,post_id,url,dest,name,completed_at,sha256)
+             VALUES (2,'cumst','onlyfans','test','loose','https://example.invalid/loose',?1,'animation.gif',1,?2)",
+            rusqlite::params![path, gif_sha],
+        ).unwrap();
+        assert_eq!(super::small_thumb(&core, 2, path).await.as_deref().map(Path::new), Some(output.as_path()));
+        super::warm_extracted_thumbnails(&core, 1, &folder, &job).await;
+        assert_eq!(std::fs::read(&output).unwrap(), cached);
     }
 
     #[tokio::test(flavor = "multi_thread")]

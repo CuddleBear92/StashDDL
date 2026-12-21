@@ -6,6 +6,14 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+-- Hourly download measurements (sparse; no invented data before tracking).
+CREATE TABLE IF NOT EXISTS download_history_hours (
+    hour INTEGER PRIMARY KEY,
+    bytes INTEGER NOT NULL,
+    files INTEGER NOT NULL,
+    seconds INTEGER NOT NULL
+);
+
 -- Session cookies per site (from the site's own login endpoint).
 CREATE TABLE IF NOT EXISTS accounts (
     site         TEXT PRIMARY KEY,
@@ -128,11 +136,17 @@ CREATE TABLE IF NOT EXISTS downloads (
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_attempt_at INTEGER NOT NULL DEFAULT 0,
     priority        INTEGER NOT NULL DEFAULT 0,
+    preserve_existing INTEGER NOT NULL DEFAULT 0,
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS downloads_queue ON downloads (status, priority DESC, id);
+CREATE TABLE IF NOT EXISTS archive_download_requests (
+    download_id INTEGER PRIMARY KEY REFERENCES downloads(id) ON DELETE CASCADE,
+    staging TEXT
+);
 CREATE INDEX IF NOT EXISTS downloads_post ON downloads (site, service, creator_id, post_id);
+CREATE INDEX IF NOT EXISTS downloads_platform_post ON downloads (service, post_id, status);
 
 -- Raw API response cache (stale-while-offline).
 CREATE TABLE IF NOT EXISTS http_cache (
@@ -170,6 +184,15 @@ CREATE TABLE IF NOT EXISTS library_files (
 );
 CREATE INDEX IF NOT EXISTS library_files_post ON library_files (site, service, creator_id, post_id);
 CREATE INDEX IF NOT EXISTS library_files_dest ON library_files (dest);
+
+-- Historical download proof for the contents identified by this SHA-256.
+-- This is not a claim about what is currently on disk.
+CREATE TABLE IF NOT EXISTS download_hash_checks (
+    sha256          BLOB PRIMARY KEY CHECK (length(sha256) = 32),
+    sha_verified_at INTEGER,
+    md5_verified_at INTEGER,
+    CHECK (sha_verified_at IS NOT NULL OR md5_verified_at IS NOT NULL)
+) WITHOUT ROWID;
 
 -- Only hashes affected by a deletion/replacement need thumbnail cleanup.
 CREATE TABLE IF NOT EXISTS library_thumb_gc (
@@ -299,6 +322,18 @@ CREATE TABLE IF NOT EXISTS external_links (
     fetched_at INTEGER NOT NULL
 );
 
+-- Files the user downloaded in a Gofile link's own window (no Premium
+-- token): the post's files for that link, and where the window saved each
+-- until the download queue moves it into place.
+CREATE TABLE IF NOT EXISTS gofile_browser_files (
+    url      TEXT PRIMARY KEY,
+    code     TEXT NOT NULL,
+    file     TEXT NOT NULL,
+    staged   TEXT,
+    added_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS gofile_browser_files_code ON gofile_browser_files (code);
+
 -- Per-creator choices.
 CREATE TABLE IF NOT EXISTS creator_prefs (
     site              TEXT NOT NULL,
@@ -327,9 +362,8 @@ CREATE INDEX IF NOT EXISTS library_files_by_post_id ON library_files (post_id, s
 CREATE INDEX IF NOT EXISTS downloads_by_post_id ON downloads (post_id, service);
 CREATE INDEX IF NOT EXISTS library_posts_by_post_id ON library_posts (post_id, service);
 
--- Logins on file hosts (MEGA, ...): only the session is kept, never the password.
--- Logins the user chose to remember (logins.rs): filled into the forms,
--- and used to log in again when a session stops working.
+-- Legacy remembered passwords, retained for migration verification.
+-- Do not write new credentials here.
 CREATE TABLE IF NOT EXISTS saved_logins (
     kind      TEXT NOT NULL,
     target    TEXT NOT NULL,
@@ -341,6 +375,27 @@ CREATE TABLE IF NOT EXISTS saved_logins (
     PRIMARY KEY (kind, target)
 ) WITHOUT ROWID;
 
+-- Non-secret metadata for remembered credentials secured by the OS vault.
+CREATE TABLE IF NOT EXISTS credential_logins (
+    kind      TEXT NOT NULL,
+    target    TEXT NOT NULL,
+    username  TEXT NOT NULL,
+    failed_at INTEGER,
+    error     TEXT,
+    PRIMARY KEY (kind, target)
+) WITHOUT ROWID;
+
+-- Multiple remembered mirror accounts; sessions still live one per site.
+-- The old tables remain readable to migrate a previously saved login.
+CREATE TABLE IF NOT EXISTS credential_site_accounts (
+    site      TEXT NOT NULL,
+    username  TEXT NOT NULL,
+    failed_at INTEGER,
+    error     TEXT,
+    PRIMARY KEY (site, username)
+) WITHOUT ROWID;
+
+-- File-host account metadata and legacy sessions. New API keys are vault-only.
 CREATE TABLE IF NOT EXISTS host_accounts (
     host         TEXT PRIMARY KEY,
     username     TEXT NOT NULL,

@@ -1,4 +1,4 @@
-# StashDDL showcase
+# The Argonaut showcase
 
 This static site is separate from the desktop client. It uses the same curated demo screenshot files as the main README and doesn't fetch images or release data from visitors' browsers.
 

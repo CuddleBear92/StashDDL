@@ -111,7 +111,7 @@ export function SitesCard({ s, set }: { s: Settings; set: <K extends keyof Setti
       </div>
       <p className="muted small">
         Switched-off sites disappear from the app and their followed creators aren't checked. Hidden services are left
-        out of search and feeds. Drag <b>⠿</b> to change the order in the sidebar. <b>Request limits</b> keep StashDDL from hammering a
+        out of search and feeds. Drag <b>⠿</b> to change the order in the sidebar. <b>Request limits</b> keep The Argonaut from hammering a
         site (sites can ban IPs that scrape too fast); Pawchive is slow by default because its admin has banned heavy
         scrapers. The overall download limit still applies on top. <b>Check</b> tests the site's API, a thumbnail, and a real file download from its file
         servers (the part that breaks when a site's storage is down).

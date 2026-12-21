@@ -255,7 +255,7 @@ async fn body(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>> {
             .unwrap_or(60);
         return Err(Error::source_limit(
             Some(delay),
-            "Filen asked StashDDL to slow down",
+            "Filen asked The Argonaut to slow down",
         ));
     }
     if !status.is_success() {

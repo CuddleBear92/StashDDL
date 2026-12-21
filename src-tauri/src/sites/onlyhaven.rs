@@ -150,6 +150,7 @@ fn parse_file(http: &Http, site: SiteId, a: &Value) -> Option<MediaFile> {
         .unwrap_or_default();
     alternates.sort_by_key(|a| std::cmp::Reverse(a.size.unwrap_or(0)));
     Some(MediaFile {
+        preview_only: a.get("previewOnly").and_then(Value::as_bool) == Some(true),
         alternates,
         url: format!("https://cdn.{host}/media/{sha}/{variant}"),
         thumb_url: matches!(kind, MediaKind::Image | MediaKind::Video)
@@ -177,11 +178,14 @@ fn parse_post(
     dm: bool,
 ) -> Option<Post> {
     let pre = if dm { super::DM_PREFIX } else { "" };
-    let files = v
+    let files: Vec<MediaFile> = v
         .get("attachments")
         .and_then(|a| a.as_array())
         .map(|a| a.iter().filter_map(|f| parse_file(http, site, f)).collect())
         .unwrap_or_default();
+    let preview = (!files.is_empty() && files.iter().all(|f| f.preview_only)).then_some(
+        super::PreviewOnly { state: None, same_as: None, since: 0 },
+    );
     let tags = v
         .get("tags")
         .and_then(|t| t.as_array())
@@ -246,7 +250,7 @@ fn parse_post(
         auto_tags: None,
         embed: None,
         revisions: Vec::new(),
-        preview: None,
+        preview,
     })
 }
 
@@ -582,13 +586,14 @@ pub async fn bookmarked_posts(http: &Http, site: SiteId) -> Result<Vec<Post>> {
 }
 
 /// Whether the stored session is still logged in (layout data has a user).
-pub async fn logged_in(http: &Http, site: SiteId) -> Result<bool> {
+pub async fn logged_in(http: &Http, site: SiteId, candidate: Option<&str>) -> Result<bool> {
     let r = http
-        .api(
+        .api_with_cookie(
             site,
             reqwest::Method::GET,
             &format!("{}/__data.json", http.base(site)),
             None,
+            candidate,
         )
         .await?;
     let body: Value = r.json().await?;
@@ -599,6 +604,30 @@ pub async fn logged_in(http: &Http, site: SiteId) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn original_variant_name_does_not_override_preview_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&tmp.path().join("test.db")).unwrap();
+        let http = crate::http::Http::new(db).unwrap();
+        let mut json = serde_json::json!({
+            "id": "1", "service": "patreon", "creatorId": "2",
+            "attachments": [{"sha256": "a".repeat(64), "previewOnly": true,
+                "kind": "image", "originalFilename": "page.png",
+                "variants": [{"name": "original.png", "bytes": 300}]}]
+        });
+        let only = super::parse_post(&http, SiteId::Cumst, &json, None, true, false).unwrap();
+        assert!(only.preview.is_some());
+        assert!(only.files[0].preview_only);
+        let mut original = json["attachments"][0].clone();
+        original["previewOnly"] = serde_json::json!(false);
+        original["sha256"] = serde_json::json!("b".repeat(64));
+        json["attachments"].as_array_mut().unwrap().push(original);
+        let mixed = super::parse_post(&http, SiteId::Cumst, &json, None, true, false).unwrap();
+        assert!(mixed.preview.is_none());
+        assert!(mixed.files[0].preview_only);
+        assert!(!mixed.files[1].preview_only);
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -1,5 +1,6 @@
 mod accounts;
 pub(crate) mod activity;
+mod download_history;
 mod logins;
 mod allsites;
 mod archives;
@@ -20,7 +21,11 @@ mod blocks;
 mod ci;
 mod commands;
 mod core;
+mod credential_vault;
+mod legacy_credentials;
 mod creator_search;
+mod creator_post_files;
+mod browse_files;
 mod crosssite;
 mod db;
 mod db_optimization;
@@ -35,6 +40,7 @@ mod filen;
 mod extract;
 mod fileinfo;
 mod filehosts;
+mod gofile_browser;
 mod filters;
 mod health;
 mod http;
@@ -44,7 +50,10 @@ mod hydrus_push;
 mod hydrus_store;
 mod links;
 mod linkscan;
+mod library_verify;
 mod media;
+mod saved_file_gallery;
+mod pdf_images;
 mod mirror_store;
 mod mirrors;
 mod network_gate;
@@ -63,6 +72,8 @@ mod settings;
 mod sites;
 mod sources;
 mod storage;
+#[cfg(any(windows, test))]
+mod storage_migration;
 mod sync;
 mod throttle;
 mod thumbs;
@@ -76,6 +87,139 @@ use std::sync::Arc;
 use tauri::Manager;
 
 use crate::core::Core;
+
+fn start_background_workers(core: Arc<Core>) {
+    core.db.spawn_checkpoints();
+    {
+        let core = core.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(e) = archives::resume_archive_downloads(&core) {
+                log::warn!("resuming archive downloads: {e}");
+            }
+        });
+    }
+    download::spawn_supervisor(core.clone());
+    mirrors::spawn(core.clone());
+    linkscan::spawn(core.clone());
+    reports::spawn(core.clone());
+    previews::spawn(core.clone());
+    boorus::spawn(core.clone());
+    sync::spawn_scheduler(core.clone());
+    hydrus::spawn(core.clone());
+    hydrus_push::spawn(core.clone());
+    booru_fill::spawn(core.clone());
+    booru_share::spawn(core.clone());
+    logins::spawn(core.clone());
+    // A rearranging into a new folder pattern that didn't finish
+    // (app closed, updated or crashed): carry on.
+    tauri::async_runtime::spawn(relayout::resume_pending(core.clone()));
+    core.check_version_suggestions_later();
+    // My creators' stats worked out ahead, so the page opens fast.
+    {
+        let core = core.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = core.managed_creators() {
+                log::warn!("My creators ahead of time: {e}");
+            }
+            if let Err(e) = core.sync_all_rule_blocks() {
+                log::warn!("file rules to blacklist: {e}");
+            }
+        });
+    }
+    // Creator lists loaded page by page (cum.st): checked now and
+    // then, each run decides whether it's due.
+    {
+        let core = core.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            loop {
+                for site in sites::SiteId::ALL {
+                    if !site.has_creator_index() && !core.http.network.is_paused() {
+                        core.ensure_creator_pages(site);
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
+            }
+        });
+    }
+
+    // Followed creators' linked accounts (other platforms), read
+    // slowly in the background and kept.
+    {
+        let core = core.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
+            if let Err(e) = core.import_bundled_links() {
+                log::warn!("bundled linked accounts: {e}");
+            }
+            if let Err(e) = core.ensure_account_groups() {
+                log::warn!("account groups: {e}");
+            }
+            loop {
+                // Followed creators first, then everyone else
+                // (Settings), a few seconds apart.
+                let n = if core.http.network.is_paused() { 0 } else { core.check_followed_links(30).await };
+                if n > 0 {
+                    log::info!("linked accounts: read {n} lists of followed creators");
+                }
+                let (m, failed) = if n == 0 { core.map_linked_accounts(100).await } else { (0, false) };
+                let pause = if failed {
+                    30 * 60
+                } else if n > 0 || m > 0 {
+                    60
+                } else {
+                    20 * 60
+                };
+                tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
+            }
+        });
+    }
+
+    // Hash-based thumbnail cleanup visits only files queued by a library change.
+    let thumbnails = core.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let core = thumbnails.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = media::prune_sharded_thumbs(&core) {
+                    log::warn!("library thumbnail cleanup: {e}");
+                }
+            }).await;
+        }
+    });
+
+    // Housekeeping off the main thread.
+    let hk = core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cap = hk.settings().thumb_cache_mb;
+        match thumbs::prune(&hk.thumbs_dir, cap) {
+            Ok((bytes, removed)) => {
+                log::info!("thumb cache: {} MB, pruned {removed}", bytes / 1_048_576)
+            }
+            Err(e) => log::warn!("thumb cache prune failed: {e}"),
+        }
+        match media::prune_library_thumbs(&hk) {
+            0 => {}
+            n => log::info!("library thumbnails: removed {n} of files no longer there"),
+        }
+        match hk.prune_post_cache(hk.settings().post_cache_mb) {
+            Ok((_, 0)) => {}
+            Ok((bytes, n)) => {
+                log::info!("post cache: {} MB, pruned {n} posts", bytes / 1_048_576)
+            }
+            Err(e) => log::warn!("post cache prune failed: {e}"),
+        }
+        let _ = hk.db.cache_prune(14 * 24 * 3600);
+        match hk.backfill_link_files() {
+            Ok(0) => {}
+            Ok(n) => log::info!("wrote link files for {n} downloaded posts"),
+            Err(e) => log::warn!("link file backfill failed: {e}"),
+        }
+    });
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -128,8 +272,22 @@ pub fn run() {
             });
         })
         .setup(|app| {
-            // The window first: the rest of setup (links it was opened
-            // with) may show it.
+            // The singleton is already active. Resolve/migrate data before
+            // opening the window, logs, optimizer, or database.
+            let dirs = match storage::resolve(app) {
+                Ok(dirs) => dirs,
+                Err(e) => {
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                    let handle = app.handle().clone();
+                    app.dialog()
+                        .message(e.to_string())
+                        .title("The Argonaut could not open its data")
+                        .kind(MessageDialogKind::Error)
+                        .show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+            };
+            // The rest of setup (links it was opened with) may show the window.
             tray::setup(app)?;
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
@@ -150,7 +308,6 @@ pub fn run() {
                     deeplink::handle(app.handle(), &urls);
                 }
             }
-            let dirs = storage::resolve(app)?;
             logfile::start(&dirs.data);
             log::info!(
                 "data folder: {} ({})",
@@ -171,6 +328,7 @@ pub fn run() {
             let settings = settings::Settings::load(&db, &storage::default_download_root(&dirs))?;
             boorus::register_boards(&settings.boorus.booru_org);
             let http = Arc::new(http::Http::new(db.clone())?);
+            http.restore_github_token();
             booru_check::init(app.handle().clone(), &dirs.data);
             let core = Arc::new(Core::new(app.handle().clone(), db, http, settings, dirs));
             core.restore_sessions()?;
@@ -181,134 +339,18 @@ pub fn run() {
             if let Err(e) = core.db.checkpoint(true, 2000) {
                 log::info!("database checkpoint at start: {e}");
             }
-            core.db.spawn_checkpoints();
+            download_history::start(core.db.clone());
             activity::spawn_sampler();
 
             let media_base = tauri::async_runtime::block_on(media::start(core.clone()))?;
             let _ = core.media_base.set(media_base);
             deeplink::start(app.handle(), &core.db);
 
-            download::spawn_supervisor(core.clone());
-            mirrors::spawn(core.clone());
-            linkscan::spawn(core.clone());
-            reports::spawn(core.clone());
-            previews::spawn(core.clone());
-            boorus::spawn(core.clone());
-            sync::spawn_scheduler(core.clone());
-            hydrus::spawn(core.clone());
-            hydrus_push::spawn(core.clone());
-            booru_fill::spawn(core.clone());
-            booru_share::spawn(core.clone());
-            logins::spawn(core.clone());
-            // A rearranging into a new folder pattern that didn't finish
-            // (app closed, updated or crashed): carry on.
-            tauri::async_runtime::spawn(relayout::resume_pending(core.clone()));
-            core.check_version_suggestions_later();
-            // My creators' stats worked out ahead, so the page opens fast.
-            {
-                let core = core.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                    if let Err(e) = core.managed_creators() {
-                        log::warn!("My creators ahead of time: {e}");
-                    }
-                    if let Err(e) = core.sync_all_rule_blocks() {
-                        log::warn!("file rules to blacklist: {e}");
-                    }
-                });
-            }
-            // Creator lists loaded page by page (cum.st): checked now and
-            // then, each run decides whether it's due.
-            {
-                let core = core.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                    loop {
-                        for site in sites::SiteId::ALL {
-                            if !site.has_creator_index() && !core.http.network.is_paused() {
-                                core.ensure_creator_pages(site);
-                            }
-                        }
-                        tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
-                    }
-                });
-            }
-
-            // Followed creators' linked accounts (other platforms), read
-            // slowly in the background and kept.
-            {
-                let core = core.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
-                    if let Err(e) = core.import_bundled_links() {
-                        log::warn!("bundled linked accounts: {e}");
-                    }
-                    if let Err(e) = core.ensure_account_groups() {
-                        log::warn!("account groups: {e}");
-                    }
-                    loop {
-                        // Followed creators first, then everyone else
-                        // (Settings), a few seconds apart.
-                        let n = if core.http.network.is_paused() { 0 } else { core.check_followed_links(30).await };
-                        if n > 0 {
-                            log::info!("linked accounts: read {n} lists of followed creators");
-                        }
-                        let (m, failed) = if n == 0 { core.map_linked_accounts(100).await } else { (0, false) };
-                        let pause = if failed {
-                            30 * 60
-                        } else if n > 0 || m > 0 {
-                            60
-                        } else {
-                            20 * 60
-                        };
-                        tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
-                    }
-                });
-            }
-
-            // Hash-based thumbnail cleanup visits only files queued by a library change.
-            let thumbnails = core.clone();
+            // Give the foreground UI and database reads a head start before
+            // resuming queued transfers or starting automated scans.
             tauri::async_runtime::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    interval.tick().await;
-                    let core = thumbnails.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        if let Err(e) = media::prune_sharded_thumbs(&core) {
-                            log::warn!("library thumbnail cleanup: {e}");
-                        }
-                    }).await;
-                }
-            });
-
-            // Housekeeping off the main thread.
-            let hk = core.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let cap = hk.settings().thumb_cache_mb;
-                match thumbs::prune(&hk.thumbs_dir, cap) {
-                    Ok((bytes, removed)) => {
-                        log::info!("thumb cache: {} MB, pruned {removed}", bytes / 1_048_576)
-                    }
-                    Err(e) => log::warn!("thumb cache prune failed: {e}"),
-                }
-                match media::prune_library_thumbs(&hk) {
-                    0 => {}
-                    n => log::info!("library thumbnails: removed {n} of files no longer there"),
-                }
-                match hk.prune_post_cache(hk.settings().post_cache_mb) {
-                    Ok((_, 0)) => {}
-                    Ok((bytes, n)) => {
-                        log::info!("post cache: {} MB, pruned {n} posts", bytes / 1_048_576)
-                    }
-                    Err(e) => log::warn!("post cache prune failed: {e}"),
-                }
-                let _ = hk.db.cache_prune(14 * 24 * 3600);
-                match hk.backfill_link_files() {
-                    Ok(0) => {}
-                    Ok(n) => log::info!("wrote link files for {n} downloaded posts"),
-                    Err(e) => log::warn!("link file backfill failed: {e}"),
-                }
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                start_background_workers(core);
             });
             Ok(())
         })
@@ -339,6 +381,10 @@ pub fn run() {
             commands::take_pending_route,
             commands::extract_archive,
             commands::library_archive_summary,
+            saved_file_gallery::saved_file_gallery,
+            pdf_images::begin_pdf_image_export,
+            pdf_images::save_pdf_image,
+            pdf_images::end_pdf_image_export,
             commands::get_settings,
             commands::network_status,
             commands::set_network_status,
@@ -349,6 +395,8 @@ pub fn run() {
             commands::get_posts,
             commands::get_post,
             commands::get_post_download_states,
+            commands::creator_post_files,
+            commands::browse_file_index,
             commands::get_local_files,
             commands::open_local_file,
             commands::drag_library_file,
@@ -366,7 +414,11 @@ pub fn run() {
             commands::booru_states,
             commands::booru_tag_creators,
             commands::saved_login,
+            commands::saved_site_accounts,
+            commands::forget_site_account,
             commands::forget_saved_login,
+            commands::legacy_credential_copies,
+            commands::remove_legacy_credential_copies,
             commands::preview_posts,
             commands::post_boorus,
             commands::booru_lookup_post,
@@ -389,6 +441,8 @@ pub fn run() {
             commands::queue_booru_browse,
             commands::booru_tag_suggestions,
             commands::open_booru_check,
+            commands::open_gofile_window,
+            commands::gofile_post_links,
             commands::booru_check_bounds,
             commands::booru_check_close,
             commands::queue_booru_posts,
@@ -427,7 +481,9 @@ pub fn run() {
             commands::queue_booru_gap_check,
             commands::queue_booru_gap_checks,
             commands::booru_cached_gap_ranges,
+            commands::export_booru_gaps,
             commands::status_snapshot,
+            commands::download_history,
             commands::export_booru_cache,
             commands::clean_booru_export_archives,
             commands::import_booru_pack,
@@ -439,6 +495,10 @@ pub fn run() {
             commands::dismiss_gif_suggestion,
             commands::library_check_status,
             commands::cancel_library_check,
+            commands::library_verify_status,
+            commands::start_library_verify,
+            commands::cancel_library_verify,
+            commands::repair_library_mismatches,
             commands::version_suggestion,
             commands::lower_versions,
             commands::version_playback_fallback,
@@ -448,6 +508,7 @@ pub fn run() {
             commands::dismiss_version_suggestion,
             commands::undelete_file,
             commands::block_file,
+            commands::block_viewer_attachment,
             commands::unblock_file,
             commands::block_post,
             commands::unblock_post,
@@ -495,6 +556,8 @@ pub fn run() {
             commands::backups_open_folder,
             commands::build_channel,
             commands::build_status,
+            commands::github_token_active,
+            commands::set_github_token,
             commands::library_creators,
             commands::library_posts,
             commands::managed_creators,
@@ -538,6 +601,7 @@ pub fn run() {
             commands::refresh_index,
             commands::download_post,
             commands::download_post_selection,
+            commands::post_queued_files,
             commands::download_creator,
             commands::list_downloads,
             commands::download_summary,
@@ -573,11 +637,14 @@ pub fn run() {
             commands::clear_cache,
         ])
         .build(tauri::generate_context!())
-        .expect("error while running StashDDL")
+        .expect("error while running The Argonaut")
         .run(|app, event| {
             // A clean exit leaves the database whole and the log file empty.
             if let tauri::RunEvent::Exit = event {
                 if let Some(core) = app.try_state::<std::sync::Arc<core::Core>>() {
+                    if let Err(err) = download_history::flush(&core.db, true) {
+                        log::warn!("download history on exit: {err}");
+                    }
                     match core.db.checkpoint(true, 5000) {
                         Ok((log, done)) => log::info!("database checkpoint on exit: {done}/{log} pages"),
                         Err(e) => log::warn!("database checkpoint on exit: {e}"),

@@ -89,13 +89,14 @@ pub struct ExtractedDetails {
 pub fn extracted_details(core: &Core, archive_id: i64, rel: &str) -> Result<ExtractedDetails> {
     let (path, resolved) = crate::media::extracted_file_paths(core, archive_id, rel)
         .ok_or(crate::error::Error::NotFound)?;
-    let size = std::fs::metadata(&resolved)?.len();
+    let meta = std::fs::metadata(&resolved)?;
+    let size = meta.len();
     let media = crate::fileinfo::media_info(&resolved).unwrap_or_default();
     let path = path.to_string_lossy().into_owned();
     let conn = core.db.conn()?;
     let sha256: Option<String> = conn.query_row(
-        "SELECT sha256 FROM archive_files WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3",
-        params![archive_id, rel, size as i64], |r| r.get(0),
+        "SELECT sha256 FROM archive_files WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3 AND mtime_ns = ?4",
+        params![archive_id, rel, size as i64, member_mtime(&meta)], |r| r.get(0),
     ).optional()?;
     let (md5, matching_files) = if let Some(sha) = sha256.as_deref() {
         let (md5, count): (Option<String>, i64) = conn.query_row(
@@ -390,17 +391,51 @@ pub fn post_links(
     Ok(out)
 }
 
+static EXTRACT_QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn extract_and_index(
     core: &Core,
     id: i64,
     path: &Path,
     passwords: &[String],
+    job: &crate::activity::Running,
+    name: &str,
+    automatic: bool,
+    require_index: bool,
 ) -> Result<crate::extract::Outcome> {
-    let mut outcome = crate::extract::extract(path, passwords)?;
+    job.archive_phase(name, "Unpacking");
+    let mut reported_at = std::time::Instant::now();
+    let mut reported_bytes = 0;
+    let mut speed = 0f64;
+    let mut outcome = crate::extract::extract_with_progress(path, passwords, automatic, |done, total| {
+        if done == 0 {
+            reported_at = std::time::Instant::now();
+            reported_bytes = 0;
+            speed = 0.0;
+        } else {
+            let elapsed = reported_at.elapsed();
+            if elapsed < std::time::Duration::from_millis(200) && (total == 0 || done < total) {
+                return;
+            }
+            if elapsed.as_secs_f64() >= 0.2 {
+                let rate = done.saturating_sub(reported_bytes) as f64 / elapsed.as_secs_f64();
+                speed = if speed == 0.0 { rate } else { speed * 0.75 + rate * 0.25 };
+            }
+            reported_at = std::time::Instant::now();
+            reported_bytes = done;
+        }
+        job.archive_bytes(done, total, speed as u64);
+    })?;
     // Match loose copies using the hashes the ZIP writer already computed.
     if let crate::extract::Outcome::Done { dest, member_hashes, .. } = &mut outcome {
-        if let Err(e) = index_members(core, id, Path::new(dest), member_hashes.take()) {
-            log::warn!("indexing extracted archive {id}: {e}");
+        job.archive_phase(name, "Indexing");
+        match index_members(core, id, Path::new(dest), member_hashes.take()) {
+            Ok(0) if require_index => {
+                return Err(crate::error::Error::other("No extracted files were indexed; kept the archive"));
+            }
+            Ok(_) => {}
+            Err(e) if require_index => return Err(e),
+            Err(e) => log::warn!("indexing extracted archive {id}: {e}"),
         }
     }
     Ok(outcome)
@@ -415,13 +450,241 @@ pub async fn extract_file(
     password: Option<String>,
     delete: Option<bool>,
 ) -> Result<crate::extract::Outcome> {
+    extract_file_mode(core, id, password, delete, None).await
+}
+
+struct VerifiedArchive {
+    download_id: i64,
+    staging: String,
+    resumed: bool,
+    dest: String,
+    sha256: String,
+}
+
+// Claim just the verified input, never manual extraction's split volumes. Verify
+// the bytes *after* moving the pathname into a private directory: a file
+// that replaced it cannot be unlinked between a hash check and removal.
+fn finish_automatic_extract(core: &Core, id: i64, folder: &str, expected: &VerifiedArchive) -> Result<bool> {
+    // Recheck the row after the disk work. Do not hold SQLite's writer
+    // lock while hashing a potentially multi-GB archive.
+    let record = |remove: bool| -> Result<bool> {
+        let mut conn = core.db.conn()?;
+        let tx = conn.write_transaction()?;
+        let shared: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM library_files WHERE dest = ?1 COLLATE NOCASE AND id <> ?2)",
+            params![expected.dest, id], |r| r.get(0),
+        )?;
+        let remove = remove && !shared;
+        let updated = tx.execute(
+            "UPDATE library_files SET extracted_to = ?4, extracted_missing_at = NULL,
+                dest = CASE WHEN ?5 THEN ?4 ELSE dest END,
+                size = CASE WHEN ?5 THEN NULL ELSE size END
+             WHERE id = ?1 AND dest = ?2 AND sha256 = ?3 COLLATE NOCASE
+               AND missing_at IS NULL AND extracted_to IS NULL",
+            params![id, expected.dest, expected.sha256, folder, remove],
+        )?;
+        tx.commit()?;
+        Ok(updated == 1 && remove)
+    };
+    let source = Path::new(&expected.dest);
+    let can_claim: bool = core.db.conn()?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM library_files WHERE id = ?1 AND dest = ?2
+            AND sha256 = ?3 COLLATE NOCASE AND missing_at IS NULL AND extracted_to IS NULL)
+          AND NOT EXISTS(SELECT 1 FROM library_files WHERE dest = ?2 COLLATE NOCASE AND id <> ?1)",
+        params![id, expected.dest, expected.sha256], |r| r.get(0),
+    )?;
+    if !can_claim { return record(false); }
+    let Some((parent, name)) = source.parent().zip(source.file_name()) else {
+        return record(false);
+    };
+    if !Path::new(folder).is_dir() || !crate::extract::automatic_archive(&expected.dest)
+        || !std::fs::symlink_metadata(source).is_ok_and(|m| m.is_file()) {
+        return record(false);
+    }
+    let holding = match tempfile::Builder::new().prefix(".stashddl-archive-").tempdir_in(parent) {
+        Ok(dir) => dir,
+        Err(e) => {
+            log::warn!("could not stage cleanup of {}: {e}", source.display());
+            return record(false);
+        }
+    };
+    let held = holding.path().join(name);
+    // Keep before moving anything into this directory, including on panic.
+    let holding = holding.keep();
+    if let Err(e) = std::fs::rename(source, &held) {
+        let _ = std::fs::remove_dir(&holding);
+        log::warn!("could not claim extracted archive {}: {e}", source.display());
+        return record(false);
+    }
+    let verified = std::fs::symlink_metadata(&held).is_ok_and(|m| m.is_file())
+        && crate::download::sha256_of(&held).is_ok_and(|sha| expected.sha256.eq_ignore_ascii_case(&sha));
+    let commit = if verified {
+        record(true).and_then(|remove| {
+            if remove { std::fs::remove_file(&held)?; }
+            Ok(remove)
+        })
+    } else {
+        Err(crate::error::Error::other("The archive changed on disk; kept it without recording extraction"))
+    };
+    if !matches!(&commit, Ok(true)) {
+        // Filesystems without hardlinks, or a new file at source, leave the
+        // held archive untouched at this logged recovery path.
+        if std::fs::symlink_metadata(&held).is_ok_and(|m| m.is_file())
+            && std::fs::hard_link(&held, source).is_ok() {
+            let _ = std::fs::remove_file(&held);
+        }
+        if std::fs::symlink_metadata(&held).is_ok() {
+            log::warn!("kept extracted archive at {}", held.display());
+        }
+    }
+    let _ = std::fs::remove_dir(&holding);
+    commit
+}
+
+async fn extract_file_mode(
+    core: &std::sync::Arc<Core>, id: i64, password: Option<String>, delete: Option<bool>, automatic: Option<VerifiedArchive>,
+) -> Result<crate::extract::Outcome> {
     let dest = crate::media::dest_for_id(core, id).ok_or(crate::error::Error::NotFound)?;
     let name = std::path::Path::new(&dest)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let job = crate::activity::start("extract", "Extracting archive");
-    job.detail(format!("{name} · Preparing"));
+    let job = crate::activity::start_archive(id, &name)
+        .ok_or_else(|| crate::error::Error::other("This archive is already queued or extracting"))?;
+    let owner = core.clone();
+    // Own the reservation and queue turn even if the invoking view disappears.
+    tauri::async_runtime::spawn(async move {
+        extract_queued(&owner, id, password, delete, job, name, automatic).await
+    }).await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+pub fn after_archive_download(core: &std::sync::Arc<Core>, download_id: i64) -> Result<()> {
+    queue_archive_download(core, download_id, false)
+}
+
+/// A completed transfer can outlive its in-memory extraction reservation.
+pub fn resume_archive_downloads(core: &std::sync::Arc<Core>) -> Result<()> {
+    let conn = core.db.conn()?;
+    let done: Vec<i64> = conn.prepare(
+        "SELECT request.download_id FROM archive_download_requests request
+         JOIN downloads d ON d.id = request.download_id
+         WHERE d.status = 'done' ORDER BY d.updated_at, d.id",
+    )?.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+    drop(conn);
+    for id in done {
+        if let Err(e) = queue_archive_download(core, id, true) {
+            log::warn!("download {id}: could not resume extraction: {e}");
+        }
+    }
+    Ok(())
+}
+
+fn queue_archive_download(core: &std::sync::Arc<Core>, download_id: i64, resumed: bool) -> Result<()> {
+    let conn = core.db.conn()?;
+    let library: Option<(i64, VerifiedArchive)> = conn.query_row(
+        "SELECT l.id, l.dest, l.sha256, request.staging FROM archive_download_requests request
+         JOIN downloads d ON d.id = request.download_id
+         JOIN library_files l ON l.site = d.site AND l.service = d.service AND l.creator_id = d.creator_id
+           AND l.post_id = d.post_id AND l.url = d.url AND l.dest = d.dest
+         WHERE d.id = ?1 AND d.status = 'done' AND d.preserve_existing = 1 AND request.staging IS NOT NULL
+           AND d.quality IS NULL AND d.revision IS NULL
+           AND l.quality IS NULL AND l.revision IS NULL AND l.missing_at IS NULL AND l.extracted_to IS NULL
+           AND length(l.sha256) = 64 AND l.sha256 = d.sha256 COLLATE NOCASE",
+        [download_id], |r| Ok((r.get(0)?, VerifiedArchive {
+            download_id, resumed, dest: r.get(1)?, sha256: r.get(2)?, staging: r.get(3)?,
+        })),
+    ).optional()?;
+    drop(conn);
+    if let Some((id, archive)) = library.filter(|(_, a)| crate::extract::automatic_archive(&a.dest)) {
+        let owner = core.clone();
+        tauri::async_runtime::spawn(async move {
+            // Failure to reserve an already-queued archive leaves the request
+            // untouched; only the reserved job can consume it.
+            if let Err(e) = extract_file_mode(&owner, id, None, None, Some(archive)).await {
+                log::warn!("could not automatically extract archive {id}: {e}");
+            }
+        });
+    }
+    Ok(())
+}
+
+async fn extract_queued(
+    core: &std::sync::Arc<Core>,
+    id: i64, password: Option<String>, delete: Option<bool>,
+    job: crate::activity::Running, name: String, automatic: Option<VerifiedArchive>,
+) -> Result<crate::extract::Outcome> {
+    let _turn = EXTRACT_QUEUE.lock().await;
+    let request = automatic.as_ref().map(|a| (a.download_id, a.staging.clone()));
+    let job = std::sync::Arc::new(job);
+    let result = extract_inner(core, id, password, delete, job.clone(), &name, automatic).await;
+    if let Some((download_id, staging)) = request {
+        // A normal attempt has an outcome (including failure/needs password).
+        // Keep the reservation until the request is consumed. Closing before
+        // that point leaves a pending row for the next launch.
+        if let Err(e) = core.db.conn().and_then(|conn| {
+            // Clearing a download can free its integer id for a new job.
+            // The unique staging directory also has to identify this attempt.
+            conn.execute(
+                "DELETE FROM archive_download_requests WHERE download_id = ?1 AND staging = ?2",
+                params![download_id, staging],
+            )?;
+            Ok(())
+        }) {
+            log::warn!("download {download_id}: could not finish extraction request: {e}");
+        }
+    }
+    let msg = match &result {
+        Ok(crate::extract::Outcome::Done { files, archive_deleted, .. }) => {
+            if *archive_deleted { format!("Extracted {files} files from {name} and deleted it") }
+            else { format!("Extracted {files} files from {name}") }
+        }
+        Ok(crate::extract::Outcome::NeedsPassword { .. }) => format!("{name} needs a password"),
+        Err(e) => format!("Couldn't extract {name}: {e}"),
+    };
+    core.emit_job("extract", format!("extract:{id}"), msg, true);
+    if matches!(result, Ok(crate::extract::Outcome::Done { .. })) {
+        crate::hydrus_push::archive_changed(core, id);
+    }
+    result
+}
+
+async fn extract_inner(
+    core: &std::sync::Arc<Core>,
+    id: i64, password: Option<String>, delete: Option<bool>,
+    job: std::sync::Arc<crate::activity::Running>, name: &str, automatic: Option<VerifiedArchive>,
+) -> Result<crate::extract::Outcome> {
+    job.archive_phase(name, "Preparing");
+    let dest = crate::media::dest_for_id(core, id).ok_or(crate::error::Error::NotFound)?;
+    if let Some(expected) = &automatic {
+        let conn = core.db.conn()?;
+        let (sha, md5, filename, site, service, creator): (String, Option<String>, String, String, String, String) =
+            conn.query_row("SELECT sha256, md5, name, site, service, creator_id FROM library_files
+                WHERE id = ?1 AND extracted_to IS NULL AND missing_at IS NULL AND quality IS NULL AND revision IS NULL
+                  AND EXISTS(SELECT 1 FROM archive_download_requests WHERE download_id = ?2 AND staging = ?3)",
+                params![id, expected.download_id, expected.staging],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+        drop(conn);
+        if expected.dest != dest || !expected.sha256.eq_ignore_ascii_case(&sha) {
+            return Err(crate::error::Error::other("The library archive changed after downloading"));
+        }
+        if core.blocked_download(Some(&sha), md5.as_deref(), &filename, (&site, &service, &creator)).is_some() {
+            return Err(crate::error::Error::other("The archive is blocked"));
+        }
+    }
+    let automatic_output = automatic.is_some();
+    let automatic_delete = automatic_output && core.settings().delete_archives_after_extract;
+    if let Some(expected) = automatic.as_ref().filter(|a| a.resumed || automatic_delete) {
+        let expected_dest = PathBuf::from(&expected.dest);
+        let expected_sha = expected.sha256.clone();
+        let exact = tokio::task::spawn_blocking(move || {
+            std::fs::symlink_metadata(&expected_dest).is_ok_and(|m| m.is_file())
+                && crate::download::sha256_of(&expected_dest)
+                    .is_ok_and(|sha| expected_sha.eq_ignore_ascii_case(&sha))
+        }).await.map_err(|e| crate::error::Error::other(e.to_string()))?;
+        if !exact {
+            return Err(crate::error::Error::other("The archive changed on disk after downloading"));
+        }
+    }
     let mut passwords: Vec<String> = password
         .into_iter()
         .map(|p| p.trim().to_string())
@@ -446,21 +709,25 @@ pub async fn extract_file(
             passwords.push(p);
         }
     }
-    job.detail(format!("{name} · Unpacking and indexing"));
     let path = std::path::PathBuf::from(&dest);
     let core2 = core.clone();
     let tries = passwords.clone();
-    let result = tokio::task::spawn_blocking(move || extract_and_index(&core2, id, &path, &tries))
+    let work = job.clone();
+    let title = name.to_owned();
+    let result = tokio::task::spawn_blocking(move || extract_and_index(&core2, id, &path, &tries, &work, &title, automatic_output, automatic_delete))
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?;
     let result = match result {
         Ok(crate::extract::Outcome::NeedsPassword { tried }) if !ask_site_first => {
+            job.archive_phase(name, "Preparing");
             match core.site_archive_password(id).await {
                 Some(p) if !passwords.contains(&p) => {
                     let path = std::path::PathBuf::from(&dest);
                     let core2 = core.clone();
+                    let work = job.clone();
+                    let title = name.to_owned();
                     tokio::task::spawn_blocking(move || {
-                        extract_and_index(&core2, id, &path, &[p]).map(|o| match o {
+                        extract_and_index(&core2, id, &path, &[p], &work, &title, automatic_output, automatic_delete).map(|o| match o {
                             crate::extract::Outcome::NeedsPassword { tried: t } => {
                                 crate::extract::Outcome::NeedsPassword { tried: tried + t }
                             }
@@ -484,10 +751,22 @@ pub async fn extract_file(
             ..
         }) => {
             let delete = delete.unwrap_or_else(|| core.settings().delete_archives_after_extract);
-            let archive_deleted = core.after_extract(id, &dest, delete).unwrap_or_else(|e| {
+            let archive_deleted = if let Some(expected) = automatic.filter(|_| automatic_delete) {
+                let owner = core.clone();
+                let folder = dest.clone();
+                tokio::task::spawn_blocking(move || finish_automatic_extract(&owner, id, &folder, &expected))
+                    .await
+                    .map_err(|e| crate::error::Error::other(e.to_string()))?
+            } else {
+                core.after_extract(id, &dest, delete && !automatic_output)
+            }.unwrap_or_else(|e| {
                 log::warn!("after extracting archive {id}: {e}");
                 false
             });
+            if core.settings().warm_extracted_thumbnails {
+                job.archive_phase(name, "Generating thumbnails");
+                crate::media::warm_extracted_thumbnails(core, id, Path::new(&dest), &job).await;
+            }
             Ok(crate::extract::Outcome::Done {
                 dest,
                 files,
@@ -506,27 +785,6 @@ pub async fn extract_file(
         if let Err(e) = core.remember_archive_password(id, p) {
             log::warn!("saving the password of archive {id}: {e}");
         }
-    }
-    let msg = match &result {
-        Ok(crate::extract::Outcome::Done {
-            files,
-            archive_deleted,
-            ..
-        }) => {
-            if *archive_deleted {
-                format!("Extracted {files} files from {name} and deleted it")
-            } else {
-                format!("Extracted {files} files from {name}")
-            }
-        }
-        Ok(crate::extract::Outcome::NeedsPassword { .. }) => format!("{name} needs a password"),
-        Err(e) => format!("Couldn't extract {name}: {e}"),
-    };
-    drop(job);
-    core.emit_job("extract", format!("extract:{id}"), msg, true);
-    // A new extraction: Hydrus looks at the archive again.
-    if matches!(result, Ok(crate::extract::Outcome::Done { .. })) {
-        crate::hydrus_push::archive_changed(core, id);
     }
     result
 }
@@ -620,6 +878,17 @@ mod tests {
             (4, "Pack.zip", "p3")
         );
         assert!(tmp.join("p2/b.png").exists(), "nothing is deleted");
+
+        // A same-length external edit must not keep the old cached matches.
+        let changed_path = pack.join("sub/b.png");
+        let before = std::fs::metadata(&changed_path).unwrap().modified().unwrap();
+        std::fs::write(&changed_path, b"not PNG").unwrap();
+        std::fs::File::options().write(true).open(&changed_path).unwrap().set_times(
+            std::fs::FileTimes::new().set_modified(before - std::time::Duration::from_secs(60)),
+        ).unwrap();
+        let changed = super::extracted_details(&core, 4, "sub/b.png").unwrap();
+        assert_eq!(changed.size, member.size);
+        assert_eq!((changed.sha256, changed.md5, changed.matching_files), (None, None, None));
     }
 
     #[test]
@@ -662,6 +931,102 @@ mod tests {
             .post_passwords_for_file(7)
             .unwrap()
             .contains(&"fromsite".to_string()));
+    }
+
+    #[test]
+    fn automatic_extract_honors_delete_and_preserves_failed_or_changed_input() {
+        use std::io::Write;
+        let app = tauri::test::mock_app();
+        for (delete, payload, changed, removed, resumed) in [
+            (true, true, false, true, false), (false, true, false, false, false),
+            (true, false, false, false, false), (true, true, true, false, false),
+            (false, true, false, false, true), (false, true, true, false, true),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let tmp = temp.path();
+            let db = Db::open(&tmp.join("t.db")).unwrap();
+            let core = Arc::new(Core::new(
+                app.handle().clone(), db.clone(), Arc::new(Http::new(db.clone()).unwrap()),
+                Settings { delete_archives_after_extract: delete, ..Settings::default() },
+                crate::storage::Dirs::for_test(tmp),
+            ));
+            let zip = tmp.join("archive.zip");
+            if payload {
+                let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+                writer.start_file("hello.txt", zip::write::SimpleFileOptions::default()).unwrap();
+                writer.write_all(b"synthetic example").unwrap();
+                writer.finish().unwrap();
+            } else {
+                std::fs::write(&zip, b"invalid zip").unwrap();
+            }
+            let sha = if changed { "a".repeat(64) } else { crate::download::sha256_of(&zip).unwrap() };
+            let original = std::fs::read(&zip).unwrap();
+            let conn = db.conn().unwrap();
+            conn.execute(
+                "INSERT INTO library_files (id,site,service,creator_id,post_id,url,dest,name,completed_at,sha256)
+                 VALUES (1,'cumst','patreon','c','p','https://example.invalid/archive.zip',?1,'archive.zip',0,?2)",
+                params![zip.to_string_lossy(), sha],
+            ).unwrap();
+            // This is the library identity and successful download row
+            // handed off by the Download and extract button's completion.
+            conn.execute(
+                "INSERT INTO downloads (id,site,service,creator_id,creator_name,post_id,url,dest,name,status,created_at,updated_at,sha256,preserve_existing)
+                 VALUES (1,'cumst','patreon','c','C','p','https://example.invalid/archive.zip',?1,'archive.zip','done',0,0,?2,1)",
+                params![zip.to_string_lossy(), sha],
+            ).unwrap();
+            conn.execute("INSERT INTO archive_download_requests (download_id, staging) VALUES (1, 'fixture-staging')", []).unwrap();
+            drop(conn);
+            if resumed {
+                let reservation = crate::activity::start_archive(1, "archive.zip").unwrap();
+                super::after_archive_download(&core, 1).unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while Arc::strong_count(&core) > 1 {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(db.conn().unwrap().query_row(
+                    "SELECT EXISTS(SELECT 1 FROM archive_download_requests WHERE download_id = 1)",
+                    [], |r| r.get::<_, bool>(0),
+                ).unwrap(), "a refused reservation cannot consume the request");
+                drop(reservation);
+                super::resume_archive_downloads(&core).unwrap();
+            } else {
+                super::after_archive_download(&core, 1).unwrap();
+            }
+            // The queued job owns an extra Core reference until completion,
+            // including failure where no extracted_to write is expected.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while Arc::strong_count(&core) > 1 {
+                assert!(std::time::Instant::now() < deadline, "extraction did not finish");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let (dest, folder): (String, Option<String>) = db.conn().unwrap().query_row(
+                "SELECT dest, extracted_to FROM library_files WHERE id = 1", [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            ).unwrap();
+            assert_eq!(folder.is_some(), payload && !changed);
+            assert!(!db.conn().unwrap().query_row(
+                "SELECT EXISTS(SELECT 1 FROM archive_download_requests WHERE download_id = 1)",
+                [], |r| r.get::<_, bool>(0),
+            ).unwrap(), "a finished attempt consumes the request");
+            if let Some(folder) = &folder {
+                // Simulate an exit after the result reached the library but
+                // before the corresponding request could be consumed.
+                db.conn().unwrap().execute(
+                    "INSERT INTO archive_download_requests (download_id, staging) VALUES (1, 'fixture-staging')", [],
+                ).unwrap();
+                super::resume_archive_downloads(&core).unwrap();
+                assert_eq!(Arc::strong_count(&core), 1, "a recorded extraction must not be repeated");
+                assert_eq!(std::fs::read(std::path::Path::new(folder).join("hello.txt")).unwrap(), b"synthetic example");
+            }
+            if removed {
+                assert!(!zip.exists());
+                assert_eq!(Some(&dest), folder.as_ref());
+            } else {
+                assert_eq!(std::fs::read(&zip).unwrap(), original);
+                assert_eq!(dest, zip.to_string_lossy());
+            }
+        }
     }
 
     #[test]

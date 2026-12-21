@@ -50,7 +50,7 @@ export function PostBody({
 }) {
   const ref = useRef<HTMLElement>(null);
   const nav = useNavigate();
-  const parts = useMemo(() => (html ? null : linkify(text)), [html, text]);
+  const parts = useMemo(() => (!html && text.trim() ? linkify(text) : null), [html, text]);
 
   // Every link in the body, in order.
   const urls = useMemo(() => {
@@ -116,10 +116,10 @@ export function PostBody({
       />
     );
   }
-  if (!text) return null;
+  if (!parts) return null;
   return (
     <article ref={ref} className="post-body pre" onClick={onClick} onAuxClick={onAux}>
-      {parts!.map((p, i) =>
+      {parts.map((p, i) =>
         typeof p === "string" ? (
           p
         ) : (

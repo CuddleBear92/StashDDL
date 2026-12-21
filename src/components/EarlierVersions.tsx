@@ -73,7 +73,7 @@ export function EarlierVersions({
                 <span>
                   <b>{formatDate(when)}</b>{" "}
                   <span className="muted small">
-                    {local_ ? "as cached by StashDDL before the post changed" : `revision ${r.id}`}
+                    {local_ ? "as cached by The Argonaut before the post changed" : `revision ${r.id}`}
                   </span>
                 </span>
                 {r.files.length > 0 && (

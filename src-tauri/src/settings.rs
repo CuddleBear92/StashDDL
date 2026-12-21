@@ -6,6 +6,10 @@ use crate::db::Db;
 use crate::error::Result;
 
 const KEY: &str = "app";
+pub(crate) static LEGACY_SETTINGS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const BOORU_KEY_SCOPE: &str = "booru-key";
+// A settings response reveals only that a key is set, never its value.
+pub(crate) const BOORU_KEY_SAVED: &str = "<stored in system credential vault>";
 /// Keep the most recent original settings that could not be read in full.
 const RECOVERY_KEY: &str = "app.settings_recovery";
 
@@ -71,6 +75,9 @@ pub struct Settings {
     /// (action id → binding such as "Ctrl+Wheel" or "F"; "" turns one off).
     /// The defaults live in the frontend (lib/shortcuts.ts).
     pub shortcuts: std::collections::BTreeMap<String, String>,
+    /// Reverse the wheel direction for file navigation and picture zoom independently.
+    pub viewer_reverse_wheel_nav: bool,
+    pub viewer_reverse_wheel_zoom: bool,
     /// Boorus: looking files up, accounts, sending to Hydrus.
     pub boorus: crate::boorus::BooruSettings,
     /// How dates are shown in the app: system | iso | dmy-dot | dmy-slash |
@@ -79,6 +86,8 @@ pub struct Settings {
     pub date_format: String,
     /// Reopen the last internal page at launch instead of Home.
     pub remember_last_page: bool,
+    /// Animate decorative UI in a visible window even when it loses focus.
+    pub keep_background_animations: bool,
     pub max_concurrent_downloads: usize,
     pub paused: bool,
     /// How long after its last check a followed creator is checked again
@@ -137,6 +146,9 @@ pub struct Settings {
     pub post_videos: bool,
     /// Per-file attachment limit for drag-and-drop, in MiB. Zero is unlimited.
     pub drag_file_limit_mb: u32,
+    /// Least seconds between Gofile API requests; each wait adds up to
+    /// three random seconds.
+    pub gofile_spacing_secs: u32,
     /// The status panel in the sidebar: network speed, background jobs,
     /// downloads, database holds.
     pub status_panel: bool,
@@ -166,6 +178,8 @@ pub struct Settings {
     /// Delete an archive once it was extracted (its folder keeps the post
     /// counted as downloaded). Off by default.
     pub delete_archives_after_extract: bool,
+    /// Warm image and GIF thumbnails after extracting, instead of on first browse.
+    pub warm_extracted_thumbnails: bool,
     /// Download files the post links to on MEGA, Google Drive, catbox,
     /// pixeldrain and Dropbox.
     pub download_external_links: bool,
@@ -200,7 +214,7 @@ pub struct Settings {
 
 /// The network proxy for all of the app's connections (site APIs,
 /// downloads, file hosts, thumbnails, playback of remote media, updates).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProxySettings {
     /// "system": the computer's proxy settings (Windows/macOS) or the
@@ -215,9 +229,19 @@ pub struct ProxySettings {
     /// Optional login for the proxy.
     pub username: String,
     pub password: String,
+    /// Non-secret reference to a password stored in the OS vault.
+    pub password_saved: bool,
+    /// Only set by an explicit removal in the Settings form.
+    pub clear_password: bool,
     /// Hosts that connect directly, comma separated (`localhost`,
     /// `.example.com`, `192.168.0.0/16`).
     pub bypass: String,
+}
+
+impl std::fmt::Debug for ProxySettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxySettings").field("mode", &self.mode).finish_non_exhaustive()
+    }
 }
 
 impl Default for ProxySettings {
@@ -229,6 +253,8 @@ impl Default for ProxySettings {
             port: 8080,
             username: String::new(),
             password: String::new(),
+            password_saved: false,
+            clear_password: false,
             bypass: "localhost, 127.0.0.1, ::1".into(),
         }
     }
@@ -286,9 +312,12 @@ impl Default for Settings {
             write_metadata: true,
             report_broken: false,
             shortcuts: Default::default(),
+            viewer_reverse_wheel_nav: false,
+            viewer_reverse_wheel_zoom: false,
             boorus: Default::default(),
             date_format: "system".into(),
             remember_last_page: false,
+            keep_background_animations: false,
             max_concurrent_downloads: 3,
             paused: false,
             check_interval_hours: 24,
@@ -311,6 +340,7 @@ impl Default for Settings {
             card_videos_max: 0,
             post_videos: true,
             drag_file_limit_mb: 0,
+            gofile_spacing_secs: 5,
             status_panel: true,
             status_bits: false,
             status_system: true,
@@ -324,6 +354,7 @@ impl Default for Settings {
             site_limits: HashMap::new(),
             write_link_files: true,
             delete_archives_after_extract: false,
+            warm_extracted_thumbnails: false,
             download_external_links: true,
             skip_lower_resolutions: true,
             small_thumb_over_mb: 5.0,
@@ -432,16 +463,154 @@ impl Settings {
         s.max_concurrent_downloads = s.max_concurrent_downloads.clamp(1, 16);
         s.check_interval_hours = s.check_interval_hours.clamp(1, 24 * 365);
         s.favorites_refresh_hours = s.favorites_refresh_hours.clamp(1, 168);
+        s.hydrus.fill_legacy_client_ids();
         s.hydrus.normalize();
+        s.hydrus.load_access_keys(db);
         s.update_backups_keep = s.update_backups_keep.clamp(1, 50);
         if s.update_channel != "stable" && s.update_channel != "testing" {
             s.update_channel = "stable".into();
         }
+        s.load_booru_keys(db);
+        s.proxy.restore_password(db);
         Ok(s)
     }
 
+    pub(crate) fn without_hydrus_secrets(mut self) -> Self {
+        for client in &mut self.hydrus.clients {
+            client.has_access_key = !client.access_key.is_empty();
+            client.access_key.clear();
+            client.clear_access_key = false;
+        }
+        self
+    }
+
+    pub(crate) fn keep_legacy_hydrus_keys(&mut self, db: &Db) -> Result<()> {
+        let mut legacy = db.get_setting(KEY)?.as_deref().map(recover_settings).unwrap_or_default().hydrus;
+        legacy.fill_legacy_client_ids();
+        for client in &mut self.hydrus.clients {
+            client.access_key = legacy.clients.iter_mut()
+                .find(|c| c.id == client.id && crate::hydrus::normalize_url(&c.url) == client.url)
+                .map(|c| std::mem::take(&mut c.access_key)).unwrap_or_default();
+            client.has_access_key = false;
+            client.clear_access_key = false;
+        }
+        // Older binaries must not send a retained old key to a changed endpoint.
+        // Keep detached legacy records for phase two, never read them at runtime.
+        let detached: Vec<_> = legacy.clients.into_iter().filter(|c| !c.access_key.is_empty()).collect();
+        if !detached.is_empty() {
+            let key = "credential_vault.hydrus_legacy";
+            let mut retained: Vec<serde_json::Value> = db.get_setting(key)?
+                .as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
+            for c in detached {
+                let record = serde_json::json!({"id": c.id, "url": c.url, "accessKey": c.access_key});
+                if !retained.contains(&record) { retained.push(record); }
+            }
+            db.set_setting(key, &serde_json::to_string(&retained)?)?;
+        }
+        Ok(())
+    }
+
+    fn load_booru_keys(&mut self, db: &Db) {
+        for (board, account) in &mut self.boorus.sites {
+            let legacy = (!account.api_key.is_empty())
+                .then(|| serde_json::to_string(&(&account.user, &account.api_key)).ok())
+                .flatten();
+            account.api_key = match crate::credential_vault::get(db, BOORU_KEY_SCOPE, board, legacy.as_deref()) {
+                Ok(saved) => saved
+                    .and_then(|entry| serde_json::from_str::<(String, String)>(&entry).ok())
+                    .filter(|(user, _)| user == &account.user)
+                    .map(|(_, key)| key)
+                    .unwrap_or_default(),
+                Err(_) => {
+                    log::warn!("A Booru key could not be read from the system credential vault");
+                    String::new()
+                }
+            };
+        }
+    }
+
+    pub(crate) fn without_booru_secrets(mut self) -> Self {
+        for account in self.boorus.sites.values_mut() {
+            if !account.api_key.is_empty() {
+                account.api_key = BOORU_KEY_SAVED.into();
+            }
+        }
+        self
+    }
+
+    pub(crate) fn apply_booru_key_changes(&mut self, db: &Db, old: &Settings) -> Result<()> {
+        // Resolve UI placeholders before any writes. A new username must not
+        // inherit a key belonging to the preceding account on this board.
+        for (board, account) in &mut self.boorus.sites {
+            if account.api_key == BOORU_KEY_SAVED {
+                let previous = old.boorus.sites.get(board)
+                    .filter(|a| !a.api_key.is_empty() && a.user == account.user)
+                    .ok_or_else(|| crate::error::Error::other("Enter the Booru key for the new username, or remove the saved key."))?;
+                account.api_key.clone_from(&previous.api_key);
+            }
+        }
+        for (board, account) in &self.boorus.sites {
+            let previous = old.boorus.sites.get(board);
+            let changed = previous.and_then(|a| (!a.api_key.is_empty()).then_some((&a.user, &a.api_key)))
+                != (!account.api_key.is_empty()).then_some((&account.user, &account.api_key));
+            if changed {
+                let entry = (!account.api_key.is_empty())
+                    .then(|| serde_json::to_string(&(&account.user, &account.api_key))).transpose()?;
+                crate::credential_vault::set(db, BOORU_KEY_SCOPE, board, entry.as_deref())?;
+            }
+        }
+        for (board, account) in &old.boorus.sites {
+            if !account.api_key.is_empty() && !self.boorus.sites.contains_key(board) {
+                crate::credential_vault::set(db, BOORU_KEY_SCOPE, board, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn keep_legacy_booru_keys(&mut self, db: &Db) -> Result<()> {
+        // Phase one keeps only the legacy plaintext already in SQLite, so
+        // a successful vault migration can be verified before cleanup.
+        use sha2::{Digest, Sha256};
+
+        for account in self.boorus.sites.values_mut() {
+            account.api_key.clear();
+        }
+        let previous = db.get_setting(KEY)?.and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
+        let Some(sites) = previous.as_ref()
+            .and_then(|app| app.get("boorus")?.get("sites")?.as_object()) else { return Ok(()) };
+        for (board, previous) in sites {
+            let Some(key) = previous.get("apiKey").and_then(|key| key.as_str()).filter(|key| !key.is_empty()) else { continue };
+            let user = previous.get("user").and_then(|user| user.as_str()).unwrap_or_default();
+            if let Some(account) = self.boorus.sites.get_mut(board).filter(|account| account.user == user) {
+                account.api_key = key.to_string();
+            } else {
+                // Keep the old credential for the later cleanup, but never
+                // leave it under a new username in a rollback build's config.
+                // This detached copy is excluded from backups and never read for auth.
+                let identity = hex::encode(Sha256::digest(serde_json::to_vec(&(board, user))?));
+                let name = format!("credential_vault.booru_legacy.{identity}");
+                db.set_setting(&name, &serde_json::to_string(&(board, user, key))?)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn without_proxy_secrets(mut self) -> Self {
+        self.proxy.password.clear();
+        if self.proxy.host.contains('@') {
+            self.proxy.host.clear();
+        }
+        self.proxy.clear_password = false;
+        self
+    }
+
     pub fn save(&self, db: &Db) -> Result<()> {
-        db.set_setting(KEY, &serde_json::to_string(self)?)
+        let _write = LEGACY_SETTINGS_WRITE.lock().unwrap();
+        crate::proxy::preserve_legacy_password(db, KEY)?;
+        let mut stored = self.clone().without_proxy_secrets();
+        stored.keep_legacy_hydrus_keys(db)?;
+        stored.keep_legacy_booru_keys(db)?;
+        db.set_setting(KEY, &serde_json::to_string(&stored)?)
     }
 }
 
@@ -451,17 +620,52 @@ mod tests {
     use crate::sites::SiteId;
 
     #[test]
-    fn invalid_field_keeps_other_settings_and_preserves_raw_copy() {
-        let mut path = std::env::temp_dir();
-        path.push(format!(
-            "stashddl-settings-recovery-{}-{}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
+    fn booru_settings_keep_only_old_sqlite_values_and_hide_runtime_keys() {
+        use sha2::Digest;
+
+        const LEGACY: &str = "fixture_old_booru_key";
+        const NEW: &str = "fixture_new_booru_key";
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("booru-credentials.db")).unwrap();
+        db.set_setting(KEY, &serde_json::json!({
+            "boorus": {"sites": {"danbooru": {"enabled": true, "user": "old-user", "apiKey": LEGACY}}}
+        }).to_string()).unwrap();
+        let mut settings = Settings::default();
+        settings.boorus.sites.insert("danbooru".into(), crate::boorus::BooruAccount {
+            user: "old-user".into(), api_key: NEW.into(), enabled: true, ..Default::default()
+        });
+        settings.boorus.sites.insert("e621".into(), crate::boorus::BooruAccount {
+            user: "new-user".into(), api_key: NEW.into(), enabled: true, ..Default::default()
+        });
+        settings.save(&db).unwrap();
+        let stored = db.get_setting(KEY).unwrap().unwrap();
+        let persisted: Settings = serde_json::from_str(&stored).unwrap();
+        assert!(!stored.contains(NEW));
+        assert_eq!(persisted.boorus.sites["danbooru"].api_key, LEGACY);
+        assert!(persisted.boorus.sites["e621"].api_key.is_empty());
+        let masked = settings.clone().without_booru_secrets();
+        assert_eq!(masked.boorus.sites["danbooru"].api_key, BOORU_KEY_SAVED);
+        let mut mismatched = masked;
+        mismatched.boorus.sites.get_mut("danbooru").unwrap().user = "another-user".into();
+        assert!(mismatched.apply_booru_key_changes(&db, &settings).is_err());
+
+        let mut edited = settings;
+        edited.boorus.sites.get_mut("danbooru").unwrap().user = "another-user".into();
+        edited.save(&db).unwrap();
+        let stored = db.get_setting(KEY).unwrap().unwrap();
+        assert!(!stored.contains(LEGACY) && !stored.contains(NEW));
+        let identity = hex::encode(sha2::Sha256::digest(
+            serde_json::to_vec(&("danbooru", "old-user")).unwrap()
         ));
-        let db = Db::open(&path).unwrap();
+        let detached = db.get_setting(&format!("credential_vault.booru_legacy.{identity}")).unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<(String, String, String)>(&detached).unwrap(),
+            ("danbooru".into(), "old-user".into(), LEGACY.into()));
+    }
+
+    #[test]
+    fn invalid_field_keeps_other_settings_and_preserves_raw_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("settings.db")).unwrap();
         let original = r#"{"downloadRoot":"/my-library","postTemplate":"{title}/{date}",
             "maxConcurrentDownloads":"from-a-newer-build","updateChannel":"future",
             "proxy":{"mode":"none","host":"saved-proxy","port":"invalid"}}"#;
@@ -487,9 +691,73 @@ mod tests {
             db.get_setting(RECOVERY_KEY).unwrap().as_deref(),
             Some(original)
         );
+    }
 
+    #[test]
+    fn hydrus_settings_keep_only_the_previous_sqlite_keys_during_phase_one() {
+        const OLD: &str = "dummy_legacy_hydrus_key";
+        const REPLACEMENT: &str = "dummy_replacement_hydrus_key";
+        const NEW: &str = "dummy_new_hydrus_key";
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("settings.db")).unwrap();
+        let json = serde_json::json!({"hydrus": {"clients": [{"accessKey": OLD}]}});
+        db.set_setting(KEY, &json.to_string()).unwrap();
+        let mut s = recover_settings(&json.to_string());
+        s.hydrus.fill_legacy_client_ids();
+        s.hydrus.clients[0].access_key = REPLACEMENT.into();
+        s.hydrus.clients.push(crate::hydrus::HydrusClient {
+            id: "new".into(), access_key: NEW.into(), ..Default::default()
+        });
+
+        s.save(&db).unwrap();
+        let saved = db.get_setting(KEY).unwrap().unwrap();
+        let legacy: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(legacy.hydrus.clients[0].id, "legacy-hydrus-0");
+        assert_eq!(legacy.hydrus.clients[0].access_key, OLD);
+        assert!(legacy.hydrus.clients[1].access_key.is_empty());
+        assert!(!saved.contains(REPLACEMENT));
+        assert!(!saved.contains(NEW));
+
+        let public = s.without_hydrus_secrets();
+        assert!(public.hydrus.clients.iter().all(|c| c.has_access_key && c.access_key.is_empty()));
+        let encoded = serde_json::to_string(&public).unwrap();
+        assert!(!encoded.contains(REPLACEMENT));
+        assert!(!encoded.contains(NEW));
+    }
+
+    #[test]
+    fn hydrus_key_migrates_replaces_and_clears_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.db");
+        let legacy = serde_json::json!({"hydrus": {"clients": [{"id": "fixed-dev", "accessKey": "test_old_key"}]}}).to_string();
+        let db = Db::open(&file).unwrap();
+        db.set_setting(KEY, &legacy).unwrap();
+        let current = Settings::load(&db, "/fallback").unwrap();
+        assert_eq!(current.hydrus.clients[0].access_key, "test_old_key");
+        assert_eq!(db.get_setting(KEY).unwrap().as_deref(), Some(legacy.as_str()));
+
+        let mut editing = current.clone().without_hydrus_secrets();
+        editing.hydrus.clients[0].access_key = "test_new_key".into();
+        editing.hydrus.apply_access_key_edits(&db, &current.hydrus).unwrap();
+        editing.save(&db).unwrap();
         drop(db);
-        std::fs::remove_file(path).unwrap();
+
+        let db = Db::open(&file).unwrap();
+        let current = Settings::load(&db, "/fallback").unwrap();
+        assert_eq!(current.hydrus.clients[0].access_key, "test_new_key");
+        let mut editing = current.clone().without_hydrus_secrets();
+        editing.hydrus.apply_access_key_edits(&db, &current.hydrus).unwrap();
+        assert_eq!(editing.hydrus.clients[0].access_key, "test_new_key");
+        editing.hydrus.clients[0].clear_access_key = true;
+        editing.hydrus.apply_access_key_edits(&db, &current.hydrus).unwrap();
+        editing.save(&db).unwrap();
+        drop(db);
+
+        let db = Db::open(&file).unwrap();
+        let current = Settings::load(&db, "/fallback").unwrap();
+        assert!(current.hydrus.clients[0].access_key.is_empty());
+        let stored: Settings = serde_json::from_str(&db.get_setting(KEY).unwrap().unwrap()).unwrap();
+        assert_eq!(stored.hydrus.clients[0].access_key, "test_old_key");
     }
 
     #[test]

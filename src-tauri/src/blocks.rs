@@ -58,6 +58,34 @@ pub struct Blocks {
 }
 
 impl Core {
+    /// Resolve the selected URL on its cached owning mirror, not the page's frame.
+    pub fn block_viewer_attachment(&self, site: SiteId, service: &str, creator_id: &str,
+        post_id: &str, url: &str, merged: bool) -> Result<()> {
+        let copies = if merged { self.creator_copies(site, service, creator_id) } else { vec![(site, creator_id.into())] };
+        for (source, cid) in copies {
+            let file = {
+                let conn = self.db.conn()?;
+                let Some(post) = Self::cached_post_on(&conn, source, service, &cid, post_id)? else { continue; };
+                self.with_cached_extras(&conn, post).files.into_iter().find(|f| f.url == url)
+            };
+            let Some(file) = file else { continue; };
+            // Prevent the queue claiming this source while recording the block.
+            let _dispatch = self.paused_download_sources.lock();
+            let busy: bool = self.db.conn()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM downloads WHERE status='active'
+                     AND ((site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4 AND url=?5)
+                         OR (?6 IS NOT NULL AND sha256=?6 COLLATE NOCASE)))
+                     OR EXISTS(SELECT 1 FROM library_files WHERE site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4 AND url=?5 AND missing_at IS NULL)",
+                params![source.as_str(), service, cid, post_id, url, file.sha256], |r| r.get(0),
+            )?;
+            if busy {
+                return Err(crate::error::Error::other("This attachment is downloading or already saved. Pause it or reopen the viewer first."));
+            }
+            return self.block_file(source, service, &cid, post_id, url, &file.name, file.sha256);
+        }
+        Err(crate::error::Error::NotFound)
+    }
+
     /// Never download this file: by its hash anywhere, and by its URL in
     /// this post. Queued downloads of it are dropped.
     #[allow(clippy::too_many_arguments)]

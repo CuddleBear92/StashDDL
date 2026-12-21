@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { extractedThumbSrc, thumbSrc } from "../lib/media";
+import { extractedThumbSrc, localOnlyThumbSrc, thumbSrc } from "../lib/media";
 
 interface Props {
   src: string;
@@ -9,6 +9,7 @@ interface Props {
   onRatio?: (ratio: number) => void;
   onError?: () => void;
   libraryId?: number;
+  localOnly?: boolean;
   extracted?: { archiveId: number; relPath: string };
 }
 
@@ -21,12 +22,12 @@ export function VideoStill(props: Props) {
   return <SavedVideoStill key={`${props.libraryId ?? "archive"}:${props.src}`} {...props} />;
 }
 
-function SavedVideoStill({ libraryId, extracted, ...props }: Props) {
+function SavedVideoStill({ libraryId, extracted, localOnly, ...props }: Props) {
   const qc = useQueryClient();
   const queryKey = extracted ? ["extractedVideoStill", extracted.archiveId, extracted.relPath] : ["libraryVideoStill", libraryId];
   const command = extracted ? "extracted_video_still" : "library_video_still";
   const args = extracted ? { id: extracted.archiveId, rel: extracted.relPath } : { id: libraryId };
-  const thumbnail = extracted ? extractedThumbSrc(extracted.archiveId, extracted.relPath) : thumbSrc(libraryId!);
+  const thumbnail = extracted ? extractedThumbSrc(extracted.archiveId, extracted.relPath) : localOnly ? localOnlyThumbSrc(libraryId!) : thumbSrc(libraryId!);
   const still = useQuery({
     queryKey,
     queryFn: () => invoke<SavedStill | null>(command, args),

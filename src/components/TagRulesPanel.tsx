@@ -1,19 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useDebounced } from "../lib/useDebounced";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type SiteId, type TagLine } from "../lib/api";
 import { formatDate } from "../lib/media";
 import { SITE_LABELS } from "../lib/site";
 import { notify } from "./Toasts";
 import { PostOverlay, type OverlayPost } from "./PostOverlay";
-
-function useDebounced<T>(value: T, ms: number): T {
-  const [v, setV] = useState(value);
-  useEffect(() => {
-    const t = window.setTimeout(() => setV(value), ms);
-    return () => window.clearTimeout(t);
-  }, [value, ms]);
-  return v;
-}
 
 const usable = (lines: TagLine[]) => lines.filter((l) => l.text.trim());
 const PLACES = [

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, COOKIE, RETRY_AFTER, SET_COOKIE};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, COOKIE, RETRY_AFTER, SET_COOKIE};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde_json::Value;
 
@@ -42,6 +42,8 @@ pub struct Http {
     cookies: RwLock<HashMap<SiteId, String>>,
     /// Logged-in sessions on file hosts (e.g. MEGA's session ID), by host key.
     host_sessions: RwLock<HashMap<String, String>>,
+    github_auth: RwLock<Option<HeaderValue>>,
+    github_auth_change: parking_lot::Mutex<()>,
     bases: RwLock<HashMap<SiteId, String>>,
     gates: HashMap<SiteId, tokio::sync::Mutex<Instant>>,
     /// Minimum pause between API requests, per site (ms).
@@ -128,6 +130,23 @@ impl Clients {
     }
 }
 
+fn github_credential() -> keyring::Result<keyring::Entry> {
+    keyring::Entry::new("The Argonaut", "GitHub API token")
+}
+
+fn github_auth_header(token: &str) -> Result<HeaderValue> {
+    let token = token.trim();
+    if token.is_empty() || token.len() > 512
+        || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(Error::other("Enter a GitHub personal access token"));
+    }
+    let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| Error::other("Enter a GitHub personal access token"))?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
 impl Http {
     pub(crate) fn network_prefs(&self) -> NetworkPrefs {
         *self.network_prefs.lock()
@@ -170,6 +189,68 @@ impl Http {
     /// The client for API requests and pages.
     pub fn client(&self) -> reqwest::Client {
         self.clients.read().client.clone()
+    }
+
+    pub(crate) fn has_github_token(&self) -> bool {
+        self.github_auth.read().is_some()
+    }
+
+    pub(crate) fn restore_github_token(&self) {
+        if let Ok(entry) = github_credential() {
+            self.restore_github_token_from(&entry);
+        }
+    }
+
+    fn restore_github_token_from(&self, entry: &keyring::Entry) {
+        match entry.get_password() {
+            Ok(token) => {
+                if let Ok(header) = github_auth_header(&token) {
+                    *self.github_auth.write() = Some(header);
+                }
+            }
+            Err(keyring::Error::NoEntry) => {}
+            Err(_) => log::debug!("GitHub token credential store is unavailable"),
+        }
+    }
+
+    pub(crate) fn set_github_token(&self, token: Option<&str>) -> Result<bool> {
+        let entry = github_credential()
+            .map_err(|_| Error::other("The system credential store is unavailable."))?;
+        self.save_github_token(&entry, token)
+    }
+
+    fn save_github_token(&self, entry: &keyring::Entry, token: Option<&str>) -> Result<bool> {
+        let header = token.map(github_auth_header).transpose()?;
+        // Publish the new header only after storage succeeds. Serialize replacements and clears.
+        let _change = self.github_auth_change.lock();
+        match token {
+            Some(token) => entry.set_password(token.trim()),
+            None => match entry.delete_credential() {
+                Err(keyring::Error::NoEntry) => Ok(()),
+                result => result,
+            },
+        }
+        .map_err(|_| Error::other("Couldn’t update the GitHub token in the system credential store. Check that it’s unlocked."))?;
+        let active = header.is_some();
+        *self.github_auth.write() = header;
+        Ok(active)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_github_fixture_token(&self, token: Option<&str>) -> Result<()> {
+        *self.github_auth.write() = token.map(github_auth_header).transpose()?;
+        Ok(())
+    }
+
+    /// Apply credentials only to GitHub REST metadata, never downloads or other hosts.
+    pub(crate) fn github_metadata(&self, url: &str) -> RequestBuilder {
+        let mut req = self.client().get(url).header(ACCEPT, "application/vnd.github+json");
+        if url.starts_with("https://api.github.com/repos/") {
+            if let Some(auth) = self.github_auth.read().clone() {
+                req = req.header(AUTHORIZATION, auth);
+            }
+        }
+        req
     }
 
     /// The client for file downloads (no content decoding).
@@ -223,6 +304,11 @@ impl Http {
             db,
             cookies: RwLock::new(HashMap::new()),
             host_sessions: RwLock::new(HashMap::new()),
+            github_auth: RwLock::new(
+                std::env::var("ARGONAUT_GITHUB_TOKEN").ok()
+                    .and_then(|token| github_auth_header(&token).ok()),
+            ),
+            github_auth_change: Default::default(),
             bases: RwLock::new(HashMap::new()),
             gates,
             min_interval_ms: SiteId::ALL
@@ -251,6 +337,7 @@ impl Http {
         for site in SiteId::ALL {
             self.min_interval_ms[&site].store(s.limits(site).api_gap_ms, Ordering::Relaxed);
         }
+        crate::external::set_gofile_spacing(s.gofile_spacing_secs);
         let mut bases = self.bases.write();
         bases.clear();
         for site in SiteId::ALL {
@@ -406,14 +493,33 @@ impl Http {
         url: &str,
         body: Option<&Value>,
     ) -> Result<ApiResponse<'_>> {
+        self.api_with_cookie(site, method, url, body, None).await
+    }
+
+    /// Check a candidate login without replacing the cookie used by other requests.
+    pub(crate) async fn api_with_cookie(
+        &self,
+        site: SiteId,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+        candidate: Option<&str>,
+    ) -> Result<ApiResponse<'_>> {
+        let candidate = candidate.map(|cookie| {
+            let mut header = HeaderValue::from_str(cookie).map_err(|_| Error::other("The new session cookie is invalid."))?;
+            header.set_sensitive(true);
+            Ok::<_, Error>(header)
+        }).transpose()?;
         let mut lease = self.network.enter()?;
         let mut attempt = 0;
         loop {
             lease.run(self.gate(site)).await?;
+            let mut headers = self.api_headers(site);
+            if let Some(cookie) = &candidate { headers.insert(COOKIE, cookie.clone()); }
             let mut req: RequestBuilder = self
                 .client()
                 .request(method.clone(), url)
-                .headers(self.api_headers(site));
+                .headers(headers);
             if let Some(b) = body {
                 req = req.json(b);
             }
@@ -439,6 +545,9 @@ impl Http {
                     );
                     drop(r);
                     lease.run(tokio::time::sleep(wait.min(Duration::from_secs(60)))).await?;
+                }
+                Ok(r) if candidate.is_some() && r.status() == StatusCode::UNAUTHORIZED => {
+                    return Err(Error::Unauthorized(site.label().to_string()));
                 }
                 Ok(r) => return Err(lease.run(api_error(site, r)).await?),
                 Err(e) if (e.is_connect() || e.is_timeout()) && attempt < MAX_RETRIES => {
@@ -527,12 +636,13 @@ impl Http {
     pub async fn post_for_cookies(&self, site: SiteId, url: &str, body: &Value) -> Result<String> {
         let mut lease = self.network.enter()?;
         lease.run(self.gate(site)).await?;
-        let req = self
-            .client()
-            .post(url)
-            .headers(self.api_headers(site))
-            .json(body);
+        let mut headers = self.api_headers(site);
+        headers.remove(COOKIE);
+        let req = self.client().post(url).headers(headers).json(body);
         let r = lease.run(req.send()).await??;
+        if r.status() == StatusCode::UNAUTHORIZED {
+            return Err(Error::Unauthorized(site.label().to_string()));
+        }
         if !r.status().is_success() {
             return Err(lease.run(api_error(site, r)).await?);
         }
@@ -615,6 +725,47 @@ mod network_tests {
     }
 
     #[tokio::test]
+    async fn a_failed_candidate_cookie_never_replaces_the_working_mirror_session() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let tmp = tempfile::tempdir().unwrap();
+        let http = Http::new(Db::open(&tmp.path().join("test.db")).unwrap()).unwrap();
+        let site = SiteId::Cumst;
+        http.min_interval_ms[&site].store(0, Ordering::Relaxed);
+        http.set_cookies(site, Some("session=fixture-current".into()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/validate", listener.local_addr().unwrap());
+        let server = async {
+            for (cookie, reply) in [
+                ("session=fixture-candidate", "401 Unauthorized"),
+                ("session=fixture-current", "200 OK"),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = String::new();
+                let mut reader = BufReader::new(&mut stream);
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" { break; }
+                    request.push_str(&line);
+                }
+                let cookies: Vec<_> = request.lines().filter_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("cookie").then_some(value.trim())
+                }).collect();
+                assert_eq!(cookies, [cookie]);
+                stream.write_all(format!("HTTP/1.1 {reply}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            }
+        };
+        let client = async {
+            assert!(matches!(http.api_with_cookie(site, Method::GET, &url, None, Some("session=fixture-candidate")).await, Err(Error::Unauthorized(_))));
+            assert!(http.api(site, Method::GET, &url, None).await.is_ok());
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(server, client);
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn pause_cancels_body_blocks_new_requests_and_survives_restart() {
         let path = std::env::temp_dir().join(format!("stashddl-network-pause-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -656,5 +807,45 @@ mod network_tests {
         drop(http);
         drop(db);
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod github_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn github_token_round_trips_through_vault_and_only_attaches_to_api_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        let http = Http::new(db.clone()).unwrap();
+        let entry = keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        http.save_github_token(&entry, None).unwrap();
+        let metadata = "https://api.github.com/repos/The-Nautilus-Society/Argonaut/releases";
+        assert!(http.github_metadata(metadata).build().unwrap().headers().get(AUTHORIZATION).is_none());
+
+        http.save_github_token(&entry, Some(" github_pat_TEST_123 ")).unwrap();
+        assert_eq!(entry.get_password().unwrap(), "github_pat_TEST_123");
+        let restarted = Http::new(db).unwrap();
+        restarted.restore_github_token_from(&entry);
+        let req = restarted.github_metadata(metadata).build().unwrap();
+        let auth = req.headers().get(AUTHORIZATION).unwrap();
+        assert_eq!(auth, "Bearer github_pat_TEST_123");
+        assert!(auth.is_sensitive());
+        for url in [
+            "https://api.github.com.example.com/repos/other/project",
+            "http://api.github.com/repos/The-Nautilus-Society/Argonaut/releases",
+            "https://github.com/The-Nautilus-Society/Argonaut/releases/download/testing/latest.json",
+            "https://api.github.com/user",
+        ] {
+            assert!(http.github_metadata(url).build().unwrap().headers().get(AUTHORIZATION).is_none());
+        }
+        assert!(http.client().get(metadata).build().unwrap().headers().get(AUTHORIZATION).is_none());
+        assert!(restarted.save_github_token(&entry, Some("invalid\nvalue")).is_err());
+        assert_eq!(entry.get_password().unwrap(), "github_pat_TEST_123");
+        assert!(restarted.has_github_token());
+        restarted.save_github_token(&entry, None).unwrap();
+        assert!(!restarted.has_github_token());
+        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
     }
 }

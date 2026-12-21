@@ -1,0 +1,2 @@
+.browse-file-card button.post-cover { width: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
+.browse-file-card .post-meta { display: grid; gap: 3px; min-width: 0; }

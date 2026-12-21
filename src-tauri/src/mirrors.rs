@@ -135,8 +135,18 @@ pub fn record(conn: &r2d2_sqlite::rusqlite::Connection, p: &Post) -> Result<()> 
             .count()
             > 1;
         for key in keys(f.sha256.as_deref(), &f.name) {
-            if twice && key.starts_with("name:") {
-                continue;
+            if key.starts_with("name:") {
+                if p.is_preview_attachment(f) {
+                    // A legacy name-only entry may have been stored before this
+                    // source exposed its preview flag. Exact hashes still qualify.
+                    conn.execute(
+                        "DELETE FROM file_mirrors WHERE file_key = ?1 AND site = ?2
+                           AND service = ?3 AND creator_id = ?4 AND post_id = ?5",
+                        params![key, p.site.as_str(), p.service, p.creator_id, p.id],
+                    )?;
+                    continue;
+                }
+                if twice { continue; }
             }
             st.execute(params![
                 key,

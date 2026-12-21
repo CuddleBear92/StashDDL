@@ -3,6 +3,8 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { Link, useLocation, useNavigationType } from "react-router-dom";
 import { api, type BooruKey, type BooruGapQueueRange } from "../lib/api";
 import { booruGapKey } from "../lib/booruGaps";
+import { save } from "@tauri-apps/plugin-dialog";
+import { copyText } from "../lib/clipboard";
 
 const MAX_QUEUE_IDS = 10_000;
 const MAX_QUEUE_RANGES = 25;
@@ -40,6 +42,20 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
   const id = useId();
   const [open, setOpen] = useState(false);
   const [site, setSite] = useState("");
+  const [exportFormat, setExportFormat] = useState<"ids" | "urls">("ids");
+  const gapExport = useMutation({
+    mutationFn: async ({ booru, count, urls, toFile }: { booru: string; count: string; urls: boolean; toFile: boolean }) => {
+      const path = toFile ? await save({
+        defaultPath: `${booru}-cache-gaps.txt`, filters: [{ name: "Text", extensions: ["txt"] }],
+      }) : null;
+      if (toFile && !path) return undefined;
+      const text = await api.exportBooruGaps(booru, urls, count, path);
+      if (text != null) {
+        await copyText(text).catch(() => { throw new Error("Could not copy the gap list. Try Save as .txt."); });
+      }
+      return toFile ? "Saved the gap list." : "Copied the gap list.";
+    },
+  });
   const status = useQuery({
     queryKey: ["booruFill"],
     queryFn: api.booruFillStatus,
@@ -95,6 +111,7 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
     }
   }, [gaps.data, open, selected, sites, status.data]);
 
+  const count = gaps.data?.pages[0]?.missingCount;
   const rows = gaps.data?.pages.flatMap((p) => p.ranges) ?? [];
   const eligible = rows.flatMap((r) => {
     const ids = numericRange(r.startId, r.endId);
@@ -160,6 +177,25 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
               <p className="small muted" role="status">No gaps found between cached IDs on {label(selected)}.</p>
             ) : (
               <>
+                {count != null && count !== "0" && (
+                  <div className="small">
+                    <p><b>Export gaps:</b> {BigInt(count).toLocaleString()} IDs on {label(selected)} across all pages.</p>
+                    <label>Format <select value={exportFormat} onChange={(e) => setExportFormat(e.target.value === "urls" ? "urls" : "ids")}>
+                      <option value="ids">Post IDs (JSON)</option>
+                      <option value="urls">Full post URLs</option>
+                    </select></label>{" "}
+                    <button type="button" className="btn small" disabled={gaps.isFetching || gapExport.isPending}
+                      onClick={() => gapExport.mutate({ booru: selected, count, urls: exportFormat === "urls", toFile: false })}>
+                      Copy to clipboard
+                    </button>{" "}
+                    <button type="button" className="btn small" disabled={gaps.isFetching || gapExport.isPending}
+                      onClick={() => gapExport.mutate({ booru: selected, count, urls: exportFormat === "urls", toFile: true })}>
+                      Save as .txt
+                    </button>
+                    {gapExport.variables?.booru === selected && gapExport.isError && <p className="err" role="alert">{String(gapExport.error)}</p>}
+                    {gapExport.variables?.booru === selected && gapExport.data && <p role="status">{gapExport.data}</p>}
+                  </div>
+                )}
                 {canQueue && (
                   <p className="small">
                     <button type="button" className="btn small" disabled={!batchSize || queuePending}
@@ -215,16 +251,16 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
                           <td>
                             {below || rangeSearchSites.has(selected) || (single && singleIdSearchSites.has(selected)) ? (
                               <Link className="btn small"
-                                aria-label={below ? `Search below post ${below} on ${label(selected)}` : `Search ${label(selected)} for ${range}`}
+                                aria-label={below ? `Find uncached posts below ${below} on ${label(selected)}` : `Find uncached ${range} on ${label(selected)}`}
                                 title={below ? "May include posts older than this gap." : undefined}
-                                to={`/boorus?${new URLSearchParams({ q: query, booru: selected })}`}
+                                to={`/boorus?${new URLSearchParams({ q: `cache:no ${query}`, booru: selected })}`}
                                 state={{ back: true }}
                                 onClick={(e) => {
                                   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return;
                                   gapSearchReturn = { key: locationKey, site: selected, scroll: dialog.current?.scrollTop ?? 0 };
                                 }}
                               >
-                                {below ? "Search below" : "Search"}
+                                {below ? "Find uncached below" : "Find uncached"}
                               </Link>
                             ) : <span className="muted">Range search unavailable</span>}
                           </td>

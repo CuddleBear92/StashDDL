@@ -162,10 +162,10 @@ async fn answer(sock: tokio::net::TcpStream) -> Option<String> {
     let path = parts.next().unwrap_or("");
     let ok = method == "GET" && http_route(path).is_some();
     let (status, body) = if ok {
-        ("200 OK", "<!doctype html><meta charset=utf-8><title>StashDDL</title>\
-             <p style=\"font:16px system-ui;margin:2em\">Opened in StashDDL. You can close this tab.</p>")
+        ("200 OK", "<!doctype html><meta charset=utf-8><title>The Argonaut</title>\
+             <p style=\"font:16px system-ui;margin:2em\">Opened in The Argonaut. You can close this tab.</p>")
     } else {
-        ("404 Not Found", "Not a StashDDL link.")
+        ("404 Not Found", "This link does not open in The Argonaut.")
     };
     let _ = w
         .write_all(

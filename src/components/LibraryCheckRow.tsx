@@ -8,7 +8,7 @@ import { UsageBar } from "./UsageBar";
 /**
  * "Check files on disk": the library is the record of what's downloaded, so
  * the download folder isn't read to show it. This looks at every file once,
- * on request: notes files deleted or moved outside StashDDL (and ones that are
+ * on request: notes files deleted or moved outside The Argonaut (and ones that are
  * back) and fills in sizes, dimensions and durations.
  */
 export function LibraryCheckRow() {
@@ -62,9 +62,9 @@ export function LibraryCheckRow() {
         </div>
       ) : (
         <span className="muted small">
-          What's downloaded is kept in StashDDL's database, so posts and creator pages don't read the download folder (slow on a
-          NAS). Run this after deleting or moving files outside StashDDL, or to fill in sizes, dimensions and durations of older
-          downloads (also in their post.json). It also takes in files already in the folder that StashDDL doesn't know about
+          What's downloaded is kept in The Argonaut's database, so posts and creator pages don't read the download folder (slow on a
+          NAS). Run this after deleting or moving files outside The Argonaut, or to fill in sizes, dimensions and durations of older
+          downloads (also in their post.json). It also takes in files already in the folder that The Argonaut doesn't know about
           (from earlier versions, another folder pattern or another site's copy of the post), so they count as downloaded.
         </span>
       )}

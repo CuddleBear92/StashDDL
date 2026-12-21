@@ -306,7 +306,7 @@ pub struct OptimizedCopy {
 
 /// The output is a standalone SQLite file. Never replace the live DB or
 /// any existing output (including through an alias or symlink).
-pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Result<OptimizedCopy> {
+pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool, passwords: crate::backup::SavedPasswords) -> Result<OptimizedCopy> {
     use std::fs::File;
 
     if !path.is_absolute() || path.exists() {
@@ -339,6 +339,7 @@ pub(crate) fn export_copy(db: &crate::db::Db, path: &Path, expand: bool) -> Resu
     let (urls, mirror_values) = {
         let mut conn = Connection::open(&temp)?;
         conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA foreign_keys=ON")?;
+        passwords.apply(&conn)?;
         install(&conn)?;
         job.detail(if expand {
             "Restoring full URLs"
@@ -544,8 +545,8 @@ mod tests {
             .execute("UPDATE booru_posts SET tags=?1", [tags])
             .unwrap();
         let exact = urls(&db.conn().unwrap(), "booru_posts");
-        assert_eq!(export_copy(&db, &packed, false).unwrap().urls, 3);
-        assert!(export_copy(&db, &packed, false).is_err());
+        assert_eq!(export_copy(&db, &packed, false, crate::backup::SavedPasswords::Keep).unwrap().urls, 3);
+        assert!(export_copy(&db, &packed, false, crate::backup::SavedPasswords::Keep).is_err());
         assert_eq!(urls(&db.conn().unwrap(), "booru_posts"), exact);
         let post_layout = |conn: &Connection| -> i64 {
             conn.query_row(
@@ -614,7 +615,7 @@ mod tests {
                 .unwrap();
             assert_eq!(urls(&conn, "booru_posts_read"), exact);
         }
-        assert_eq!(export_copy(&compact_db, &legacy, true).unwrap().urls, 1);
+        assert_eq!(export_copy(&compact_db, &legacy, true, crate::backup::SavedPasswords::Keep).unwrap().urls, 1);
         let legacy_conn = Connection::open(&legacy).unwrap();
         assert_eq!(
             legacy_conn

@@ -2,8 +2,8 @@
 //! not the files themselves.
 //!
 //! Pawchive says so (`has_full: false`, with a `preview_state` such as
-//! "pending" while it tries to get the full files). Kemono and cum.st don't,
-//! but their copy of the same post often has the very same preview files
+//! "pending" while it tries to get the full files); cum.st marks its
+//! attachments individually. Other copies can share the same preview files
 //! (same sha256), so such a copy is flagged too, and reported to its site
 //! when reporting broken posts is on. Flagged Pawchive posts are read again
 //! once a day, and the flag is lifted when the full files are there.
@@ -45,6 +45,7 @@ fn hashes_of(p: &Post) -> Vec<String> {
     let mut seen = HashSet::new();
     p.files
         .iter()
+        .filter(|f| crate::external::detect(&f.url).is_none())
         .filter_map(|f| f.sha256.as_ref().map(|h| h.to_ascii_lowercase()))
         .filter(|h| seen.insert(h.clone()))
         .collect()

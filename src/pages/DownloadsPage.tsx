@@ -16,6 +16,8 @@ import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { SourceIcon } from "../components/SourceIcon";
 import { notify } from "../components/Toasts";
 
+const EMPTY_HISTORY: number[] = [];
+
 const TABS: { id: DownloadStatus | undefined; label: string }[] = [
   { id: undefined, label: "All" },
   // Running downloads first, then what's waiting in the queue.
@@ -104,6 +106,8 @@ export function DownloadsPage() {
     .filter((p) => list.some((r) => r.id === p.id && r.status === "active"))
     .reduce((a, p) => a + p.speed, 0);
   const s = summary.data;
+  const activeCount = s && s.active + s.queued;
+  const allCount = s && s.active + s.queued + s.paused + s.failed + s.done;
   const net = useStatusSnapshot().data?.net;
   const bits = settings.data?.statusBits ?? false;
   // Everything finished in the current list can be played, with prev/next.
@@ -121,7 +125,7 @@ export function DownloadsPage() {
       <header className="page-head">
         <div className="dl-hero">
           <div className="dl-hero-top">
-            <SpeedGraph history={net?.history ?? []} className="dl-hero-graph" />
+            <SpeedGraph history={net?.history ?? EMPTY_HISTORY} className="dl-hero-graph" />
             <h1>Downloads</h1>
             <div className="dl-hero-stats">
               <div>
@@ -187,7 +191,7 @@ export function DownloadsPage() {
             </button>
             <button
               className="btn ghost danger"
-              disabled={!s || s.queued + s.active + s.paused + s.failed + s.done === 0}
+              disabled={!allCount}
               onClick={async () =>
                 await ask(
                   "Clear the whole download list?\n\nDownloads in progress or waiting are cancelled and their partial files deleted. " +
@@ -241,11 +245,14 @@ export function DownloadsPage() {
           </div>
         )}
         <div className="tabs">
-          {TABS.map((t) => (
-            <button key={t.label} className={tab === t.id ? "active" : ""} onClick={() => setTab(t.id)}>
-              {t.label}
-            </button>
-          ))}
+          {TABS.map(({ id, label }) => {
+            const count = id === undefined ? allCount : id === "active" ? activeCount : s?.[id];
+            return (
+              <button key={label} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>
+                {count === undefined ? label : `${label} (${count.toLocaleString()})`}
+              </button>
+            );
+          })}
         </div>
       </header>
       {list.length === 0 && <div className="empty">Nothing here.</div>}

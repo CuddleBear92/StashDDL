@@ -103,10 +103,23 @@ export function ShortcutsCard({ s, set }: { s: Settings; set: Set }) {
                 const b = bound[d.id];
                 const changed = b !== d.default;
                 const other = clash(d);
+                const direction = d.id === "viewer.wheelNav" ? "viewerReverseWheelNav"
+                  : d.id === "viewer.zoom" ? "viewerReverseWheelZoom" : undefined;
+                const reversed = direction != null && s[direction];
+                const label = !reversed ? d.label : direction === "viewerReverseWheelNav"
+                  ? "Next / previous file (wheel up / down)" : "Zoom pictures (wheel down / up)";
                 return (
                   <tr key={d.id}>
                     <td>
-                      {d.label}
+                      {label}
+                      {direction && (
+                        <label className="check small">
+                          <input type="checkbox" checked={!!reversed}
+                            aria-label={direction === "viewerReverseWheelNav" ? "Reverse wheel file navigation" : "Reverse wheel zoom"}
+                            onChange={(e) => set(direction, e.target.checked)} />
+                          Reverse wheel direction
+                        </label>
+                      )}
                       {d.hint && <div className="muted small">{d.hint}</div>}
                       {other && <div className="err small">Also: {other.label} ({other.group})</div>}
                     </td>
@@ -181,7 +194,7 @@ export function ShortcutsCard({ s, set }: { s: Settings; set: Set }) {
       {Object.keys(s.shortcuts ?? {}).length > 0 && (
         <div>
           <button className="btn small" onClick={() => set("shortcuts", {})}>
-            Reset all shortcuts
+            Reset all shortcut bindings
           </button>
         </div>
       )}

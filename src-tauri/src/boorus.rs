@@ -1688,7 +1688,9 @@ async fn sankaku_login(http: &crate::http::Http, b: Booru, user: &str, pass: &st
         .header(reqwest::header::ORIGIN, format!("https://{}", b.host()))
         .json(&serde_json::json!({ "login": user, "password": pass }))
         .timeout(Duration::from_secs(30));
-    let v: Value = http.send(req).await?.json().await?;
+    let r = http.send(req).await?;
+    crate::logins::check_temporary_response(b.host(), r.status().as_u16())?;
+    let v: Value = r.json().await?;
     match text(&v, "access_token") {
         Some(t) if v.get("success").and_then(Value::as_bool).unwrap_or(true) => Ok(t),
         _ => Err(Error::other(format!(
@@ -1736,6 +1738,7 @@ async fn shimmie_login(http: &crate::http::Http, b: Booru, user: &str, pass: &st
         .header(reqwest::header::USER_AGENT, user_agent(b, &BooruAccount::default()))
         .form(&[("user", user), ("pass", pass), ("gobu", "Log In")]);
     let r = http.send(req).await?;
+    crate::logins::check_temporary_response(b.host(), r.status().as_u16())?;
     let mut user_c = None;
     let mut session_c = None;
     for v in r.headers().get_all(reqwest::header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()) {
@@ -1789,6 +1792,10 @@ fn without_session_cookie(cookies: &str) -> String {
 async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str, query: &[(&str, String)]) -> Result<Value> {
     let _foreground = ForegroundRequest::start(b);
     turn(b).await;
+    send(http, b, get_request(http, b, acct, url, query)).await
+}
+
+fn get_request(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str, query: &[(&str, String)]) -> reqwest::RequestBuilder {
     let mut q: Vec<(&str, String)> = query.to_vec();
     let mut req = http.client().get(url);
     if acct.enabled && !acct.user.is_empty() && !acct.api_key.is_empty() {
@@ -1833,8 +1840,7 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
         );
         ua = window_ua;
     }
-    let req = req
-        .query(&q)
+    req.query(&q)
         .header(reqwest::header::USER_AGENT, ua)
         .header(
             reqwest::header::ACCEPT,
@@ -1848,8 +1854,7 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
                 "text/html"
             },
         )
-        .timeout(Duration::from_secs(30));
-    send(http, b, req).await
+        .timeout(Duration::from_secs(30))
 }
 
 /// rule34.xyz's API: a JSON body POSTed.
@@ -2389,6 +2394,12 @@ fn last_page(re: &regex::Regex, html: &str) -> Option<i64> {
 
 static XML_COUNT: Lazy<regex::Regex> = Lazy::new(|| regex::Regex::new(r#"<posts\b[^>]*\bcount="(\d+)""#).unwrap());
 
+fn sankaku_post_count(tag: &Value) -> Option<i64> {
+    ["total_post_count", "post_count"]
+        .into_iter()
+        .find_map(|key| int(tag, key).filter(|&n| n >= 0))
+}
+
 /// How many posts a search finds (None: the booru doesn't say).
 pub(crate) async fn post_count(http: &crate::http::Http, b: Booru, acct: &BooruAccount, search: &str) -> Result<Option<i64>> {
     let base = b.api_base();
@@ -2472,7 +2483,7 @@ pub(crate) async fn post_count(http: &crate::http::Http, b: Booru, acct: &BooruA
                 return Ok(None);
             }
             let t = sankaku_tag(http, b, acct, search.trim()).await?;
-            Some(t.and_then(|t| int(&t, "total_post_count").or_else(|| int(&t, "post_count"))).unwrap_or(0))
+            t.as_ref().and_then(sankaku_post_count)
         }
         Family::Gelbooru => {
             let q = [
@@ -2806,6 +2817,235 @@ pub async fn search_posts(
     Ok((posts, next))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowseCache {
+    Normal,
+    Cached,
+    Missing,
+}
+
+fn browse_cache(search: &str) -> (BrowseCache, String) {
+    let mut mode = BrowseCache::Normal;
+    let words = search.split_whitespace().filter(|word| {
+        if word.eq_ignore_ascii_case("cache:yes") {
+            mode = BrowseCache::Cached;
+        } else if word.eq_ignore_ascii_case("cache:no") {
+            mode = BrowseCache::Missing;
+        } else {
+            return true;
+        }
+        false
+    }).collect::<Vec<_>>();
+    // Leave provider-specific whitespace handling unchanged for plain searches.
+    let query = if mode == BrowseCache::Normal { search.trim().to_owned() } else { words.join(" ") };
+    (mode, query)
+}
+
+#[derive(Default)]
+struct LocalBrowse {
+    ids: Vec<String>,
+    low: Option<i64>,
+    high: Option<i64>,
+    tags: Vec<(bool, String)>,
+}
+
+impl LocalBrowse {
+    fn parse(query: &str) -> Result<Self> {
+        let mut out = Self::default();
+        for word in query.split_whitespace() {
+            let Some(id) = word.strip_prefix("id:").or_else(|| word.strip_prefix("id=")) else {
+                let exclude = word.starts_with('-');
+                let tag = word.strip_prefix('-').unwrap_or(word);
+                if !tag.is_empty() {
+                    out.tags.push((exclude, tag.replace('_', " ").to_lowercase()));
+                }
+                continue;
+            };
+            let parse = |n: &str| n.parse::<i64>().ok().filter(|n| *n >= 0)
+                .ok_or_else(|| Error::other(format!("Unsupported cached post ID expression: {word}")));
+            let mut low = None;
+            let mut high = None;
+            if let Some((a, b)) = id.split_once("..") {
+                if a.is_empty() && b.is_empty() { return Err(Error::other("Empty cached post ID range")); }
+                if !a.is_empty() { low = Some(parse(a)?); }
+                if !b.is_empty() { high = Some(parse(b)?); }
+            } else if let Some(b) = id.strip_prefix("<=") {
+                high = Some(parse(b)?);
+            } else if let Some(a) = id.strip_prefix(">=") {
+                low = Some(parse(a)?);
+            } else if let Some(b) = id.strip_prefix('<').or_else(|| id.strip_suffix('<')) {
+                high = Some(parse(b)?.saturating_sub(1));
+            } else if let Some(a) = id.strip_prefix('>').or_else(|| id.strip_suffix('>')) {
+                let n = parse(a)?;
+                if let Some(next) = n.checked_add(1) { low = Some(next); }
+                else { low = Some(i64::MAX); high = Some(i64::MIN); }
+            } else if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                out.ids.push(id.into());
+            } else {
+                return Err(Error::other(format!("Unsupported cached post ID expression: {word}")));
+            }
+            if let Some(n) = low { out.low = Some(out.low.map_or(n, |old| old.max(n))); }
+            if let Some(n) = high { out.high = Some(out.high.map_or(n, |old| old.min(n))); }
+        }
+        Ok(out)
+    }
+}
+
+/// Use the same compact/uncompressed cache views as hash lookup. A text
+/// cursor lets SQLite seek within the existing (board, post ID) index.
+fn cached_browse_posts(
+    conn: &r2d2_sqlite::rusqlite::Connection, b: Booru, query: &str, at: Option<&str>,
+) -> Result<(Vec<BooruPost>, Option<String>)> {
+    let q = LocalBrowse::parse(query)?;
+    let mut st = conn.prepare_cached(
+        "SELECT p.post_id, p.url, p.md5, t.tags, p.sources, p.file_url, p.width, p.height,
+                p.via_hydrus, p.hidden, p.preview_url, p.sample_url
+           FROM booru_posts_read p JOIN booru_post_tags_read t
+             ON t.booru = p.booru AND t.post_id = p.post_id
+          WHERE p.booru = ?1 AND p.post_id < ?2
+            AND NOT EXISTS (SELECT 1 FROM json_each(?3) id WHERE id.value != p.post_id)
+            AND ((?4 IS NULL AND ?5 IS NULL) OR (
+                 p.post_id NOT GLOB '*[^0-9]*'
+                 AND (?4 IS NULL OR CAST(p.post_id AS INTEGER) >= ?4)
+                 AND (?5 IS NULL OR CAST(p.post_id AS INTEGER) <= ?5)))
+            AND NOT EXISTS (
+                SELECT 1 FROM json_each(?6) term
+                 WHERE json_extract(term.value, '$[0]') = EXISTS (
+                    SELECT 1 FROM json_each(t.tags) tag
+                     WHERE lower(tag.value) = json_extract(term.value, '$[1]')
+                        OR (instr(json_extract(term.value, '$[1]'), ':') = 0 AND
+                            instr(tag.value, ':') > 0 AND
+                            lower(substr(tag.value, instr(tag.value, ':') + 1)) = json_extract(term.value, '$[1]'))
+                 )
+            )
+          ORDER BY p.post_id DESC LIMIT ?7",
+    )?;
+    let rows = st.query_map(params![b.key(), at.unwrap_or("\u{10ffff}"), serde_json::to_string(&q.ids)?,
+        q.low, q.high, serde_json::to_string(&q.tags)?, (PAGE + 1) as i64], |r| {
+        let id: String = r.get(0)?;
+        Ok(BooruPost {
+            page_file: false,
+            booru: b,
+            url: r.get::<_, Option<String>>(1)?.unwrap_or_else(|| b.post_url(&id)),
+            id,
+            md5: r.get(2)?,
+            tags: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+            sources: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+            file_url: r.get(5)?,
+            width: r.get(6)?,
+            height: r.get(7)?,
+            via_hydrus: r.get(8)?,
+            hidden: r.get(9)?,
+            created: None,
+            preview_url: r.get(10)?,
+            sample_url: r.get(11)?,
+            file_type: None,
+        })
+    })?;
+    let mut items = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+    let more = items.len() > PAGE;
+    items.truncate(PAGE);
+    let next = if more { items.last().map(|p| p.id.clone()) } else { None };
+    Ok((items, next))
+}
+
+/// Classify each result against the local cache immediately before it is
+/// saved. A duplicate ID in a provider page is emitted only once.
+fn save_browse_page(
+    conn: &mut r2d2_sqlite::rusqlite::Connection, posts: Vec<BooruPost>, missing: bool,
+) -> Result<Vec<BooruPost>> {
+    if posts.is_empty() { return Ok(posts); }
+    let tx = conn.transaction_with_behavior(if missing {
+        r2d2_sqlite::rusqlite::TransactionBehavior::Immediate
+    } else {
+        r2d2_sqlite::rusqlite::TransactionBehavior::Deferred
+    })?;
+    let mut fresh = Vec::new();
+    let mut found = tx.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM booru_posts WHERE booru = ?1 AND post_id = ?2)",
+    )?;
+    for post in posts {
+        let keep = !missing || !found.query_row(params![post.booru.key(), post.id], |r| r.get::<_, bool>(0))?;
+        save_post(&tx, &post, None)?;
+        if keep { fresh.push(post); }
+    }
+    drop(found);
+    tx.commit()?;
+    Ok(fresh)
+}
+
+#[cfg(test)]
+mod browse_cache_tests {
+    use super::*;
+
+    fn fixture(b: Booru, id: i32, tags: &[&str]) -> BooruPost {
+        let id = id.to_string();
+        BooruPost {
+            booru: b, url: b.post_url(&id), id, md5: Some("same-bytes".into()),
+            tags: tags.iter().map(|s| s.to_string()).collect(), sources: Vec::new(),
+            file_url: None, width: None, height: None, via_hydrus: false,
+            preview_url: None, sample_url: None, hidden: None,
+            created: None, file_type: None, page_file: false,
+        }
+    }
+
+    #[test]
+    fn cache_tokens_leave_the_provider_query_alone() {
+        assert_eq!(browse_cache(" some_tag  other_tag "), (BrowseCache::Normal, "some_tag  other_tag".into()));
+        assert_eq!(browse_cache("cache:YES creator:some_artist cache:no id:<9 id:3>"),
+            (BrowseCache::Missing, "creator:some_artist id:<9 id:3>".into()));
+        let local = LocalBrowse::parse("id:1..99 id:<9 id:3> some_artist -meta:test").unwrap();
+        assert_eq!((local.low, local.high), (Some(4), Some(8)));
+        assert_eq!(local.tags, [(false, String::from("some artist")), (true, String::from("meta:test"))]);
+        assert!(LocalBrowse::parse("id:1..bad").is_err());
+    }
+
+    #[test]
+    fn cached_search_matches_tags_ranges_and_pages_in_both_storage_modes() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&temp.path().join("cache.db")).unwrap();
+        let mut conn = db.conn().unwrap();
+        let board = Booru::parse("gelbooru").unwrap();
+        let other = Booru::parse("danbooru").unwrap();
+        for packed in [false, true] {
+            if packed { crate::booru_tag_store::repack(&conn, false).unwrap(); }
+            let results = save_browse_page(&mut conn, (100..=175)
+                .map(|id| fixture(board, id, &["creator:some artist"]))
+                .chain([fixture(board, 303, &["meta:test", "creator:some artist"]), fixture(other, 161, &["creator:some artist"])])
+                .collect(), false).unwrap();
+            assert_eq!(results.len(), 78);
+            let (page, cursor) = cached_browse_posts(&conn, board, "some_artist -meta:test id:100..399", None).unwrap();
+            assert_eq!(page.len(), PAGE);
+            assert!(page.iter().all(|p| p.booru == board && p.id != "303"));
+            let (last, end) = cached_browse_posts(&conn, board, "some_artist -meta:test id:100..399", cursor.as_deref()).unwrap();
+            assert_eq!(last.len(), 76 - PAGE);
+            assert!(last.iter().all(|p| !page.iter().any(|seen| seen.id == p.id)));
+            assert!(end.is_none());
+            let (exact, _) = cached_browse_posts(&conn, board, "creator:some_artist id:161", None).unwrap();
+            assert_eq!(exact.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["161"]);
+            assert_eq!(exact[0].tags, ["creator:some artist"]);
+        }
+    }
+
+    #[test]
+    fn missing_search_uses_board_and_id_before_saving_each_page() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&temp.path().join("cache.db")).unwrap();
+        let mut conn = db.conn().unwrap();
+        let board = Booru::parse("gelbooru").unwrap();
+        let other = Booru::parse("danbooru").unwrap();
+        save_browse_page(&mut conn, vec![fixture(board, 10, &[])], false).unwrap();
+        let first = save_browse_page(&mut conn, vec![
+            fixture(board, 10, &[]), fixture(other, 10, &[]), fixture(board, 11, &[]), fixture(board, 11, &[]),
+        ], true).unwrap();
+        let second = save_browse_page(&mut conn, vec![fixture(board, 11, &[]), fixture(board, 12, &[])], true).unwrap();
+        assert_eq!(first.iter().map(|p| (p.booru, p.id.as_str())).collect::<Vec<_>>(), [(other, "10"), (board, "11")]);
+        assert_eq!(second.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["12"]);
+        let fresh = save_browse_page(&mut conn, vec![fixture(other, 10, &[]), fixture(board, 11, &[]), fixture(board, 12, &[])], true).unwrap();
+        assert!(fresh.is_empty());
+    }
+}
+
 impl Core {
     fn creator_booru_rows(&self, service: &str, creator_id: &str) -> Result<HashMap<Booru, CreatorBooru>> {
         let conn = self.db.conn()?;
@@ -3131,6 +3371,53 @@ impl Core {
         self.creator_boorus_refresh(service, creator_id, names, false).await
     }
 
+    /// When this provider has an existing Danbooru profile check, test a
+    /// replacement before persisting it. Password logins already check at sign-in.
+    pub(crate) async fn validate_replacement_booru_keys(&self, wanted: &crate::settings::Settings) -> Result<()> {
+        let old = self.settings();
+        for (board, account) in &wanted.boorus.sites {
+            let Some(b) = Booru::parse(board).filter(|b| b.family() == Family::Danbooru && !b.def().no_account) else { continue };
+            if account.api_key.is_empty() || account.api_key == crate::settings::BOORU_KEY_SAVED
+                || old.boorus.sites.get(board).is_none_or(|previous| previous.api_key.is_empty()
+                    || (previous.api_key == account.api_key && previous.user == account.user))
+            {
+                continue;
+            }
+            let refused = WHY.lock().get(&b).is_some_and(|why| why.contains("refused"));
+            if resting(b) {
+                if !refused {
+                    return Err(Error::other(resting_text(b)));
+                }
+                // As in the existing Accounts profile check, allow a new
+                // credential to be tried without waiting out the old refusal.
+                NEXT.lock().remove(&b);
+            }
+            let candidate = BooruAccount { enabled: true, ..account.clone() };
+            let req = get_request(&self.http, b, &candidate, &format!("{}/profile.json", b.api_base()), &[]);
+            let _foreground = ForegroundRequest::start(b);
+            turn(b).await;
+            let response = self.http.send(req).await
+                .map_err(|_| Error::other("Could not verify the replacement Booru key. Your saved key is unchanged."))?;
+            let status = response.status().as_u16();
+            if matches!(status, 429 | 503) {
+                let msg = format!("{} is rate limiting ({status}): resting 10 minutes", b.host());
+                rest(b, Duration::from_secs(10 * 60), &msg);
+            }
+            // Do not start an authentication cooldown for a working account
+            // merely because the candidate key was invalid.
+            if !(200..300).contains(&status)
+                || !response.json::<Value>().await.ok().is_some_and(|v|
+                    v["name"].as_str().is_some_and(|user| user.eq_ignore_ascii_case(&account.user)))
+            {
+                return Err(Error::other("Could not verify the replacement Booru key. Your saved key is unchanged."));
+            }
+            if refused {
+                WHY.lock().remove(&b);
+            }
+        }
+        Ok(())
+    }
+
     /// A page of the creator's posts on a booru (their search there).
     /// The signed-in account on a Danbooru-family booru: its level and what
     /// that level allows. None for other boorus or without an account.
@@ -3202,36 +3489,50 @@ impl Core {
     /// (side by side, merged, each file once by MD5). The global and the
     /// boorus' own tag blacklists count here.
     pub async fn booru_browse(&self, search: &str, only: Option<Booru>, cursor: Option<String>) -> Result<BooruPage> {
-        let search = search.trim();
-        if search.is_empty() {
+        let (mode, search) = browse_cache(search);
+        if mode == BrowseCache::Normal && search.is_empty() {
             return Ok(BooruPage { items: Vec::new(), next: None });
         }
+        if mode == BrowseCache::Missing && self.http.network.is_paused() {
+            return Err(Error::other("Searching for uncached posts requires the site. Network is paused."));
+        }
+        let search = search.as_str();
         let settings = self.settings().boorus;
         let tags = TagBlacklist::new(settings.blocked_tags.iter()).with_boorus(&settings);
         let tags = &tags;
         let one = |b: Booru, at: Option<String>| {
             let acct = settings.account(b);
             async move {
-                if resting(b) {
-                    return Err(Error::other(resting_text(b)));
-                }
-                let (posts, next) = search_posts(&self.http, b, &acct, search, at.as_deref()).await?;
                 let db = self.db.clone();
                 let tags = (*tags).clone();
-                let items = tauri::async_runtime::spawn_blocking(move || {
-                    let mut conn = db.conn()?;
-                    if !posts.is_empty() {
-                        let tx = conn.transaction()?;
-                        for p in &posts {
-                            save_post(&tx, p, None)?;
-                        }
-                        tx.commit()?;
+                let cached = mode == BrowseCache::Cached;
+                let (posts, next) = if cached {
+                    (Vec::new(), None)
+                } else {
+                    if resting(b) {
+                        return Err(Error::other(resting_text(b)));
                     }
-                    list_posts(&conn, posts, &tags)
+                    search_posts(&self.http, b, &acct, search, at.as_deref()).await.map_err(|error| {
+                        if mode == BrowseCache::Missing && matches!(error, Error::Unreachable(_) | Error::Http(_)) {
+                            Error::other(format!("Searching for uncached posts requires the site. {error}"))
+                        } else {
+                            error
+                        }
+                    })?
+                };
+                let search = search.to_owned();
+                let result = tauri::async_runtime::spawn_blocking(move || {
+                    let mut conn = db.conn()?;
+                    let (posts, next) = if cached {
+                        cached_browse_posts(&conn, b, &search, at.as_deref())?
+                    } else {
+                        (save_browse_page(&mut conn, posts, mode == BrowseCache::Missing)?, next)
+                    };
+                    Ok::<_, Error>((list_posts(&conn, posts, &tags)?, next))
                 })
                 .await
                 .map_err(|e| Error::other(e.to_string()))??;
-                Ok::<_, Error>((items, next))
+                Ok::<_, Error>(result)
             }
         };
         if let Some(b) = only {
@@ -3247,6 +3548,7 @@ impl Core {
         });
         let mut pages = Vec::new();
         let mut waiting = false;
+        let mut error = None;
         for (b, r) in futures_util::future::join_all(asks).await {
             match r {
                 Ok((items, next)) => {
@@ -3256,8 +3558,12 @@ impl Core {
                 Err(e) => {
                     log::warn!("{}: booru browse: {e}", b.host());
                     waiting = true;
+                    error.get_or_insert(e);
                 }
             }
+        }
+        if pages.is_empty() && mode != BrowseCache::Normal {
+            if let Some(e) = error { return Err(e); }
         }
         let more = cur.0.values().any(|v| v.is_some()) || (waiting && !pages.is_empty());
         Ok(BooruPage {
@@ -4986,6 +5292,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn sankaku_keeps_explicit_zero_but_not_a_missing_count() {
+        assert_eq!(sankaku_post_count(&serde_json::json!({"tagName": "fixture"})), None);
+        assert_eq!(sankaku_post_count(&serde_json::json!({"total_post_count": 0})), Some(0));
+        assert_eq!(sankaku_post_count(&serde_json::json!({"total_post_count": -1, "post_count": "7"})), Some(7));
+        assert_eq!(sankaku_post_count(&serde_json::json!({"total_post_count": 19, "post_count": 7})), Some(19));
+    }
+
+    #[test]
     fn sankaku_file_fetched_apart() {
         // Idol Complex's list (December 2026): no file_url key at all.
         let r = b("idolcomplex");
@@ -5637,7 +5951,7 @@ impl Core {
     /// Tags for the last word typed in a booru search: tags of posts stored
     /// here, then the booru's own lookup (the one searched, or the first
     /// booru that's on with one), most posts first.
-    pub async fn booru_tag_suggestions(&self, word: &str, only: Option<Booru>) -> Result<Vec<TagSuggestion>> {
+    pub async fn booru_tag_suggestions(&self, word: &str, only: Option<Booru>, local_only: bool) -> Result<Vec<TagSuggestion>> {
         let neg = word.starts_with('-');
         let prefix = word.trim_start_matches(['-', '~']).trim().to_lowercase();
         // Search options ("rating:", "order:") aren't tags.
@@ -5661,7 +5975,7 @@ impl Core {
         let mut remote = Vec::new();
         // Not asked of a booru behind a browser check: suggestions come from
         // posts seen here (fewer requests, fewer checks).
-        if let Some(b) = b.filter(|b| !resting(*b) && !crate::booru_check::behind_check(*b)) {
+        if let Some(b) = b.filter(|b| !local_only && !resting(*b) && !crate::booru_check::behind_check(*b)) {
             let key = (b, prefix.clone());
             let hit = TAG_CACHE
                 .lock()

@@ -29,12 +29,46 @@ pub fn get_sites(core: S<'_>) -> Vec<SiteInfo> {
 
 #[tauri::command]
 pub fn get_settings(core: S<'_>) -> Settings {
-    core.settings()
+    core.settings().without_hydrus_secrets().without_booru_secrets().without_proxy_secrets()
 }
 
 #[tauri::command]
 pub async fn save_settings(core: S<'_>, settings: Settings) -> Result<Settings> {
-    core.update_settings(settings)
+    core.validate_replacement_booru_keys(&settings).await?;
+    let old = core.settings().hydrus;
+    for client in &settings.hydrus.clients {
+        let Some(previous) = old.clients.iter().find(|c| c.id == client.id) else { continue };
+        if client.clear_access_key || previous.access_key.is_empty() { continue; }
+        let replacement = client.access_key.trim();
+        let changed_key = !replacement.is_empty() && replacement != previous.access_key;
+        let changed_url = crate::hydrus::normalize_url(&client.url) != previous.url;
+        if changed_url && replacement.is_empty() {
+            return Err(crate::error::Error::other("Enter the Hydrus access key again when changing its address."));
+        }
+        if changed_key || changed_url {
+            let mut candidate = client.clone();
+            candidate.access_key = replacement.to_string();
+            let status = crate::hydrus::test(core.inner(), candidate).await?;
+            if !matches!(status.state.as_str(), "online" | "busy") {
+                return Err(crate::error::Error::other("Hydrus did not verify the replacement key. The saved key was kept."));
+            }
+        }
+    }
+    let old_proxy = core.settings().proxy;
+    if settings.proxy.mode == "manual" && !settings.proxy.clear_password
+        && !old_proxy.password.is_empty() && !settings.proxy.password.is_empty()
+        && settings.proxy != old_proxy
+    {
+        let mut candidate = settings.proxy.clone();
+        candidate.bypass.clear();
+        check_proxy(&core, candidate).await.map_err(|_| {
+            crate::error::Error::other("Could not verify the replacement proxy password. The saved password was kept.")
+        })?;
+    }
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.update_settings(settings).map(|s| s.without_hydrus_secrets().without_booru_secrets().without_proxy_secrets()))
+        .await
+        .map_err(|_| crate::error::Error::other("Could not save settings."))?
 }
 
 #[tauri::command]
@@ -146,8 +180,9 @@ pub async fn download_merged_post(
     service: String,
     creator_id: String,
     post_id: String,
+    extract_archives: Option<bool>,
 ) -> Result<usize> {
-    core.download_merged_post(site(&site_id)?, &service, &creator_id, &post_id)
+    core.download_merged_post(site(&site_id)?, &service, &creator_id, &post_id, extract_archives.unwrap_or(false))
         .await
 }
 
@@ -226,6 +261,27 @@ pub async fn get_post_download_states(
     post_ids: Vec<String>,
 ) -> Result<Vec<PostDownloadState>> {
     core.post_download_states(site(&site_id)?, &service, &creator_id, &post_ids)
+}
+
+#[tauri::command]
+pub async fn browse_file_index(core: S<'_>, posts: Vec<crate::browse_files::BrowseFilePost>) -> Result<Vec<crate::browse_files::BrowseFileIndex>> {
+    blocking(core, move |core| core.browse_file_index(&posts)).await
+}
+
+#[tauri::command]
+pub async fn creator_post_files(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    post_ids: Vec<String>,
+    merged: bool,
+) -> Result<std::collections::HashMap<String, crate::creator_post_files::CreatorPostFiles>> {
+    let core = core.inner().clone();
+    let site = site(&site_id)?;
+    tauri::async_runtime::spawn_blocking(move || core.creator_post_files(site, &service, &creator_id, &post_ids, merged))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
 #[tauri::command]
@@ -519,8 +575,19 @@ pub async fn dismiss_version_suggestion(
 }
 
 #[tauri::command]
-pub async fn delete_library_file(core: S<'_>, id: i64) -> Result<String> {
-    core.delete_library_file(id)
+pub async fn delete_library_file(core: S<'_>, id: i64, blacklist: Option<bool>) -> Result<String> {
+    blocking(core, move |core| match blacklist {
+        Some(false) => core.delete_library_copy(id),
+        Some(true) => core.delete_viewer_file(id),
+        None => core.delete_library_file(id),
+    }).await
+}
+
+#[tauri::command]
+pub async fn block_viewer_attachment(core: S<'_>, site_id: String, service: String, creator_id: String,
+    post_id: String, url: String, merged: bool) -> Result<()> {
+    let source = site(&site_id)?;
+    blocking(core, move |core| core.block_viewer_attachment(source, &service, &creator_id, &post_id, &url, merged)).await
 }
 
 #[tauri::command]
@@ -819,8 +886,19 @@ pub fn hydrus_status(core: S<'_>) -> Vec<crate::hydrus::HydrusStatus> {
 #[tauri::command]
 pub async fn hydrus_test(
     core: S<'_>,
-    client: crate::hydrus::HydrusClient,
+    mut client: crate::hydrus::HydrusClient,
 ) -> Result<crate::hydrus::HydrusStatus> {
+    if client.clear_access_key {
+        client.access_key.clear();
+    } else if client.access_key.trim().is_empty() {
+        let settings = core.settings();
+        if let Some(saved) = settings.hydrus.clients.iter().find(|c| c.id == client.id
+            && c.url == crate::hydrus::normalize_url(&client.url)) {
+            client.access_key = saved.access_key.clone();
+        }
+    }
+    client.has_access_key = false;
+    client.clear_access_key = false;
     crate::hydrus::test(core.inner(), client).await
 }
 
@@ -1014,6 +1092,11 @@ pub fn hydrus_recheck(core: S<'_>) {
 /// through it.
 #[tauri::command]
 pub async fn test_proxy(core: S<'_>, proxy: crate::settings::ProxySettings) -> Result<String> {
+    check_proxy(&core, proxy).await
+}
+
+async fn check_proxy(core: &Core, mut proxy: crate::settings::ProxySettings) -> Result<String> {
+    proxy.prepare_password(&core.settings().proxy)?;
     let client = crate::proxy::apply(reqwest::Client::builder(), &proxy)?
         .user_agent(crate::http::USER_AGENT)
         .connect_timeout(std::time::Duration::from_secs(15))
@@ -1028,6 +1111,9 @@ pub async fn test_proxy(core: S<'_>, proxy: crate::settings::ProxySettings) -> R
     let url = core.http.base(site);
     let t = std::time::Instant::now();
     let r = core.http.send(client.get(&url)).await?;
+    if r.status() == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+        return Err(crate::error::Error::other("The proxy rejected the login."));
+    }
     Ok(format!(
         "{} answered {} in {} ms",
         core.http.host(site),
@@ -1094,9 +1180,31 @@ pub async fn download_post(
     service: String,
     creator_id: String,
     post_id: String,
+    extract_archives: Option<bool>,
 ) -> Result<usize> {
+    if extract_archives.unwrap_or(false) {
+        return core.download_post_mode(site(&site_id)?, &service, &creator_id, &post_id, true).await;
+    }
     core.download_post(site(&site_id)?, &service, &creator_id, &post_id)
         .await
+}
+
+/// Only current queue identities; unlike file details, this does not touch the download drive.
+#[tauri::command]
+pub async fn post_queued_files(
+    core: S<'_>,
+    service: String,
+    post_id: String,
+) -> Result<Vec<(String, Option<String>)>> {
+    let conn = core.db.conn()?;
+    let mut st = conn.prepare_cached(
+        "SELECT url, sha256 FROM downloads WHERE service = ?1 AND post_id = ?2
+           AND status IN ('queued', 'active', 'paused')",
+    )?;
+    let rows = st
+        .query_map(rusqlite::params![service, post_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
 }
 
 #[tauri::command]
@@ -1108,8 +1216,14 @@ pub async fn download_post_selection(
     post_id: String,
     all_mirrors: bool,
     urls: Vec<String>,
+    extract_after: Option<bool>,
 ) -> Result<usize> {
-    core.download_post_selection(site(&site_id)?, &service, &creator_id, &post_id, all_mirrors, urls)
+    let site = site(&site_id)?;
+    if extract_after.unwrap_or(false) {
+        core.download_post_selection_mode(site, &service, &creator_id, &post_id, all_mirrors, urls, true)
+    } else {
+        core.download_post_selection(site, &service, &creator_id, &post_id, all_mirrors, urls)
+    }
 }
 
 #[tauri::command]
@@ -1188,7 +1302,7 @@ pub async fn clear_downloads(core: S<'_>, scope: String) -> Result<usize> {
 pub async fn set_paused(core: S<'_>, paused: bool) -> Result<Settings> {
     let mut s = core.settings();
     s.paused = paused;
-    core.update_settings(s)
+    core.update_settings(s).map(|s| s.without_hydrus_secrets().without_booru_secrets().without_proxy_secrets())
 }
 
 // ---- subscriptions ---------------------------------------------------------------
@@ -1286,19 +1400,69 @@ pub async fn get_accounts(core: S<'_>) -> Result<Vec<AccountInfo>> {
 
 #[tauri::command]
 pub async fn login(core: S<'_>, site_id: String, username: String, password: String, remember: Option<bool>) -> Result<()> {
-    core.login(site(&site_id)?, &username, &password).await?;
-    crate::logins::after_login(core.inner(), crate::logins::SITE, &site_id, &username, &password, remember.unwrap_or(true))
+    let site = site(&site_id)?;
+    let _guard = crate::logins::lock_site(site).await;
+    let username = username.trim();
+    let password = crate::logins::site_password(&core.db, site, username, password)?;
+    core.login(site, username, &password).await?;
+    crate::logins::remember_site_account(&core.db, site, username, &password, remember)
 }
 
-/// A remembered login (user name and password) for a login form.
+#[tauri::command]
+pub async fn saved_site_accounts(core: S<'_>, site_id: String) -> Result<Vec<crate::logins::SavedSiteAccount>> {
+    let site = site(&site_id)?;
+    let _guard = crate::logins::lock_site(site).await;
+    crate::logins::saved_site_accounts(&core.db, site)
+}
+
+#[tauri::command]
+pub async fn forget_site_account(core: S<'_>, site_id: String, username: String) -> Result<()> {
+    let site = site(&site_id)?;
+    let _guard = crate::logins::lock_site(site).await;
+    crate::logins::forget_site_account(&core.db, site, &username)?;
+    if crate::logins::active_site_username(&core.db, site)?.as_deref() == Some(username.as_str()) {
+        core.logout(site)?;
+    }
+    Ok(())
+}
+
+/// Non-secret details about a remembered login for its form.
 #[tauri::command]
 pub async fn saved_login(core: S<'_>, kind: String, target: String) -> Result<Option<crate::logins::SavedLogin>> {
     crate::logins::get(core.inner(), &kind, &target)
 }
 
 #[tauri::command]
+pub async fn legacy_credential_copies(core: S<'_>) -> Result<crate::legacy_credentials::Cleanup> {
+    let db = core.db.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::legacy_credentials::run(&db, None))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn remove_legacy_credential_copies(core: S<'_>, target: Option<String>) -> Result<crate::legacy_credentials::Cleanup> {
+    let db = core.db.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::legacy_credentials::run(&db, Some(target.as_deref())))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn forget_saved_login(core: S<'_>, kind: String, target: String) -> Result<()> {
-    crate::logins::forget(core.inner(), &kind, &target)
+    if kind == crate::logins::SITE {
+        return Err(crate::error::Error::other("Choose a saved account to forget."));
+    }
+    crate::logins::forget(core.inner(), &kind, &target)?;
+    match kind.as_str() {
+        crate::logins::HOST => core.host_logout(&target).await,
+        crate::logins::BOORU => {
+            let mut settings = core.settings();
+            if let Some(account) = settings.boorus.sites.get_mut(booru_key(&target)?.key()) {
+                account.api_key.clear();
+            }
+            core.update_settings(settings).map(|_| ())
+        }
+        _ => Ok(()),
+    }
 }
 
 #[tauri::command]
@@ -1315,9 +1479,13 @@ pub async fn host_login(
     code: Option<String>,
     remember: Option<bool>,
 ) -> Result<()> {
-    core.host_login(&host, &username, &password, code.as_deref())
-        .await?;
-    crate::logins::after_login(core.inner(), crate::logins::HOST, &host, &username, &password, remember.unwrap_or(true))
+    if host == crate::external::MEGA {
+        let password = crate::logins::password_for(&core, crate::logins::HOST, &host, &username, password)?;
+        core.host_login(&host, &username, &password, code.as_deref()).await?;
+        crate::logins::after_login(core.inner(), crate::logins::HOST, &host, &username, &password, remember)
+    } else {
+        core.host_login(&host, &username, &password, code.as_deref()).await
+    }
 }
 
 #[tauri::command]
@@ -1327,7 +1495,9 @@ pub async fn host_logout(core: S<'_>, host: String) -> Result<()> {
 
 #[tauri::command]
 pub async fn logout(core: S<'_>, site_id: String) -> Result<()> {
-    core.logout(site(&site_id)?)
+    let site = site(&site_id)?;
+    let _guard = crate::logins::lock_site(site).await;
+    core.logout(site)
 }
 
 #[tauri::command]
@@ -1480,6 +1650,21 @@ pub async fn open_creator_folder(
 // ---- updates ----------------------------------------------------------------------------
 
 #[tauri::command]
+pub fn github_token_active(core: S<'_>) -> bool {
+    core.http.has_github_token()
+}
+
+#[tauri::command]
+pub async fn set_github_token(core: S<'_>, token: Option<String>) -> Result<bool> {
+    let http = core.http.clone();
+    let active = tauri::async_runtime::spawn_blocking(move || http.set_github_token(token.as_deref()))
+        .await
+        .map_err(|_| crate::error::Error::other("Couldn’t update the GitHub token."))??;
+    crate::ci::reset_backoff();
+    Ok(active)
+}
+
+#[tauri::command]
 pub async fn build_status(
     app: tauri::AppHandle<crate::core::Rt>,
     core: S<'_>,
@@ -1555,7 +1740,7 @@ pub async fn export_database_copy(core: S<'_>, path: String, legacy: bool) -> Re
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _work = core.update_gate.begin_work().ok_or_else(|| crate::error::Error::other("an update is waiting"))?;
-        crate::booru_url_store::export_copy(&core.db, std::path::Path::new(&path), legacy)
+        crate::booru_url_store::export_copy(&core.db, std::path::Path::new(&path), legacy, crate::backup::SavedPasswords::Omit)
     }).await.map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
@@ -2049,6 +2234,26 @@ pub async fn cancel_library_check() {
 }
 
 #[tauri::command]
+pub fn library_verify_status() -> crate::library_verify::Verification {
+    crate::library_verify::status()
+}
+
+#[tauri::command]
+pub fn start_library_verify(core: S<'_>) -> crate::library_verify::Verification {
+    crate::library_verify::start(core.inner().clone())
+}
+
+#[tauri::command]
+pub fn cancel_library_verify() {
+    crate::library_verify::cancel();
+}
+
+#[tauri::command]
+pub async fn repair_library_mismatches(core: S<'_>, run_id: u64) -> Result<crate::library_verify::RepairResult> {
+    blocking(core, move |c| crate::library_verify::queue_repairs(c, run_id)).await
+}
+
+#[tauri::command]
 pub async fn delete_posts_content(
     core: S<'_>,
     site_id: String,
@@ -2211,6 +2416,16 @@ pub async fn booru_cached_gap_ranges(core: S<'_>, booru: String, after_id: Optio
 }
 
 #[tauri::command]
+pub async fn export_booru_gaps(
+    core: S<'_>, booru: String, urls: bool, expected_count: String, path: Option<String>,
+) -> Result<Option<String>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::booru_gap_browser::export(&core.db, &booru, urls, &expected_count, path.as_deref().map(std::path::Path::new))
+    }).await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn queue_booru_gap_check(core: S<'_>, booru: String, low_id: i64, high_id: i64) -> Result<()> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || core.queue_booru_gap_check(&booru, low_id, high_id))
@@ -2263,6 +2478,7 @@ pub async fn status_snapshot(system: bool) -> Result<StatusSnapshot> {
                 done: check.checked.max(0) as u64,
                 total: check.total.max(0) as u64,
                 started: 0,
+                archive: None,
             });
         }
         let scan = crate::linkscan::status();
@@ -2275,6 +2491,7 @@ pub async fn status_snapshot(system: bool) -> Result<StatusSnapshot> {
                 done: 0,
                 total: 0,
                 started: 0,
+                archive: None,
             });
         }
         Ok(StatusSnapshot {
@@ -2286,6 +2503,20 @@ pub async fn status_snapshot(system: bool) -> Result<StatusSnapshot> {
     })
     .await
     .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+/// Historical download-only metrics. Kept separate from the sidebar poll.
+#[tauri::command]
+pub async fn download_history(
+    core: S<'_>,
+    metric: crate::download_history::Metric,
+    range: crate::download_history::Range,
+    end: Option<i64>,
+) -> Result<crate::download_history::History> {
+    let db = core.db.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::download_history::history(&db, metric, range, end))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
 /// A pasted booru link: the booru and the search that shows it.
@@ -2583,12 +2814,12 @@ pub async fn booru_lookup_post(
 }
 
 /// Log in to a Shimmie2 booru: returns the session cookies to keep as the
-/// account's key. The password is kept (saved_logins) when remembered, to
-/// log in again when the session ends.
+/// account's key. A remembered password stays in the system credential store.
 #[tauri::command]
 pub async fn booru_login(core: S<'_>, booru: String, user: String, pass: String, remember: Option<bool>) -> Result<String> {
+    let pass = crate::logins::password_for(&core, crate::logins::BOORU, &booru, &user, pass)?;
     let session = crate::boorus::booru_login(&core.http, booru_key(&booru)?, &user, &pass).await?;
-    crate::logins::after_login(core.inner(), crate::logins::BOORU, &booru, &user, &pass, remember.unwrap_or(true))?;
+    crate::logins::after_login(core.inner(), crate::logins::BOORU, &booru, &user, &pass, remember)?;
     Ok(session)
 }
 
@@ -2672,6 +2903,34 @@ pub async fn open_booru_check(app: tauri::AppHandle<crate::core::Rt>, host: Stri
     crate::booru_check::open(&app, b, false)
 }
 
+/// Opens a post's Gofile link in its own window; files the user downloads
+/// there are saved as the post's files.
+#[tauri::command]
+pub async fn open_gofile_window(
+    app: tauri::AppHandle<crate::core::Rt>,
+    site: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+    link: String,
+) -> Result<()> {
+    let site = crate::sites::SiteId::parse(&site)?;
+    crate::gofile_browser::open(&app, site, service, creator_id, post_id, &link)
+}
+
+/// The post's Gofile links and how many files were saved from each window.
+#[tauri::command]
+pub async fn gofile_post_links(
+    core: State<'_, Arc<Core>>,
+    site: String,
+    service: String,
+    creator_id: String,
+    post_id: String,
+) -> Result<Vec<crate::gofile_browser::PostLink>> {
+    let site = crate::sites::SiteId::parse(&site)?;
+    crate::gofile_browser::post_links(&core, site, &service, &creator_id, &post_id)
+}
+
 /// Where the browser check's view goes in the main window (CSS pixels).
 #[tauri::command]
 pub fn booru_check_bounds(app: tauri::AppHandle<crate::core::Rt>, x: f64, y: f64, w: f64, h: f64) -> Result<()> {
@@ -2685,9 +2944,9 @@ pub fn booru_check_close(app: tauri::AppHandle<crate::core::Rt>) {
 }
 
 #[tauri::command]
-pub async fn booru_tag_suggestions(core: S<'_>, word: String, booru: Option<String>) -> Result<Vec<crate::boorus::TagSuggestion>> {
+pub async fn booru_tag_suggestions(core: S<'_>, word: String, booru: Option<String>, local_only: Option<bool>) -> Result<Vec<crate::boorus::TagSuggestion>> {
     let only = booru.filter(|k| !k.is_empty()).and_then(|k| crate::boorus::Booru::parse(&k));
-    core.booru_tag_suggestions(&word, only).await
+    core.booru_tag_suggestions(&word, only, local_only.unwrap_or(false)).await
 }
 
 #[tauri::command]

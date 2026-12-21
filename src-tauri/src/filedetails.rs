@@ -48,6 +48,8 @@ pub struct LibraryDetails {
     pub duration_ms: Option<i64>,
     /// When the library check last looked at it (unix seconds).
     pub checked_at: Option<i64>,
+    pub download_sha_verified_at: Option<i64>,
+    pub download_md5_verified_at: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,7 +104,9 @@ fn disk(path: &str) -> DiskDetails {
 }
 
 const LIBRARY_COLUMNS: &str = "url, id, dest, name, sha256, md5, size, completed_at, uploaded, quality, original_url,
-    extracted_to, revision, missing_at, width, height, duration_ms, checked_at, post_id";
+    extracted_to, revision, missing_at, width, height, duration_ms, checked_at, post_id,
+    (SELECT sha_verified_at FROM download_hash_checks WHERE sha256 = unhex(library_files.sha256)),
+    (SELECT md5_verified_at FROM download_hash_checks WHERE sha256 = unhex(library_files.sha256))";
 
 fn library_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, LibraryDetails)> {
     let dest: String = r.get(2)?;
@@ -129,6 +133,8 @@ fn library_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, LibraryDetail
             height: r.get(15)?,
             duration_ms: r.get(16)?,
             checked_at: r.get(17)?,
+            download_sha_verified_at: r.get(19)?,
+            download_md5_verified_at: r.get(20)?,
         },
     ))
 }

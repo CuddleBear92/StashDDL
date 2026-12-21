@@ -6,8 +6,8 @@ import { FileBooruTags } from "./BooruTags";
 import { useQuery } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, BLOCKED_FILE, externalHost, type MediaKind, type SiteId } from "../lib/api";
-import { FileBlockMenu, type FileBlockMenuState } from "./FileBlockMenu";
+import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, type MediaKind, type SiteId } from "../lib/api";
+import { FileBlockMenu, confirmNeverDownload, type FileBlockMenuState } from "./FileBlockMenu";
 import { SITE_LABELS } from "../lib/site";
 import { Thumb } from "./Thumb";
 import { FolderGlyph } from "./FileIcon";
@@ -18,7 +18,7 @@ import { holdLoopVideos } from "./LoopVideo";
 import { PdfView, type PdfMode } from "./PdfView";
 import { ExtractedFileRows, FileDetailRows, LibraryFileRows, detailsFor, useFileDetails, type BooruFileInfo, type DetailsFile, type PostKey } from "./FileDetails";
 import { usePersistent } from "../lib/usePersistent";
-import { inTextField, isKey, isWheel, useShortcuts, wheelBinding } from "../lib/shortcuts";
+import { inTextField, isKey, isWheel, useShortcutSettings, wheelBinding } from "../lib/shortcuts";
 
 export interface ViewerItem {
   /** What the player loads: a media:// URL for local files, else the remote URL. */
@@ -60,6 +60,7 @@ export interface ViewerItem {
   hashes?: { libraryId?: number | null; md5?: string | null; sha256?: string | null };
   /** A booru post's file: its post data, for the details panel. */
   booru?: BooruFileInfo;
+  neverDownload?: () => Promise<void>;
 }
 
 interface Props {
@@ -76,17 +77,20 @@ interface Props {
   /** More files in the same gallery (not a different creator post). */
   gallery?: { hasMore: boolean; loadedPages: number; fetchMore: () => Promise<number> };
   /** After a downloaded file was deleted from disk here. */
-  onDeleted?: (item: ViewerItem) => void;
+  onDeleted?: (item: ViewerItem, blacklisted?: boolean) => void;
   /** The next (older) post's first files, loaded ahead near the end. */
   upcoming?: ViewerItem[];
   /** Show the other version of the file at this index (V). */
   onOtherVersion?: (index: number) => void;
   /** More buttons for the file shown (e.g. download a booru post). */
   actions?: (index: number) => React.ReactNode;
+  /** Links to the current file's containing posts, in Media info. */
+  postLinks?: (index: number) => React.ReactNode[] | undefined;
   /** Download the file at this index (the download shortcut, Enter). */
   onDownload?: (index: number) => void;
   /** After a file was blocked or allowed again from the right-click menu. */
   onBlocked?: () => void;
+  blockMerged?: boolean;
 }
 
 /** Files loaded ahead of the one shown: pictures and videos. */
@@ -130,33 +134,45 @@ async function setFullscreen(on: boolean) {
 }
 
 const NO_ZOOM = { s: 1, x: 0, y: 0 };
+type DetailsMode = "Off" | "Auto" | "Pinned";
+// First press from Off always reveals details for keyboard/touch users.
+const NEXT_DETAILS: Record<DetailsMode, DetailsMode> = { Off: "Pinned", Pinned: "Auto", Auto: "Off" };
+// A speculative read is optional; large originals open without it.
+const ARCHIVE_WARM_LIMIT = 16 * 1024 * 1024;
 
 /** One viewer with a reversible detour through an extracted folder. */
 export function MediaViewer(props: Props) {
   const archiveId = props.items[props.index]?.archiveFolder;
   const [opened, setOpened] = useState<number>();
   const [memberIndex, setMemberIndex] = useState(0);
+  const [entryImage, setEntryImage] = useState<string>();
   const entering = archiveId != null && opened === archiveId;
   const listing = useQuery({
     queryKey: ["extracted", archiveId],
     queryFn: () => api.listExtracted(archiveId!),
-    enabled: entering,
+    enabled: archiveId != null,
     retry: false,
     staleTime: 15_000,
   });
-  const members = useMemo(() => entering
-    ? archiveMembers(archiveId, listing.data).map((f) => f.item).filter((it) =>
-      it.kind === "image" || it.kind === "video" || it.kind === "audio" || it.kind === "pdf")
-    : [], [archiveId, entering, listing.data]);
-  const leave = () => setOpened(undefined);
-  if (members[memberIndex]) {
+  const viewable = useMemo(() => archiveId != null
+    ? archiveMembers(archiveId, listing.data).filter(({ item }) =>
+      item.kind === "image" || item.kind === "video" || item.kind === "audio" || item.kind === "pdf")
+    : [], [archiveId, listing.data]);
+  const members = useMemo(() => viewable.map(({ item }) => item), [viewable]);
+  const first = viewable[0];
+  const warmImage = !entering && !listing.isError && first?.item.kind === "image" && first.size <= ARCHIVE_WARM_LIMIT
+    && !window.matchMedia("(prefers-reduced-motion: reduce)").matches ? first.item.src : undefined;
+  const leave = () => { setOpened(undefined); setEntryImage(undefined); };
+  if (entering && members[memberIndex]) {
     const advance = () => {
       leave();
       const after = nearbyIndices(props.items, props.index, 1, 1)[0];
       if (after != null) props.onIndex(after);
       else props.onNextPost?.();
     };
-    return <Viewer items={members} index={memberIndex} onIndex={setMemberIndex}
+    return <Viewer items={members} index={memberIndex}
+      onIndex={(i) => { setEntryImage(undefined); setMemberIndex(i); }}
+      entryImage={entryImage}
       onClose={leave} onArchiveExit={(step) => step === 1 ? advance() : leave()} />;
   }
   const archiveNote = entering
@@ -166,7 +182,9 @@ export function MediaViewer(props: Props) {
     : undefined;
   return <Viewer {...props}
     onIndex={(i) => { leave(); props.onIndex(i); }}
-    onOpenArchive={archiveId == null ? undefined : () => {
+    warmArchiveImage={warmImage}
+    onOpenArchive={archiveId == null ? undefined : (warm) => {
+      setEntryImage(warm ? warmImage : undefined);
       setMemberIndex(0);
       setOpened(archiveId);
       if (listing.isError) void listing.refetch();
@@ -175,10 +193,12 @@ export function MediaViewer(props: Props) {
 }
 
 /** Downloaded files play from disk; the rest stream from the site. */
-function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked, onOpenArchive, onArchiveExit, archiveNote }: Props & {
-  onOpenArchive?: () => void;
+function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNextPost, gallery, onDeleted, upcoming, onOtherVersion, actions, onDownload, onBlocked, postLinks, blockMerged, onOpenArchive, onArchiveExit, archiveNote, warmArchiveImage, entryImage }: Props & {
+  onOpenArchive?: (warm: boolean) => void;
   onArchiveExit?: (step: -1 | 1) => void;
   archiveNote?: string;
+  warmArchiveImage?: string;
+  entryImage?: string;
 }) {
   const item = items[index];
   const booruFile = item?.booruFile;
@@ -200,11 +220,34 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
     onClose();
   };
   const [isFull, setIsFull] = useState(fullscreen);
-  const [showInfo, setShowInfo] = usePersistent("viewer-details", false);
-  const keys = useShortcuts();
+  const [storedDetails, setDetailsMode] = usePersistent<DetailsMode | boolean>("viewer-details", "Off");
+  // Preserve the previous on/off setting when reading an older installation.
+  const detailsMode = storedDetails === true || storedDetails === "Pinned" ? "Pinned" : storedDetails === "Auto" ? "Auto" : "Off";
+  const detailsArea = useRef<HTMLDivElement>(null);
+  const detailsButton = useRef<HTMLButtonElement>(null);
+  const [detailsHover, setDetailsHover] = useState(false);
+  const detailsKey = JSON.stringify([index, f?.src]);
+  const [detailsFocusedItem, setDetailsFocusedItem] = useState<string | null>(null);
+  const detailsFocus = detailsFocusedItem === detailsKey;
+  useEffect(() => setDetailsFocusedItem(null), [detailsKey]);
+  const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const canShowDetails = !!(f?.extracted || f?.details || f?.hashes || f?.booru);
+  const showInfo = detailsMode === "Pinned" || (detailsMode === "Auto" && (detailsHover || detailsFocus || tagMenuOpen));
+  const cycleDetails = () => {
+    if (detailsFocus) detailsButton.current?.focus({ preventScroll: true });
+    setDetailsMode(NEXT_DETAILS[detailsMode]);
+    setDetailsFocusedItem(null);
+  };
+  const trackDetailsPointer = (e: React.PointerEvent) => {
+    if (!detailsArea.current || e.pointerType === "touch" || e.buttons) return;
+    const { left, right, top, bottom } = detailsArea.current.getBoundingClientRect();
+    setDetailsHover(e.clientX >= left && e.clientX <= right && e.clientY >= top && e.clientY <= bottom);
+  };
+  const { keys, reverseWheelNav, reverseWheelZoom } = useShortcutSettings();
   // Zoomed picture: scale and offset (px), reset for each file.
   const [zoom, setZoom] = useState(NO_ZOOM);
   const zoomRef = useRef<HTMLDivElement>(null);
+  const [warmFailed, setWarmFailed] = useState<string>();
   const stageRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const restoreViewerFocus = (e: Event) => {
@@ -253,7 +296,7 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
       const b = wheelBinding(e);
       if (isWheel(b, keys["viewer.zoom"]) && f?.kind === "image") {
         e.preventDefault();
-        zoomBy(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
+        zoomBy(Math.exp((reverseWheelZoom ? 1 : -1) * e.deltaY * 0.0015), e.clientX, e.clientY);
         return;
       }
       if (e.ctrlKey) e.preventDefault();
@@ -279,7 +322,7 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
         setPdfPage((n) => Math.max(1, Math.min(pdfPages, n + (down ? steps : -steps))));
         return;
       }
-      if (down) next?.();
+      if (down !== reverseWheelNav) next?.();
       else prev?.();
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
@@ -506,22 +549,49 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
     ...(upcoming ?? []).slice(0, AHEAD - ahead.length),
     ...behind.map((i) => items[i]),
   ].filter((it) => preloadable(it) && it.src !== f?.src);
-  const canDelete = f?.localId != null && f.archiveFolder == null && !!onDeleted;
-  const remove = async () => {
-    if (!f || f.localId == null || !onDeleted) return;
-    if (!(await ask(`Delete “${f.name}” from disk?\n\nIt won't be downloaded again by post or bulk downloads. You can allow it again from the post page.`)))
-      return;
+  const removable = !!f && !f.hydrusOnly && !f.unreachable && f.archiveFolder == null && !f.extracted;
+  const canDelete = removable && f?.localId != null && !!onDeleted;
+  const remoteSkip = f?.details?.file.skipReason;
+  const canBlock = removable && f?.localId == null && !!(
+    f?.neverDownload || (f?.details && onBlocked
+      && remoteSkip !== BLOCKED_FILE && remoteSkip !== BLOCKED_POST && remoteSkip !== "deleted by you")
+  );
+  const removing = useRef(false);
+  const remove = async (blacklist = true) => {
+    if (!f || removing.current || (!canDelete && (!blacklist || !canBlock))) return;
+    removing.current = true;
     try {
-      await api.deleteLibraryFile(f.localId);
-      notify(`Deleted ${f.name}`);
-      onDeleted(f);
+      if (f.localId != null && onDeleted) {
+        const message = blacklist
+          ? `Delete “${f.name}” from disk and blacklist it?
+
+You can allow it again from the post page or the Blacklist.`
+          : `Remove the saved copy of “${f.name}”?
+
+It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
+        if (!(await ask(message))) return;
+        await api.deleteLibraryFile(f.localId, blacklist);
+        notify(blacklist ? `Deleted ${f.name}` : `Removed the saved copy of ${f.name}`);
+        onDeleted(f, blacklist);
+      } else if (await confirmNeverDownload(f.name)) {
+        if (f.neverDownload) {
+          await f.neverDownload();
+        } else if (f.details && onBlocked) {
+          const { post, file } = f.details;
+          await api.blockViewerAttachment({ siteId: post.site, service: post.service, creatorId: post.creatorId }, post.postId, file.file.url, !!blockMerged);
+          onBlocked();
+        }
+        notify(`“${f.name}” won't be downloaded`);
+      }
     } catch (e) {
       notify(String(e), "err");
+    } finally {
+      removing.current = false;
     }
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing || (e.key === "Escape" && tagMenuOpen)) return;
       const act = (fn: () => void) => {
         e.preventDefault();
         // A handled viewer binding belongs to this overlay, not the
@@ -537,10 +607,22 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
       if (inTextField(e) && !e.composedPath().some((node) => node instanceof HTMLMediaElement)) return;
       if (isKey(e, keys["viewer.close2"])) return act(close);
       if (isKey(e, keys["viewer.version"]) && f?.version && onOtherVersion) return act(flipVersion);
-      if (isKey(e, keys["viewer.details"]) && (f?.details || f?.hashes || f?.booru)) return act(() => setShowInfo(!showInfo));
+      if (canShowDetails && isKey(e, keys["viewer.details"])) return act(() => { if (!e.repeat) cycleDetails(); });
       if (isKey(e, keys["viewer.fullscreen"])) return act(toggleFull);
-      if (isKey(e, keys["viewer.download"]) && onDownload) return act(() => { if (!e.repeat) onDownload(index); });
-      if (isKey(e, keys["viewer.delete"]) && canDelete) return act(() => { if (!e.repeat) void remove(); });
+      if (isKey(e, keys["viewer.download"]) && onDownload) {
+        // Let Enter activate a focused control once, not also the file shortcut.
+        const control = (e.key === "Enter" || e.key === " ") && e.composedPath().some((node) =>
+          node instanceof Element && node.matches("button, a[href], [role=button], [role=menuitem], summary"),
+        );
+        if (blockMenu || document.querySelector('dialog[open], [role="dialog"]')) return;
+        if (control && !e.repeat) return;
+        return act(() => { if (!e.repeat) onDownload(index); });
+      }
+      const deleteOnly = isKey(e, keys["viewer.deleteLocal"]);
+      if ((deleteOnly && canDelete) || (isKey(e, keys["viewer.delete"]) && (canDelete || canBlock))) {
+        if (blockMenu || document.querySelector('dialog[open], [role="dialog"]')) return;
+        return act(() => { if (!e.repeat) void remove(!deleteOnly); });
+      }
       if (f?.kind === "image") {
         if (isKey(e, keys["viewer.zoomIn"])) return act(() => zoomBy(1.25));
         if (isKey(e, keys["viewer.zoomOut"])) return act(() => zoomBy(0.8));
@@ -562,7 +644,8 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
   if (!f) return null;
   // On the page's body: a card or panel it's opened from can't box it in.
   return createPortal(
-    <div className={`viewer${isFull ? " full" : ""}`} onClick={close}>
+    <div className={`viewer${isFull ? " full" : ""}`} onClick={close}
+      onPointerMove={trackDetailsPointer} onPointerLeave={() => setDetailsHover(false)}>
       {blockMenu && f.details && (
         <FileBlockMenu
           at={blockMenu}
@@ -613,8 +696,30 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
           if (onEmptySpace(e)) close();
         }}
       >
+        {/* Keep the same image element on entry, even if it is still loading.
+            The local media response uses no-cache, so replacing the element
+            on click could read the original twice. */}
+        {(f.kind === "image" && f.archiveFolder == null && (!booruFile || fileName.data) || (warmArchiveImage && warmArchiveImage !== warmFailed)) && (
+          <div
+            ref={zoomRef}
+            className={warmArchiveImage ? "viewer-archive-warm" : `viewer-zoom${zoom.s > 1 ? " zoomed" : ""}${entryImage && src === entryImage ? " viewer-archive-enter" : ""}`}
+            aria-hidden={warmArchiveImage ? true : undefined}
+            style={zoom.s > 1 && !warmArchiveImage ? { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})` } : undefined}
+            onMouseDown={warmArchiveImage ? undefined : startDrag}
+            onDoubleClick={warmArchiveImage ? undefined : () => setZoom(NO_ZOOM)}
+            title={!warmArchiveImage && zoom.s > 1 ? `${Math.round(zoom.s * 100)}%: drag to move, double-click to fit` : undefined}
+          >
+            <Thumb key={warmArchiveImage ?? src ?? f.src} url={warmArchiveImage ?? src}
+              thumbhash={warmArchiveImage ? undefined : f.thumbhash} direct className="viewer-img"
+              retry={!warmArchiveImage} onError={() => warmArchiveImage ? setWarmFailed(warmArchiveImage) : fail(src)} />
+          </div>
+        )}
         {f.archiveFolder != null && onOpenArchive ? (
-          <button className="viewer-archive" onClick={(e) => { e.stopPropagation(); onOpenArchive(); }}>
+          <button className="viewer-archive" onClick={(e) => {
+            e.stopPropagation();
+            const img = zoomRef.current?.querySelector("img.loaded");
+            onOpenArchive(!!warmArchiveImage && !!img && !window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+          }}>
             <span className="file-icon file-glyph archive"><FolderGlyph size={60} /><span className="file-ext">EXTRACTED</span></span>
             <b>{f.name}</b>
             <span className="muted small">{archiveNote ?? "View extracted files"}</span>
@@ -656,6 +761,7 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
           src && (
             <PdfView
               key={src}
+              exportId={f.hydrusOnly ? undefined : f.localId}
               // Read by pdf.js (a fetch), so always through the app's server.
               url={src.startsWith("http://127.0.0.1") ? src : relayed(src)}
               mode={pdfMode}
@@ -667,18 +773,7 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
           )
         ) : f.kind === "audio" ? (
           <audio key={f.src} src={remote(f.src)} controls autoPlay />
-        ) : f.kind === "image" ? (
-          <div
-            ref={zoomRef}
-            className={`viewer-zoom${zoom.s > 1 ? " zoomed" : ""}`}
-            style={zoom.s > 1 ? { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})` } : undefined}
-            onMouseDown={startDrag}
-            onDoubleClick={() => setZoom(NO_ZOOM)}
-            title={zoom.s > 1 ? `${Math.round(zoom.s * 100)}%: drag to move, double-click to fit` : undefined}
-          >
-            <Thumb key={src ?? f.src} url={src} thumbhash={f.thumbhash} direct className="viewer-img" onError={() => fail(src)} />
-          </div>
-        ) : (
+        ) : f.kind === "image" ? null : (
           <div className="muted">This file type can't be previewed. {f.localId != null && "Use “Open” to view it."}</div>
         )}
         {ownFailed && (elsewhere.isFetching || broken || (!alt && !lower)) && (
@@ -700,11 +795,19 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
           ),
         )}
       </div>
-      {showInfo && (f.extracted || f.details || f.hashes || f.booru) && (
-        <ViewerDetails item={f} index={index} count={items.length} onTagSearch={onTagSearch && ((tag) => {
-          onTagSearch(tag);
-          close();
-        })} />
+      {canShowDetails && detailsMode !== "Off" && (
+        <div className="viewer-details-area" ref={detailsArea}
+          onFocusCapture={(e) => { if (e.currentTarget.contains(e.target)) setDetailsFocusedItem(detailsKey); }}
+          onBlurCapture={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDetailsFocusedItem(null); }}
+        >
+          {showInfo && <ViewerDetails key={detailsKey} item={f} index={index} count={items.length}
+            onTagMenuOpen={setTagMenuOpen} postLinks={postLinks?.(index)}
+            onTagSearch={onTagSearch && ((tag) => {
+              onTagSearch(tag);
+              close();
+            })}
+          />}
+        </div>
       )}
       <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
         <button disabled={!prev} onClick={() => prev?.()}>
@@ -778,14 +881,16 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
         {f.archiveFolder != null
           ? <button onClick={() => api.openExtractedFolder(f.archiveFolder!).catch((err) => notify(String(err), "err"))}>Open folder</button>
           : f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
-        {canDelete && (
-          <button className="danger" title="Delete from disk and never download it again (Delete key)" onClick={() => void remove()}>
-            Delete
+        {(canDelete || canBlock) && (
+          <button className="danger" title={canDelete ? "Delete from disk and blacklist" : "Blacklist without downloading"} onClick={() => void remove()}>
+            {canDelete ? "Delete" : "Never download"}
           </button>
         )}
-        {(f.extracted || f.details || f.hashes || f.booru) && (
-          <button className={showInfo ? "on" : undefined} onClick={() => setShowInfo(!showInfo)} title="File details: hashes, sizes, dates, paths (I)">
-            ⓘ Details
+        {canShowDetails && (
+          <button ref={detailsButton} className={detailsMode !== "Off" ? "on" : undefined}
+            aria-expanded={showInfo} onClick={cycleDetails}
+            title={`File details${keys["viewer.details"] ? ` (${keys["viewer.details"]})` : ""} · ${detailsMode}${detailsMode === "Auto" ? ": hover over the right side" : ""} · Switch to ${NEXT_DETAILS[detailsMode]}`}>
+            ⓘ Details: {detailsMode}
           </button>
         )}
         <button onClick={toggleFull} title="Full screen (F); ← → keep moving between files and posts">
@@ -799,8 +904,10 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
 }
 
 /** The shown file's details, over the right side of the viewer. */
-function ViewerDetails({ item: it, index, count, onTagSearch }: {
+function ViewerDetails({ item: it, index, count, onTagSearch, onTagMenuOpen, postLinks }: {
   item: ViewerItem; index: number; count: number; onTagSearch?: (tag: string) => void;
+  onTagMenuOpen: (open: boolean) => void;
+  postLinks?: React.ReactNode[];
 }) {
   const item = it.details;
   const q = useFileDetails(item?.post);
@@ -814,14 +921,16 @@ function ViewerDetails({ item: it, index, count, onTagSearch }: {
     retry: false,
   });
   // The booru tags of this file: by its library file or hashes.
-  const libraryId = it.hashes?.libraryId ?? d?.library?.id ?? item?.file.local?.id ?? null;
-  const md5 = member.data?.md5 ?? it.hashes?.md5 ?? d?.library?.md5 ?? item?.file.sources.map((s) => s.md5).find(Boolean) ?? null;
-  const sha256 = member.data?.sha256 ?? it.hashes?.sha256 ?? d?.library?.sha256 ?? item?.file.sources.map((s) => s.sha256).find(Boolean) ?? null;
+  const libraryId = extracted ? null : it.hashes?.libraryId ?? d?.library?.id ?? item?.file.local?.id ?? null;
+  const md5 = extracted ? member.data?.md5 ?? null
+    : it.hashes?.md5 ?? d?.library?.md5 ?? item?.file.sources.map((s) => s.md5).find(Boolean) ?? null;
+  const sha256 = extracted ? member.data?.sha256 ?? null
+    : it.hashes?.sha256 ?? d?.library?.sha256 ?? item?.file.sources.map((s) => s.sha256).find(Boolean) ?? null;
   return (
     <aside className="viewer-details" onClick={(e) => e.stopPropagation()}>
       <div className="viewer-details-head">
         <b>File {index + 1} of {count}</b>
-        <span className="muted small">← → for the others · I hides this</span>
+        <span className="muted small">← → for the others</span>
       </div>
       <div className="small ellipsis" title={it.name}>
         {it.name}
@@ -830,7 +939,13 @@ function ViewerDetails({ item: it, index, count, onTagSearch }: {
       {member.isError && <div className="err small">{String(member.error)}</div>}
       {extracted ? <ExtractedFileRows name={it.name} kind={it.kind} info={member.data} loading={member.isLoading} />
         : item ? <FileDetailRows f={item.file} d={d} loading={q.isLoading} /> : <LibraryFileRows booru={it.booru} libraryId={libraryId} />}
-      <FileBooruTags libraryId={libraryId} md5={md5} sha256={sha256} onTagSearch={onTagSearch} />
+      {!!postLinks?.length && <dl className="fd-rows">
+        <div className="fd-row">
+          <dt>{postLinks.length === 1 ? "Post" : "Posts"}</dt>
+          <dd className="stack">{postLinks}</dd>
+        </div>
+      </dl>}
+      <FileBooruTags libraryId={libraryId} md5={md5} sha256={sha256} onTagSearch={onTagSearch} onTagMenuOpen={onTagMenuOpen} />
     </aside>
   );
 }

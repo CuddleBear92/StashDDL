@@ -184,6 +184,7 @@ mod tests {
 
     fn file(name: &str, sha: &str) -> MediaFile {
         MediaFile {
+            preview_only: false,
             url: format!("https://kemono.cr/data/{sha}.zip"),
             alternates: vec![],
             name: name.into(),

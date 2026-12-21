@@ -1,3 +1,4 @@
+import { useDebounced } from "../lib/useDebounced";
 import { useEffect, useState } from "react";
 import { RevealHeader } from "../components/RevealHeader";
 import { useUrlState } from "../lib/urlState";
@@ -10,11 +11,14 @@ import { useTauriEvent } from "../lib/events";
 import { formatBytes, formatRelative } from "../lib/media";
 import { useSites } from "../lib/site";
 import { CreatorCard } from "../components/CreatorCard";
+import { refreshLibrary } from "../components/CreatorMenu";
 import { BooruLibraryCard, useBoorus } from "../components/Boorus";
+import { BooruSelect } from "../components/BooruSelect";
 import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
+import { DownloadedFiles } from "../components/SavedFileGallery";
 
-type Tab = "creators" | "posts" | "boorus";
+type Tab = "creators" | "posts" | "boorus" | "files";
 
 // An IPC call already running can't be aborted. Let it finish, but don't
 // send superseded searches to SQLite or run several scans at once.
@@ -28,20 +32,14 @@ function loadLibraryPosts(query: LibraryQuery, offset: number, signal: AbortSign
   return next;
 }
 
-function useDebounced<T>(v: T, ms = 250): T {
-  const [d, setD] = useState(v);
-  useEffect(() => {
-    const t = setTimeout(() => setD(v), ms);
-    return () => clearTimeout(t);
-  }, [v, ms]);
-  return d;
-}
-
 /** Everything downloaded, followed or not. */
 export function LibraryPage() {
   const qc = useQueryClient();
   const sites = useSites();
-  const [tab, setTab] = useState<Tab>(() => (localStorageGet("libraryTab") as Tab) || "creators");
+  const [lastTab] = useState<Tab>(() => (localStorageGet("libraryTab") as Tab) || "creators");
+  const [tabParam, setTabParam] = useUrlState("tab");
+  const tab: Tab = tabParam === "files" || tabParam === "creators" || tabParam === "posts" || tabParam === "boorus" ? tabParam : lastTab;
+  const [fileSite, setFileSite] = useUrlState("fileSite", "all");
   // Search and filters live in the URL, so coming back here restores them.
   const [siteParam, setSiteParam] = useUrlState("site", "all");
   // The Boorus tab picks among the boorus ("booru:<key>"); the others among sites.
@@ -118,14 +116,14 @@ export function LibraryPage() {
   const pickable = useQuery({
     queryKey: ["libraryCreators", site, "", "name"],
     queryFn: () => api.libraryCreators(creatorSite, "", "name"),
-    enabled: tab !== "creators",
+    enabled: tab === "posts" || tab === "boorus",
   });
   const posts = useInfiniteQuery({
     queryKey: ["libraryPosts", query],
     queryFn: ({ pageParam, signal }) => loadLibraryPosts(query, pageParam, signal),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
-    enabled: tab !== "creators",
+    enabled: tab === "posts" || tab === "boorus",
   });
   const postItems = posts.data?.pages.flatMap((p) => p.items) ?? [];
   // Boorus tab: one file per card; the viewer goes through all of them.
@@ -157,24 +155,37 @@ export function LibraryPage() {
     posts: 0,
   });
 
+  const tabs = (
+    <div className="tabs">
+      <button className={tab === "creators" ? "active" : ""} onClick={() => setTabParam("creators")}>
+        Creators
+      </button>
+      <button className={tab === "posts" ? "active" : ""} onClick={() => setTabParam("posts")}>
+        Posts
+      </button>
+      <button className={tab === "files" ? "active" : ""} onClick={() => setTabParam("files")}>
+        Files
+      </button>
+      {!!libBoorus.data?.length && (
+        <button className={tab === "boorus" ? "active" : ""} onClick={() => setTabParam("boorus")}>
+          Boorus
+        </button>
+      )}
+    </div>
+  );
+  if (tab === "files") return (
+    <div className="page">
+      <header className="page-head"><h1>Downloaded</h1>{tabs}</header>
+      <DownloadedFiles site={fileSite} setSite={setFileSite} />
+    </div>
+  );
+
   return (
     <div className="page">
       <RevealHeader>
       <header className="page-head">
         <h1>Downloaded</h1>
-        <div className="tabs">
-          <button className={tab === "creators" ? "active" : ""} onClick={() => setTab("creators")}>
-            Creators
-          </button>
-          <button className={tab === "posts" ? "active" : ""} onClick={() => setTab("posts")}>
-            Posts
-          </button>
-          {!!libBoorus.data?.length && (
-            <button className={tab === "boorus" ? "active" : ""} onClick={() => setTab("boorus")}>
-              Boorus
-            </button>
-          )}
-        </div>
+        {tabs}
         <div className="toolbar">
           <input
             className="search"
@@ -195,14 +206,13 @@ export function LibraryPage() {
             </datalist>
           )}
           {tab === "boorus" ? (
-            <select value={booruSite} onChange={(e) => setBooruSite(e.target.value)}>
-              <option value="all">All boorus</option>
-              {boorus.byOrder(libBoorus.data ?? [], (k) => k).map((k) => (
-                <option key={k} value={`booru:${k}`}>
-                  {boorus.label(k)}
-                </option>
-              ))}
-            </select>
+            <BooruSelect
+              value={booruSite.startsWith("booru:") ? booruSite.slice(6) : ""}
+              onChange={(key) => setBooruSite(key ? `booru:${key}` : "all")}
+              sites={boorus.byOrder(libBoorus.data ?? [], (k) => k).map((key) => ({ key, label: boorus.label(key) }))}
+              allLabel="All boorus"
+              groupBoards={false}
+            />
           ) : (
             <select value={site} onChange={(e) => setSite(e.target.value as SiteId | "all")}>
               <option value="all">All sites</option>
@@ -375,9 +385,20 @@ export function LibraryPage() {
               ),
             )}
           </div>
+          {posts.isFetchNextPageError && (
+            <button type="button" className="small" onClick={() => void posts.fetchNextPage({ cancelRefetch: false })}>
+              Retry loading more
+            </button>
+          )}
           <InfiniteSentinel
-            onVisible={() => posts.hasNextPage && !posts.isFetchingNextPage && posts.fetchNextPage({ cancelRefetch: false })}
-            disabled={!posts.hasNextPage}
+            onVisible={() => {
+              if (posts.hasNextPage && !posts.isFetching && !posts.isFetchNextPageError) {
+                void posts.fetchNextPage({ cancelRefetch: false });
+              }
+            }}
+            disabled={!posts.hasNextPage || posts.isFetching || posts.isFetchNextPageError}
+            version={posts.data?.pages.length}
+            rootSelector=".content"
           />
           {viewing != null && viewerItems[viewing] && (
             <MediaViewer
@@ -386,6 +407,10 @@ export function LibraryPage() {
               index={viewing}
               onIndex={setViewing}
               onClose={() => setViewing(null)}
+              onDeleted={() => {
+                setViewing(null);
+                refreshLibrary(qc);
+              }}
               onTagSearch={tab === "boorus" ? (tag) => setQ(tag.replace(/_/g, " ").trim()) : undefined}
               gallery={{
                 hasMore: posts.hasNextPage,

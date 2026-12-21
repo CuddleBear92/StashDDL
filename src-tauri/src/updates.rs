@@ -6,7 +6,8 @@
 //! * The portable Windows build replaces its own exe: it downloads
 //!   `StashDDL_<v>_x64-portable.exe` from the same release, verifies the
 //!   minisign signature against the public key embedded in the app, renames
-//!   the running exe to `.old`, writes the new one in its place and relaunches.
+//!   the running exe to `.old`, installs the replacement and relaunches.
+//!   A legacy default filename is migrated on a supported upgrade.
 //! * .deb/.rpm installs are owned by the system package manager, so they only
 //!   get a link to the release page.
 
@@ -314,9 +315,7 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>, selected: Option<s
             return Err(Error::other("turn off automatic installs before choosing a release"));
         }
         if !testing {
-            let request = core.http.client()
-                .get(format!("https://api.github.com/repos/{REPO}/releases/tags/v{v}"))
-                .header("User-Agent", "StashDDL-updater");
+            let request = core.http.github_metadata(&format!("https://api.github.com/repos/{REPO}/releases/tags/v{v}"));
             let response = network.run(request.send()).await??.error_for_status()?;
             let release: serde_json::Value = network.run(response.json()).await??;
             if release["prerelease"] != false || release["draft"] != false {
@@ -433,6 +432,7 @@ async fn backup_before(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<()> {
             &version,
             keep,
             threads,
+            crate::backup::SavedPasswords::Omit,
             |p| emit_backup_state(&app2, attempt, p),
             Some(skip_worker),
         )
@@ -463,7 +463,7 @@ pub async fn backup_now(app: &AppHandle<Rt>, core: &Arc<Core>) -> Result<crate::
     let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
     let (db, data, app2) = (core.db.clone(), core.dirs.data.clone(), app.clone());
     let path = tokio::task::spawn_blocking(move || {
-        crate::backup::create(&db, &data, &version, keep, cores, |p| {
+        crate::backup::create(&db, &data, &version, keep, cores, crate::backup::SavedPasswords::Omit, |p| {
             let _ = app2.emit("backup-progress", p);
         })
     })
@@ -524,7 +524,7 @@ pub fn verify_signature(data: &[u8], sig_b64: &str, pubkey_b64: &str) -> Result<
     let sig = minisign_verify::Signature::decode(&decode(sig_b64)?)
         .map_err(|e| Error::other(format!("bad signature: {e}")))?;
     pk.verify(data, &sig, true).map_err(|_| {
-        Error::other("signature check failed: the download was not signed by StashDDL")
+        Error::other("signature check failed: the download was not signed by the app’s release key")
     })
 }
 
@@ -577,18 +577,70 @@ async fn download_portable(app: &AppHandle<Rt>, core: &Core, version: &str) -> R
     Ok(bytes)
 }
 
+fn portable_update_target(exe: &std::path::Path, version: &str) -> PathBuf {
+    let branded = semver::Version::parse(version)
+        .is_ok_and(|v| v >= semver::Version::new(0, 2, 470));
+    if branded && exe.file_name().and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("stashddl.exe"))
+    {
+        let renamed = exe.with_file_name("TheArgonaut.exe");
+        // Preserve any existing sibling, including a link or a directory.
+        if std::fs::symlink_metadata(&renamed).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return renamed;
+        }
+    }
+    exe.to_owned()
+}
+
+fn replace_portable(
+    exe: &std::path::Path,
+    target: &std::path::Path,
+    bytes: &[u8],
+    launch: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+) -> Result<()> {
+    use std::{fs, io::Write};
+
+    let old = old_exe_path(exe);
+    let _ = fs::remove_file(&old);
+    // Keep the previous exe in the same folder so a failed write or launch
+    // can be rolled back. On a rename it is also a manual rollback copy.
+    fs::rename(exe, &old)?;
+    let mut created = false;
+    let install = (|| {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(target)?;
+        created = true;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        launch(target)
+    })();
+    if let Err(err) = install {
+        if created {
+            let _ = fs::remove_file(target);
+        }
+        let rollback = match fs::symlink_metadata(exe) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::rename(&old, exe),
+            Err(e) => Err(e),
+            Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the original path is occupied")),
+        };
+        if let Err(rollback) = rollback {
+            return Err(Error::other(format!(
+                "portable update failed: {err}; could not restore the previous executable from {}: {rollback}",
+                old.display(),
+            )));
+        }
+        return Err(err.into());
+    }
+    Ok(())
+}
+
 fn swap_portable(app: &AppHandle<Rt>, version: &str, bytes: &[u8]) -> Result<()> {
     let exe = std::env::current_exe()?;
-    let old = old_exe_path(&exe);
-    let _ = std::fs::remove_file(&old);
-    // A running exe can be renamed (not overwritten) on Windows.
-    std::fs::rename(&exe, &old)?;
-    if let Err(e) = std::fs::write(&exe, bytes) {
-        let _ = std::fs::rename(&old, &exe);
-        return Err(e.into());
-    }
-    log::info!("portable update to {version} written, relaunching");
-    std::process::Command::new(&exe).spawn()?;
+    let target = portable_update_target(&exe, version);
+    replace_portable(&exe, &target, bytes, |path| {
+        log::info!("portable update to {version} written, relaunching {}", path.display());
+        std::process::Command::new(path).spawn().map(|_| ())
+    })?;
     app.exit(0);
     Ok(())
 }
@@ -596,6 +648,50 @@ fn swap_portable(app: &AppHandle<Rt>, version: &str, bytes: &[u8]) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_rename_keeps_custom_and_occupied_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("StashDDL.exe");
+        let branded = dir.path().join("TheArgonaut.exe");
+        let custom = dir.path().join("My Media.exe");
+        assert_eq!(portable_update_target(&legacy, "0.2.471"), branded);
+        assert_eq!(portable_update_target(&legacy, "0.2.433"), legacy);
+        assert_eq!(portable_update_target(&custom, "0.2.471"), custom);
+        std::fs::write(&branded, b"existing copy").unwrap();
+        assert_eq!(portable_update_target(&legacy, "0.2.471"), legacy);
+        std::fs::write(&legacy, b"previous build").unwrap();
+        assert!(replace_portable(&legacy, &branded, b"new build", |_| unreachable!()).is_err());
+        assert_eq!(std::fs::read(&branded).unwrap(), b"existing copy");
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"previous build");
+    }
+
+    #[test]
+    fn portable_rename_launches_new_name_and_rolls_back_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("stashddl.exe");
+        let branded = portable_update_target(&legacy, "0.2.471");
+        std::fs::write(&legacy, b"previous build").unwrap();
+        assert!(replace_portable(&legacy, &branded, b"new build", |_| {
+            Err(std::io::Error::other("could not launch"))
+        }).is_err());
+        assert!(!branded.exists());
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"previous build");
+
+        replace_portable(&legacy, &branded, b"new build", |path| {
+            assert_eq!(path, branded);
+            assert_eq!(std::fs::read(path)?, b"new build");
+            Ok(())
+        }).unwrap();
+        assert!(!legacy.exists());
+        assert_eq!(std::fs::read(old_exe_path(&legacy)).unwrap(), b"previous build");
+        assert_eq!(portable_update_target(&branded, "0.2.472"), branded);
+        replace_portable(&branded, &branded, b"next build", |path| {
+            assert_eq!(path, branded);
+            assert_eq!(std::fs::read(path)?, b"next build");
+            Ok(())
+        }).unwrap();
+    }
 
     #[test]
     fn embedded_pubkey_parses() {
@@ -671,6 +767,7 @@ mod gate_tests {
 
     fn file(port: u16, name: &str) -> MediaFile {
         MediaFile {
+            preview_only: false,
             alternates: vec![],
             url: format!("http://127.0.0.1:{port}/{name}"),
             name: name.into(),
@@ -920,15 +1017,20 @@ pub async fn changelog(http: &crate::http::Http, page: u32, portable: bool) -> R
     if let Some((_, _, r)) = CHANGELOG.lock().unwrap().iter().find(|(p, at, _)| *p == key && now - at < 120) {
         return Ok(r.clone());
     }
-    let req = http
-        .client()
-        .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=50&page={page}"))
-        .header("User-Agent", "StashDDL")
-        .header("Accept", "application/vnd.github+json");
+    let req = http.github_metadata(&format!("https://api.github.com/repos/{REPO}/releases?per_page=50&page={page}"));
     let resp = http.send(req).await?;
     let status = resp.status().as_u16();
-    if status == 403 || status == 429 {
+    if status == 401 {
+        return Err(Error::other("GitHub rejected the token. Replace or clear it in Settings → Accounts."));
+    }
+    if status == 429 || (status == 403 && (!http.has_github_token()
+        || resp.headers().get("x-ratelimit-remaining").and_then(|v| v.to_str().ok()) == Some("0")
+        || resp.headers().contains_key("retry-after")))
+    {
         return Err(Error::other("GitHub is limiting requests for now; try again in a while"));
+    }
+    if status == 403 {
+        return Err(Error::other("GitHub denied access. Check the token's read permissions in GitHub."));
     }
     if !(200..300).contains(&status) {
         return Err(Error::other(format!("GitHub answered {status}")));

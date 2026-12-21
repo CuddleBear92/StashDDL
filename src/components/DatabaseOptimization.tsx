@@ -42,7 +42,7 @@ function OptimizeDatabaseAction({ bytes, onDismiss }: { bytes: number; onDismiss
         <span className="badge">{formatBytes(bytes)} database</span>
       </header>
       <h2 id={id}>Optimize your database?</h2>
-      <p id={`${id}-intro`}>{startup && "Reclaim disk space by optimizing your database. "}StashDDL will restart and make a backup before changing the database.</p>
+      <p id={`${id}-intro`}>{startup && "Reclaim disk space by optimizing your database. "}The Argonaut will restart and make a backup before changing the database.</p>
       <ul>
         <li><strong>Offline while it runs.</strong> The app is locked until the database is ready.</li>
         <li><strong>Uses temporary disk space.</strong> The original stays in place until the new copy passes its checks.</li>
@@ -157,9 +157,9 @@ export function DatabaseOptimizationScreen({ initial }: { initial: OptimizationP
       {status.error ? <>
         <p role="alert">{status.error}</p>
         <p className="muted">The original database was kept.</p>
-        <button className="btn" onClick={() => void invoke("database_optimization_leave")}>Reopen StashDDL</button>
+        <button className="btn" onClick={() => void invoke("database_optimization_leave")}>Reopen The Argonaut</button>
       </> : <>
-        <p className="muted">StashDDL is locked and offline until this finishes. Your original database is backed up before a verified copy replaces it.</p>
+        <p className="muted">The Argonaut is locked and offline until this finishes. Your original database is backed up before a verified copy replaces it.</p>
         <p aria-live="polite">{step ? `Step ${step} of 5 · ` : ""}{phase}</p>
         <progress aria-label="Current optimization step" max={total || 1} value={total > 0 ? done : undefined} />
         <p className="muted small">{total > 0 ? `${Math.min(100, Math.floor(done / total * 100))}% of this step · ` : ""}Elapsed: {time((Date.now() - started) / 1000)}{eta != null ? ` · About ${time(eta)} left in this step` : ""}</p>

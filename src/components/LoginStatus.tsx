@@ -64,12 +64,12 @@ export function useLoginStatuses(settings?: Settings) {
   const { sites: boorus } = useBoorus();
   const mirror = settings ? loginSites(sites.data ?? [], settings) : [];
   const enabledBoorus = settings ? loginBoorus(boorus, settings) : [];
-  const signedIn = (id: string) => !!accounts.data?.find((a) => a.site === id)?.username;
+  const signedInUser = (id: string) => accounts.data?.find((a) => a.site === id)?.username;
   const favorites = useQueries({
     queries: mirror.map((s) => ({
-      queryKey: ["favorites", s.id],
+      queryKey: ["favorites", s.id, signedInUser(s.id)],
       queryFn: () => api.favorites(s.id),
-      enabled: signedIn(s.id) && s.supportsFavorites,
+      enabled: !!signedInUser(s.id) && s.supportsFavorites,
       staleTime: CHECK_MS,
       retry: false,
     })),
@@ -78,7 +78,7 @@ export function useLoginStatuses(settings?: Settings) {
     queries: enabledBoorus.map((b) => {
       const a = settings!.boorus.sites[b.key]!;
       return {
-        queryKey: ["booruAccount", b.key, a.user, a.apiKey],
+        queryKey: ["booruAccount", b.key, a.user, !!a.apiKey],
         queryFn: () => api.booruAccountInfo(b.key, true),
         enabled: !!a.user && !!a.apiKey && (b.family === "danbooru" || PASSWORD_LOGIN.has(b.family)),
         staleTime: CHECK_MS,
@@ -95,7 +95,7 @@ export function useLoginStatuses(settings?: Settings) {
     const key = `site:${s.id}`;
     if (accounts.isError) add(key, s.label, "err", "Couldn’t check sign-in");
     else if (accounts.isPending) add(key, s.label, "warn", "Checking…");
-    else if (!signedIn(s.id)) add(key, s.label, "warn", "Not signed in");
+    else if (!signedInUser(s.id)) add(key, s.label, "warn", "Not signed in");
     else if (s.supportsFavorites && favorites[i].isError) {
       add(key, s.label, "err", "Couldn’t check sign-in");
       if (!favorites[i].isFetching) retryChecks.push(() => favorites[i].refetch());

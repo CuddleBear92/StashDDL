@@ -190,7 +190,7 @@ export function BooruShare() {
   const exp = useMutation({
     mutationKey: exportKey,
     mutationFn: async ({ booru, mode }: { booru: string | null; mode: ArchiveCleanupMode }) => {
-      const dir = await open({ directory: true, title: "The booru-cache folder of your StashDDL checkout" });
+      const dir = await open({ directory: true, title: "The booru-cache folder of your The Argonaut checkout" });
       if (!dir || Array.isArray(dir)) return null;
       setReview(null);
       lastFolder.current = dir;

@@ -34,10 +34,11 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "viewer.zoomOut", group: "Media viewer", label: "Zoom out", default: "Minus", input: "key" },
   { id: "viewer.zoomReset", group: "Media viewer", label: "Fit the picture again", default: "0", input: "key", hint: "Double-click does it too" },
   { id: "viewer.fullscreen", group: "Media viewer", label: "Full screen", default: "F", input: "key" },
-  { id: "viewer.details", group: "Media viewer", label: "File details", default: "I", input: "key" },
+  { id: "viewer.details", group: "Media viewer", label: "Cycle file details (Off / Pinned / Auto)", default: "I", input: "key" },
   { id: "viewer.version", group: "Media viewer", label: "Other version of the file", default: "V", input: "key" },
-  { id: "viewer.delete", group: "Media viewer", label: "Delete the file from disk", default: "Delete", input: "key" },
-  { id: "viewer.download", group: "Media viewer", label: "Download the file (booru posts)", default: "Enter", input: "key" },
+  { id: "viewer.delete", group: "Media viewer", label: "Delete and blacklist", default: "Delete", input: "key", hint: "For a file that isn't downloaded, just blacklist it" },
+  { id: "viewer.deleteLocal", group: "Media viewer", label: "Delete the saved copy only", default: "Ctrl+Delete", input: "key", hint: "Does not blacklist the file; it can be downloaded again" },
+  { id: "viewer.download", group: "Media viewer", label: "Download this file", default: "Enter", input: "key" },
   { id: "viewer.close", group: "Media viewer", label: "Close (leaves full screen first)", default: "Escape", input: "key" },
   { id: "viewer.close2", group: "Media viewer", label: "Close", default: "Backspace", input: "key" },
 ];
@@ -51,9 +52,17 @@ export function resolve(changed: Record<string, string> | undefined): Bindings {
 }
 
 /** The app's shortcuts, as saved (defaults until settings have loaded). */
+export function useShortcutSettings() {
+  const { data } = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Infinity });
+  return {
+    keys: resolve(data?.shortcuts),
+    reverseWheelNav: data?.viewerReverseWheelNav ?? false,
+    reverseWheelZoom: data?.viewerReverseWheelZoom ?? false,
+  };
+}
+
 export function useShortcuts(): Bindings {
-  const q = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Infinity });
-  return resolve(q.data?.shortcuts);
+  return useShortcutSettings().keys;
 }
 
 function mods(e: KeyboardEvent | MouseEvent | React.KeyboardEvent | React.WheelEvent, skipShift = false): string[] {
