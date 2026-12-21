@@ -794,6 +794,16 @@ impl Core {
     }
 }
 
+// Hold one permit through the fetch and commit of one automatic fill page.
+// Recount waits for that page instead of interrupting its cursor transaction.
+static FILL_PAGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Wait for any in-flight automatic page and pause fill until this guard drops.
+/// Call only from the blocking recount worker, never from the async runtime.
+pub(crate) fn pause_for_recount() -> tokio::sync::MutexGuard<'static, ()> {
+    FILL_PAGE.blocking_lock()
+}
+
 /// The background filler: a page per booru when due, while it's on.
 pub fn spawn(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
@@ -837,6 +847,10 @@ pub fn spawn(core: Arc<Core>) {
                 job = None;
                 continue;
             }
+            if FILL_PAGE.try_lock().is_err() {
+                job = None;
+                continue;
+            }
             next.retain(|site, _| sites.contains(site));
             idle.retain(|site| sites.contains(site));
             if sites.is_empty() {
@@ -876,6 +890,10 @@ pub fn spawn(core: Arc<Core>) {
                     next.insert(b, Instant::now() + page_gap());
                     continue;
                 }
+                let Ok(page) = FILL_PAGE.try_lock() else {
+                    job = None;
+                    break;
+                };
                 let Some(_work) = core.update_gate.begin_work() else { break };
                 let step = if b.family() == Family::Rule34xyz {
                     match core.fill_creator_count_step(b, &mut creator_walk).await {
@@ -885,6 +903,7 @@ pub fn spawn(core: Arc<Core>) {
                 } else {
                     core.fill_step(b).await
                 };
+                drop(page);
                 let wait = match step {
                     Ok(true) => {
                         last_page = Some(Instant::now());
@@ -910,4 +929,31 @@ pub fn spawn(core: Arc<Core>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn recount_drains_current_fill_page_and_resumes_on_drop() {
+        let page = FILL_PAGE.try_lock().unwrap();
+        let (acquired, ready) = mpsc::channel();
+        let (resume, done) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _pause = pause_for_recount();
+            acquired.send(()).unwrap();
+            done.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+
+        assert!(ready.try_recv().is_err());
+        drop(page);
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        // The automatic worker must skip rather than block during recount.
+        assert!(FILL_PAGE.try_lock().is_err());
+        resume.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(FILL_PAGE.try_lock().is_ok());
+    }
 }

@@ -123,10 +123,16 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
     staleTime: 10 * 60_000,
     refetchInterval: (query) => (query.state.data?.followed?.length || query.state.data?.lastExport) ? 10 * 60_000 : false,
   });
-  const stats = useQuery({ queryKey: statsKey, queryFn: api.booruCacheStats, staleTime: Infinity });
+  const stats = useQuery({
+    queryKey: statsKey, queryFn: api.booruCacheStats, staleTime: Infinity,
+    refetchInterval: (query) => query.state.data?.live ? 10_000 : false,
+  });
   const recount = useMutation({
     mutationFn: api.recountBooruCacheStats,
-    onSuccess: (counts) => qc.setQueryData(statsKey, counts),
+    onSuccess: async (counts) => {
+      await qc.cancelQueries({ queryKey: statsKey });
+      qc.setQueryData(statsKey, counts);
+    },
   });
   const progress = useQuery({
     queryKey: ["booruShareProgress"],
@@ -264,7 +270,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
               {recount.isPending ? "Counting…" : local ? "Recount local cache" : "Count local cache"}
             </button>
             <span className="muted">{local
-              ? `Counted ${formatRelative(local.countedAt)}`
+              ? `${local.live ? "Live · last full count" : "Counted"} ${formatRelative(local.countedAt)}`
               : stats.isLoading ? "Loading saved counts…" : "No saved count yet"}</span>
           </div>
           {recount.isPending && (

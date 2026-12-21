@@ -174,6 +174,7 @@ export interface BooruCacheCounts {
 
 export interface BooruCacheSnapshot {
   countedAt: number;
+  live: boolean;
   total: BooruCacheCounts;
   sites: Record<string, BooruCacheCounts>;
 }
