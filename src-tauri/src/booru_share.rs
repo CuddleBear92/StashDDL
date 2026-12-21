@@ -47,9 +47,15 @@ const SHARD_ID_SPAN: i64 = 500_000;
 // Stay below GitHub’s 50 MiB large-file warning, with some headroom.
 const MAX_SHARD_BYTES: u64 = 48_000_000;
 type FillCursor = (String, String, Option<String>, Option<i64>);
-/// Where the published packs are.
-pub const BASE_URL: &str =
+const CACHE_FEED: &str =
+    "https://raw.githubusercontent.com/The-Nautilus-Society/Argonaut-Cache/main/booru-cache/";
+const LEGACY_FEED: &str =
     "https://raw.githubusercontent.com/CuddleBear92/StashDDL/main/booru-cache/";
+const READ_FEEDS: &[(&str, &str, u32)] = &[
+    (CACHE_FEED, MANIFEST_V2, PACK_V2),
+    (LEGACY_FEED, MANIFEST_V2, PACK_V2),
+    (LEGACY_FEED, MANIFEST, 1),
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,6 +145,51 @@ struct PackMeta {
     fill: Vec<FillCursor>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     urls: Vec<FilePattern>,
+}
+
+/// Keep an archive's origin bound to its manifest across the entire import.
+struct PublishedManifest<'a> {
+    base: &'a str,
+    manifest: Manifest,
+}
+
+impl PublishedManifest<'_> {
+    fn archive_url(&self, name: &str) -> Result<String> {
+        if !safe_pack_name(name) {
+            return Err(Error::other("bad file name in the manifest"));
+        }
+        Ok(format!("{}{name}", self.base))
+    }
+}
+
+async fn read_manifest(http: &crate::http::Http, url: String, version: u32) -> Result<Option<Manifest>> {
+    // Shared cache downloads are anonymous, even if a GitHub token is configured.
+    let req = http.client().get(url);
+    let response = http.send(req).await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let manifest: Manifest = response.error_for_status()?.json().await?;
+    if manifest.format != FORMAT || manifest.version != version {
+        return Err(Error::other(
+            "the published booru cache is in a format this version doesn't read",
+        ));
+    }
+    Ok(Some(manifest))
+}
+
+async fn fetch_published_manifest<'a>(
+    http: &crate::http::Http,
+    feeds: &[(&'a str, &str, u32)],
+) -> Result<PublishedManifest<'a>> {
+    // GitHub Raw returns 404 for a private repo. Don't mask a broken or
+    // rate-limited primary with an apparently healthy but stale legacy feed.
+    for &(base, file, version) in feeds {
+        if let Some(manifest) = read_manifest(http, format!("{base}{file}"), version).await? {
+            return Ok(PublishedManifest { base, manifest });
+        }
+    }
+    Err(Error::other("no shared booru cache is published yet"))
 }
 
 /// One post row as exported.
@@ -1122,21 +1173,17 @@ impl Core {
         use std::sync::atomic::{AtomicU64, Ordering};
         static CHECK: AtomicU64 = AtomicU64::new(0);
         let check = CHECK.fetch_add(1, Ordering::Relaxed);
-        // Recheck live references both in preview and immediately before removal.
-        let url = format!(
-            "{BASE_URL}{MANIFEST_V2}?cleanup={}-{}-{check}",
-            now(),
-            std::process::id()
-        );
-        let req = self.http.client().get(url);
-        let published: Manifest = self
-            .http
-            .send(req)
-            .await?
-            .error_for_status()?
-            .json()
-            .await
-            .map_err(|e| Error::other(format!("Could not verify the live manifest: {e}")))?;
+        // Neither feed can safely be ignored: older clients may still use
+        // archives from the old feed that do not exist in the new repository.
+        let suffix = format!("?cleanup={}-{}-{check}", now(), std::process::id());
+        let mut published = Vec::new();
+        for (base, name) in [(CACHE_FEED, "Argonaut-Cache"), (LEGACY_FEED, "legacy Argonaut")] {
+            let manifest = read_manifest(&self.http, format!("{base}{MANIFEST_V2}{suffix}"), PACK_V2)
+                .await
+                .map_err(|e| Error::other(format!("Could not verify the {name} manifest: {e}. No archives removed.")))?
+                .ok_or_else(|| Error::other(format!("The {name} manifest isn't publicly available. No archives removed.")))?;
+            published.push(manifest);
+        }
         let core = self.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let _work = core
@@ -1153,24 +1200,7 @@ impl Core {
     }
 
     pub(crate) async fn fetch_manifest(&self) -> Result<Manifest> {
-        for (file, version) in [(MANIFEST_V2, PACK_V2), (MANIFEST, 1)] {
-            let req = self.http.client().get(format!("{BASE_URL}{file}"));
-            let r = self.http.send(req).await?;
-            if r.status().as_u16() == 404 {
-                continue;
-            }
-            let r = r
-                .error_for_status()
-                .map_err(|e| Error::other(e.to_string()))?;
-            let m: Manifest = r.json().await.map_err(|e| Error::other(e.to_string()))?;
-            if m.format != FORMAT || m.version != version {
-                return Err(Error::other(
-                    "the published booru cache is in a format this version doesn't read",
-                ));
-            }
-            return Ok(m);
-        }
-        Err(Error::other("no shared booru cache is published yet"))
+        Ok(fetch_published_manifest(&self.http, READ_FEEDS).await?.manifest)
     }
 
     pub fn set_booru_pack_followed(&self, booru: &str, yes: bool) -> Result<()> {
@@ -1195,7 +1225,8 @@ impl Core {
         if sites.is_empty() || progress().is_some() {
             return Ok(());
         }
-        let m = self.fetch_manifest().await?;
+        let published = fetch_published_manifest(&self.http, READ_FEEDS).await?;
+        let m = &published.manifest;
         for site in sites {
             if !available(self) {
                 break;
@@ -1213,14 +1244,14 @@ impl Core {
             };
             let pending = self.pending_pack_files(pack)?;
             if pending.is_empty() {
-                self.apply_pack_cursors(&m, Some(&site)).await?;
+                self.apply_pack_cursors(m, Some(&site)).await?;
                 continue;
             }
             let Some(job) = ImportJob::try_start(Some(site.clone())) else {
                 break;
             };
             if let Err(e) = self
-                .import_published_pack(&m, Some(&site), pack, &job, true)
+                .import_published_pack(&published, Some(&site), pack, &job, true)
                 .await
             {
                 log::info!("shared booru cache sync {site}: {e}");
@@ -1253,19 +1284,20 @@ impl Core {
     pub async fn download_booru_pack(self: &Arc<Self>, booru: Option<String>) -> Result<usize> {
         let job = ImportJob::try_start(booru.clone())
             .ok_or_else(|| Error::other("a shared booru cache import is already running"))?;
-        let m = self.fetch_manifest().await?;
-        let pack = m
+        let published = fetch_published_manifest(&self.http, READ_FEEDS).await?;
+        let pack = published
+            .manifest
             .packs
             .iter()
             .find(|p| p.booru == booru)
             .ok_or_else(|| Error::other("that pack isn't published"))?;
-        self.import_published_pack(&m, booru.as_deref(), pack, &job, false)
+        self.import_published_pack(&published, booru.as_deref(), pack, &job, false)
             .await
     }
 
     async fn import_published_pack(
         self: &Arc<Self>,
-        m: &Manifest,
+        published: &PublishedManifest<'_>,
         booru: Option<&str>,
         pack: &PackInfo,
         job: &ImportJob,
@@ -1292,10 +1324,7 @@ impl Core {
                 return Ok(added);
             }
             let key = format!("booru_pack:{}", f.file);
-            if !safe_pack_name(&f.file) {
-                return Err(Error::other("bad file name in the manifest"));
-            }
-            let req = self.http.client().get(format!("{BASE_URL}{}", f.file));
+            let req = self.http.client().get(published.archive_url(&f.file)?);
             job.report("downloading", done, total, &f.file);
             let response = self.http.send(req).await?.error_for_status()?;
             let bytes = response
@@ -1337,7 +1366,7 @@ impl Core {
         // A v2 range alone says nothing about how much of the site the
         // importer has. Only apply cursors after every requested file is here.
         if complete {
-            self.apply_pack_cursors(m, booru).await?;
+            self.apply_pack_cursors(&published.manifest, booru).await?;
         }
         Ok(added)
     }
@@ -1398,6 +1427,88 @@ mod tests {
         assert_eq!(previous.hash_counts,None);
         let mixed = compose_manifest(2, vec![a,previous], None);
         assert_eq!(mixed.packs[0].hash_counts,None);
+    }
+
+    // Exercise the real HTTP client on loopback, with a configured token that
+    // must never be attached to either public feed request.
+    async fn fixture_feed(
+        replies: &[(&str, &str, &str)],
+    ) -> Result<(bool, String)> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let http = crate::http::Http::new(crate::db::Db::open(&dir.path().join("cache.db")).unwrap()).unwrap();
+        http.set_github_fixture_token(Some("github_pat_FIXTURE")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = format!("http://{}", listener.local_addr().unwrap());
+        let primary = format!("{root}/primary/");
+        let legacy = format!("{root}/legacy/");
+        let feeds = [
+            (primary.as_str(), MANIFEST_V2, PACK_V2),
+            (legacy.as_str(), MANIFEST_V2, PACK_V2),
+            (legacy.as_str(), MANIFEST, 1),
+        ];
+        let server = async {
+            for (path, status, body) in replies {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut reader = tokio::io::BufReader::new(&mut stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with(&format!("GET {path} ")), "{line}");
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
+                }
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+            // A bad response must not trigger another request. Make accidental
+            // extra reads fail instead of leaving the fixture waiting.
+            drop(listener);
+        };
+        let (_, selected) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(server, fetch_published_manifest(&http, &feeds))
+        }).await.expect("cache feed fixture timed out");
+        let selected = selected?;
+        assert!(selected.archive_url("../unsafe.7z").is_err());
+        let archive = selected.archive_url("pack.7z")?;
+        Ok((selected.base == primary.as_str(), archive.strip_prefix(root.as_str()).unwrap().into()))
+    }
+
+    #[tokio::test]
+    async fn cache_feed_falls_back_only_when_absent_and_keeps_archive_origin() {
+        const V2: &str = r#"{"format":"stashddl-booru-cache","version":2,"exported":1,"packs":[]}"#;
+        const V1: &str = r#"{"format":"stashddl-booru-cache","version":1,"exported":1,"packs":[]}"#;
+        const NEW: &str = "/primary/manifest-v2.json";
+        const OLD: &str = "/legacy/manifest-v2.json";
+        assert_eq!(fixture_feed(&[(NEW, "200 OK", V2)]).await.unwrap(), (true, "/primary/pack.7z".into()));
+        assert_eq!(
+            fixture_feed(&[(NEW, "404 Not Found", ""), (OLD, "200 OK", V2)]).await.unwrap(),
+            (false, "/legacy/pack.7z".into())
+        );
+        assert_eq!(
+            fixture_feed(&[(NEW, "404 Not Found", ""), (OLD, "404 Not Found", ""),
+                ("/legacy/manifest.json", "200 OK", V1)]).await.unwrap(),
+            (false, "/legacy/pack.7z".into())
+        );
+        assert!(matches!(
+            fixture_feed(&[(NEW, "200 OK", V1)]).await,
+            Err(Error::Other(message)) if message.contains("format")
+        ));
+        assert!(matches!(
+            fixture_feed(&[(NEW, "429 Too Many Requests", "")]).await,
+            Err(Error::Http(error)) if error.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS)
+        ));
+        assert!(matches!(
+            fixture_feed(&[(NEW, "200 OK", "not json")]).await,
+            Err(Error::Http(error)) if error.is_decode()
+        ));
     }
 
     #[test]

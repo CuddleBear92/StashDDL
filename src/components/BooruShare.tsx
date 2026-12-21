@@ -223,7 +223,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
   const exp = useMutation({
     mutationKey: exportKey,
     mutationFn: async ({ booru, mode }: { booru: string | null; mode: ArchiveCleanupMode }) => {
-      const dir = await open({ directory: true, title: "The booru-cache folder of your The Argonaut checkout" });
+      const dir = await open({ directory: true, title: "Choose a folder for your Booru cache export" });
       if (!dir || Array.isArray(dir)) return null;
       setReview(null);
       lastFolder.current = dir;

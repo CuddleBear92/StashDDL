@@ -54,7 +54,7 @@ fn extend_protection(keep: &mut HashSet<String>, manifest: &Manifest) -> Result<
 
 pub(super) fn run(
     dir: &Path,
-    published: &Manifest,
+    published: &[Manifest],
     approved: Option<Vec<String>>,
 ) -> Result<ArchiveCleanup> {
     let local = std::fs::read(dir.join(MANIFEST_V2)).map_err(|e| {
@@ -65,7 +65,9 @@ pub(super) fn run(
     let local: Manifest = serde_json::from_slice(&local)?;
     let mut keep = HashSet::new();
     extend_protection(&mut keep, &local)?;
-    extend_protection(&mut keep, published)?;
+    for manifest in published {
+        extend_protection(&mut keep, manifest)?;
+    }
 
     let approved = approved.map(|files| files.into_iter().collect::<HashSet<_>>());
     let mut out = ArchiveCleanup::default();
@@ -154,6 +156,7 @@ mod tests {
         let dir = folder.path();
         let local = archive(dir, "local");
         let live = archive(dir, "live");
+        let legacy = archive(dir, "legacy");
         let old = archive(dir, "old");
         let soon_live = archive(dir, "soon live");
         let corrupt = archive(dir, "corrupt");
@@ -167,14 +170,14 @@ mod tests {
             serde_json::to_vec(&manifest(&[&local])).unwrap(),
         )
         .unwrap();
-        let published = manifest(&[&live]);
+        let published = [manifest(&[&live]), manifest(&[&legacy])];
         let preview = run(dir, &published, None).unwrap();
         assert_eq!(preview.files.len(), 3);
         assert!(dir.join(&old).exists());
 
         // The live manifest changed after preview, and another file was added.
         let not_reviewed = archive(dir, "new candidate");
-        let published = manifest(&[&live, &soon_live]);
+        let published = [manifest(&[&live, &soon_live]), manifest(&[&legacy])];
         let result = run(dir, &published, Some(preview.files)).unwrap();
         assert_eq!(result.files, [old.clone()]);
         assert_eq!(result.skipped, 2);
@@ -182,6 +185,7 @@ mod tests {
         for keep in [
             &local,
             &live,
+            &legacy,
             &soon_live,
             &corrupt,
             &not_reviewed,
@@ -190,6 +194,6 @@ mod tests {
         ] {
             assert!(dir.join(keep).exists(), "{keep}");
         }
-        assert!(run(dir, &manifest(&[]), None).is_err());
+        assert!(run(dir, &[manifest(&[&live]), manifest(&[])], None).is_err());
     }
 }
