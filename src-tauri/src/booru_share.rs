@@ -15,9 +15,9 @@
 //! Import remains additive: existing values and local cursors win.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use r2d2_sqlite::rusqlite::{params, OptionalExtension};
@@ -38,6 +38,50 @@ static EXPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[path = "booru_share/peer.rs"]
 mod peer;
+
+#[path = "booru_share/contribution_upload.rs"]
+mod contribution_upload;
+
+// A prepared ticket is valid only while this app process is running. The
+// JSON and archive names are frozen before the UI can approve the transfer.
+#[derive(Clone)]
+struct PreparedTicket {
+    id: String,
+    dir: PathBuf,
+    proposal: Vec<u8>,
+}
+
+static PREPARED_TICKETS: std::sync::Mutex<VecDeque<PreparedTicket>> =
+    std::sync::Mutex::new(VecDeque::new());
+static SUBMITTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+const WRITE_SCOPE: &str = "argonaut-cache-write";
+const WRITE_ACCOUNT: &str = "Argonaut-Cache";
+
+fn valid_submission_token(token: &str) -> bool {
+    token.strip_prefix("github_pat_").is_some_and(|suffix| {
+        suffix.len() >= 16 && token.len() <= 512
+            && suffix.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
+}
+
+fn contribution_token(db: &crate::db::Db) -> Result<Option<String>> {
+    crate::credential_vault::get(db, WRITE_SCOPE, WRITE_ACCOUNT, None)
+        .map_err(|_| Error::other("Could not read the cache submission token from the system credential store."))
+}
+
+pub(crate) fn contribution_token_saved(db: &crate::db::Db) -> Result<bool> {
+    Ok(contribution_token(db)?.is_some())
+}
+
+pub(crate) fn set_contribution_token(db: &crate::db::Db, token: Option<&str>) -> Result<bool> {
+    let token = token.map(str::trim);
+    if token.is_some_and(|value| !valid_submission_token(value)) {
+        return Err(Error::other("Enter a GitHub fine-grained personal access token."));
+    }
+    crate::credential_vault::set(db, WRITE_SCOPE, WRITE_ACCOUNT, token)
+        .map_err(|_| Error::other("Could not update the cache submission token in the system credential store."))?;
+    Ok(token.is_some())
+}
 
 pub const FORMAT: &str = "stashddl-booru-cache";
 const MANIFEST: &str = "manifest.json";
@@ -204,6 +248,7 @@ struct Proposal {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedContribution {
+    pub prepared_id: String,
     pub folder: String,
     pub archive_count: usize,
     pub replacement_count: usize,
@@ -1222,19 +1267,55 @@ impl Core {
                     return Err(Error::other("A staged cache archive failed verification."));
                 }
             }
-            std::fs::write(folder.join("proposal.json"), serde_json::to_vec_pretty(&proposal)?)?;
-            Ok::<_, Error>(Some((draft, proposal)))
+            let raw = serde_json::to_vec_pretty(&proposal)?;
+            std::fs::write(folder.join("proposal.json"), &raw)?;
+            let id = draft.path().file_name().and_then(|name| name.to_str())
+                .ok_or_else(|| Error::other("Could not name the prepared contribution."))?.to_owned();
+            let ticket = PreparedTicket { id, dir: std::fs::canonicalize(folder)?, proposal: raw };
+            Ok::<_, Error>(Some((draft, proposal, ticket)))
         }).await.map_err(|e| Error::other(e.to_string()))??;
-        let Some((draft, proposal)) = staged else { return Ok(None) };
+        let Some((draft, proposal, ticket)) = staged else { return Ok(None) };
         let (_, current) = contribution_base(&self.http).await?;
         if current != expected {
             return Err(Error::other("The published cache changed during export. Try again to sync and prepare from the latest version."));
         }
+        let mut tickets = PREPARED_TICKETS.lock().unwrap();
+        if tickets.iter().any(|old| old.id == ticket.id) {
+            return Err(Error::other("Could not register the prepared contribution. Try again."));
+        }
+        if tickets.len() >= 128 {
+            let _ = tickets.pop_front();
+        }
+        let prepared_id = ticket.id.clone();
+        tickets.push_back(ticket);
         Ok(Some(PreparedContribution {
+            prepared_id,
             folder: draft.keep().to_string_lossy().into_owned(),
             archive_count: proposal.archives.len(),
             replacement_count: proposal.replace.len(),
         }))
+    }
+
+    /// Only upload an exact app-generated bundle for the current process.
+    pub(crate) async fn submit_prepared_booru_contribution(
+        self: &Arc<Self>, prepared_id: String,
+    ) -> Result<String> {
+        let _submit = SUBMITTING.try_lock()
+            .map_err(|_| Error::other("Another cache contribution is already being submitted."))?;
+        let ticket = PREPARED_TICKETS.lock().unwrap().iter()
+            .find(|entry| entry.id == prepared_id).cloned()
+            .ok_or_else(|| Error::other("This prepared contribution is no longer registered. Prepare it again."))?;
+        let _work = self.update_gate.begin_work()
+            .ok_or_else(|| Error::other("An update is waiting. Try again after it finishes."))?;
+        let mut lease = self.http.network.enter()?;
+        let core = self.clone();
+        let token = lease.run(tauri::async_runtime::spawn_blocking(move || contribution_token(&core.db)))
+            .await?
+            .map_err(|_| Error::other("Could not read the cache submission credential."))??
+            .ok_or_else(|| Error::other("Add the Argonaut-Cache submission token in Settings → Accounts."))?;
+        let pr = lease.run(contribution_upload::submit(&ticket.dir, &token, &ticket.proposal, self.http.builder()?)).await??;
+        PREPARED_TICKETS.lock().unwrap().retain(|entry| entry.id != prepared_id);
+        Ok(pr)
     }
 
     /// Add a pack file's posts to the cache; returns the posts added.
@@ -1684,6 +1765,14 @@ mod tests {
             fixture_feed(&[(NEW, "200 OK", "not json")]).await,
             Err(Error::Http(error)) if error.is_decode()
         ));
+    }
+
+    #[test]
+    fn submission_tokens_are_distinct_fine_grained_credentials() {
+        assert!(valid_submission_token("github_pat_Fixture0123456789_update"));
+        assert!(!valid_submission_token("ghp_Fixture0123456789_no"));
+        assert!(!valid_submission_token("github_pat_Fixture0123456789\nno"));
+        assert!(!valid_submission_token("github_pat_short"));
     }
 
     fn proposal_manifest(hashes: &[char]) -> Manifest {

@@ -2354,6 +2354,21 @@ pub async fn prepare_booru_contribution(core: S<'_>, dir: String, site: String) 
     core.inner().prepare_booru_contribution(dir, site).await
 }
 
+#[tauri::command]
+pub async fn cache_submission_token_saved(core: S<'_>) -> Result<bool> {
+    blocking(core, |c| crate::booru_share::contribution_token_saved(&c.db)).await
+}
+
+#[tauri::command]
+pub async fn set_cache_submission_token(core: S<'_>, token: Option<String>) -> Result<bool> {
+    blocking(core, move |c| crate::booru_share::set_contribution_token(&c.db, token.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn submit_prepared_booru_contribution(core: S<'_>, prepared_id: String) -> Result<String> {
+    core.inner().submit_prepared_booru_contribution(prepared_id).await
+}
+
 /// Preview obsolete archives, or remove only the explicitly approved names.
 #[tauri::command]
 pub async fn clean_booru_export_archives(core: S<'_>, dir: String, approved: Option<Vec<String>>) -> Result<crate::booru_share::ArchiveCleanup> {
