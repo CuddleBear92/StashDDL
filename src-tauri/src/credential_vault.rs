@@ -55,6 +55,7 @@ fn friendly_name(legacy_id: &str, scope: &str, target: &str) -> String {
     };
     let label = match scope {
         "hydrus-key" => "Hydrus",
+        "argonaut-cache-write" => "Argonaut-Cache",
         "proxy-password" => "Proxy",
         "mirror-password" | "file-host-password" | "booru-password" => {
             login_site.as_deref().unwrap_or("Account")
