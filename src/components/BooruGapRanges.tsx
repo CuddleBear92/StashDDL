@@ -5,6 +5,9 @@ import { api, type BooruKey, type BooruGapQueueRange } from "../lib/api";
 import { booruGapKey } from "../lib/booruGaps";
 import { save } from "@tauri-apps/plugin-dialog";
 import { copyText } from "../lib/clipboard";
+import { BooruScanWindows } from "./BooruScanWindows";
+
+const scanSites = ["sankaku", "idolcomplex"];
 
 const MAX_QUEUE_IDS = 10_000;
 const MAX_QUEUE_RANGES = 25;
@@ -74,15 +77,16 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
     onError: () => qc.invalidateQueries({ queryKey: ["booruFill"] }),
   });
   const queuePending = queue.isPending || queueBatch.isPending;
-  const sites = status.data?.gapSites ?? [];
+  const sites = status.data ? [...(status.data.gapSites ?? []), ...scanSites] : [];
   const selected = sites.includes(site) ? site : sites[0];
+  const scans = scanSites.includes(selected);
   const canQueue = (status.data?.auditSites ?? []).includes(selected);
   const queued = status.data?.audits?.filter((a) => a.booru === selected) ?? [];
   const covered = ({ lowId, highId }: BooruGapQueueRange) => queued.some((a) => a.lowId <= lowId && a.highId >= highId);
   const gaps = useInfiniteQuery({
     queryKey: booruGapKey(selected),
     queryFn: ({ pageParam }) => api.booruCachedGapRanges(selected, pageParam),
-    enabled: open && !!selected,
+    enabled: open && !!selected && !scans,
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextAfterId ?? undefined,
     staleTime: Infinity,
@@ -145,24 +149,24 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
           <form method="dialog"><button className="btn small">Close</button></form>
         </header>
         <p id={`${id}-help`} className="small muted">
-          These ID ranges aren't cached between the lowest and highest IDs observed for the site. Some IDs may belong to
-          deleted, hidden, or skipped posts. Reviewing or queueing does not contact the site right away. Search results update
-          these ranges; refresh to include changes from background jobs.
+          {scans ? "Review completed and partial scans. Only queued windows make requests, at the normal background pace." :
+            "These ID ranges aren’t cached between the lowest and highest IDs observed for the site. Some IDs may belong to deleted, hidden, or skipped posts. Search results update these ranges; refresh to include background changes."}
         </p>
         {status.isError ? (
           <p className="small err" role="alert">
             Couldn't load Booru sites. <button type="button" className="link" onClick={() => status.refetch()}>Try again</button>
           </p>
         ) : status.isPending ? (
-          <p className="small muted" role="status">Checking which sites use numeric IDs…</p>
+          <p className="small muted" role="status">Loading Booru cache review…</p>
         ) : !selected ? (
-          <p className="small muted">No sites with supported numeric post IDs.</p>
+          <p className="small muted">No sites available for cache review.</p>
         ) : (
           <>
             <label className="booru-gap-site" htmlFor={`${id}-site`}>Booru</label>
             <select id={`${id}-site`} value={selected} onChange={(e) => setSite(e.target.value)}>
               {sites.map((key) => <option key={key} value={key}>{label(key)}</option>)}
             </select>
+            {scans ? (open && <BooruScanWindows key={selected} booru={selected} />) : <>
             <button type="button" className="btn small" disabled={gaps.isFetching}
               onClick={() => void qc.resetQueries({ queryKey: booruGapKey(selected), exact: true })}>
               Refresh gaps
@@ -296,6 +300,7 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
                 )}
               </>
             )}
+            </>}
           </>
         )}
       </dialog>

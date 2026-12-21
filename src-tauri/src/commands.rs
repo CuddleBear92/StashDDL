@@ -2405,6 +2405,27 @@ pub async fn booru_states(core: S<'_>, asks: Vec<crate::boorus::BooruStateAsk>) 
 }
 
 #[tauri::command]
+pub async fn booru_scan_status(core: S<'_>, booru: String) -> Result<crate::booru_scan_windows::ScanStatus> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::booru_scan_windows::status(&core,&booru))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn set_booru_scan_queued(core: S<'_>, booru: String, key: String, queued: bool) -> Result<()> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::booru_scan_windows::set_queued(&core,&booru,&key,queued))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn booru_scan_posts(core: S<'_>, booru: String, key: String, after: Option<String>) -> Result<Vec<crate::booru_scan_windows::ScanPost>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::booru_scan_windows::posts(&core,&booru,&key,after.as_deref()))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn booru_cached_gap_ranges(core: S<'_>, booru: String, after_id: Option<String>) -> Result<crate::booru_gap_browser::GapPage> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {

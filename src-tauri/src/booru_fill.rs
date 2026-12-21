@@ -380,7 +380,10 @@ fn prioritize_audits(
     idle: &mut HashSet<Booru>,
     next: &mut HashMap<Booru, Instant>,
 ) -> Result<()> {
-    let mut stmt = conn.prepare("SELECT booru, MAX(id) FROM booru_gap_audit_queue GROUP BY booru")?;
+    let mut stmt = conn.prepare("SELECT booru, MAX(priority) FROM (
+          SELECT booru, id AS priority FROM booru_gap_audit_queue
+          UNION ALL SELECT booru, queued_at FROM booru_scan_windows WHERE state='queued'
+         ) GROUP BY booru")?;
     let newest = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
         .collect::<std::result::Result<HashMap<_, _>, _>>()?;
     sites.sort_by_key(|b| std::cmp::Reverse(newest.get(b.key()).copied().unwrap_or(0)));
@@ -720,7 +723,7 @@ impl Core {
     /// One page of the next search due on the booru. Returns whether it
     /// asked the booru.
     async fn fill_step(&self, b: Booru) -> Result<bool> {
-        if self.fill_audit_step(b).await? {
+        if crate::booru_scan_windows::fill_step(self, b).await? || self.fill_audit_step(b).await? {
             return Ok(true);
         }
         let searches = self.fill_searches(b)?;
