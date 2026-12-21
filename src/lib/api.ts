@@ -2158,6 +2158,12 @@ export const api = {
   cleanBooruExportArchives: (dir: string, approved: string[] | null) => invoke<BooruArchiveCleanup>("clean_booru_export_archives", { dir, approved }),
   importBooruPacks: (paths: string[]) => invoke<PeerBooruImport>("import_booru_pack", { paths }),
   booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
+  booruScanStatus: (booru: string) =>
+    invoke<{ enabled: boolean; windows: { key: string; state: string; page: number; seen: number; cached: number; problem?: string }[] }>("booru_scan_status", { booru }),
+  setBooruScanQueued: (booru: string, key: string, queued: boolean) =>
+    invoke<void>("set_booru_scan_queued", { booru, key, queued }),
+  booruScanPosts: (booru: string, key: string, after: string | null) =>
+    invoke<{ sourceId: string; postId?: string; checked: boolean }[]>("booru_scan_posts", { booru, key, after }),
   booruCachedGapRanges: (booru: string, afterId: string | null) =>
     invoke<BooruCachedGapRanges>("booru_cached_gap_ranges", { booru, afterId }),
   exportBooruGaps: (booru: string, urls: boolean, expectedCount: string, path: string | null) =>

@@ -1539,7 +1539,7 @@ fn parse_r34xyz(b: Booru, p: &Value) -> Option<BooruPost> {
 
 /// A Sankaku post: `{id, md5, file_url, preview_url, sample_url, rating,
 /// status, source, tags: [{tagName, name, type}], created_at: {s}}`.
-fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
+pub(crate) fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
     let id = id_of(p)?;
     let mut tags = numbered_tags(p, &b.fam().type_numbers, |t| text(t, "tagName").or_else(|| text(t, "name")));
     if let Some(r) = text(p, "rating").and_then(|r| b.rating(&r)) {
@@ -1576,6 +1576,26 @@ fn parse_sankaku(b: Booru, p: &Value) -> Option<BooruPost> {
         created: p.pointer("/created_at/s").and_then(Value::as_i64),
         file_type,
     })
+}
+
+/// Scan only the explicitly requested listing page. The legacy web route
+/// needs no API credentials, and the scan never fetches media or a file URL.
+pub(crate) async fn complex_scan_page(
+    http: &crate::http::Http, b: Booru, acct: &BooruAccount, tag: &str,
+    page: i64, limit: Option<i64>, legacy: bool,
+) -> Result<Value> {
+    let mut query = vec![("lang", "en".into()), ("page", page.to_string()), ("tags", tag.to_string())];
+    if let Some(limit) = limit { query.push(("limit", limit.to_string())); }
+    if !legacy {
+        return get(http, b, acct, &format!("{}/v2/posts", b.api_base()), &query).await;
+    }
+    let _foreground = ForegroundRequest::start(b);
+    turn(b).await;
+    let req = http.client().get("https://chan.sankakucomplex.com/en/posts.json").query(&query)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::USER_AGENT, user_agent(b, &BooruAccount::default()))
+        .timeout(Duration::from_secs(30));
+    send(http, b, req).await
 }
 
 /// Sankaku: one post by its id or MD5 (`/v2/posts?tags=id_range:ID`).

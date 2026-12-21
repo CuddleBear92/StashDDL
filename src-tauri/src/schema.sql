@@ -810,6 +810,30 @@ CREATE TABLE IF NOT EXISTS booru_gap_audit_queue (
     cursor TEXT NOT NULL,
     UNIQUE (booru, low_id, high_id)
 );
+-- Coverage for explicitly selected numeric or date windows on opaque-ID boards.
+CREATE TABLE IF NOT EXISTS booru_scan_windows (
+    booru TEXT NOT NULL,
+    window TEXT NOT NULL,
+    queued_at INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued',
+    page INTEGER NOT NULL DEFAULT 1,
+    listed INTEGER NOT NULL DEFAULT 0,
+    floor INTEGER,
+    problem TEXT,
+    PRIMARY KEY(booru, window)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS booru_scan_posts (
+    booru TEXT NOT NULL,
+    window TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    md5 TEXT,
+    created INTEGER,
+    checked INTEGER NOT NULL DEFAULT 0,
+    post_id TEXT,
+    PRIMARY KEY(booru, window, source_id)
+) WITHOUT ROWID;
+
 -- The posts a creator's booru search finds (as listed so far).
 -- Result and next attempt for an exact-byte background verification.
 CREATE TABLE IF NOT EXISTS booru_hash_checks (

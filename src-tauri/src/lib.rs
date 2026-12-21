@@ -8,6 +8,7 @@ mod backup;
 mod booru_check;
 mod booru_fill;
 mod booru_gap_browser;
+mod booru_scan_windows;
 mod booru_verify;
 mod booru_share;
 mod booru_tag_store;
@@ -479,6 +480,9 @@ pub fn run() {
             commands::booru_link,
             commands::booru_fill_status,
             commands::queue_booru_gap_check,
+            commands::booru_scan_status,
+            commands::set_booru_scan_queued,
+            commands::booru_scan_posts,
             commands::queue_booru_gap_checks,
             commands::booru_cached_gap_ranges,
             commands::export_booru_gaps,
