@@ -96,6 +96,7 @@ function LoginWatcher() {
     void qc.invalidateQueries({ queryKey: ["savedLogin", kind, target] });
     if (kind === "site") {
       void qc.invalidateQueries({ queryKey: ["accounts"] });
+      void qc.invalidateQueries({ queryKey: ["savedSiteAccounts", target] });
       void qc.invalidateQueries({ queryKey: ["favorites", target] });
     } else if (kind === "booru") {
       // Renewal saves a new session; the settings change updates that site's query key.
@@ -106,6 +107,7 @@ function LoginWatcher() {
   });
   useTauriEvent<{ label: string; error: string }>("login-failed", (f) => {
     qc.invalidateQueries({ queryKey: ["savedLogin"] });
+    qc.invalidateQueries({ queryKey: ["savedSiteAccounts"] });
     notify(`Couldn't log in to ${f.label} again with the saved password (${f.error}): log in under Settings → Accounts`, "err");
   });
   return null;

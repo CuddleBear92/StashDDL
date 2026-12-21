@@ -1917,7 +1917,11 @@ export const api = {
   accounts: () => invoke<AccountInfo[]>("get_accounts"),
   login: (siteId: SiteId, username: string, password: string, remember = false) =>
     invoke<void>("login", { siteId, username, password, remember }),
-  /** A remembered login for a form ("site", "host" or "booru"). */
+  savedSiteAccounts: (siteId: SiteId) =>
+    invoke<{ username: string; failed: string | null }[]>("saved_site_accounts", { siteId }),
+  forgetSiteAccount: (siteId: SiteId, username: string) =>
+    invoke<void>("forget_site_account", { siteId, username }),
+  /** A remembered login for a file-host or Booru form. */
   savedLogin: (kind: LoginKind, target: string) =>
     invoke<{ username: string; failed: string | null } | null>("saved_login", { kind, target }),
   forgetSavedLogin: (kind: LoginKind, target: string) => invoke<void>("forget_saved_login", { kind, target }),

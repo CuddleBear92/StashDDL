@@ -493,14 +493,33 @@ impl Http {
         url: &str,
         body: Option<&Value>,
     ) -> Result<ApiResponse<'_>> {
+        self.api_with_cookie(site, method, url, body, None).await
+    }
+
+    /// Check a candidate login without replacing the cookie used by other requests.
+    pub(crate) async fn api_with_cookie(
+        &self,
+        site: SiteId,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+        candidate: Option<&str>,
+    ) -> Result<ApiResponse<'_>> {
+        let candidate = candidate.map(|cookie| {
+            let mut header = HeaderValue::from_str(cookie).map_err(|_| Error::other("The new session cookie is invalid."))?;
+            header.set_sensitive(true);
+            Ok::<_, Error>(header)
+        }).transpose()?;
         let mut lease = self.network.enter()?;
         let mut attempt = 0;
         loop {
             lease.run(self.gate(site)).await?;
+            let mut headers = self.api_headers(site);
+            if let Some(cookie) = &candidate { headers.insert(COOKIE, cookie.clone()); }
             let mut req: RequestBuilder = self
                 .client()
                 .request(method.clone(), url)
-                .headers(self.api_headers(site));
+                .headers(headers);
             if let Some(b) = body {
                 req = req.json(b);
             }
@@ -526,6 +545,9 @@ impl Http {
                     );
                     drop(r);
                     lease.run(tokio::time::sleep(wait.min(Duration::from_secs(60)))).await?;
+                }
+                Ok(r) if candidate.is_some() && r.status() == StatusCode::UNAUTHORIZED => {
+                    return Err(Error::Unauthorized(site.label().to_string()));
                 }
                 Ok(r) => return Err(lease.run(api_error(site, r)).await?),
                 Err(e) if (e.is_connect() || e.is_timeout()) && attempt < MAX_RETRIES => {
@@ -614,12 +636,13 @@ impl Http {
     pub async fn post_for_cookies(&self, site: SiteId, url: &str, body: &Value) -> Result<String> {
         let mut lease = self.network.enter()?;
         lease.run(self.gate(site)).await?;
-        let req = self
-            .client()
-            .post(url)
-            .headers(self.api_headers(site))
-            .json(body);
+        let mut headers = self.api_headers(site);
+        headers.remove(COOKIE);
+        let req = self.client().post(url).headers(headers).json(body);
         let r = lease.run(req.send()).await??;
+        if r.status() == StatusCode::UNAUTHORIZED {
+            return Err(Error::Unauthorized(site.label().to_string()));
+        }
         if !r.status().is_success() {
             return Err(lease.run(api_error(site, r)).await?);
         }
@@ -699,6 +722,47 @@ mod network_tests {
         drop(http);
         drop(db);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn a_failed_candidate_cookie_never_replaces_the_working_mirror_session() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let tmp = tempfile::tempdir().unwrap();
+        let http = Http::new(Db::open(&tmp.path().join("test.db")).unwrap()).unwrap();
+        let site = SiteId::Cumst;
+        http.min_interval_ms[&site].store(0, Ordering::Relaxed);
+        http.set_cookies(site, Some("session=fixture-current".into()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/validate", listener.local_addr().unwrap());
+        let server = async {
+            for (cookie, reply) in [
+                ("session=fixture-candidate", "401 Unauthorized"),
+                ("session=fixture-current", "200 OK"),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = String::new();
+                let mut reader = BufReader::new(&mut stream);
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" { break; }
+                    request.push_str(&line);
+                }
+                let cookies: Vec<_> = request.lines().filter_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("cookie").then_some(value.trim())
+                }).collect();
+                assert_eq!(cookies, [cookie]);
+                stream.write_all(format!("HTTP/1.1 {reply}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            }
+        };
+        let client = async {
+            assert!(matches!(http.api_with_cookie(site, Method::GET, &url, None, Some("session=fixture-candidate")).await, Err(Error::Unauthorized(_))));
+            assert!(http.api(site, Method::GET, &url, None).await.is_ok());
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(server, client);
+        }).await.unwrap();
     }
 
     #[tokio::test]

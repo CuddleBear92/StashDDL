@@ -1096,7 +1096,7 @@ mod logins {
         .unwrap_err();
         println!("Cumst: {e}");
         // Logged-out check reads the layout's user (null).
-        assert!(!onlyhaven::logged_in(&http, SiteId::Cumst).await.unwrap());
+        assert!(!onlyhaven::logged_in(&http, SiteId::Cumst, None).await.unwrap());
     }
 }
 

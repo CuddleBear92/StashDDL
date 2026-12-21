@@ -7118,18 +7118,11 @@ impl Core {
             Family::Kemono => kemono::login(&self.http, site, username, password).await?,
             Family::OnlyHaven => onlyhaven::login(&self.http, site, username, password).await?,
         };
-        if site.family() == Family::OnlyHaven {
-            // Make sure the session really works before saving it.
-            self.http.set_cookies(site, Some(cookies.clone()));
-            if !onlyhaven::logged_in(&self.http, site)
-                .await
-                .unwrap_or(false)
-            {
-                self.http.set_cookies(site, None);
-                return Err(Error::other(
-                    "logged in, but the site doesn't recognise the session",
-                ));
-            }
+        // Validate the candidate without replacing the working session.
+        if site.family() == Family::OnlyHaven
+            && !onlyhaven::logged_in(&self.http, site, Some(&cookies)).await?
+        {
+            return Err(Error::other("logged in, but the site doesn't recognise the session"));
         }
         self.db.conn()?.execute(
             "INSERT INTO accounts (site, username, cookies, logged_in_at) VALUES (?1, ?2, ?3, ?4)

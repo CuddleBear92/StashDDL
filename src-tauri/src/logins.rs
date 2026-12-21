@@ -14,8 +14,9 @@ use tauri::Emitter;
 use tokio::sync::Notify;
 
 use crate::core::Core;
-use crate::db::now;
+use crate::db::{now, Db};
 use crate::error::{Error, Result};
+use crate::sites::SiteId;
 
 pub const SITE: &str = "site";
 pub const HOST: &str = "host";
@@ -33,6 +34,8 @@ const RETRY_WAIT: Duration = Duration::from_secs(10 * 60);
 type LoginKey = (String, String);
 static LOST: Lazy<Mutex<HashMap<LoginKey, Instant>>> = Lazy::new(Default::default);
 static WAKE: Lazy<Notify> = Lazy::new(Notify::new);
+static SITE_LOGIN: Lazy<HashMap<SiteId, tokio::sync::Mutex<()>>> =
+    Lazy::new(|| SiteId::ALL.into_iter().map(|site| (site, Default::default())).collect());
 static RENEWED: Lazy<Mutex<HashMap<(String, String), Instant>>> = Lazy::new(Default::default);
 
 #[derive(Clone, Serialize)]
@@ -110,6 +113,106 @@ fn vault_scope(kind: &str) -> Result<&'static str> {
 
 fn vault_target(target: &str, username: &str) -> String {
     serde_json::json!([target, username]).to_string()
+}
+
+pub(crate) async fn lock_site(site: SiteId) -> tokio::sync::MutexGuard<'static, ()> {
+    SITE_LOGIN[&site].lock().await
+}
+
+pub(crate) fn active_site_username(db: &Db, site: SiteId) -> Result<Option<String>> {
+    Ok(db.conn()?.query_row(
+        "SELECT username FROM accounts WHERE site = ?1",
+        [site.as_str()],
+        |row| row.get(0),
+    ).optional()?)
+}
+
+fn site_names(db: &Db, site: SiteId) -> Result<Vec<String>> {
+    let conn = db.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT username FROM credential_site_accounts WHERE site = ?1
+         UNION SELECT username FROM credential_logins WHERE kind = 'site' AND target = ?1
+         UNION SELECT username FROM saved_logins WHERE kind = 'site' AND target = ?1
+         ORDER BY username",
+    )?;
+    let names = stmt.query_map([site.as_str()], |row| row.get(0))?;
+    Ok(names.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn site_login(db: &Db, site: SiteId, username: &str) -> Result<Option<SavedLogin>> {
+    let target = site.as_str();
+    let row = db.conn()?.query_row(
+        "SELECT failed_at, error, NULL, 0 FROM credential_site_accounts WHERE site = ?1 AND username = ?2
+         UNION ALL SELECT failed_at, error, NULL, 1 FROM credential_logins WHERE kind = 'site' AND target = ?1 AND username = ?2
+         UNION ALL SELECT failed_at, error, password, 1 FROM saved_logins WHERE kind = 'site' AND target = ?1 AND username = ?2
+         LIMIT 1",
+        params![target, username],
+        |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, bool>(3)?)),
+    ).optional()?;
+    let Some((failed_at, failed, legacy, migrate)) = row else { return Ok(None) };
+    let Some(password) = crate::credential_vault::get(
+        db, "mirror-password", &vault_target(target, username), legacy.as_deref(),
+    )? else { return Ok(None) };
+    if migrate {
+        db.conn()?.execute(
+            "INSERT OR IGNORE INTO credential_site_accounts (site, username, failed_at, error)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![target, username, failed_at, failed],
+        )?;
+    }
+    Ok(Some(SavedLogin { username: username.to_string(), password, failed }))
+}
+
+#[derive(Serialize)]
+pub struct SavedSiteAccount {
+    username: String,
+    failed: Option<String>,
+}
+
+pub(crate) fn saved_site_accounts(db: &Db, site: SiteId) -> Result<Vec<SavedSiteAccount>> {
+    let mut accounts = Vec::new();
+    for user in site_names(db, site)? {
+        if let Some(login) = site_login(db, site, &user)? {
+            accounts.push(SavedSiteAccount { username: login.username, failed: login.failed });
+        }
+    }
+    Ok(accounts)
+}
+
+pub(crate) fn site_password(db: &Db, site: SiteId, username: &str, supplied: String) -> Result<String> {
+    if !supplied.is_empty() { return Ok(supplied); }
+    site_login(db, site, username)?
+        .map(|saved| saved.password)
+        .ok_or_else(|| Error::other("Enter the password for this account."))
+}
+
+pub(crate) fn forget_site_account(db: &Db, site: SiteId, username: &str) -> Result<()> {
+    if !site_names(db, site)?.iter().any(|user| user == username) {
+        return Ok(());
+    }
+    crate::credential_vault::set(db, "mirror-password", &vault_target(site.as_str(), username), None)?;
+    db.conn()?.execute(
+        "DELETE FROM credential_site_accounts WHERE site = ?1 AND username = ?2",
+        params![site.as_str(), username],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn remember_site_account(db: &Db, site: SiteId, username: &str, password: &str, remember: Option<bool>) -> Result<()> {
+    match remember {
+        Some(true) => {
+            let target = site.as_str();
+            crate::credential_vault::set(db, "mirror-password", &vault_target(target, username), Some(password))?;
+            db.conn()?.execute(
+                "INSERT INTO credential_site_accounts (site, username) VALUES (?1, ?2)
+                 ON CONFLICT(site, username) DO UPDATE SET failed_at = NULL, error = NULL",
+                params![target, username],
+            )?;
+        }
+        Some(false) => forget_site_account(db, site, username)?,
+        None => {}
+    }
+    Ok(())
 }
 
 pub fn save(core: &Core, kind: &str, target: &str, username: &str, password: &str) -> Result<()> {
@@ -237,20 +340,25 @@ fn still_wanted(core: &Core, kind: &str, target: &str) -> Result<bool> {
 
 /// Log in again with the saved password.
 async fn renew(core: &Arc<Core>, kind: &str, target: &str) -> Result<bool> {
-    let Some(saved) = get(core, kind, target)? else { return Ok(false) };
-    if !still_wanted(core, kind, target)? {
-        return Ok(false);
-    }
-    let failed_at: Option<i64> = core
-        .db
-        .conn()?
-        .query_row(
+    let mirror = if kind == SITE { Some(SiteId::parse(target)?) } else { None };
+    let _site_guard = if let Some(site) = mirror { Some(lock_site(site).await) } else { None };
+    let (saved, failed_at): (SavedLogin, Option<i64>) = if let Some(site) = mirror {
+        let Some(user) = active_site_username(&core.db, site)? else { return Ok(false) };
+        let Some(saved) = site_login(&core.db, site, &user)? else { return Ok(false) };
+        let failed_at = core.db.conn()?.query_row(
+            "SELECT failed_at FROM credential_site_accounts WHERE site = ?1 AND username = ?2",
+            params![target, user], |r| r.get(0),
+        ).optional()?.flatten();
+        (saved, failed_at)
+    } else {
+        let Some(saved) = get(core, kind, target)? else { return Ok(false) };
+        if !still_wanted(core, kind, target)? { return Ok(false); }
+        let failed_at = core.db.conn()?.query_row(
             "SELECT failed_at FROM credential_logins WHERE kind = ?1 AND target = ?2",
-            params![kind, target],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
+            params![kind, target], |r| r.get(0),
+        ).optional()?.flatten();
+        (saved, failed_at)
+    };
     if failed_at.is_some_and(|t| now() - t < FAILED_WAIT) {
         return Ok(false);
     }
@@ -298,10 +406,17 @@ async fn renew(core: &Arc<Core>, kind: &str, target: &str) -> Result<bool> {
                 LOST.lock().insert(key, Instant::now() + RETRY_WAIT);
                 return Ok(false);
             }
-            core.db.conn()?.execute(
-                "UPDATE credential_logins SET failed_at = ?3, error = ?4 WHERE kind = ?1 AND target = ?2",
-                params![kind, target, now(), error],
-            )?;
+            if mirror.is_some() {
+                core.db.conn()?.execute(
+                    "UPDATE credential_site_accounts SET failed_at = ?3, error = ?4 WHERE site = ?1 AND username = ?2",
+                    params![target, saved.username, now(), error],
+                )?;
+            } else {
+                core.db.conn()?.execute(
+                    "UPDATE credential_logins SET failed_at = ?3, error = ?4 WHERE kind = ?1 AND target = ?2",
+                    params![kind, target, now(), error],
+                )?;
+            }
             let _ = core.app.emit(
                 "login-failed",
                 LoginFailed { kind: kind.to_string(), target: target.to_string(), label: name, error },
@@ -323,7 +438,12 @@ fn migrate_remembered(core: &Core) -> Result<()> {
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     for (kind, target) in logins {
-        if get(core, &kind, &target).is_err() {
+        let result = if kind == SITE {
+            SiteId::parse(&target).and_then(|site| saved_site_accounts(&core.db, site).map(|_| ()))
+        } else {
+            get(core, &kind, &target).map(|_| ())
+        };
+        if result.is_err() {
             log::warn!("A remembered login could not be migrated to the system credential store");
         }
     }
@@ -364,6 +484,36 @@ pub fn spawn(core: Arc<Core>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembered_mirror_accounts_stay_separate_through_restart_and_forget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.db");
+        let db = Db::open(&path).unwrap();
+        let site = SiteId::Pawchive;
+        db.conn().unwrap().execute(
+            "INSERT INTO saved_logins (kind, target, username, password, saved_at)
+             VALUES ('site','pawchive','alpha','fixture-first',1)",
+            [],
+        ).unwrap();
+        remember_site_account(&db, site, "beta", "fixture-second", Some(true)).unwrap();
+        let restarted = Db::open(&path).unwrap();
+        assert_eq!(site_password(&restarted, site, "alpha", String::new()).unwrap(), "fixture-first");
+        assert_eq!(site_password(&restarted, site, "beta", String::new()).unwrap(), "fixture-second");
+        let names = saved_site_accounts(&restarted, site).unwrap();
+        let wire = serde_json::to_value(names).unwrap();
+        assert_eq!(wire, serde_json::json!([
+            {"username":"alpha","failed":null}, {"username":"beta","failed":null},
+        ]));
+        assert!(site_password(&restarted, SiteId::Kemono, "beta", String::new()).is_err());
+        forget_site_account(&restarted, site, "alpha").unwrap();
+        let reopened = Db::open(&path).unwrap();
+        assert!(site_password(&reopened, site, "alpha", String::new()).is_err());
+        assert_eq!(site_password(&reopened, site, "beta", String::new()).unwrap(), "fixture-second");
+        assert_eq!(reopened.conn().unwrap().query_row(
+            "SELECT count(*) FROM saved_logins WHERE username = 'alpha'", [], |r| r.get::<_, i64>(0),
+        ).unwrap(), 1);
+    }
 
     #[test]
     fn temporary_status_is_not_a_password_refusal() {

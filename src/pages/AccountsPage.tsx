@@ -121,24 +121,47 @@ function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo 
   const qc = useQueryClient();
   const [user, setUser] = useState("");
   const [pass, setPass] = useState("");
+  const [remember, setRemember] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [picked, setPicked] = useState("");
   const [backfill, setBackfill] = useState(false);
-  const saved = useSavedLogin("site", site.id, setUser, setPass);
-  const refresh = () => qc.invalidateQueries({ queryKey: ["accounts"] });
+  const key = ["savedSiteAccounts", site.id];
+  const saved = useQuery({ queryKey: key, queryFn: () => api.savedSiteAccounts(site.id) });
+  const accounts = saved.data ?? [];
+  const active = account?.username;
+  const selected = accounts.find((a) => a.username === picked)
+    ?? accounts.find((a) => a.username === active) ?? accounts[0];
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["accounts"] });
+    void qc.invalidateQueries({ queryKey: key });
+    void qc.invalidateQueries({ queryKey: ["favorites", site.id] });
+  };
   const login = useMutation({
-    mutationFn: () => api.login(site.id, user, pass, saved.remember),
-    onSuccess: () => {
+    mutationFn: ({ username, password, keep }: { username: string; password: string; keep: boolean }) =>
+      api.login(site.id, username, password, keep),
+    onSuccess: (_, { username }) => {
       setPass("");
-      saved.refresh();
+      setAdding(false);
+      setPicked(username);
       notify(`Logged in to ${site.label}`);
-      refresh();
     },
     onError: (e) => notify(String(e), "err"),
+    onSettled: refresh,
   });
-  const logout = useMutation({ mutationFn: () => api.logout(site.id), onSuccess: refresh });
+  const logout = useMutation({
+    mutationFn: () => api.logout(site.id), onSettled: refresh,
+    onError: (e) => notify(String(e), "err"),
+  });
+  const forget = useMutation({
+    mutationFn: (name: string) => api.forgetSiteAccount(site.id, name),
+    onSettled: refresh,
+    onError: (e) => notify(String(e), "err"),
+  });
+  const busy = login.isPending || logout.isPending || forget.isPending;
   const favs = useQuery({
-    queryKey: ["favorites", site.id],
+    queryKey: ["favorites", site.id, active],
     queryFn: () => api.favorites(site.id),
-    enabled: !!account?.username && site.supportsFavorites,
+    enabled: !!active && site.supportsFavorites,
   });
   const importFavs = useMutation({
     mutationFn: () => api.importFavorites(site.id, backfill),
@@ -156,17 +179,13 @@ function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo 
         <div className="muted small" title={site.baseUrl}>{site.baseUrl.replace(/^https?:[/][/]/, "")}</div>
       </div>
       <div className="account-row-body">
-        {account?.username ? (
+        {active && (
           <>
             <div className="row gap wrap">
-              <span>Logged in as <b>{account.username}</b> <span className="muted">({formatRelative(account.loggedInAt ?? 0)})</span></span>
-              <button className="btn ghost small" onClick={() => logout.mutate()}>Log out</button>
-              {saved.saved && <CredentialSaved label="Password" />}
-              {saved.saved && <button className="link small" type="button" onClick={() => void saved.forget()}>
-                Forget password and log out
-              </button>}
+              <span>Logged in as <b>{active}</b> <span className="muted">({formatRelative(account?.loggedInAt ?? 0)})</span></span>
+              <button className="btn ghost small" type="button" disabled={busy} onClick={() => logout.mutate()}>Log out</button>
             </div>
-            {site.supportsFavorites ? (
+            {site.supportsFavorites && (
               <div className="row gap wrap">
                 <div className="muted small">
                   {favs.isLoading ? "Loading favorites…" : favs.isError ? String(favs.error) : `${favs.data?.length ?? 0} favorite creator${favs.data?.length === 1 ? "" : "s"} on the site`}
@@ -175,32 +194,56 @@ function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo 
                   <input type="checkbox" checked={backfill} onChange={(e) => setBackfill(e.target.checked)} />
                   Also download their existing posts (can be very large)
                 </label>
-                <button className="btn small" onClick={() => importFavs.mutate()} disabled={importFavs.isPending || !favs.data?.length}>
+                <button className="btn small" onClick={() => importFavs.mutate()} disabled={busy || importFavs.isPending || !favs.data?.length}>
                   Follow all favorites
                 </button>
               </div>
-            ) : null}
+            )}
             {site.id === "cumst" && <div className="muted small">Reading cum.st bookmarks is experimental.</div>}
           </>
-        ) : (
-          <form
-            className="row gap wrap"
-            onSubmit={(e) => {
-              e.preventDefault();
-              login.mutate();
-            }}
-          >
-            <input placeholder="Username" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="username" />
-            <SavedCredentialField saved={saved.matches(user) && !pass} label="Password">
-              <input placeholder="Password" type="password" value={pass}
-                onChange={(e) => setPass(e.target.value)} autoComplete="current-password" />
-            </SavedCredentialField>
-            <RememberBox login={saved} />
-            <button className="btn primary small" disabled={!user || (!pass && !saved.matches(user)) || login.isPending}>
+        )}
+        {saved.isError && <div className="warn-text small">{String(saved.error)}</div>}
+        {!adding && selected && (
+          <div className="row gap wrap">
+            <select aria-label={`Saved ${site.label} accounts`} value={selected.username} disabled={busy}
+              onChange={(e) => setPicked(e.target.value)}>
+              {accounts.map((a) => <option value={a.username} key={a.username}>{a.username}</option>)}
+            </select>
+            <CredentialSaved label="Password" />
+            {selected.username !== active && <button className="btn primary small" type="button" disabled={busy}
+              onClick={() => login.mutate({ username: selected.username, password: "", keep: true })}>
+              {active ? "Switch account" : "Log in"}
+            </button>}
+            {selected.username === active && <span className="muted small">Active</span>}
+            <button className="link small" type="button" disabled={busy}
+              onClick={() => forget.mutate(selected.username)}>
+              {selected.username === active ? "Forget and log out" : "Forget account"}
+            </button>
+            {selected.failed && <span className="warn-text small">Last automatic login failed: {selected.failed}</span>}
+          </div>
+        )}
+        {(adding || (!active && !selected && !saved.isPending)) ? (
+          <form className="row gap wrap" onSubmit={(e) => {
+            e.preventDefault();
+            if (!busy && user.trim() && pass) login.mutate({ username: user.trim(), password: pass, keep: remember });
+          }}>
+            <input aria-label="Username" placeholder="Username" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="username" />
+            <input aria-label="Password" placeholder="Password" type="password" value={pass}
+              onChange={(e) => setPass(e.target.value)} autoComplete="current-password" />
+            <label className="check small">
+              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+              Remember password
+            </label>
+            <button className="btn primary small" type="submit" disabled={busy || !user.trim() || !pass}>
               {login.isPending ? "Logging in…" : "Log in"}
             </button>
+            {adding && <button className="btn ghost small" type="button" disabled={busy}
+              onClick={() => { setAdding(false); setPass(""); }}>Cancel</button>}
           </form>
-        )}
+        ) : <button className="btn ghost small" type="button" disabled={busy || saved.isPending}
+          onClick={() => { setUser(""); setPass(""); setRemember(false); setAdding(true); }}>
+          Add or update account
+        </button>}
       </div>
     </section>
   );

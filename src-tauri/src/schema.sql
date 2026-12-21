@@ -385,6 +385,16 @@ CREATE TABLE IF NOT EXISTS credential_logins (
     PRIMARY KEY (kind, target)
 ) WITHOUT ROWID;
 
+-- Multiple remembered mirror accounts; sessions still live one per site.
+-- The old tables remain readable to migrate a previously saved login.
+CREATE TABLE IF NOT EXISTS credential_site_accounts (
+    site      TEXT NOT NULL,
+    username  TEXT NOT NULL,
+    failed_at INTEGER,
+    error     TEXT,
+    PRIMARY KEY (site, username)
+) WITHOUT ROWID;
+
 -- File-host account metadata and legacy sessions. New API keys are vault-only.
 CREATE TABLE IF NOT EXISTS host_accounts (
     host         TEXT PRIMARY KEY,

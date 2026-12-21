@@ -586,13 +586,14 @@ pub async fn bookmarked_posts(http: &Http, site: SiteId) -> Result<Vec<Post>> {
 }
 
 /// Whether the stored session is still logged in (layout data has a user).
-pub async fn logged_in(http: &Http, site: SiteId) -> Result<bool> {
+pub async fn logged_in(http: &Http, site: SiteId, candidate: Option<&str>) -> Result<bool> {
     let r = http
-        .api(
+        .api_with_cookie(
             site,
             reqwest::Method::GET,
             &format!("{}/__data.json", http.base(site)),
             None,
+            candidate,
         )
         .await?;
     let body: Value = r.json().await?;

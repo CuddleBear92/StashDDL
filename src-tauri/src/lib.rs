@@ -413,6 +413,8 @@ pub fn run() {
             commands::booru_states,
             commands::booru_tag_creators,
             commands::saved_login,
+            commands::saved_site_accounts,
+            commands::forget_site_account,
             commands::forget_saved_login,
             commands::preview_posts,
             commands::post_boorus,

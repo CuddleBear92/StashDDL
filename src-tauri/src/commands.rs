@@ -1400,9 +1400,30 @@ pub async fn get_accounts(core: S<'_>) -> Result<Vec<AccountInfo>> {
 
 #[tauri::command]
 pub async fn login(core: S<'_>, site_id: String, username: String, password: String, remember: Option<bool>) -> Result<()> {
-    let password = crate::logins::password_for(&core, crate::logins::SITE, &site_id, &username, password)?;
-    core.login(site(&site_id)?, &username, &password).await?;
-    crate::logins::after_login(core.inner(), crate::logins::SITE, &site_id, &username, &password, remember)
+    let site = site(&site_id)?;
+    let _guard = crate::logins::lock_site(site).await;
+    let username = username.trim();
+    let password = crate::logins::site_password(&core.db, site, username, password)?;
+    core.login(site, username, &password).await?;
+    crate::logins::remember_site_account(&core.db, site, username, &password, remember)
+}
+
+#[tauri::command]
+pub async fn saved_site_accounts(core: S<'_>, site_id: String) -> Result<Vec<crate::logins::SavedSiteAccount>> {
+    let site = site(&site_id)?;
+    let _guard = crate::logins::lock_site(site).await;
+    crate::logins::saved_site_accounts(&core.db, site)
+}
+
+#[tauri::command]
+pub async fn forget_site_account(core: S<'_>, site_id: String, username: String) -> Result<()> {
+    let site = site(&site_id)?;
+    let _guard = crate::logins::lock_site(site).await;
+    crate::logins::forget_site_account(&core.db, site, &username)?;
+    if crate::logins::active_site_username(&core.db, site)?.as_deref() == Some(username.as_str()) {
+        core.logout(site)?;
+    }
+    Ok(())
 }
 
 /// Non-secret details about a remembered login for its form.
@@ -1413,9 +1434,11 @@ pub async fn saved_login(core: S<'_>, kind: String, target: String) -> Result<Op
 
 #[tauri::command]
 pub async fn forget_saved_login(core: S<'_>, kind: String, target: String) -> Result<()> {
+    if kind == crate::logins::SITE {
+        return Err(crate::error::Error::other("Choose a saved account to forget."));
+    }
     crate::logins::forget(core.inner(), &kind, &target)?;
     match kind.as_str() {
-        crate::logins::SITE => core.logout(site(&target)?),
         crate::logins::HOST => core.host_logout(&target).await,
         crate::logins::BOORU => {
             let mut settings = core.settings();
@@ -1458,7 +1481,9 @@ pub async fn host_logout(core: S<'_>, host: String) -> Result<()> {
 
 #[tauri::command]
 pub async fn logout(core: S<'_>, site_id: String) -> Result<()> {
-    core.logout(site(&site_id)?)
+    let site = site(&site_id)?;
+    let _guard = crate::logins::lock_site(site).await;
+    core.logout(site)
 }
 
 #[tauri::command]
