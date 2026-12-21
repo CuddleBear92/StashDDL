@@ -496,8 +496,9 @@ mod tests {
     #[test]
     fn commits_unique_day_pages_and_marks_complete_only_after_end() {
         let b = Booru::parse("idolcomplex").unwrap();
-        let mut conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("scanned.db")).unwrap();
+        let mut conn = db.conn().unwrap();
         conn.execute("INSERT INTO booru_scan_windows(booru,window,queued_at) VALUES ('idolcomplex','2026-12-10',1)",[]).unwrap();
         let mut work = Work {
             key: "2026-12-10".into(),
