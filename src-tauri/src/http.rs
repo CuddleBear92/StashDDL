@@ -95,6 +95,17 @@ impl ApiResponse<'_> {
         Ok(bytes)
     }
 
+    pub(crate) async fn bounded_bytes(mut self, limit: usize) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = self.lease.run(self.response.chunk()).await?? {
+            if chunk.len() > limit.saturating_sub(bytes.len()) {
+                return Err(Error::other("The response exceeds the allowed size."));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
     pub(crate) async fn bytes(mut self) -> Result<Vec<u8>> {
         Ok(self.lease.run(self.response.bytes()).await??.to_vec())
     }

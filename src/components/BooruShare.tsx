@@ -110,6 +110,8 @@ function PackProgress({ label, progress }: { label: string; progress?: BooruShar
 export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
   const qc = useQueryClient();
   const [exportSite, setExportSite] = useState("");
+  const [contributionSites, setContributionSites] = useState<string[]>([]);
+  const [preparingSite, setPreparingSite] = useState<string | null>(null);
   const [perBooruOpen, setPerBooruOpen] = usePersistent("booru-share-per-booru-open", true);
   const [cleanupMode, setCleanupMode] = useState<ArchiveCleanupMode>(() => {
     const saved = localStorage.getItem(archiveReviewPreference);
@@ -243,6 +245,33 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
     onError: (e) => {
       notify(String(e), "err");
       void st.refetch();
+    },
+  });
+  const proposal = useMutation({
+    mutationKey: [...exportKey, "proposal"],
+    mutationFn: async (sites: string[]) => {
+      const dir = await open({ directory: true, title: "Choose a folder for the cache contributions" });
+      if (!dir || Array.isArray(dir)) return undefined;
+      const results: Array<{ site: string; folder?: string; archiveCount?: number; replacementCount?: number; error?: string }> = [];
+      for (const site of sites) {
+        setPreparingSite(site);
+        try {
+          const result = await api.prepareBooruContribution(dir, site);
+          results.push(result ? { site, ...result } : { site });
+        } catch (error) {
+          results.push({ site, error: String(error) });
+          break;
+        }
+      }
+      return { results, remaining: sites.length - results.length };
+    },
+    onSuccess: (batch) => {
+      if (batch?.results.some((r) => r.folder)) notify("Contributions prepared locally. Nothing was uploaded.");
+    },
+    onError: (e) => notify(String(e), "err"),
+    onSettled: () => {
+      setPreparingSite(null);
+      return refresh(qc);
     },
   });
   const s = st.data;
@@ -399,7 +428,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
         <select aria-label="Shared cache export scope" value={exportSite} disabled={exporting || cleanup.isPending} onChange={(e) => setExportSite(e.target.value)}>
           <option value="">All cached sites (new manifest)</option>
           {[...(s?.localSites ?? [])].sort((a, b) => label(a).localeCompare(label(b))).map((key) => (
-            <option key={key} value={key}>{published.get(key)?.label ?? label(key)} only (contribution)</option>
+            <option key={key} value={key}>{published.get(key)?.label ?? label(key)} only</option>
           ))}
         </select>
         <button
@@ -410,7 +439,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
             : "Writes a fresh manifest from all locally cached sites. Pick the same folder later to reuse unchanged files."}
           onClick={() => exp.mutate({ booru: exportSite || null, mode: cleanupMode })}
         >
-          {exporting ? "Exporting…" : exportSite ? "Export contribution…" : needsMerge ? "Export without merging…" : "Export for sharing…"}
+          {exporting ? "Exporting…" : exportSite ? "Export site files…" : needsMerge ? "Export without merging…" : "Export for sharing…"}
         </button>
         <button type="button" className="btn small" disabled={exporting || cleanup.isPending} onClick={() => cleanup.mutate({})}>
           {cleanup.isPending ? "Checking archives…" : "Review old archives…"}
@@ -448,7 +477,38 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
           </div>
         </div>
       )}
-      {exportSite && <p className="small muted">Uses the latest published manifest and writes this site’s archives only. Other sites’ published files stay in the manifest and should not be deleted from the repository.</p>}
+      {!!s?.localSites.length && (
+        <details className="small">
+          <summary>Prepare cache contributions</summary>
+          <p className="muted">Only checked sites with a published pack will sync from Argonaut-Cache. Each gets its own proposal with changed archives only. Nothing is uploaded.</p>
+          <div className="row gap wrap" role="group" aria-label="Sites to sync and contribute">
+            {s.localSites.filter((site) => published.has(site) && /^[a-z0-9]{1,32}$/.test(site)).map((site) => (
+              <label key={site}>
+                <input type="checkbox" checked={contributionSites.includes(site)} disabled={proposal.isPending}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setContributionSites((sites) => checked ? [...sites, site] : sites.filter((key) => key !== site));
+                  }} />
+                {" "}{published.get(site)?.label ?? label(site)}
+              </label>
+            ))}
+          </div>
+          <button type="button" className="btn small" disabled={busy || exporting || cleanup.isPending || !contributionSites.length}
+            onClick={() => proposal.mutate(contributionSites)}>
+            {proposal.isPending ? "Preparing…" : "Sync and prepare selected…"}
+          </button>
+          {preparingSite && <p role="status">Syncing or preparing {published.get(preparingSite)?.label ?? label(preparingSite)}…</p>}
+          {proposal.data && <div className="booru-share-summary" role="status">
+            <ul>{proposal.data.results.map((result) => <li key={result.site}>
+              <strong>{published.get(result.site)?.label ?? label(result.site)}:</strong>{" "}
+              {result.error ?? (result.folder ? <>{result.archiveCount} archive(s), {result.replacementCount} replacement(s) in <code>{result.folder}</code></>
+                : "Already matches the published cache.")}
+            </li>)}</ul>
+            {proposal.data.remaining > 0 && <p>{proposal.data.remaining} selected site(s) were not attempted after the error.</p>}
+            {proposal.data.results.some((result) => result.folder) && <p className="muted">Copy one prepared <code>submissions</code> folder into a proposal branch. If another proposal publishes first, prepare this site again against the new manifest before submitting it.</p>}
+          </div>}
+        </details>
+      )}
       <StatusJobs jobs={exportJobs} />
     </div>
   );
