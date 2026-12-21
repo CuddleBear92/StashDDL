@@ -2348,6 +2348,12 @@ pub async fn export_booru_cache(core: S<'_>, dir: String, booru: Option<String>)
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
+/// Create a local one-site contribution after syncing its published cache.
+#[tauri::command]
+pub async fn prepare_booru_contribution(core: S<'_>, dir: String, site: String) -> Result<Option<crate::booru_share::PreparedContribution>> {
+    core.inner().prepare_booru_contribution(dir, site).await
+}
+
 /// Preview obsolete archives, or remove only the explicitly approved names.
 #[tauri::command]
 pub async fn clean_booru_export_archives(core: S<'_>, dir: String, approved: Option<Vec<String>>) -> Result<crate::booru_share::ArchiveCleanup> {

@@ -492,6 +492,7 @@ pub fn run() {
             commands::status_snapshot,
             commands::download_history,
             commands::export_booru_cache,
+            commands::prepare_booru_contribution,
             commands::clean_booru_export_archives,
             commands::import_booru_pack,
             commands::booru_share_status,

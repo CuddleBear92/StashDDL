@@ -192,6 +192,108 @@ async fn fetch_published_manifest<'a>(
     Err(Error::other("no shared booru cache is published yet"))
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Proposal {
+    base_manifest_sha256: String,
+    site: String,
+    replace: Vec<String>,
+    archives: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedContribution {
+    pub folder: String,
+    pub archive_count: usize,
+    pub replacement_count: usize,
+}
+
+fn contribution_files<'a>(manifest: &'a Manifest, site: &str) -> Result<HashMap<&'a str, &'a PackFile>> {
+    // Mirror the proposal workflow's wire limits; the server still validates
+    // decompressed content, IDs and exact superset coverage.
+    let mut packs = manifest.packs.iter().filter(|p| p.booru.as_deref() == Some(site));
+    let Some(pack) = packs.next() else { return Ok(HashMap::new()) };
+    if packs.next().is_some() || pack.posts == 0 || pack.posts > 6_000_000
+        || pack.files.is_empty() || pack.files.len() > 120 {
+        return Err(Error::other("The site pack is outside the contribution limits."));
+    }
+    let mut files = HashMap::new();
+    for f in &pack.files {
+        if f.sha256.len() != 64
+            || !f.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || f.file != format!("v2-{site}-{}.7z", f.sha256)
+            || f.bytes == 0 || f.bytes > MAX_SHARD_BYTES
+            || files.insert(f.file.as_str(), f).is_some()
+        {
+            return Err(Error::other("The site pack contains an invalid or duplicate contribution archive."));
+        }
+    }
+    Ok(files)
+}
+
+fn proposal_for(base: &Manifest, next: &Manifest, site: &str, digest: String) -> Result<Option<Proposal>> {
+    let before = contribution_files(base, site)?;
+    let after = contribution_files(next, site)?;
+    let mut kept = HashSet::new();
+    let mut archives = Vec::new();
+    for (&name, file) in &after {
+        if before.contains_key(name) {
+            kept.insert(name);
+            continue;
+        }
+        // The archive bytes can differ between compressors, even when the
+        // ordered uncompressed entries have the same published digest.
+        let same_content = file.content.as_deref().filter(|digest| {
+            digest.len() == 64
+                && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && after.values().filter(|f| f.content.as_deref() == Some(*digest)).count() == 1
+        }).and_then(|digest| {
+            let mut matches = before.iter().filter(|(_, f)| f.content.as_deref() == Some(digest));
+            let (prior, _) = matches.next()?;
+            (matches.next().is_none() && !after.contains_key(*prior)).then_some(*prior)
+        });
+        if let Some(prior) = same_content {
+            kept.insert(prior);
+        } else {
+            archives.push(name.to_owned());
+        }
+    }
+    let mut replace: Vec<_> = before.keys().filter(|name| !kept.contains(**name))
+        .map(|name| (*name).to_owned()).collect();
+    if archives.is_empty() {
+        return if replace.is_empty() { Ok(None) } else {
+            Err(Error::other("A contribution cannot only remove published archives."))
+        };
+    }
+    archives.sort_unstable();
+    replace.sort_unstable();
+    Ok(Some(Proposal { base_manifest_sha256: digest, site: site.into(), replace, archives }))
+}
+
+async fn contribution_base(http: &crate::http::Http) -> Result<(PublishedManifest<'static>, String)> {
+    use sha2::{Digest, Sha256};
+
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CHECK: AtomicU64 = AtomicU64::new(0);
+    let check = CHECK.fetch_add(1, Ordering::Relaxed);
+    let url = format!("{CACHE_FEED}{MANIFEST_V2}?contribution={}-{}-{check}", now(), std::process::id());
+    // Contributions must use the authoritative source, never the read fallback.
+    let reply = http.send(http.client().get(url).header(reqwest::header::CACHE_CONTROL, "no-cache")).await?;
+    if reply.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(Error::other("Argonaut-Cache isn't publicly available. You can still export a local cache, but cannot prepare a contribution yet."));
+    }
+    let raw = reply.error_for_status()?.bounded_bytes(8 * 1024 * 1024).await?;
+    let manifest: Manifest = serde_json::from_slice(&raw)?;
+    if manifest.format != FORMAT || manifest.version != PACK_V2
+        || !manifest.packs.iter().any(|p| p.booru.is_none() && !p.files.is_empty())
+    {
+        return Err(Error::other("Argonaut-Cache needs a valid V2 manifest before accepting contributions."));
+    }
+    let digest = hex::encode(Sha256::digest(&raw));
+    Ok((PublishedManifest { base: CACHE_FEED, manifest }, digest))
+}
+
 /// One post row as exported.
 struct Row {
     booru: String,
@@ -882,6 +984,15 @@ impl Core {
         dir: &Path,
         contribution: Option<(&str, Manifest)>,
     ) -> Result<Manifest> {
+        self.export_booru_cache_inner(dir, contribution, true)
+    }
+
+    fn export_booru_cache_inner(
+        &self,
+        dir: &Path,
+        contribution: Option<(&str, Manifest)>,
+        save_receipt: bool,
+    ) -> Result<Manifest> {
         let _export = EXPORT
             .try_lock()
             .map_err(|_| Error::other("a booru cache export is already running"))?;
@@ -1057,9 +1168,73 @@ impl Core {
         let temp = dir.join("manifest-v2.json.part");
         std::fs::write(&temp, serde_json::to_vec_pretty(&manifest)?)?;
         std::fs::rename(temp, dir.join(MANIFEST_V2))?;
-        self.db.set_setting(EXPORT_RECEIPT, &serde_json::to_string(&ExportReceipt::from_manifest(&manifest, selected))?)
-            .map_err(|e| Error::other(format!("The cache files were exported, but The Argonaut could not save the export history: {e}")))?;
+        if save_receipt {
+            self.db.set_setting(EXPORT_RECEIPT, &serde_json::to_string(&ExportReceipt::from_manifest(&manifest, selected))?)
+                .map_err(|e| Error::other(format!("The cache files were exported, but The Argonaut could not save the export history: {e}")))?;
+        }
         Ok(manifest)
+    }
+
+    /// Stage a one-site review proposal locally. No files are uploaded here.
+    pub async fn prepare_booru_contribution(
+        self: &Arc<Self>, dir: String, site: String,
+    ) -> Result<Option<PreparedContribution>> {
+        if site.is_empty() || site.len() > 32
+            || !site.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            || !Booru::parse(&site).is_some_and(|b| b.key() == site && b.def().group.is_none())
+        {
+            return Err(Error::other("Choose a single real Booru site for a contribution."));
+        }
+        let (base, digest) = contribution_base(&self.http).await?;
+        contribution_files(&base.manifest, &site)?;
+        let pack = base.manifest.packs.iter().find(|p| p.booru.as_deref() == Some(site.as_str()))
+            .ok_or_else(|| Error::other("This site doesn't have a published pack yet. Export its cache locally instead."))?;
+        if !self.pending_pack_files(pack)?.is_empty() {
+            let job = ImportJob::try_start(Some(site.clone()))
+                .ok_or_else(|| Error::other("A shared cache import is already running. Try again when it finishes."))?;
+            self.import_published_pack(&base, Some(&site), pack, &job, false).await?;
+            if !self.pending_pack_files(pack)?.is_empty() {
+                return Err(Error::other("The published site cache did not fully sync. No contribution prepared."));
+            }
+        }
+        let core = self.clone();
+        let path = std::path::PathBuf::from(dir);
+        let expected = digest.clone();
+        let staged = tauri::async_runtime::spawn_blocking(move || {
+            let _work = core.update_gate.begin_work().ok_or_else(|| Error::other("an update is waiting"))?;
+            let draft = tempfile::Builder::new().prefix("argonaut-contribution-").tempdir_in(path)?;
+            let scratch = tempfile::tempdir_in(draft.path())?;
+            let exported = core.export_booru_cache_inner(
+                scratch.path(), Some((&site, base.manifest.clone())), false,
+            )?;
+            let Some(proposal) = proposal_for(&base.manifest, &exported, &site, digest)? else {
+                return Ok(None);
+            };
+            let files = contribution_files(&exported, &site)?;
+            let folder = draft.path().join("submissions").join(&site);
+            std::fs::create_dir_all(&folder)?;
+            for name in &proposal.archives {
+                let source = scratch.path().join(name);
+                let target = folder.join(name);
+                std::fs::rename(source, &target)?;
+                let file = files[name.as_str()];
+                if std::fs::metadata(&target)?.len() != file.bytes || sha256_file(&target)? != file.sha256 {
+                    return Err(Error::other("A staged cache archive failed verification."));
+                }
+            }
+            std::fs::write(folder.join("proposal.json"), serde_json::to_vec_pretty(&proposal)?)?;
+            Ok::<_, Error>(Some((draft, proposal)))
+        }).await.map_err(|e| Error::other(e.to_string()))??;
+        let Some((draft, proposal)) = staged else { return Ok(None) };
+        let (_, current) = contribution_base(&self.http).await?;
+        if current != expected {
+            return Err(Error::other("The published cache changed during export. Try again to sync and prepare from the latest version."));
+        }
+        Ok(Some(PreparedContribution {
+            folder: draft.keep().to_string_lossy().into_owned(),
+            archive_count: proposal.archives.len(),
+            replacement_count: proposal.replace.len(),
+        }))
     }
 
     /// Add a pack file's posts to the cache; returns the posts added.
@@ -1509,6 +1684,42 @@ mod tests {
             fixture_feed(&[(NEW, "200 OK", "not json")]).await,
             Err(Error::Http(error)) if error.is_decode()
         ));
+    }
+
+    fn proposal_manifest(hashes: &[char]) -> Manifest {
+        compose_manifest(1, vec![PackInfo {
+            booru: Some("danbooru".into()), label: "Danbooru".into(),
+            posts: hashes.len(), tags: 0, media_counts: None, hash_counts: None,
+            files: hashes.iter().map(|c| {
+                let sha256 = c.to_string().repeat(64);
+                PackFile { file: format!("v2-danbooru-{sha256}.7z"), bytes: 1, sha256, posts: 1, content: None }
+            }).collect(),
+            fill: Vec::new(),
+        }], None)
+    }
+
+    #[test]
+    fn contribution_lists_changed_archives_and_writes_exact_public_contract() {
+        let base = proposal_manifest(&['a', 'b']);
+        let next = proposal_manifest(&['b', 'c']);
+        let digest = "0".repeat(64);
+        let proposal = proposal_for(&base, &next, "danbooru", digest.clone()).unwrap().unwrap();
+        let actual = serde_json::to_value(proposal).unwrap();
+        assert_eq!(actual, serde_json::json!({
+            "site": "danbooru",
+            "baseManifestSha256": digest,
+            "replace": [format!("v2-danbooru-{}.7z", "a".repeat(64))],
+            "archives": [format!("v2-danbooru-{}.7z", "c".repeat(64))],
+        }));
+        assert!(proposal_for(&base, &base, "danbooru", String::new()).unwrap().is_none());
+        assert!(proposal_for(&base, &proposal_manifest(&['b']), "danbooru", String::new()).is_err());
+        assert!(proposal_for(&base, &proposal_manifest(&['b', 'b']), "danbooru", String::new()).is_err());
+
+        let mut base = proposal_manifest(&['a']);
+        let mut repacked = proposal_manifest(&['b']);
+        base.packs.iter_mut().for_each(|p| p.files[0].content = Some("f".repeat(64)));
+        repacked.packs.iter_mut().for_each(|p| p.files[0].content = Some("f".repeat(64)));
+        assert!(proposal_for(&base, &repacked, "danbooru", String::new()).unwrap().is_none());
     }
 
     #[test]

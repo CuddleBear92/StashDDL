@@ -2174,6 +2174,7 @@ export const api = {
     invoke<void>("set_booru_pack_followed", { booru, followed }),
   downloadBooruPack: (booru: string | null) => invoke<number>("download_booru_pack", { booru }),
   exportBooruCache: (dir: string, booru: string | null = null) => invoke<BooruManifest>("export_booru_cache", { dir, booru }),
+  prepareBooruContribution: (dir: string, site: string) => invoke<{ folder: string; archiveCount: number; replacementCount: number } | null>("prepare_booru_contribution", { dir, site }),
   cleanBooruExportArchives: (dir: string, approved: string[] | null) => invoke<BooruArchiveCleanup>("clean_booru_export_archives", { dir, approved }),
   importBooruPacks: (paths: string[]) => invoke<PeerBooruImport>("import_booru_pack", { paths }),
   booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
