@@ -10,12 +10,14 @@ from urllib.parse import quote
 
 REPO = "https://github.com/The-Nautilus-Society/Argonaut"
 GALLERY = (
-    ("all-sites-creators.png", "Browse creators", "Search and switch among creator sources."),
-    ("creator-page.png", "Creator pages", "Follow creators, review posts, and queue downloads."),
-    ("booru-search.png", "Booru search", "Find posts across enabled Boorus and cached results."),
+    ("all-sites-creators.png", "Browse creators", "Search creators across every mirror site at once."),
+    ("creator-page.png", "Creator pages", "Follow creators, review posts, and see what is downloaded."),
+    ("post-page.png", "Post pages", "Every file in a post, with one-click download and file links."),
     ("downloads.png", "Download queue", "See progress and manage active or queued files."),
-    ("settings.png", "Settings and backups", "Control the client and review the database layout."),
-    ("optimization.png", "Database maintenance", "Back up and optimize a database with visible progress."),
+    ("downloaded.png", "Your library", "Browse what you downloaded by creator, post, or file."),
+    ("my-creators.png", "Followed creators", "Track followed creators and their linked accounts in one table."),
+    ("sites.png", "Sites and request limits", "Switch sites and services on or off and keep requests gentle."),
+    ("settings.png", "Library settings", "Choose where files go and how folders and files are named."),
 )
 VERSION_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 PLATFORMS = (
@@ -96,7 +98,7 @@ def build(root, output, stable, releases):
             markup = markup.replace("<!-- GALLERY -->",
                 '<section class="wrap section" id="screenshots" aria-labelledby="gallery-title">'
                 '<p class="eyebrow">A look inside</p><h2 id="gallery-title">Meet the app.</h2>'
-                '<p class="section-note">Screenshots use a demo library and sample artwork.</p>'
+                '<p class="section-note">Screenshots come from a live client. Artwork from online sources is blurred.</p>'
                 '<div class="grid gallery">' + "".join(shots) + "</div></section>")
     (output / "index.html").write_text(markup)
 

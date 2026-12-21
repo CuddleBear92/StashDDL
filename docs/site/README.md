@@ -21,4 +21,4 @@ python3 -m http.server --directory /tmp/stashddl-showcase 8000
 
 To preview release cards, pass JSON from the GitHub release and release-list endpoints via `--stable` and `--releases`. The site only links packages that exist in the published release; platforms that are still building remain available from the changelog once published. Release cards are independent: a testing build cannot fill the stable card.
 
-Screenshots are read from the README's `docs/screenshots` folder once the refreshed `home.png` is present. Keep every included image public-safe: demo data only, no adult art, account details, or personal paths.
+Screenshots are read from the README's `docs/screenshots` folder once the refreshed `home.png` is present. Keep every included image public-safe: blur all artwork, thumbnails and avatars from online sources, and show no account details or personal paths.

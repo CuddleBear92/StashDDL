@@ -41,20 +41,24 @@ a location you choose.
 </p>
 
 <details>
-<summary>See creator browsing, Booru search, downloads, and maintenance</summary>
+<summary>See creator browsing, posts, downloads, your library, and settings</summary>
 
 <table>
 <tr>
-<td align="center"><a href="docs/screenshots/all-sites-creators.png"><img src="docs/screenshots/all-sites-creators.png" alt="Merged creator gallery" width="440"></a><br>Browse creators</td>
+<td align="center"><a href="docs/screenshots/all-sites-creators.png"><img src="docs/screenshots/all-sites-creators.png" alt="Merged creator gallery across mirror sites" width="440"></a><br>Browse creators</td>
 <td align="center"><a href="docs/screenshots/creator-page.png"><img src="docs/screenshots/creator-page.png" alt="Creator profile and merged post gallery" width="440"></a><br>Creator page</td>
 </tr>
 <tr>
-<td align="center"><a href="docs/screenshots/booru-search.png"><img src="docs/screenshots/booru-search.png" alt="Booru search and download controls" width="440"></a><br>Booru search</td>
+<td align="center"><a href="docs/screenshots/post-page.png"><img src="docs/screenshots/post-page.png" alt="Post page with its files and download controls" width="440"></a><br>Post page</td>
 <td align="center"><a href="docs/screenshots/downloads.png"><img src="docs/screenshots/downloads.png" alt="Download queue, speed graph, and per-file progress" width="440"></a><br>Download queue</td>
 </tr>
 <tr>
-<td align="center"><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" alt="Settings with the current database layout and backup history" width="440"></a><br>Settings and backups</td>
-<td align="center"><a href="docs/screenshots/optimization.png"><img src="docs/screenshots/optimization.png" alt="Locked maintenance screen with database progress and the Stash mascot" width="440"></a><br>Database optimization</td>
+<td align="center"><a href="docs/screenshots/downloaded.png"><img src="docs/screenshots/downloaded.png" alt="Downloaded library grid of files" width="440"></a><br>Your library</td>
+<td align="center"><a href="docs/screenshots/my-creators.png"><img src="docs/screenshots/my-creators.png" alt="Followed creators table with linked accounts and progress" width="440"></a><br>Followed creators</td>
+</tr>
+<tr>
+<td align="center"><a href="docs/screenshots/sites.png"><img src="docs/screenshots/sites.png" alt="Sites and services with per-site request limits" width="440"></a><br>Sites and request limits</td>
+<td align="center"><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" alt="Library settings with download location and folder patterns" width="440"></a><br>Library settings</td>
 </tr>
 </table>
 
