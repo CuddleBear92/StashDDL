@@ -132,6 +132,7 @@ mod tests {
                 posts: names.len(),
                 tags: 0,
                 media_counts: None,
+                hash_counts: None,
                 files: names
                     .iter()
                     .map(|name| PackFile {

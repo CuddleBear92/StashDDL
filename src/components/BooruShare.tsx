@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, type BooruArchiveCleanup, type BooruPackInfo, type BooruShareProgress, type BooruShareStatus } from "../lib/api";
+import { api, type BooruArchiveCleanup, type BooruKey, type BooruHashCounts, type BooruPackInfo, type BooruShareProgress, type BooruShareStatus } from "../lib/api";
 import { ask } from "../lib/ask";
 import { formatBytes, formatRelative } from "../lib/media";
 import { notify } from "./Toasts";
@@ -11,6 +11,27 @@ import { StatusJobs } from "./StatusPanel";
 
 const exportKey = ["exportBooruCache"];
 const statusKey = ["booruShare"];
+const statsKey = ["booruCacheStats"];
+
+function number(value?: number) {
+  return value == null ? "—" : value.toLocaleString();
+}
+
+function SummaryCard({ title, posts, hashes, children }: {
+  title: string; posts?: number; hashes?: BooruHashCounts | null; children: ReactNode;
+}) {
+  return (
+    <article className="booru-cache-stat">
+      <h3>{title}</h3>
+      <dl>
+        <div><dt>Cached posts</dt><dd>{number(posts)}</dd></div>
+        <div><dt>Unique files <small>by MD5</small></dt><dd>{number(hashes?.uniqueFiles)}</dd></div>
+      </dl>
+      {hashes && <p className="small muted">{number(hashes.postsWithoutMd5)} {hashes.postsWithoutMd5 === 1 ? "post" : "posts"} without a usable MD5</p>}
+      {children}
+    </article>
+  );
+}
 const archiveReviewPreference = "booru-review-archives-after-export";
 type ArchiveCleanupMode = "off" | "review" | "auto";
 // Round up a measured fresh V2 import (~1 KB per post). This is a budget,
@@ -51,7 +72,7 @@ function MediaCounts({ pack }: { pack: BooruPackInfo }) {
     [c.unknown, "unknown"],
   ] as const;
   return (
-    <div className="muted" title="Estimated from original file extensions. Unknown means the original could not be classified.">
+    <div className="muted" title="Media types counted per post, not per unique file. Unknown means the original could not be classified.">
       {parts.filter(([count]) => count > 0).map(([count, unit]) => `${count.toLocaleString()} ${unit}`).join(" · ")}
     </div>
   );
@@ -86,7 +107,7 @@ function PackProgress({ label, progress }: { label: string; progress?: BooruShar
  * the repository's booru-cache folder; everyone else downloads the packs
  * here instead of paging through the boorus themselves.
  */
-export function BooruShare() {
+export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
   const qc = useQueryClient();
   const [exportSite, setExportSite] = useState("");
   const [perBooruOpen, setPerBooruOpen] = usePersistent("booru-share-per-booru-open", true);
@@ -101,6 +122,11 @@ export function BooruShare() {
     queryFn: api.booruShareStatus,
     staleTime: 10 * 60_000,
     refetchInterval: (query) => (query.state.data?.followed?.length || query.state.data?.lastExport) ? 10 * 60_000 : false,
+  });
+  const stats = useQuery({ queryKey: statsKey, queryFn: api.booruCacheStats, staleTime: Infinity });
+  const recount = useMutation({
+    mutationFn: api.recountBooruCacheStats,
+    onSuccess: (counts) => qc.setQueryData(statsKey, counts),
   });
   const progress = useQuery({
     queryKey: ["booruShareProgress"],
@@ -219,20 +245,46 @@ export function BooruShare() {
   const installed = new Set(s?.installed);
   const have = (p: BooruPackInfo) => p.files.length > 0 && p.files.every((f) => installed.has(f.file));
   const remaining = (p: BooruPackInfo) => p.files.filter((f) => !installed.has(f.file)).reduce((a, f) => a + f.bytes, 0);
-  const local = (p: BooruPackInfo) =>
-    p.booru ? (s?.local[p.booru] ?? 0) : Object.values(s?.local ?? {}).reduce((a, n) => a + n, 0);
   const all = m?.packs.find((p) => p.booru == null);
-  const missing = all ? Math.max(0, all.posts - local(all)) : 0;
+  const published = new Map(m?.packs.flatMap((p) => p.booru == null ? [] : [[p.booru, p] as const]));
+  const local = stats.data;
+  const names = [...new Set([...published.keys(), ...(s?.localSites ?? []), ...Object.keys(local?.sites ?? {})])]
+    .sort((a, b) => (published.get(a)?.label ?? label(a)).localeCompare(published.get(b)?.label ?? label(b)));
   const lastExportSite = s?.lastExportBooru ? m?.packs.find((p) => p.booru === s.lastExportBooru) : all;
   const needsMerge = !!s?.lastExport && !manifestError && !!lastExportSite?.files.some((f) => !installed.has(f.file));
   const estimatedDbBytes = all ? estimatePendingDatabaseBytes(all, installed) : 0;
   return (
     <div className="booru-share">
-      <h3>Shared cache</h3>
-      <p className="small muted">
-        Posts, MD5s and tags others have cached, to download instead of paging through the boorus yourself. Adding a pack
-        only fills in what's missing here. Follow a booru to download new cache files automatically when the network is on.
-      </p>
+      <div className="booru-cache-stat-grid">
+        <SummaryCard title="Your cache" posts={local?.total.posts} hashes={local?.total.hashes}>
+          <div className="row gap wrap small">
+            <button type="button" className="btn small" disabled={recount.isPending || busy || exporting}
+              onClick={() => recount.mutate()}>
+              {recount.isPending ? "Counting…" : local ? "Recount local cache" : "Count local cache"}
+            </button>
+            <span className="muted">{local
+              ? `Counted ${formatRelative(local.countedAt)}`
+              : stats.isLoading ? "Loading saved counts…" : "No saved count yet"}</span>
+          </div>
+          {recount.isPending && <p className="small muted" role="status">Reading local metadata. Large caches may take a while.</p>}
+          {(recount.isError || stats.isError) && <p className="small err" role="alert">{String(recount.error ?? stats.error)}</p>}
+        </SummaryCard>
+        <SummaryCard title="Published shared cache" posts={all?.posts} hashes={all?.hashCounts}>
+          <p className="small muted">{m && all
+            ? `Published ${formatRelative(m.exported)} · ${published.size} sites · ${formatBytes(size(all))} compressed`
+            : st.isLoading ? "Checking what’s published…" : "Published stats unavailable"}</p>
+          {all && !all.hashCounts && <p className="small muted">This manifest doesn’t report a unique-file total.</p>}
+          {all && <MediaCounts pack={all} />}
+          <div className="row gap wrap small">
+            <button type="button" className="btn small" onClick={() => st.refetch()} disabled={st.isFetching}>Check for updates</button>
+            {all && !manifestError && (showing === null ? <PackProgress label="Every booru" progress={progress ?? undefined} /> : have(all)
+              ? <InSync />
+              : <button type="button" className="btn small" disabled={busy || !all.files.length}
+                  onClick={() => dl.mutate(null)}>Add every booru ({formatBytes(remaining(all))})</button>)}
+          </div>
+          {manifestError && <p className="small muted" role="status">{manifestError}</p>}
+        </SummaryCard>
+      </div>
       <div className="row gap">
         <button className="btn small" disabled={busy} onClick={() => offline.mutate()}>
           {offline.isPending || progress?.phase === "local" ? "Importing…" : "Import .7z offline…"}
@@ -251,29 +303,8 @@ export function BooruShare() {
           <ul>{offline.data.failures.map((failure, i) => <li key={i}>{failure.file}: {failure.error}</li>)}</ul>
         </details>
       )}
-      {st.isLoading && <div className="small muted">Checking what's published…</div>}
-      {manifestError && <div className="small muted">{manifestError}</div>}
       {m && all && (
         <>
-          <div className={`small booru-share-summary${missing > 10_000 && !have(all) ? " notice" : ""}`}>
-            <div>
-              Published {formatRelative(m.exported)}: {all.posts.toLocaleString()} posts on {m.packs.length - 1} boorus (
-              {formatBytes(size(all))}).{" "}
-              {!have(all) && (missing > 0
-                ? `About ${missing.toLocaleString()} more than you have.`
-                : "You have about as many already.")}
-              <MediaCounts pack={all} />
-            </div>
-            {showing === null ? <PackProgress label="Every booru" progress={progress ?? undefined} /> : manifestError ? (
-              <span className="muted">Sync not verified</span>
-            ) : have(all) ? (
-              <InSync />
-            ) : (
-              <button className="btn small" disabled={busy || all.files.length === 0} onClick={() => dl.mutate(null)}>
-                Add every booru ({formatBytes(remaining(all))})
-              </button>
-            )}
-          </div>
           {!!s?.lastExport && !manifestError && (
             <div className={`small booru-share-summary${needsMerge ? " notice" : ""}`} role="status">
               <div>
@@ -295,66 +326,65 @@ export function BooruShare() {
               are new to you, plus temporary import space. Actual growth depends on tags and how much you already have.
             </p>
           )}
-          <details open={perBooruOpen} onToggle={(e) => setPerBooruOpen(e.currentTarget.open)}>
-            <summary className="small muted">One booru at a time</summary>
-            <table className="table small booru-share-table">
-              <thead>
-                <tr><th scope="col">Booru</th><th scope="col">Published cache</th><th scope="col">Status</th><th scope="col">Follow</th></tr>
-              </thead>
-              <tbody>
-                {m.packs
-                  .filter((p): p is BooruPackInfo & { booru: string } => p.booru != null)
-                  .map((p) => (
-                    <tr key={p.booru}>
-                      <th scope="row">{p.label}</th>
-                      <td className="muted">
-                        {p.posts.toLocaleString()} posts · {formatBytes(size(p))} · {local(p).toLocaleString()} here
-                        <PendingDatabaseSpace pack={p} installed={installed} />
-                        <MediaCounts pack={p} />
-                      </td>
-                      <td>
-                        {showing === p.booru ? <PackProgress label={p.label} progress={progress ?? undefined} /> : manifestError ? (
-                          <span className="muted">Sync not verified</span>
-                        ) : have(p) ? (
-                          <InSync />
-                        ) : (
-                          <button
-                            className="btn small"
-                            aria-label={`${p.files.some((f) => installed.has(f.file)) ? "Update" : "Add"} ${p.label} cache`}
-                            disabled={busy || p.files.length === 0}
-                            onClick={() => dl.mutate(p.booru)}
-                          >
-                            {p.files.some((f) => installed.has(f.file)) ? "Update" : "Add"}
-                          </button>
-                        )}
-                      </td>
-                      <td>
-                        <input
-                          type="checkbox"
-                          aria-label={`Follow ${p.label} cache`}
-                          title={`Keep the ${p.label} cache up to date`}
-                          checked={follow.isPending && follow.variables.booru === p.booru
-                            ? follow.variables.followed
-                            : (s?.followed?.includes(p.booru) ?? false)}
-                          disabled={follow.isPending}
-                          onChange={(e) => follow.mutate({ booru: p.booru, followed: e.target.checked })}
-                        />
-                      </td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          </details>
         </>
       )}
+      {!!names.length && (
+        <details open={perBooruOpen} onToggle={(e) => setPerBooruOpen(e.currentTarget.open)}>
+          <summary>Per-site breakdown</summary>
+          <p className="small muted">Unique counts use advertised MD5s, not downloaded bytes. A local file shared across sites is counted once in your overall total.</p>
+          <div className="booru-cache-table-scroll">
+            <table className="table small booru-share-table booru-cache-table">
+              <thead>
+                <tr><th scope="col" rowSpan={2}>Site</th><th scope="colgroup" colSpan={2}>Your cache</th>
+                  <th scope="colgroup" colSpan={2}>Published cache</th><th scope="col" rowSpan={2}>Pack</th><th scope="col" rowSpan={2}>Follow</th></tr>
+                <tr><th scope="col">Posts</th><th scope="col">Unique files</th><th scope="col">Posts</th><th scope="col">Unique files</th></tr>
+              </thead>
+              <tbody>
+                {names.map((key) => {
+                  const p = published.get(key);
+                  const ours = local?.sites[key];
+                  const name = p?.label ?? label(key);
+                  const hasPartial = !!p?.files.some((f) => installed.has(f.file));
+                  return (
+                    <tr key={key}>
+                      <th scope="row">{name}</th>
+                      <td className="figure">{number(local ? ours?.posts ?? 0 : undefined)}</td>
+                      <td className="figure" title={ours ? `${number(ours.hashes.postsWithoutMd5)} posts without a usable MD5` : undefined}>
+                        {number(local ? ours?.hashes.uniqueFiles ?? 0 : undefined)}
+                      </td>
+                      <td className="figure">{number(p?.posts)}</td>
+                      <td className="figure" title={p?.hashCounts ? `${number(p.hashCounts.postsWithoutMd5)} posts without a usable MD5` : undefined}>
+                        {number(p?.hashCounts?.uniqueFiles)}
+                      </td>
+                      <td>
+                        {!p ? <span className="muted">—</span>
+                          : showing === key ? <PackProgress label={name} progress={progress ?? undefined} />
+                          : manifestError ? <span className="muted">Not verified</span>
+                          : have(p) ? <InSync />
+                          : <button type="button" className="btn small" aria-label={`${hasPartial ? "Update" : "Add"} ${name} cache`}
+                              disabled={busy || !p.files.length} onClick={() => dl.mutate(key)}>
+                              {hasPartial ? "Update" : "Add"}
+                            </button>}
+                        {p && <div className="muted">{formatBytes(size(p))}<PendingDatabaseSpace pack={p} installed={installed} /></div>}
+                      </td>
+                      <td>{p && <input type="checkbox" aria-label={`Follow ${name} cache`}
+                        title={`Keep the ${name} cache up to date`}
+                        checked={follow.isPending && follow.variables.booru === key ? follow.variables.followed : (s?.followed?.includes(key) ?? false)}
+                        disabled={follow.isPending}
+                        onChange={(e) => follow.mutate({ booru: key, followed: e.target.checked })} />}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
       <div className="row gap">
-        <button className="btn small" onClick={() => st.refetch()} disabled={st.isFetching}>
-          Check again
-        </button>
         <select aria-label="Shared cache export scope" value={exportSite} disabled={exporting || cleanup.isPending} onChange={(e) => setExportSite(e.target.value)}>
           <option value="">All cached sites (new manifest)</option>
-          {Object.entries(s?.local ?? {}).filter(([, count]) => count > 0).sort(([a], [b]) => a.localeCompare(b)).map(([key]) => (
-            <option key={key} value={key}>{m?.packs.find((p) => p.booru === key)?.label ?? key} only (contribution)</option>
+          {[...(s?.localSites ?? [])].sort((a, b) => label(a).localeCompare(label(b))).map((key) => (
+            <option key={key} value={key}>{published.get(key)?.label ?? label(key)} only (contribution)</option>
           ))}
         </select>
         <button

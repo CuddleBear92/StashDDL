@@ -203,6 +203,8 @@ export function BoorusCard({ s, set, openBooruAccount }: {
       </section>
       <section className="card">
         <h2>Booru cache</h2>
+        <BooruShare label={label} />
+        <h3>Background cache fill</h3>
         <div className="row gap wrap">
           <label className="check">
             <input type="checkbox" checked={!!b.cacheFill} onChange={(e) => setB({ cacheFill: e.target.checked })} />
@@ -255,18 +257,9 @@ export function BoorusCard({ s, set, openBooruAccount }: {
             </div>
           ) : <p className="small muted">No sites are eligible. Enable a site below to include it here.</p>}
         </fieldset>
-        <p className="small muted">
-          Pages through My creators' booru searches, then each selected booru's whole gallery, one page per booru every 10–15
-          seconds while it has no downloads running, and keeps every post's MD5, file link and tags. Downloads can then take
-          a file from whichever booru has it. Searches listed to the end are checked for new posts once a week.
-          {fill.data && fill.data.pages > 0 && (
-            <>
-              {" "}
-              So far: {fill.data.pages.toLocaleString()} pages, {fill.data.done} of {fill.data.searches} searches listed to
-              the end, {fill.data.posts.toLocaleString()} posts cached.
-            </>
-          )}
-        </p>
+        {!!fill.data?.pages && (
+          <p className="small muted">{fill.data.pages.toLocaleString()} pages read · {fill.data.done.toLocaleString()} of {fill.data.searches.toLocaleString()} searches complete</p>
+        )}
         {!!fill.data?.catchupUnverified?.length && (
           <p className="small warn-text">
             Couldn't verify catch-up coverage for {fill.data.catchupUnverified.map(label).join(", ")}. Some posts may still be missing.
@@ -276,7 +269,6 @@ export function BoorusCard({ s, set, openBooruAccount }: {
         <div className="row gap">
           <BooruGapRanges label={label} />
         </div>
-        <BooruShare />
       </section>
       <section className="card">
         <h2>Booru tag blacklist</h2>

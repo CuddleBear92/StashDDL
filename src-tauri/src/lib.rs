@@ -6,6 +6,7 @@ mod allsites;
 mod archives;
 mod backup;
 mod booru_check;
+mod booru_cache_stats;
 mod booru_fill;
 mod booru_gap_browser;
 mod booru_scan_windows;
@@ -479,6 +480,8 @@ pub fn run() {
             commands::open_link,
             commands::booru_link,
             commands::booru_fill_status,
+            commands::booru_cache_stats,
+            commands::recount_booru_cache_stats,
             commands::queue_booru_gap_check,
             commands::booru_scan_status,
             commands::set_booru_scan_queued,

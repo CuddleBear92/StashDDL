@@ -159,6 +159,23 @@ export interface BooruPackInfo {
   tags: number;
   files: BooruPackFile[];
   mediaCounts?: BooruMediaCounts | null;
+  hashCounts?: BooruHashCounts | null;
+}
+
+export interface BooruHashCounts {
+  uniqueFiles: number;
+  postsWithoutMd5: number;
+}
+
+export interface BooruCacheCounts {
+  posts: number;
+  hashes: BooruHashCounts;
+}
+
+export interface BooruCacheSnapshot {
+  countedAt: number;
+  total: BooruCacheCounts;
+  sites: Record<string, BooruCacheCounts>;
 }
 
 export interface BooruManifest {
@@ -176,7 +193,7 @@ export interface BooruShareStatus {
   publishedNotInExport: number;
   exportNotPublished: number;
   followed: string[];
-  local: Record<string, number>;
+  localSites: string[];
   error: string | null;
 }
 
@@ -201,7 +218,6 @@ export interface FillStatus {
   on: boolean;
   done: number;
   searches: number;
-  posts: number;
   pages: number;
   catchupUnverified?: string[];
   auditSites?: string[];
@@ -2150,6 +2166,8 @@ export const api = {
   /** A platform's small icon (URL). */
   serviceIcon: (service: string) => invoke<string>("service_icon", { service }),
   booruShareStatus: () => invoke<BooruShareStatus>("booru_share_status"),
+  booruCacheStats: () => invoke<BooruCacheSnapshot | null>("booru_cache_stats"),
+  recountBooruCacheStats: () => invoke<BooruCacheSnapshot>("recount_booru_cache_stats"),
   booruShareProgress: () => invoke<BooruShareProgress | null>("booru_share_progress"),
   setBooruPackFollowed: (booru: string, followed: boolean) =>
     invoke<void>("set_booru_pack_followed", { booru, followed }),

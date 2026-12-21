@@ -2467,6 +2467,20 @@ pub async fn queue_booru_gap_checks(
 }
 
 #[tauri::command]
+pub async fn booru_cache_stats(core: S<'_>) -> Result<Option<crate::booru_cache_stats::CacheSnapshot>> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::booru_cache_stats::read(&core))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn recount_booru_cache_stats(core: S<'_>) -> Result<crate::booru_cache_stats::CacheSnapshot> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::booru_cache_stats::recount(&core))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn booru_fill_status(core: S<'_>) -> Result<crate::booru_fill::FillStatus> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || core.booru_fill_status())

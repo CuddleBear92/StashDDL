@@ -256,7 +256,6 @@ pub struct FillStatus {
     pub done: i64,
     pub searches: i64,
     /// Booru posts in the cache.
-    pub posts: i64,
     pub pages: i64,
     pub audit_sites: Vec<String>,
     pub gap_sites: Vec<String>,
@@ -484,8 +483,6 @@ impl Core {
         };
         let conn = self.db.conn()?;
         let (done, searches, pages) = crawl_counts(&conn, &sites)?;
-        // Posts are the entire local cache, including manual lookups and shared packs.
-        let posts = conn.query_row("SELECT COUNT(*) FROM booru_posts", [], |r| r.get(0))?;
         let audit_sites = sites.iter().copied().filter(|&b| on && id_paging(b)).map(|b| b.key().to_owned()).collect();
         let mut rows = conn.prepare("SELECT booru, low_id, high_id, cursor FROM booru_gap_audit_queue ORDER BY id DESC")?;
         let audits = rows.query_map([], |r| {
@@ -495,7 +492,7 @@ impl Core {
         })?.collect::<std::result::Result<_, _>>()?;
         let mut rows = conn.prepare("SELECT DISTINCT booru FROM booru_catchup WHERE unverified<>0 ORDER BY booru")?;
         let catchup_unverified = rows.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
-        Ok(FillStatus { on, done, searches, posts, pages, audit_sites, gap_sites: crate::booru_gap_browser::sites(), audits, catchup_unverified })
+        Ok(FillStatus { on, done, searches, pages, audit_sites, gap_sites: crate::booru_gap_browser::sites(), audits, catchup_unverified })
     }
 
     /// Searches listed to their end, and all known, for the selected crawl sites.
