@@ -14,8 +14,9 @@
 //! The cache never exports downloaded-file SHA-256s or Hydrus-only rows.
 //! Import remains additive: existing values and local cursors win.
 
-use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ use r2d2_sqlite::rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::boorus::Booru;
+use crate::booru_cache_stats::HashCounts;
 use crate::core::Core;
 use crate::db::now;
 use crate::download::sha256_of as sha256_file;
@@ -71,6 +73,9 @@ pub struct PackInfo {
     /// Counts inferred from original file URLs; absent in older manifests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_counts: Option<MediaCounts>,
+    /// Deduplicated MD5s in exactly these archives (optional for old manifests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash_counts: Option<HashCounts>,
     pub files: Vec<PackFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fill: Vec<FillCursor>,
@@ -563,7 +568,50 @@ fn stage_pack(data_dir: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> 
     Ok(file)
 }
 
-fn compose_manifest(exported: i64, mut sites: Vec<PackInfo>) -> Manifest {
+// Full exports already read the exact rows sent to the archives. Keep one
+// site's compact sorted keys in memory, spool them, then count the sorted
+// union without a second scan of the database or all archives in RAM.
+#[derive(Default)]
+struct HashSpool(Vec<BufReader<std::fs::File>>);
+
+impl HashSpool {
+    fn add(&mut self, dir: &Path, hashes: &[[u8; 16]]) -> std::io::Result<()> {
+        let mut file = tempfile::tempfile_in(dir)?;
+        {
+            let mut writer = BufWriter::new(&mut file);
+            for hash in hashes { writer.write_all(hash)?; }
+            writer.flush()?;
+        }
+        file.rewind()?;
+        self.0.push(BufReader::new(file));
+        Ok(())
+    }
+
+    fn distinct(mut self) -> std::io::Result<u64> {
+        fn next(reader: &mut BufReader<std::fs::File>) -> std::io::Result<Option<[u8; 16]>> {
+            if reader.fill_buf()?.is_empty() { return Ok(None); }
+            let mut bytes = [0; 16];
+            reader.read_exact(&mut bytes)?;
+            Ok(Some(bytes))
+        }
+        let mut heap = BinaryHeap::new();
+        for (i, reader) in self.0.iter_mut().enumerate() {
+            if let Some(k) = next(reader)? { heap.push(Reverse((k,i))); }
+        }
+        let mut total = 0;
+        let mut previous = None;
+        while let Some(Reverse((hash,i))) = heap.pop() {
+            if previous != Some(hash) {
+                total += 1;
+                previous = Some(hash);
+            }
+            if let Some(k) = next(&mut self.0[i])? { heap.push(Reverse((k,i))); }
+        }
+        Ok(total)
+    }
+}
+
+fn compose_manifest(exported: i64, mut sites: Vec<PackInfo>, distinct: Option<u64>) -> Manifest {
     sites.sort_by(|a, b| a.booru.cmp(&b.booru));
     let media_counts = sites
         .iter()
@@ -571,6 +619,16 @@ fn compose_manifest(exported: i64, mut sites: Vec<PackInfo>) -> Manifest {
             total.add(site.media_counts?);
             Some(total)
         });
+    // A partial contribution is mixed with retained published archives.
+    // Their union is not the sum of per-site distinct counts.
+    let hash_counts = if let [only] = sites.as_slice() {
+        only.hash_counts
+    } else {
+        distinct.and_then(|unique_files| {
+            let posts_without_md5 = sites.iter().try_fold(0, |n, p| Some(n + p.hash_counts?.posts_without_md5))?;
+            Some(HashCounts { unique_files, posts_without_md5 })
+        })
+    };
     sites.insert(
         0,
         PackInfo {
@@ -579,6 +637,7 @@ fn compose_manifest(exported: i64, mut sites: Vec<PackInfo>) -> Manifest {
             posts: sites.iter().map(|p| p.posts).sum(),
             tags: sites.iter().map(|p| p.tags).sum(),
             media_counts,
+            hash_counts,
             files: sites.iter().flat_map(|p| p.files.iter().cloned()).collect(),
             fill: Vec::new(),
         },
@@ -652,8 +711,8 @@ pub struct ShareStatus {
     pub published_not_in_export: usize,
     pub export_not_published: usize,
     pub followed: Vec<String>,
-    /// Booru posts in the cache here, per booru.
-    pub local: HashMap<String, i64>,
+    /// Cached exportable boards, found by indexed existence checks only.
+    pub local_sites: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -827,6 +886,7 @@ impl Core {
         let mut total: u64 = keys.iter().map(|(_, count)| count).sum();
         let mut done = 0;
         let mut packs = Vec::new();
+        let mut hash_spool = selected.is_none().then(HashSpool::default);
         job.progress(0, total);
         for (i, (key, counted)) in keys.iter().enumerate() {
             let label = Booru::parse(key)
@@ -886,8 +946,23 @@ impl Core {
                     }
                 }
                 let mut media_counts = MediaCounts::default();
+                let mut hashes = Vec::with_capacity(rows.len());
                 for row in &rows {
                     media_counts.record(&row.file_url);
+                    let mut hash = [0; 16];
+                    if hex::decode_to_slice(&row.md5, &mut hash).is_ok() {
+                        hashes.push(hash);
+                    }
+                }
+                let posts_without_md5 = (rows.len() - hashes.len()) as u64;
+                hashes.sort_unstable();
+                hashes.dedup();
+                let hash_counts = Some(HashCounts { unique_files: hashes.len() as u64, posts_without_md5 });
+                if let Some(spool) = &mut hash_spool {
+                    if let Err(e) = spool.add(dir, &hashes) {
+                        log::warn!("Could not spool the published Booru hash total: {e}");
+                        hash_spool = None;
+                    }
                 }
                 packs.push(PackInfo {
                     booru: Some(key.clone()),
@@ -895,6 +970,7 @@ impl Core {
                     posts: rows.len(),
                     tags,
                     media_counts: Some(media_counts),
+                    hash_counts,
                     files,
                     fill: fill.iter().filter(|f| &f.0 == key).cloned().collect(),
                 });
@@ -922,7 +998,11 @@ impl Core {
                     .filter(|p| p.booru.as_deref().is_some_and(|key| key != site)),
             );
         }
-        let manifest = compose_manifest(exported, packs);
+        let distinct = hash_spool.and_then(|spool| match spool.distinct() {
+            Ok(total) => Some(total),
+            Err(e) => { log::warn!("Could not finish the published Booru hash total: {e}"); None }
+        });
+        let manifest = compose_manifest(exported, packs, distinct);
         let temp = dir.join("manifest-v2.json.part");
         std::fs::write(&temp, serde_json::to_vec_pretty(&manifest)?)?;
         std::fs::rename(temp, dir.join(MANIFEST_V2))?;
@@ -985,16 +1065,16 @@ impl Core {
             Err(e) => out.error = Some(e.to_string()),
         }
         let core = self.clone();
-        // The local count scans the cache index. Don't block the async
-        // runtime or ask the pool for a second connection while holding one.
+        // Keep local status cheap: counts use the separate saved snapshot.
         tauri::async_runtime::spawn_blocking(move || {
             let conn = core.db.conn()?;
             out.followed = followed(&conn)?;
-            let mut counts =
-                conn.prepare("SELECT booru, COUNT(*) FROM booru_posts GROUP BY booru")?;
-            out.local = counts
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<std::result::Result<_, _>>()?;
+            let mut has_posts = conn.prepare("SELECT EXISTS(SELECT 1 FROM booru_posts WHERE booru=?1)")?;
+            for b in Booru::all().iter().copied().filter(|b| b.def().group.is_none()) {
+                if has_posts.query_row([b.key()], |r| r.get::<_, bool>(0))? {
+                    out.local_sites.push(b.key().to_owned());
+                }
+            }
             let receipt = ExportReceipt::load(&conn)?;
             out.last_export = receipt.as_ref().map(|e| e.exported);
             out.last_export_booru = receipt.as_ref().and_then(|e| e.booru.clone());
@@ -1294,6 +1374,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hash_counts_deduplicate_full_exports_but_do_not_guess_mixed_totals() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spool = HashSpool::default();
+        spool.add(dir.path(), &[[0;16],[1;16]]).unwrap();
+        spool.add(dir.path(), &[[1;16],[2;16]]).unwrap();
+        let distinct = spool.distinct().unwrap();
+        assert_eq!(distinct,3);
+        let pack = |name: &str| PackInfo {
+            booru: Some(name.into()), label: name.into(), posts: 3, tags: 0,
+            media_counts: None, hash_counts: Some(HashCounts { unique_files:2, posts_without_md5:1 }),
+            files: Vec::new(), fill: Vec::new(),
+        };
+        let a = pack("a");
+        let b = pack("b");
+        let full = compose_manifest(1, vec![a.clone(),b.clone()], Some(distinct));
+        assert_eq!(full.packs[0].hash_counts, Some(HashCounts { unique_files:3, posts_without_md5:2 }));
+        let mixed = compose_manifest(2, vec![a.clone(),b], None);
+        assert_eq!(mixed.packs[0].hash_counts,None);
+        assert_eq!(mixed.packs[1].hash_counts,a.hash_counts);
+        let raw = r#"{"booru":"legacy","label":"Legacy","posts":2,"tags":0,"files":[]}"#;
+        let previous: PackInfo = serde_json::from_str(raw).unwrap();
+        assert_eq!(previous.hash_counts,None);
+        let mixed = compose_manifest(2, vec![a,previous], None);
+        assert_eq!(mixed.packs[0].hash_counts,None);
+    }
+
+    #[test]
     fn export_receipt_matches_content_not_name_version_time_or_count() {
         let file = PackFile {
             file: "one.7z".into(),
@@ -1314,10 +1421,11 @@ mod tests {
             posts: 7,
             tags: 0,
             media_counts: None,
+            hash_counts: None,
             files: vec![file.clone()],
             fill: Vec::new(),
         };
-        m = compose_manifest(m.exported, vec![pack.clone(), pack]);
+        m = compose_manifest(m.exported, vec![pack.clone(), pack], None);
         let conn = r2d2_sqlite::rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             .unwrap();

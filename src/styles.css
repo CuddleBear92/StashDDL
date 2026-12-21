@@ -1426,6 +1426,28 @@ video.kept-version {
 
 /* Shared Booru cache, Settings → Boorus */
 .booru-archive-review ul { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
+.booru-cache-stat-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr));
+  gap: 12px; margin: 10px 0 14px;
+}
+.booru-cache-stat {
+  min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--bg-3);
+}
+.booru-cache-stat h3 { margin: 0 0 10px; }
+.booru-cache-stat dl { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0 0 10px; }
+.booru-cache-stat dt { color: var(--muted); font-size: .78rem; }
+.booru-cache-stat dt small { white-space: nowrap; }
+.booru-cache-stat dd {
+  margin: 2px 0 0; font-size: clamp(1.28rem, 2vw, 1.7rem); font-weight: 650;
+  letter-spacing: -.025em; font-variant-numeric: tabular-nums;
+}
+.booru-cache-stat p { margin: 6px 0; }
+.booru-cache-stat .row { margin-top: 8px; }
+.booru-cache-table-scroll { max-width: 100%; overflow-x: auto; }
+.booru-cache-table .figure { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.booru-cache-table thead th[scope="colgroup"] { text-align: center; }
+.booru-cache-table .figure:nth-child(4) { border-left: 1px solid var(--line); }
 .booru-share-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 .booru-share details { margin: 12px 0; }
 .booru-share-table th[scope="row"] { color: var(--text); }
