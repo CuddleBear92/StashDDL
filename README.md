@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/CuddleBear92/StashDDL/actions/workflows/build.yml"><img alt="Build" src="https://github.com/CuddleBear92/StashDDL/actions/workflows/build.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/CuddleBear92/StashDDL/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/CuddleBear92/StashDDL/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/The-Nautilus-Society/Argonaut/actions/workflows/build.yml"><img alt="Build" src="https://github.com/The-Nautilus-Society/Argonaut/actions/workflows/build.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/The-Nautilus-Society/Argonaut/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/The-Nautilus-Society/Argonaut/actions/workflows/ci.yml/badge.svg?branch=main"></a>
 </p>
 
 <p align="center">
@@ -19,8 +19,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/CuddleBear92/StashDDL/releases/latest"><b>Download</b></a> ·
-  <a href="https://cuddlebear92.github.io/StashDDL/">Project website</a> ·
+  <a href="https://github.com/The-Nautilus-Society/Argonaut/releases/latest"><b>Download</b></a> ·
+  <a href="https://the-nautilus-society.github.io/Argonaut/">Project website</a> ·
   <a href="#features">Features</a> ·
   <a href="#known-gaps">Known gaps</a> ·
   <a href="#releases-and-updates">Releases and updates</a>
@@ -312,8 +312,7 @@ a location you choose.
   sign-in passwords, account API keys and proxy credentials in Windows Credential Manager, macOS
   Keychain or the Linux desktop Secret Service. Moving a database to another computer does not
   transfer vault entries. New user-facing backups and exports omit legacy copies of those credentials,
-  but can still contain active sessions and other private settings. This migration leaves the original
-  legacy records and existing backups in place for verification. MEGA logins need a short proof of
+  but can still contain active sessions and other private settings. Use **Settings → Accounts → Old database credentials** to remove verified old copies by site or in bulk. Existing backups are not changed. MEGA logins need a short proof of
   work (MEGA's "hashcash"),
   which the bundled copy of the `mega` crate in `src-tauri/vendor/mega` adds.
 - **Site favorites** (My Creator → ★ Site favorites): favorite creators and posts from every site
@@ -403,7 +402,7 @@ a location you choose.
   shows how full the folder's drive is (The Argonaut's downloads, other files, free space), and the
   Cache section shows the thumbnail cache against its limit.
 - **Portable mode**: put a file named `portable` next to the app, or use Settings → Storage, and
-  the database, settings and caches live in `StashDDL-data/` beside it. A relative download folder
+  the database, settings and caches live in `Argonaut-data/` beside it. A relative download folder
   (the portable default is `Downloads`) is resolved from the app folder, so the whole thing can move
   between machines or drive letters. The Windows build also ships as a ready-made portable `.zip`.
   "Next to the app" means beside the `.exe` on Windows, the `.AppImage` on Linux, or the `.app` on
@@ -443,7 +442,7 @@ a location you choose.
 - **Self-updating**: see [Releases and updates](#releases-and-updates).
 - **Site addresses are configurable**, because these sites move domains every so often.
 - **Hydrus Network** (Settings → Hydrus Network, work in progress toward v0.2, see
-  [issue 1](https://github.com/CuddleBear92/StashDDL/issues/1)): connect one or more named Hydrus
+  [issue 1](https://github.com/The-Nautilus-Society/Argonaut/issues/1)): connect one or more named Hydrus
   clients through their Client API. *Request access* asks Hydrus for a key with the permissions
   The Argonaut needs (open services → review services → client api → add → from api request in Hydrus
   first). Each client gets a status light in the lower left of the window (online, busy, offline,

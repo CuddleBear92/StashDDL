@@ -8,7 +8,7 @@ import re
 import shutil
 from urllib.parse import quote
 
-REPO = "https://github.com/CuddleBear92/StashDDL"
+REPO = "https://github.com/The-Nautilus-Society/Argonaut"
 GALLERY = (
     ("all-sites-creators.png", "Browse creators", "Search and switch among creator sources."),
     ("creator-page.png", "Creator pages", "Follow creators, review posts, and queue downloads."),
@@ -70,7 +70,7 @@ def build(root, output, stable, releases):
     assets = output / "assets"
     assets.mkdir(exist_ok=True)
     shutil.copyfile(root / "src/assets/mascot/waiting.webp", assets / "argonaut-mascot.webp")
-    shutil.copyfile(root / "src/assets/argonaut-logo.webp", assets / "argonaut-logo.webp")
+    shutil.copyfile(source / "argonaut-logo.webp", assets / "argonaut-logo.webp")
     shutil.copyfile(source / "site.css", output / "site.css")
     (output / ".nojekyll").touch()
     testing = next((release for release in releases if release_tag(release, True)), None)
