@@ -102,7 +102,7 @@ fn take_ready(queue: &mut HashMap<LoginKey, Instant>, now: Instant) -> Vec<Login
     ready
 }
 
-fn vault_scope(kind: &str) -> Result<&'static str> {
+pub(crate) fn vault_scope(kind: &str) -> Result<&'static str> {
     match kind {
         SITE => Ok("mirror-password"),
         HOST => Ok("file-host-password"),
@@ -111,7 +111,7 @@ fn vault_scope(kind: &str) -> Result<&'static str> {
     }
 }
 
-fn vault_target(target: &str, username: &str) -> String {
+pub(crate) fn vault_target(target: &str, username: &str) -> String {
     serde_json::json!([target, username]).to_string()
 }
 

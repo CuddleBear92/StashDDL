@@ -22,6 +22,7 @@ mod ci;
 mod commands;
 mod core;
 mod credential_vault;
+mod legacy_credentials;
 mod creator_search;
 mod creator_post_files;
 mod browse_files;
@@ -416,6 +417,8 @@ pub fn run() {
             commands::saved_site_accounts,
             commands::forget_site_account,
             commands::forget_saved_login,
+            commands::legacy_credential_copies,
+            commands::remove_legacy_credential_copies,
             commands::preview_posts,
             commands::post_boorus,
             commands::booru_lookup_post,

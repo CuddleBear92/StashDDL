@@ -6,6 +6,7 @@ use crate::db::Db;
 use crate::error::Result;
 
 const KEY: &str = "app";
+pub(crate) static LEGACY_SETTINGS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const BOORU_KEY_SCOPE: &str = "booru-key";
 // A settings response reveals only that a key is set, never its value.
 pub(crate) const BOORU_KEY_SAVED: &str = "<stored in system credential vault>";
@@ -604,6 +605,7 @@ impl Settings {
     }
 
     pub fn save(&self, db: &Db) -> Result<()> {
+        let _write = LEGACY_SETTINGS_WRITE.lock().unwrap();
         crate::proxy::preserve_legacy_password(db, KEY)?;
         let mut stored = self.clone().without_proxy_secrets();
         stored.keep_legacy_hydrus_keys(db)?;

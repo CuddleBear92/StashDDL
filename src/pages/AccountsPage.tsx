@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
+import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, NEEDS_2FA, type AccountInfo, type BooruAccount, type BooruKey, type HostAccountInfo, type Settings, type SiteInfo } from "../lib/api";
 import { fileHostIcon } from "../lib/favicons";
@@ -25,12 +26,65 @@ export function AccountsSettings({ draft, saved, focusBooru, setBooru }: {
   const mirrors = loginSites(sites.data ?? [], draft);
   const fileHosts = loginHosts(hosts.data ?? [], draft);
   const booruSites = loginBoorus(boorus, draft);
+  const qc = useQueryClient();
+  const legacyKey = ["legacyCredentialCopies"];
+  const legacy = useQuery({ queryKey: legacyKey, queryFn: api.legacyCredentialCopies });
+  const remove = useMutation({
+    mutationFn: api.removeLegacyCredentialCopies,
+    onSuccess: (result) => {
+      qc.setQueryData(legacyKey, result);
+      notify(result.kept
+        ? `Removed ${result.removed}; kept ${result.kept} because migration or vault access could not be verified.`
+        : `Removed ${result.removed} old database ${result.removed === 1 ? "copy" : "copies"}.`, result.kept ? "err" : "ok");
+    },
+    onError: (error) => notify(String(error), "err"),
+  });
+  const copies = legacy.data?.copies ?? {};
+  const total = Object.values(copies).reduce((n, count) => n + count, 0);
+  const visible = new Set([
+    ...mirrors.map((s) => `site:${s.id}`),
+    ...booruSites.map((s) => `booru:${s.key}`),
+    ...fileHosts.map((h) => `host:${h.host}`),
+  ]);
+  const label = (id: string) => {
+    if (id === "proxy") return "Proxy";
+    if (id === "hydrus") return "Hydrus";
+    const [kind, ...parts] = id.split(":");
+    const target = parts.join(":");
+    return (kind === "booru" ? boorus.find((s) => s.key === target)?.label
+      : kind === "site" ? sites.data?.find((s) => s.id === target)?.label
+      : hosts.data?.find((h) => h.host === target)?.label) ?? target;
+  };
+  const clear = async (id: string | null) => {
+    const n = id === null ? total : copies[id];
+    if (!n || !await ask(`Remove ${n} old database ${n === 1 ? "copy" : "copies"}${id === null ? "" : ` for ${label(id)}`}? This does not change your vault, sign you out, or modify existing backups. Copies still needed for migration are kept.`)) return;
+    remove.mutate(id);
+  };
+  const oldCopy = (id: string) => !!copies[id] && (
+    <div className="row gap wrap muted small">
+      <span>{label(id)}: {copies[id]} old database {copies[id] === 1 ? "copy" : "copies"}</span>
+      <button className="btn ghost small" type="button" disabled={remove.isPending}
+        aria-label={`Remove old database copies for ${label(id)}`}
+        onClick={() => void clear(id)}>Remove old DB {copies[id] === 1 ? "copy" : "copies"}</button>
+    </div>
+  );
   return (
     <>
       <header className="accounts-intro">
         <h2>Accounts</h2>
         <p className="muted small">Enabled sites and file hosts. Argonaut saves remembered passwords and API keys in your system credential store.</p>
       </header>
+      {legacy.isError && <p className="warn-text">Couldn’t check for old database credentials.</p>}
+      {total > 0 && <section className="card account-group">
+        <div className="row gap wrap">
+          <h3>Old database credentials ({total})</h3>
+          <button className="btn ghost small" type="button" disabled={remove.isPending}
+            onClick={() => void clear(null)}>Remove all old DB copies</button>
+        </div>
+        <p className="muted small">These are old copies, separate from your system credential store. Existing backups aren’t changed.</p>
+        {Object.keys(copies).filter((id) => !visible.has(id)).map((id) =>
+          <Fragment key={id}>{oldCopy(id)}</Fragment>)}
+      </section>}
       {!!mirrors.length && (
         <div className="account-group">
           <div className="row gap wrap account-group-title">
@@ -38,7 +92,10 @@ export function AccountsSettings({ draft, saved, focusBooru, setBooru }: {
             <span className="muted small">Favorites appear under My Creator → ★ Site favorites.</span>
           </div>
           <div className="cards">
-            {mirrors.map((site) => <AccountCard key={site.id} site={site} account={accounts.data?.find((a) => a.site === site.id)} />)}
+            {mirrors.map((site) => <Fragment key={site.id}>
+              <AccountCard site={site} account={accounts.data?.find((a) => a.site === site.id)} />
+              {oldCopy(`site:${site.id}`)}
+            </Fragment>)}
           </div>
         </div>
       )}
@@ -49,8 +106,11 @@ export function AccountsSettings({ draft, saved, focusBooru, setBooru }: {
             <span className="muted small">Use Save to apply Booru credential changes.</span>
           </div>
           <div className="cards">
-            {booruSites.map((site) => <BooruLoginCard key={site.key} site={site} account={draft.boorus.sites[site.key]!}
-              saved={saved?.boorus.sites[site.key]} highlighted={focusBooru === site.key} set={(change) => setBooru(site.key, change)} />)}
+            {booruSites.map((site) => <Fragment key={site.key}>
+              <BooruLoginCard site={site} account={draft.boorus.sites[site.key]!}
+                saved={saved?.boorus.sites[site.key]} highlighted={focusBooru === site.key} set={(change) => setBooru(site.key, change)} />
+              {oldCopy(`booru:${site.key}`)}
+            </Fragment>)}
           </div>
         </div>
       )}
@@ -58,7 +118,10 @@ export function AccountsSettings({ draft, saved, focusBooru, setBooru }: {
         <div className="account-group">
           <h3 className="account-group-title">File hosts</h3>
           <div className="cards">
-            {fileHosts.map((account) => <HostAccountCard key={account.host} account={account} />)}
+            {fileHosts.map((account) => <Fragment key={account.host}>
+              <HostAccountCard account={account} />
+              {oldCopy(`host:${account.host}`)}
+            </Fragment>)}
           </div>
         </div>
       )}

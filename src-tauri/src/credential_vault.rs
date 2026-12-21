@@ -86,8 +86,12 @@ fn friendly_name(legacy_id: &str, scope: &str, target: &str) -> String {
 }
 
 fn location(db: &Db, scope: &str, target: &str) -> Result<(String, String, String)> {
-    let old = format!("{}:{}:{}", profile(db)?, hex::encode(scope), hex::encode(target));
-    Ok((friendly_name(&old, scope, target), format!("credential_vault.handled:{old}"), old))
+    Ok(location_for_profile(&profile(db)?, scope, target))
+}
+
+fn location_for_profile(profile: &str, scope: &str, target: &str) -> (String, String, String) {
+    let old = format!("{profile}:{}:{}", hex::encode(scope), hex::encode(target));
+    (friendly_name(&old, scope, target), format!("credential_vault.handled:{old}"), old)
 }
 
 fn delete(entry: &keyring::Entry) -> Result<()> {
@@ -111,6 +115,25 @@ fn write_verified(entry: &keyring::Entry, value: &str) -> Result<()> {
         return Err(Error::other("Could not verify the credential in the system credential store."));
     }
     Ok(())
+}
+
+/// Read-only gate for removing an old database copy. A handled identity
+/// with no entry is already forgotten; failure to open the vault is not.
+pub(crate) fn legacy_cleanup_allowed(conn: &rusqlite::Connection, scope: &str, target: &str) -> Result<bool> {
+    let profile: Option<String> = conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1", [PROFILE], |r| r.get(0),
+    ).optional()?;
+    let Some(profile) = profile else { return Ok(false) };
+    let (name, marker, old) = location_for_profile(&profile, scope, target);
+    let handled: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?1)",
+        [marker], |r| r.get(0),
+    )?;
+    if !handled { return Ok(false); }
+    if read(&*entry(&name)?)?.is_none() {
+        read(&*entry(&old)?)?;
+    }
+    Ok(true)
 }
 
 /// Copies an existing secret only if no newer value or clear decision exists.

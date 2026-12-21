@@ -27,7 +27,7 @@ fn decoded(input: &str) -> String {
 impl ProxySettings {
     /// Older builds also allowed a proxy login in the host field. Split it
     /// before displaying the settings, and move its password to the vault.
-    fn split_legacy_address(&mut self) {
+    pub(crate) fn split_legacy_address(&mut self) {
         if !self.host.contains('@') { return; }
         let Ok(url) = address(self) else {
             self.host.clear();
@@ -40,7 +40,7 @@ impl ProxySettings {
         self.host = url.host_str().unwrap_or_default().to_string();
     }
 
-    fn vault_target(&self) -> String {
+    pub(crate) fn vault_target(&self) -> String {
         serde_json::json!([self.scheme, self.host.trim(), self.port, self.username]).to_string()
     }
 

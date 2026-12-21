@@ -1433,6 +1433,20 @@ pub async fn saved_login(core: S<'_>, kind: String, target: String) -> Result<Op
 }
 
 #[tauri::command]
+pub async fn legacy_credential_copies(core: S<'_>) -> Result<crate::legacy_credentials::Cleanup> {
+    let db = core.db.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::legacy_credentials::run(&db, None))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn remove_legacy_credential_copies(core: S<'_>, target: Option<String>) -> Result<crate::legacy_credentials::Cleanup> {
+    let db = core.db.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::legacy_credentials::run(&db, Some(target.as_deref())))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn forget_saved_login(core: S<'_>, kind: String, target: String) -> Result<()> {
     if kind == crate::logins::SITE {
         return Err(crate::error::Error::other("Choose a saved account to forget."));

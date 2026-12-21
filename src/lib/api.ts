@@ -2006,6 +2006,9 @@ export const api = {
   /** The test channel of this build (null for releases). */
   buildChannel: () => invoke<string | null>("build_channel"),
   buildStatus: () => invoke<BuildStatus>("build_status"),
+  legacyCredentialCopies: () => invoke<{ copies: Record<string, number>; removed: number; kept: number }>("legacy_credential_copies"),
+  removeLegacyCredentialCopies: (target: string | null) =>
+    invoke<{ copies: Record<string, number>; removed: number; kept: number }>("remove_legacy_credential_copies", { target }),
   githubTokenActive: () => invoke<boolean>("github_token_active"),
   setGithubToken: (token: string | null) => invoke<boolean>("set_github_token", { token }),
   installUpdate: (version?: string) => invoke<void>("install_update", { version }),
