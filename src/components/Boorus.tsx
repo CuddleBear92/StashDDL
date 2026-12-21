@@ -42,7 +42,7 @@ import { BooruOrgDialog } from "./BooruOrgDialog";
 import { BooruShare } from "./BooruShare";
 import { BooruGapCheck } from "./BooruGapCheck";
 import { BooruGapRanges } from "./BooruGapRanges";
-import { MediaViewer, type ViewerItem } from "./MediaViewer";
+import { MediaViewer, removeSavedFile, type ViewerItem } from "./MediaViewer";
 import { SavedCredentialField } from "./SavedCredential";
 
 export { booruIcon };
@@ -1606,6 +1606,25 @@ export function BooruPostGrid({
     }
   };
   const viewerPost = (i: number) => viewable[i];
+  const afterDelete = (p: BooruListed, blacklisted: boolean) => {
+    patch(p, { downloaded: false, libraryId: null, blocked: blacklisted || p.blocked });
+    refreshStates();
+  };
+  const deletingCard = useRef(false);
+  const deleteCard = async (p: BooruListed) => {
+    // Use the current gallery row: the copy may have gone since right-click.
+    const row = listed.find((x) => keyOf(x) === keyOf(p));
+    if (row?.libraryId == null || deletingCard.current) return;
+    deletingCard.current = true;
+    try {
+      const name = row.fileUrl ? fileName(row.fileUrl) : `${label(row.booru)} #${row.id}`;
+      if (await removeSavedFile(row.libraryId, name, true)) afterDelete(row, true);
+    } catch (e) {
+      notify(String(e), "err");
+    } finally {
+      deletingCard.current = false;
+    }
+  };
   return (
     <>
       {picked.length > 0 && (
@@ -1811,8 +1830,7 @@ export function BooruPostGrid({
           onClose={() => setViewing(null)}
           onDeleted={(f, blacklisted) => {
             const p = listed.find((row) => row.libraryId === f.localId);
-            if (p) patch(p, { downloaded: false, libraryId: null, blocked: !!blacklisted || p.blocked });
-            if (!keepLiveCachePages) void posts.refetch();
+            if (p) afterDelete(p, !!blacklisted);
           }}
           onDownload={(i) => {
             const p = viewerPost(i);
@@ -1843,6 +1861,7 @@ export function BooruPostGrid({
           onClose={() => setMenu(null)}
           onDownload={() => download(menu.posts)}
           onBlock={(on) => menu.posts.forEach((p) => block.mutate({ p, on }))}
+          onDelete={(p) => void deleteCard(p)}
           onSelect={() => setSelected(new Set([...selected, ...menu.posts.map(keyOf)]))}
         />
       )}
@@ -1858,6 +1877,7 @@ function BooruMenu({
   onClose,
   onDownload,
   onBlock,
+  onDelete,
   onSelect,
 }: {
   at: { x: number; y: number };
@@ -1866,6 +1886,7 @@ function BooruMenu({
   onClose: () => void;
   onDownload: () => void;
   onBlock: (on: boolean) => void;
+  onDelete: (p: BooruListed) => void;
   onSelect: () => void;
 }) {
   const navigate = useNavigate();
@@ -1909,6 +1930,7 @@ function BooruMenu({
       {one && <button onClick={run(() => void navigator.clipboard.writeText(one.url))}>Copy link</button>}
       {one && <button onClick={run(onSelect)}>Select</button>}
       <hr />
+      {one?.libraryId != null && <button className="danger" onClick={run(() => onDelete(one))}>Delete and blacklist</button>}
       <button className={allBlocked ? undefined : "danger"} onClick={run(() => onBlock(!allBlocked))}>
         {allBlocked ? "Take off the blacklist" : "⛔ Blacklist (never download)"}
       </button>

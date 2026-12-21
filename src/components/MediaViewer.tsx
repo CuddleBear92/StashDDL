@@ -93,6 +93,21 @@ interface Props {
   blockMerged?: boolean;
 }
 
+/** One confirmation and deletion path for the viewer and saved Booru cards. */
+export async function removeSavedFile(id: number, name: string, blacklist: boolean) {
+  const message = blacklist
+    ? `Delete “${name}” from disk and blacklist it?
+
+You can allow it again from the post page or the Blacklist.`
+    : `Remove the saved copy of “${name}”?
+
+It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
+  if (!(await ask(message))) return false;
+  await api.deleteLibraryFile(id, blacklist);
+  notify(blacklist ? `Deleted ${name}` : `Removed the saved copy of ${name}`);
+  return true;
+}
+
 /** Files loaded ahead of the one shown: pictures and videos. */
 const AHEAD = 3;
 const BEHIND = 1;
@@ -562,17 +577,7 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
     removing.current = true;
     try {
       if (f.localId != null && onDeleted) {
-        const message = blacklist
-          ? `Delete “${f.name}” from disk and blacklist it?
-
-You can allow it again from the post page or the Blacklist.`
-          : `Remove the saved copy of “${f.name}”?
-
-It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
-        if (!(await ask(message))) return;
-        await api.deleteLibraryFile(f.localId, blacklist);
-        notify(blacklist ? `Deleted ${f.name}` : `Removed the saved copy of ${f.name}`);
-        onDeleted(f, blacklist);
+        if (await removeSavedFile(f.localId, f.name, blacklist)) onDeleted(f, blacklist);
       } else if (await confirmNeverDownload(f.name)) {
         if (f.neverDownload) {
           await f.neverDownload();
@@ -883,7 +888,12 @@ It won't be blacklisted. Shared copies and files in Hydrus are kept.`;
           : f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
         {(canDelete || canBlock) && (
           <button className="danger" title={canDelete ? "Delete from disk and blacklist" : "Blacklist without downloading"} onClick={() => void remove()}>
-            {canDelete ? "Delete" : "Never download"}
+            {canDelete ? (f.booru ? "Delete and blacklist" : "Delete") : "Never download"}
+          </button>
+        )}
+        {canDelete && f.booru && (
+          <button title="Remove the local copy without blacklisting it" onClick={() => void remove(false)}>
+            Delete local copy only
           </button>
         )}
         {canShowDetails && (
