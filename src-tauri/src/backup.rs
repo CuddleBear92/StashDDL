@@ -102,7 +102,7 @@ impl<R: Read, F: FnMut(u64)> Read for Counting<R, F> {
     }
 }
 
-/// User-facing copies omit saved passwords; local optimizer recovery keeps them.
+/// User-facing copies omit legacy account secrets; local optimizer recovery keeps them.
 #[derive(Clone, Copy)]
 pub(crate) enum SavedPasswords {
     Omit,
@@ -117,11 +117,44 @@ impl SavedPasswords {
             // These copies are discarded on error, so don't put old records in a journal.
             conn.execute_batch(
                 "PRAGMA journal_mode=OFF; PRAGMA secure_delete=ON;
-                 DELETE FROM saved_logins; PRAGMA journal_mode=DELETE;",
+                 DELETE FROM saved_logins;
+                 UPDATE host_accounts SET session = '' WHERE host IN ('gofile', 'pixeldrain');
+                 DELETE FROM settings WHERE key = 'app.settings_recovery'
+                   OR key GLOB 'credential_vault.*_legacy*';",
             )?;
+            redact_legacy_api_keys(conn)?;
+            conn.execute_batch("PRAGMA journal_mode=DELETE;")?;
         }
         Ok(())
     }
+}
+
+// Only detached, user-facing copies are cleaned here, never the active DB.
+fn redact_legacy_api_keys(conn: &rusqlite::Connection) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let raw: Option<String> = conn.query_row(
+        "SELECT value FROM settings WHERE key = 'app'", [], |r| r.get(0),
+    ).optional()?;
+    let Some(raw) = raw else { return Ok(()) };
+    let mut settings: serde_json::Value = serde_json::from_str(&raw)?;
+    if let Some(proxy) = settings.get_mut("proxy").and_then(|v| v.as_object_mut()) {
+        proxy.remove("password");
+        if proxy.get("host").and_then(|v| v.as_str()).is_some_and(|host| host.contains('@')) {
+            proxy.remove("host");
+        }
+    }
+    if let Some(clients) = settings.pointer_mut("/hydrus/clients").and_then(|v| v.as_array_mut()) {
+        for client in clients.iter_mut().filter_map(|v| v.as_object_mut()) {
+            client.remove("accessKey");
+        }
+    }
+    if let Some(sites) = settings.pointer_mut("/boorus/sites").and_then(|v| v.as_object_mut()) {
+        for site in sites.values_mut().filter_map(|v| v.as_object_mut()) {
+            site.remove("apiKey");
+        }
+    }
+    conn.execute("UPDATE settings SET value = ?1 WHERE key = 'app'", [serde_json::to_string(&settings)?])?;
+    Ok(())
 }
 
 /// Back up the database as it is now, for `version` (the running app's).
@@ -427,6 +460,18 @@ mod tests {
         let db = Db::open(&live).unwrap();
         db.set_setting("probe", "kept").unwrap();
         const PASSWORD: &str = "disposable-password-42";
+        db.set_setting("app", &serde_json::json!({
+            "unrelated": true,
+            "proxy": {"password": PASSWORD},
+            "hydrus": {"clients": [{"accessKey": PASSWORD}]},
+            "boorus": {"sites": {"fixture": {"apiKey": PASSWORD}}}
+        }).to_string()).unwrap();
+        db.set_setting("app.settings_recovery", PASSWORD).unwrap();
+        db.set_setting("credential_vault.proxy_legacy", PASSWORD).unwrap();
+        db.conn().unwrap().execute(
+            "INSERT INTO host_accounts (host, username, session, logged_in_at) VALUES ('gofile', 'fixture', ?1, 1)",
+            [PASSWORD],
+        ).unwrap();
         db.conn().unwrap().execute(
             "INSERT INTO saved_logins (kind, target, username, password, saved_at)
              VALUES ('site', 'test', 'user', ?1, 1)",
@@ -439,6 +484,8 @@ mod tests {
             let bytes = std::fs::read(path).unwrap();
             let plaintext = bytes.windows(PASSWORD.len()).any(|bytes| bytes == PASSWORD.as_bytes());
             assert_eq!(probe, "kept");
+            let app: String = conn.query_row("SELECT value FROM settings WHERE key='app'", [], |r| r.get(0)).unwrap();
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&app).unwrap()["unrelated"], true);
             (values, plaintext)
         };
         for (keep, policy) in [(false, SavedPasswords::Omit), (true, SavedPasswords::Keep)] {

@@ -28,6 +28,7 @@ import { useLocation } from "react-router-dom";
 import hydrusLogo from "../assets/hydrus.svg";
 import { BoorusCard } from "../components/Boorus";
 import { AccountsSettings } from "./AccountsPage";
+import { SavedCredentialField } from "../components/SavedCredential";
 
 const TABS = [
   { id: "library", label: "Library & files" },
@@ -252,6 +253,7 @@ export function SettingsPage() {
       qc.invalidateQueries({ queryKey: storageInfoQuery.queryKey });
       qc.invalidateQueries({ queryKey: ["sites"] });
       qc.invalidateQueries({ queryKey: ["booruSites"] });
+      qc.invalidateQueries({ queryKey: ["booruAccount"] });
       // Another update channel: another feed and other builds.
       qc.invalidateQueries({ queryKey: ["update"] });
       qc.invalidateQueries({ queryKey: ["buildStatus"] });
@@ -1484,8 +1486,8 @@ function HydrusClientRow({
     setRequestErr(null);
     try {
       const key = await api.hydrusRequestAccess(c.url, c.name);
-      put({ accessKey: key });
-      setTested(await api.hydrusTest({ ...c, accessKey: key }));
+      put({ accessKey: key, clearAccessKey: false });
+      setTested(await api.hydrusTest({ ...c, accessKey: key, clearAccessKey: false }));
       notify(`Got an access key from ${c.name}. Save to keep it.`);
     } catch (e) {
       setRequestErr(String(e));
@@ -1531,16 +1533,14 @@ function HydrusClientRow({
         </label>
       </div>
       <div className="row gap wrap">
-        <label className="grow">
-          Access key <span className="muted small">(stored in the app's settings)</span>
-          <input
-            type="password"
-            value={c.accessKey}
-            autoComplete="off"
-            placeholder="Paste one from Hydrus, or use Request access"
-            onChange={(e) => edit({ accessKey: e.target.value })}
-          />
-        </label>
+        <div className="grow">
+          {c.clearAccessKey ? <span className="muted small">The access key will be cleared on Save.</span>
+            : <SavedCredentialField saved={!!c.hasAccessKey && !c.accessKey} label="Access key">
+                <input type="password" aria-label="Access key" value={c.accessKey} autoComplete="off"
+                  placeholder="Paste one from Hydrus, or use Request access"
+                  onChange={(e) => edit({ accessKey: e.target.value, clearAccessKey: false })} />
+              </SavedCredentialField>}
+        </div>
       </div>
       <div className="row gap wrap">
         <button className="btn" onClick={() => void request()} disabled={!!busy} title="Ask Hydrus for a key with the permissions The Argonaut needs">
@@ -1552,6 +1552,10 @@ function HydrusClientRow({
             "Request access"
           )}
         </button>
+        {!!c.hasAccessKey && <button className="btn" type="button" disabled={!!busy}
+          onClick={() => edit({ accessKey: "", clearAccessKey: !c.clearAccessKey })}>
+          {c.clearAccessKey ? "Keep access key" : "Clear access key"}
+        </button>}
         <button className="btn" onClick={() => void test()} disabled={!!busy}>
           {busy === "test" ? (
             <>
@@ -1723,7 +1727,11 @@ function HydrusClientRow({
 
 function ProxyCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
   const p = s.proxy;
-  const put = (patch: Partial<Settings["proxy"]>) => set("proxy", { ...p, ...patch });
+  const put = (patch: Partial<Settings["proxy"]>) => {
+    const sameAccount = !(["scheme", "host", "port", "username"] as const)
+      .some((key) => patch[key] !== undefined && patch[key] !== p[key]);
+    set("proxy", { ...p, ...(sameAccount ? {} : { password: "", passwordSaved: false, clearPassword: false }), ...patch });
+  };
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const test = async () => {
@@ -1784,11 +1792,21 @@ function ProxyCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(k:
               User name <span className="muted small">(optional)</span>
               <input value={p.username} autoComplete="off" onChange={(e) => put({ username: e.target.value })} />
             </label>
-            <label className="grow">
-              Password <span className="muted small">(stored in the app's settings)</span>
-              <input type="password" value={p.password} autoComplete="new-password" onChange={(e) => put({ password: e.target.value })} />
-            </label>
+            {!p.clearPassword && <div className="grow">
+              <SavedCredentialField saved={!!p.passwordSaved && !p.password} label="Password">
+                <input type="password" aria-label="Proxy password" placeholder="Password (optional)"
+                  value={p.password} autoComplete="new-password"
+                  onChange={(e) => put({ password: e.target.value, clearPassword: false })} />
+              </SavedCredentialField>
+            </div>}
           </div>
+          {p.passwordSaved && !p.password && !p.clearPassword && (
+            <button type="button" className="btn small" onClick={() => put({ clearPassword: true })}>Forget proxy password</button>
+          )}
+          {p.clearPassword && <div className="row gap wrap">
+            <span className="muted small">The saved password will be removed when you save.</span>
+            <button type="button" className="btn small" onClick={() => put({ clearPassword: false })}>Keep password</button>
+          </div>}
           <label>
             Don't use the proxy for <span className="muted small">comma separated: hosts, .domains, IP ranges</span>
             <input placeholder="localhost, 127.0.0.1, .example.com, 192.168.0.0/16" value={p.bypass} onChange={(e) => put({ bypass: e.target.value })} />

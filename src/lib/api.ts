@@ -1021,6 +1021,8 @@ export interface ProxySettings {
   port: number;
   username: string;
   password: string;
+  passwordSaved?: boolean;
+  clearPassword?: boolean;
   /** Hosts that connect directly, comma separated. */
   bypass: string;
 }
@@ -1032,6 +1034,8 @@ export interface HydrusClient {
   /** Client API address, e.g. http://127.0.0.1:45869 */
   url: string;
   accessKey: string;
+  hasAccessKey?: boolean;
+  clearAccessKey?: boolean;
   enabled: boolean;
   /** Tag service the tags go to (service key); empty: "my tags". */
   tagService: string;
@@ -1911,11 +1915,11 @@ export const api = {
   syncAll: () => invoke<void>("sync_all"),
 
   accounts: () => invoke<AccountInfo[]>("get_accounts"),
-  login: (siteId: SiteId, username: string, password: string, remember = true) =>
+  login: (siteId: SiteId, username: string, password: string, remember = false) =>
     invoke<void>("login", { siteId, username, password, remember }),
   /** A remembered login for a form ("site", "host" or "booru"). */
   savedLogin: (kind: LoginKind, target: string) =>
-    invoke<{ username: string; password: string; failed: string | null } | null>("saved_login", { kind, target }),
+    invoke<{ username: string; failed: string | null } | null>("saved_login", { kind, target }),
   forgetSavedLogin: (kind: LoginKind, target: string) => invoke<void>("forget_saved_login", { kind, target }),
   logout: (siteId: SiteId) => invoke<void>("logout", { siteId }),
   deleteLibraryFile: (id: number, blacklist?: boolean) => invoke<string>("delete_library_file", { id, blacklist }),

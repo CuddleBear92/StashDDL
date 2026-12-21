@@ -21,6 +21,7 @@ mod blocks;
 mod ci;
 mod commands;
 mod core;
+mod credential_vault;
 mod creator_search;
 mod creator_post_files;
 mod browse_files;

@@ -48,7 +48,7 @@ pub const PERMISSIONS: &[(u8, &str)] = &[
 pub const MANAGE_PAGES: u8 = 4;
 
 /// One Hydrus client as set up in Settings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HydrusClient {
     /// Fixed id, so creators and posts can point at a client that is renamed.
@@ -57,6 +57,12 @@ pub struct HydrusClient {
     /// The Client API address, e.g. `http://127.0.0.1:45869`.
     pub url: String,
     pub access_key: String,
+    /// UI status only. Existing credential values never leave the backend.
+    #[serde(skip_serializing_if = "is_false")]
+    pub has_access_key: bool,
+    /// The user explicitly chose to forget the key on save.
+    #[serde(skip_serializing_if = "is_false")]
+    pub clear_access_key: bool,
     pub enabled: bool,
     /// Tag service the tags go to (its service key); empty: "my tags".
     pub tag_service: String,
@@ -270,6 +276,16 @@ pub fn tag_kind(id: &str) -> Option<&'static TagKind> {
     TAG_KINDS.iter().find(|k| k.id == id)
 }
 
+impl std::fmt::Debug for HydrusClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HydrusClient").field("id", &self.id)
+            .field("name", &self.name).field("enabled", &self.enabled)
+            .finish_non_exhaustive()
+    }
+}
+
+fn is_false(value: &bool) -> bool { !value }
+
 impl Default for HydrusClient {
     fn default() -> Self {
         HydrusClient {
@@ -277,6 +293,8 @@ impl Default for HydrusClient {
             name: "Hydrus".into(),
             url: DEFAULT_URL.into(),
             access_key: String::new(),
+            has_access_key: false,
+            clear_access_key: false,
             enabled: true,
             tag_service: String::new(),
             storage_roots: Vec::new(),
@@ -344,7 +362,68 @@ impl Default for HydrusSettings {
     }
 }
 
+const VAULT_SCOPE: &str = "hydrus-key";
+
+fn vault_target(client: &HydrusClient) -> String {
+    serde_json::json!([client.id, client.url]).to_string()
+}
+
 impl HydrusSettings {
+    /// Keep old records intact during phase one. Load only a vault-verified key.
+    pub(crate) fn load_access_keys(&mut self, db: &crate::db::Db) {
+        for client in &mut self.clients {
+            let legacy = std::mem::take(&mut client.access_key);
+            match crate::credential_vault::get(db, VAULT_SCOPE, &vault_target(client), (!legacy.is_empty()).then_some(legacy.as_str())) {
+                Ok(key) => client.access_key = key.unwrap_or_default(),
+                Err(_) => log::warn!("A Hydrus access key could not be loaded from the system credential store"),
+            }
+            client.has_access_key = false;
+            client.clear_access_key = false;
+        }
+    }
+
+    /// A blank editor retains a key only for the same address.
+    pub(crate) fn apply_access_key_edits(&mut self, db: &crate::db::Db, old: &Self) -> Result<()> {
+        for client in &mut self.clients {
+            let before = old.clients.iter().find(|c| c.id == client.id);
+            let address_changed = before.is_some_and(|c| c.url != client.url);
+            let previous_key = before.map(|c| c.access_key.as_str()).unwrap_or_default();
+            if client.clear_access_key {
+                crate::credential_vault::set(db, VAULT_SCOPE, &vault_target(client), None)?;
+                client.access_key.clear();
+            } else if client.access_key.is_empty() {
+                if address_changed && !previous_key.is_empty() {
+                    return Err(Error::other("Enter the Hydrus access key again when changing its address."));
+                }
+                client.access_key = previous_key.into();
+            } else if client.access_key != previous_key || address_changed {
+                crate::credential_vault::set(db, VAULT_SCOPE, &vault_target(client), Some(&client.access_key))?;
+            }
+            if address_changed {
+                if let Some(previous) = before {
+                    crate::credential_vault::set(db, VAULT_SCOPE, &vault_target(previous), None)?;
+                }
+            }
+            client.has_access_key = false;
+            client.clear_access_key = false;
+        }
+        for client in &old.clients {
+            if !self.clients.iter().any(|c| c.id == client.id) {
+                crate::credential_vault::set(db, VAULT_SCOPE, &vault_target(client), None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A legacy config without IDs needs the same vault identity after restart.
+    pub(crate) fn fill_legacy_client_ids(&mut self) {
+        for (i, c) in self.clients.iter_mut().enumerate() {
+            if c.id.trim().is_empty() {
+                c.id = format!("legacy-hydrus-{i}");
+            }
+        }
+    }
+
     /// Ids for new clients, the default pointing at a client that exists,
     /// and trimmed addresses.
     pub fn normalize(&mut self) {

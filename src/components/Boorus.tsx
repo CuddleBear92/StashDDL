@@ -43,6 +43,7 @@ import { BooruShare } from "./BooruShare";
 import { BooruGapCheck } from "./BooruGapCheck";
 import { BooruGapRanges } from "./BooruGapRanges";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
+import { SavedCredentialField } from "./SavedCredential";
 
 export { booruIcon };
 
@@ -69,6 +70,7 @@ export function useBoorus() {
 }
 
 const NO_ACCOUNT: BooruAccount = { enabled: false, user: "", apiKey: "" };
+const BOORU_KEY_SAVED = "<stored in system credential vault>";
 
 type SetSetting = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 
@@ -422,14 +424,15 @@ export function BooruLoginCard({ site: x, account: a, saved, highlighted, set }:
               value={a.user}
               onChange={(e) => set({ user: e.target.value.trim() })}
             />
-            <input
-              type="password"
-              aria-label="API key"
-              placeholder={"API key" + (x.needsAccount ? "" : " (optional)")}
-              title={x.keyHelp ?? undefined}
-              value={a.apiKey}
-              onChange={(e) => set({ apiKey: e.target.value.trim() })}
-            />
+            <SavedCredentialField saved={a.apiKey === BOORU_KEY_SAVED} label="Key">
+              <input type="password" aria-label="API key" autoComplete="off"
+                placeholder={"API key" + (x.needsAccount ? "" : " (optional)")}
+                title={x.keyHelp ?? undefined} value={a.apiKey === BOORU_KEY_SAVED ? "" : a.apiKey}
+                onChange={(e) => set({ apiKey: e.target.value.trim() })} />
+            </SavedCredentialField>
+            {a.apiKey === BOORU_KEY_SAVED && (
+              <button type="button" className="btn small" onClick={() => set({ apiKey: "" })}>Remove key</button>
+            )}
             {(!a.user || !a.apiKey) && (
               <a href="#" className="small link" onClick={(e) => { e.preventDefault(); void openUrl(accountPage(x.family, x.host)); }}>
                 Find API key ↗
@@ -464,13 +467,13 @@ function PasswordLogin({ booru, help, a, persisted, set }: { booru: BooruKey; he
   const login = useMutation({
     mutationFn: () => api.booruLogin(booru, user.trim(), pass, saved.remember),
     onSuccess: (session) => {
-      if (!saved.remember) setPass("");
+      setPass("");
       saved.refresh();
       set({ user: user.trim(), apiKey: session });
     },
   });
   const info = useQuery({
-    queryKey: ["booruAccount", booru, a.user, a.apiKey],
+    queryKey: ["booruAccount", booru, a.user, !!a.apiKey],
     queryFn: () => api.booruAccountInfo(booru),
     enabled: persisted && !!a.user && !!a.apiKey,
     staleTime: 60 * 60_000,
@@ -491,6 +494,11 @@ function PasswordLogin({ booru, help, a, persisted, set }: { booru: BooruKey; he
         <button className="btn small" onClick={() => set({ apiKey: "" })}>
           Log out
         </button>
+        {persisted && saved.saved && (
+          <button className="link small" type="button" onClick={() => void saved.forget()}>
+            Forget password and log out
+          </button>
+        )}
       </div>
     );
   }
@@ -500,12 +508,15 @@ function PasswordLogin({ booru, help, a, persisted, set }: { booru: BooruKey; he
         className="row gap wrap"
         onSubmit={(e) => {
           e.preventDefault();
-          if (user.trim() && pass) login.mutate();
+          if (user.trim() && (pass || saved.matches(user.trim()))) login.mutate();
         }}
       >
         <input placeholder="User name" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="username" />
-        <input type="password" placeholder="Password" title={help ?? undefined} value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="current-password" />
-        <button className="btn small" type="submit" disabled={!user.trim() || !pass || login.isPending}>
+        <SavedCredentialField saved={saved.matches(user.trim()) && !pass} label="Password">
+          <input type="password" placeholder="Password" title={help ?? undefined} value={pass}
+            onChange={(e) => setPass(e.target.value)} autoComplete="current-password" />
+        </SavedCredentialField>
+        <button className="btn small" type="submit" disabled={!user.trim() || (!pass && !saved.matches(user.trim())) || login.isPending}>
           {login.isPending ? "Logging in…" : "Log in"}
         </button>
         <RememberBox login={saved} />
@@ -528,7 +539,7 @@ function hiddenWhy(name: string, why: BooruPost["hidden"]) {
 /** Signed-in account and level (Danbooru-family boorus). */
 function BooruAccountLine({ booru, a }: { booru: BooruKey; a: BooruAccount }) {
   const q = useQuery({
-    queryKey: ["booruAccount", booru, a.user, a.apiKey],
+    queryKey: ["booruAccount", booru, a.user, !!a.apiKey],
     queryFn: () => api.booruAccountInfo(booru),
     enabled: a.enabled && !!a.user && !!a.apiKey,
     staleTime: 60 * 60_000,

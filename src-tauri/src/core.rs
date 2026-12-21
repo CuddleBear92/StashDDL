@@ -768,8 +768,10 @@ impl Core {
     }
 
     pub fn update_settings(&self, mut s: Settings) -> Result<Settings> {
+        let old_proxy = self.settings().proxy;
+        s.proxy.prepare_password(&old_proxy)?;
         // A proxy setting that can't be used isn't saved.
-        if s.proxy != self.settings().proxy {
+        if s.proxy != old_proxy {
             crate::proxy::apply(reqwest::Client::builder(), &s.proxy)?.build()?;
         }
         s.hydrus.normalize();
@@ -788,11 +790,14 @@ impl Core {
         };
         crate::boorus::register_boards(&s.boorus.booru_org);
         let old_hydrus = self.settings().hydrus;
+        s.hydrus.apply_access_key_edits(&self.db, &old_hydrus)?;
         let hydrus_changed = s.hydrus != old_hydrus;
         s.download_root = storage::portable_relative(&self.dirs, s.download_root.trim());
         if s.download_root.is_empty() {
             s.download_root = storage::default_download_root(&self.dirs);
         }
+        s.apply_booru_key_changes(&self.db, &self.settings())?;
+        s.proxy.persist_password(&self.db, &old_proxy)?;
         s.save(&self.db)?;
         let sources_changed = self.settings().disabled_sources != s.disabled_sources;
         self.http.apply_settings(&s);
@@ -7057,13 +7062,27 @@ impl Core {
     // ---- accounts -----------------------------------------------------------------
 
     pub fn restore_sessions(&self) -> Result<()> {
-        let conn = self.db.conn()?;
-        let mut st = conn.prepare("SELECT host, session FROM host_accounts")?;
-        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-            let (host, session) = row?;
-            self.http.set_host_session(&host, Some(session));
+        let hosts = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare("SELECT host, session FROM host_accounts")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (host, legacy) in hosts {
+            let session = if host_uses_api_key(&host) {
+                match crate::credential_vault::get(&self.db, "file-host-key", &host, Some(&legacy)) {
+                    Ok(key) => key,
+                    Err(_) => {
+                        log::warn!("Could not restore a file-host API key from the system credential store");
+                        None
+                    }
+                }
+            } else {
+                Some(legacy)
+            };
+            self.http.set_host_session(&host, session);
         }
-        drop(st);
+        let conn = self.db.conn()?;
         let mut st = conn.prepare("SELECT site, cookies FROM accounts")?;
         for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (site, cookies) = row?;
@@ -7131,13 +7150,13 @@ impl Core {
             if only.is_some_and(|only| only != host) {
                 continue;
             }
-            let row: Option<(String, i64, String)> = self
+            let row: Option<(String, i64)> = self
                 .db
                 .conn()?
                 .query_row(
-                    "SELECT username, logged_in_at, session FROM host_accounts WHERE host = ?1",
+                    "SELECT username, logged_in_at FROM host_accounts WHERE host = ?1",
                     [host],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
             let mut info = HostAccountInfo {
@@ -7149,7 +7168,7 @@ impl Core {
                 quota: None,
                 quota_error: None,
             };
-            if let Some((user, at, session)) = row {
+            if let (Some((user, at)), Some(session)) = (row, self.http.host_session(host)) {
                 info.username = Some(user);
                 info.logged_in_at = Some(at);
                 if host == GOFILE {
@@ -7192,11 +7211,16 @@ impl Core {
             crate::external::GOFILE => crate::external::gofile_login(&self.http, &session).await?,
             _ => username.trim().to_string(),
         };
+        let api_key = host_uses_api_key(host);
+        if api_key {
+            crate::credential_vault::set(&self.db, "file-host-key", host, Some(&session))?;
+        }
         self.db.conn()?.execute(
             "INSERT INTO host_accounts (host, username, session, logged_in_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(host) DO UPDATE SET username = excluded.username, session = excluded.session,
+             ON CONFLICT(host) DO UPDATE SET username = excluded.username,
+               session = CASE WHEN ?5 THEN host_accounts.session ELSE excluded.session END,
                logged_in_at = excluded.logged_in_at",
-            params![host, username, session, now()],
+            params![host, username, if api_key { "" } else { &session }, now(), api_key],
         )?;
         self.http.set_host_session(host, Some(session));
         self.clear_gofile_listings(host)?;
@@ -7209,9 +7233,11 @@ impl Core {
                 crate::external::mega_logout(&self.http, &sid).await;
             }
         }
-        self.db
-            .conn()?
-            .execute("DELETE FROM host_accounts WHERE host = ?1", [host])?;
+        if host_uses_api_key(host) {
+            crate::credential_vault::set(&self.db, "file-host-key", host, None)?;
+        } else {
+            self.db.conn()?.execute("DELETE FROM host_accounts WHERE host = ?1", [host])?;
+        }
         self.http.set_host_session(host, None);
         self.clear_gofile_listings(host)?;
         Ok(())
@@ -9222,4 +9248,8 @@ mod user_db_timing {
             }
         }
     }
+}
+
+fn host_uses_api_key(host: &str) -> bool {
+    matches!(host, crate::external::GOFILE | crate::external::PIXELDRAIN)
 }

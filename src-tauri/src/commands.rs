@@ -29,12 +29,46 @@ pub fn get_sites(core: S<'_>) -> Vec<SiteInfo> {
 
 #[tauri::command]
 pub fn get_settings(core: S<'_>) -> Settings {
-    core.settings()
+    core.settings().without_hydrus_secrets().without_booru_secrets().without_proxy_secrets()
 }
 
 #[tauri::command]
 pub async fn save_settings(core: S<'_>, settings: Settings) -> Result<Settings> {
-    core.update_settings(settings)
+    core.validate_replacement_booru_keys(&settings).await?;
+    let old = core.settings().hydrus;
+    for client in &settings.hydrus.clients {
+        let Some(previous) = old.clients.iter().find(|c| c.id == client.id) else { continue };
+        if client.clear_access_key || previous.access_key.is_empty() { continue; }
+        let replacement = client.access_key.trim();
+        let changed_key = !replacement.is_empty() && replacement != previous.access_key;
+        let changed_url = crate::hydrus::normalize_url(&client.url) != previous.url;
+        if changed_url && replacement.is_empty() {
+            return Err(crate::error::Error::other("Enter the Hydrus access key again when changing its address."));
+        }
+        if changed_key || changed_url {
+            let mut candidate = client.clone();
+            candidate.access_key = replacement.to_string();
+            let status = crate::hydrus::test(core.inner(), candidate).await?;
+            if !matches!(status.state.as_str(), "online" | "busy") {
+                return Err(crate::error::Error::other("Hydrus did not verify the replacement key. The saved key was kept."));
+            }
+        }
+    }
+    let old_proxy = core.settings().proxy;
+    if settings.proxy.mode == "manual" && !settings.proxy.clear_password
+        && !old_proxy.password.is_empty() && !settings.proxy.password.is_empty()
+        && settings.proxy != old_proxy
+    {
+        let mut candidate = settings.proxy.clone();
+        candidate.bypass.clear();
+        check_proxy(&core, candidate).await.map_err(|_| {
+            crate::error::Error::other("Could not verify the replacement proxy password. The saved password was kept.")
+        })?;
+    }
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.update_settings(settings).map(|s| s.without_hydrus_secrets().without_booru_secrets().without_proxy_secrets()))
+        .await
+        .map_err(|_| crate::error::Error::other("Could not save settings."))?
 }
 
 #[tauri::command]
@@ -852,8 +886,19 @@ pub fn hydrus_status(core: S<'_>) -> Vec<crate::hydrus::HydrusStatus> {
 #[tauri::command]
 pub async fn hydrus_test(
     core: S<'_>,
-    client: crate::hydrus::HydrusClient,
+    mut client: crate::hydrus::HydrusClient,
 ) -> Result<crate::hydrus::HydrusStatus> {
+    if client.clear_access_key {
+        client.access_key.clear();
+    } else if client.access_key.trim().is_empty() {
+        let settings = core.settings();
+        if let Some(saved) = settings.hydrus.clients.iter().find(|c| c.id == client.id
+            && c.url == crate::hydrus::normalize_url(&client.url)) {
+            client.access_key = saved.access_key.clone();
+        }
+    }
+    client.has_access_key = false;
+    client.clear_access_key = false;
     crate::hydrus::test(core.inner(), client).await
 }
 
@@ -1047,6 +1092,11 @@ pub fn hydrus_recheck(core: S<'_>) {
 /// through it.
 #[tauri::command]
 pub async fn test_proxy(core: S<'_>, proxy: crate::settings::ProxySettings) -> Result<String> {
+    check_proxy(&core, proxy).await
+}
+
+async fn check_proxy(core: &Core, mut proxy: crate::settings::ProxySettings) -> Result<String> {
+    proxy.prepare_password(&core.settings().proxy)?;
     let client = crate::proxy::apply(reqwest::Client::builder(), &proxy)?
         .user_agent(crate::http::USER_AGENT)
         .connect_timeout(std::time::Duration::from_secs(15))
@@ -1061,6 +1111,9 @@ pub async fn test_proxy(core: S<'_>, proxy: crate::settings::ProxySettings) -> R
     let url = core.http.base(site);
     let t = std::time::Instant::now();
     let r = core.http.send(client.get(&url)).await?;
+    if r.status() == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+        return Err(crate::error::Error::other("The proxy rejected the login."));
+    }
     Ok(format!(
         "{} answered {} in {} ms",
         core.http.host(site),
@@ -1249,7 +1302,7 @@ pub async fn clear_downloads(core: S<'_>, scope: String) -> Result<usize> {
 pub async fn set_paused(core: S<'_>, paused: bool) -> Result<Settings> {
     let mut s = core.settings();
     s.paused = paused;
-    core.update_settings(s)
+    core.update_settings(s).map(|s| s.without_hydrus_secrets().without_booru_secrets().without_proxy_secrets())
 }
 
 // ---- subscriptions ---------------------------------------------------------------
@@ -1347,11 +1400,12 @@ pub async fn get_accounts(core: S<'_>) -> Result<Vec<AccountInfo>> {
 
 #[tauri::command]
 pub async fn login(core: S<'_>, site_id: String, username: String, password: String, remember: Option<bool>) -> Result<()> {
+    let password = crate::logins::password_for(&core, crate::logins::SITE, &site_id, &username, password)?;
     core.login(site(&site_id)?, &username, &password).await?;
     crate::logins::after_login(core.inner(), crate::logins::SITE, &site_id, &username, &password, remember)
 }
 
-/// A remembered login (user name and password) for a login form.
+/// Non-secret details about a remembered login for its form.
 #[tauri::command]
 pub async fn saved_login(core: S<'_>, kind: String, target: String) -> Result<Option<crate::logins::SavedLogin>> {
     crate::logins::get(core.inner(), &kind, &target)
@@ -1359,7 +1413,19 @@ pub async fn saved_login(core: S<'_>, kind: String, target: String) -> Result<Op
 
 #[tauri::command]
 pub async fn forget_saved_login(core: S<'_>, kind: String, target: String) -> Result<()> {
-    crate::logins::forget(core.inner(), &kind, &target)
+    crate::logins::forget(core.inner(), &kind, &target)?;
+    match kind.as_str() {
+        crate::logins::SITE => core.logout(site(&target)?),
+        crate::logins::HOST => core.host_logout(&target).await,
+        crate::logins::BOORU => {
+            let mut settings = core.settings();
+            if let Some(account) = settings.boorus.sites.get_mut(booru_key(&target)?.key()) {
+                account.api_key.clear();
+            }
+            core.update_settings(settings).map(|_| ())
+        }
+        _ => Ok(()),
+    }
 }
 
 #[tauri::command]
@@ -1376,9 +1442,13 @@ pub async fn host_login(
     code: Option<String>,
     remember: Option<bool>,
 ) -> Result<()> {
-    core.host_login(&host, &username, &password, code.as_deref())
-        .await?;
-    crate::logins::after_login(core.inner(), crate::logins::HOST, &host, &username, &password, remember)
+    if host == crate::external::MEGA {
+        let password = crate::logins::password_for(&core, crate::logins::HOST, &host, &username, password)?;
+        core.host_login(&host, &username, &password, code.as_deref()).await?;
+        crate::logins::after_login(core.inner(), crate::logins::HOST, &host, &username, &password, remember)
+    } else {
+        core.host_login(&host, &username, &password, code.as_deref()).await
+    }
 }
 
 #[tauri::command]
@@ -2705,10 +2775,10 @@ pub async fn booru_lookup_post(
 }
 
 /// Log in to a Shimmie2 booru: returns the session cookies to keep as the
-/// account's key. The password is kept (saved_logins) when remembered, to
-/// log in again when the session ends.
+/// account's key. A remembered password stays in the system credential store.
 #[tauri::command]
 pub async fn booru_login(core: S<'_>, booru: String, user: String, pass: String, remember: Option<bool>) -> Result<String> {
+    let pass = crate::logins::password_for(&core, crate::logins::BOORU, &booru, &user, pass)?;
     let session = crate::boorus::booru_login(&core.http, booru_key(&booru)?, &user, &pass).await?;
     crate::logins::after_login(core.inner(), crate::logins::BOORU, &booru, &user, &pass, remember)?;
     Ok(session)

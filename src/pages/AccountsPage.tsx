@@ -7,6 +7,7 @@ import { AccountIcon } from "../components/AccountIcon";
 import { useSites } from "../lib/site";
 import { formatBytes, formatRelative } from "../lib/media";
 import { RememberBox, useSavedLogin } from "../components/SavedLogin";
+import { CredentialSaved, SavedCredentialField } from "../components/SavedCredential";
 import { notify } from "../components/Toasts";
 import { loginBoorus, loginHosts, loginSites, useHostAccounts } from "../components/LoginStatus";
 import { BooruLoginCard, useBoorus } from "../components/Boorus";
@@ -28,7 +29,7 @@ export function AccountsSettings({ draft, saved, focusBooru, setBooru }: {
     <>
       <header className="accounts-intro">
         <h2>Accounts</h2>
-        <p className="muted small">Enabled sites and file hosts. Remembered passwords are stored locally for automatic sign-in.</p>
+        <p className="muted small">Enabled sites and file hosts. Argonaut saves remembered passwords and API keys in your system credential store.</p>
       </header>
       {!!mirrors.length && (
         <div className="account-group">
@@ -101,11 +102,11 @@ function GithubTokenCard() {
         e.preventDefault();
         if (token.trim() && !pending) void change(token.trim());
       }}>
-        <input type="password" aria-label="GitHub personal access token" placeholder="GitHub personal access token"
-          autoComplete="off" spellCheck={false} value={token} onChange={(e) => setToken(e.target.value)} maxLength={512} />
-        <button className="btn small" type="submit" disabled={!token.trim() || pending}>
-          {active.data ? "Replace token" : "Save token"}
-        </button>
+        <SavedCredentialField saved={!!active.data && !token} label="Token">
+          <input type="password" aria-label="GitHub personal access token" placeholder="GitHub personal access token"
+            autoComplete="off" spellCheck={false} value={token} onChange={(e) => setToken(e.target.value)} maxLength={512} />
+          <button className="btn small" type="submit" disabled={!token.trim() || pending}>Save token</button>
+        </SavedCredentialField>
         {active.data && <button className="btn ghost small" type="button" disabled={pending}
           onClick={() => void change(null)}>Clear token</button>}
         <span className="muted small" role="status">
@@ -126,7 +127,7 @@ function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo 
   const login = useMutation({
     mutationFn: () => api.login(site.id, user, pass, saved.remember),
     onSuccess: () => {
-      if (!saved.remember) setPass("");
+      setPass("");
       saved.refresh();
       notify(`Logged in to ${site.label}`);
       refresh();
@@ -160,6 +161,10 @@ function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo 
             <div className="row gap wrap">
               <span>Logged in as <b>{account.username}</b> <span className="muted">({formatRelative(account.loggedInAt ?? 0)})</span></span>
               <button className="btn ghost small" onClick={() => logout.mutate()}>Log out</button>
+              {saved.saved && <CredentialSaved label="Password" />}
+              {saved.saved && <button className="link small" type="button" onClick={() => void saved.forget()}>
+                Forget password and log out
+              </button>}
             </div>
             {site.supportsFavorites ? (
               <div className="row gap wrap">
@@ -186,15 +191,12 @@ function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo 
             }}
           >
             <input placeholder="Username" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="username" />
-            <input
-              placeholder="Password"
-              type="password"
-              value={pass}
-              onChange={(e) => setPass(e.target.value)}
-              autoComplete="current-password"
-            />
+            <SavedCredentialField saved={saved.matches(user) && !pass} label="Password">
+              <input placeholder="Password" type="password" value={pass}
+                onChange={(e) => setPass(e.target.value)} autoComplete="current-password" />
+            </SavedCredentialField>
             <RememberBox login={saved} />
-            <button className="btn primary small" disabled={!user || !pass || login.isPending}>
+            <button className="btn primary small" disabled={!user || (!pass && !saved.matches(user)) || login.isPending}>
               {login.isPending ? "Logging in…" : "Log in"}
             </button>
           </form>
@@ -210,15 +212,17 @@ function HostAccountCard({ account }: { account: HostAccountInfo }) {
   const [pass, setPass] = useState("");
   const [code, setCode] = useState("");
   const [needsCode, setNeedsCode] = useState(false);
+  const [replaceKey, setReplaceKey] = useState(false);
   const saved = useSavedLogin("host", account.host, setUser, setPass);
   const refresh = () => qc.invalidateQueries({ queryKey: ["hostAccounts"] });
   const login = useMutation({
     mutationFn: () => api.hostLogin(account.host, user, pass, needsCode ? code : undefined, !account.apiKey && saved.remember),
     onSuccess: () => {
-      if (account.apiKey || !saved.remember) setPass("");
+      setPass("");
       saved.refresh();
       setCode("");
       setNeedsCode(false);
+      setReplaceKey(false);
       notify(account.apiKey ? `${account.label} API key saved` : `Logged in to ${account.label}`);
       refresh();
     },
@@ -231,7 +235,7 @@ function HostAccountCard({ account }: { account: HostAccountInfo }) {
       notify(String(e), "err");
     },
   });
-  const logout = useMutation({ mutationFn: () => api.hostLogout(account.host), onSuccess: refresh });
+  const logout = useMutation({ mutationFn: () => api.hostLogout(account.host), onSuccess: refresh, onError: (e) => notify(String(e), "err") });
   const q = account.quota;
   return (
     <section className="card account-row">
@@ -240,7 +244,7 @@ function HostAccountCard({ account }: { account: HostAccountInfo }) {
         <h2>{account.label}</h2>
       </div>
       <div className="account-row-body">
-        {account.username ? (
+        {account.username && !replaceKey ? (
           <div className="row gap wrap">
             <span>
               {account.apiKey ? "Using the API key of" : "Logged in as"} <b>{account.username}</b> (
@@ -254,9 +258,16 @@ function HostAccountCard({ account }: { account: HostAccountInfo }) {
               </div>
             )}
             {account.quotaError && <div className="small err">{account.quotaError}</div>}
+            {account.apiKey && <CredentialSaved label="Key" />}
+            {account.apiKey && <button className="btn ghost small" type="button" onClick={() => setReplaceKey(true)}>
+              Replace key
+            </button>}
             <button className="btn ghost small" onClick={() => logout.mutate()} disabled={logout.isPending}>
               {account.apiKey ? "Remove key" : "Log out"}
             </button>
+            {!account.apiKey && saved.saved && <button className="link small" type="button" onClick={() => void saved.forget()}>
+              Forget password and log out
+            </button>}
           </div>
         ) : (
           <form
@@ -285,14 +296,10 @@ function HostAccountCard({ account }: { account: HostAccountInfo }) {
                   autoComplete="username"
                   disabled={needsCode}
                 />
-                <input
-                  placeholder="Password"
-                  type="password"
-                  value={pass}
-                  onChange={(e) => setPass(e.target.value)}
-                  autoComplete="current-password"
-                  disabled={needsCode}
-                />
+                <SavedCredentialField saved={saved.matches(user) && !pass} label="Password">
+                  <input placeholder="Password" type="password" value={pass}
+                    onChange={(e) => setPass(e.target.value)} autoComplete="current-password" disabled={needsCode} />
+                </SavedCredentialField>
                 {needsCode && (
                   <input
                     placeholder="6-digit code from your authenticator app"
@@ -309,11 +316,13 @@ function HostAccountCard({ account }: { account: HostAccountInfo }) {
             <button
               className="btn primary small"
               disabled={
-                login.isPending || !pass || (!account.apiKey && !user) || (needsCode && code.length !== 6)
+                login.isPending || (!pass && (account.apiKey || !saved.matches(user))) || (!account.apiKey && !user) || (needsCode && code.length !== 6)
               }
             >
               {login.isPending ? "Checking…" : account.apiKey ? "Save key" : needsCode ? "Verify code" : "Log in"}
             </button>
+            {replaceKey && <button className="btn ghost small" type="button" disabled={login.isPending}
+              onClick={() => { setReplaceKey(false); setPass(""); }}>Cancel</button>}
             {needsCode && (
               <button
                 type="button"

@@ -308,10 +308,13 @@ a location you choose.
   6-digit 2FA code if the account has one) and add a **Pixeldrain** API key, so links in posts
   download with your account's plan, transfer quota or credit instead of the anonymous limits. The
   page shows each account's plan and transfer use when the host provides it. Choose Remember password
-  if you want supported accounts to sign in again automatically. New update backups, manual backups,
-  and exported database copies omit remembered sign-in passwords, but can contain active sessions,
-  API keys, and other private settings. Local optimizer recovery copies retain sign-ins, and existing
-  backups are not rewritten. MEGA logins need a short proof of work (MEGA's "hashcash"),
+  if you want supported accounts to sign in again automatically. Argonaut stores remembered
+  sign-in passwords, account API keys and proxy credentials in Windows Credential Manager, macOS
+  Keychain or the Linux desktop Secret Service. Moving a database to another computer does not
+  transfer vault entries. New user-facing backups and exports omit legacy copies of those credentials,
+  but can still contain active sessions and other private settings. This migration leaves the original
+  legacy records and existing backups in place for verification. MEGA logins need a short proof of
+  work (MEGA's "hashcash"),
   which the bundled copy of the `mega` crate in `src-tauri/vendor/mega` adds.
 - **Site favorites** (My Creator → ★ Site favorites): favorite creators and posts from every site
   you're logged in to, in one list, re-read every few hours. Follow creators one at a time or all at

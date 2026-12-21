@@ -78,7 +78,7 @@ export function useLoginStatuses(settings?: Settings) {
     queries: enabledBoorus.map((b) => {
       const a = settings!.boorus.sites[b.key]!;
       return {
-        queryKey: ["booruAccount", b.key, a.user, a.apiKey],
+        queryKey: ["booruAccount", b.key, a.user, !!a.apiKey],
         queryFn: () => api.booruAccountInfo(b.key, true),
         enabled: !!a.user && !!a.apiKey && (b.family === "danbooru" || PASSWORD_LOGIN.has(b.family)),
         staleTime: CHECK_MS,

@@ -1,10 +1,7 @@
 //! Saved logins: the user name and password of each login the user chose to
 //! remember (mirror sites, boorus that log in with a password, file hosts),
-//! so the forms are filled in and a session that stops working is renewed
-//! on its own. The user is only told when that fails.
-//!
-//! Passwords are kept in the database (the user's choice) and never written
-//! to the log.
+//! so a session that stops working can be renewed. Passwords stay in the
+//! system credential store; the UI only receives the account name.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock as Lazy};
@@ -38,11 +35,12 @@ static LOST: Lazy<Mutex<HashMap<LoginKey, Instant>>> = Lazy::new(Default::defaul
 static WAKE: Lazy<Notify> = Lazy::new(Notify::new);
 static RENEWED: Lazy<Mutex<HashMap<(String, String), Instant>>> = Lazy::new(Default::default);
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedLogin {
     pub username: String,
-    pub password: String,
+    #[serde(skip_serializing)]
+    password: String,
     /// The last time the saved password didn't log in, and why.
     pub failed: Option<String>,
 }
@@ -101,21 +99,56 @@ fn take_ready(queue: &mut HashMap<LoginKey, Instant>, now: Instant) -> Vec<Login
     ready
 }
 
+fn vault_scope(kind: &str) -> Result<&'static str> {
+    match kind {
+        SITE => Ok("mirror-password"),
+        HOST => Ok("file-host-password"),
+        BOORU => Ok("booru-password"),
+        _ => Err(Error::other("Unknown login type")),
+    }
+}
+
+fn vault_target(target: &str, username: &str) -> String {
+    serde_json::json!([target, username]).to_string()
+}
+
 pub fn save(core: &Core, kind: &str, target: &str, username: &str, password: &str) -> Result<()> {
+    let scope = vault_scope(kind)?;
+    let previous = core.db.conn()?.query_row(
+        "SELECT username FROM credential_logins WHERE kind = ?1 AND target = ?2
+         UNION ALL SELECT username FROM saved_logins WHERE kind = ?1 AND target = ?2 LIMIT 1",
+        params![kind, target],
+        |r| r.get::<_, String>(0),
+    ).optional()?;
+    crate::credential_vault::set(&core.db, scope, &vault_target(target, username), Some(password))?;
     core.db.conn()?.execute(
-        "INSERT INTO saved_logins (kind, target, username, password, saved_at, failed_at, error)
-         VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL)
-         ON CONFLICT(kind, target) DO UPDATE SET username = excluded.username, password = excluded.password,
-           saved_at = excluded.saved_at, failed_at = NULL, error = NULL",
-        params![kind, target, username, password, now()],
+        "INSERT INTO credential_logins (kind, target, username) VALUES (?1, ?2, ?3)
+         ON CONFLICT(kind, target) DO UPDATE SET username = excluded.username, failed_at = NULL, error = NULL",
+        params![kind, target, username],
     )?;
+    if let Some(previous) = previous.filter(|old| old != username) {
+        crate::credential_vault::set(&core.db, scope, &vault_target(target, &previous), None)?;
+    }
     Ok(())
 }
 
 pub fn forget(core: &Core, kind: &str, target: &str) -> Result<()> {
-    core.db
-        .conn()?
-        .execute("DELETE FROM saved_logins WHERE kind = ?1 AND target = ?2", params![kind, target])?;
+    let scope = vault_scope(kind)?;
+    let users = {
+        let conn = core.db.conn()?;
+        let mut st = conn.prepare(
+            "SELECT username FROM credential_logins WHERE kind = ?1 AND target = ?2
+             UNION SELECT username FROM saved_logins WHERE kind = ?1 AND target = ?2",
+        )?;
+        let rows = st.query_map(params![kind, target], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for username in users {
+        crate::credential_vault::set(&core.db, scope, &vault_target(target, &username), None)?;
+    }
+    core.db.conn()?.execute(
+        "DELETE FROM credential_logins WHERE kind = ?1 AND target = ?2", params![kind, target],
+    )?;
     Ok(())
 }
 
@@ -129,15 +162,45 @@ pub fn after_login(core: &Core, kind: &str, target: &str, username: &str, passwo
 }
 
 pub fn get(core: &Core, kind: &str, target: &str) -> Result<Option<SavedLogin>> {
-    Ok(core
-        .db
-        .conn()?
-        .query_row(
-            "SELECT username, password, error FROM saved_logins WHERE kind = ?1 AND target = ?2",
+    let scope = vault_scope(kind)?;
+    let row = {
+        let conn = core.db.conn()?;
+        let current = conn.query_row(
+            "SELECT username, error FROM credential_logins WHERE kind = ?1 AND target = ?2",
             params![kind, target],
-            |r| Ok(SavedLogin { username: r.get(0)?, password: r.get(1)?, failed: r.get(2)? }),
-        )
-        .optional()?)
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, None)),
+        ).optional()?;
+        match current {
+            Some(row) => Some(row),
+            None => conn.query_row(
+                "SELECT username, error, password FROM saved_logins WHERE kind = ?1 AND target = ?2",
+                params![kind, target],
+                |r| Ok((r.get(0)?, r.get(1)?, Some(r.get::<_, String>(2)?))),
+            ).optional()?,
+        }
+    };
+    let Some((username, failed, legacy)) = row else { return Ok(None) };
+    let Some(password) = crate::credential_vault::get(
+        &core.db, scope, &vault_target(target, &username), legacy.as_deref(),
+    )? else { return Ok(None) };
+    if legacy.is_some() {
+        core.db.conn()?.execute(
+            "INSERT OR IGNORE INTO credential_logins (kind, target, username, failed_at, error)
+             SELECT kind, target, username, failed_at, error FROM saved_logins WHERE kind = ?1 AND target = ?2",
+            params![kind, target],
+        )?;
+    }
+    Ok(Some(SavedLogin { username, password, failed }))
+}
+
+pub(crate) fn password_for(core: &Core, kind: &str, target: &str, user: &str, provided: String) -> Result<String> {
+    if !provided.is_empty() {
+        return Ok(provided);
+    }
+    get(core, kind, target)?
+        .filter(|saved| saved.username == user)
+        .map(|saved| saved.password)
+        .ok_or_else(|| Error::other("Enter the password for this account."))
 }
 
 fn label(kind: &str, target: &str) -> String {
@@ -182,7 +245,7 @@ async fn renew(core: &Arc<Core>, kind: &str, target: &str) -> Result<bool> {
         .db
         .conn()?
         .query_row(
-            "SELECT failed_at FROM saved_logins WHERE kind = ?1 AND target = ?2",
+            "SELECT failed_at FROM credential_logins WHERE kind = ?1 AND target = ?2",
             params![kind, target],
             |r| r.get(0),
         )
@@ -236,7 +299,7 @@ async fn renew(core: &Arc<Core>, kind: &str, target: &str) -> Result<bool> {
                 return Ok(false);
             }
             core.db.conn()?.execute(
-                "UPDATE saved_logins SET failed_at = ?3, error = ?4 WHERE kind = ?1 AND target = ?2",
+                "UPDATE credential_logins SET failed_at = ?3, error = ?4 WHERE kind = ?1 AND target = ?2",
                 params![kind, target, now(), error],
             )?;
             let _ = core.app.emit(
@@ -252,8 +315,29 @@ pub(crate) fn wake_pending() {
     WAKE.notify_one();
 }
 
+fn migrate_remembered(core: &Core) -> Result<()> {
+    let logins = {
+        let conn = core.db.conn()?;
+        let mut st = conn.prepare("SELECT kind, target FROM saved_logins")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (kind, target) in logins {
+        if get(core, &kind, &target).is_err() {
+            log::warn!("A remembered login could not be migrated to the system credential store");
+        }
+    }
+    Ok(())
+}
+
 /// Renews the logins whose sessions were found to have stopped working.
 pub fn spawn(core: Arc<Core>) {
+    let migration = core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if migrate_remembered(&migration).is_err() {
+            log::warn!("Could not list legacy logins for credential migration");
+        }
+    });
     tauri::async_runtime::spawn(async move {
         loop {
             let _ = tokio::time::timeout(RETRY_WAIT, WAKE.notified()).await;

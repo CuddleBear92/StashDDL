@@ -1792,6 +1792,10 @@ fn without_session_cookie(cookies: &str) -> String {
 async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str, query: &[(&str, String)]) -> Result<Value> {
     let _foreground = ForegroundRequest::start(b);
     turn(b).await;
+    send(http, b, get_request(http, b, acct, url, query)).await
+}
+
+fn get_request(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str, query: &[(&str, String)]) -> reqwest::RequestBuilder {
     let mut q: Vec<(&str, String)> = query.to_vec();
     let mut req = http.client().get(url);
     if acct.enabled && !acct.user.is_empty() && !acct.api_key.is_empty() {
@@ -1836,8 +1840,7 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
         );
         ua = window_ua;
     }
-    let req = req
-        .query(&q)
+    req.query(&q)
         .header(reqwest::header::USER_AGENT, ua)
         .header(
             reqwest::header::ACCEPT,
@@ -1851,8 +1854,7 @@ async fn get(http: &crate::http::Http, b: Booru, acct: &BooruAccount, url: &str,
                 "text/html"
             },
         )
-        .timeout(Duration::from_secs(30));
-    send(http, b, req).await
+        .timeout(Duration::from_secs(30))
 }
 
 /// rule34.xyz's API: a JSON body POSTed.
@@ -3367,6 +3369,53 @@ impl Core {
             }
         }
         self.creator_boorus_refresh(service, creator_id, names, false).await
+    }
+
+    /// When this provider has an existing Danbooru profile check, test a
+    /// replacement before persisting it. Password logins already check at sign-in.
+    pub(crate) async fn validate_replacement_booru_keys(&self, wanted: &crate::settings::Settings) -> Result<()> {
+        let old = self.settings();
+        for (board, account) in &wanted.boorus.sites {
+            let Some(b) = Booru::parse(board).filter(|b| b.family() == Family::Danbooru && !b.def().no_account) else { continue };
+            if account.api_key.is_empty() || account.api_key == crate::settings::BOORU_KEY_SAVED
+                || old.boorus.sites.get(board).is_none_or(|previous| previous.api_key.is_empty()
+                    || (previous.api_key == account.api_key && previous.user == account.user))
+            {
+                continue;
+            }
+            let refused = WHY.lock().get(&b).is_some_and(|why| why.contains("refused"));
+            if resting(b) {
+                if !refused {
+                    return Err(Error::other(resting_text(b)));
+                }
+                // As in the existing Accounts profile check, allow a new
+                // credential to be tried without waiting out the old refusal.
+                NEXT.lock().remove(&b);
+            }
+            let candidate = BooruAccount { enabled: true, ..account.clone() };
+            let req = get_request(&self.http, b, &candidate, &format!("{}/profile.json", b.api_base()), &[]);
+            let _foreground = ForegroundRequest::start(b);
+            turn(b).await;
+            let response = self.http.send(req).await
+                .map_err(|_| Error::other("Could not verify the replacement Booru key. Your saved key is unchanged."))?;
+            let status = response.status().as_u16();
+            if matches!(status, 429 | 503) {
+                let msg = format!("{} is rate limiting ({status}): resting 10 minutes", b.host());
+                rest(b, Duration::from_secs(10 * 60), &msg);
+            }
+            // Do not start an authentication cooldown for a working account
+            // merely because the candidate key was invalid.
+            if !(200..300).contains(&status)
+                || !response.json::<Value>().await.ok().is_some_and(|v|
+                    v["name"].as_str().is_some_and(|user| user.eq_ignore_ascii_case(&account.user)))
+            {
+                return Err(Error::other("Could not verify the replacement Booru key. Your saved key is unchanged."));
+            }
+            if refused {
+                WHY.lock().remove(&b);
+            }
+        }
+        Ok(())
     }
 
     /// A page of the creator's posts on a booru (their search there).

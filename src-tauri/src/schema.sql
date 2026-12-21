@@ -362,8 +362,8 @@ CREATE INDEX IF NOT EXISTS library_files_by_post_id ON library_files (post_id, s
 CREATE INDEX IF NOT EXISTS downloads_by_post_id ON downloads (post_id, service);
 CREATE INDEX IF NOT EXISTS library_posts_by_post_id ON library_posts (post_id, service);
 
--- Logins the user chose to remember (logins.rs): filled into the forms,
--- and used to log in again when a session stops working.
+-- Legacy remembered passwords, retained for migration verification.
+-- Do not write new credentials here.
 CREATE TABLE IF NOT EXISTS saved_logins (
     kind      TEXT NOT NULL,
     target    TEXT NOT NULL,
@@ -375,7 +375,17 @@ CREATE TABLE IF NOT EXISTS saved_logins (
     PRIMARY KEY (kind, target)
 ) WITHOUT ROWID;
 
--- Logins on file hosts (MEGA, ...): only the session is kept, never the password.
+-- Non-secret metadata for remembered credentials secured by the OS vault.
+CREATE TABLE IF NOT EXISTS credential_logins (
+    kind      TEXT NOT NULL,
+    target    TEXT NOT NULL,
+    username  TEXT NOT NULL,
+    failed_at INTEGER,
+    error     TEXT,
+    PRIMARY KEY (kind, target)
+) WITHOUT ROWID;
+
+-- File-host account metadata and legacy sessions. New API keys are vault-only.
 CREATE TABLE IF NOT EXISTS host_accounts (
     host         TEXT PRIMARY KEY,
     username     TEXT NOT NULL,
