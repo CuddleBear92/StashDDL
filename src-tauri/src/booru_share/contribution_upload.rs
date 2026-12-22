@@ -3,12 +3,14 @@ use std::{collections::HashSet, path::Path, time::Duration};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::{header, Method, Response, StatusCode};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
 use crate::error::{Error, Result};
+
+pub(super) const STALE_BASE: &str = "The published cache changed. Sync and prepare this contribution again.";
+pub(super) const STALE_TIP: &str = "Cache main changed during upload. Retry with the same proposal to recheck its base.";
 
 const REPO: &str = "The-Nautilus-Society/Argonaut-Cache";
 const OWNER: &str = "The-Nautilus-Society";
@@ -21,14 +23,7 @@ const TOTAL_MAX: usize = 512 * 1024 * 1024;
 const MAX_FILES: usize = 120;
 const MAGIC: [u8; 6] = [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c];
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Proposal {
-    base_manifest_sha256: String,
-    site: String,
-    replace: Vec<String>,
-    archives: Vec<String>,
-}
+use super::Proposal;
 
 fn err(message: impl Into<String>) -> Error {
     Error::other(message.into())
@@ -47,7 +42,7 @@ fn hash(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
-fn archive_digest<'a>(name: &'a str, site: &str) -> Option<&'a str> {
+pub(super) fn archive_digest<'a>(name: &'a str, site: &str) -> Option<&'a str> {
     let rest = name.strip_prefix("v2-")?.strip_prefix(site)?.strip_prefix('-')?;
     rest.strip_suffix(".7z").filter(|x| hex_id(x, 64))
 }
@@ -218,7 +213,7 @@ impl GitHub {
         let response = self.send(Method::GET, &path, "application/vnd.github.raw+json", None).await?;
         let raw = self.bytes(response).await?;
         if hash(&raw) != p.base_manifest_sha256 {
-            return Err(err("The published cache changed. Sync and prepare this contribution again."));
+            return Err(err(STALE_BASE));
         }
         let manifest: Value = serde_json::from_slice(&raw).map_err(|_| err("Published cache manifest was invalid"))?;
         if manifest["format"] != "stashddl-booru-cache" || manifest["version"] != 2 {
@@ -283,7 +278,7 @@ fn staging_names(value: &Value) -> Result<HashSet<&str>> {
     Ok(names)
 }
 
-async fn submit_with(git: &GitHub, dir: &Path, raw: Vec<u8>, p: &Proposal) -> Result<String> {
+async fn submit_with(git: &GitHub, dir: &Path, raw: Vec<u8>, p: &Proposal, job: Option<&crate::activity::Running>) -> Result<String> {
     let digest = hash(&raw);
     let branch = format!("cache-proposal/{}/{digest}", p.site);
     let commit_message = format!("Argonaut cache proposal: {} ({digest})", p.site);
@@ -327,17 +322,25 @@ async fn submit_with(git: &GitHub, dir: &Path, raw: Vec<u8>, p: &Proposal) -> Re
         let proposal_sha = git.blob(raw).await?;
         let mut entries = vec![json!({"path": format!("submissions/{}/proposal.json", p.site),
             "mode":"100644", "type":"blob", "sha":proposal_sha})];
-        for name in &p.archives {
+        for (index, name) in p.archives.iter().enumerate() {
+            if let Some(job) = job {
+                job.detail(format!("Uploading archive {} of {}", index + 1, p.archives.len()));
+                job.progress(index as u64, p.archives.len() as u64);
+            }
             let bytes = archive(dir, p, name).await?;
             entries.push(json!({"path": format!("submissions/{}/{name}", p.site),
                 "mode":"100644", "type":"blob", "sha":git.blob(bytes).await?}));
+        }
+        if let Some(job) = job {
+            job.detail("Creating verified draft branch");
+            job.progress(p.archives.len() as u64, p.archives.len() as u64);
         }
         let tree = id(&git.post("git/trees", json!({"base_tree":tree,"tree":entries})).await?, "sha")?;
         let identity = json!({"name":"Argonaut Cache Contributor","email":"argonaut-cache@users.noreply.github.com"});
         let sha = id(&git.post("git/commits", json!({"message":commit_message,"tree":tree,"parents":[main],
             "author":identity,"committer":identity})).await?, "sha")?;
         if git.tip().await? != main {
-            return Err(err("Cache main changed during upload. Retry with the same proposal to recheck its base."));
+            return Err(err(STALE_TIP));
         }
         let reference = git.post("git/refs", json!({"ref":format!("refs/heads/{branch}"),"sha":sha})).await?;
         if id(&reference["object"], "sha")? != sha {
@@ -368,9 +371,11 @@ pub(super) struct SubmittedContribution {
 pub(super) async fn submit(
     dir: &Path, token: &str, expected_proposal: &[u8], builder: reqwest::ClientBuilder,
 ) -> Result<SubmittedContribution> {
+    let job = crate::activity::start("booru-contribution", "Sharing Booru cache");
+    job.detail("Verifying prepared archives");
     let (raw, proposal) = preflight(dir, expected_proposal).await?;
     let github = GitHub::new(API, token, Duration::from_secs(1), builder)?;
-    let url = submit_with(&github, dir, raw, &proposal).await?;
+    let url = submit_with(&github, dir, raw, &proposal, Some(&job)).await?;
     // Preflight rehashed every regular archive against its site-scoped name,
     // and submit_with confirmed the expected draft on that proposal commit.
     let archives = proposal.archives.iter().map(|name| {
@@ -564,7 +569,7 @@ mod tests {
                 socket.write_all(&response).await.unwrap();
             }
         });
-        let result = tokio::time::timeout(Duration::from_secs(10), submit_with(&git, &dir, staged, &p))
+        let result = tokio::time::timeout(Duration::from_secs(10), submit_with(&git, &dir, staged, &p, None))
             .await.unwrap();
         tokio::time::timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
         match scenario {

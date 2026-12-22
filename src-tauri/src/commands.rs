@@ -2348,6 +2348,30 @@ pub async fn export_booru_cache(core: S<'_>, dir: String, booru: Option<String>)
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
+/// Read the persisted contribution queue without starting any uploads.
+#[tauri::command]
+pub async fn contribution_queue_status(core: S<'_>) -> Result<crate::booru_share::ContributionQueueStatus> {
+    blocking(core, crate::booru_share::contribution_queue_status).await
+}
+
+/// Start a confirmed single-site-at-a-time sharing queue with optional recurrence.
+#[tauri::command]
+pub async fn configure_contribution_queue(core: S<'_>, sites: Vec<String>, automatic: bool) -> Result<()> {
+    blocking(core, move |c| crate::booru_share::configure_contribution_queue(c, sites, automatic)).await
+}
+
+/// Pause future work, or resume an already-confirmed queue.
+#[tauri::command]
+pub async fn set_contribution_queue_paused(core: S<'_>, paused: bool) -> Result<()> {
+    blocking(core, move |c| crate::booru_share::set_contribution_queue_paused(c, paused)).await
+}
+
+/// Stop future local sharing without modifying any remote drafts.
+#[tauri::command]
+pub async fn stop_contribution_queue(core: S<'_>) -> Result<()> {
+    blocking(core, crate::booru_share::stop_contribution_queue).await
+}
+
 /// Create a local one-site contribution after syncing its published cache.
 #[tauri::command]
 pub async fn prepare_booru_contribution(core: S<'_>, site: String) -> Result<Option<crate::booru_share::PreparedContribution>> {

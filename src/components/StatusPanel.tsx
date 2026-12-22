@@ -13,9 +13,10 @@ export function StatusJobs({ jobs, compact = false }: { jobs: ActivityJob[]; com
   return jobs.map((j) => {
     const count = (compact || !j.archive) && j.total > 0 ? `${j.done.toLocaleString()}/${j.total.toLocaleString()}` : "";
     const exporting = j.kind === "booru-export";
+    const sharingCache = j.kind === "booru-contribution";
     const hydrus = j.kind === "hydrus";
     const verifyingLibrary = j.kind === "library-verify";
-    const countLabel = count && (exporting ? `${count} posts` : hydrus ? `${count} files processed` : count);
+    const countLabel = count && (exporting ? `${count} posts` : sharingCache ? `${count} archives` : hydrus ? `${count} files processed` : count);
     const full = [j.label, j.detail, countLabel].filter(Boolean).join(" · ");
     const line = (
       <div className={`status-line${compact ? "" : " status-job-full"}`} title={compact ? full : undefined}>
@@ -33,7 +34,7 @@ export function StatusJobs({ jobs, compact = false }: { jobs: ActivityJob[]; com
         <ArchiveJobProgress job={j} showPhase={false} />
       </div>
     );
-    return (exporting || hydrus || verifyingLibrary) && !compact ? (
+    return (exporting || sharingCache || hydrus || verifyingLibrary) && !compact ? (
       <div key={j.id} className="status-export-progress">
         {line}
         <progress aria-label={exporting ? "Booru cache export progress" : hydrus ? "Hydrus send progress" : j.label}

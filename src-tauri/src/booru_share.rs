@@ -41,6 +41,9 @@ mod peer;
 
 #[path = "booru_share/contribution_upload.rs"]
 mod contribution_upload;
+#[path = "booru_share/contribution_queue.rs"]
+mod contribution_queue;
+pub(crate) use contribution_queue::{ContributionQueueStatus, configure_contribution_queue, contribution_queue_status, set_contribution_queue_paused, stop_contribution_queue};
 
 // A prepared ticket is valid only while this app process is running. The
 // JSON and archive names are frozen before the UI can approve the transfer.
@@ -239,8 +242,8 @@ async fn fetch_published_manifest<'a>(
     Ok(PublishedManifest { base, manifest })
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Proposal {
     base_manifest_sha256: String,
     site: String,
@@ -254,6 +257,7 @@ pub struct PreparedContribution {
     pub prepared_id: String,
     pub archive_count: usize,
     pub replacement_count: usize,
+    pub posts: u64,
 }
 
 fn contribution_files<'a>(manifest: &'a Manifest, site: &str) -> Result<HashMap<&'a str, &'a PackFile>> {
@@ -547,11 +551,19 @@ fn write_shards(
     rows: &[Row],
     previous: &HashMap<String, PackFile>,
     max_bytes: u64,
+    published: bool,
 ) -> Result<(usize, Vec<PackFile>)> {
     let (tags, entries) = encode_pack(meta, rows)?;
     let content = content_hash(&entries);
     if let Some(file) = previous.get(&content) {
         if file.bytes <= max_bytes && safe_pack_name(&file.file) {
+            // A prepared contribution can reference an unchanged archive
+            // already present in the exact verified published manifest. It
+            // stages only changed archives; manual exports still need bytes.
+            if published && file.posts == rows.len()
+                && file.file == format!("v2-{key}-{}.7z", file.sha256) {
+                return Ok((tags, vec![file.clone()]));
+            }
             let path = dir.join(&file.file);
             if path.metadata().is_ok_and(|m| m.len() == file.bytes)
                 && sha256_file(&path).is_ok_and(|hash| hash == file.sha256)
@@ -571,8 +583,8 @@ fn write_shards(
             ));
         }
         let (left, right) = rows.split_at(rows.len() / 2);
-        let (left_tags, mut left_files) = write_shards(dir, key, meta, left, previous, max_bytes)?;
-        let (right_tags, right_files) = write_shards(dir, key, meta, right, previous, max_bytes)?;
+        let (left_tags, mut left_files) = write_shards(dir, key, meta, left, previous, max_bytes, published)?;
+        let (right_tags, right_files) = write_shards(dir, key, meta, right, previous, max_bytes, published)?;
         left_files.extend(right_files);
         return Ok((left_tags + right_tags, left_files));
     }
@@ -1046,6 +1058,7 @@ fn available(core: &Core) -> bool {
 }
 
 pub fn spawn(core: Arc<Core>) {
+    contribution_queue::spawn(core.clone());
     tauri::async_runtime::spawn(async move {
         use std::time::Duration;
         tokio::time::sleep(Duration::from_secs(60)).await;
@@ -1102,7 +1115,7 @@ impl Core {
         job.detail("Checking cached sites and previous files");
         std::fs::create_dir_all(dir)?;
         let exported = now();
-        let previous: HashMap<String, PackFile> = std::fs::read(dir.join(MANIFEST_V2))
+        let mut previous: HashMap<String, PackFile> = std::fs::read(dir.join(MANIFEST_V2))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
             .filter(|m| m.format == FORMAT && m.version == PACK_V2)
@@ -1112,6 +1125,22 @@ impl Core {
             .flat_map(|p| p.files)
             .filter_map(|f| Some((f.content.clone()?, f)))
             .collect();
+        // Only the managed staging path may reuse remote archive references.
+        // Local exports must write and verify every file in the chosen folder.
+        let reuse_published = !save_receipt && contribution.is_some();
+        if reuse_published {
+            let (site, manifest) = contribution.as_ref().unwrap();
+            previous.clear();
+            let mut duplicate = HashSet::new();
+            for file in contribution_files(manifest, site)?.into_values() {
+                if let Some(content) = &file.content {
+                    if previous.insert(content.clone(), file.clone()).is_some() {
+                        duplicate.insert(content.clone());
+                    }
+                }
+            }
+            previous.retain(|digest, _| !duplicate.contains(digest));
+        }
 
         let (keys, fill) = {
             let conn = self.db.conn()?;
@@ -1144,10 +1173,24 @@ impl Core {
             let label = Booru::parse(key)
                 .map(|b| b.label().to_string())
                 .unwrap_or_else(|| key.clone());
-            job.detail(format!("Reading {label} · site {}/{}", i + 1, keys.len()));
-            // Keep only one site in memory and release the connection before
-            // compression, so it doesn't compete with browsing or downloading.
-            let rows = {
+            let read_label = format!("Sorting/reading {label} · site {}/{}", i + 1, keys.len());
+            job.detail(&read_label);
+            // The database may have to sort before it yields the first row.
+            // An indeterminate bar is honest until then.
+            job.progress(0, 0);
+            let meta = PackMeta {
+                format: FORMAT.into(), version: PACK_V2, booru: Some(key.clone()),
+                exported: 0, fill: Vec::new(), urls: Vec::new(),
+            };
+            let mut files = Vec::new();
+            let mut tags = 0;
+            let mut media_counts = MediaCounts::default();
+            let mut hashes = Vec::new();
+            let mut site_read = 0u64;
+            // Keep one stable ID-range chunk rather than all millions of tags
+            // in memory. The WAL reader gives the whole site a consistent
+            // snapshot; drop it before computing final counts and manifest.
+            {
                 let conn = self.db.conn()?;
                 let mut st = conn.prepare(
                     "SELECT booru, post_id, COALESCE(md5, ''), COALESCE(file_url, ''), width, height,
@@ -1158,55 +1201,48 @@ impl Core {
                 let mapped = st.query_map([key], |r| {
                     let tags: String = r.get(6)?;
                     Ok(Row {
-                        booru: r.get(0)?,
-                        id: r.get(1)?,
-                        md5: r.get(2)?,
-                        file_url: r.get(3)?,
-                        width: r.get(4)?,
-                        height: r.get(5)?,
+                        booru: r.get(0)?, id: r.get(1)?, md5: r.get(2)?, file_url: r.get(3)?,
+                        width: r.get(4)?, height: r.get(5)?,
                         tags: serde_json::from_str(&tags).unwrap_or_default(),
                     })
                 })?;
-                mapped.collect::<std::result::Result<Vec<_>, _>>()?
-            };
-            // The cache can grow during export. Use the exact count once this
-            // site's rows are read, without keeping a read transaction open.
-            total = total - counted + rows.len() as u64;
-            job.progress(done, total);
-            if !rows.is_empty() {
-                let meta = PackMeta {
-                    format: FORMAT.into(),
-                    version: PACK_V2,
-                    booru: Some(key.clone()),
-                    exported: 0,
-                    fill: Vec::new(),
-                    urls: Vec::new(),
+                let mut chunk: Vec<Row> = Vec::new();
+                let mut flush = |chunk: &mut Vec<Row>| -> Result<()> {
+                    if chunk.is_empty() { return Ok(()); }
+                    job.detail(format!("Packing {label} · file {}", files.len() + 1));
+                    let (n, chunk_files) = write_shards(
+                        dir, key, &meta, chunk, &previous, MAX_SHARD_BYTES, reuse_published,
+                    )?;
+                    tags += n;
+                    files.extend(chunk_files);
+                    chunk.clear();
+                    job.detail(&read_label);
+                    Ok(())
                 };
-                let mut files = Vec::new();
-                let mut tags = 0;
-                // A newly discovered old post changes only its own ID range.
-                // Unknown/non-numeric IDs are kept, with the same row cap.
-                for window in rows.chunk_by(|a, b| shard_bucket(&a.id) == shard_bucket(&b.id)) {
-                    for chunk in window.chunks(SHARD_ID_SPAN as usize) {
-                        job.detail(format!("Packing {label} · file {}", files.len() + 1));
-                        let (n, chunk_files) =
-                            write_shards(dir, key, &meta, chunk, &previous, MAX_SHARD_BYTES)?;
-                        tags += n;
-                        files.extend(chunk_files);
-                        done += chunk.len() as u64;
-                        job.progress(done, total);
+                for row in mapped {
+                    let row = row?;
+                    if chunk.len() >= SHARD_ID_SPAN as usize
+                        || chunk.last().is_some_and(|prior| shard_bucket(&prior.id) != shard_bucket(&row.id)) {
+                        flush(&mut chunk)?;
                     }
-                }
-                let mut media_counts = MediaCounts::default();
-                let mut hashes = Vec::with_capacity(rows.len());
-                for row in &rows {
                     media_counts.record(&row.file_url);
                     let mut hash = [0; 16];
                     if hex::decode_to_slice(&row.md5, &mut hash).is_ok() {
                         hashes.push(hash);
                     }
+                    chunk.push(row);
+                    site_read += 1;
+                    if site_read % 10_000 == 0 {
+                        job.progress(done + site_read, total.max(done + site_read));
+                    }
                 }
-                let posts_without_md5 = (rows.len() - hashes.len()) as u64;
+                flush(&mut chunk)?;
+            }
+            total = total - counted + site_read;
+            done += site_read;
+            job.progress(done, total);
+            if site_read != 0 {
+                let posts_without_md5 = site_read - hashes.len() as u64;
                 hashes.sort_unstable();
                 hashes.dedup();
                 let hash_counts = Some(HashCounts { unique_files: hashes.len() as u64, posts_without_md5 });
@@ -1217,13 +1253,8 @@ impl Core {
                     }
                 }
                 packs.push(PackInfo {
-                    booru: Some(key.clone()),
-                    label,
-                    posts: rows.len(),
-                    tags,
-                    media_counts: Some(media_counts),
-                    hash_counts,
-                    files,
+                    booru: Some(key.clone()), label, posts: site_read as usize, tags,
+                    media_counts: Some(media_counts), hash_counts, files,
                     fill: fill.iter().filter(|f| &f.0 == key).cloned().collect(),
                 });
             }
@@ -1299,6 +1330,8 @@ impl Core {
             let Some(proposal) = proposal_for(&base.manifest, &exported, &site, digest)? else {
                 return Ok(None);
             };
+            let posts = exported.packs.iter().find(|p| p.booru.as_deref() == Some(site.as_str()))
+                .ok_or_else(|| Error::other("Prepared site is missing from the manifest"))?.posts as u64;
             let files = contribution_files(&exported, &site)?;
             let folder = draft.path().join("submissions").join(&site);
             std::fs::create_dir_all(&folder)?;
@@ -1316,13 +1349,13 @@ impl Core {
             let id = draft.path().file_name().and_then(|name| name.to_str())
                 .ok_or_else(|| Error::other("Could not name the prepared contribution."))?.to_owned();
             let ticket = PreparedTicket { id, dir: std::fs::canonicalize(folder)?, proposal: raw, draft };
-            Ok::<_, Error>(Some((proposal, ticket)))
+            Ok::<_, Error>(Some((proposal, ticket, posts)))
         }).await.map_err(|e| Error::other(e.to_string()))??;
-        let Some((proposal, ticket)) = staged else { return Ok(None) };
         let (_, current) = contribution_base(&self.http).await?;
         if current != expected {
             return Err(Error::other("The published cache changed during export. Try again to sync and prepare from the latest version."));
         }
+        let Some((proposal, ticket, posts)) = staged else { return Ok(None) };
         let mut tickets = PREPARED_TICKETS.lock().unwrap();
         if tickets.iter().any(|old| old.id == ticket.id) {
             return Err(Error::other("Could not register the prepared contribution. Try again."));
@@ -1336,6 +1369,7 @@ impl Core {
             prepared_id,
             archive_count: proposal.archives.len(),
             replacement_count: proposal.replace.len(),
+            posts,
         }))
     }
 
@@ -2364,6 +2398,7 @@ mod tests {
                 rows,
                 previous,
                 MAX_SHARD_BYTES,
+                false,
             )
             .unwrap()
             .1
@@ -2373,6 +2408,12 @@ mod tests {
         let previous = HashMap::from([(first.content.clone().unwrap(), first.clone())]);
         let reused = make(&rows, &previous);
         assert_eq!(first.file, reused.file);
+        let staging = tempfile::tempdir().unwrap();
+        let retained = write_shards(staging.path(), "danbooru", &meta(PACK_V2), &rows, &previous, MAX_SHARD_BYTES, true).unwrap().1.remove(0);
+        assert_eq!(retained.file, first.file);
+        assert!(!staging.path().join(&retained.file).exists());
+        let changed_stage = write_shards(staging.path(), "danbooru", &meta(PACK_V2), &make_rows("png"), &previous, MAX_SHARD_BYTES, true).unwrap().1.remove(0);
+        assert!(staging.path().join(&changed_stage.file).is_file());
         let changed = make_rows("png");
         let second = make(&changed, &previous);
         assert_ne!(first.file, second.file);
@@ -2406,6 +2447,7 @@ mod tests {
             &rows,
             &previous,
             MAX_SHARD_BYTES,
+            false,
         )
         .unwrap()
         .1
@@ -2418,12 +2460,13 @@ mod tests {
             &rows[..1],
             &previous,
             MAX_SHARD_BYTES,
+            false,
         )
         .unwrap()
         .1
         .remove(0);
         let limit = (full.bytes + single.bytes) / 2;
-        let parts = write_shards(dir.path(), "danbooru", &meta(PACK_V2), &rows, &previous, limit)
+        let parts = write_shards(dir.path(), "danbooru", &meta(PACK_V2), &rows, &previous, limit, false)
             .unwrap()
             .1;
         assert!(parts.len() > 1 && parts.iter().all(|f| f.bytes <= limit));

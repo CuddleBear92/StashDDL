@@ -207,6 +207,17 @@ export type PeerBooruImport = {
   failures: { file: string; error: string }[];
 };
 
+export interface ContributionQueueStatus {
+  sites: string[];
+  automatic: boolean;
+  remaining: string[];
+  paused: boolean;
+  phase: string;
+  error: string | null;
+  results: Record<string, { checkedAt: number; posts: number; message: string; url: string | null }>;
+  pending: { site: string; startedAt: number; url: string | null } | null;
+}
+
 export interface BooruShareProgress {
   booru: string | null;
   phase: "downloading" | "importing" | "local";
@@ -2174,6 +2185,10 @@ export const api = {
     invoke<void>("set_booru_pack_followed", { booru, followed }),
   downloadBooruPack: (booru: string | null) => invoke<number>("download_booru_pack", { booru }),
   exportBooruCache: (dir: string, booru: string | null = null) => invoke<BooruManifest>("export_booru_cache", { dir, booru }),
+  contributionQueueStatus: () => invoke<ContributionQueueStatus>("contribution_queue_status"),
+  configureContributionQueue: (sites: string[], automatic: boolean) => invoke<void>("configure_contribution_queue", { sites, automatic }),
+  setContributionQueuePaused: (paused: boolean) => invoke<void>("set_contribution_queue_paused", { paused }),
+  stopContributionQueue: () => invoke<void>("stop_contribution_queue"),
   prepareBooruContribution: (site: string) => invoke<{ preparedId: string; archiveCount: number; replacementCount: number } | null>("prepare_booru_contribution", { site }),
   cacheSubmissionTokenSaved: () => invoke<boolean>("cache_submission_token_saved"),
   setCacheSubmissionToken: (token: string | null) => invoke<boolean>("set_cache_submission_token", { token }),

@@ -111,15 +111,40 @@ function PackProgress({ label, progress }: { label: string; progress?: BooruShar
 export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
   const qc = useQueryClient();
   const [exportSite, setExportSite] = useState("");
-  const [contributionSites, setContributionSites] = useState<string[]>([]);
-  const [preparingSite, setPreparingSite] = useState<string | null>(null);
-  const [submitted, setSubmitted] = useState<Record<string, string>>({});
+  const [selectedContributions, setSelectedContributions] = useState<string[] | null>(null);
+  const [automaticContributions, setAutomaticContributions] = useState<boolean | null>(null);
   const submissionToken = useQuery({ queryKey: ["cacheSubmissionTokenSaved"], queryFn: api.cacheSubmissionTokenSaved });
-  const submit = useMutation({
-    mutationFn: api.submitPreparedBooruContribution,
-    onSuccess: (url, id) => {
-      setSubmitted((previous) => ({ ...previous, [id]: url }));
-      notify("Draft pull request opened. Open it to check validation and publication status.");
+  const queue = useQuery({
+    queryKey: ["booruContributionQueue"], queryFn: api.contributionQueueStatus,
+    refetchInterval: 2000,
+  });
+  const queued = queue.data;
+  const contributionSites = selectedContributions ?? queued?.sites ?? [];
+  const automatic = automaticContributions ?? queued?.automatic ?? false;
+  const sharing = !!queued && (!!queued.remaining.length || !!queued.pending);
+  const [shareOpen, setShareOpen] = usePersistent("booru-share-contributions-open", false);
+  useEffect(() => { if (sharing) setShareOpen(true); }, [sharing, setShareOpen]);
+  const configure = useMutation({
+    mutationFn: () => api.configureContributionQueue(contributionSites, automatic),
+    onSuccess: () => {
+      setSelectedContributions(null);
+      setAutomaticContributions(null);
+      void queue.refetch();
+      notify("Cache contribution queue started.");
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const pauseQueue = useMutation({
+    mutationFn: api.setContributionQueuePaused,
+    onSuccess: () => void queue.refetch(),
+    onError: (e) => notify(String(e), "err"),
+  });
+  const stopQueue = useMutation({
+    mutationFn: api.stopContributionQueue,
+    onSuccess: () => {
+      setSelectedContributions(null);
+      setAutomaticContributions(null);
+      void queue.refetch();
     },
     onError: (e) => notify(String(e), "err"),
   });
@@ -203,9 +228,9 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
   const busy = progress != null || dl.isPending || offline.isPending;
   const showing = progress && progress.phase !== "local" ? progress.booru : dl.isPending ? dl.variables : undefined;
   const exporting = useIsMutating({ mutationKey: exportKey }) > 0;
-  const snapshot = useStatusSnapshot(exporting || recount.isPending).data;
+  const snapshot = useStatusSnapshot(exporting || sharing || recount.isPending).data;
   const countJob = recount.isPending ? snapshot?.jobs.find((j) => j.kind === "booru-cache-stats") : undefined;
-  const exportJobs = exporting ? snapshot?.jobs.filter((j) => j.kind === "booru-export") ?? [] : [];
+  const exportJobs = exporting || sharing ? snapshot?.jobs.filter((j) => j.kind === "booru-export" || j.kind === "booru-contribution") ?? [] : [];
   const cleanup = useMutation({
     mutationFn: async (args: { dir?: string; approved?: string[]; automatically?: boolean }) => {
       const dir = args.dir ?? await open({ directory: true, defaultPath: lastFolder.current, title: "Select a Booru cache export folder" });
@@ -258,31 +283,6 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
       void st.refetch();
     },
   });
-  const proposal = useMutation({
-    mutationKey: [...exportKey, "proposal"],
-    mutationFn: async (sites: string[]) => {
-      const results: Array<{ site: string; preparedId?: string; archiveCount?: number; replacementCount?: number; error?: string }> = [];
-      for (const site of sites) {
-        setPreparingSite(site);
-        try {
-          const result = await api.prepareBooruContribution(site);
-          results.push(result ? { site, ...result } : { site });
-        } catch (error) {
-          results.push({ site, error: String(error) });
-          break;
-        }
-      }
-      return { results, remaining: sites.length - results.length };
-    },
-    onSuccess: (batch) => {
-      if (batch.results.some((r) => r.preparedId)) notify("Contributions prepared locally. Nothing was uploaded.");
-    },
-    onError: (e) => notify(String(e), "err"),
-    onSettled: () => {
-      setPreparingSite(null);
-      return refresh(qc);
-    },
-  });
   const s = st.data;
   const m = s?.manifest;
   const manifestError = s?.error || (st.error ? String(st.error) : null);
@@ -292,6 +292,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
   const remaining = (p: BooruPackInfo) => p.files.filter((f) => !installed.has(f.file)).reduce((a, f) => a + f.bytes, 0);
   const all = m?.packs.find((p) => p.booru == null);
   const published = new Map(m?.packs.flatMap((p) => p.booru == null ? [] : [[p.booru, p] as const]));
+  const shareSites = (s?.localSites ?? []).filter((site) => published.has(site) && /^[a-z0-9]{1,32}$/.test(site));
   const local = stats.data;
   const names = [...new Set([...published.keys(), ...(s?.localSites ?? []), ...Object.keys(local?.sites ?? {})])]
     .sort((a, b) => (published.get(a)?.label ?? label(a)).localeCompare(published.get(b)?.label ?? label(b)));
@@ -504,51 +505,61 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
         </div>
       )}
       {!!s?.localSites.length && (
-        <details className="small">
-          <summary>Prepare cache contributions</summary>
-          <p className="muted">Only checked sites with a published pack will sync from Argonaut-Cache. Each proposal stages only changed archives in Argonaut’s data folder. Nothing is uploaded until you confirm a submission.</p>
-          <div className="row gap wrap" role="group" aria-label="Sites to sync and contribute">
-            {s.localSites.filter((site) => published.has(site) && /^[a-z0-9]{1,32}$/.test(site)).map((site) => (
+        <details className="small" open={shareOpen} onToggle={(e) => setShareOpen(e.currentTarget.open)}>
+          <summary>Share cache contributions</summary>
+          <p className="muted">Sync and share selected sites with Argonaut-Cache, one draft at a time. The next site starts after the previous contribution is verified in the published manifest. Only changed archives are uploaded.</p>
+          <div className="row gap wrap" role="group" aria-label="Sites to sync and share">
+            <label>
+              <input type="checkbox" checked={!!shareSites.length && shareSites.every((site) => contributionSites.includes(site))}
+                disabled={sharing || configure.isPending}
+                onChange={(e) => setSelectedContributions(e.target.checked ? shareSites : [])} />
+              {" "}All sites
+            </label>
+            {shareSites.map((site) => (
               <label key={site}>
-                <input type="checkbox" checked={contributionSites.includes(site)} disabled={proposal.isPending}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setContributionSites((sites) => checked ? [...sites, site] : sites.filter((key) => key !== site));
-                  }} />
+                <input type="checkbox" checked={contributionSites.includes(site)} disabled={sharing || configure.isPending}
+                  onChange={(e) => setSelectedContributions(e.target.checked ? [...contributionSites, site] : contributionSites.filter((key) => key !== site))} />
                 {" "}{published.get(site)?.label ?? label(site)}
               </label>
             ))}
           </div>
-          <button type="button" className="btn small" disabled={busy || exporting || cleanup.isPending || submit.isPending || !contributionSites.length}
-            onClick={() => proposal.mutate(contributionSites)}>
-            {proposal.isPending ? "Preparing…" : "Sync and prepare selected"}
-          </button>
-          {preparingSite && <p role="status">Syncing or preparing {published.get(preparingSite)?.label ?? label(preparingSite)}…</p>}
-          {proposal.data && <div className="booru-share-summary" role="status">
-            <ul>{proposal.data.results.map((result) => {
-              const id = result.preparedId;
-              const name = published.get(result.site)?.label ?? label(result.site);
-              const url = id ? submitted[id] : undefined;
-              return <li key={result.site}>
-                <strong>{name}:</strong>{" "}
-                {result.error ?? (id ? <>{result.archiveCount} archive(s), {result.replacementCount} replacement(s)</>
-                  : "Already matches the published cache.")}{" "}
-                {url ? <button type="button" className="btn small"
-                  onClick={() => void openUrl(url).catch(() => notify("Could not open the draft pull request.", "err"))}>
-                  Open draft PR
-                </button> : id && <button type="button" className="btn small"
-                  disabled={!submissionToken.data || submit.isPending || proposal.isPending}
-                  onClick={async () => {
-                    if (await ask(`Upload ${name}: ${result.archiveCount} archives and ${result.replacementCount} replacements to the public The-Nautilus-Society/Argonaut-Cache repository? This opens one draft pull request. If the checks pass, the workflow may publish the verified data automatically.`)) {
-                      submit.mutate(id);
-                    }
-                  }}>
-                  {submit.isPending && submit.variables === id ? "Submitting…" : "Submit contribution…"}
-                </button>}
-              </li>;
-            })}</ul>
-            {proposal.data.remaining > 0 && <p>{proposal.data.remaining} selected site(s) were not attempted after the error.</p>}
-            {proposal.data.results.some((result) => result.preparedId) && <p className="muted">Each site opens a separate draft PR and clears its temporary files after submission. The draft shows the validation and publication status. {!submissionToken.data && "Add the submission token in Settings → Accounts. "}If the published manifest changes, prepare this site again before submitting.</p>}
+          <label>
+            <input type="checkbox" checked={automatic} disabled={sharing || configure.isPending}
+              onChange={(e) => setAutomaticContributions(e.target.checked)} />
+            {" "}Automatically share selected sites after 500,000 additional exportable posts or once a week
+          </label>
+          <div className="row gap wrap">
+            <button type="button" className="btn small" disabled={!queue.data || !submissionToken.data || busy || exporting || cleanup.isPending || sharing || configure.isPending || !contributionSites.length}
+              onClick={async () => {
+                const cadence = automatic ? " This also enables recurring sharing when 500,000 more posts are available or a week has passed." : "";
+                if (await ask(`Sync and upload changed metadata archives for ${contributionSites.length} selected site(s) to the public The-Nautilus-Society/Argonaut-Cache repository? Each draft can automatically publish verified data after checks pass.${cadence}`)) configure.mutate();
+              }}>
+              {configure.isPending ? "Starting…" : "Sync and share selected"}
+            </button>
+            {queued && (sharing || queued.automatic) && <button type="button" className="btn small"
+              disabled={pauseQueue.isPending || stopQueue.isPending || (queued.paused && !!queued.pending && !!queued.error)}
+              onClick={() => pauseQueue.mutate(!queued.paused)}>
+              {queued.paused ? "Resume sharing" : "Pause sharing"}
+            </button>}
+            {queued?.paused && (sharing || queued.automatic) && <button type="button" className="btn small"
+              disabled={stopQueue.isPending}
+              onClick={async () => {
+                if (await ask("Stop remaining and automatic contributions? Any existing GitHub draft is left untouched. Check its result before starting a new queue.")) stopQueue.mutate();
+              }}>Stop queue</button>}
+          </div>
+          {!submissionToken.data && <p className="muted">Add a cache submission token in Settings → Accounts. Uploads require repository write permission.</p>}
+          {queue.isError && <p className="small err" role="alert">{String(queue.error)}</p>}
+          {queued && <div className="booru-share-summary" role="status">
+            <p>{queued.paused ? "Paused · " : ""}{queued.phase || "Not started"}{queued.remaining.length > 0 && ` · ${queued.remaining.length} site(s) remaining`}</p>
+            {queued.error && <p className="muted">{queued.error}</p>}
+            {queued.pending && <p>{published.get(queued.pending.site)?.label ?? label(queued.pending.site)}: waiting for publication.{" "}
+              {queued.pending.url && <button type="button" className="btn small" onClick={() => void openUrl(queued.pending!.url!).catch(() => notify("Could not open the draft pull request.", "err"))}>Open draft PR</button>}
+            </p>}
+            {!!queued.remaining.length && <ul>{queued.remaining.map((site, index) => <li key={site}>{published.get(site)?.label ?? label(site)}: {index === 0 ? queued.phase : "Queued"}</li>)}</ul>}
+            {!!Object.keys(queued.results).length && <ul>{Object.entries(queued.results).map(([site, result]) => <li key={site}>
+              <strong>{published.get(site)?.label ?? label(site)}:</strong> {result.message} · {result.posts.toLocaleString()} posts · {formatRelative(result.checkedAt)}
+              {" "}{result.url && <button type="button" className="btn small" onClick={() => void openUrl(result.url!).catch(() => notify("Could not open the draft pull request.", "err"))}>Open draft PR</button>}
+            </li>)}</ul>}
           </div>}
         </details>
       )}

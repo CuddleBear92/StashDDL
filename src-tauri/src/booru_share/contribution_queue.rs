@@ -1,0 +1,562 @@
+//! One explicitly opted-in upload queue. Its state lives in the profile,
+//! not a renderer page, and publication is verified against the public feed.
+use super::*;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+const KEY: &str = "booru_contribution_queue_v1";
+const PAUSED: &str = "booru_contribution_queue_paused";
+const CHECK_INTERVAL: i64 = 60 * 60;
+const WEEK: i64 = 7 * 24 * 60 * 60;
+const GROWTH: u64 = 500_000;
+const PUBLICATION_TIMEOUT: i64 = 12 * 60 * 60;
+
+static RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SiteResult {
+    checked_at: i64,
+    posts: u64,
+    message: String,
+    #[serde(default)]
+    failed: bool,
+    url: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pending {
+    site: String,
+    started_at: i64,
+    archives: Vec<(String, String)>,
+    replace: Vec<String>,
+    posts: u64,
+    url: Option<String>,
+}
+
+impl Pending {
+    fn published(&self, manifest: &Manifest) -> bool {
+        let Some(pack) = manifest
+            .packs
+            .iter()
+            .find(|p| p.booru.as_deref() == Some(self.site.as_str()))
+        else {
+            return false;
+        };
+        !self.archives.is_empty()
+            && self.archives.iter().all(|(name, digest)| {
+                pack.files
+                    .iter()
+                    .any(|f| &f.file == name && &f.sha256 == digest)
+            })
+            && self
+                .replace
+                .iter()
+                .all(|name| !pack.files.iter().any(|f| &f.file == name))
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Queue {
+    sites: Vec<String>,
+    automatic: bool,
+    remaining: VecDeque<String>,
+    results: BTreeMap<String, SiteResult>,
+    pending: Option<Pending>,
+    phase: String,
+    error: Option<String>,
+    last_schedule_check: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ContributionQueueStatus {
+    #[serde(flatten)]
+    queue: Queue,
+    paused: bool,
+}
+
+fn load(core: &Core) -> Result<Queue> {
+    Ok(match core.db.get_setting(KEY)? {
+        Some(raw) => serde_json::from_str(&raw)?,
+        None => Queue::default(),
+    })
+}
+
+fn save(core: &Core, state: &Queue) -> Result<()> {
+    core.db.set_setting(KEY, &serde_json::to_string(state)?)
+}
+
+fn paused(core: &Core) -> Result<bool> {
+    Ok(core.db.get_setting(PAUSED)?.as_deref() == Some("1"))
+}
+
+fn pause(core: &Core, value: bool) -> Result<()> {
+    core.db.set_setting(PAUSED, if value { "1" } else { "0" })?;
+    WAKE.notify_one();
+    Ok(())
+}
+
+pub(crate) fn contribution_queue_status(core: &Core) -> Result<ContributionQueueStatus> {
+    Ok(ContributionQueueStatus {
+        queue: load(core)?,
+        paused: paused(core)?,
+    })
+}
+
+fn valid_site(site: &str) -> bool {
+    !site.is_empty()
+        && site.len() <= 32
+        && site
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && Booru::parse(site).is_some_and(|b| b.key() == site && b.def().group.is_none())
+}
+
+pub(crate) fn configure_contribution_queue(
+    core: &Core,
+    sites: Vec<String>,
+    automatic: bool,
+) -> Result<()> {
+    let _guard = RUN
+        .try_lock()
+        .map_err(|_| Error::other("Wait for the active contribution step to finish."))?;
+    let mut state = load(core)?;
+    if state.pending.is_some() || !state.remaining.is_empty() {
+        return Err(Error::other(
+            "Finish or stop the existing contribution queue first.",
+        ));
+    }
+    if !contribution_token_saved(&core.db)? {
+        return Err(Error::other(
+            "Add the Argonaut-Cache submission token in Settings → Accounts.",
+        ));
+    }
+    if sites.is_empty() || sites.len() > Booru::all().len() || sites.iter().any(|s| !valid_site(s))
+    {
+        return Err(Error::other("Choose valid Booru sites to share."));
+    }
+    let mut seen = HashSet::new();
+    state.sites = sites
+        .into_iter()
+        .filter(|site| seen.insert(site.clone()))
+        .collect();
+    state.automatic = automatic;
+    state.remaining = state.sites.iter().cloned().collect();
+    state.phase = "Queued".into();
+    state.error = None;
+    state.last_schedule_check = now();
+    save(core, &state)?;
+    pause(core, false)
+}
+
+pub(crate) fn set_contribution_queue_paused(core: &Core, value: bool) -> Result<()> {
+    // Pausing during preparation lets that local step finish but prevents the
+    // next upload. An already-started request cannot be undone here.
+    if !value {
+        let state = load(core)?;
+        if state.pending.is_some() && state.error.is_some() {
+            return Err(Error::other("Publication is still unconfirmed. Check the draft, or stop the queue before starting a new one."));
+        }
+    }
+    pause(core, value)
+}
+
+pub(crate) fn stop_contribution_queue(core: &Core) -> Result<()> {
+    let _guard = RUN
+        .try_lock()
+        .map_err(|_| Error::other("Wait for the active contribution step to finish."))?;
+    if !paused(core)? {
+        return Err(Error::other("Pause the contribution queue first."));
+    }
+    let mut state = load(core)?;
+    // This only cancels local work. A created pull request is never deleted
+    // or rejected automatically, even if the user's client was interrupted.
+    state.remaining.clear();
+    if let Some(pending) = state.pending.take() {
+        state.results.insert(
+            pending.site,
+            SiteResult {
+                checked_at: now(),
+                posts: pending.posts,
+                message: "Stopped waiting; draft left untouched".into(),
+                failed: true,
+                url: pending.url,
+            },
+        );
+    }
+    state.automatic = false;
+    state.error = None;
+    state.phase = "Stopped".into();
+    save(core, &state)
+}
+
+fn count_site(core: &Core, site: &str) -> Result<u64> {
+    Ok(core.db.conn()?.query_row(
+        "SELECT COUNT(*) FROM booru_posts WHERE booru = ?1 AND via_hydrus = 0",
+        [site],
+        |r| r.get::<_, i64>(0),
+    )? as u64)
+}
+
+async fn exportable_count(core: &Arc<Core>, site: &str) -> Result<u64> {
+    let core = core.clone();
+    let site = site.to_owned();
+    tauri::async_runtime::spawn_blocking(move || count_site(&core, &site))
+        .await
+        .map_err(|e| Error::other(e.to_string()))?
+}
+
+fn due(last: Option<&SiteResult>, posts: u64, at: i64) -> bool {
+    last.is_none_or(|last| {
+        at.saturating_sub(last.checked_at) >= WEEK
+            || (!last.failed && posts.saturating_sub(last.posts) >= GROWTH)
+    })
+}
+
+fn finish(state: &mut Queue, site: String, posts: u64, message: &str, url: Option<String>) {
+    state.remaining.retain(|key| key != &site);
+    state.results.insert(
+        site,
+        SiteResult {
+            checked_at: now(),
+            posts,
+            message: message.into(),
+            failed: false,
+            url,
+        },
+    );
+    state.phase = if state.remaining.is_empty() {
+        if state
+            .sites
+            .iter()
+            .any(|key| state.results.get(key).is_some_and(|r| r.failed))
+        {
+            "Finished with issues".into()
+        } else {
+            "Up to date".into()
+        }
+    } else {
+        "Queued".into()
+    };
+    state.error = None;
+    WAKE.notify_one();
+}
+
+fn halt(core: &Core, state: &mut Queue, message: String) -> Result<()> {
+    state.error = Some(message);
+    state.phase = "Needs attention".into();
+    save(core, state)?;
+    pause(core, true)
+}
+
+fn release_ticket(id: &str) {
+    PREPARED_TICKETS
+        .lock()
+        .unwrap()
+        .retain(|entry| entry.id != id);
+}
+
+async fn tick(core: &Arc<Core>) -> Result<()> {
+    let Ok(_guard) = RUN.try_lock() else {
+        return Ok(());
+    };
+    let mut state = load(core)?;
+    if !available(core) {
+        return Ok(());
+    }
+    if let Some(pending) = state.pending.clone() {
+        let (published, _) = match contribution_base(&core.http).await {
+            Ok(value) => value,
+            Err(e) => {
+                if !paused(core)? {
+                    state.phase = "Waiting to reconnect and verify publication".into();
+                    save(core, &state)?;
+                }
+                return Err(e);
+            }
+        };
+        if pending.published(&published.manifest) {
+            state.pending = None;
+            finish(
+                &mut state,
+                pending.site,
+                pending.posts,
+                "Published and verified",
+                pending.url,
+            );
+            save(core, &state)?;
+        } else if now().saturating_sub(pending.started_at) >= PUBLICATION_TIMEOUT && !paused(core)?
+        {
+            halt(core, &mut state, "Publication could not be confirmed. Check the draft before resuming or stopping the queue.".into())?;
+        }
+        return Ok(());
+    }
+    if paused(core)? {
+        return Ok(());
+    }
+    if state.remaining.is_empty()
+        && state.automatic
+        && now().saturating_sub(state.last_schedule_check) >= CHECK_INTERVAL
+    {
+        // Prefer the existing live snapshot as a cheap upper bound, with an
+        // exact exportable-row count before triggering the growth threshold.
+        let at = now();
+        let snapshot = crate::booru_cache_stats::read(core)?.filter(|s| s.live);
+        for site in &state.sites {
+            let last = state.results.get(site);
+            if due(last, 0, at)
+                || (snapshot
+                    .as_ref()
+                    .and_then(|s| s.sites.get(site))
+                    .is_none_or(|c| due(last, c.posts, at))
+                    && due(last, exportable_count(core, site).await?, at))
+            {
+                state.remaining.push_back(site.clone());
+            }
+        }
+        state.last_schedule_check = at;
+        save(core, &state)?;
+    }
+    let Some(site) = state.remaining.front().cloned() else {
+        return Ok(());
+    };
+    if progress().is_some()
+        || crate::activity::jobs()
+            .iter()
+            .any(|j| j.kind == "booru-export")
+    {
+        return Ok(());
+    }
+    if !contribution_token_saved(&core.db)? {
+        return halt(
+            core,
+            &mut state,
+            "Add the cache submission token before sharing.".into(),
+        );
+    }
+    state.phase = format!("Syncing and preparing {site}");
+    state.error = None;
+    save(core, &state)?;
+    let prepared = match core.prepare_booru_contribution(site.clone()).await {
+        Ok(value) => value,
+        Err(e) => {
+            let message = e.to_string();
+            if !available(core)
+                || matches!(
+                    &e,
+                    Error::NetworkPaused | Error::Http(_) | Error::Unreachable(_)
+                )
+                || message.contains("already running")
+                || message.contains("changed during export")
+            {
+                state.phase = "Waiting to retry preparation".into();
+                save(core, &state)?;
+                return Ok(());
+            }
+            // No remote write has been attempted. Record this site's failure,
+            // but don't force the user to babysit unrelated selected sites.
+            finish(
+                &mut state,
+                site.clone(),
+                0,
+                &format!("Not submitted: {message}"),
+                None,
+            );
+            state.results.get_mut(&site).unwrap().failed = true;
+            if state.remaining.is_empty() {
+                state.phase = "Finished with issues".into();
+            }
+            return save(core, &state);
+        }
+    };
+    let Some(prepared) = prepared else {
+        let posts = exportable_count(core, &site).await?;
+        finish(
+            &mut state,
+            site,
+            posts,
+            "Already matches the published cache",
+            None,
+        );
+        return save(core, &state);
+    };
+    let posts = prepared.posts;
+    let id = prepared.prepared_id;
+    if paused(core)? || !available(core) {
+        release_ticket(&id);
+        state.phase = "Queued".into();
+        return save(core, &state);
+    }
+    // If the feed advanced while the local preparation completed, discard
+    // the temporary ticket without ever opening a stale draft.
+    let (_, latest) = match contribution_base(&core.http).await {
+        Ok(value) => value,
+        Err(e) => {
+            release_ticket(&id);
+            return Err(e);
+        }
+    };
+    let raw = PREPARED_TICKETS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|e| e.id == id)
+        .map(|e| e.proposal.clone())
+        .ok_or_else(|| Error::other("Prepared contribution is missing"))?;
+    let proposal: Proposal = serde_json::from_slice(&raw)?;
+    if proposal.base_manifest_sha256 != latest || paused(core)? || !available(core) {
+        release_ticket(&id);
+        state.phase = "Waiting to retry preparation".into();
+        return save(core, &state);
+    }
+    let archives = proposal
+        .archives
+        .iter()
+        .map(|name| {
+            let digest = contribution_upload::archive_digest(name, &site)
+                .ok_or_else(|| Error::other("Invalid prepared archive name"))?;
+            Ok((name.clone(), digest.to_owned()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    // Persist the exact receipt *before* opening a network write. After an
+    // interrupted upload or restart, observe rather than submit a second PR.
+    state.pending = Some(Pending {
+        site,
+        started_at: now(),
+        archives,
+        replace: proposal.replace,
+        posts,
+        url: None,
+    });
+    state.phase = "Submitting draft".into();
+    save(core, &state)?;
+    match core.submit_prepared_booru_contribution(id.clone()).await {
+        Ok(url) => {
+            state.pending.as_mut().unwrap().url = Some(url);
+            state.phase = "Waiting for verified publication".into();
+            save(core, &state)
+        }
+        Err(e) => {
+            release_ticket(&id);
+            let message = e.to_string();
+            // These two explicit pre-PR failures prove this invocation did
+            // not open a draft. Refresh and rebuild instead of asking the user.
+            if message == contribution_upload::STALE_BASE
+                || message == contribution_upload::STALE_TIP
+            {
+                state.pending = None;
+                state.phase = "Feed changed; retrying preparation".into();
+                return save(core, &state);
+            }
+            // Even a failed response can follow a successful remote write.
+            // Keep the expected archives and check the feed; never double-submit.
+            halt(core, &mut state, format!("Submission could not be confirmed: {e}. Checking published archives before any retry."))
+        }
+    }
+}
+
+pub(super) fn spawn(core: Arc<Core>) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            if let Err(e) = tick(&core).await {
+                log::info!("Booru contribution queue: {e}");
+            }
+            // Poll the public manifest only while awaiting publication; empty
+            // automatic queues evaluate the hourly schedule without exporting.
+            let wait = if !paused(&core).unwrap_or(true)
+                && load(&core).is_ok_and(|s| s.pending.is_some() || !s.remaining.is_empty())
+            {
+                60
+            } else {
+                300
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(wait), WAKE.notified()).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn growth_or_week_is_due_and_exact_publication_is_required() {
+        let last = SiteResult {
+            checked_at: 100,
+            posts: 1_000_000,
+            ..Default::default()
+        };
+        assert!(!due(Some(&last), 1_499_999, 100 + WEEK - 1));
+        assert!(due(Some(&last), 1_500_000, 100));
+        assert!(due(Some(&last), 1_000_000, 100 + WEEK));
+        let p = Pending {
+            site: "danbooru".into(),
+            started_at: 1,
+            archives: vec![("new.7z".into(), "abc".into())],
+            replace: vec!["old.7z".into()],
+            posts: 2,
+            url: None,
+        };
+        let file = |name: &str, hash: &str| PackFile {
+            file: name.into(),
+            sha256: hash.into(),
+            bytes: 1,
+            posts: 1,
+            content: None,
+        };
+        let mut manifest = Manifest {
+            format: FORMAT.into(),
+            version: PACK_V2,
+            exported: 1,
+            packs: vec![PackInfo {
+                booru: Some("danbooru".into()),
+                label: "Danbooru".into(),
+                posts: 2,
+                tags: 0,
+                media_counts: None,
+                hash_counts: None,
+                files: vec![file("new.7z", "wrong")],
+                fill: vec![],
+            }],
+        };
+        assert!(!p.published(&manifest));
+        manifest.packs[0].files = vec![file("new.7z", "abc"), file("old.7z", "def")];
+        assert!(!p.published(&manifest));
+        manifest.packs[0].files.pop();
+        assert!(p.published(&manifest));
+        let roundtrip: Pending = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert!(roundtrip.published(&manifest));
+
+        let mut state = Queue::default();
+        state.sites = vec!["danbooru".into(), "safebooru".into()];
+        state.remaining = state.sites.iter().cloned().collect();
+        state.automatic = true;
+        state.pending = Some(roundtrip.clone());
+        let mut restored: Queue =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(restored.remaining.front().unwrap(), "danbooru");
+        assert!(restored.pending.as_ref().unwrap().published(&manifest));
+        restored.pending.take();
+        finish(
+            &mut restored,
+            roundtrip.site,
+            2,
+            "Published and verified",
+            None,
+        );
+        assert_eq!(restored.remaining.front().unwrap(), "safebooru");
+        assert!(restored.automatic);
+        assert_eq!(restored.results["danbooru"].posts, 2);
+
+        let failed = SiteResult {
+            failed: true,
+            ..last
+        };
+        assert!(!due(Some(&failed), 2_000_000, 100 + WEEK - 1));
+        assert!(due(Some(&failed), 2_000_000, 100 + WEEK));
+    }
+}
