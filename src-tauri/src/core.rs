@@ -2009,16 +2009,17 @@ impl Core {
         // The post opens after this at the latest, with whatever was listed;
         // a host that's too slow is tried again a little later.
         let deadline = tokio::time::Instant::now() + EXTRAS_TIME_LIMIT;
-        for link in links {
+        for (link_index, link) in links.into_iter().enumerate() {
             let host = crate::external::detect(&link).filter(|h| {
-                matches!(h, crate::external::Host::Mega | crate::external::Host::Gofile | crate::external::Host::Filen)
+                matches!(h, crate::external::Host::Mega | crate::external::Host::Gofile | crate::external::Host::Filen
+                    | crate::external::Host::Workupload | crate::external::Host::CatboxCloud | crate::external::Host::FilesFm)
             });
             let report = |phase: &str, count: usize| {
                 if let Some(host) = host {
                     // Do not put the share URL, host errors or passwords in UI events.
                     let _ = self.app.emit("post-link-progress", serde_json::json!({
                         "site": p.site, "service": p.service, "creatorId": p.creator_id,
-                        "postId": p.id, "host": host.label(), "phase": phase, "count": count,
+                        "postId": p.id, "host": host.label(), "linkIndex": link_index, "phase": phase, "count": count,
                     }));
                 }
             };
@@ -2030,7 +2031,8 @@ impl Core {
             match tokio::time::timeout_at(deadline, self.external_files(&link, &p.passwords, &progress)).await
             {
                 Ok(Ok(files)) => {
-                    report("found", files.len());
+                    report(if crate::external::mega_is_protected(&link) { "verified" } else { "found" }, files.len());
+                    self.note_locked_link(p, &link, None);
                     found.extend(files);
                 }
                 Ok(Err(e)) => {
@@ -2038,7 +2040,8 @@ impl Core {
                         "rate-limit"
                     } else if e.to_string() == SLOW_HOST {
                         "timeout"
-                    } else if crate::external::gofile_cached_password_error(&e.to_string()) {
+                    } else if crate::locked_links::password_failure(&e.to_string()).is_some() {
+                        self.note_locked_link(p, &link, Some(&e));
                         "locked"
                     } else {
                         "failed"
@@ -2068,8 +2071,14 @@ impl Core {
                 match tokio::time::timeout_at(deadline, self.external_files(&link, &p.passwords, &|_| {}))
                     .await
                 {
-                    Ok(Ok(files)) => found.extend(files),
-                    Ok(Err(e)) => log::info!("{} (earlier version): {e}", crate::filen::log_label(&link)),
+                    Ok(Ok(files)) => {
+                        self.note_locked_link(p, &link, None);
+                        found.extend(files);
+                    }
+                    Ok(Err(e)) => {
+                        self.note_locked_link(p, &link, Some(&e));
+                        log::info!("{} (earlier version): {e}", crate::filen::log_label(&link));
+                    }
                     Err(_) => break,
                 }
             }
@@ -2433,7 +2442,7 @@ impl Core {
                 (_, Some(e)) => {
                     // A password can be added or corrected in the post; don't keep
                     // a cached failure for six hours. Stay polite to the provider.
-                    let ttl = if e == SLOW_HOST || crate::external::gofile_cached_password_error(&e) {
+                    let ttl = if e == SLOW_HOST || crate::locked_links::password_failure(&e).is_some() {
                         300
                     } else {
                         6 * 3600

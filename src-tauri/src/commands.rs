@@ -560,6 +560,11 @@ pub async fn version_suggestions(core: S<'_>) -> Result<Vec<Suggestion>> {
 }
 
 #[tauri::command]
+pub async fn locked_link_posts(core: S<'_>) -> Result<Vec<crate::locked_links::LockedPost>> {
+    blocking(core, |c| c.locked_link_posts()).await
+}
+
+#[tauri::command]
 pub async fn check_version_suggestions(core: S<'_>) -> Result<CheckResult> {
     blocking(core, |c| c.check_version_suggestions()).await
 }

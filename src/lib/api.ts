@@ -784,6 +784,17 @@ export interface LinkedAccount {
   source: string;
 }
 
+export interface LockedLinkPost {
+  site: SiteId;
+  service: string;
+  creatorId: string;
+  postId: string;
+  title: string;
+  creatorName: string;
+  host: string;
+  reason: string;
+}
+
 /** A followed creator's possible other account. */
 export interface AccountSuggestion {
   /** "linked": a site lists it as the same person; "name": same handle. */
@@ -2025,6 +2036,7 @@ export const api = {
     invoke<{ site: SiteId; service: string; creatorId: string; postId: string; title: string } | null>("version_playback_fallback", { ...r, postId }),
   versionSuggestion: (r: Ref) => invoke<VersionSuggestion | null>("version_suggestion", r),
   versionCandidates: (r: Ref) => invoke<VersionSuggestion[]>("version_candidates", r),
+  lockedLinkPosts: () => invoke<LockedLinkPost[]>("locked_link_posts"),
   versionSuggestions: () => invoke<VersionSuggestion[]>("version_suggestions"),
   checkVersionSuggestions: () => invoke<{ checked: number; found: number }>("check_version_suggestions"),
   dismissVersionSuggestion: (r: Ref) => invoke<void>("dismiss_version_suggestion", r),

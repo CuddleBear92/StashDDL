@@ -193,6 +193,53 @@ fn is_labeled(line: &str) -> bool {
     L.is_match(line)
 }
 
+/// Some creators put `use> ...` or `use>> ...` immediately after a protected
+/// MEGA link. Keep the link when flattening HTML so ordinary "use>" prose
+/// cannot be mistaken for a password. Unlike a loose password label, this
+/// explicit marker can preserve punctuation on either end of the value.
+fn mega_use_passwords(html: Option<&str>, text: &str) -> Vec<String> {
+    // Leave the ordinary posts on the existing parser path.
+    let html = html.filter(|h| h.contains("#P!"));
+    if html.is_none() && !text.contains("#P!") {
+        return Vec::new();
+    }
+    static ANCHOR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<a\b[^>]*?\s+href\s*=\s*["'](https?://(?:www\.)?mega\.(?:nz|co\.nz|io)/#P![A-Za-z0-9_/-]+)["'][^>]*>.*?</a\s*>"#).unwrap()
+    });
+    static USE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)(?:^|[\s(<])(https?://(?:www\.)?mega\.(?:nz|co\.nz|io)/#P![A-Za-z0-9_-]+(?:/file/[A-Za-z0-9_-]+)?)(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?[)>]?(?:\*\*|__)?[ \t]*use>+[ \t]*([^\s]+)"#).unwrap()
+    });
+    let mut out = Vec::new();
+    let html_text = html.map(|h| html_to_text(&ANCHOR.replace_all(h, " $1 ")));
+    for body in html_text.as_deref().into_iter().chain(std::iter::once(text)) {
+        for line in body.lines() {
+            let line = line.trim();
+            for c in USE.captures_iter(line) {
+                if !crate::external::canonical(&c[1])
+                    .is_some_and(|url| crate::external::mega_is_protected(&url))
+                {
+                    continue;
+                }
+                let captured = c.get(2).unwrap();
+                let mut value = captured.as_str();
+                // Markdown headings may wrap the whole line in emphasis.
+                // Remove that closing delimiter, not arbitrary punctuation.
+                let start = line.trim_start_matches('#').trim_start();
+                for mark in ["**", "__"] {
+                    if start.starts_with(mark) && captured.end() == line.len() {
+                        value = value.strip_suffix(mark).unwrap_or(value);
+                        break;
+                    }
+                }
+                if !value.is_empty() && value.chars().count() <= 128 && !out.iter().any(|p| p == value) {
+                    out.push(value.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Passwords in a post's text. `file_names` (the post's files) help to
 /// split a line like "Main Set: abcBonus: def" that names the archives.
 pub fn find(html: Option<&str>, text: &str, file_names: &[String]) -> Vec<String> {
@@ -202,7 +249,7 @@ pub fn find(html: Option<&str>, text: &str, file_names: &[String]) -> Vec<String
         _ => text.to_string(),
     };
     let lines: Vec<&str> = body.lines().map(str::trim).collect();
-    let mut out: Vec<String> = Vec::new();
+    let mut out = mega_use_passwords(html, text);
     for (i, line) in lines.iter().enumerate() {
         if let Some(c) = MONTHLY_CODE.captures(line) {
             let code = c[1].to_string();
@@ -308,6 +355,25 @@ mod tests {
             vec!["0427"]
         );
         assert!(find(None, "Password for this month will be sent on 0427", &[]).is_empty());
+    }
+
+    #[test]
+    fn protected_mega_link_use_markers_preserve_password_punctuation() {
+        // Shape-valid, synthetic protected URL; no external lookup is needed.
+        let link = format!("https://mega.nz/#P!{}", "A".repeat(118));
+        let markdown = format!(r#"# **[DOWNLOAD]({link} "{link}") use>> Qw-@+=07)zL**"#);
+        assert_eq!(find(None, &markdown, &[]), ["Qw-@+=07)zL"]);
+        let markdown = format!("[DOWNLOAD]({link}) use> Ab-+07).\nPassword: ordinary");
+        assert_eq!(find(None, &markdown, &[]), ["Ab-+07).", "ordinary"]);
+        let html = format!(r#"<h1><strong><a href="{link}">DOWNLOAD</a> use&gt;&gt; Qw-@+=07)zL</strong></h1>"#);
+        assert_eq!(find(Some(&html), "DOWNLOAD use>> Qw-@+=07)zL", &[]), ["Qw-@+=07)zL"]);
+        let html = format!(r#"<p><a href='{link}' title='download'>Download</a> use&gt; Ab&amp;07).</p>"#);
+        assert_eq!(find(Some(&html), "", &[]), ["Ab&07)."]);
+        assert!(find(None, "Please use>> ordinary", &[]).is_empty());
+        assert!(find(None, "https://mega.nz/file/abcd1234#test use>> ordinary", &[]).is_empty());
+        assert!(find(None, "https://mega.nz/#P!invalid use>> ordinary", &[]).is_empty());
+        assert!(find(None, &format!("{link}\nPlease use>> ordinary"), &[]).is_empty());
+        assert!(find(None, &format!("{link} is an example; use>> ordinary"), &[]).is_empty());
     }
 
     #[test]

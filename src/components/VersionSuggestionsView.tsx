@@ -1,4 +1,4 @@
-import { appCreatorPath } from "../lib/nav";
+import { appCreatorPath, appPostPath } from "../lib/nav";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type AccountSuggestion, type GifSuggestion, type VersionSuggestion } from "../lib/api";
@@ -33,8 +33,15 @@ export function useGifSuggestions() {
 /** All open suggestions (rules and preview GIFs), for the tab and menu counts. */
 export function useSuggestionCount(): number {
   return (
-    (useVersionSuggestions().data?.length ?? 0) + (useGifSuggestions().data?.length ?? 0) + (useAccountSuggestions().data?.length ?? 0)
+    (useVersionSuggestions().data?.length ?? 0) + (useGifSuggestions().data?.length ?? 0) + (useAccountSuggestions().data?.length ?? 0) + (useLockedLinkPosts().data?.length ?? 0)
   );
+}
+
+/** Last explicit password failures, based on the existing listing cache. */
+function useLockedLinkPosts() {
+  const qc = useQueryClient();
+  useTauriEvent("locked-link-posts-changed", () => qc.invalidateQueries({ queryKey: ["lockedLinkPosts"] }));
+  return useQuery({ queryKey: ["lockedLinkPosts"], queryFn: api.lockedLinkPosts, staleTime: 60_000 });
 }
 
 /** Possible other accounts of the followed creators. */
@@ -50,8 +57,10 @@ export function SuggestionsView({ q }: { q: string }) {
   const [open, setOpen] = usePersistent<Record<string, boolean>>("suggestionGroups", { rules: true, linked: true, name: false });
   const rules = (useVersionSuggestions().data?.length ?? 0) + (useGifSuggestions().data?.length ?? 0);
   const accounts = useAccountSuggestions();
+  const passwordPosts = useLockedLinkPosts();
   const needle = q.trim().toLowerCase();
   const match = (s: AccountSuggestion) => !needle || s.name.toLowerCase().includes(needle) || s.other.name.toLowerCase().includes(needle);
+  const locked = (passwordPosts.data ?? []).filter((p) => !needle || `${p.title} ${p.creatorName} ${p.host} ${p.postId}`.toLowerCase().includes(needle));
   const linked = (accounts.data ?? []).filter((s) => s.kind === "linked" && match(s));
   const named = (accounts.data ?? []).filter((s) => s.kind === "name" && match(s));
   const group = (key: string, title: string, count: number, body: React.ReactNode) => (
@@ -73,6 +82,18 @@ export function SuggestionsView({ q }: { q: string }) {
   return (
     <div className="suggestions">
       {group("rules", "Filter rules", rules, <VersionSuggestionsView q={q} />)}
+      {group("locked", "Unresolved password-protected links", locked.length,
+        <div className="stack pad">
+          <p className="small muted">Previously checked posts with a confirmed password problem. Open a post to review or refresh its links; resolved links disappear automatically. Ordinary network failures are not included.</p>
+          {passwordPosts.isLoading ? <span className="muted">Loading…</span> : passwordPosts.isError ? <span className="muted">Could not load password issues.</span> : !locked.length ? <span className="muted">No unresolved password links{needle ? " match" : ""}.</span> : locked.map((p) =>
+            <div className="row gap wrap" key={`${p.site}:${p.service}:${p.creatorId}:${p.postId}:${p.host}:${p.reason}`}>
+              <Link to={appPostPath(p.site, p.service, p.creatorId, p.postId)}>{p.title || p.postId}</Link>
+              <span className="muted small">{p.creatorName} · {SITE_LABELS[p.site]}</span>
+              <span className="small">{p.host}: {p.reason}</span>
+            </div>
+          )}
+        </div>
+      )}
       {group(
         "linked",
         "Linked accounts",

@@ -322,6 +322,17 @@ CREATE TABLE IF NOT EXISTS external_links (
     fetched_at INTEGER NOT NULL
 );
 
+-- Post references for explicit password failures, never candidate passwords.
+-- The link's definitive result is in external_links, not duplicated here.
+CREATE TABLE IF NOT EXISTS locked_link_posts (
+    link       TEXT NOT NULL,
+    site       TEXT NOT NULL,
+    service    TEXT NOT NULL,
+    creator_id TEXT NOT NULL,
+    post_id    TEXT NOT NULL,
+    PRIMARY KEY (link, site, service, creator_id, post_id)
+) WITHOUT ROWID;
+
 -- Files the user downloaded in a Gofile link's own window (no Premium
 -- token): the post's files for that link, and where the window saved each
 -- until the download queue moves it into place.

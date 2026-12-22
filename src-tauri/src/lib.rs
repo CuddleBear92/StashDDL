@@ -63,6 +63,7 @@ mod ondisk;
 #[cfg(windows)]
 mod outbound_drag;
 mod passwords;
+mod locked_links;
 mod paths;
 mod safe_open;
 mod proxy;
@@ -523,6 +524,7 @@ pub fn run() {
             commands::version_playback_fallback,
             commands::version_candidates,
             commands::version_suggestions,
+            commands::locked_link_posts,
             commands::check_version_suggestions,
             commands::dismiss_version_suggestion,
             commands::undelete_file,

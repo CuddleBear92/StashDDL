@@ -45,7 +45,8 @@ interface PostLinkProgress {
   creatorId: string;
   postId: string;
   host: string;
-  phase: "checking" | "password" | "listing" | "found" | "locked" | "timeout" | "rate-limit" | "failed";
+  linkIndex: number;
+  phase: "checking" | "password" | "listing" | "found" | "verified" | "locked" | "timeout" | "rate-limit" | "failed";
   count: number;
 }
 
@@ -57,7 +58,8 @@ function LinkLookupStatus({ links }: { links: PostLinkProgress[] }) {
       case "password": return "Trying a password from the post…";
       case "listing": return link.count ? `Listing files… ${link.count.toLocaleString()} found so far` : "Link opened. Listing files…";
       case "found": return link.count ? `Listed ${link.count.toLocaleString()} file${link.count === 1 ? "" : "s"}` : "Link opened, but no files were listed";
-      case "locked": return "The post’s passwords didn’t open this link";
+      case "verified": return `Password verified · ${link.count.toLocaleString()} files listed`;
+      case "locked": return "Password required or none of the known passwords opened this link";
       case "timeout": return "Listing timed out. Try Refresh in a few minutes";
       case "rate-limit": return "The host asked The Argonaut to slow down";
       case "failed": return "Couldn’t open this link";
@@ -66,9 +68,9 @@ function LinkLookupStatus({ links }: { links: PostLinkProgress[] }) {
   return (
     <section className="card stack" aria-label="External link lookup" aria-live="polite">
       {links.map((link) => (
-        <div className="row gap wrap small" key={`${link.site}:${link.host}`}>
+        <div className="row gap wrap small" key={`${link.site}:${link.creatorId}:${link.linkIndex}`}>
           {["checking", "password", "listing"].includes(link.phase) && <span aria-hidden="true" className="spinner" />}
-          <b>{link.host}</b>
+          <b>{link.host} · Link {link.linkIndex + 1}</b>
           <span className="muted">{SITE_LABELS[link.site]}</span>
           <span>{description(link)}</span>
         </div>
@@ -364,7 +366,7 @@ export function PostPage() {
     if (ev.service !== service || ev.postId !== postId) return;
     const own = ev.site === site && ev.creatorId === creatorId;
     if (!own && !(merged && copies.data?.some(([s, id]) => s === ev.site && id === ev.creatorId))) return;
-    const key = `${ev.site}:${ev.host}`;
+    const key = `${ev.site}:${ev.creatorId}:${ev.linkIndex}`;
     setLinkLookups((old) => {
       const last = old[key];
       return last?.phase === ev.phase && last.count === ev.count ? old : { ...old, [key]: ev };
