@@ -150,6 +150,10 @@ impl GitHub {
     async fn send(&self, method: Method, path: &str, accept: &str, body: Option<Value>) -> Result<Response> {
         let write = method == Method::POST;
         let read_runs = method == Method::GET && path == RUNS_PATH;
+        // Reads and content-addressed Git objects can be repeated after a lost
+        // response. Ref/PR/dispatch writes must use the existing receipt recovery.
+        let retryable = method == Method::GET || (write && matches!(path, "git/blobs" | "git/trees"));
+        let operation = path.split('?').next().unwrap_or(path);
         let mut req = self.client.request(method, format!("{}/{path}", self.origin))
             .header(header::ACCEPT, accept)
             .header("X-GitHub-Api-Version", "2022-11-28");
@@ -162,10 +166,26 @@ impl GitHub {
         if let Some(body) = body {
             req = req.json(&body);
         }
-        if write {
-            tokio::time::sleep(self.delay).await;
+        for attempt in 0..=2 {
+            if write {
+                tokio::time::sleep(self.delay).await;
+            }
+            let response = req.try_clone().ok_or_else(|| err("Could not repeat GitHub cache request"))?.send().await;
+            let transient = match &response {
+                Ok(reply) => matches!(reply.status(),
+                    StatusCode::INTERNAL_SERVER_ERROR | StatusCode::BAD_GATEWAY
+                    | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT),
+                Err(error) => error.is_connect() || error.is_timeout() || error.is_request(),
+            };
+            if !retryable || !transient || attempt == 2 {
+                return response.map_err(|_| err(format!("GitHub cache request ({operation}) did not complete. Retry with this same proposal.")));
+            }
+            // Never retry access denied or rate-limit responses. A repeated
+            // object write returns the same Git object without creating a PR.
+            log::info!("Transient GitHub cache request failure ({operation}); retrying ({}/2).", attempt + 1);
+            tokio::time::sleep(self.delay.saturating_mul(3 << (attempt * 2))).await;
         }
-        req.send().await.map_err(|_| err("GitHub cache request did not complete. Retry with this same proposal."))
+        unreachable!()
     }
 
     async fn bytes(&self, response: Response) -> Result<Vec<u8>> {
@@ -174,7 +194,8 @@ impl GitHub {
             return Err(err("GitHub denied or rate-limited cache upload. Check access and wait before retrying."));
         }
         if !status.is_success() {
-            return Err(err(format!("GitHub cache request failed (HTTP {}). Retry with this same proposal.", status.as_u16())));
+            let operation = response.url().path().strip_prefix("/repos/The-Nautilus-Society/Argonaut-Cache/").unwrap_or(response.url().path());
+            return Err(err(format!("GitHub cache request failed ({operation}, HTTP {}). Retry with this same proposal.", status.as_u16())));
         }
         let mut response = response;
         let mut result = Vec::new();
@@ -347,11 +368,11 @@ async fn submit_with(git: &GitHub, dir: &Path, raw: Vec<u8>, p: &Proposal, job: 
         let mut entries = vec![json!({"path": format!("submissions/{}/proposal.json", p.site),
             "mode":"100644", "type":"blob", "sha":proposal_sha})];
         for (index, name) in p.archives.iter().enumerate() {
+            let bytes = archive(dir, p, name).await?;
             if let Some(job) = job {
-                job.detail(format!("Uploading archive {} of {}", index + 1, p.archives.len()));
+                job.detail(format!("Uploading archive {} of {} ({:.1} MiB)", index + 1, p.archives.len(), bytes.len() as f64 / 1_048_576.0));
                 job.progress(index as u64, p.archives.len() as u64);
             }
-            let bytes = archive(dir, p, name).await?;
             entries.push(json!({"path": format!("submissions/{}/{name}", p.site),
                 "mode":"100644", "type":"blob", "sha":git.blob(bytes).await?}));
         }
@@ -700,6 +721,54 @@ mod tests {
             Scenario::Stale => assert!(result.unwrap_err().to_string().contains("published cache changed")),
             Scenario::Race => assert!(result.unwrap_err().to_string().contains("main changed")),
             Scenario::Redirect => assert!(result.unwrap_err().to_string().contains("HTTP 302")),
+        }
+    }
+
+    #[tokio::test]
+    async fn retries_only_safe_github_requests_and_never_repeats_pr_creation() {
+        for (method, path, statuses) in [
+            (Method::POST, "git/blobs", vec![502, 503, 200]),
+            (Method::GET, "git/ref/heads/main", vec![500, 200]),
+            (Method::POST, "pulls", vec![502]),
+            (Method::POST, "git/refs", vec![502]),
+            (Method::POST, "git/blobs", vec![401]),
+            (Method::POST, "git/blobs", vec![429]),
+            (Method::POST, "git/blobs", vec![502, 502, 502]),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let git = GitHub::new(&origin, "dummy-mock", Duration::ZERO,
+                reqwest::Client::builder().no_proxy()).unwrap();
+            let expected_method = method.clone();
+            let expected = *statuses.last().unwrap();
+            let server = tokio::spawn(async move {
+                let mut original = None;
+                for status in statuses {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut headers = Vec::new();
+                    while !headers.ends_with(b"\r\n\r\n") {
+                        headers.push(socket.read_u8().await.unwrap());
+                    }
+                    let headers = String::from_utf8(headers).unwrap().to_ascii_lowercase();
+                    assert!(headers.starts_with(&format!("{} /{path} ", expected_method.as_str().to_ascii_lowercase())));
+                    let len = headers.lines().find_map(|line| line.strip_prefix("content-length:")
+                        .map(|n| n.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                    let mut body = vec![0; len];
+                    socket.read_exact(&mut body).await.unwrap();
+                    if let Some(previous) = &original {
+                        assert_eq!(previous, &body, "A retry must send the identical object");
+                    } else { original = Some(body); }
+                    let reply = format!("HTTP/1.1 {status} Test\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                }
+                assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err(),
+                    "Unexpected additional request");
+            });
+            let body = (method == Method::POST).then(|| json!({"content":"dummy"}));
+            let result = tokio::time::timeout(Duration::from_secs(5),
+                git.send(method, path, "application/json", body)).await.unwrap().unwrap();
+            assert_eq!(result.status().as_u16(), expected);
+            server.await.unwrap();
         }
     }
 
