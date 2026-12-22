@@ -270,9 +270,9 @@ fn contribution_files<'a>(manifest: &'a Manifest, site: &str) -> Result<HashMap<
     // decompressed content, IDs and exact superset coverage.
     let mut packs = manifest.packs.iter().filter(|p| p.booru.as_deref() == Some(site));
     let Some(pack) = packs.next() else { return Ok(HashMap::new()) };
-    if packs.next().is_some() || pack.posts == 0 || pack.posts > 6_000_000
+    if packs.next().is_some() || pack.posts == 0
         || pack.files.is_empty() || pack.files.len() > 120 {
-        return Err(Error::other("The site pack is outside the contribution limits."));
+        return Err(Error::other("The site pack must have between 1 and 120 contribution archives."));
     }
     let mut files = HashMap::new();
     for f in &pack.files {
@@ -280,10 +280,14 @@ fn contribution_files<'a>(manifest: &'a Manifest, site: &str) -> Result<HashMap<
             || !f.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             || f.file != format!("v2-{site}-{}.7z", f.sha256)
             || f.bytes == 0 || f.bytes > MAX_SHARD_BYTES
+            || f.posts == 0 || f.posts > SHARD_ID_SPAN as usize
             || files.insert(f.file.as_str(), f).is_some()
         {
             return Err(Error::other("The site pack contains an invalid or duplicate contribution archive."));
         }
+    }
+    if pack.files.iter().map(|f| f.posts).sum::<usize>() != pack.posts {
+        return Err(Error::other("The site pack post total does not match its archives."));
     }
     Ok(files)
 }
@@ -1924,6 +1928,21 @@ mod tests {
         assert!(!root.exists());
         assert!(other_draft.path().is_dir());
         assert_eq!(std::fs::read(&manual_export).unwrap(), b"keep this");
+    }
+
+    #[test]
+    fn contribution_allows_large_sites_but_bounds_each_archive() {
+        let mut manifest = proposal_manifest(&['0','1','2','3','4','5','6','7','8','9','a','b','c']);
+        let pack = manifest.packs.iter_mut().find(|p| p.booru.as_deref() == Some("danbooru")).unwrap();
+        for file in &mut pack.files {
+            file.posts = SHARD_ID_SPAN as usize;
+        }
+        pack.posts = pack.files.len() * SHARD_ID_SPAN as usize;
+        assert_eq!(contribution_files(&manifest, "danbooru").unwrap().len(), 13);
+        let pack = manifest.packs.iter_mut().find(|p| p.booru.as_deref() == Some("danbooru")).unwrap();
+        pack.files[0].posts += 1;
+        pack.posts += 1;
+        assert!(contribution_files(&manifest, "danbooru").is_err());
     }
 
     #[test]
