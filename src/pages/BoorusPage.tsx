@@ -113,7 +113,7 @@ export function BoorusPage() {
         )}
       </div>
       </RevealHeader>
-      {only === "sankaku" && /^id_range:\d+\.\.\d+$/.test(terms) && <p className="small muted">
+      {only === "sankaku" && /^id_range:\d+(?:\.\.\d+)?$/.test(terms) && <p className="small muted">
         Resolving a legacy numeric range to current post IDs at Sankaku's regular request pace. A page can take several minutes; unresolved IDs are not shown or counted as scanned.
       </p>}
       {!q.trim() && (

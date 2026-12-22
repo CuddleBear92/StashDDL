@@ -156,8 +156,8 @@ pub(crate) async fn browse_day(
 pub(crate) async fn browse_legacy(
     http: &crate::http::Http, b: Booru, acct: &BooruAccount, range: &str, cursor: Option<&str>,
 ) -> Result<(Vec<BooruPost>, Option<String>)> {
-    let (low, expected) = range.split_once("..")
-        .and_then(|(lo, hi)| Some((lo.parse::<i64>().ok()?, hi.parse::<i64>().ok()?)))
+    let (low, high) = range.split_once("..").unwrap_or((range, range));
+    let (low, expected) = low.parse::<i64>().ok().zip(high.parse::<i64>().ok())
         .filter(|(lo, hi)| *lo > 0 && *hi >= *lo && *hi < i64::MAX && hi - lo < WIDTH)
         .ok_or_else(|| Error::other("Choose up to 500 numeric IDs in a legacy range."))?;
     let (page, floor) = if let Some(cursor) = cursor {
@@ -167,7 +167,8 @@ pub(crate) async fn browse_legacy(
             .ok_or_else(|| Error::other("Invalid legacy browse cursor."))?;
         (page, Some(floor))
     } else { (1, None) };
-    let value = boorus::complex_scan_page(http, b, acct, &format!("id_range:{low}..{expected}"), page, None, true).await?;
+    let tag = if low == expected { format!("id_range:{low}") } else { format!("id_range:{low}..{expected}") };
+    let value = boorus::complex_scan_page(http, b, acct, &tag, page, None, true).await?;
     let listed = legacy_page(&value, low, expected, floor)?;
     let next = listed.last().filter(|p| p.id > low && page < MAX_PAGES)
         .map(|p| format!("{}:{}", page + 1, p.id));

@@ -2801,6 +2801,7 @@ pub async fn search_posts(
     if b.family() == Family::Sankaku {
         if b.key() == "sankaku" {
             if let Some(range) = search.trim().strip_prefix("id_range:").filter(|r|
+                (!r.is_empty() && r.bytes().all(|c| c.is_ascii_digit())) ||
                 r.split_once("..").is_some_and(|(lo,hi)| !lo.is_empty() && !hi.is_empty()
                     && lo.bytes().all(|c| c.is_ascii_digit()) && hi.bytes().all(|c| c.is_ascii_digit())))
             {
