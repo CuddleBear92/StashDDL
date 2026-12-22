@@ -216,6 +216,7 @@ export interface ContributionQueueStatus {
   error: string | null;
   results: Record<string, { checkedAt: number; posts: number; message: string; url: string | null }>;
   pending: { site: string; startedAt: number; url: string | null } | null;
+  awaiting: Record<string, { site: string; startedAt: number; url: string | null }>;
 }
 
 export interface BooruShareProgress {

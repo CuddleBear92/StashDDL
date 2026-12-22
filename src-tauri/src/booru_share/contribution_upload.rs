@@ -89,6 +89,7 @@ async fn preflight(dir: &Path, expected_proposal: &[u8]) -> Result<(Vec<u8>, Pro
         || !p.site.as_bytes()[0].is_ascii_alphanumeric()
         || dir.file_name().and_then(|n| n.to_str()) != Some(p.site.as_str())
         || !hex_id(&p.base_manifest_sha256, 64)
+        || p.base_site_sha256.as_ref().is_some_and(|d| !hex_id(d, 64))
         || p.archives.is_empty() || p.archives.len() > MAX_FILES || p.replace.len() > MAX_FILES
     {
         return Err(err("Invalid contribution site, base manifest or archive count"));
@@ -212,7 +213,7 @@ impl GitHub {
         let path = format!("contents/booru-cache/manifest-v2.json?ref={revision}");
         let response = self.send(Method::GET, &path, "application/vnd.github.raw+json", None).await?;
         let raw = self.bytes(response).await?;
-        if hash(&raw) != p.base_manifest_sha256 {
+        if p.base_site_sha256.is_none() && hash(&raw) != p.base_manifest_sha256 {
             return Err(err(STALE_BASE));
         }
         let manifest: Value = serde_json::from_slice(&raw).map_err(|_| err("Published cache manifest was invalid"))?;
@@ -223,6 +224,14 @@ impl GitHub {
             .find(|x| x["booru"].as_str() == Some(p.site.as_str())))
             .and_then(|x| x["files"].as_array()).ok_or_else(|| err("This site is not published for the direct-upload pilot"))?;
         let names: HashSet<_> = pack.iter().filter_map(|x| x["file"].as_str()).collect();
+        let compatible = match &p.base_site_sha256 {
+            Some(expected) => names.len() == pack.len()
+                && super::archive_set_digest(names.iter().copied()) == *expected,
+            None => hash(&raw) == p.base_manifest_sha256,
+        };
+        if !compatible {
+            return Err(err(STALE_BASE));
+        }
         if p.replace.iter().any(|n| !names.contains(n.as_str()))
             || p.archives.iter().any(|n| names.contains(n.as_str()))
             || names.len() - p.replace.len() + p.archives.len() > MAX_FILES
@@ -230,6 +239,18 @@ impl GitHub {
             return Err(err("Proposal does not match the published archive list"));
         }
         Ok(())
+    }
+
+    async fn notify_dispatcher(&self, url: &str) {
+        // A valid draft is already durable. Failure to signal the optional
+        // event must not lose its receipt; scheduled dispatch is the fallback.
+        let number = url.rsplit('/').next().and_then(|value| value.parse::<u64>().ok());
+        let result = tokio::time::timeout(Duration::from_secs(15),
+            self.send(Method::POST, "dispatches", "application/vnd.github+json",
+                Some(json!({"event_type":"cache-contribution-ready","client_payload":{"pull_request":number}})))).await;
+        if !result.is_ok_and(|reply| reply.is_ok_and(|reply| reply.status() == StatusCode::NO_CONTENT)) {
+            log::info!("Cache draft was created; scheduled dispatcher will pick it up.");
+        }
     }
 
     async fn prior_pr(&self, branch: &str, sha: &str) -> Result<Option<String>> {
@@ -339,8 +360,12 @@ async fn submit_with(git: &GitHub, dir: &Path, raw: Vec<u8>, p: &Proposal, job: 
         let identity = json!({"name":"Argonaut Cache Contributor","email":"argonaut-cache@users.noreply.github.com"});
         let sha = id(&git.post("git/commits", json!({"message":commit_message,"tree":tree,"parents":[main],
             "author":identity,"committer":identity})).await?, "sha")?;
-        if git.tip().await? != main {
-            return Err(err(STALE_TIP));
+        let latest = git.tip().await?;
+        if latest != main {
+            if p.base_site_sha256.is_none() {
+                return Err(err(STALE_TIP));
+            }
+            git.publication(&latest, p).await?;
         }
         let reference = git.post("git/refs", json!({"ref":format!("refs/heads/{branch}"),"sha":sha})).await?;
         if id(&reference["object"], "sha")? != sha {
@@ -351,6 +376,7 @@ async fn submit_with(git: &GitHub, dir: &Path, raw: Vec<u8>, p: &Proposal, job: 
 
     // A previous attempt can have created the PR even if its response was lost.
     if let Some(url) = git.prior_pr(&branch, &sha).await? {
+        git.notify_dispatcher(&url).await;
         return Ok(url);
     }
     let latest = git.tip().await?;
@@ -360,7 +386,54 @@ async fn submit_with(git: &GitHub, dir: &Path, raw: Vec<u8>, p: &Proposal, job: 
     let pr = git.post("pulls", json!({"title": format!("Cache contribution: {}", p.site),
         "body": "One-site Argonaut metadata contribution. This public draft stages the proposal only. The trusted repository workflow validates the exact proposal commit and may publish verified data after the checks pass. Do not merge the raw proposal branch.",
         "base":"main","head":branch,"draft":true,"maintainer_can_modify":false})).await?;
-    pr_url(&pr, &branch, &sha)
+    let url = pr_url(&pr, &branch, &sha)?;
+    git.notify_dispatcher(&url).await;
+    Ok(url)
+}
+
+pub(super) async fn inspect_draft(
+    token: &str, site: &str, digest: Option<&str>, url: Option<&str>, builder: reqwest::ClientBuilder,
+) -> Result<Option<(bool, String)>> {
+    let git = GitHub::new(API, token, Duration::from_secs(1), builder)?;
+    let rows = if let Some(url) = url {
+        let number = url.strip_prefix(WEB).and_then(|value| value.parse::<u64>().ok())
+            .filter(|n| *n != 0).ok_or_else(|| err("Invalid cache draft receipt"))?;
+        vec![git.get(&format!("pulls/{number}")).await?]
+    } else if let Some(digest) = digest.filter(|value| hex_id(value, 64)) {
+        let branch = format!("cache-proposal/{site}/{digest}");
+        let value = git.get(&format!("pulls?state=all&base=main&head={OWNER}%3A{branch}&per_page=10")).await?;
+        value.as_array().ok_or_else(|| err("Invalid cache draft list"))?.clone()
+    } else {
+        return Err(err("Previous cache submission has no recoverable draft reference"));
+    };
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let pr = &rows[0];
+    let number = pr["number"].as_u64().filter(|n| *n != 0)
+        .ok_or_else(|| err("Invalid cache draft receipt"))?;
+    let found_url = format!("{WEB}{number}");
+    if rows.len() != 1 || pr["html_url"].as_str() != Some(found_url.as_str())
+        || pr["base"]["ref"] != "main" || pr["base"]["repo"]["full_name"] != REPO
+        || !pr["head"]["ref"].as_str().is_some_and(|r| {
+            r.starts_with(&format!("cache-proposal/{site}/"))
+                && digest.is_none_or(|d| r == format!("cache-proposal/{site}/{d}"))
+        })
+    {
+        return Err(err("Could not verify cache draft identity"));
+    }
+    match pr["state"].as_str() {
+        Some("closed") => Ok(Some((false, found_url))),
+        Some("open") => {
+            // Recover the notification if the initial PR response was lost.
+            // Existing confirmed drafts already have scheduled dispatch.
+            if url.is_none() {
+                git.notify_dispatcher(&found_url).await;
+            }
+            Ok(Some((true, found_url)))
+        }
+        _ => Err(err("Unknown cache draft state")),
+    }
 }
 
 pub(super) struct SubmittedContribution {
@@ -440,8 +513,8 @@ mod tests {
             let n = match scenario {
                 Scenario::Stale | Scenario::Redirect => 2,
                 Scenario::Race => 10,
-                Scenario::Draft => 14,
-                Scenario::Retry => 7,
+                Scenario::Draft => 15,
+                Scenario::Retry => 8,
             };
             for index in 0..n {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -561,6 +634,11 @@ mod tests {
                             json!([])
                         };
                         response.to_string().into_bytes()
+                    }
+                    ("POST", "dispatches") => {
+                        assert_eq!(body(), json!({"event_type":"cache-contribution-ready","client_payload":{"pull_request":42}}));
+                        state = "204 No Content";
+                        vec![]
                     }
                     _ => panic!("Unexpected request {method} {path} at step {index}"),
                 };

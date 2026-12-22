@@ -537,7 +537,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
               {configure.isPending ? "Starting…" : "Sync and share selected"}
             </button>
             {queued && (sharing || queued.automatic) && <button type="button" className="btn small"
-              disabled={pauseQueue.isPending || stopQueue.isPending || (queued.paused && !!queued.pending && !!queued.error)}
+              disabled={pauseQueue.isPending || stopQueue.isPending}
               onClick={() => pauseQueue.mutate(!queued.paused)}>
               {queued.paused ? "Resume sharing" : "Pause sharing"}
             </button>}
@@ -551,10 +551,16 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
           {queue.isError && <p className="small err" role="alert">{String(queue.error)}</p>}
           {queued && <div className="booru-share-summary" role="status">
             <p>{queued.paused ? "Paused · " : ""}{queued.phase || "Not started"}{queued.remaining.length > 0 && ` · ${queued.remaining.length} site(s) remaining`}</p>
-            {queued.error && <p className="muted">{queued.error}</p>}
-            {queued.pending && <p>{published.get(queued.pending.site)?.label ?? label(queued.pending.site)}: waiting for publication.{" "}
-              {queued.pending.url && <button type="button" className="btn small" onClick={() => void openUrl(queued.pending!.url!).catch(() => notify("Could not open the draft pull request.", "err"))}>Open draft PR</button>}
+            {!sharing && Object.keys(queued.awaiting ?? {}).length > 0 && <p className="muted">
+              {Object.values(queued.awaiting).every((receipt) => !!receipt.url)
+                ? "Uploads finished. GitHub processes the drafts independently, so you can close Argonaut now."
+                : "No uploads are active. Confirmed drafts will process independently; unconfirmed uploads will be checked when Argonaut is running."}
             </p>}
+            {queued.error && <p className="muted">{queued.error}</p>}
+            {queued.pending && <p>{published.get(queued.pending.site)?.label ?? label(queued.pending.site)}: uploading draft.</p>}
+            {Object.values(queued.awaiting ?? {}).map((receipt) => <p key={receipt.site}>{published.get(receipt.site)?.label ?? label(receipt.site)}: {receipt.url ? "Uploaded; awaiting publication" : "Upload unconfirmed; checking publication"}.{" "}
+              {receipt.url && <button type="button" className="btn small" onClick={() => void openUrl(receipt.url!).catch(() => notify("Could not open the draft pull request.", "err"))}>Open draft PR</button>}
+            </p>)}
             {!!queued.remaining.length && <ul>{queued.remaining.map((site, index) => <li key={site}>{published.get(site)?.label ?? label(site)}: {index === 0 ? queued.phase : "Queued"}</li>)}</ul>}
             {!!Object.keys(queued.results).length && <ul>{Object.entries(queued.results).map(([site, result]) => <li key={site}>
               <strong>{published.get(site)?.label ?? label(site)}:</strong> {result.message} · {result.posts.toLocaleString()} posts · {formatRelative(result.checkedAt)}

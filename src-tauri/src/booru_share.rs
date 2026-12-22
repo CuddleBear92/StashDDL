@@ -249,6 +249,8 @@ async fn fetch_published_manifest<'a>(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Proposal {
     base_manifest_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_site_sha256: Option<String>,
     site: String,
     replace: Vec<String>,
     archives: Vec<String>,
@@ -284,6 +286,20 @@ fn contribution_files<'a>(manifest: &'a Manifest, site: &str) -> Result<HashMap<
         }
     }
     Ok(files)
+}
+
+// Archive names contain the validated SHA-256 of immutable archive bytes.
+// Other sites and derived manifest statistics cannot change this baseline.
+fn archive_set_digest<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut sorted: Vec<_> = names.collect();
+    sorted.sort_unstable();
+    hex::encode(Sha256::digest(sorted.join("\n").as_bytes()))
+}
+
+fn site_digest(manifest: &Manifest, site: &str) -> Result<String> {
+    let files = contribution_files(manifest, site)?;
+    Ok(archive_set_digest(files.keys().copied()))
 }
 
 fn proposal_for(base: &Manifest, next: &Manifest, site: &str, digest: String) -> Result<Option<Proposal>> {
@@ -322,7 +338,7 @@ fn proposal_for(base: &Manifest, next: &Manifest, site: &str, digest: String) ->
     }
     archives.sort_unstable();
     replace.sort_unstable();
-    Ok(Some(Proposal { base_manifest_sha256: digest, site: site.into(), replace, archives }))
+    Ok(Some(Proposal { base_manifest_sha256: digest, base_site_sha256: Some(archive_set_digest(before.keys().copied())), site: site.into(), replace, archives }))
 }
 
 async fn contribution_base(http: &crate::http::Http) -> Result<(PublishedManifest<'static>, String)> {
@@ -1344,7 +1360,7 @@ impl Core {
             }
         }
         let core = self.clone();
-        let expected = digest.clone();
+        let expected = site_digest(&base.manifest, &site)?;
         let site_for_confirmation = site.clone();
         let staged = tauri::async_runtime::spawn_blocking(move || {
             let _work = core.update_gate.begin_work().ok_or_else(|| Error::other("an update is waiting"))?;
@@ -1377,8 +1393,8 @@ impl Core {
             let ticket = PreparedTicket { id, dir: std::fs::canonicalize(folder)?, proposal: raw, draft };
             Ok::<_, Error>((Some((proposal, ticket)), posts))
         }).await.map_err(|e| Error::other(e.to_string()))??;
-        let (published, current) = contribution_base(&self.http).await?;
-        if current != expected {
+        let (published, _) = contribution_base(&self.http).await?;
+        if site_digest(&published.manifest, &site_for_confirmation)? != expected {
             return Err(Error::other("The published cache changed during export. Try again to sync and prepare from the latest version."));
         }
         let (staged, posts) = staged;
@@ -1920,9 +1936,17 @@ mod tests {
         assert_eq!(actual, serde_json::json!({
             "site": "danbooru",
             "baseManifestSha256": digest,
+            "baseSiteSha256": "eda485ea46be55f12bc6d2947bf8c0ca49913e2894dd029c9ae67789fe9f9f02",
             "replace": [format!("v2-danbooru-{}.7z", "a".repeat(64))],
             "archives": [format!("v2-danbooru-{}.7z", "c".repeat(64))],
         }));
+        // A derived-statistics refresh or another site changes the global
+        // manifest but does not invalidate this exact site's archive set.
+        let mut unrelated = base.clone();
+        unrelated.exported += 1;
+        unrelated.packs[0].files.reverse();
+        assert_eq!(site_digest(&base, "danbooru").unwrap(), site_digest(&unrelated, "danbooru").unwrap());
+        assert_ne!(site_digest(&base, "danbooru").unwrap(), site_digest(&next, "danbooru").unwrap());
         assert!(proposal_for(&base, &base, "danbooru", String::new()).unwrap().is_none());
         assert!(proposal_for(&base, &proposal_manifest(&['b']), "danbooru", String::new()).is_err());
         assert!(proposal_for(&base, &proposal_manifest(&['b', 'b']), "danbooru", String::new()).is_err());

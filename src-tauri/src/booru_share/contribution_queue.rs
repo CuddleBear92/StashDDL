@@ -10,6 +10,7 @@ const CHECK_INTERVAL: i64 = 60 * 60;
 const WEEK: i64 = 7 * 24 * 60 * 60;
 const GROWTH: u64 = 500_000;
 const PUBLICATION_TIMEOUT: i64 = 12 * 60 * 60;
+const PR_CHECK_INTERVAL: i64 = 15 * 60;
 
 static RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -34,6 +35,10 @@ struct Pending {
     replace: Vec<String>,
     posts: u64,
     url: Option<String>,
+    #[serde(default)]
+    digest: Option<String>,
+    #[serde(default)]
+    last_checked_at: i64,
 }
 
 impl Pending {
@@ -65,7 +70,8 @@ struct Queue {
     automatic: bool,
     remaining: VecDeque<String>,
     results: BTreeMap<String, SiteResult>,
-    pending: Option<Pending>,
+    pending: Option<Pending>, // legacy/in-flight receipt, moved to awaiting on next tick
+    awaiting: BTreeMap<String, Pending>,
     phase: String,
     error: Option<String>,
     last_schedule_check: i64,
@@ -145,8 +151,8 @@ pub(crate) fn configure_contribution_queue(
         .filter(|site| seen.insert(site.clone()))
         .collect();
     state.automatic = automatic;
-    state.remaining = state.sites.iter().cloned().collect();
-    state.phase = "Queued".into();
+    state.remaining = state.sites.iter().filter(|site| !state.awaiting.contains_key(*site)).cloned().collect();
+    state.update_phase();
     state.error = None;
     state.last_schedule_check = now();
     save(core, &state)?;
@@ -156,12 +162,6 @@ pub(crate) fn configure_contribution_queue(
 pub(crate) fn set_contribution_queue_paused(core: &Core, value: bool) -> Result<()> {
     // Pausing during preparation lets that local step finish but prevents the
     // next upload. An already-started request cannot be undone here.
-    if !value {
-        let state = load(core)?;
-        if state.pending.is_some() && state.error.is_some() {
-            return Err(Error::other("Publication is still unconfirmed. Check the draft, or stop the queue before starting a new one."));
-        }
-    }
     pause(core, value)
 }
 
@@ -176,18 +176,7 @@ pub(crate) fn stop_contribution_queue(core: &Core) -> Result<()> {
     // This only cancels local work. A created pull request is never deleted
     // or rejected automatically, even if the user's client was interrupted.
     state.remaining.clear();
-    if let Some(pending) = state.pending.take() {
-        state.results.insert(
-            pending.site,
-            SiteResult {
-                checked_at: now(),
-                posts: pending.posts,
-                message: "Stopped waiting; draft left untouched".into(),
-                failed: true,
-                url: pending.url,
-            },
-        );
-    }
+    state.recover_pending();
     state.automatic = false;
     state.error = None;
     state.phase = "Stopped".into();
@@ -217,6 +206,35 @@ fn due(last: Option<&SiteResult>, posts: u64, at: i64) -> bool {
     })
 }
 
+impl Queue {
+    fn recover_pending(&mut self) {
+        if let Some(receipt) = self.pending.take() {
+            self.record_submission(receipt);
+        }
+    }
+
+    fn record_submission(&mut self, receipt: Pending) {
+        self.remaining.retain(|site| site != &receipt.site);
+        self.results.remove(&receipt.site);
+        self.awaiting.insert(receipt.site.clone(), receipt);
+        self.error = None;
+        self.update_phase();
+        WAKE.notify_one();
+    }
+
+    fn update_phase(&mut self) {
+        self.phase = if !self.remaining.is_empty() {
+            "Queued"
+        } else if !self.awaiting.is_empty() {
+            "Uploads finished; awaiting publication"
+        } else if self.sites.iter().any(|site| self.results.get(site).is_some_and(|r| r.failed)) {
+            "Finished with issues"
+        } else {
+            "Up to date"
+        }.into();
+    }
+}
+
 fn finish(state: &mut Queue, site: String, posts: u64, message: &str, url: Option<String>) {
     state.remaining.retain(|key| key != &site);
     state.results.insert(
@@ -229,19 +247,7 @@ fn finish(state: &mut Queue, site: String, posts: u64, message: &str, url: Optio
             url,
         },
     );
-    state.phase = if state.remaining.is_empty() {
-        if state
-            .sites
-            .iter()
-            .any(|key| state.results.get(key).is_some_and(|r| r.failed))
-        {
-            "Finished with issues".into()
-        } else {
-            "Up to date".into()
-        }
-    } else {
-        "Queued".into()
-    };
+    state.update_phase();
     state.error = None;
     WAKE.notify_one();
 }
@@ -268,34 +274,62 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
     if !available(core) {
         return Ok(());
     }
-    if let Some(pending) = state.pending.clone() {
-        let (published, _) = match contribution_base(&core.http).await {
-            Ok(value) => value,
-            Err(e) => {
-                if !paused(core)? {
-                    state.phase = "Waiting to reconnect and verify publication".into();
-                    save(core, &state)?;
+    // An interrupted network submission may already exist remotely. Keep its
+    // receipt, avoid resubmitting that site, and continue independent uploads.
+    if state.pending.is_some() {
+        state.recover_pending();
+        save(core, &state)?;
+    }
+    if !state.awaiting.is_empty() {
+        if let Ok((published, _)) = contribution_base(&core.http).await {
+            for (site, pending) in state.awaiting.clone() {
+                if pending.published(&published.manifest) {
+                    if let Err(e) = dirty::confirm(&core.db, &site, &published.manifest) {
+                        log::warn!("Could not record cache publication for {site}: {e}");
+                        continue;
+                    }
+                    state.awaiting.remove(&site);
+                    finish(&mut state, site, pending.posts, "Published and verified", pending.url);
+                } else if now().saturating_sub(pending.started_at.max(pending.last_checked_at)) >= PR_CHECK_INTERVAL {
+                    state.awaiting.get_mut(&site).unwrap().last_checked_at = now();
+                    let mut result = SiteResult {
+                        checked_at: now(), posts: pending.posts,
+                        message: "Publication unconfirmed; checking the draft".into(),
+                        failed: true, url: pending.url.clone(),
+                    };
+                    // Only retry this site once GitHub positively confirms
+                    // that the previous proposal is closed or never opened.
+                    // A credential or connectivity failure here must not
+                    // prevent the rest of the site's queue from progressing.
+                    let mut still_open = true;
+                    if let (Ok(Some(token)), Ok(mut lease), Ok(builder)) =
+                        (contribution_token(&core.db), core.http.network.enter(), core.http.builder())
+                    {
+                        if let Ok(Ok(found)) = lease.run(contribution_upload::inspect_draft(
+                            &token, &site, pending.digest.as_deref(), pending.url.as_deref(), builder,
+                        )).await {
+                            match found {
+                                Some((true, url)) => {
+                                    result.url = Some(url.clone());
+                                    state.awaiting.get_mut(&site).unwrap().url = Some(url);
+                                }
+                                other => {
+                                    result.url = other.map(|(_, url)| url);
+                                    result.message = "Draft not published; eligible to retry".into();
+                                    state.awaiting.remove(&site);
+                                    still_open = false;
+                                }
+                            }
+                        }
+                    }
+                    if !still_open || now().saturating_sub(pending.started_at) >= PUBLICATION_TIMEOUT {
+                        state.results.insert(site, result);
+                    }
+                    state.update_phase();
                 }
-                return Err(e);
             }
-        };
-        if pending.published(&published.manifest) {
-            // Only an exact whole-pack match may advance the dirty baseline.
-            dirty::confirm(&core.db, &pending.site, &published.manifest)?;
-            state.pending = None;
-            finish(
-                &mut state,
-                pending.site,
-                pending.posts,
-                "Published and verified",
-                pending.url,
-            );
             save(core, &state)?;
-        } else if now().saturating_sub(pending.started_at) >= PUBLICATION_TIMEOUT && !paused(core)?
-        {
-            halt(core, &mut state, "Publication could not be confirmed. Check the draft before resuming or stopping the queue.".into())?;
         }
-        return Ok(());
     }
     if paused(core)? {
         return Ok(());
@@ -309,6 +343,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         let at = now();
         let snapshot = crate::booru_cache_stats::read(core)?.filter(|s| s.live);
         for site in &state.sites {
+            if state.awaiting.contains_key(site) { continue; }
             let last = state.results.get(site);
             if due(last, 0, at)
                 || (snapshot
@@ -394,7 +429,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
     }
     // If the feed advanced while the local preparation completed, discard
     // the temporary ticket without ever opening a stale draft.
-    let (_, latest) = match contribution_base(&core.http).await {
+    let (latest_manifest, latest) = match contribution_base(&core.http).await {
         Ok(value) => value,
         Err(e) => {
             release_ticket(&id);
@@ -409,7 +444,11 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         .map(|e| e.proposal.clone())
         .ok_or_else(|| Error::other("Prepared contribution is missing"))?;
     let proposal: Proposal = serde_json::from_slice(&raw)?;
-    if proposal.base_manifest_sha256 != latest || paused(core)? || !available(core) {
+    let current = match &proposal.base_site_sha256 {
+        Some(expected) => site_digest(&latest_manifest.manifest, &site)? == *expected,
+        None => proposal.base_manifest_sha256 == latest,
+    };
+    if !current || paused(core)? || !available(core) {
         release_ticket(&id);
         state.phase = "Waiting to retry preparation".into();
         return save(core, &state);
@@ -432,13 +471,19 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         replace: proposal.replace,
         posts,
         url: None,
+        digest: Some({
+            use sha2::{Digest, Sha256};
+            hex::encode(Sha256::digest(&raw))
+        }),
+        last_checked_at: 0,
     });
     state.phase = "Submitting draft".into();
     save(core, &state)?;
     match core.submit_prepared_booru_contribution(id.clone()).await {
         Ok(url) => {
-            state.pending.as_mut().unwrap().url = Some(url);
-            state.phase = "Waiting for verified publication".into();
+            let mut receipt = state.pending.take().unwrap();
+            receipt.url = Some(url);
+            state.record_submission(receipt);
             save(core, &state)
         }
         Err(e) => {
@@ -455,7 +500,9 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
             }
             // Even a failed response can follow a successful remote write.
             // Keep the expected archives and check the feed; never double-submit.
-            halt(core, &mut state, format!("Submission could not be confirmed: {e}. Checking published archives before any retry."))
+            log::info!("Cache submission could not be confirmed: {e}");
+            state.recover_pending();
+            save(core, &state)
         }
     }
 }
@@ -469,7 +516,7 @@ pub(super) fn spawn(core: Arc<Core>) {
             // Poll the public manifest only while awaiting publication; empty
             // automatic queues evaluate the hourly schedule without exporting.
             let wait = if !paused(&core).unwrap_or(true)
-                && load(&core).is_ok_and(|s| s.pending.is_some() || !s.remaining.is_empty())
+                && load(&core).is_ok_and(|s| s.pending.is_some() || !s.awaiting.is_empty() || !s.remaining.is_empty())
             {
                 60
             } else {
@@ -501,6 +548,8 @@ mod tests {
             replace: vec!["old.7z".into()],
             posts: 2,
             url: None,
+            digest: None,
+            last_checked_at: 0,
         };
         let file = |name: &str, hash: &str| PackFile {
             file: name.into(),
@@ -534,14 +583,30 @@ mod tests {
 
         let mut state = Queue::default();
         state.sites = vec!["danbooru".into(), "safebooru".into()];
-        state.remaining = state.sites.iter().cloned().collect();
+        state.remaining = state.sites.iter().filter(|site| !state.awaiting.contains_key(*site)).cloned().collect();
         state.automatic = true;
         state.pending = Some(roundtrip.clone());
         let mut restored: Queue =
             serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         assert_eq!(restored.remaining.front().unwrap(), "danbooru");
         assert!(restored.pending.as_ref().unwrap().published(&manifest));
-        restored.pending.take();
+        restored.recover_pending();
+        assert_eq!(restored.remaining.front().unwrap(), "safebooru");
+        assert!(restored.awaiting["danbooru"].published(&manifest));
+        // Upload the second site before the first is published, then reload
+        // the profile. A later confirmation must not remove the other receipt.
+        let mut next = roundtrip.clone();
+        next.site = "safebooru".into();
+        next.url = Some("draft-two".into());
+        restored.record_submission(next);
+        assert!(restored.remaining.is_empty());
+        assert_eq!(restored.awaiting.len(), 2);
+        assert_eq!(restored.phase, "Uploads finished; awaiting publication");
+        let mut restored: Queue =
+            serde_json::from_str(&serde_json::to_string(&restored).unwrap()).unwrap();
+        assert_eq!(restored.awaiting.len(), 2);
+        assert!(!restored.awaiting["safebooru"].published(&manifest));
+        restored.awaiting.remove("danbooru");
         finish(
             &mut restored,
             roundtrip.site,
@@ -549,7 +614,8 @@ mod tests {
             "Published and verified",
             None,
         );
-        assert_eq!(restored.remaining.front().unwrap(), "safebooru");
+        assert!(restored.remaining.is_empty());
+        assert!(restored.awaiting.contains_key("safebooru"));
         assert!(restored.automatic);
         assert_eq!(restored.results["danbooru"].posts, 2);
 
