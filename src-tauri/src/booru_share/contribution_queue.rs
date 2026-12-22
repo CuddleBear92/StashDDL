@@ -6,6 +6,7 @@ use std::time::Duration;
 
 const KEY: &str = "booru_contribution_queue_v1";
 const PAUSED: &str = "booru_contribution_queue_paused";
+const RETRY_KEY: &str = "booru_contribution_retry_requests_v1";
 const CHECK_INTERVAL: i64 = 60 * 60;
 const WEEK: i64 = 7 * 24 * 60 * 60;
 const GROWTH: u64 = 500_000;
@@ -13,6 +14,8 @@ const PUBLICATION_TIMEOUT: i64 = 12 * 60 * 60;
 const PR_CHECK_INTERVAL: i64 = 15 * 60;
 
 static RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+// Retry requests use a short independent lock so the UI never waits on RUN's network/export work.
+static RETRIES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -98,6 +101,31 @@ fn save(core: &Core, state: &Queue) -> Result<()> {
     core.db.set_setting(KEY, &serde_json::to_string(state)?)
 }
 
+fn read_retries(core: &Core) -> Result<Vec<String>> {
+    Ok(match core.db.get_setting(RETRY_KEY)? {
+        Some(raw) => serde_json::from_str(&raw)?,
+        None => Vec::new(),
+    })
+}
+
+fn load_with_retries(core: &Core, consume: bool) -> Result<Queue> {
+    let _guard = RETRIES.lock().unwrap();
+    let mut state = load(core)?;
+    let retries = read_retries(core)?;
+    if !retries.is_empty() {
+        for site in retries {
+            // An already-consumed or no-longer-failed request is harmless.
+            let _ = state.retry_site(site);
+        }
+        if consume {
+            // Save before clearing; a restart between writes cannot duplicate a site.
+            save(core, &state)?;
+            core.db.set_setting(RETRY_KEY, "[]")?;
+        }
+    }
+    Ok(state)
+}
+
 fn paused(core: &Core) -> Result<bool> {
     Ok(core.db.get_setting(PAUSED)?.as_deref() == Some("1"))
 }
@@ -110,7 +138,7 @@ fn pause(core: &Core, value: bool) -> Result<()> {
 
 pub(crate) fn contribution_queue_status(core: &Core) -> Result<ContributionQueueStatus> {
     Ok(ContributionQueueStatus {
-        queue: load(core)?,
+        queue: load_with_retries(core, false)?,
         paused: paused(core)?,
     })
 }
@@ -132,7 +160,7 @@ pub(crate) fn configure_contribution_queue(
     let _guard = RUN
         .try_lock()
         .map_err(|_| Error::other("Wait for the active contribution step to finish."))?;
-    let mut state = load(core)?;
+    let mut state = load_with_retries(core, true)?;
     if state.pending.is_some() || !state.remaining.is_empty() {
         return Err(Error::other(
             "Finish or stop the existing contribution queue first.",
@@ -161,17 +189,27 @@ pub(crate) fn configure_contribution_queue(
     pause(core, false)
 }
 
-/// Retry just a terminal failed site without changing the saved selection.
+/// Queue a terminal failed site without waiting for the active export/upload.
 pub(crate) fn retry_contribution_site(core: &Core, site: String) -> Result<()> {
-    let _guard = RUN.try_lock()
-        .map_err(|_| Error::other("Wait for the active contribution step to finish."))?;
-    let mut state = load(core)?;
+    let _guard = RETRIES.lock().unwrap();
     if !contribution_token_saved(&core.db)? {
         return Err(Error::other("Add the cache submission token before sharing."));
     }
-    state.retry_site(site)?;
-    save(core, &state)?;
-    pause(core, false)
+    let mut state = load(core)?;
+    let mut retries = read_retries(core)?;
+    if retries.contains(&site) {
+        return Ok(());
+    }
+    let idle = state.remaining.is_empty() && state.pending.is_none();
+    state.retry_site(site.clone())?;
+    retries.push(site);
+    core.db.set_setting(RETRY_KEY, &serde_json::to_string(&retries)?)?;
+    if idle {
+        pause(core, false)
+    } else {
+        WAKE.notify_one();
+        Ok(())
+    }
 }
 
 pub(crate) fn set_contribution_queue_paused(core: &Core, value: bool) -> Result<()> {
@@ -187,7 +225,9 @@ pub(crate) fn stop_contribution_queue(core: &Core) -> Result<()> {
     if !paused(core)? {
         return Err(Error::other("Pause the contribution queue first."));
     }
+    let _retry_guard = RETRIES.lock().unwrap();
     let mut state = load(core)?;
+    core.db.set_setting(RETRY_KEY, "[]")?;
     // This only cancels local work. A created pull request is never deleted
     // or rejected automatically, even if the user's client was interrupted.
     state.remaining.clear();
@@ -223,15 +263,18 @@ fn due(last: Option<&SiteResult>, posts: u64, at: i64) -> bool {
 
 impl Queue {
     fn retry_site(&mut self, site: String) -> Result<()> {
-        if !valid_site(&site) || self.pending.is_some() || !self.remaining.is_empty()
-            || self.awaiting.contains_key(&site)
+        if !valid_site(&site) || self.pending.as_ref().is_some_and(|p| p.site == site)
+            || self.remaining.contains(&site) || self.awaiting.contains_key(&site)
             || !self.results.get(&site).is_some_and(|r| r.failed)
         {
-            return Err(Error::other("Only a failed contribution can be retried after local uploads finish."));
+            return Err(Error::other("Only a failed contribution that is not already queued can be retried."));
         }
+        let idle = self.remaining.is_empty() && self.pending.is_none();
         self.remaining.push_back(site);
-        self.error = None;
-        self.update_phase();
+        if idle {
+            self.error = None;
+            self.update_phase();
+        }
         Ok(())
     }
 
@@ -299,7 +342,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
     let Ok(_guard) = RUN.try_lock() else {
         return Ok(());
     };
-    let mut state = load(core)?;
+    let mut state = load_with_retries(core, true)?;
     if !available(core) {
         return Ok(());
     }
@@ -601,6 +644,8 @@ mod tests {
             automatic: true,
             ..Default::default()
         };
+        queue.remaining.push_back("tbib".into());
+        queue.phase = "Syncing and preparing tbib".into();
         queue.results.insert("atfbooru".into(), SiteResult { failed: true, ..Default::default() });
         queue.results.insert("danbooru".into(), SiteResult::default());
         queue.awaiting.insert("e621".into(), Pending {
@@ -609,7 +654,11 @@ mod tests {
         });
         assert!(queue.retry_site("danbooru".into()).is_err());
         queue.retry_site("atfbooru".into()).unwrap();
-        assert_eq!(queue.remaining, VecDeque::from(["atfbooru".to_owned()]));
+        assert_eq!(queue.remaining, VecDeque::from(["tbib".to_owned(), "atfbooru".to_owned()]));
+        assert_eq!(queue.phase, "Syncing and preparing tbib");
+        // Recovery reads the same persisted queue; a saved retry cannot duplicate it.
+        let raw = serde_json::to_string(&queue).unwrap();
+        let mut queue: Queue = serde_json::from_str(&raw).unwrap();
         assert_eq!(queue.sites, vec!["atfbooru", "danbooru"]);
         assert!(queue.automatic);
         assert!(queue.awaiting.contains_key("e621"));

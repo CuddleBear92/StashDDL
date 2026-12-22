@@ -498,9 +498,9 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
               <details className="cache-contribution-details" open={shareOpen} onToggle={(e) => setShareOpen(e.currentTarget.open)}>
                 <summary>Site-by-site contribution status</summary>
                 <ContributionRows queue={queued} label={(site) => published.get(site)?.label ?? label(site)}
-                  retryDisabled={!submissionToken.data || sharing || retrySite.isPending}
+                  retryDisabled={!submissionToken.data || retrySite.isPending}
                   onRetry={async (site) => {
-                    if (await ask(`Sync and retry ${published.get(site)?.label ?? label(site)} only? The current selection and other submissions stay unchanged.`)) retrySite.mutate(site);
+                    if (await ask(`Queue ${published.get(site)?.label ?? label(site)} for retry? The current selection and other submissions stay unchanged.`)) retrySite.mutate(site);
                   }} />
               </details>}
           </>
