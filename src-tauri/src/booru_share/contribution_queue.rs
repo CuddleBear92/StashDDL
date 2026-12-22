@@ -280,6 +280,8 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
             }
         };
         if pending.published(&published.manifest) {
+            // Only an exact whole-pack match may advance the dirty baseline.
+            dirty::confirm(&core.db, &pending.site, &published.manifest)?;
             state.pending = None;
             finish(
                 &mut state,
@@ -341,7 +343,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
     state.phase = format!("Syncing and preparing {site}");
     state.error = None;
     save(core, &state)?;
-    let prepared = match core.prepare_booru_contribution(site.clone()).await {
+    let (prepared, posts) = match core.prepare_booru_contribution(site.clone()).await {
         Ok(value) => value,
         Err(e) => {
             let message = e.to_string();
@@ -374,7 +376,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         }
     };
     let Some(prepared) = prepared else {
-        let posts = exportable_count(core, &site).await?;
+        // Use verified snapshot count; no second full-site count.
         finish(
             &mut state,
             site,
@@ -384,7 +386,6 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         );
         return save(core, &state);
     };
-    let posts = prepared.posts;
     let id = prepared.prepared_id;
     if paused(core)? || !available(core) {
         release_ticket(&id);

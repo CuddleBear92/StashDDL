@@ -2375,7 +2375,7 @@ pub async fn stop_contribution_queue(core: S<'_>) -> Result<()> {
 /// Create a local one-site contribution after syncing its published cache.
 #[tauri::command]
 pub async fn prepare_booru_contribution(core: S<'_>, site: String) -> Result<Option<crate::booru_share::PreparedContribution>> {
-    core.inner().prepare_booru_contribution(site).await
+    core.inner().prepare_booru_contribution(site).await.map(|(prepared, _)| prepared)
 }
 
 #[tauri::command]

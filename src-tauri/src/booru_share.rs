@@ -43,6 +43,9 @@ mod peer;
 mod contribution_upload;
 #[path = "booru_share/contribution_queue.rs"]
 mod contribution_queue;
+#[path = "booru_share/dirty.rs"]
+mod dirty;
+pub(crate) use dirty::install as install_contribution_tracking;
 pub(crate) use contribution_queue::{ContributionQueueStatus, configure_contribution_queue, contribution_queue_status, set_contribution_queue_paused, stop_contribution_queue};
 
 // A prepared ticket is valid only while this app process is running. The
@@ -354,6 +357,16 @@ struct Row {
     width: Option<i64>,
     height: Option<i64>,
     tags: Vec<String>,
+}
+
+const EXPORT_ROWS: &str = "SELECT booru, post_id, COALESCE(md5, ''), COALESCE(file_url, ''), width, height,
+    (SELECT tags FROM booru_post_tags_read t WHERE t.booru=p.booru AND t.post_id=p.post_id)
+    FROM booru_posts_read p WHERE booru=?1 AND via_hydrus=0";
+
+fn decode_export_row(r: &r2d2_sqlite::rusqlite::Row<'_>) -> r2d2_sqlite::rusqlite::Result<Row> {
+    let tags: String = r.get(6)?;
+    Ok(Row { booru:r.get(0)?, id:r.get(1)?, md5:r.get(2)?, file_url:r.get(3)?,
+        width:r.get(4)?, height:r.get(5)?, tags:serde_json::from_str(&tags).unwrap_or_default() })
 }
 
 fn clean(s: &str) -> String {
@@ -1144,16 +1157,22 @@ impl Core {
 
         let (keys, fill) = {
             let conn = self.db.conn()?;
-            let mut sites =
-                conn.prepare("SELECT booru, COUNT(*) FROM booru_posts WHERE via_hydrus = 0 AND (?1 IS NULL OR booru = ?1) GROUP BY booru ORDER BY booru")?;
-            let keys = sites
-                .query_map([selected], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
-                })?
-                .collect::<std::result::Result<Vec<_>, _>>()?
-                .into_iter()
-                .filter(|(k, _)| Booru::parse(k).is_some_and(|b| b.def().group.is_none()))
-                .collect::<Vec<_>>();
+            let keys = if reuse_published {
+                // The managed export derives its total from retained ranges.
+                vec![(selected.unwrap().to_owned(), 0)]
+            } else {
+                let mut sites =
+                    conn.prepare("SELECT booru, COUNT(*) FROM booru_posts WHERE via_hydrus = 0 AND (?1 IS NULL OR booru = ?1) GROUP BY booru ORDER BY booru")?;
+                let keys = sites
+                    .query_map([selected], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+                    })?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .filter(|(k, _)| Booru::parse(k).is_some_and(|b| b.def().group.is_none()))
+                    .collect::<Vec<_>>();
+                keys
+            };
             // Take cursor metadata before the posts: do not claim pages added
             // after we read the rows for those sites.
             let mut cursors =
@@ -1178,6 +1197,22 @@ impl Core {
             // The database may have to sort before it yields the first row.
             // An indeterminate bar is honest until then.
             job.progress(0, 0);
+            if reuse_published {
+                let published = contribution.as_ref().unwrap().1.packs.iter()
+                    .find(|p| p.booru.as_deref() == Some(key.as_str()))
+                    .ok_or_else(|| Error::other("Published site pack is missing"))?;
+                let conn = self.db.conn()?;
+                let pack = dirty::export(
+                    &conn, dir, key, &label, published, &previous,
+                    fill.iter().filter(|f| &f.0 == key).cloned().collect(),
+                    |read, ranges| job.detail(format!("Checking {label} · {read} posts read · {ranges} ranges packed or reused")),
+                )?;
+                if pack.posts != 0 {
+                    job.progress(pack.posts as u64, pack.posts as u64);
+                    packs.push(pack);
+                }
+                continue;
+            }
             let meta = PackMeta {
                 format: FORMAT.into(), version: PACK_V2, booru: Some(key.clone()),
                 exported: 0, fill: Vec::new(), urls: Vec::new(),
@@ -1193,19 +1228,9 @@ impl Core {
             {
                 let conn = self.db.conn()?;
                 let mut st = conn.prepare(
-                    "SELECT booru, post_id, COALESCE(md5, ''), COALESCE(file_url, ''), width, height,
-                       (SELECT tags FROM booru_post_tags_read t WHERE t.booru = p.booru AND t.post_id = p.post_id)
-                     FROM booru_posts_read p WHERE booru = ?1 AND via_hydrus = 0
-                     ORDER BY CAST(post_id AS INTEGER), post_id",
+                    &format!("{EXPORT_ROWS} ORDER BY CAST(post_id AS INTEGER), post_id"),
                 )?;
-                let mapped = st.query_map([key], |r| {
-                    let tags: String = r.get(6)?;
-                    Ok(Row {
-                        booru: r.get(0)?, id: r.get(1)?, md5: r.get(2)?, file_url: r.get(3)?,
-                        width: r.get(4)?, height: r.get(5)?,
-                        tags: serde_json::from_str(&tags).unwrap_or_default(),
-                    })
-                })?;
+                let mapped = st.query_map([key], decode_export_row)?;
                 let mut chunk: Vec<Row> = Vec::new();
                 let mut flush = |chunk: &mut Vec<Row>| -> Result<()> {
                     if chunk.is_empty() { return Ok(()); }
@@ -1299,7 +1324,7 @@ impl Core {
     /// Stage a one-site review proposal locally. No files are uploaded here.
     pub async fn prepare_booru_contribution(
         self: &Arc<Self>, site: String,
-    ) -> Result<Option<PreparedContribution>> {
+    ) -> Result<(Option<PreparedContribution>, u64)> {
         if site.is_empty() || site.len() > 32
             || !site.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
             || !Booru::parse(&site).is_some_and(|b| b.key() == site && b.def().group.is_none())
@@ -1320,6 +1345,7 @@ impl Core {
         }
         let core = self.clone();
         let expected = digest.clone();
+        let site_for_confirmation = site.clone();
         let staged = tauri::async_runtime::spawn_blocking(move || {
             let _work = core.update_gate.begin_work().ok_or_else(|| Error::other("an update is waiting"))?;
             let draft = tempfile::Builder::new().prefix("argonaut-contribution-").tempdir_in(&core.dirs.data)?;
@@ -1327,11 +1353,11 @@ impl Core {
             let exported = core.export_booru_cache_inner(
                 scratch.path(), Some((&site, base.manifest.clone())), false,
             )?;
-            let Some(proposal) = proposal_for(&base.manifest, &exported, &site, digest)? else {
-                return Ok(None);
-            };
             let posts = exported.packs.iter().find(|p| p.booru.as_deref() == Some(site.as_str()))
                 .ok_or_else(|| Error::other("Prepared site is missing from the manifest"))?.posts as u64;
+            let Some(proposal) = proposal_for(&base.manifest, &exported, &site, digest)? else {
+                return Ok((None, posts));
+            };
             let files = contribution_files(&exported, &site)?;
             let folder = draft.path().join("submissions").join(&site);
             std::fs::create_dir_all(&folder)?;
@@ -1349,13 +1375,20 @@ impl Core {
             let id = draft.path().file_name().and_then(|name| name.to_str())
                 .ok_or_else(|| Error::other("Could not name the prepared contribution."))?.to_owned();
             let ticket = PreparedTicket { id, dir: std::fs::canonicalize(folder)?, proposal: raw, draft };
-            Ok::<_, Error>(Some((proposal, ticket, posts)))
+            Ok::<_, Error>((Some((proposal, ticket)), posts))
         }).await.map_err(|e| Error::other(e.to_string()))??;
-        let (_, current) = contribution_base(&self.http).await?;
+        let (published, current) = contribution_base(&self.http).await?;
         if current != expected {
             return Err(Error::other("The published cache changed during export. Try again to sync and prepare from the latest version."));
         }
-        let Some((proposal, ticket, posts)) = staged else { return Ok(None) };
+        let (staged, posts) = staged;
+        let Some((proposal, ticket)) = staged else {
+            let site = site_for_confirmation;
+            let core = self.clone();
+            tauri::async_runtime::spawn_blocking(move || dirty::confirm(&core.db, &site, &published.manifest))
+                .await.map_err(|e| Error::other(e.to_string()))??;
+            return Ok((None, posts));
+        };
         let mut tickets = PREPARED_TICKETS.lock().unwrap();
         if tickets.iter().any(|old| old.id == ticket.id) {
             return Err(Error::other("Could not register the prepared contribution. Try again."));
@@ -1365,12 +1398,12 @@ impl Core {
         }
         let prepared_id = ticket.id.clone();
         tickets.push_back(Arc::new(ticket));
-        Ok(Some(PreparedContribution {
+        Ok((Some(PreparedContribution {
             prepared_id,
             archive_count: proposal.archives.len(),
             replacement_count: proposal.replace.len(),
             posts,
-        }))
+        }), posts))
     }
 
     /// Only upload an exact app-generated bundle for the current process.
