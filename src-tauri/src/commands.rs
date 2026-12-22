@@ -2350,8 +2350,8 @@ pub async fn export_booru_cache(core: S<'_>, dir: String, booru: Option<String>)
 
 /// Create a local one-site contribution after syncing its published cache.
 #[tauri::command]
-pub async fn prepare_booru_contribution(core: S<'_>, dir: String, site: String) -> Result<Option<crate::booru_share::PreparedContribution>> {
-    core.inner().prepare_booru_contribution(dir, site).await
+pub async fn prepare_booru_contribution(core: S<'_>, site: String) -> Result<Option<crate::booru_share::PreparedContribution>> {
+    core.inner().prepare_booru_contribution(site).await
 }
 
 #[tauri::command]

@@ -2174,7 +2174,7 @@ export const api = {
     invoke<void>("set_booru_pack_followed", { booru, followed }),
   downloadBooruPack: (booru: string | null) => invoke<number>("download_booru_pack", { booru }),
   exportBooruCache: (dir: string, booru: string | null = null) => invoke<BooruManifest>("export_booru_cache", { dir, booru }),
-  prepareBooruContribution: (dir: string, site: string) => invoke<{ preparedId: string; folder: string; archiveCount: number; replacementCount: number } | null>("prepare_booru_contribution", { dir, site }),
+  prepareBooruContribution: (site: string) => invoke<{ preparedId: string; archiveCount: number; replacementCount: number } | null>("prepare_booru_contribution", { site }),
   cacheSubmissionTokenSaved: () => invoke<boolean>("cache_submission_token_saved"),
   setCacheSubmissionToken: (token: string | null) => invoke<boolean>("set_cache_submission_token", { token }),
   submitPreparedBooruContribution: (preparedId: string) => invoke<string>("submit_prepared_booru_contribution", { preparedId }),

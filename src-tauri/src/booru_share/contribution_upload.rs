@@ -355,7 +355,7 @@ async fn submit_with(git: &GitHub, dir: &Path, raw: Vec<u8>, p: &Proposal) -> Re
         git.publication(&latest, p).await?;
     }
     let pr = git.post("pulls", json!({"title": format!("Cache contribution: {}", p.site),
-        "body": "One-site Argonaut metadata contribution. This draft is staging only. Validate the exact proposal commit and publish separately; do not merge this draft.",
+        "body": "One-site Argonaut metadata contribution. This public draft stages the proposal only. The trusted repository workflow validates the exact proposal commit and may publish verified data after the checks pass. Do not merge the raw proposal branch.",
         "base":"main","head":branch,"draft":true,"maintainer_can_modify":false})).await?;
     pr_url(&pr, &branch, &sha)
 }
@@ -532,6 +532,10 @@ mod tests {
                             assert_eq!(body()["base"], "main");
                             assert_eq!(body()["head"], branch);
                             assert_eq!(body()["draft"], true);
+                            let request = body();
+                            let description = request["body"].as_str().unwrap();
+                            assert!(description.contains("may publish verified data"));
+                            assert!(description.contains("Do not merge the raw proposal branch."));
                             pr
                         } else if matches!(scenario, Scenario::Retry) {
                             json!([pr])

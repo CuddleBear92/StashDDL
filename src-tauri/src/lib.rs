@@ -654,6 +654,7 @@ pub fn run() {
         .run(|app, event| {
             // A clean exit leaves the database whole and the log file empty.
             if let tauri::RunEvent::Exit = event {
+                booru_share::discard_prepared_contributions();
                 if let Some(core) = app.try_state::<std::sync::Arc<core::Core>>() {
                     if let Err(err) = download_history::flush(&core.db, true) {
                         log::warn!("download history on exit: {err}");

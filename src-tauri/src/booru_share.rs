@@ -44,16 +44,32 @@ mod contribution_upload;
 
 // A prepared ticket is valid only while this app process is running. The
 // JSON and archive names are frozen before the UI can approve the transfer.
-#[derive(Clone)]
 struct PreparedTicket {
     id: String,
     dir: PathBuf,
     proposal: Vec<u8>,
+    draft: tempfile::TempDir,
 }
 
-static PREPARED_TICKETS: std::sync::Mutex<VecDeque<PreparedTicket>> =
+fn close_prepared_draft(ticket: Arc<PreparedTicket>) {
+    if let Ok(ticket) = Arc::try_unwrap(ticket) {
+        if let Err(e) = ticket.draft.close() {
+            log::warn!("Could not clean up a submitted cache contribution: {e}");
+        }
+    }
+}
+
+static PREPARED_TICKETS: std::sync::Mutex<VecDeque<Arc<PreparedTicket>>> =
     std::sync::Mutex::new(VecDeque::new());
 static SUBMITTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(crate) fn discard_prepared_contributions() {
+    // In-memory tickets cannot be submitted after restart. Active uploads keep
+    // their own Arc, so this only drops drafts that no upload still needs.
+    let tickets = std::mem::take(&mut *PREPARED_TICKETS.lock().unwrap());
+    drop(tickets);
+}
+
 const WRITE_SCOPE: &str = "argonaut-cache-write";
 const WRITE_ACCOUNT: &str = "Argonaut-Cache";
 
@@ -84,7 +100,6 @@ pub(crate) fn set_contribution_token(db: &crate::db::Db, token: Option<&str>) ->
 }
 
 pub const FORMAT: &str = "stashddl-booru-cache";
-const MANIFEST: &str = "manifest.json";
 const MANIFEST_V2: &str = "manifest-v2.json";
 const PACK_V2: u32 = 2;
 const SHARD_ID_SPAN: i64 = 500_000;
@@ -93,13 +108,6 @@ const MAX_SHARD_BYTES: u64 = 48_000_000;
 type FillCursor = (String, String, Option<String>, Option<i64>);
 const CACHE_FEED: &str =
     "https://raw.githubusercontent.com/The-Nautilus-Society/Argonaut-Cache/main/booru-cache/";
-const LEGACY_FEED: &str =
-    "https://raw.githubusercontent.com/CuddleBear92/StashDDL/main/booru-cache/";
-const READ_FEEDS: &[(&str, &str, u32)] = &[
-    (CACHE_FEED, MANIFEST_V2, PACK_V2),
-    (LEGACY_FEED, MANIFEST_V2, PACK_V2),
-    (LEGACY_FEED, MANIFEST, 1),
-];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,16 +232,11 @@ async fn read_manifest(http: &crate::http::Http, url: String, version: u32) -> R
 
 async fn fetch_published_manifest<'a>(
     http: &crate::http::Http,
-    feeds: &[(&'a str, &str, u32)],
+    base: &'a str,
 ) -> Result<PublishedManifest<'a>> {
-    // GitHub Raw returns 404 for a private repo. Don't mask a broken or
-    // rate-limited primary with an apparently healthy but stale legacy feed.
-    for &(base, file, version) in feeds {
-        if let Some(manifest) = read_manifest(http, format!("{base}{file}"), version).await? {
-            return Ok(PublishedManifest { base, manifest });
-        }
-    }
-    Err(Error::other("no shared booru cache is published yet"))
+    let manifest = read_manifest(http, format!("{base}{MANIFEST_V2}"), PACK_V2).await?
+        .ok_or_else(|| Error::other("The published Booru cache manifest is not available in Argonaut-Cache."))?;
+    Ok(PublishedManifest { base, manifest })
 }
 
 #[derive(Debug, Serialize)]
@@ -249,7 +252,6 @@ struct Proposal {
 #[serde(rename_all = "camelCase")]
 pub struct PreparedContribution {
     pub prepared_id: String,
-    pub folder: String,
     pub archive_count: usize,
     pub replacement_count: usize,
 }
@@ -1222,7 +1224,7 @@ impl Core {
 
     /// Stage a one-site review proposal locally. No files are uploaded here.
     pub async fn prepare_booru_contribution(
-        self: &Arc<Self>, dir: String, site: String,
+        self: &Arc<Self>, site: String,
     ) -> Result<Option<PreparedContribution>> {
         if site.is_empty() || site.len() > 32
             || !site.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
@@ -1243,11 +1245,10 @@ impl Core {
             }
         }
         let core = self.clone();
-        let path = std::path::PathBuf::from(dir);
         let expected = digest.clone();
         let staged = tauri::async_runtime::spawn_blocking(move || {
             let _work = core.update_gate.begin_work().ok_or_else(|| Error::other("an update is waiting"))?;
-            let draft = tempfile::Builder::new().prefix("argonaut-contribution-").tempdir_in(path)?;
+            let draft = tempfile::Builder::new().prefix("argonaut-contribution-").tempdir_in(&core.dirs.data)?;
             let scratch = tempfile::tempdir_in(draft.path())?;
             let exported = core.export_booru_cache_inner(
                 scratch.path(), Some((&site, base.manifest.clone())), false,
@@ -1271,10 +1272,10 @@ impl Core {
             std::fs::write(folder.join("proposal.json"), &raw)?;
             let id = draft.path().file_name().and_then(|name| name.to_str())
                 .ok_or_else(|| Error::other("Could not name the prepared contribution."))?.to_owned();
-            let ticket = PreparedTicket { id, dir: std::fs::canonicalize(folder)?, proposal: raw };
-            Ok::<_, Error>(Some((draft, proposal, ticket)))
+            let ticket = PreparedTicket { id, dir: std::fs::canonicalize(folder)?, proposal: raw, draft };
+            Ok::<_, Error>(Some((proposal, ticket)))
         }).await.map_err(|e| Error::other(e.to_string()))??;
-        let Some((draft, proposal, ticket)) = staged else { return Ok(None) };
+        let Some((proposal, ticket)) = staged else { return Ok(None) };
         let (_, current) = contribution_base(&self.http).await?;
         if current != expected {
             return Err(Error::other("The published cache changed during export. Try again to sync and prepare from the latest version."));
@@ -1287,10 +1288,9 @@ impl Core {
             let _ = tickets.pop_front();
         }
         let prepared_id = ticket.id.clone();
-        tickets.push_back(ticket);
+        tickets.push_back(Arc::new(ticket));
         Ok(Some(PreparedContribution {
             prepared_id,
-            folder: draft.keep().to_string_lossy().into_owned(),
             archive_count: proposal.archives.len(),
             replacement_count: proposal.replace.len(),
         }))
@@ -1314,7 +1314,10 @@ impl Core {
             .map_err(|_| Error::other("Could not read the cache submission credential."))??
             .ok_or_else(|| Error::other("Add the Argonaut-Cache submission token in Settings → Accounts."))?;
         let pr = lease.run(contribution_upload::submit(&ticket.dir, &token, &ticket.proposal, self.http.builder()?)).await??;
+        // Keep the ticket (and files) for retry on error. After GitHub confirms the
+        // draft, only this app-owned TempDir is eligible for cleanup.
         PREPARED_TICKETS.lock().unwrap().retain(|entry| entry.id != prepared_id);
+        let _ = tauri::async_runtime::spawn_blocking(move || close_prepared_draft(ticket)).await;
         Ok(pr)
     }
 
@@ -1429,11 +1432,14 @@ impl Core {
         use std::sync::atomic::{AtomicU64, Ordering};
         static CHECK: AtomicU64 = AtomicU64::new(0);
         let check = CHECK.fetch_add(1, Ordering::Relaxed);
-        // Neither feed can safely be ignored: older clients may still use
-        // archives from the old feed that do not exist in the new repository.
+        // This is a distinct check before deleting files from a user-selected
+        // export folder, not a sync fallback. Older clients can still reference
+        // files on the legacy feed that do not exist in the new repository.
+        const LEGACY_CLEANUP_FEED: &str =
+            "https://raw.githubusercontent.com/CuddleBear92/StashDDL/main/booru-cache/";
         let suffix = format!("?cleanup={}-{}-{check}", now(), std::process::id());
         let mut published = Vec::new();
-        for (base, name) in [(CACHE_FEED, "Argonaut-Cache"), (LEGACY_FEED, "legacy Argonaut")] {
+        for (base, name) in [(CACHE_FEED, "Argonaut-Cache"), (LEGACY_CLEANUP_FEED, "legacy Argonaut")] {
             let manifest = read_manifest(&self.http, format!("{base}{MANIFEST_V2}{suffix}"), PACK_V2)
                 .await
                 .map_err(|e| Error::other(format!("Could not verify the {name} manifest: {e}. No archives removed.")))?
@@ -1456,7 +1462,7 @@ impl Core {
     }
 
     pub(crate) async fn fetch_manifest(&self) -> Result<Manifest> {
-        Ok(fetch_published_manifest(&self.http, READ_FEEDS).await?.manifest)
+        Ok(fetch_published_manifest(&self.http, CACHE_FEED).await?.manifest)
     }
 
     pub fn set_booru_pack_followed(&self, booru: &str, yes: bool) -> Result<()> {
@@ -1481,7 +1487,7 @@ impl Core {
         if sites.is_empty() || progress().is_some() {
             return Ok(());
         }
-        let published = fetch_published_manifest(&self.http, READ_FEEDS).await?;
+        let published = fetch_published_manifest(&self.http, CACHE_FEED).await?;
         let m = &published.manifest;
         for site in sites {
             if !available(self) {
@@ -1540,7 +1546,7 @@ impl Core {
     pub async fn download_booru_pack(self: &Arc<Self>, booru: Option<String>) -> Result<usize> {
         let job = ImportJob::try_start(booru.clone())
             .ok_or_else(|| Error::other("a shared booru cache import is already running"))?;
-        let published = fetch_published_manifest(&self.http, READ_FEEDS).await?;
+        let published = fetch_published_manifest(&self.http, CACHE_FEED).await?;
         let pack = published
             .manifest
             .packs
@@ -1686,10 +1692,10 @@ mod tests {
     }
 
     // Exercise the real HTTP client on loopback, with a configured token that
-    // must never be attached to either public feed request.
+    // must never be attached to the public feed request.
     async fn fixture_feed(
-        replies: &[(&str, &str, &str)],
-    ) -> Result<(bool, String)> {
+        status: &str, body: &str,
+    ) -> Result<String> {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let dir = tempfile::tempdir().unwrap();
         let http = crate::http::Http::new(crate::db::Db::open(&dir.path().join("cache.db")).unwrap()).unwrap();
@@ -1697,72 +1703,56 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let root = format!("http://{}", listener.local_addr().unwrap());
         let primary = format!("{root}/primary/");
-        let legacy = format!("{root}/legacy/");
-        let feeds = [
-            (primary.as_str(), MANIFEST_V2, PACK_V2),
-            (legacy.as_str(), MANIFEST_V2, PACK_V2),
-            (legacy.as_str(), MANIFEST, 1),
-        ];
         let server = async {
-            for (path, status, body) in replies {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut reader = tokio::io::BufReader::new(&mut stream);
-                let mut line = String::new();
-                reader.read_line(&mut line).await.unwrap();
-                assert!(line.starts_with(&format!("GET {path} ")), "{line}");
-                loop {
-                    line.clear();
-                    assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
-                }
-                let reply = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream.write_all(reply.as_bytes()).await.unwrap();
-            }
-            // A bad response must not trigger another request. Make accidental
-            // extra reads fail instead of leaving the fixture waiting.
+            let (mut stream, _) = listener.accept().await.unwrap();
+            // Make an unexpected second request fail, even after a 404.
             drop(listener);
+            let mut reader = tokio::io::BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("GET /primary/manifest-v2.json "), "{line}");
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
+            }
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
         };
         let (_, selected) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            tokio::join!(server, fetch_published_manifest(&http, &feeds))
+            tokio::join!(server, fetch_published_manifest(&http, &primary))
         }).await.expect("cache feed fixture timed out");
         let selected = selected?;
         assert!(selected.archive_url("../unsafe.7z").is_err());
         let archive = selected.archive_url("pack.7z")?;
-        Ok((selected.base == primary.as_str(), archive.strip_prefix(root.as_str()).unwrap().into()))
+        Ok(archive.strip_prefix(root.as_str()).unwrap().into())
     }
 
     #[tokio::test]
-    async fn cache_feed_falls_back_only_when_absent_and_keeps_archive_origin() {
+    async fn sync_uses_only_the_public_cache_feed_and_keeps_archive_origin() {
         const V2: &str = r#"{"format":"stashddl-booru-cache","version":2,"exported":1,"packs":[]}"#;
         const V1: &str = r#"{"format":"stashddl-booru-cache","version":1,"exported":1,"packs":[]}"#;
-        const NEW: &str = "/primary/manifest-v2.json";
-        const OLD: &str = "/legacy/manifest-v2.json";
-        assert_eq!(fixture_feed(&[(NEW, "200 OK", V2)]).await.unwrap(), (true, "/primary/pack.7z".into()));
-        assert_eq!(
-            fixture_feed(&[(NEW, "404 Not Found", ""), (OLD, "200 OK", V2)]).await.unwrap(),
-            (false, "/legacy/pack.7z".into())
-        );
-        assert_eq!(
-            fixture_feed(&[(NEW, "404 Not Found", ""), (OLD, "404 Not Found", ""),
-                ("/legacy/manifest.json", "200 OK", V1)]).await.unwrap(),
-            (false, "/legacy/pack.7z".into())
-        );
+        assert_eq!(fixture_feed("200 OK", V2).await.unwrap(), "/primary/pack.7z");
         assert!(matches!(
-            fixture_feed(&[(NEW, "200 OK", V1)]).await,
+            fixture_feed("404 Not Found", "").await,
+            Err(Error::Other(message)) if message.contains("not available in Argonaut-Cache")
+        ));
+        assert!(matches!(
+            fixture_feed("200 OK", V1).await,
             Err(Error::Other(message)) if message.contains("format")
         ));
         assert!(matches!(
-            fixture_feed(&[(NEW, "429 Too Many Requests", "")]).await,
+            fixture_feed("429 Too Many Requests", "").await,
             Err(Error::Http(error)) if error.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS)
         ));
         assert!(matches!(
-            fixture_feed(&[(NEW, "200 OK", "not json")]).await,
+            fixture_feed("200 OK", "not json").await,
             Err(Error::Http(error)) if error.is_decode()
         ));
     }
@@ -1785,6 +1775,29 @@ mod tests {
             }).collect(),
             fill: Vec::new(),
         }], None)
+    }
+
+    #[test]
+    fn closing_a_submitted_draft_leaves_other_staging_and_manual_exports_alone() {
+        let data = tempfile::tempdir().unwrap();
+        let manual_export = data.path().join("manual-export.7z");
+        std::fs::write(&manual_export, b"keep this").unwrap();
+        let other_draft = tempfile::tempdir_in(data.path()).unwrap();
+
+        let draft = tempfile::Builder::new().prefix("argonaut-contribution-").tempdir_in(data.path()).unwrap();
+        let root = draft.path().to_path_buf();
+        let dir = root.join("submissions").join("danbooru");
+        std::fs::create_dir_all(&dir).unwrap();
+        let staged_archive = dir.join("cache.7z");
+        std::fs::write(&staged_archive, b"temporary").unwrap();
+
+        let ticket = Arc::new(PreparedTicket { id: "draft".into(), dir, proposal: Vec::new(), draft });
+        drop(ticket.clone()); // failed submit releases its handle but leaves the registered ticket
+        assert!(staged_archive.is_file());
+        close_prepared_draft(ticket);
+        assert!(!root.exists());
+        assert!(other_draft.path().is_dir());
+        assert_eq!(std::fs::read(&manual_export).unwrap(), b"keep this");
     }
 
     #[test]

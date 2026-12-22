@@ -119,7 +119,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
     mutationFn: api.submitPreparedBooruContribution,
     onSuccess: (url, id) => {
       setSubmitted((previous) => ({ ...previous, [id]: url }));
-      notify("Draft pull request opened for review. Nothing was published.");
+      notify("Draft pull request opened. Open it to check validation and publication status.");
     },
     onError: (e) => notify(String(e), "err"),
   });
@@ -261,13 +261,11 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
   const proposal = useMutation({
     mutationKey: [...exportKey, "proposal"],
     mutationFn: async (sites: string[]) => {
-      const dir = await open({ directory: true, title: "Choose a folder for the cache contributions" });
-      if (!dir || Array.isArray(dir)) return undefined;
-      const results: Array<{ site: string; preparedId?: string; folder?: string; archiveCount?: number; replacementCount?: number; error?: string }> = [];
+      const results: Array<{ site: string; preparedId?: string; archiveCount?: number; replacementCount?: number; error?: string }> = [];
       for (const site of sites) {
         setPreparingSite(site);
         try {
-          const result = await api.prepareBooruContribution(dir, site);
+          const result = await api.prepareBooruContribution(site);
           results.push(result ? { site, ...result } : { site });
         } catch (error) {
           results.push({ site, error: String(error) });
@@ -277,7 +275,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
       return { results, remaining: sites.length - results.length };
     },
     onSuccess: (batch) => {
-      if (batch?.results.some((r) => r.folder)) notify("Contributions prepared locally. Nothing was uploaded.");
+      if (batch.results.some((r) => r.preparedId)) notify("Contributions prepared locally. Nothing was uploaded.");
     },
     onError: (e) => notify(String(e), "err"),
     onSettled: () => {
@@ -491,7 +489,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
       {!!s?.localSites.length && (
         <details className="small">
           <summary>Prepare cache contributions</summary>
-          <p className="muted">Only checked sites with a published pack will sync from Argonaut-Cache. Each gets its own proposal with changed archives only. Nothing is uploaded.</p>
+          <p className="muted">Only checked sites with a published pack will sync from Argonaut-Cache. Each proposal stages only changed archives in Argonaut’s data folder. Nothing is uploaded until you confirm a submission.</p>
           <div className="row gap wrap" role="group" aria-label="Sites to sync and contribute">
             {s.localSites.filter((site) => published.has(site) && /^[a-z0-9]{1,32}$/.test(site)).map((site) => (
               <label key={site}>
@@ -506,7 +504,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
           </div>
           <button type="button" className="btn small" disabled={busy || exporting || cleanup.isPending || submit.isPending || !contributionSites.length}
             onClick={() => proposal.mutate(contributionSites)}>
-            {proposal.isPending ? "Preparing…" : "Sync and prepare selected…"}
+            {proposal.isPending ? "Preparing…" : "Sync and prepare selected"}
           </button>
           {preparingSite && <p role="status">Syncing or preparing {published.get(preparingSite)?.label ?? label(preparingSite)}…</p>}
           {proposal.data && <div className="booru-share-summary" role="status">
@@ -516,7 +514,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
               const url = id ? submitted[id] : undefined;
               return <li key={result.site}>
                 <strong>{name}:</strong>{" "}
-                {result.error ?? (result.folder ? <>{result.archiveCount} archive(s), {result.replacementCount} replacement(s) in <code>{result.folder}</code></>
+                {result.error ?? (id ? <>{result.archiveCount} archive(s), {result.replacementCount} replacement(s)</>
                   : "Already matches the published cache.")}{" "}
                 {url ? <button type="button" className="btn small"
                   onClick={() => void openUrl(url).catch(() => notify("Could not open the draft pull request.", "err"))}>
@@ -524,16 +522,16 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
                 </button> : id && <button type="button" className="btn small"
                   disabled={!submissionToken.data || submit.isPending || proposal.isPending}
                   onClick={async () => {
-                    if (await ask(`Submit ${name}: ${result.archiveCount} archives and ${result.replacementCount} replacements to The-Nautilus-Society/Argonaut-Cache? This opens one draft pull request for review. It does not publish the cache.`)) {
+                    if (await ask(`Upload ${name}: ${result.archiveCount} archives and ${result.replacementCount} replacements to the public The-Nautilus-Society/Argonaut-Cache repository? This opens one draft pull request. If the checks pass, the workflow may publish the verified data automatically.`)) {
                       submit.mutate(id);
                     }
                   }}>
-                  {submit.isPending && submit.variables === id ? "Submitting…" : "Submit for review…"}
+                  {submit.isPending && submit.variables === id ? "Submitting…" : "Submit contribution…"}
                 </button>}
               </li>;
             })}</ul>
             {proposal.data.remaining > 0 && <p>{proposal.data.remaining} selected site(s) were not attempted after the error.</p>}
-            {proposal.data.results.some((result) => result.folder) && <p className="muted">Each site opens a separate draft PR. {!submissionToken.data && "For the maintainer pilot, add the submission token in Settings → Accounts. "}You can also copy a prepared <code>submissions</code> folder into a proposal branch manually. If the published manifest changes, prepare this site again before submitting.</p>}
+            {proposal.data.results.some((result) => result.preparedId) && <p className="muted">Each site opens a separate draft PR and clears its temporary files after submission. The draft shows the validation and publication status. {!submissionToken.data && "Add the submission token in Settings → Accounts. "}If the published manifest changes, prepare this site again before submitting.</p>}
           </div>}
         </details>
       )}
