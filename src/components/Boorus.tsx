@@ -4,6 +4,7 @@ import { AccountIcon } from "./AccountIcon";
 import { ShareCard } from "./ShareDrag";
 import type React from "react";
 import { BooruError } from "./BooruError";
+import { findNextUncached } from "../lib/booruCacheSearch";
 import { TagInput } from "./TagInput";
 import { useEffect, useId, useRef, useState } from "react";
 import { type InfiniteData, type UseInfiniteQueryResult, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1431,8 +1432,27 @@ export function BooruPostGrid({
   keepLiveCachePages?: boolean;
 }) {
   const manualPage = keepLiveCachePages && !posts.data?.pages.at(-1)?.items.length;
+  const searchId = JSON.stringify(postsKey);
+  const activeSearch = useRef(searchId);
+  useEffect(() => {
+    activeSearch.current = searchId;
+    return () => { activeSearch.current = ""; };
+  }, [searchId]);
+  const [findingFor, setFindingFor] = useState<string | null>(null);
+  const findingMissing = findingFor === searchId;
   const nextPage = () => {
-    if (posts.hasNextPage && !posts.isFetchingNextPage) void posts.fetchNextPage({ cancelRefetch: false });
+    if (!findingMissing && posts.hasNextPage && !posts.isFetchingNextPage) void posts.fetchNextPage({ cancelRefetch: false });
+  };
+  const findMissing = async () => {
+    if (findingMissing || posts.isFetchingNextPage) return;
+    setFindingFor(searchId);
+    try {
+      // A deliberate, bounded search through already-cached pages. Each uses
+      // the same site's request gate; stop at a post, the end, or an error.
+      await findNextUncached(() => posts.fetchNextPage({ cancelRefetch: false }), () => activeSearch.current === searchId);
+    } finally {
+      setFindingFor((current) => current === searchId ? null : current);
+    }
   };
   const qc = useQueryClient();
   const { sites, label } = useBoorus();
@@ -1812,12 +1832,14 @@ export function BooruPostGrid({
         })}
       </div>
       {posts.isSuccess && listed.length === 0 && <div className="muted pad">
-        {keepLiveCachePages && posts.hasNextPage ? "No uncached posts in these pages." : "No posts."}
+        {keepLiveCachePages
+          ? `No uncached posts found in ${posts.data?.pages.length ?? 0} checked page(s).${posts.hasNextPage ? " More results may be farther down." : " The site returned no more pages."}`
+          : "No posts."}
       </div>}
       {posts.isSuccess && listed.length > 0 && items.length === 0 && <div className="muted pad">None of the loaded posts match these filters.</div>}
       {manualPage && posts.hasNextPage ? (
-        <button type="button" className="btn small" disabled={posts.isFetchingNextPage} onClick={nextPage}>
-          Check next page
+        <button type="button" className="btn small" disabled={posts.isFetchingNextPage || findingMissing} onClick={() => void findMissing()}>
+          {findingMissing ? "Checking pages…" : "Find next uncached posts (up to 5 pages)"}
         </button>
       ) : (
         <InfiniteSentinel onVisible={nextPage} disabled={!posts.hasNextPage} version={posts.data?.pages.length} />

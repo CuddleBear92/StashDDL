@@ -10,6 +10,7 @@ import { useTauriEvent } from "../lib/events";
 export function BooruError({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   const text = String(error).replace(/^Error:\s*/, "");
   const check = /browser check/i.test(text);
+  const legacyListing = /legacy(?: JSON)? listing/i.test(text);
   // The message starts with the booru's host.
   const host = /^([a-z0-9.-]+\.[a-z]{2,})\b/i.exec(text)?.[1];
   // The check window was closed: ask the booru again.
@@ -22,8 +23,8 @@ export function BooruError({ error, onRetry }: { error: unknown; onRetry?: () =>
           className="btn small"
           title="Opens the site in a window: pass its check (and log in if you like), then close the window. The Argonaut then uses that window's cookies for this booru."
           onClick={() =>
-            invoke("open_booru_check", { host })
-              .then(() => notify(`Pass the check on ${host}: it closes by itself when done`))
+            invoke("open_booru_check", { host, legacyListing })
+              .then(() => notify(legacyListing ? "Sign in if needed, then choose Check listing." : `Pass the check on ${host}: it closes by itself when done`))
               .catch((e) => notify(String(e), "err"))
           }
         >

@@ -29,6 +29,9 @@ pub fn window_user_agent() -> String {
 /// it was passed with (the clearance is tied to it, so a newer app version
 /// keeps sending the old one).
 static SESSIONS: LazyLock<Mutex<HashMap<Booru, (String, String)>>> = LazyLock::new(Default::default);
+// A legacy login is scoped to chan.sankakucomplex.com/en/posts.json.
+// Never attach its cookies to the separate modern API host.
+static LEGACY_SESSION: LazyLock<Mutex<Option<(String, String)>>> = LazyLock::new(Default::default);
 static APP: OnceLock<tauri::AppHandle<Rt>> = OnceLock::new();
 /// Where the sessions are kept between runs.
 static FILE: OnceLock<PathBuf> = OnceLock::new();
@@ -48,7 +51,9 @@ pub fn init(app: tauri::AppHandle<Rt>, data_dir: &Path) {
         if let Ok(map) = serde_json::from_str::<HashMap<String, Saved>>(&text) {
             let mut s = SESSIONS.lock();
             for (k, v) in map {
-                if let Some(b) = Booru::parse(&k) {
+                if k == "sankaku-legacy" {
+                    *LEGACY_SESSION.lock() = Some((v.cookies, v.user_agent));
+                } else if let Some(b) = Booru::parse(&k) {
                     s.insert(b, (v.cookies, v.user_agent));
                 }
             }
@@ -60,8 +65,11 @@ pub fn init(app: tauri::AppHandle<Rt>, data_dir: &Path) {
 
 fn save(s: &HashMap<Booru, (String, String)>) {
     let Some(file) = FILE.get() else { return };
-    let map: HashMap<&str, Saved> =
+    let mut map: HashMap<&str, Saved> =
         s.iter().map(|(b, (c, u))| (b.key(), Saved { cookies: c.clone(), user_agent: u.clone() })).collect();
+    if let Some((cookies, user_agent)) = LEGACY_SESSION.lock().as_ref() {
+        map.insert("sankaku-legacy", Saved { cookies: cookies.clone(), user_agent: user_agent.clone() });
+    }
     if let Ok(text) = serde_json::to_string_pretty(&map) {
         let tmp = file.with_extension("json.tmp");
         if std::fs::write(&tmp, text).is_ok() {
@@ -74,6 +82,15 @@ fn save(s: &HashMap<Booru, (String, String)>) {
 /// its browser check.
 pub fn session(b: Booru) -> Option<(String, String)> {
     SESSIONS.lock().get(&b).cloned()
+}
+
+pub(crate) fn legacy_session() -> Option<(String, String)> {
+    LEGACY_SESSION.lock().clone()
+}
+
+pub(crate) fn forget_legacy() {
+    let removed = LEGACY_SESSION.lock().take().is_some();
+    if removed { save(&SESSIONS.lock()); }
 }
 
 /// A booru the user has passed a browser check for (this run or a kept
@@ -96,12 +113,19 @@ pub fn forget(b: Booru) {
 /// Cookies the booru set in an answer (a renewed clearance or session):
 /// kept in its session.
 pub fn update_cookies(b: Booru, headers: &reqwest::header::HeaderMap) {
-    let set: Vec<&str> = headers.get_all(reqwest::header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).collect();
-    if set.is_empty() {
-        return;
-    }
     let mut s = SESSIONS.lock();
     let Some((cookies, _)) = s.get_mut(&b) else { return };
+    if merge_cookies(cookies, headers) { save(&s); }
+}
+
+pub(crate) fn update_legacy_cookies(headers: &reqwest::header::HeaderMap) {
+    let changed = LEGACY_SESSION.lock().as_mut().is_some_and(|(cookies, _)| merge_cookies(cookies, headers));
+    if changed { save(&SESSIONS.lock()); }
+}
+
+fn merge_cookies(cookies: &mut String, headers: &reqwest::header::HeaderMap) -> bool {
+    let set: Vec<&str> = headers.get_all(reqwest::header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).collect();
+    if set.is_empty() { return false; }
     let mut jar: Vec<(String, String)> = cookies
         .split("; ")
         .filter_map(|c| c.split_once('=').map(|(n, v)| (n.to_string(), v.to_string())))
@@ -134,8 +158,8 @@ pub fn update_cookies(b: Booru, headers: &reqwest::header::HeaderMap) {
     }
     if changed {
         *cookies = jar.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ");
-        save(&s);
     }
+    changed
 }
 
 /// The booru's browser check came back after the user had passed it: open
@@ -177,7 +201,7 @@ pub fn open(app: &tauri::AppHandle<Rt>, b: Booru, quiet: bool) -> Result<()> {
     }
     // Opened by the user: inside the main window.
     if !quiet {
-        return open_overlay(app, b);
+        return open_overlay(app, b, false);
     }
     let label = label(b);
     if let Some(w) = app.get_webview_window(&label) {
@@ -282,21 +306,30 @@ impl CheckView for tauri::Webview<Rt> {
 
 /// The open check view inside the main window: its booru, and whether it
 /// is done.
-static OVERLAY: LazyLock<Mutex<Option<(Booru, Arc<AtomicBool>)>>> = LazyLock::new(Default::default);
+static OVERLAY: LazyLock<Mutex<Option<(Booru, Arc<AtomicBool>, bool)>>> = LazyLock::new(Default::default);
+static LEGACY_NEXT_PROBE: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(Default::default);
+const LEGACY_PROBE: &str = "https://chan.sankakucomplex.com/en/posts.json?tags=id_range%3A100&page=1";
 const OVERLAY_LABEL: &str = "booru-check-overlay";
 
 #[derive(Clone, Serialize)]
 struct OverlayShown {
     key: String,
     label: String,
+    legacy: bool,
 }
 
 /// The booru's check as a view inside the main window; the app draws its
 /// frame and tells where it goes (`overlay_bounds`).
-fn open_overlay(app: &tauri::AppHandle<Rt>, b: Booru) -> Result<()> {
-    let shown = OverlayShown { key: b.key().to_string(), label: b.def().label.to_string() };
-    if let Some((open_b, _)) = *OVERLAY.lock() {
-        if open_b == b && app.get_webview(OVERLAY_LABEL).is_some() {
+pub(crate) fn open_legacy_overlay(app: &tauri::AppHandle<Rt>, b: Booru) -> Result<()> {
+    if b.key() != "sankaku" { return Err(Error::other("Not a Sankaku legacy listing.")); }
+    if app.state::<Arc<crate::core::Core>>().http.network.is_paused() { return Err(Error::NetworkPaused); }
+    open_overlay(app, b, true)
+}
+
+fn open_overlay(app: &tauri::AppHandle<Rt>, b: Booru, legacy: bool) -> Result<()> {
+    let shown = OverlayShown { key: b.key().to_string(), label: b.def().label.to_string(), legacy };
+    if let Some((open_b, _, open_legacy)) = *OVERLAY.lock() {
+        if open_b == b && open_legacy == legacy && app.get_webview(OVERLAY_LABEL).is_some() {
             let _ = app.emit("booru-check-overlay", shown);
             return Ok(());
         }
@@ -320,7 +353,9 @@ fn open_overlay(app: &tauri::AppHandle<Rt>, b: Booru) -> Result<()> {
         .on_navigation(move |_| !network.is_paused())
         .user_agent(&window_user_agent())
         .on_page_load(move |view, payload| {
-            if payload.event() != PageLoadEvent::Finished || fin2.load(Ordering::SeqCst) || probing.swap(true, Ordering::SeqCst) {
+            // A 200 login page is not proof the legacy JSON listing works.
+            // For this explicit check, let the user finish sign-in then verify.
+            if legacy || payload.event() != PageLoadEvent::Finished || fin2.load(Ordering::SeqCst) || probing.swap(true, Ordering::SeqCst) {
                 return;
             }
             let (app, url, fin, probing) = (app2.clone(), url2.clone(), fin2.clone(), probing.clone());
@@ -338,9 +373,91 @@ fn open_overlay(app: &tauri::AppHandle<Rt>, b: Booru) -> Result<()> {
     // Placed once the app has drawn its frame.
     main.add_child(builder, tauri::LogicalPosition::new(-4000.0, 0.0), tauri::LogicalSize::new(800.0, 600.0))
         .map_err(|e| Error::other(format!("could not open the browser check: {e}")))?;
-    *OVERLAY.lock() = Some((b, finished));
+    *OVERLAY.lock() = Some((b, finished, legacy));
     let _ = app.emit("booru-check-overlay", shown);
     Ok(())
+}
+
+/// The user's explicit verification of the legacy listing after sign-in.
+pub(crate) async fn verify_legacy_overlay(app: &tauri::AppHandle<Rt>) -> Result<()> {
+    let (b, fin, legacy) = OVERLAY.lock().clone().ok_or_else(|| Error::other("No browser check is open."))?;
+    if !legacy || fin.load(Ordering::SeqCst) {
+        return Err(Error::other("No legacy listing check is open."));
+    }
+    let view = app.get_webview(OVERLAY_LABEL).ok_or_else(|| Error::other("No browser check is open."))?;
+    let core = app.state::<Arc<crate::core::Core>>();
+    if core.http.network.is_paused() { return Err(Error::NetworkPaused); }
+    {
+        let mut next = LEGACY_NEXT_PROBE.lock();
+        if next.is_some_and(|at| at > Instant::now()) {
+            return Err(Error::other("Wait before checking the listing again."));
+        }
+        *next = Some(Instant::now() + b.pace());
+    }
+    // Read cookies for the original same-origin API path (including any path-scoped cookie).
+    let url: tauri::Url = LEGACY_PROBE.parse().expect("fixed legacy listing URL");
+    let cookie_url = url.clone();
+    let cookie_view = view.clone();
+    let header = tauri::async_runtime::spawn_blocking(move || cookie_header(&cookie_view, &cookie_url))
+        .await.map_err(|e| Error::other(e.to_string()))?
+        .ok_or_else(|| Error::other("Sign into the site first, then check the listing again."))?;
+    // Do not carry the verified site's cookies through a redirect.
+    let client = core.http.builder()?.redirect(reqwest::redirect::Policy::none()).build()?;
+    let req = client.get(url)
+        .header(reqwest::header::USER_AGENT, window_user_agent())
+        .header(reqwest::header::COOKIE, header.as_str())
+        .header(reqwest::header::ACCEPT, "application/json")
+        .timeout(Duration::from_secs(20));
+    let response = core.http.send(req).await?;
+    let status = response.status().as_u16();
+    if matches!(status, 429 | 503) {
+        *LEGACY_NEXT_PROBE.lock() = Some(Instant::now() + Duration::from_secs(600));
+        crate::boorus::rest(b, Duration::from_secs(600), "Legacy listing is rate limited; wait before retrying.");
+        return Err(Error::other("The site asked us to slow down. Wait before retrying."));
+    }
+    let body = response.bounded_bytes(1_048_576).await?;
+    if !legacy_listing_passed(status, &String::from_utf8_lossy(&body)) {
+        return Err(Error::other("The legacy listing still isn't returning JSON. Finish signing in or completing the site's check, then try again. The window stays open."));
+    }
+    // Keep the normal request spacing even when the next search starts on the done event.
+    tokio::time::sleep(b.pace()).await;
+    if core.http.network.is_paused() { return Err(Error::NetworkPaused); }
+    {
+        let mut overlay = OVERLAY.lock();
+        if !overlay.as_ref().is_some_and(|(_, current, _)| Arc::ptr_eq(current, &fin))
+            || fin.swap(true, Ordering::SeqCst) {
+            return Err(Error::other("This browser check was closed."));
+        }
+        overlay.take();
+    }
+    *LEGACY_SESSION.lock() = Some((header, window_user_agent()));
+    save(&SESSIONS.lock());
+    crate::boorus::stop_resting(b);
+    let _ = app.emit("booru-check-done", b.key());
+    view.gone();
+    Ok(())
+}
+
+fn legacy_listing_passed(status: u16, body: &str) -> bool {
+    (200..300).contains(&status) && serde_json::from_str::<serde_json::Value>(body).ok()
+        .and_then(|v| v.as_array().map(|rows| rows.iter().all(|row| row["id"].as_i64() == Some(100))))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    use super::legacy_listing_passed;
+
+    #[test]
+    fn a_login_page_cannot_pass_a_legacy_listing_check() {
+        assert!(legacy_listing_passed(200, r#"[{"id":100}]"#));
+        assert!(legacy_listing_passed(200, "[]"));
+        for body in ["<html>Sign in</html>", r#"{"error":"login required"}"#, r#"[{"id":99}]"#] {
+            assert!(!legacy_listing_passed(200, body));
+        }
+        assert!(!legacy_listing_passed(403, "[]"));
+        assert!(!legacy_listing_passed(429, "[]"));
+    }
 }
 
 /// Where the check view goes in the main window (CSS pixels).
@@ -355,9 +472,15 @@ pub fn overlay_bounds(app: &tauri::AppHandle<Rt>, x: f64, y: f64, w: f64, h: f64
 /// Close the check view, keeping its cookies (off the calling thread:
 /// reading them on the main thread can deadlock on Windows).
 pub fn close_overlay(app: &tauri::AppHandle<Rt>, wait: bool) {
-    let Some((b, fin)) = OVERLAY.lock().take() else { return };
+    let Some((b, fin, legacy)) = OVERLAY.lock().take() else { return };
     let Some(view) = app.get_webview(OVERLAY_LABEL) else { return };
     if fin.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if legacy {
+        // Closing without a verified response is cancel, not verification.
+        view.gone();
+        let _ = app.emit("booru-check-overlay-closed", ());
         return;
     }
     let url: tauri::Url = match format!("https://{}/", b.host()).parse() {
@@ -373,7 +496,7 @@ pub fn close_overlay(app: &tauri::AppHandle<Rt>, wait: bool) {
 
 /// Close remote browser views before the paused indicator is final.
 pub(crate) fn close_for_network_pause(app: &tauri::AppHandle<Rt>) -> Result<()> {
-    if let Some((_, finished)) = OVERLAY.lock().take() {
+    if let Some((_, finished, _)) = OVERLAY.lock().take() {
         finished.store(true, Ordering::SeqCst);
     }
     let mut error = None;
@@ -430,22 +553,20 @@ async fn passes(app: &tauri::AppHandle<Rt>, b: Booru, cookies: &str) -> bool {
     !matches!(status, 403 | 429 | 503) && !crate::boorus::bot_check(&body)
 }
 
+fn keep_session(b: Booru, header: String) {
+    log::info!("{}: browser check window done, cookies kept", b.host());
+    EVER.lock().insert(b);
+    let mut s = SESSIONS.lock();
+    s.insert(b, (header, window_user_agent()));
+    save(&s);
+    drop(s);
+    crate::boorus::stop_resting(b);
+}
+
 /// Keep the window's cookies for the booru, tell the app, close the window.
 fn finish(app: &tauri::AppHandle<Rt>, win: &impl CheckView, url: &tauri::Url, b: Booru) {
     match cookie_header(win, url) {
-        Some(header) => {
-            log::info!(
-                "{}: browser check window done, cookies kept ({})",
-                b.host(),
-                header.split("; ").filter_map(|c| c.split('=').next()).collect::<Vec<_>>().join(", ")
-            );
-            EVER.lock().insert(b);
-            let mut s = SESSIONS.lock();
-            s.insert(b, (header, window_user_agent()));
-            save(&s);
-            drop(s);
-            crate::boorus::stop_resting(b);
-        }
+        Some(header) => keep_session(b, header),
         None => log::info!("{}: browser check window closed without cookies", b.host()),
     }
     retry_downloads(app, b);

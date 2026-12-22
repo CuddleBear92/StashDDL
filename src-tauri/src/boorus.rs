@@ -1594,20 +1594,24 @@ pub(crate) async fn complex_scan_page(
     turn(b).await;
     // Match the user's verified /en/posts.json route, without the modern API
     // language parameter or account bearer token on a different host.
-    let mut req = http.client().get("https://chan.sankakucomplex.com/en/posts.json").query(&query)
+    let client = http.builder()?.redirect(reqwest::redirect::Policy::none()).build()?;
+    let mut req = client.get("https://chan.sankakucomplex.com/en/posts.json").query(&query)
         .header(reqwest::header::ACCEPT, "application/json")
         .timeout(Duration::from_secs(30));
     // Reuse only the user's existing, explicitly verified site session.
-    if let Some((cookies, ua)) = crate::booru_check::session(b) {
+    if let Some((cookies, ua)) = crate::booru_check::legacy_session() {
         req = req.header(reqwest::header::COOKIE, cookies).header(reqwest::header::USER_AGENT, ua);
     } else {
         req = req.header(reqwest::header::USER_AGENT, user_agent(b, &BooruAccount::default()));
     }
     // A legacy-site refusal must not invalidate the separate modern API token.
     match send_with_policy(http, b, req, true).await? {
-        Value::String(body) if body.trim_start().starts_with('<') => Err(Error::other(format!(
-            "{} returned a web page instead of the legacy JSON listing. If the site asks for verification, use Open browser check; otherwise the legacy route may be unavailable.", b.host()
-        ))),
+        Value::String(body) if body.trim_start().starts_with('<') => {
+            crate::booru_check::forget_legacy();
+            Err(Error::other(format!(
+                "{} returned a web page instead of the legacy JSON listing. If the site asks for verification, use Open browser check; otherwise the legacy route may be unavailable.", b.host()
+            )))
+        },
         value => Ok(value),
     }
 }
@@ -1961,21 +1965,34 @@ async fn send_with_policy(http: &crate::http::Http, b: Booru, req: reqwest::Requ
         other => other,
     })?;
     let status = res.status().as_u16();
-    crate::booru_check::update_cookies(b, res.headers());
+    if legacy {
+        crate::booru_check::update_legacy_cookies(res.headers());
+    } else {
+        crate::booru_check::update_cookies(b, res.headers());
+    }
     let body = res.text().await?;
     crate::activity::received(body.len());
     if bot_check(&body) {
-        let had = crate::booru_check::session(b).is_some();
-        crate::booru_check::forget(b);
+        let had = if legacy {
+            let had = crate::booru_check::legacy_session().is_some();
+            crate::booru_check::forget_legacy();
+            had
+        } else {
+            let had = crate::booru_check::session(b).is_some();
+            crate::booru_check::forget(b);
+            had
+        };
         // Passed before: the window opens again for the user to pass it.
-        if had && VERIFYING.try_with(|_| ()).is_err() {
+        if had && !legacy && VERIFYING.try_with(|_| ()).is_err() {
             crate::booru_check::reopen(b);
         }
-        let msg = format!(
+        let msg = if legacy {
+            format!("{} answered with a browser check instead of its legacy JSON listing. Use Open browser check to sign in and verify the listing.", b.host())
+        } else { format!(
             "{} answered with a browser check (bot protection) instead of its API{}: pass it with Open browser check, try again later, or turn it off in Settings → Boorus",
             b.host(),
             if had { ", again" } else { "" }
-        );
+        ) };
         rest(b, Duration::from_secs(60 * 60), &msg);
         return Err(Error::other(msg));
     }
@@ -1988,7 +2005,8 @@ async fn send_with_policy(http: &crate::http::Http, b: Booru, req: reqwest::Requ
             rest(b, Duration::from_secs(10 * 60), &msg);
             return Err(Error::other(msg));
         }
-        401 | 403 if legacy => {
+        301 | 302 | 303 | 307 | 308 | 401 | 403 if legacy => {
+            crate::booru_check::forget_legacy();
             let msg = format!("{} refused the legacy listing ({status}). If the site asks for verification, use Open browser check; otherwise try again later.", b.host());
             rest(b, Duration::from_secs(60 * 60), &msg);
             return Err(Error::other(msg));

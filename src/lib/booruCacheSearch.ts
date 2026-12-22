@@ -23,3 +23,14 @@ export function setBooruCacheToken(search: string, token: CacheToken) {
 export function isBooruCacheToken(word: string): word is CacheToken {
   return CACHE_TOKENS.some((token) => token === word);
 }
+
+/** Search a few already-cached pages on explicit request, never a whole site. */
+export async function findNextUncached(
+  fetchNext: () => Promise<{ isError: boolean; hasNextPage: boolean; data?: { pages: { items: unknown[] }[] } }>,
+  stillCurrent: () => boolean,
+) {
+  for (let i = 0; i < 5 && stillCurrent(); i++) {
+    const result = await fetchNext();
+    if (result.isError || !result.hasNextPage || result.data?.pages.at(-1)?.items.length) break;
+  }
+}

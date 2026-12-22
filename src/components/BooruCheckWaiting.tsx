@@ -41,9 +41,10 @@ export function BooruCheckWaiting() {
  * It closes by itself once the check is passed.
  */
 export function BooruCheckOverlay() {
-  const [shown, setShown] = useState<{ key: string; label: string } | null>(null);
+  const [shown, setShown] = useState<{ key: string; label: string; legacy?: boolean } | null>(null);
+  const [verifying, setVerifying] = useState(false);
   const body = useRef<HTMLDivElement>(null);
-  useTauriEvent<{ key: string; label: string }>("booru-check-overlay", setShown);
+  useTauriEvent<{ key: string; label: string; legacy?: boolean }>("booru-check-overlay", setShown);
   useTauriEvent("booru-check-overlay-closed", () => setShown(null));
   useTauriEvent<string>("booru-check-done", (k) => setShown((s) => (s?.key === k ? null : s)));
   useLayoutEffect(() => {
@@ -61,7 +62,7 @@ export function BooruCheckOverlay() {
       ro.disconnect();
       window.removeEventListener("resize", place);
     };
-  }, [shown?.key]);
+  }, [shown?.key, shown?.legacy]);
   if (!shown) return null;
   const close = () => {
     setShown(null);
@@ -72,8 +73,18 @@ export function BooruCheckOverlay() {
       <div className="booru-check-frame">
         <div className="booru-check-head row gap">
           <b>{shown.label}</b>
-          <span className="small muted">Pass the browser check: this closes by itself when it's done.</span>
+          <span className="small muted">{shown.legacy ? "Sign in or pass the site check, then verify the legacy listing." : "Pass the browser check: this closes by itself when it's done."}</span>
           <span style={{ flex: 1 }} />
+          {shown.legacy && <button className="btn small" disabled={verifying} onClick={async () => {
+            setVerifying(true);
+            try {
+              await invoke("booru_check_verify_legacy");
+            } catch (e) {
+              notify(String(e), "err");
+            } finally {
+              setVerifying(false);
+            }
+          }}>{verifying ? "Checking…" : "Check listing"}</button>}
           <button className="icon-btn" title="Close (the booru waits until its check is passed)" onClick={close}>
             ×
           </button>

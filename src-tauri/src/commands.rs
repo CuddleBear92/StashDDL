@@ -2996,11 +2996,21 @@ pub async fn booru_browse(core: S<'_>, search: String, booru: Option<String>, cu
 /// Queue booru posts found by browsing (under their creator, or the search).
 /// Open the booru's page in a window to pass its browser check.
 #[tauri::command]
-pub async fn open_booru_check(app: tauri::AppHandle<crate::core::Rt>, host: String) -> Result<()> {
+pub async fn open_booru_check(app: tauri::AppHandle<crate::core::Rt>, host: String, legacy_listing: Option<bool>) -> Result<()> {
     let b = crate::boorus::Booru::for_url(&format!("https://{host}/"))
         .or_else(|| crate::boorus::Booru::parse(&host))
         .ok_or(crate::error::Error::NotFound)?;
-    crate::booru_check::open(&app, b, false)
+    if legacy_listing.unwrap_or(false) {
+        crate::booru_check::open_legacy_overlay(&app, b)
+    } else {
+        crate::booru_check::open(&app, b, false)
+    }
+}
+
+/// Confirm the legacy JSON listing after the user signs in.
+#[tauri::command]
+pub async fn booru_check_verify_legacy(app: tauri::AppHandle<crate::core::Rt>) -> Result<()> {
+    crate::booru_check::verify_legacy_overlay(&app).await
 }
 
 /// Opens a post's Gofile link in its own window; files the user downloads
