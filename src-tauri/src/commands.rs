@@ -2360,9 +2360,9 @@ pub async fn configure_contribution_queue(core: S<'_>, sites: Vec<String>, autom
     blocking(core, move |c| crate::booru_share::configure_contribution_queue(c, sites, automatic)).await
 }
 
-/// Retry just one failed contribution after syncing its published site.
+/// Queue one failed contribution, or all failed contributions when no site is supplied.
 #[tauri::command]
-pub async fn retry_contribution_site(core: S<'_>, site: String) -> Result<()> {
+pub async fn retry_contribution_site(core: S<'_>, site: Option<String>) -> Result<usize> {
     blocking(core, move |c| crate::booru_share::retry_contribution_site(c, site)).await
 }
 

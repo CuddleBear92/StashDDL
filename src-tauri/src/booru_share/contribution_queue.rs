@@ -189,27 +189,20 @@ pub(crate) fn configure_contribution_queue(
     pause(core, false)
 }
 
-/// Queue a terminal failed site without waiting for the active export/upload.
-pub(crate) fn retry_contribution_site(core: &Core, site: String) -> Result<()> {
+/// Queue one or all terminal failed sites without waiting for the active export/upload.
+pub(crate) fn retry_contribution_site(core: &Core, site: Option<String>) -> Result<usize> {
     let _guard = RETRIES.lock().unwrap();
     if !contribution_token_saved(&core.db)? {
         return Err(Error::other("Add the cache submission token before sharing."));
     }
     let mut state = load(core)?;
     let mut retries = read_retries(core)?;
-    if retries.contains(&site) {
-        return Ok(());
-    }
-    let idle = state.remaining.is_empty() && state.pending.is_none();
-    state.retry_site(site.clone())?;
-    retries.push(site);
+    let idle = state.remaining.is_empty() && state.pending.is_none() && retries.is_empty();
+    let added = state.enqueue_retries(&mut retries, site)?;
+    if added == 0 { return Ok(0); }
     core.db.set_setting(RETRY_KEY, &serde_json::to_string(&retries)?)?;
-    if idle {
-        pause(core, false)
-    } else {
-        WAKE.notify_one();
-        Ok(())
-    }
+    if idle { pause(core, false)?; } else { WAKE.notify_one(); }
+    Ok(added)
 }
 
 pub(crate) fn set_contribution_queue_paused(core: &Core, value: bool) -> Result<()> {
@@ -262,6 +255,25 @@ fn due(last: Option<&SiteResult>, posts: u64, at: i64) -> bool {
 }
 
 impl Queue {
+    fn enqueue_retries(&mut self, retries: &mut Vec<String>, site: Option<String>) -> Result<usize> {
+        let all = site.is_none();
+        let requested: Vec<_> = match site {
+            Some(site) => vec![site],
+            None => self.results.iter().filter(|(_, result)| result.failed)
+                .map(|(site, _)| site.clone()).collect(),
+        };
+        let before = retries.len();
+        for site in requested {
+            if retries.contains(&site) { continue; }
+            match self.retry_site(site.clone()) {
+                Ok(()) => retries.push(site),
+                Err(_) if all => continue, // a newer receipt or existing queue entry wins
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(retries.len() - before)
+    }
+
     fn retry_site(&mut self, site: String) -> Result<()> {
         if !valid_site(&site) || self.pending.as_ref().is_some_and(|p| p.site == site)
             || self.remaining.contains(&site) || self.awaiting.contains_key(&site)
@@ -663,6 +675,34 @@ mod tests {
         assert!(queue.automatic);
         assert!(queue.awaiting.contains_key("e621"));
         assert!(queue.retry_site("atfbooru".into()).is_err());
+    }
+
+    #[test]
+    fn retry_all_appends_failed_sites_without_requeuing_in_flight_or_successes() {
+        let mut queue = Queue {
+            sites: vec!["danbooru".into(), "tbib".into()],
+            remaining: VecDeque::from(["tbib".into()]),
+            phase: "Syncing and preparing tbib".into(),
+            automatic: true,
+            ..Default::default()
+        };
+        for site in ["atfbooru", "danbooru", "tbib", "e621"] {
+            queue.results.insert(site.into(), SiteResult { failed: true, ..Default::default() });
+        }
+        queue.results.insert("gelbooru".into(), SiteResult::default());
+        queue.awaiting.insert("e621".into(), Pending {
+            site: "e621".into(), started_at: 1, archives: vec![], replace: vec![],
+            posts: 0, url: None, digest: None, last_checked_at: 0,
+        });
+        let mut retries = vec![];
+        assert_eq!(queue.enqueue_retries(&mut retries, Some("atfbooru".into())).unwrap(), 1);
+        assert_eq!(queue.enqueue_retries(&mut retries, None).unwrap(), 1);
+        assert_eq!(queue.enqueue_retries(&mut retries, None).unwrap(), 0);
+        assert_eq!(retries, ["atfbooru", "danbooru"]);
+        assert_eq!(queue.remaining, VecDeque::from(["tbib".to_owned(), "atfbooru".to_owned(), "danbooru".to_owned()]));
+        assert_eq!(queue.phase, "Syncing and preparing tbib");
+        assert_eq!(queue.sites, ["danbooru", "tbib"]);
+        assert!(queue.automatic && queue.awaiting.contains_key("e621"));
     }
 
     #[test]

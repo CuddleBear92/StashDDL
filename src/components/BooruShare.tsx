@@ -155,9 +155,9 @@ function queueCounts(queue: ContributionQueueStatus) {
   ].filter(Boolean).join(" · ");
 }
 
-function ContributionRows({ queue, label, onRetry, retryDisabled }: {
+function ContributionRows({ queue, label, onRetry, retryDisabled, retryPending }: {
   queue: ContributionQueueStatus; label: (site: string) => string;
-  onRetry: (site: string) => void; retryDisabled: boolean;
+  onRetry: (site: string) => void; retryDisabled: boolean; retryPending: string[];
 }) {
   const waiting = queue.awaiting ?? {};
   const current = queue.pending?.site ?? queue.remaining[0];
@@ -179,8 +179,8 @@ function ContributionRows({ queue, label, onRetry, retryDisabled }: {
           <td className="muted">{!receipt && !active && result ? <>{number(result.posts)} · {formatRelative(result.checkedAt)}</> : "—"}</td>
           <td>
             {url && <button type="button" className="btn ghost small" onClick={() => void openUrl(url).catch(() => notify("Could not open the contribution pull request.", "err"))}>Open ↗</button>}
-            {!receipt && !active && result?.failed && <button type="button" className="btn small" disabled={retryDisabled}
-              aria-label={`Retry ${label(site)} contribution`} onClick={() => onRetry(site)}>Retry</button>}
+            {!receipt && !active && result?.failed && <button type="button" className="btn small" disabled={retryDisabled || retryPending.includes(site)}
+              aria-label={`Retry ${label(site)} contribution`} onClick={() => onRetry(site)}>{retryPending.includes(site) ? "Queuing…" : "Retry"}</button>}
           </td>
         </tr>;
       })}</tbody>
@@ -222,11 +222,24 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
     },
     onError: (e) => notify(String(e), "err"),
   });
-  const retrySite = useMutation({
-    mutationFn: api.retryContributionSite,
-    onSuccess: () => { void queue.refetch(); notify("Site queued for retry."); },
-    onError: (e) => notify(String(e), "err"),
-  });
+  const [retryPending, setRetryPending] = useState<string[]>([]);
+  const [retryAllPending, setRetryAllPending] = useState(false);
+  const failedSites = queued ? Object.keys(queued.results).filter((site) => queued.results[site].failed
+    && !queued.awaiting?.[site] && !queued.remaining.includes(site) && queued.pending?.site !== site) : [];
+  const requestRetry = async (site: string | null) => {
+    if (site === null) setRetryAllPending(true);
+    else setRetryPending((current) => [...current, site]);
+    try {
+      const count = await api.retryContributionSite(site);
+      await queue.refetch();
+      notify(count === 0 ? "No additional sites need retry." : `${count} site${count === 1 ? "" : "s"} queued for retry.`);
+    } catch (e) {
+      notify(String(e), "err");
+    } finally {
+      if (site === null) setRetryAllPending(false);
+      else setRetryPending((current) => current.filter((key) => key !== site));
+    }
+  };
   const pauseQueue = useMutation({
     mutationFn: api.setContributionQueuePaused,
     onSuccess: () => void queue.refetch(),
@@ -462,11 +475,15 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
             Automatically share selected sites after 500,000 additional exportable posts or once a week
           </label>
         </fieldset>
-        {queued && (sharing || queued.automatic) && <div className="row gap wrap">
-          <button type="button" className="btn small" disabled={pauseQueue.isPending || stopQueue.isPending}
+        {queued && (sharing || queued.automatic || failedSites.length > 0) && <div className="row gap wrap">
+          {failedSites.length > 0 && <button type="button" className="btn small" disabled={!submissionToken.data || retryAllPending}
+            onClick={async () => {
+              if (await ask(`Queue all ${failedSites.length} failed sites for retry? Ongoing uploads and awaiting PRs will keep their places.`)) void requestRetry(null);
+            }}>{retryAllPending ? "Queuing…" : `Retry all failed (${failedSites.length})`}</button>}
+          {(sharing || queued.automatic) && <button type="button" className="btn small" disabled={pauseQueue.isPending || stopQueue.isPending}
             onClick={() => pauseQueue.mutate(!queued.paused)}>
             {queued.paused ? "Resume sharing" : "Pause sharing"}
-          </button>
+          </button>}
           {queued.paused && <button type="button" className="btn small" disabled={stopQueue.isPending}
             onClick={async () => {
               if (await ask("Stop remaining and automatic contributions? Any existing GitHub draft is left untouched. Check its result before starting a new queue.")) stopQueue.mutate();
@@ -498,9 +515,9 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
               <details className="cache-contribution-details" open={shareOpen} onToggle={(e) => setShareOpen(e.currentTarget.open)}>
                 <summary>Site-by-site contribution status</summary>
                 <ContributionRows queue={queued} label={(site) => published.get(site)?.label ?? label(site)}
-                  retryDisabled={!submissionToken.data || retrySite.isPending}
+                  retryDisabled={!submissionToken.data} retryPending={retryPending}
                   onRetry={async (site) => {
-                    if (await ask(`Queue ${published.get(site)?.label ?? label(site)} for retry? The current selection and other submissions stay unchanged.`)) retrySite.mutate(site);
+                    if (await ask(`Queue ${published.get(site)?.label ?? label(site)} for retry? The current selection and other submissions stay unchanged.`)) void requestRetry(site);
                   }} />
               </details>}
           </>
