@@ -8,6 +8,8 @@ import re
 import shutil
 from urllib.parse import quote
 
+import cache_page
+
 REPO = "https://github.com/The-Nautilus-Society/Argonaut"
 GALLERY = (
     ("all-sites-creators.png", "Browse creators", "Search and switch among creator sources."),
@@ -64,7 +66,7 @@ def gallery_shot(file, label, description, hero=False):
             f'<figcaption><strong>{escape(label)}</strong> {escape(description)}</figcaption></figure>')
 
 
-def build(root, output, stable, releases):
+def build(root, output, stable, releases, cache_manifest=None):
     source = root / "docs/site"
     output.mkdir(parents=True, exist_ok=True)
     assets = output / "assets"
@@ -99,6 +101,14 @@ def build(root, output, stable, releases):
                 '<p class="section-note">Screenshots use a demo library and sample artwork.</p>'
                 '<div class="grid gallery">' + "".join(shots) + "</div></section>")
     (output / "index.html").write_text(markup)
+    cache = output / "cache"
+    cache.mkdir(exist_ok=True)
+    cache_markup = (source / "cache.html").read_text().replace(
+        "<!-- CACHE_SNAPSHOT -->", cache_page.render(cache_page.read_snapshot(cache_manifest)))
+    if 'href="#screenshots"' in markup:
+        cache_markup = cache_markup.replace("<!-- NAV_GALLERY -->", '<a href="../#screenshots">Screenshots</a>')
+    (cache / "index.html").write_text(cache_markup)
+    shutil.copyfile(source / "cache-sort.js", cache / "sort.js")
 
 
 def main():
@@ -107,11 +117,12 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--stable", type=Path, help="GitHub /releases/latest JSON")
     parser.add_argument("--releases", type=Path, help="GitHub /releases list JSON")
+    parser.add_argument("--cache-manifest", type=Path, help="Local V2 manifest fixture (defaults to the published feed)")
     args = parser.parse_args()
     releases = load(args.releases)
     if releases is not None and not isinstance(releases, list):
         parser.error("--releases must contain a JSON array")
-    build(args.root, args.output, load(args.stable), releases or [])
+    build(args.root, args.output, load(args.stable), releases or [], args.cache_manifest)
 
 
 if __name__ == "__main__":
