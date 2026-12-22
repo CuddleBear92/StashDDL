@@ -749,11 +749,7 @@ fn import_rows(
     // Known rows can still help older clients, but only a complete pack is
     // installed. Keep this marker in the same commit as the cache writes.
     if let Some((key, sha)) = installed.filter(|_| complete) {
-        tx.execute(
-            "INSERT INTO settings (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params![key, sha],
-        )?;
+        record_archive_presence(&tx, key, sha)?;
     }
     tx.commit()?;
     Ok(ImportResult { added, complete })
@@ -850,6 +846,33 @@ fn compose_manifest(exported: i64, mut sites: Vec<PackInfo>, distinct: Option<u6
     }
 }
 
+fn record_archive_presence(
+    conn: &r2d2_sqlite::rusqlite::Connection, key: &str, sha: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![key, sha],
+    )?;
+    Ok(())
+}
+
+fn archive_key(name: &str) -> String {
+    format!("booru_pack:{name}")
+}
+
+fn remember_submitted_archives(db: &crate::db::Db, archives: &[(String, String)]) -> Result<()> {
+    let mut conn = db.conn()?;
+    let tx = conn.write_transaction()?;
+    for (name, sha) in archives {
+        // Same per-archive marker as import: publication must match both the
+        // immutable site-scoped name and hash. Never change the export receipt.
+        record_archive_presence(&tx, &archive_key(name), sha)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 const EXPORT_RECEIPT: &str = "booru_pack_last_export";
 
 #[derive(Default, Serialize, Deserialize)]
@@ -897,6 +920,26 @@ fn archive_is_present(
     receipt: Option<&ExportReceipt>,
 ) -> bool {
     installed_sha == Some(file.sha256.as_str()) || receipt.is_some_and(|e| e.matches(file))
+}
+
+fn pending_pack_files_in<'a>(
+    conn: &r2d2_sqlite::rusqlite::Connection, pack: &'a PackInfo,
+) -> Result<Vec<&'a PackFile>> {
+    let mut installed = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
+    let receipt = ExportReceipt::load(conn)?;
+    let mut pending = Vec::new();
+    for f in &pack.files {
+        if archive_is_present(f, None, receipt.as_ref()) {
+            continue;
+        }
+        let sha: Option<String> = installed
+            .query_row([archive_key(&f.file)], |r| r.get(0))
+            .optional()?;
+        if !archive_is_present(f, sha.as_deref(), None) {
+            pending.push(f);
+        }
+    }
+    Ok(pending)
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1313,12 +1356,26 @@ impl Core {
             .await?
             .map_err(|_| Error::other("Could not read the cache submission credential."))??
             .ok_or_else(|| Error::other("Add the Argonaut-Cache submission token in Settings → Accounts."))?;
-        let pr = lease.run(contribution_upload::submit(&ticket.dir, &token, &ticket.proposal, self.http.builder()?)).await??;
-        // Keep the ticket (and files) for retry on error. After GitHub confirms the
-        // draft, only this app-owned TempDir is eligible for cleanup.
-        PREPARED_TICKETS.lock().unwrap().retain(|entry| entry.id != prepared_id);
-        let _ = tauri::async_runtime::spawn_blocking(move || close_prepared_draft(ticket)).await;
-        Ok(pr)
+        let contribution_upload::SubmittedContribution { url, archives } = lease
+            .run(contribution_upload::submit(&ticket.dir, &token, &ticket.proposal, self.http.builder()?)).await??;
+        let core = self.clone();
+        let saved = tauri::async_runtime::spawn_blocking(move || {
+            // A verified draft is not publication. Its files only count as
+            // present if they later appear in the published manifest.
+            let receipt = remember_submitted_archives(&core.db, &archives);
+            // GitHub already has the draft. Clean owned staging even if the
+            // local receipt failed; the safe fallback is an ordinary sync.
+            PREPARED_TICKETS.lock().unwrap().retain(|entry| entry.id != prepared_id);
+            close_prepared_draft(ticket);
+            receipt
+        }).await;
+        match saved {
+            Ok(Ok(())) => (),
+            Ok(Err(e)) => log::warn!("Draft opened, but cache archive receipts could not be saved: {e}"),
+            Err(e) => log::warn!("Draft opened, but cache archive receipt task failed: {e}"),
+        }
+        // Still return the confirmed draft link if saving the receipt failed.
+        Ok(url)
     }
 
     /// Add a pack file's posts to the cache; returns the posts added.
@@ -1411,7 +1468,7 @@ impl Core {
                     .filter(|f| seen.insert(&f.file))
                 {
                     let sha: Option<String> = installed
-                        .query_row([format!("booru_pack:{}", f.file)], |r| r.get(0))
+                        .query_row([archive_key(&f.file)], |r| r.get(0))
                         .optional()?;
                     if archive_is_present(f, sha.as_deref(), receipt.as_ref()) {
                         out.installed.push(f.file.clone());
@@ -1524,21 +1581,7 @@ impl Core {
 
     fn pending_pack_files<'a>(&self, pack: &'a PackInfo) -> Result<Vec<&'a PackFile>> {
         let conn = self.db.conn()?;
-        let mut installed = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
-        let receipt = ExportReceipt::load(&conn)?;
-        let mut pending = Vec::new();
-        for f in &pack.files {
-            if archive_is_present(f, None, receipt.as_ref()) {
-                continue;
-            }
-            let sha: Option<String> = installed
-                .query_row([format!("booru_pack:{}", f.file)], |r| r.get(0))
-                .optional()?;
-            if !archive_is_present(f, sha.as_deref(), None) {
-                pending.push(f);
-            }
-        }
-        Ok(pending)
+        pending_pack_files_in(&conn, pack)
     }
 
     /// Download and import a published pack (by its booru key, or none for
@@ -1585,7 +1628,7 @@ impl Core {
             {
                 return Ok(added);
             }
-            let key = format!("booru_pack:{}", f.file);
+            let key = archive_key(&f.file);
             let req = self.http.client().get(published.archive_url(&f.file)?);
             job.report("downloading", done, total, &f.file);
             let response = self.http.send(req).await?.error_for_status()?;
@@ -1822,6 +1865,39 @@ mod tests {
         base.packs.iter_mut().for_each(|p| p.files[0].content = Some("f".repeat(64)));
         repacked.packs.iter_mut().for_each(|p| p.files[0].content = Some("f".repeat(64)));
         assert!(proposal_for(&base, &repacked, "danbooru", String::new()).unwrap().is_none());
+    }
+
+    #[test]
+    fn submitted_archive_receipts_skip_only_exact_published_archives() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cache.db");
+        let db = crate::db::Db::open(&path).unwrap();
+        let manual = serde_json::to_string(&ExportReceipt::from_manifest(&proposal_manifest(&['e']), None)).unwrap();
+        db.set_setting(EXPORT_RECEIPT, &manual).unwrap();
+
+        let mut published = proposal_manifest(&['a', 'b']).packs.remove(1);
+        let ours = published.files[0].clone();
+        // Without a confirmed submission there is no receipt to skip downloads.
+        assert_eq!(pending_pack_files_in(&db.conn().unwrap(), &published).unwrap().len(), 2);
+        remember_submitted_archives(&db, &[(ours.file.clone(), ours.sha256.clone())]).unwrap();
+        drop(db);
+        let db = crate::db::Db::open(&path).unwrap();
+        assert_eq!(db.get_setting(EXPORT_RECEIPT).unwrap().as_deref(), Some(manual.as_str()));
+        assert_eq!(db.get_setting(&archive_key(&ours.file)).unwrap().as_deref(), Some(ours.sha256.as_str()));
+        let pending = pending_pack_files_in(&db.conn().unwrap(), &published).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].file, published.files[1].file);
+
+        // A same-named archive with a differing hash, or a different site with
+        // the same hash, must still download; no site-wide marker is inferred.
+        published.files[0].sha256 = "f".repeat(64);
+        assert_eq!(pending_pack_files_in(&db.conn().unwrap(), &published).unwrap().len(), 2);
+        let mut other = proposal_manifest(&['a']).packs.remove(1);
+        other.booru = Some("e621".into());
+        other.files[0].file = format!("v2-e621-{}.7z", ours.sha256);
+        assert_eq!(pending_pack_files_in(&db.conn().unwrap(), &other).unwrap().len(), 1);
+        let fresh = crate::db::Db::open(&root.path().join("fresh.db")).unwrap();
+        assert!(fresh.get_setting(&archive_key(&ours.file)).unwrap().is_none());
     }
 
     #[test]

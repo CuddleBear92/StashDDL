@@ -381,7 +381,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
           )}
         </>
       )}
-      {!!names.length && (
+      {(local || all || names.length > 0) && (
         <details open={perBooruOpen} onToggle={(e) => setPerBooruOpen(e.currentTarget.open)}>
           <summary>Per-site breakdown</summary>
           <p className="small muted">Unique counts use advertised MD5s, not downloaded bytes. A local file shared across sites is counted once in your overall total.</p>
@@ -393,6 +393,21 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
                 <tr><th scope="col">Posts</th><th scope="col">Unique files</th><th scope="col">Posts</th><th scope="col">Unique files</th></tr>
               </thead>
               <tbody>
+                <tr>
+                  <th scope="row">Everything</th>
+                  <td className="figure">{number(local?.total.posts)}</td>
+                  <td className="figure">
+                    {number(local?.total.hashes.uniqueFiles)}
+                    <div className="small muted">Without usable MD5: {number(local?.total.hashes.postsWithoutMd5)}</div>
+                  </td>
+                  <td className="figure">{number(all?.posts)}</td>
+                  <td className="figure">
+                    {number(all?.hashCounts?.uniqueFiles)}
+                    <div className="small muted">Without usable MD5: {number(all?.hashCounts?.postsWithoutMd5)}</div>
+                  </td>
+                  <td className="muted">{all ? formatBytes(size(all)) : "—"}</td>
+                  <td className="muted">—</td>
+                </tr>
                 {names.map((key) => {
                   const p = published.get(key);
                   const ours = local?.sites[key];
@@ -402,12 +417,14 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
                     <tr key={key}>
                       <th scope="row">{name}</th>
                       <td className="figure">{number(local ? ours?.posts ?? 0 : undefined)}</td>
-                      <td className="figure" title={ours ? `${number(ours.hashes.postsWithoutMd5)} posts without a usable MD5` : undefined}>
+                      <td className="figure">
                         {number(local ? ours?.hashes.uniqueFiles ?? 0 : undefined)}
+                        <div className="small muted">Without usable MD5: {number(local ? ours?.hashes.postsWithoutMd5 ?? 0 : undefined)}</div>
                       </td>
                       <td className="figure">{number(p?.posts)}</td>
-                      <td className="figure" title={p?.hashCounts ? `${number(p.hashCounts.postsWithoutMd5)} posts without a usable MD5` : undefined}>
+                      <td className="figure">
                         {number(p?.hashCounts?.uniqueFiles)}
+                        <div className="small muted">Without usable MD5: {number(p?.hashCounts?.postsWithoutMd5)}</div>
                       </td>
                       <td>
                         {!p ? <span className="muted">—</span>

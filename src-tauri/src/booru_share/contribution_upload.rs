@@ -360,12 +360,25 @@ async fn submit_with(git: &GitHub, dir: &Path, raw: Vec<u8>, p: &Proposal) -> Re
     pr_url(&pr, &branch, &sha)
 }
 
-pub(crate) async fn submit(
+pub(super) struct SubmittedContribution {
+    pub(super) url: String,
+    pub(super) archives: Vec<(String, String)>,
+}
+
+pub(super) async fn submit(
     dir: &Path, token: &str, expected_proposal: &[u8], builder: reqwest::ClientBuilder,
-) -> Result<String> {
+) -> Result<SubmittedContribution> {
     let (raw, proposal) = preflight(dir, expected_proposal).await?;
     let github = GitHub::new(API, token, Duration::from_secs(1), builder)?;
-    submit_with(&github, dir, raw, &proposal).await
+    let url = submit_with(&github, dir, raw, &proposal).await?;
+    // Preflight rehashed every regular archive against its site-scoped name,
+    // and submit_with confirmed the expected draft on that proposal commit.
+    let archives = proposal.archives.iter().map(|name| {
+        let sha = archive_digest(name, &proposal.site)
+            .ok_or_else(|| err("Proposal includes an invalid archive name"))?;
+        Ok((name.clone(), sha.to_owned()))
+    }).collect::<Result<_>>()?;
+    Ok(SubmittedContribution { url, archives })
 }
 
 #[cfg(test)]
