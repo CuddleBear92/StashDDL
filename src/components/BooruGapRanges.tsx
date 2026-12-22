@@ -109,11 +109,11 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
     if (!open || !restore || !status.data || !dialog.current) return;
     if (!sites.includes(restore.site)) {
       pendingScroll.current = undefined;
-    } else if (selected === restore.site && gaps.data) {
+    } else if (selected === restore.site && (scans || gaps.data)) {
       dialog.current.scrollTop = restore.scroll;
       pendingScroll.current = undefined;
     }
-  }, [gaps.data, open, selected, sites, status.data]);
+  }, [gaps.data, open, selected, sites, status.data, scans]);
 
   const count = gaps.data?.pages[0]?.missingCount;
   const rows = gaps.data?.pages.flatMap((p) => p.ranges) ?? [];
@@ -149,7 +149,7 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
           <form method="dialog"><button className="btn small">Close</button></form>
         </header>
         <p id={`${id}-help`} className="small muted">
-          {scans ? "Review completed and partial scans. Only queued windows make requests, at the normal background pace." :
+          {scans ? "Review completed and partial scans. Queued scans and manual Browse searches use the normal request pace." :
             "These ID ranges aren’t cached between the lowest and highest IDs observed for the site. Some IDs may belong to deleted, hidden, or skipped posts. Search results update these ranges; refresh to include background changes."}
         </p>
         {status.isError ? (
@@ -166,7 +166,10 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
             <select id={`${id}-site`} value={selected} onChange={(e) => setSite(e.target.value)}>
               {sites.map((key) => <option key={key} value={key}>{label(key)}</option>)}
             </select>
-            {scans ? (open && <BooruScanWindows key={selected} booru={selected} />) : <>
+            {scans ? (open && <BooruScanWindows key={selected} booru={selected} onBrowse={(e) => {
+              if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return;
+              gapSearchReturn = { key: locationKey, site: selected, scroll: dialog.current?.scrollTop ?? 0 };
+            }} />) : <>
             <button type="button" className="btn small" disabled={gaps.isFetching}
               onClick={() => void qc.resetQueries({ queryKey: booruGapKey(selected), exact: true })}>
               Refresh gaps

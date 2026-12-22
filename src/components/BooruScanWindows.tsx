@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type MouseEvent } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
@@ -56,7 +56,7 @@ function dateRangeLabel(start: string, end: string): string {
   return `${start} – ${end}`;
 }
 
-export function BooruScanWindows({ booru }: { booru: string }) {
+export function BooruScanWindows({ booru, onBrowse }: { booru: string; onBrowse: (event: MouseEvent<HTMLAnchorElement>) => void }) {
   const numeric = booru === "sankaku";
   const yesterday = new Date(Date.now() - DAY_MS).toISOString().slice(0, 10);
   const [key, setKey] = useState(numeric ? "1" : yesterday);
@@ -101,6 +101,12 @@ export function BooruScanWindows({ booru }: { booru: string }) {
     ? (rangeEnd - rangeStart) / (numeric ? IDS_PER_WINDOW : DAY_MS) + 1 : 0;
   const title = (key: string, end = key) => numeric
     ? `${key}–${Number(end) + IDS_PER_WINDOW - 1}` : dateRangeLabel(key, end);
+  const browse = (start: string) => (
+    <Link className="btn small"
+      to={`/boorus?${new URLSearchParams({ q: `cache:no ${numeric ? `id_range:${start}..${Number(start) + IDS_PER_WINDOW - 1}` : `date:${start}T00:00`}`, booru })}`}
+      state={{ back: true }} onClick={onBrowse}
+      aria-label={`Browse uncached posts in ${title(start)}`}>Find uncached</Link>
+  );
   const row = (w: Window) => (
     <tr key={w.key}>
       <td>{title(w.key)}</td>
@@ -126,6 +132,7 @@ export function BooruScanWindows({ booru }: { booru: string }) {
           disabled={mutating} onClick={() => review.mutate({ key: w.key, reviewed: !w.manualReviewed })}>
           {w.manualReviewed ? "Undo review" : "Mark reviewed"}
         </button>}{" "}
+        {windowStart(w.key, numeric) !== null && browse(w.key)}{" "}
         {!!w.seen && <button className="btn small" type="button" onClick={() => {
           setOpened((current) => current === w.key ? "" : w.key);
           void qc.invalidateQueries({ queryKey: ["booruScanPosts", booru, w.key] });
@@ -137,7 +144,7 @@ export function BooruScanWindows({ booru }: { booru: string }) {
   return (
     <div className="small">
       <p>Review coverage by {numeric ? "500 numeric IDs" : "upload day (UTC)"}. A scanned window means the listing ended and every returned post was saved. It does not count deleted, hidden, or unassigned posts as gaps. Marking a window reviewed does not scan it or change its saved count.</p>
-      {numeric && <p className="muted">Sankaku lists legacy IDs here. Argonaut resolves them to current post IDs at the regular crawl pace; unmatched records stay partial.</p>}
+      {numeric && <p className="muted">Sankaku lists legacy IDs here. Find uncached resolves them to current post IDs using the same paced lookup; a page can take time. Unmatched IDs are not guessed. Manual searches do not mark a window scanned.</p>}
       <form className="row gap wrap" onSubmit={(e) => {
         e.preventDefault();
         if (valid && status.data?.enabled && !mutating) change.mutate({ key, queued: true });
@@ -149,6 +156,7 @@ export function BooruScanWindows({ booru }: { booru: string }) {
         </label>
         {numeric && valid && <span className="muted">{title(key)}</span>}
         <button className="btn small" disabled={!valid || !status.data?.enabled || mutating}>Queue scan</button>
+        {valid && browse(key)}
         {(selected?.state !== "scanned" || selected.manualReviewed) && (
           <button className="btn small" type="button" disabled={!valid || !status.isSuccess || mutating}
             onClick={() => review.mutate({ key, reviewed: !selected?.manualReviewed })}>
@@ -220,7 +228,7 @@ export function BooruScanWindows({ booru }: { booru: string }) {
         <ul>{posts.data?.pages.flatMap((page) => page.map((p) => (
           <li key={p.sourceId}>
             {p.postId
-              ? <Link to={`/boorus?${new URLSearchParams({ q: `cache:yes id:${p.postId}`, booru })}`}>{p.sourceId}</Link>
+              ? <Link to={`/boorus?${new URLSearchParams({ q: `cache:yes id:${p.postId}`, booru })}`} state={{ back: true }} onClick={onBrowse}>{p.sourceId}</Link>
               : <>{p.sourceId} · {p.checked ? "No matching current post" : "Waiting for lookup"}</>}
           </li>
         )))}</ul>

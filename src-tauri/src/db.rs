@@ -175,6 +175,7 @@ impl Db {
         let conn = self.conn()?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         conn.execute_batch(SCHEMA)?;
+        add_typed_column_if_missing(&conn, "booru_scan_windows", "cursor", "TEXT")?;
         // Preserve the single pending range from the unpublished prototype.
         // Move and remove it atomically so completed work cannot reappear.
         if conn.query_row("SELECT EXISTS(SELECT 1 FROM booru_gap_audit)", [], |r| r.get::<_, bool>(0))? {

@@ -133,6 +133,58 @@ fn match_legacy(value: &Value, b: Booru, md5: &str, created: i64) -> Result<Opti
     Ok(found)
 }
 
+/// Browse and queued scans use the same checked upload-day endpoint.
+pub(crate) async fn browse_day(
+    http: &crate::http::Http, b: Booru, acct: &BooruAccount, day: &str, cursor: Option<&str>,
+) -> Result<(Vec<BooruPost>, Option<String>)> {
+    let window = Window::parse(b.key(), day, Utc::now().date_naive())?;
+    let Window::Day { start, end } = window else {
+        return Err(Error::other("Upload-day browse requires Idol Complex."));
+    };
+    let (rows, next) = boorus::complex_keyset_page(http, b, acct, &window.tag(day), cursor).await?;
+    let posts = rows.iter().map(|row| {
+        let post = canonical(row, b)?;
+        if !post.created.is_some_and(|t| (start..end).contains(&t)) {
+            return Err(Error::other("Idol Complex returned a post outside the requested UTC day."));
+        }
+        Ok(post)
+    }).collect::<Result<Vec<_>>>()?;
+    Ok((posts, next))
+}
+
+/// Browse one numeric window without changing scanner coverage.
+pub(crate) async fn browse_legacy(
+    http: &crate::http::Http, b: Booru, acct: &BooruAccount, range: &str, cursor: Option<&str>,
+) -> Result<(Vec<BooruPost>, Option<String>)> {
+    let (low, expected) = range.split_once("..")
+        .and_then(|(lo, hi)| Some((lo.parse::<i64>().ok()?, hi.parse::<i64>().ok()?)))
+        .filter(|(lo, hi)| *lo > 0 && *hi >= *lo && *hi < i64::MAX && hi - lo < WIDTH)
+        .ok_or_else(|| Error::other("Choose up to 500 numeric IDs in a legacy range."))?;
+    let (page, floor) = if let Some(cursor) = cursor {
+        let (page, floor) = cursor.split_once(':')
+            .and_then(|(p, f)| Some((p.parse::<i64>().ok()?, f.parse::<i64>().ok()?)))
+            .filter(|(p, f)| (2..=MAX_PAGES).contains(p) && (low..=expected).contains(f))
+            .ok_or_else(|| Error::other("Invalid legacy browse cursor."))?;
+        (page, Some(floor))
+    } else { (1, None) };
+    let value = boorus::complex_scan_page(http, b, acct, &format!("id_range:{low}..{expected}"), page, None, true).await?;
+    let listed = legacy_page(&value, low, expected, floor)?;
+    let next = listed.last().filter(|p| p.id > low && page < MAX_PAGES)
+        .map(|p| format!("{}:{}", page + 1, p.id));
+    let mut posts = Vec::new();
+    for item in listed {
+        if let (Some(md5), Some(created)) = (item.md5, item.created) {
+            let response = boorus::complex_scan_page(http, b, acct, &format!("md5:{md5}"), 1, Some(30), false).await?;
+            if let Some(post) = match_legacy(&response, b, &md5, created)? {
+                if !posts.iter().any(|p: &BooruPost| p.id == post.id) {
+                    posts.push(post);
+                }
+            }
+        }
+    }
+    Ok((posts, next))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScanRow {
@@ -320,6 +372,7 @@ struct Work {
     page: i64,
     listed: bool,
     floor: Option<i64>,
+    cursor: Option<String>,
 }
 
 fn same_step(conn: &Connection, b: Booru, work: &Work) -> Result<bool> {
@@ -358,26 +411,34 @@ fn cache_if_needed(conn: &Connection, p: &BooruPost) -> Result<()> {
     Ok(())
 }
 
-fn ingest_day(conn: &Connection, b: Booru, work: &Work, posts: &[BooruPost]) -> Result<()> {
+fn ingest_day(conn: &Connection, b: Booru, work: &Work, posts: &[BooruPost], next: Option<&str>) -> Result<()> {
     for p in posts {
         if conn.execute(
-            "INSERT OR IGNORE INTO booru_scan_posts(booru,window,source_id,post_id,checked) VALUES (?1,?2,?3,?3,1)",
+            "INSERT INTO booru_scan_posts(booru,window,source_id,post_id,checked) VALUES (?1,?2,?3,?3,1)
+            ON CONFLICT(booru,window,source_id) DO UPDATE SET checked=1
+              WHERE checked=0 AND post_id=excluded.post_id",
             params![b.key(),work.key,p.id],
         )? == 0 {
             return Err(Error::other("Idol Complex repeated a post across pages; coverage is incomplete."));
         }
         cache_if_needed(conn, p)?;
     }
+    let omitted: bool = next.is_none() && conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM booru_scan_posts WHERE booru=?1 AND window=?2 AND checked=0)",
+        params![b.key(), work.key], |r| r.get(0),
+    )?;
     conn.execute(
-        "UPDATE booru_scan_windows SET page=page+1, listed=?3,
-           state=CASE WHEN ?3 THEN 'scanned' ELSE state END WHERE booru=?1 AND window=?2",
-        params![b.key(), work.key, posts.is_empty()],
+        "UPDATE booru_scan_windows SET page=page+1, listed=?3, cursor=?4,
+           state=CASE WHEN ?5 THEN 'partial' WHEN ?3 THEN 'scanned' ELSE state END,
+           problem=CASE WHEN ?5 THEN 'The new listing omitted previously seen posts; review this day manually or resume.' ELSE NULL END
+           WHERE booru=?1 AND window=?2",
+        params![b.key(), work.key, next.is_none() && !omitted, next, omitted],
     )?;
     Ok(())
 }
 
 async fn step(core: &Core, b: Booru, acct: &BooruAccount, work: &Work) -> Result<()> {
-    if work.listed {
+    if work.listed && b.key() == "sankaku" {
         let pending: Option<(String, String, i64)> = core
             .db
             .conn()?
@@ -426,42 +487,45 @@ async fn step(core: &Core, b: Booru, acct: &BooruAccount, work: &Work) -> Result
         ));
     }
     let window = Window::parse(b.key(), &work.key, Utc::now().date_naive())?;
-    let legacy = matches!(window, Window::Ids { .. });
-    let value = boorus::complex_scan_page(
-        &core.http,
-        b,
-        acct,
-        &window.tag(&work.key),
-        work.page,
-        None,
-        legacy,
-    )
-    .await?;
-    let mut conn = core.db.conn()?;
-    let tx = conn.write_transaction()?;
-    if same_step(&tx, b, work)? {
-        match window {
-            Window::Ids { low, high } => {
-                ingest_legacy(&tx, b, work, &legacy_page(&value, low, high, work.floor)?)?
+    match window {
+        Window::Ids { low, high } => {
+            let value = boorus::complex_scan_page(
+                &core.http, b, acct, &window.tag(&work.key), work.page, None, true,
+            ).await?;
+            let posts = legacy_page(&value, low, high, work.floor)?;
+            let mut conn = core.db.conn()?;
+            let tx = conn.write_transaction()?;
+            if same_step(&tx, b, work)? {
+                ingest_legacy(&tx, b, work, &posts)?;
             }
-            Window::Day { start, end } => {
-                let posts = rows(&value)?
-                    .iter()
-                    .map(|row| {
-                        let post = canonical(row, b)?;
-                        if !post.created.is_some_and(|t| (start..end).contains(&t)) {
-                            return Err(Error::other(
-                                "Idol Complex returned a post outside the requested UTC day.",
-                            ));
-                        }
-                        Ok(post)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                ingest_day(&tx, b, work, &posts)?;
+            tx.commit()?;
+        }
+        Window::Day { .. } => {
+            // Restart incomplete numbered-page scans with a fresh cursor, but
+            // retain old receipts: independently re-confirm every previously
+            // seen post before marking the day scanned. Cached posts and
+            // manual reviews are untouched.
+            if work.page > 1 && work.cursor.is_none() {
+                let mut conn = core.db.conn()?;
+                let tx = conn.write_transaction()?;
+                if same_step(&tx, b, work)? {
+                    tx.execute("UPDATE booru_scan_posts SET checked=0 WHERE booru=?1 AND window=?2",
+                        params![b.key(), work.key])?;
+                    tx.execute("UPDATE booru_scan_windows SET page=1, listed=0, problem=NULL WHERE booru=?1 AND window=?2",
+                        params![b.key(), work.key])?;
+                }
+                tx.commit()?;
+                return Ok(());
             }
+            let (posts, next) = browse_day(&core.http, b, acct, &work.key, work.cursor.as_deref()).await?;
+            let mut conn = core.db.conn()?;
+            let tx = conn.write_transaction()?;
+            if same_step(&tx, b, work)? {
+                ingest_day(&tx, b, work, &posts, next.as_deref())?;
+            }
+            tx.commit()?;
         }
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -476,7 +540,7 @@ pub(crate) async fn fill_step(core: &Core, b: Booru) -> Result<bool> {
         .db
         .conn()?
         .query_row(
-            "SELECT window,page,listed,floor FROM booru_scan_windows
+            "SELECT window,page,listed,floor,cursor FROM booru_scan_windows
          WHERE booru=?1 AND state='queued'
          ORDER BY queued_at DESC,length(window) DESC,window DESC LIMIT 1",
             [b.key()],
@@ -486,6 +550,7 @@ pub(crate) async fn fill_step(core: &Core, b: Booru) -> Result<bool> {
                     page: r.get(1)?,
                     listed: r.get(2)?,
                     floor: r.get(3)?,
+                    cursor: r.get(4)?,
                 })
             },
         )
@@ -724,6 +789,22 @@ mod tests {
     }
 
     #[test]
+    fn day_cursor_cannot_mark_prior_numbered_receipts_complete_if_omitted() {
+        let b = Booru::parse("idolcomplex").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("scanned.db")).unwrap();
+        let mut conn = db.conn().unwrap();
+        conn.execute_batch("INSERT INTO booru_scan_windows(booru,window,queued_at) VALUES ('idolcomplex','2026-12-10',1);
+            INSERT INTO booru_scan_posts(booru,window,source_id,post_id,checked) VALUES ('idolcomplex','2026-12-10','Abc1','Abc1',0);").unwrap();
+        let work = Work { key: "2026-12-10".into(), page: 1, listed: false, floor: None, cursor: None };
+        let tx = conn.transaction().unwrap();
+        ingest_day(&tx, b, &work, &[], None).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(conn.query_row("SELECT state FROM booru_scan_windows", [], |r| r.get::<_, String>(0)).unwrap(), "partial");
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM booru_scan_posts", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
     fn commits_unique_day_pages_and_marks_complete_only_after_end() {
         let b = Booru::parse("idolcomplex").unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -735,19 +816,22 @@ mod tests {
             page: 1,
             listed: false,
             floor: None,
+            cursor: None,
         };
         let post = canonical(&json!({"id":"Abc1","created_at":{"s":1796918752}}), b).unwrap();
         let tx = conn.transaction().unwrap();
-        ingest_day(&tx, b, &work, &[post.clone()]).unwrap();
+        ingest_day(&tx, b, &work, &[post.clone()], Some("next-page")).unwrap();
         tx.commit().unwrap();
         assert!(!same_step(&conn, b, &work).unwrap());
         work.page = 2;
+        work.cursor = Some("next-page".into());
+        assert_eq!(conn.query_row("SELECT cursor FROM booru_scan_windows", [], |r| r.get::<_, String>(0)).unwrap(), "next-page");
         let tx = conn.transaction().unwrap();
-        assert!(ingest_day(&tx, b, &work, &[post]).is_err());
+        assert!(ingest_day(&tx, b, &work, &[post], Some("next-next")).is_err());
         tx.rollback().unwrap();
         assert!(same_step(&conn, b, &work).unwrap());
         let tx = conn.transaction().unwrap();
-        ingest_day(&tx, b, &work, &[]).unwrap();
+        ingest_day(&tx, b, &work, &[], None).unwrap();
         tx.commit().unwrap();
         assert_eq!(
             conn.query_row("SELECT state FROM booru_scan_windows", [], |r| r

@@ -113,6 +113,9 @@ export function BoorusPage() {
         )}
       </div>
       </RevealHeader>
+      {only === "sankaku" && /^id_range:\d+\.\.\d+$/.test(terms) && <p className="small muted">
+        Resolving a legacy numeric range to current post IDs at Sankaku's regular request pace. A page can take several minutes; unresolved IDs are not shown or counted as scanned.
+      </p>}
       {!q.trim() && (
         <div className="muted pad">
           Search the boorus that are on (Settings → Boorus) by their tags. With "All boorus" the same file is shown once, with

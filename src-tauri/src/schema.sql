@@ -819,6 +819,7 @@ CREATE TABLE IF NOT EXISTS booru_scan_windows (
     page INTEGER NOT NULL DEFAULT 1,
     listed INTEGER NOT NULL DEFAULT 0,
     floor INTEGER,
+    cursor TEXT,
     problem TEXT,
     PRIMARY KEY(booru, window)
 ) WITHOUT ROWID;

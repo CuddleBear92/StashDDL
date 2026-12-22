@@ -1584,18 +1584,68 @@ pub(crate) async fn complex_scan_page(
     http: &crate::http::Http, b: Booru, acct: &BooruAccount, tag: &str,
     page: i64, limit: Option<i64>, legacy: bool,
 ) -> Result<Value> {
-    let mut query = vec![("lang", "en".into()), ("page", page.to_string()), ("tags", tag.to_string())];
+    let mut query = vec![("page", page.to_string()), ("tags", tag.to_string())];
     if let Some(limit) = limit { query.push(("limit", limit.to_string())); }
     if !legacy {
+        query.push(("lang", "en".into()));
         return get(http, b, acct, &format!("{}/v2/posts", b.api_base()), &query).await;
     }
     let _foreground = ForegroundRequest::start(b);
     turn(b).await;
-    let req = http.client().get("https://chan.sankakucomplex.com/en/posts.json").query(&query)
+    // Match the user's verified /en/posts.json route, without the modern API
+    // language parameter or account bearer token on a different host.
+    let mut req = http.client().get("https://chan.sankakucomplex.com/en/posts.json").query(&query)
         .header(reqwest::header::ACCEPT, "application/json")
-        .header(reqwest::header::USER_AGENT, user_agent(b, &BooruAccount::default()))
         .timeout(Duration::from_secs(30));
-    send(http, b, req).await
+    // Reuse only the user's existing, explicitly verified site session.
+    if let Some((cookies, ua)) = crate::booru_check::session(b) {
+        req = req.header(reqwest::header::COOKIE, cookies).header(reqwest::header::USER_AGENT, ua);
+    } else {
+        req = req.header(reqwest::header::USER_AGENT, user_agent(b, &BooruAccount::default()));
+    }
+    // A legacy-site refusal must not invalidate the separate modern API token.
+    match send_with_policy(http, b, req, true).await? {
+        Value::String(body) if body.trim_start().starts_with('<') => Err(Error::other(format!(
+            "{} returned a web page instead of the legacy JSON listing. If the site asks for verification, use Open browser check; otherwise the legacy route may be unavailable.", b.host()
+        ))),
+        value => Ok(value),
+    }
+}
+
+fn complex_keyset_data(value: &Value) -> Result<(&[Value], Option<String>)> {
+    let data = value.get("data").and_then(Value::as_array)
+        .ok_or_else(|| Error::other("The site did not return a JSON keyset post list."))?;
+    let meta = value.get("meta").and_then(Value::as_object)
+        .ok_or_else(|| Error::other("The site did not return pagination metadata."))?;
+    let next = match meta.get("next") {
+        Some(Value::String(next)) if !next.is_empty() => Some(next.clone()),
+        Some(Value::String(_)) | Some(Value::Null) | None => None,
+        _ => return Err(Error::other("The site returned an invalid continuation cursor.")),
+    };
+    if data.is_empty() && next.is_some() {
+        return Err(Error::other("The site returned an empty page with a continuation cursor."));
+    }
+    Ok((data, next))
+}
+
+async fn complex_keyset_response(
+    http: &crate::http::Http, b: Booru, acct: &BooruAccount, search: &str, cursor: Option<&str>,
+) -> Result<Value> {
+    let mut q = vec![("lang", "en".to_string()), ("limit", PAGE.to_string()), ("tags", search.trim().to_string())];
+    if let Some(c) = cursor { q.push(("next", c.to_string())); }
+    get(http, b, acct, &format!("{}/v2/posts/keyset", b.api_base()), &q).await
+}
+
+/// Same continuation endpoint as Browse; scans additionally require valid pagination.
+pub(crate) async fn complex_keyset_page(
+    http: &crate::http::Http, b: Booru, acct: &BooruAccount, search: &str, cursor: Option<&str>,
+) -> Result<(Vec<Value>, Option<String>)> {
+    let v = complex_keyset_response(http, b, acct, search, cursor).await?;
+    let (rows, next) = complex_keyset_data(&v)?;
+    if next.as_deref().is_some_and(|n| Some(n) == cursor) {
+        return Err(Error::other("The site repeated its continuation cursor."));
+    }
+    Ok((rows.to_vec(), next))
 }
 
 /// Sankaku: one post by its id or MD5 (`/v2/posts?tags=id_range:ID`).
@@ -1902,6 +1952,10 @@ pub(crate) fn bot_check(body: &str) -> bool {
 /// Send a request to a booru and read its answer: JSON, or a page's HTML
 /// as a string.
 async fn send(http: &crate::http::Http, b: Booru, req: reqwest::RequestBuilder) -> Result<Value> {
+    send_with_policy(http, b, req, false).await
+}
+
+async fn send_with_policy(http: &crate::http::Http, b: Booru, req: reqwest::RequestBuilder, legacy: bool) -> Result<Value> {
     let res = http.send(req).await.map_err(|e| match e {
         Error::Http(e) => Error::Unreachable(format!("{}: {e}", b.host())),
         other => other,
@@ -1932,6 +1986,11 @@ async fn send(http: &crate::http::Http, b: Booru, req: reqwest::RequestBuilder) 
         429 | 503 => {
             let msg = format!("{} is rate limiting ({status}): resting 10 minutes", b.host());
             rest(b, Duration::from_secs(10 * 60), &msg);
+            return Err(Error::other(msg));
+        }
+        401 | 403 if legacy => {
+            let msg = format!("{} refused the legacy listing ({status}). If the site asks for verification, use Open browser check; otherwise try again later.", b.host());
+            rest(b, Duration::from_secs(60 * 60), &msg);
             return Err(Error::other(msg));
         }
         401 | 403 => {
@@ -2740,11 +2799,23 @@ pub async fn search_posts(
         return Ok((posts, next));
     }
     if b.family() == Family::Sankaku {
-        let mut q = vec![("lang", "en".to_string()), ("limit", PAGE.to_string()), ("tags", search.trim().to_string())];
-        if let Some(c) = cursor {
-            q.push(("next", c.to_string()));
+        if b.key() == "sankaku" {
+            if let Some(range) = search.trim().strip_prefix("id_range:").filter(|r|
+                r.split_once("..").is_some_and(|(lo,hi)| !lo.is_empty() && !hi.is_empty()
+                    && lo.bytes().all(|c| c.is_ascii_digit()) && hi.bytes().all(|c| c.is_ascii_digit())))
+            {
+                return crate::booru_scan_windows::browse_legacy(http, b, acct, range, cursor).await;
+            }
         }
-        let v = get(http, b, acct, &format!("{base}/v2/posts/keyset"), &q).await?;
+        if b.key() == "idolcomplex" {
+            if let Some(day) = search.trim().strip_prefix("date:").and_then(|s| s.strip_suffix("T00:00")) {
+                if chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+                    .is_ok_and(|d| d < chrono::Utc::now().date_naive()) {
+                    return crate::booru_scan_windows::browse_day(http, b, acct, day, cursor).await;
+                }
+            }
+        }
+        let v = complex_keyset_response(http, b, acct, search, cursor).await?;
         let posts = v.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|p| parse_sankaku(b, p)).collect();
         let next = v.pointer("/meta/next").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
         return Ok((posts, next));
@@ -5310,6 +5381,21 @@ mod tests {
         );
     }
     use serde_json::json;
+
+    #[test]
+    fn complex_keyset_requires_real_list_and_pagination_metadata() {
+        let v = serde_json::json!({"data":[{"id":"abc"}], "meta":{"next":"opaque"}});
+        let (rows, next) = complex_keyset_data(&v).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(next.as_deref(), Some("opaque"));
+        for v in [
+            serde_json::json!("<html>"),
+            serde_json::json!({"data":[{}]}),
+            serde_json::json!({"data":[],"meta":{"next":"again"}}),
+            serde_json::json!({"data":[{}],"meta":{"next":42}}),
+        ] { assert!(complex_keyset_data(&v).is_err()); }
+        assert!(complex_keyset_data(&serde_json::json!({"data":[],"meta":{"next":null}})).unwrap().1.is_none());
+    }
 
     #[test]
     fn sankaku_keeps_explicit_zero_but_not_a_missing_count() {
