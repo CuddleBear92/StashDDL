@@ -132,7 +132,7 @@ pub(crate) fn configure_contribution_queue(
     }
     if !contribution_token_saved(&core.db)? {
         return Err(Error::other(
-            "Add the Argonaut-Cache submission token in Settings → Accounts.",
+            "Add the Argonaut-Cache submission token in Settings → Shared Cache.",
         ));
     }
     if sites.is_empty() || sites.len() > Booru::all().len() || sites.iter().any(|s| !valid_site(s))

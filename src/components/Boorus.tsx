@@ -39,7 +39,6 @@ import { RememberBox, useSavedLogin } from "./SavedLogin";
 import { usePersistent } from "../lib/usePersistent";
 import { postCreator, useTagCreators } from "../lib/tagCreators";
 import { BooruOrgDialog } from "./BooruOrgDialog";
-import { BooruShare } from "./BooruShare";
 import { BooruGapCheck } from "./BooruGapCheck";
 import { BooruGapRanges } from "./BooruGapRanges";
 import { MediaViewer, removeSavedFile, type ViewerItem } from "./MediaViewer";
@@ -202,9 +201,8 @@ export function BoorusCard({ s, set, openBooruAccount }: {
         </div>
       </section>
       <section className="card">
-        <h2>Booru cache</h2>
-        <BooruShare label={label} />
-        <h3>Background cache fill</h3>
+        <h2>Background cache fill</h2>
+        <p className="muted small">For published cache downloads and contributions, open <Link to="/settings#shared-cache">Shared Cache</Link>.</p>
         <div className="row gap wrap">
           <label className="check">
             <input type="checkbox" checked={!!b.cacheFill} onChange={(e) => setB({ cacheFill: e.target.checked })} />

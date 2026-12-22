@@ -1,4 +1,5 @@
 import { Fragment, useState } from "react";
+import { Link } from "react-router-dom";
 import { ask } from "../lib/ask";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, NEEDS_2FA, type AccountInfo, type BooruAccount, type BooruKey, type HostAccountInfo, type Settings, type SiteInfo } from "../lib/api";
@@ -130,7 +131,6 @@ export function AccountsSettings({ draft, saved, focusBooru, setBooru }: {
       <div className="account-group">
         <h3 className="account-group-title">GitHub</h3>
         <GithubTokenCard />
-        <CacheSubmissionTokenCard />
       </div>
     </>
   );
@@ -161,6 +161,7 @@ function GithubTokenCard() {
       <p className="muted small">
         Use a read-only personal access token for release notes and build progress.
         Argonaut saves it in your system credential store. Signed updates still work without it.
+        {" "}For contributor write access, use <Link to="/settings#shared-cache">Shared Cache</Link>.
       </p>
       <form className="row gap wrap" onSubmit={(e) => {
         e.preventDefault();
@@ -179,46 +180,6 @@ function GithubTokenCard() {
       </form>
     </section>
   );
-}
-
-function CacheSubmissionTokenCard() {
-  const qc = useQueryClient();
-  const key = ["cacheSubmissionTokenSaved"];
-  const saved = useQuery({ queryKey: key, queryFn: api.cacheSubmissionTokenSaved });
-  const [token, setToken] = useState("");
-  const [pending, setPending] = useState(false);
-  const change = async (value: string | null) => {
-    setPending(true);
-    setToken("");
-    try {
-      qc.setQueryData(key, await api.setCacheSubmissionToken(value));
-    } catch (e) {
-      notify(String(e), "err");
-    } finally {
-      setPending(false);
-    }
-  };
-  return <section className="card">
-    <h4>Argonaut-Cache submission token (maintainer pilot)</h4>
-    <p className="muted small">
-      Use a separate fine-grained GitHub token limited to The-Nautilus-Society/Argonaut-Cache, with Contents and Pull requests set to Read and write.
-      It is kept in your system credential store and is never used for updates or downloads. Enter it here, not in chat.
-    </p>
-    <form className="row gap wrap" onSubmit={(e) => {
-      e.preventDefault();
-      if (token.trim() && !pending) void change(token.trim());
-    }}>
-      <SavedCredentialField saved={!!saved.data && !token} label="Cache submission token">
-        <input type="password" aria-label="Argonaut-Cache submission token" placeholder="Fine-grained GitHub token"
-          autoComplete="off" spellCheck={false} value={token} onChange={(e) => setToken(e.target.value)} maxLength={512} />
-        <button className="btn small" type="submit" disabled={!token.trim() || pending}>Save submission token</button>
-      </SavedCredentialField>
-      {saved.data && <button className="btn ghost small" type="button" disabled={pending}
-        onClick={() => void change(null)}>Clear submission token</button>}
-      <span className="muted small" role="status">{saved.isError ? "System credential store unavailable"
-        : saved.isSuccess ? (saved.data ? "Submission token saved" : "No submission token saved") : ""}</span>
-    </form>
-  </section>;
 }
 
 function AccountCard({ site, account }: { site: SiteInfo; account?: AccountInfo }) {

@@ -1389,7 +1389,7 @@ impl Core {
         let token = lease.run(tauri::async_runtime::spawn_blocking(move || contribution_token(&core.db)))
             .await?
             .map_err(|_| Error::other("Could not read the cache submission credential."))??
-            .ok_or_else(|| Error::other("Add the Argonaut-Cache submission token in Settings → Accounts."))?;
+            .ok_or_else(|| Error::other("Add the Argonaut-Cache submission token in Settings → Shared Cache."))?;
         let contribution_upload::SubmittedContribution { url, archives } = lease
             .run(contribution_upload::submit(&ticket.dir, &token, &ticket.proposal, self.http.builder()?)).await??;
         let core = self.clone();

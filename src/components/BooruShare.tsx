@@ -547,7 +547,7 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
                 if (await ask("Stop remaining and automatic contributions? Any existing GitHub draft is left untouched. Check its result before starting a new queue.")) stopQueue.mutate();
               }}>Stop queue</button>}
           </div>
-          {!submissionToken.data && <p className="muted">Add a cache submission token in Settings → Accounts. Uploads require repository write permission.</p>}
+          {!submissionToken.data && <p className="muted">Create or save a submission token under Contributor access above. Uploads require repository write permission.</p>}
           {queue.isError && <p className="small err" role="alert">{String(queue.error)}</p>}
           {queued && <div className="booru-share-summary" role="status">
             <p>{queued.paused ? "Paused · " : ""}{queued.phase || "Not started"}{queued.remaining.length > 0 && ` · ${queued.remaining.length} site(s) remaining`}</p>

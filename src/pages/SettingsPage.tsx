@@ -28,6 +28,7 @@ import { useLocation } from "react-router-dom";
 import hydrusLogo from "../assets/hydrus.svg";
 import { BoorusCard } from "../components/Boorus";
 import { AccountsSettings } from "./AccountsPage";
+import { SharedCacheSettings } from "./SharedCacheSettings";
 import { SavedCredentialField } from "../components/SavedCredential";
 
 const TABS = [
@@ -39,6 +40,7 @@ const TABS = [
   { id: "tags", label: "Tag rules" },
   { id: "hydrus", label: "Hydrus Network", icon: hydrusLogo },
   { id: "boorus", label: "Boorus" },
+  { id: "shared-cache", label: "Shared Cache" },
   { id: "display", label: "User Interface" },
   { id: "shortcuts", label: "Shortcuts" },
   { id: "storage", label: "Storage & cache" },
@@ -710,6 +712,11 @@ export function SettingsPage() {
               pickTab("accounts");
               setFocusBooru(site);
             }} />
+            </SettingsGroup>
+          )}
+          {show("shared-cache") && (
+            <SettingsGroup id="shared-cache" searching={searching}>
+              <SharedCacheSettings />
             </SettingsGroup>
           )}
           {show("display") && (
