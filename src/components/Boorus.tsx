@@ -73,6 +73,96 @@ const BOORU_KEY_SAVED = "<stored in system credential vault>";
 
 type SetSetting = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 
+/** Shared Cache → Background cache fill. Uses the existing Settings draft and Save. */
+export function BooruCacheFillCard({ s, set }: { s: Settings; set: SetSetting }) {
+  const b = s.boorus;
+  const { sites: raw, label } = useBoorus();
+  const setB = (v: Partial<Settings["boorus"]>) => set("boorus", { ...b, ...v });
+  const rank = booruRanker(b.order, raw);
+  const boards = new Set((b.booruOrg ?? []).map((n) => `borg-${n}`));
+  const sites = raw.filter((x) => !x.group || boards.has(x.key)).sort((x, y) => rank(x.key) - rank(y.key));
+  const [fillConfigOpen, setFillConfigOpen] = useState(false);
+  const fillConfigId = useId();
+  const fillSites = sites.filter((x) => {
+    const a = b.sites[x.key];
+    return a?.enabled && (!x.needsAccount || (!x.noAccount && !!a.user && !!a.apiKey));
+  });
+  const allFillSites = b.cacheFillSites == null;
+  const chosenFillSites = new Set(b.cacheFillSites ?? []);
+  const chosenFillCount = fillSites.filter((x) => chosenFillSites.has(x.key)).length;
+  const fill = useQuery({ queryKey: ["booruFill"], queryFn: api.booruFillStatus, refetchInterval: b.cacheFill ? 30_000 : false });
+  return (
+    <section className="card">
+      <h2>Background cache fill</h2>
+      <p className="muted small">Build your local metadata cache from enabled Boorus, independent of contribution access.</p>
+      <div className="row gap wrap">
+        <label className="check">
+          <input type="checkbox" checked={!!b.cacheFill} onChange={(e) => setB({ cacheFill: e.target.checked })} />
+          Fill the booru cache in the background
+        </label>
+        <button
+          type="button"
+          className="btn small"
+          aria-label="Configure background booru cache"
+          aria-expanded={fillConfigOpen}
+          aria-controls={fillConfigId}
+          onClick={() => setFillConfigOpen((v) => !v)}
+        >
+          Configure…
+        </button>
+        <span className="small muted">
+          {allFillSites ? "All enabled sites" : chosenFillCount === 0 ? "No sites selected" : `${chosenFillCount} site${chosenFillCount === 1 ? "" : "s"} selected`}
+        </span>
+      </div>
+      <fieldset className="booru-fill-config" id={fillConfigId} hidden={!fillConfigOpen}>
+        <legend>Background cache sites</legend>
+        <label className="check">
+          <input type="checkbox" checked={allFillSites} onChange={(e) =>
+            setB({ cacheFillSites: e.target.checked ? null : [] })}
+          />
+          All enabled sites
+        </label>
+        <p className="small muted">
+          Turn this off to limit which sites The Argonaut browses for this cache. Only enabled sites with any required account details appear here.
+          This doesn't change which published caches you follow. Use Save to apply your choices.
+        </p>
+        {fillSites.length ? (
+          <div className="booru-fill-sites">
+            {fillSites.map((x) => (
+              <label key={x.key} className="check">
+                <input
+                  type="checkbox"
+                  checked={allFillSites || chosenFillSites.has(x.key)}
+                  disabled={allFillSites}
+                  onChange={(e) => {
+                    const next = new Set(chosenFillSites);
+                    if (e.target.checked) next.add(x.key);
+                    else next.delete(x.key);
+                    setB({ cacheFillSites: [...next] });
+                  }}
+                />
+                {x.label}
+              </label>
+            ))}
+          </div>
+        ) : <p className="small muted">No sites are eligible. Enable a site in <Link to="/settings#boorus">Boorus settings</Link> to include it here.</p>}
+      </fieldset>
+      {!!fill.data?.pages && (
+        <p className="small muted">{fill.data.pages.toLocaleString()} pages read · {fill.data.done.toLocaleString()} of {fill.data.searches.toLocaleString()} searches complete</p>
+      )}
+      {!!fill.data?.catchupUnverified?.length && (
+        <p className="small warn-text">
+          Couldn't verify catch-up coverage for {fill.data.catchupUnverified.map(label).join(", ")}. Some posts may still be missing.
+        </p>
+      )}
+      <BooruGapCheck label={label} />
+      <div className="row gap">
+        <BooruGapRanges label={label} />
+      </div>
+    </section>
+  );
+}
+
 /** Settings → Boorus. */
 export function BoorusCard({ s, set, openBooruAccount }: {
   s: Settings;
@@ -90,15 +180,6 @@ export function BoorusCard({ s, set, openBooruAccount }: {
   const boards = new Set((b.booruOrg ?? []).map((n) => `borg-${n}`));
   const sites = [...raw].filter((x) => !x.group || boards.has(x.key)).sort((x, y) => rank(x.key) - rank(y.key));
   const [borgOpen, setBorgOpen] = useState(false);
-  const [fillConfigOpen, setFillConfigOpen] = useState(false);
-  const fillConfigId = useId();
-  const fillSites = sites.filter((x) => {
-    const a = b.sites[x.key];
-    return a?.enabled && (!x.needsAccount || (!x.noAccount && !!a.user && !!a.apiKey));
-  });
-  const allFillSites = b.cacheFillSites == null;
-  const chosenFillSites = new Set(b.cacheFillSites ?? []);
-  const chosenFillCount = fillSites.filter((x) => chosenFillSites.has(x.key)).length;
   // Rows whose own tag blacklist is open.
   const [tagsOpen, setTagsOpen] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -151,11 +232,11 @@ export function BoorusCard({ s, set, openBooruAccount }: {
     onError: (e) => notify(String(e), "err"),
   });
   const st = stats.data;
-  const fill = useQuery({ queryKey: ["booruFill"], queryFn: api.booruFillStatus, refetchInterval: b.cacheFill ? 30_000 : false });
   return (
     <>
       <section className="card">
         <h2>Boorus</h2>
+        <p className="muted small">Background filling, cache downloads and contributions are under <Link to="/settings#shared-cache">Shared Cache</Link>.</p>
         <p className="muted small">
           Keeps the booru posts' links and tags for your downloaded images and videos (shown on the post page). Hydrus is
           always asked first, in the background: the booru links it already has are kept for every booru The Argonaut knows, and
@@ -198,74 +279,6 @@ export function BoorusCard({ s, set, openBooruAccount }: {
           >
             Ask again about files not found
           </button>
-        </div>
-      </section>
-      <section className="card">
-        <h2>Background cache fill</h2>
-        <p className="muted small">For published cache downloads and contributions, open <Link to="/settings#shared-cache">Shared Cache</Link>.</p>
-        <div className="row gap wrap">
-          <label className="check">
-            <input type="checkbox" checked={!!b.cacheFill} onChange={(e) => setB({ cacheFill: e.target.checked })} />
-            Fill the booru cache in the background
-          </label>
-          <button
-            type="button"
-            className="btn small"
-            aria-label="Configure background booru cache"
-            aria-expanded={fillConfigOpen}
-            aria-controls={fillConfigId}
-            onClick={() => setFillConfigOpen((v) => !v)}
-          >
-            Configure…
-          </button>
-          <span className="small muted">
-            {allFillSites ? "All enabled sites" : chosenFillCount === 0 ? "No sites selected" : `${chosenFillCount} site${chosenFillCount === 1 ? "" : "s"} selected`}
-          </span>
-        </div>
-        <fieldset className="booru-fill-config" id={fillConfigId} hidden={!fillConfigOpen}>
-          <legend>Background cache sites</legend>
-          <label className="check">
-            <input type="checkbox" checked={allFillSites} onChange={(e) =>
-              setB({ cacheFillSites: e.target.checked ? null : [] })}
-            />
-            All enabled sites
-          </label>
-          <p className="small muted">
-            Turn this off to limit which sites The Argonaut browses for this cache. Only enabled sites with any required account details appear here.
-            This doesn't change which published caches you follow. Use Save to apply your choices.
-          </p>
-          {fillSites.length ? (
-            <div className="booru-fill-sites">
-              {fillSites.map((x) => (
-                <label key={x.key} className="check">
-                  <input
-                    type="checkbox"
-                    checked={allFillSites || chosenFillSites.has(x.key)}
-                    disabled={allFillSites}
-                    onChange={(e) => {
-                      const next = new Set(chosenFillSites);
-                      if (e.target.checked) next.add(x.key);
-                      else next.delete(x.key);
-                      setB({ cacheFillSites: [...next] });
-                    }}
-                  />
-                  {x.label}
-                </label>
-              ))}
-            </div>
-          ) : <p className="small muted">No sites are eligible. Enable a site below to include it here.</p>}
-        </fieldset>
-        {!!fill.data?.pages && (
-          <p className="small muted">{fill.data.pages.toLocaleString()} pages read · {fill.data.done.toLocaleString()} of {fill.data.searches.toLocaleString()} searches complete</p>
-        )}
-        {!!fill.data?.catchupUnverified?.length && (
-          <p className="small warn-text">
-            Couldn't verify catch-up coverage for {fill.data.catchupUnverified.map(label).join(", ")}. Some posts may still be missing.
-          </p>
-        )}
-        <BooruGapCheck label={label} />
-        <div className="row gap">
-          <BooruGapRanges label={label} />
         </div>
       </section>
       <section className="card">

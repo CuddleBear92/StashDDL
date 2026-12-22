@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, type BooruArchiveCleanup, type BooruKey, type BooruHashCounts, type BooruPackInfo, type BooruShareProgress, type BooruShareStatus } from "../lib/api";
+import { api, type BooruArchiveCleanup, type BooruKey, type BooruHashCounts, type BooruPackInfo, type BooruShareProgress, type BooruShareStatus, type ContributionQueueStatus } from "../lib/api";
 import { ask } from "../lib/ask";
 import { formatBytes, formatRelative } from "../lib/media";
 import { notify } from "./Toasts";
@@ -102,13 +102,94 @@ function PackProgress({ label, progress }: { label: string; progress?: BooruShar
   );
 }
 
+function ContributionSitePicker({ sites, selected, onChange, label, disabled }: {
+  sites: string[]; selected: string[]; onChange: (sites: string[]) => void;
+  label: (site: string) => string; disabled: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  const all = sites.length > 0 && sites.every((site) => selected.includes(site));
+  const count = sites.filter((site) => selected.includes(site)).length;
+  const blocked = disabled || all || !sites.length;
+  useEffect(() => {
+    if (blocked) setOpen(false);
+    if (!open || blocked) return;
+    const close = (e: PointerEvent) => { if (!anchor.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open, blocked]);
+  return <>
+    <label className="check">
+      <input type="checkbox" checked={all} disabled={disabled || !sites.length}
+        onChange={(e) => onChange(e.target.checked ? sites : [])} />
+      All sites
+    </label>
+    <div className="popover-anchor cache-site-picker" ref={anchor} onKeyDown={(e) => {
+      if (e.key === "Escape" && open) { e.stopPropagation(); setOpen(false); trigger.current?.focus(); }
+    }}>
+      <button ref={trigger} type="button" className="btn small" disabled={blocked}
+        aria-expanded={open && !blocked} aria-controls={id} onClick={() => setOpen(!open)}>
+        {all ? `All ${sites.length} sites` : count ? `${count} site${count === 1 ? "" : "s"} selected` : "Select sites"} ▾
+      </button>
+      {open && !blocked && <div className="popover cache-site-options" id={id} role="group" aria-label="Sites to sync and share">
+        {sites.map((site) => <label key={site} className="check">
+          <input type="checkbox" checked={selected.includes(site)}
+            onChange={(e) => onChange(e.target.checked ? [...selected, site] : selected.filter((key) => key !== site))} />
+          {label(site)}
+        </label>)}
+      </div>}
+    </div>
+  </>;
+}
+
+function queueCounts(queue: ContributionQueueStatus) {
+  const waiting = Object.values(queue.awaiting ?? {});
+  const done = Object.entries(queue.results).filter(([site]) => queue.sites.includes(site) && !queue.awaiting?.[site] && !queue.remaining.includes(site));
+  const failed = done.filter(([, result]) => result.failed).length;
+  return [
+    `${done.length - failed} complete`, `${waiting.filter((receipt) => receipt.url).length} awaiting publication`,
+    waiting.some((receipt) => !receipt.url) && `${waiting.filter((receipt) => !receipt.url).length} unconfirmed`,
+    `${queue.remaining.length} remaining`, failed > 0 && `${failed} need${failed === 1 ? "s" : ""} attention`,
+  ].filter(Boolean).join(" · ");
+}
+
+function ContributionRows({ queue, label }: { queue: ContributionQueueStatus; label: (site: string) => string }) {
+  const waiting = queue.awaiting ?? {};
+  const current = queue.pending?.site ?? queue.remaining[0];
+  const sites = [...new Set([...(current ? [current] : []), ...Object.keys(waiting), ...queue.remaining, ...Object.keys(queue.results)])];
+  return <div className="booru-cache-table-scroll">
+    <table className="table small cache-contribution-table">
+      <thead><tr><th scope="col">Site</th><th scope="col">Status</th><th scope="col">Posts / checked</th><th scope="col">PR</th></tr></thead>
+      <tbody>{sites.map((site) => {
+        const receipt = waiting[site];
+        const result = queue.results[site];
+        const active = queue.remaining.includes(site) || queue.pending?.site === site;
+        const status = receipt ? (receipt.url ? "Awaiting publication" : "Upload unconfirmed")
+          : active ? (site === current ? queue.paused ? "Paused" : queue.phase : "Queued")
+          : result?.message ?? "Queued";
+        const url = receipt?.url ?? (!active && !receipt ? result?.url : undefined);
+        return <tr key={site}>
+          <th scope="row">{label(site)}</th>
+          <td className={receipt ? receipt.url ? "muted" : "warn-text" : active ? "muted" : result?.failed ? "err-text" : "ok-text"}>{status}</td>
+          <td className="muted">{!receipt && !active && result ? <>{number(result.posts)} · {formatRelative(result.checkedAt)}</> : "—"}</td>
+          <td>{url && <button type="button" className="btn ghost small" onClick={() => void openUrl(url).catch(() => notify("Could not open the contribution pull request.", "err"))}>Open ↗</button>}</td>
+        </tr>;
+      })}</tbody>
+    </table>
+  </div>;
+}
+
 /**
- * Settings → Boorus: the shared booru cache. Someone who filled their cache
+ * Settings → Shared Cache: the shared booru cache. Someone who filled their cache
  * exports it (one set of files for both per-booru and all-booru downloads) to
  * the repository's booru-cache folder; everyone else downloads the packs
  * here instead of paging through the boorus themselves.
  */
-export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
+export function BooruShare({ label, contributorAccess, backgroundFill }: {
+  label: (site: BooruKey) => string; contributorAccess: ReactNode; backgroundFill: ReactNode;
+}) {
   const qc = useQueryClient();
   const [exportSite, setExportSite] = useState("");
   const [selectedContributions, setSelectedContributions] = useState<string[] | null>(null);
@@ -120,10 +201,10 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
   });
   const queued = queue.data;
   const contributionSites = selectedContributions ?? queued?.sites ?? [];
+  const processed = queued?.sites.filter((site) => !queued.remaining.includes(site) && (queued.awaiting?.[site] || queued.results[site])).length ?? 0;
   const automatic = automaticContributions ?? queued?.automatic ?? false;
   const sharing = !!queued && (!!queued.remaining.length || !!queued.pending);
   const [shareOpen, setShareOpen] = usePersistent("booru-share-contributions-open", false);
-  useEffect(() => { if (sharing) setShareOpen(true); }, [sharing, setShareOpen]);
   const configure = useMutation({
     mutationFn: () => api.configureContributionQueue(contributionSites, automatic),
     onSuccess: () => {
@@ -300,276 +381,291 @@ export function BooruShare({ label }: { label: (site: BooruKey) => string }) {
   const needsMerge = !!s?.lastExport && !manifestError && !!lastExportSite?.files.some((f) => !installed.has(f.file));
   const estimatedDbBytes = all ? estimatePendingDatabaseBytes(all, installed) : 0;
   return (
-    <div className="booru-share">
-      <div className="booru-cache-stat-grid">
-        <SummaryCard title="Your cache" posts={local?.total.posts} hashes={local?.total.hashes}>
-          <div className="row gap wrap small">
-            <button type="button" className="btn small" disabled={recount.isPending || busy || exporting}
-              onClick={() => recount.mutate()}>
-              {recount.isPending ? "Counting…" : local ? "Recount local cache" : "Count local cache"}
-            </button>
-            <span className="muted">{local
-              ? `${local.live ? "Live · last full count" : "Counted"} ${formatRelative(local.countedAt)}`
-              : stats.isLoading ? "Loading saved counts…" : "No saved count yet"}</span>
-          </div>
-          {recount.isPending && (
-            <div className="booru-share-progress">
-              <progress aria-label="Counting local Booru cache" />
-              <div className="small muted" role="status">
-                {countJob?.detail || "Starting local count"}
-                {!!countJob?.done && ` · ${number(countJob.done)} posts counted`}
-              </div>
+    <>
+      <section className="card booru-share">
+        <h2>Shared Booru cache</h2>
+        <div className="booru-cache-stat-grid">
+          <SummaryCard title="Your cache" posts={local?.total.posts} hashes={local?.total.hashes}>
+            <div className="row gap wrap small">
+              <button type="button" className="btn small" disabled={recount.isPending || busy || exporting}
+                onClick={() => recount.mutate()}>
+                {recount.isPending ? "Counting…" : local ? "Recount local cache" : "Count local cache"}
+              </button>
+              <span className="muted">{local
+                ? `${local.live ? "Live · last full count" : "Counted"} ${formatRelative(local.countedAt)}`
+                : stats.isLoading ? "Loading saved counts…" : "No saved count yet"}</span>
             </div>
-          )}
-          {(recount.isError || stats.isError) && <p className="small err" role="alert">{String(recount.error ?? stats.error)}</p>}
-        </SummaryCard>
-        <SummaryCard title="Published shared cache" posts={all?.posts} hashes={all?.hashCounts}>
-          <p className="small muted">{m && all
-            ? `Published ${formatRelative(m.exported)} · ${published.size} sites · ${formatBytes(size(all))} compressed`
-            : st.isLoading ? "Checking what’s published…" : "Published stats unavailable"}</p>
-          {all && !all.hashCounts && <p className="small muted">This manifest doesn’t report a unique-file total.</p>}
-          {all && <MediaCounts pack={all} />}
-          <div className="row gap wrap small">
-            <button type="button" className="btn small" onClick={() => st.refetch()} disabled={st.isFetching}>Check for updates</button>
-            {all && !manifestError && (showing === null ? <PackProgress label="Every booru" progress={progress ?? undefined} /> : have(all)
-              ? <InSync />
-              : <button type="button" className="btn small" disabled={busy || !all.files.length}
-                  onClick={() => dl.mutate(null)}>Add every booru ({formatBytes(remaining(all))})</button>)}
-          </div>
-          {manifestError && <p className="small muted" role="status">{manifestError}</p>}
-        </SummaryCard>
-      </div>
-      <div className="row gap">
-        <button className="btn small" disabled={busy} onClick={() => offline.mutate()}>
-          {offline.isPending || progress?.phase === "local" ? "Importing…" : "Import .7z offline…"}
-        </button>
-        <span className="small muted">Use a V2 archive you trust. Adds metadata only, without following or marking a published pack in sync.</span>
-      </div>
-      {progress?.phase === "local" && progress.total > 0 && (
-        <div className="small muted">
-          <progress aria-label="Offline cache archive import" value={progress.done} max={progress.total} />
-          {" "}Archive {progress.done + 1} of {progress.total}
-        </div>
-      )}
-      {offline.data && offline.data.failures.length > 0 && (
-        <details className="small">
-          <summary>{offline.data.failures.length} archive{offline.data.failures.length === 1 ? "" : "s"} could not be imported</summary>
-          <ul>{offline.data.failures.map((failure, i) => <li key={i}>{failure.file}: {failure.error}</li>)}</ul>
-        </details>
-      )}
-      {m && all && (
-        <>
-          {!!s?.lastExport && !manifestError && (
-            <div className={`small booru-share-summary${needsMerge ? " notice" : ""}`} role="status">
-              <div>
-                <strong>Last export:</strong> {new Date(s.lastExport * 1000).toLocaleString()}
-                {s.lastExportBooru && ` (${lastExportSite?.label ?? s.lastExportBooru})`}.
-                {s.publishedNotInExport === 0 && s.exportNotPublished === 0 ? " Matches the published archive hashes." : (
-                  <>
-                    {s.publishedNotInExport > 0 && ` ${s.publishedNotInExport.toLocaleString()} published archive${s.publishedNotInExport === 1 ? " differs" : "s differ"} from your last export.`}
-                    {s.exportNotPublished > 0 && ` ${s.exportNotPublished.toLocaleString()} archive${s.exportNotPublished === 1 ? " from your export isn’t" : "s from your export aren’t"} in the published manifest.`}
-                  </>
-                )}
-                {needsMerge && " Import the missing published files before exporting again to keep their posts in your next export."}
+            {recount.isPending && (
+              <div className="booru-share-progress">
+                <progress aria-label="Counting local Booru cache" />
+                <div className="small muted" role="status">
+                  {countJob?.detail || "Starting local count"}
+                  {!!countJob?.done && ` · ${number(countJob.done)} posts counted`}
+                </div>
               </div>
+            )}
+            {(recount.isError || stats.isError) && <p className="small err" role="alert">{String(recount.error ?? stats.error)}</p>}
+          </SummaryCard>
+          <SummaryCard title="Published shared cache" posts={all?.posts} hashes={all?.hashCounts}>
+            <p className="small muted">{m && all
+              ? `Published ${formatRelative(m.exported)} · ${published.size} sites · ${formatBytes(size(all))} compressed`
+              : st.isLoading ? "Checking what’s published…" : "Published stats unavailable"}</p>
+            {all && !all.hashCounts && <p className="small muted">This manifest doesn’t report a unique-file total.</p>}
+            {all && <MediaCounts pack={all} />}
+            <div className="row gap wrap small">
+              <button type="button" className="btn small" onClick={() => st.refetch()} disabled={st.isFetching}>Check for updates</button>
+              {all && !manifestError && (showing === null ? <PackProgress label="Every booru" progress={progress ?? undefined} /> : have(all)
+                ? <InSync />
+                : <button type="button" className="btn small" disabled={busy || !all.files.length}
+                    onClick={() => dl.mutate(null)}>Add every booru ({formatBytes(remaining(all))})</button>)}
             </div>
-          )}
-          {estimatedDbBytes > 0 && (
-            <p className="small warn-text">
-              <strong>Disk space:</strong> Allow roughly {formatBytes(estimatedDbBytes)} of added database space if all remaining posts
-              are new to you, plus temporary import space. Actual growth depends on tags and how much you already have.
-            </p>
-          )}
-        </>
-      )}
-      {(local || all || names.length > 0) && (
-        <details open={perBooruOpen} onToggle={(e) => setPerBooruOpen(e.currentTarget.open)}>
-          <summary>Per-site breakdown</summary>
-          <p className="small muted">Unique counts use advertised MD5s, not downloaded bytes. A local file shared across sites is counted once in your overall total.</p>
-          <div className="booru-cache-table-scroll">
-            <table className="table small booru-share-table booru-cache-table">
-              <thead>
-                <tr><th scope="col" rowSpan={2}>Site</th><th scope="colgroup" colSpan={2}>Your cache</th>
-                  <th scope="colgroup" colSpan={2}>Published cache</th><th scope="col" rowSpan={2}>Pack</th><th scope="col" rowSpan={2}>Follow</th></tr>
-                <tr><th scope="col">Posts</th><th scope="col">Unique files</th><th scope="col">Posts</th><th scope="col">Unique files</th></tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th scope="row">Everything</th>
-                  <td className="figure">{number(local?.total.posts)}</td>
-                  <td className="figure">
-                    {number(local?.total.hashes.uniqueFiles)}
-                    <div className="small muted">Without usable MD5: {number(local?.total.hashes.postsWithoutMd5)}</div>
-                  </td>
-                  <td className="figure">{number(all?.posts)}</td>
-                  <td className="figure">
-                    {number(all?.hashCounts?.uniqueFiles)}
-                    <div className="small muted">Without usable MD5: {number(all?.hashCounts?.postsWithoutMd5)}</div>
-                  </td>
-                  <td className="muted">{all ? formatBytes(size(all)) : "—"}</td>
-                  <td className="muted">—</td>
-                </tr>
-                {names.map((key) => {
-                  const p = published.get(key);
-                  const ours = local?.sites[key];
-                  const name = p?.label ?? label(key);
-                  const hasPartial = !!p?.files.some((f) => installed.has(f.file));
-                  return (
-                    <tr key={key}>
-                      <th scope="row">{name}</th>
-                      <td className="figure">{number(local ? ours?.posts ?? 0 : undefined)}</td>
-                      <td className="figure">
-                        {number(local ? ours?.hashes.uniqueFiles ?? 0 : undefined)}
-                        <div className="small muted">Without usable MD5: {number(local ? ours?.hashes.postsWithoutMd5 ?? 0 : undefined)}</div>
-                      </td>
-                      <td className="figure">{number(p?.posts)}</td>
-                      <td className="figure">
-                        {number(p?.hashCounts?.uniqueFiles)}
-                        <div className="small muted">Without usable MD5: {number(p?.hashCounts?.postsWithoutMd5)}</div>
-                      </td>
-                      <td>
-                        {!p ? <span className="muted">—</span>
-                          : showing === key ? <PackProgress label={name} progress={progress ?? undefined} />
-                          : manifestError ? <span className="muted">Not verified</span>
-                          : have(p) ? <InSync />
-                          : <button type="button" className="btn small" aria-label={`${hasPartial ? "Update" : "Add"} ${name} cache`}
-                              disabled={busy || !p.files.length} onClick={() => dl.mutate(key)}>
-                              {hasPartial ? "Update" : "Add"}
-                            </button>}
-                        {p && <div className="muted">{formatBytes(size(p))}<PendingDatabaseSpace pack={p} installed={installed} /></div>}
-                      </td>
-                      <td>{p && <input type="checkbox" aria-label={`Follow ${name} cache`}
-                        title={`Keep the ${name} cache up to date`}
-                        checked={follow.isPending && follow.variables.booru === key ? follow.variables.followed : (s?.followed?.includes(key) ?? false)}
-                        disabled={follow.isPending}
-                        onChange={(e) => follow.mutate({ booru: key, followed: e.target.checked })} />}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </details>
-      )}
-      <div className="row gap">
-        <select aria-label="Shared cache export scope" value={exportSite} disabled={exporting || cleanup.isPending} onChange={(e) => setExportSite(e.target.value)}>
-          <option value="">All cached sites (new manifest)</option>
-          {[...(s?.localSites ?? [])].sort((a, b) => label(a).localeCompare(label(b))).map((key) => (
-            <option key={key} value={key}>{published.get(key)?.label ?? label(key)} only</option>
-          ))}
-        </select>
-        <button
-          className="btn small"
-          disabled={exporting || cleanup.isPending}
-          title={exportSite
-            ? "Reads the latest published manifest, replaces only this site, and keeps the other sites’ entries."
-            : "Writes a fresh manifest from all locally cached sites. Pick the same folder later to reuse unchanged files."}
-          onClick={() => exp.mutate({ booru: exportSite || null, mode: cleanupMode })}
-        >
-          {exporting ? "Exporting…" : exportSite ? "Export site files…" : needsMerge ? "Export without merging…" : "Export for sharing…"}
-        </button>
-        <button type="button" className="btn small" disabled={exporting || cleanup.isPending} onClick={() => cleanup.mutate({})}>
-          {cleanup.isPending ? "Checking archives…" : "Review old archives…"}
-        </button>
-      </div>
-      <label className="row gap wrap small">
-        After export
-        <select
-          aria-label="Archive cleanup after export"
-          disabled={exporting || cleanup.isPending}
-          value={cleanupMode}
-          onChange={async (e) => {
-            const mode = e.target.value as ArchiveCleanupMode;
-            if (mode === "auto" && !(await ask("Automatically remove obsolete Booru archives after successful exports? Only verified archives absent from both the local and live manifests will be removed. You can turn this off anytime."))) return;
-            setCleanupMode(mode);
-            localStorage.setItem(archiveReviewPreference, mode);
-          }}
-        >
-          <option value="off">Keep old archives</option>
-          <option value="review">Review obsolete archives</option>
-          <option value="auto">Remove obsolete archives automatically</option>
-        </select>
-      </label>
-      {cleanupMode === "auto" && <p className="small muted">Cleans only the export folder after a successful export. If the live manifest can’t be checked, nothing is removed.</p>}
-      {review && (
-        <div className="booru-share-summary notice small booru-archive-review" role="group" aria-label="Review obsolete Booru archives">
-          <div>
-            <strong>{review.files.length.toLocaleString()} obsolete archive{review.files.length === 1 ? "" : "s"} ({formatBytes(review.bytes)})</strong>
-            <p>Neither the local nor the live manifest lists these files. Removing them here will show as deletions in GitHub Desktop if they are tracked.</p>
-            <details><summary>Review filenames</summary><ul>{review.files.map((file) => <li key={file}>{file}</li>)}</ul></details>
-          </div>
-          <div className="row gap">
-            <button type="button" className="btn small" disabled={cleanup.isPending || exporting} onClick={() => setReview(null)}>Keep files</button>
-            <button type="button" className="btn small" disabled={cleanup.isPending || exporting} onClick={() => cleanup.mutate({ dir: review.dir, approved: review.files })}>Remove obsolete archives</button>
-          </div>
+            {manifestError && <p className="small muted" role="status">{manifestError}</p>}
+          </SummaryCard>
         </div>
-      )}
-      {!!s?.localSites.length && (
-        <details className="small" open={shareOpen} onToggle={(e) => setShareOpen(e.currentTarget.open)}>
-          <summary>Share cache contributions</summary>
-          <p className="muted">Sync and share selected sites with Argonaut-Cache, one draft at a time. The next site starts after the previous contribution is verified in the published manifest. Only changed archives are uploaded.</p>
-          <div className="row gap wrap" role="group" aria-label="Sites to sync and share">
-            <label>
-              <input type="checkbox" checked={!!shareSites.length && shareSites.every((site) => contributionSites.includes(site))}
-                disabled={sharing || configure.isPending}
-                onChange={(e) => setSelectedContributions(e.target.checked ? shareSites : [])} />
-              {" "}All sites
-            </label>
-            {shareSites.map((site) => (
-              <label key={site}>
-                <input type="checkbox" checked={contributionSites.includes(site)} disabled={sharing || configure.isPending}
-                  onChange={(e) => setSelectedContributions(e.target.checked ? [...contributionSites, site] : contributionSites.filter((key) => key !== site))} />
-                {" "}{published.get(site)?.label ?? label(site)}
-              </label>
-            ))}
-          </div>
-          <label>
-            <input type="checkbox" checked={automatic} disabled={sharing || configure.isPending}
-              onChange={(e) => setAutomaticContributions(e.target.checked)} />
-            {" "}Automatically share selected sites after 500,000 additional exportable posts or once a week
-          </label>
+      </section>
+      <section className="card cache-sharing-card">
+        <div className="row between gap wrap">
+          <h2>Share cache contributions</h2>
+          {contributorAccess}
+        </div>
+        <p className="small muted">Only changed archives are uploaded. All selected sites are submitted in turn while GitHub verifies and publishes each draft independently.</p>
+        {!submissionToken.data && <p className="small muted" role="status">Contributor access is required to upload. Downloads, local exports and background cache fill remain available.</p>}
+        <fieldset className="cache-share-controls" disabled={!submissionToken.data || sharing || configure.isPending}>
           <div className="row gap wrap">
-            <button type="button" className="btn small" disabled={!queue.data || !submissionToken.data || busy || exporting || cleanup.isPending || sharing || configure.isPending || !contributionSites.length}
+            <ContributionSitePicker
+              sites={shareSites} selected={contributionSites} onChange={setSelectedContributions}
+              label={(site) => published.get(site)?.label ?? label(site)} disabled={!submissionToken.data || sharing || configure.isPending}
+            />
+            <button type="button" className="btn small primary"
+              disabled={!queue.data || busy || exporting || cleanup.isPending || !shareSites.length || !contributionSites.length}
               onClick={async () => {
                 const cadence = automatic ? " This also enables recurring sharing when 500,000 more posts are available or a week has passed." : "";
                 if (await ask(`Sync and upload changed metadata archives for ${contributionSites.length} selected site(s) to the public The-Nautilus-Society/Argonaut-Cache repository? Each draft can automatically publish verified data after checks pass.${cadence}`)) configure.mutate();
               }}>
               {configure.isPending ? "Starting…" : "Sync and share selected"}
             </button>
-            {queued && (sharing || queued.automatic) && <button type="button" className="btn small"
-              disabled={pauseQueue.isPending || stopQueue.isPending}
-              onClick={() => pauseQueue.mutate(!queued.paused)}>
-              {queued.paused ? "Resume sharing" : "Pause sharing"}
-            </button>}
-            {queued?.paused && (sharing || queued.automatic) && <button type="button" className="btn small"
-              disabled={stopQueue.isPending}
-              onClick={async () => {
-                if (await ask("Stop remaining and automatic contributions? Any existing GitHub draft is left untouched. Check its result before starting a new queue.")) stopQueue.mutate();
-              }}>Stop queue</button>}
           </div>
-          {!submissionToken.data && <p className="muted">Create or save a submission token under Contributor access above. Uploads require repository write permission.</p>}
-          {queue.isError && <p className="small err" role="alert">{String(queue.error)}</p>}
-          {queued && <div className="booru-share-summary" role="status">
-            <p>{queued.paused ? "Paused · " : ""}{queued.phase || "Not started"}{queued.remaining.length > 0 && ` · ${queued.remaining.length} site(s) remaining`}</p>
-            {!sharing && Object.keys(queued.awaiting ?? {}).length > 0 && <p className="muted">
-              {Object.values(queued.awaiting).every((receipt) => !!receipt.url)
-                ? "Uploads finished. GitHub processes the drafts independently, so you can close Argonaut now."
-                : "No uploads are active. Confirmed drafts will process independently; unconfirmed uploads will be checked when Argonaut is running."}
-            </p>}
-            {queued.error && <p className="muted">{queued.error}</p>}
-            {queued.pending && <p>{published.get(queued.pending.site)?.label ?? label(queued.pending.site)}: uploading draft.</p>}
-            {Object.values(queued.awaiting ?? {}).map((receipt) => <p key={receipt.site}>{published.get(receipt.site)?.label ?? label(receipt.site)}: {receipt.url ? "Uploaded; awaiting publication" : "Upload unconfirmed; checking publication"}.{" "}
-              {receipt.url && <button type="button" className="btn small" onClick={() => void openUrl(receipt.url!).catch(() => notify("Could not open the draft pull request.", "err"))}>Open draft PR</button>}
-            </p>)}
-            {!!queued.remaining.length && <ul>{queued.remaining.map((site, index) => <li key={site}>{published.get(site)?.label ?? label(site)}: {index === 0 ? queued.phase : "Queued"}</li>)}</ul>}
-            {!!Object.keys(queued.results).length && <ul>{Object.entries(queued.results).map(([site, result]) => <li key={site}>
-              <strong>{published.get(site)?.label ?? label(site)}:</strong> {result.message} · {result.posts.toLocaleString()} posts · {formatRelative(result.checkedAt)}
-              {" "}{result.url && <button type="button" className="btn small" onClick={() => void openUrl(result.url!).catch(() => notify("Could not open the draft pull request.", "err"))}>Open draft PR</button>}
-            </li>)}</ul>}
-          </div>}
+          <label className="check small">
+            <input type="checkbox" checked={automatic} onChange={(e) => setAutomaticContributions(e.target.checked)} />
+            Automatically share selected sites after 500,000 additional exportable posts or once a week
+          </label>
+        </fieldset>
+        {queued && (sharing || queued.automatic) && <div className="row gap wrap">
+          <button type="button" className="btn small" disabled={pauseQueue.isPending || stopQueue.isPending}
+            onClick={() => pauseQueue.mutate(!queued.paused)}>
+            {queued.paused ? "Resume sharing" : "Pause sharing"}
+          </button>
+          {queued.paused && <button type="button" className="btn small" disabled={stopQueue.isPending}
+            onClick={async () => {
+              if (await ask("Stop remaining and automatic contributions? Any existing GitHub draft is left untouched. Check its result before starting a new queue.")) stopQueue.mutate();
+            }}>Stop queue</button>}
+        </div>}
+        {queue.isError && <p className="small err" role="alert">{String(queue.error)}</p>}
+        {queued && (
+          <>
+            <div className="booru-cache-stat cache-contribution-progress" role="status">
+              <div>
+                <h3>{queued.paused ? "Paused · " : ""}{queued.phase || "Not started"}</h3>
+                <p className="small muted">{queueCounts(queued)}</p>
+                {!sharing && Object.keys(queued.awaiting ?? {}).length > 0 && <p className="small muted">
+                  {Object.values(queued.awaiting).every((receipt) => !!receipt.url)
+                    ? "Uploads finished. You can close Argonaut; GitHub will continue processing."
+                    : "No uploads are active. Unconfirmed uploads will be checked when Argonaut is running."}
+                </p>}
+                {queued.error && <p className="small err">{queued.error}</p>}
+              </div>
+              <div className="cache-progress-meter">
+                {sharing && exportJobs.length > 0 ? <StatusJobs jobs={exportJobs} /> : queued.sites.length > 0 && <>
+                  <div className="small muted">{processed}/{queued.sites.length} sites processed locally</div>
+                  <progress aria-label="Contribution sites processed" max={queued.sites.length}
+                    value={processed} />
+                </>}
+              </div>
+            </div>
+            {(queued.sites.length > 0 || Object.keys(queued.results).length > 0) &&
+              <details className="cache-contribution-details" open={shareOpen} onToggle={(e) => setShareOpen(e.currentTarget.open)}>
+                <summary>Site-by-site contribution status</summary>
+                <ContributionRows queue={queued} label={(site) => published.get(site)?.label ?? label(site)} />
+              </details>}
+          </>
+        )}
+      </section>
+      <section className="card booru-share">
+        <h2>Published cache downloads</h2>
+        {estimatedDbBytes > 0 && (
+          <p className="small warn-text">
+            <strong>Disk space:</strong> Allow roughly {formatBytes(estimatedDbBytes)} of added database space if all remaining posts
+            are new to you, plus temporary import space. Actual growth depends on tags and how much you already have.
+          </p>
+        )}
+        {(local || all || names.length > 0) && (
+          <details open={perBooruOpen} onToggle={(e) => setPerBooruOpen(e.currentTarget.open)}>
+            <summary>Per-site breakdown</summary>
+            <p className="small muted">Unique counts use advertised MD5s, not downloaded bytes. A local file shared across sites is counted once in your overall total.</p>
+            <div className="booru-cache-table-scroll">
+              <table className="table small booru-share-table booru-cache-table">
+                <thead>
+                  <tr><th scope="col" rowSpan={2}>Site</th><th scope="colgroup" colSpan={2}>Your cache</th>
+                    <th scope="colgroup" colSpan={2}>Published cache</th><th scope="col" rowSpan={2}>Pack</th><th scope="col" rowSpan={2}>Follow</th></tr>
+                  <tr><th scope="col">Posts</th><th scope="col">Unique files</th><th scope="col">Posts</th><th scope="col">Unique files</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Everything</th>
+                    <td className="figure">{number(local?.total.posts)}</td>
+                    <td className="figure">
+                      {number(local?.total.hashes.uniqueFiles)}
+                      <div className="small muted">Without usable MD5: {number(local?.total.hashes.postsWithoutMd5)}</div>
+                    </td>
+                    <td className="figure">{number(all?.posts)}</td>
+                    <td className="figure">
+                      {number(all?.hashCounts?.uniqueFiles)}
+                      <div className="small muted">Without usable MD5: {number(all?.hashCounts?.postsWithoutMd5)}</div>
+                    </td>
+                    <td className="muted">{all ? formatBytes(size(all)) : "—"}</td>
+                    <td className="muted">—</td>
+                  </tr>
+                  {names.map((key) => {
+                    const p = published.get(key);
+                    const ours = local?.sites[key];
+                    const name = p?.label ?? label(key);
+                    const hasPartial = !!p?.files.some((f) => installed.has(f.file));
+                    return (
+                      <tr key={key}>
+                        <th scope="row">{name}</th>
+                        <td className="figure">{number(local ? ours?.posts ?? 0 : undefined)}</td>
+                        <td className="figure">
+                          {number(local ? ours?.hashes.uniqueFiles ?? 0 : undefined)}
+                          <div className="small muted">Without usable MD5: {number(local ? ours?.hashes.postsWithoutMd5 ?? 0 : undefined)}</div>
+                        </td>
+                        <td className="figure">{number(p?.posts)}</td>
+                        <td className="figure">
+                          {number(p?.hashCounts?.uniqueFiles)}
+                          <div className="small muted">Without usable MD5: {number(p?.hashCounts?.postsWithoutMd5)}</div>
+                        </td>
+                        <td>
+                          {!p ? <span className="muted">—</span>
+                            : showing === key ? <PackProgress label={name} progress={progress ?? undefined} />
+                            : manifestError ? <span className="muted">Not verified</span>
+                            : have(p) ? <InSync />
+                            : <button type="button" className="btn small" aria-label={`${hasPartial ? "Update" : "Add"} ${name} cache`}
+                                disabled={busy || !p.files.length} onClick={() => dl.mutate(key)}>
+                                {hasPartial ? "Update" : "Add"}
+                              </button>}
+                          {p && <div className="muted">{formatBytes(size(p))}<PendingDatabaseSpace pack={p} installed={installed} /></div>}
+                        </td>
+                        <td>{p && <input type="checkbox" aria-label={`Follow ${name} cache`}
+                          title={`Keep the ${name} cache up to date`}
+                          checked={follow.isPending && follow.variables.booru === key ? follow.variables.followed : (s?.followed?.includes(key) ?? false)}
+                          disabled={follow.isPending}
+                          onChange={(e) => follow.mutate({ booru: key, followed: e.target.checked })} />}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        )}
+      </section>
+      {backgroundFill}
+      <section className="card booru-share">
+        <details className="cache-local-tools">
+          <summary>Local cache import and export</summary>
+          <p className="small muted">Manual archive files for offline import, backup or sharing outside the contributor queue.</p>
+          <div className="row gap">
+            <button className="btn small" disabled={busy} onClick={() => offline.mutate()}>
+              {offline.isPending || progress?.phase === "local" ? "Importing…" : "Import .7z offline…"}
+            </button>
+            <span className="small muted">Use a V2 archive you trust. Adds metadata only, without following or marking a published pack in sync.</span>
+          </div>
+          {progress?.phase === "local" && progress.total > 0 && (
+            <div className="small muted">
+              <progress aria-label="Offline cache archive import" value={progress.done} max={progress.total} />
+              {" "}Archive {progress.done + 1} of {progress.total}
+            </div>
+          )}
+          {offline.data && offline.data.failures.length > 0 && (
+            <details className="small">
+              <summary>{offline.data.failures.length} archive{offline.data.failures.length === 1 ? "" : "s"} could not be imported</summary>
+              <ul>{offline.data.failures.map((failure, i) => <li key={i}>{failure.file}: {failure.error}</li>)}</ul>
+            </details>
+          )}
+          {m && all && (
+            <>
+              {!!s?.lastExport && !manifestError && (
+                <div className={`small booru-share-summary${needsMerge ? " notice" : ""}`} role="status">
+                  <div>
+                    <strong>Last export:</strong> {new Date(s.lastExport * 1000).toLocaleString()}
+                    {s.lastExportBooru && ` (${lastExportSite?.label ?? s.lastExportBooru})`}.
+                    {s.publishedNotInExport === 0 && s.exportNotPublished === 0 ? " Matches the published archive hashes." : (
+                      <>
+                        {s.publishedNotInExport > 0 && ` ${s.publishedNotInExport.toLocaleString()} published archive${s.publishedNotInExport === 1 ? " differs" : "s differ"} from your last export.`}
+                        {s.exportNotPublished > 0 && ` ${s.exportNotPublished.toLocaleString()} archive${s.exportNotPublished === 1 ? " from your export isn’t" : "s from your export aren’t"} in the published manifest.`}
+                      </>
+                    )}
+                    {needsMerge && " Import the missing published files before exporting again to keep their posts in your next export."}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+          <div className="row gap">
+            <select aria-label="Shared cache export scope" value={exportSite} disabled={exporting || cleanup.isPending} onChange={(e) => setExportSite(e.target.value)}>
+              <option value="">All cached sites (new manifest)</option>
+              {[...(s?.localSites ?? [])].sort((a, b) => label(a).localeCompare(label(b))).map((key) => (
+                <option key={key} value={key}>{published.get(key)?.label ?? label(key)} only</option>
+              ))}
+            </select>
+            <button
+              className="btn small"
+              disabled={exporting || cleanup.isPending}
+              title={exportSite
+                ? "Reads the latest published manifest, replaces only this site, and keeps the other sites’ entries."
+                : "Writes a fresh manifest from all locally cached sites. Pick the same folder later to reuse unchanged files."}
+              onClick={() => exp.mutate({ booru: exportSite || null, mode: cleanupMode })}
+            >
+              {exporting ? "Exporting…" : exportSite ? "Export site files…" : needsMerge ? "Export without merging…" : "Export for sharing…"}
+            </button>
+            <button type="button" className="btn small" disabled={exporting || cleanup.isPending} onClick={() => cleanup.mutate({})}>
+              {cleanup.isPending ? "Checking archives…" : "Review old archives…"}
+            </button>
+          </div>
+          <label className="row gap wrap small">
+            After export
+            <select
+              aria-label="Archive cleanup after export"
+              disabled={exporting || cleanup.isPending}
+              value={cleanupMode}
+              onChange={async (e) => {
+                const mode = e.target.value as ArchiveCleanupMode;
+                if (mode === "auto" && !(await ask("Automatically remove obsolete Booru archives after successful exports? Only verified archives absent from both the local and live manifests will be removed. You can turn this off anytime."))) return;
+                setCleanupMode(mode);
+                localStorage.setItem(archiveReviewPreference, mode);
+              }}
+            >
+              <option value="off">Keep old archives</option>
+              <option value="review">Review obsolete archives</option>
+              <option value="auto">Remove obsolete archives automatically</option>
+            </select>
+          </label>
+          {cleanupMode === "auto" && <p className="small muted">Cleans only the export folder after a successful export. If the live manifest can’t be checked, nothing is removed.</p>}
+          {review && (
+            <div className="booru-share-summary notice small booru-archive-review" role="group" aria-label="Review obsolete Booru archives">
+              <div>
+                <strong>{review.files.length.toLocaleString()} obsolete archive{review.files.length === 1 ? "" : "s"} ({formatBytes(review.bytes)})</strong>
+                <p>Neither the local nor the live manifest lists these files. Removing them here will show as deletions in GitHub Desktop if they are tracked.</p>
+                <details><summary>Review filenames</summary><ul>{review.files.map((file) => <li key={file}>{file}</li>)}</ul></details>
+              </div>
+              <div className="row gap">
+                <button type="button" className="btn small" disabled={cleanup.isPending || exporting} onClick={() => setReview(null)}>Keep files</button>
+                <button type="button" className="btn small" disabled={cleanup.isPending || exporting} onClick={() => cleanup.mutate({ dir: review.dir, approved: review.files })}>Remove obsolete archives</button>
+              </div>
+            </div>
+          )}
+          {exporting && <StatusJobs jobs={exportJobs.filter((job) => job.kind === "booru-export")} />}
         </details>
-      )}
-      <StatusJobs jobs={exportJobs} />
-    </div>
+      </section>
+    </>
   );
 }

@@ -1,24 +1,21 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api } from "../lib/api";
+import { api, type Settings } from "../lib/api";
 import { BooruShare } from "../components/BooruShare";
-import { useBoorus } from "../components/Boorus";
+import { BooruCacheFillCard, useBoorus } from "../components/Boorus";
 import { SavedCredentialField } from "../components/SavedCredential";
 import { notify } from "../components/Toasts";
 
 // GitHub documents owner, lifetime and permissions, not repository selection.
 const CACHE_TOKEN_URL = "https://github.com/settings/personal-access-tokens/new?name=Argonaut%20Cache%20Contributor&description=Submit%20verified%20Booru%20cache%20contributions&target_name=The-Nautilus-Society&expires_in=365&contents=write&pull_requests=write";
 
-export function SharedCacheSettings() {
+export function SharedCacheSettings({ s, set }: {
+  s: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void;
+}) {
   const { label } = useBoorus();
-  return <>
-    <CacheSubmissionTokenCard />
-    <section className="card">
-      <h2>Shared Booru cache</h2>
-      <BooruShare label={label} />
-    </section>
-  </>;
+  return <BooruShare label={label} contributorAccess={<CacheSubmissionTokenCard />}
+    backgroundFill={<BooruCacheFillCard s={s} set={set} />} />;
 }
 
 function CacheSubmissionTokenCard() {
@@ -26,20 +23,27 @@ function CacheSubmissionTokenCard() {
   const key = ["cacheSubmissionTokenSaved"];
   const saved = useQuery({ queryKey: key, queryFn: api.cacheSubmissionTokenSaved });
   const [token, setToken] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const [pending, setPending] = useState(false);
   const change = async (value: string | null) => {
     setPending(true);
     setToken("");
     try {
       qc.setQueryData(key, await api.setCacheSubmissionToken(value));
+      if (value) setExpanded(false);
     } catch (e) {
       notify(String(e), "err");
     } finally {
       setPending(false);
     }
   };
-  return <section className="card">
-    <h2>Contributor access</h2>
+  return <details className="cache-contributor" open={expanded} onToggle={(e) => setExpanded(e.currentTarget.open)}>
+    <summary>
+      <span>Contributor access</span>
+      <span className={saved.data ? "ok-text" : "muted"}>
+        {saved.isError ? "Credential store unavailable" : saved.isPending ? "Checking…" : saved.data ? "✓ Token saved" : "Set up access"}
+      </span>
+    </summary>
     <p className="muted small">
       Only approved contributors need a GitHub token. Downloads and cache syncing are public and do not require one.
       The separate write token is kept in your system credential store and is never used for updates or downloads.
@@ -70,5 +74,5 @@ function CacheSubmissionTokenCard() {
       <span className="muted small" role="status">{saved.isError ? "System credential store unavailable"
         : saved.isSuccess ? (saved.data ? "Submission token saved" : "No submission token saved") : ""}</span>
     </form>
-  </section>;
+  </details>;
 }

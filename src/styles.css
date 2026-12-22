@@ -1424,7 +1424,7 @@ video.kept-version {
 .optimization-confirm-note p { color: var(--muted); margin: 3px 0 0; }
 .optimization-confirm footer { margin-top: 18px; }
 
-/* Shared Booru cache, Settings → Boorus */
+/* Shared Booru cache, Settings → Shared Cache */
 .booru-archive-review ul { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
 .booru-cache-stat-grid {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr));
@@ -1505,3 +1505,34 @@ video.kept-version {
 }
 .motion-paused .saved-file-card { animation-play-state: paused; }
 @keyframes saved-file-arrive { from { opacity: .4; transform: translateY(3px); } }
+
+/* Shared Cache: compact contributor controls and stable queue rows. */
+.cache-sharing-card h2 { margin: 0; }
+.cache-contributor { min-width: 0; }
+.cache-contributor[open] { flex-basis: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg-3); }
+.cache-contributor summary { cursor: pointer; font-size: .85rem; }
+.cache-contributor summary > span + span { margin-left: 10px; }
+.cache-contributor p { margin: 8px 0; }
+.cache-share-controls { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 10px; }
+.cache-share-controls:disabled { opacity: .6; }
+.cache-site-picker > button { min-width: 150px; text-align: left; }
+.cache-site-options { left: 0; right: auto; width: min(240px, 62vw); max-height: 42vh; overflow: auto; z-index: 30; }
+.cache-site-options .check { padding: 5px 6px; }
+.cache-site-options .check:hover { background: var(--bg-3); }
+.cache-contribution-progress { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(160px, 1fr); align-items: center; gap: 12px; }
+.cache-contribution-progress h3 { margin: 0 0 4px; font-size: 1rem; }
+.cache-progress-meter { min-width: 0; }
+.cache-progress-meter progress { width: 100%; accent-color: var(--accent); height: 8px; }
+.cache-progress-meter .status-export-progress { margin: 0; }
+.cache-contribution-details summary, .cache-local-tools > summary { font-weight: 600; cursor: pointer; }
+.cache-contribution-details[open] summary { margin-bottom: 8px; }
+.cache-contribution-table { width: 100%; }
+.cache-contribution-table th[scope="row"] { color: var(--text); }
+.cache-contribution-table td:last-child { white-space: nowrap; text-align: right; }
+.cache-contribution-table td { vertical-align: middle; }
+.booru-share .cache-local-tools { margin: 0; }
+.cache-local-tools > :not(summary) { margin-block: 10px; }
+.cache-local-tools > .row { flex-wrap: wrap; }
+@media (max-width: 760px) {
+  .cache-contribution-progress { grid-template-columns: 1fr; }
+}

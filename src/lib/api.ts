@@ -214,7 +214,7 @@ export interface ContributionQueueStatus {
   paused: boolean;
   phase: string;
   error: string | null;
-  results: Record<string, { checkedAt: number; posts: number; message: string; url: string | null }>;
+  results: Record<string, { checkedAt: number; posts: number; message: string; url: string | null; failed: boolean }>;
   pending: { site: string; startedAt: number; url: string | null } | null;
   awaiting: Record<string, { site: string; startedAt: number; url: string | null }>;
 }

@@ -716,7 +716,7 @@ export function SettingsPage() {
           )}
           {show("shared-cache") && (
             <SettingsGroup id="shared-cache" searching={searching}>
-              <SharedCacheSettings />
+              <SharedCacheSettings s={s} set={set} />
             </SettingsGroup>
           )}
           {show("display") && (
