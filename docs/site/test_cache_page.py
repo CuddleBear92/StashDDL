@@ -38,6 +38,26 @@ class CachePageTests(unittest.TestCase):
         snapshot = manifest_stats(source)
         self.assertEqual(snapshot[1][1:3], (None, None))
         self.assertEqual(snapshot[2][0][1][1:3], (1, 0))
+        row = render(snapshot).split('<tbody class="cache-total">')[1].split("</tbody>")[0]
+        self.assertEqual(row.count("Not published"), 2)
+
+    def test_everything_is_first_and_uses_published_global_distinct(self):
+        source = fixture()
+        total, first = source["packs"]
+        first["hashCounts"] = {"uniqueFiles": 1, "postsWithoutMd5": 1}
+        second = deepcopy(first)
+        second["booru"], second["label"] = "second", "Second site"
+        second["files"][0]["file"] = "other.7z"
+        source["packs"].append(second)
+        total["files"] = first["files"] + second["files"]
+        total["posts"] = 4
+        total["mediaCounts"] = {key: value * 2 for key, value in first["mediaCounts"].items()}
+        total["hashCounts"] = {"uniqueFiles": 1, "postsWithoutMd5": 2}
+        page = render(manifest_stats(source))
+        self.assertLess(page.index('class="cache-total"'), page.index('id="cache-sites"'))
+        row = page.split('<tbody class="cache-total">')[1].split("</tbody>")[0]
+        self.assertIn('>Everything</th>', row)
+        self.assertIn('<td data-sort="4">4</td><td data-sort="1">1</td><td data-sort="2">2</td>', row)
 
     def test_invalid_aggregate_and_missing_snapshot(self):
         source = fixture()

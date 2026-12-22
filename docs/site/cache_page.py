@@ -90,6 +90,14 @@ def size(value):
     return f'<span title="{number(value)} bytes">{amount} {unit}</span>'
 
 
+def render_row(label, stats):
+    cells = [f'<th scope="row" data-sort="{escape(label, quote=True)}">{escape(label)}</th>']
+    for i, value in enumerate(stats):
+        key = "" if value is None else str(value)
+        cells.append(f'<td data-sort="{key}">{size(value) if i == 4 else number(value)}</td>')
+    return "<tr>" + "".join(cells) + "</tr>"
+
+
 def render(snapshot):
     if snapshot is None:
         return ('<section class="card" aria-labelledby="unavailable"><h2 id="unavailable">Cache statistics unavailable</h2>'
@@ -104,13 +112,7 @@ def render(snapshot):
     )
     cards = "".join(f'<div class="card"><dt>{label}</dt><dd>{value}</dd></div>' for label, value in metrics)
     headers = "".join(f'<th scope="col">{label}</th>' for label in COLUMNS)
-    rows = []
-    for label, stats in sites:
-        cells = [f'<th scope="row" data-sort="{escape(label, quote=True)}">{escape(label)}</th>']
-        for i, value in enumerate(stats):
-            key = "" if value is None else str(value)
-            cells.append(f'<td data-sort="{key}">{size(value) if i == 4 else number(value)}</td>')
-        rows.append("<tr>" + "".join(cells) + "</tr>")
+    rows = "".join(render_row(label, stats) for label, stats in sites)
 
     return f"""
     <p class="section-note">Published <time datetime="{published.isoformat()}">{published:%d %b %Y, %H:%M UTC}</time></p>
@@ -122,7 +124,8 @@ def render(snapshot):
         <table id="cache-stats" aria-describedby="table-note">
           <caption class="sr-only">Published Booru cache statistics by site</caption>
           <thead><tr>{headers}</tr></thead>
-          <tbody>{''.join(rows)}</tbody>
+          <tbody class="cache-total">{render_row("Everything", total)}</tbody>
+          <tbody id="cache-sites">{rows}</tbody>
         </table>
       </div>
     </section>

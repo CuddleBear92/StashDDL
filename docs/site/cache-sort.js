@@ -1,7 +1,7 @@
 const table = document.querySelector("#cache-stats");
 if (table) {
   const headers = Array.from(table.tHead.rows[0].cells);
-  const [body] = table.tBodies;
+  const body = table.querySelector("#cache-sites");
   headers[0].setAttribute("aria-sort", "ascending");
   headers.forEach((header, column) => {
     const button = document.createElement("button");
