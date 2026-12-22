@@ -496,6 +496,7 @@ pub fn run() {
             commands::export_booru_cache,
             commands::contribution_queue_status,
             commands::configure_contribution_queue,
+            commands::retry_contribution_site,
             commands::set_contribution_queue_paused,
             commands::stop_contribution_queue,
             commands::prepare_booru_contribution,

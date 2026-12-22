@@ -2188,6 +2188,7 @@ export const api = {
   exportBooruCache: (dir: string, booru: string | null = null) => invoke<BooruManifest>("export_booru_cache", { dir, booru }),
   contributionQueueStatus: () => invoke<ContributionQueueStatus>("contribution_queue_status"),
   configureContributionQueue: (sites: string[], automatic: boolean) => invoke<void>("configure_contribution_queue", { sites, automatic }),
+  retryContributionSite: (site: string) => invoke<void>("retry_contribution_site", { site }),
   setContributionQueuePaused: (paused: boolean) => invoke<void>("set_contribution_queue_paused", { paused }),
   stopContributionQueue: () => invoke<void>("stop_contribution_queue"),
   prepareBooruContribution: (site: string) => invoke<{ preparedId: string; archiveCount: number; replacementCount: number } | null>("prepare_booru_contribution", { site }),

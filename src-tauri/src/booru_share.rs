@@ -46,7 +46,7 @@ mod contribution_queue;
 #[path = "booru_share/dirty.rs"]
 mod dirty;
 pub(crate) use dirty::install as install_contribution_tracking;
-pub(crate) use contribution_queue::{ContributionQueueStatus, configure_contribution_queue, contribution_queue_status, set_contribution_queue_paused, stop_contribution_queue};
+pub(crate) use contribution_queue::{ContributionQueueStatus, configure_contribution_queue, contribution_queue_status, retry_contribution_site, set_contribution_queue_paused, stop_contribution_queue};
 
 // A prepared ticket is valid only while this app process is running. The
 // JSON and archive names are frozen before the UI can approve the transfer.

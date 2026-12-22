@@ -16,6 +16,7 @@ const REPO: &str = "The-Nautilus-Society/Argonaut-Cache";
 const OWNER: &str = "The-Nautilus-Society";
 const API: &str = "https://api.github.com/repos/The-Nautilus-Society/Argonaut-Cache";
 const WEB: &str = "https://github.com/The-Nautilus-Society/Argonaut-Cache/pull/";
+const RUNS_PATH: &str = "actions/workflows/validate-contribution.yml/runs?event=workflow_dispatch&branch=main&per_page=100";
 const META_MAX: usize = 8 * 1024 * 1024;
 const PROPOSAL_MAX: usize = 64 * 1024;
 const SHARD_MAX: usize = 48_000_000;
@@ -148,12 +149,14 @@ impl GitHub {
 
     async fn send(&self, method: Method, path: &str, accept: &str, body: Option<Value>) -> Result<Response> {
         let write = method == Method::POST;
+        let read_runs = method == Method::GET && path == RUNS_PATH;
         let mut req = self.client.request(method, format!("{}/{path}", self.origin))
             .header(header::ACCEPT, accept)
             .header("X-GitHub-Api-Version", "2022-11-28");
         // Pin the public publication anonymously; the dedicated write token
         // is for repo operations only and is never sent to the raw CDN.
-        if !path.starts_with("contents/booru-cache/manifest-v2.json?ref=") {
+        if !path.starts_with("contents/booru-cache/manifest-v2.json?ref=")
+            && !read_runs {
             req = req.header(header::AUTHORIZATION, self.auth.clone());
         }
         if let Some(body) = body {
@@ -391,9 +394,45 @@ async fn submit_with(git: &GitHub, dir: &Path, raw: Vec<u8>, p: &Proposal, job: 
     Ok(url)
 }
 
+// Public Actions results need no additional contributor token permissions.
+pub(super) async fn publish_runs(
+    token: &str, builder: reqwest::ClientBuilder,
+) -> Result<Vec<Value>> {
+    let git = GitHub::new(API, token, Duration::from_secs(1), builder)?;
+    git.get(RUNS_PATH).await?["workflow_runs"].as_array().cloned()
+        .ok_or_else(|| err("Invalid cache validation run list"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DraftStatus {
+    Open,
+    Failed,
+    Closed,
+}
+
+// A validator operates on main, so its head_sha is NOT the proposal's SHA.
+// Only the exact publish run name identifies the PR revision it evaluated.
+fn publish_failed(runs: &[Value], number: u64, head: &str) -> bool {
+    let title = format!("Cache proposal #{number} @{head} (publish)");
+    let mut matched = runs.iter().filter(|run| {
+        run["display_title"].as_str() == Some(title.as_str())
+            && run["head_branch"].as_str() == Some("main")
+            && run["event"].as_str() == Some("workflow_dispatch")
+    });
+    let Some(first) = matched.next() else { return false; };
+    let mut latest = first;
+    if first["status"].as_str() != Some("completed") { return false; }
+    for run in matched {
+        if run["status"].as_str() != Some("completed") { return false; }
+        if run["id"].as_u64() > latest["id"].as_u64() { latest = run; }
+    }
+    matches!(latest["conclusion"].as_str(),
+        Some("failure" | "cancelled" | "timed_out" | "action_required" | "startup_failure"))
+}
+
 pub(super) async fn inspect_draft(
-    token: &str, site: &str, digest: Option<&str>, url: Option<&str>, builder: reqwest::ClientBuilder,
-) -> Result<Option<(bool, String)>> {
+    token: &str, site: &str, digest: Option<&str>, url: Option<&str>, runs: &[Value], builder: reqwest::ClientBuilder,
+) -> Result<Option<(DraftStatus, String)>> {
     let git = GitHub::new(API, token, Duration::from_secs(1), builder)?;
     let rows = if let Some(url) = url {
         let number = url.strip_prefix(WEB).and_then(|value| value.parse::<u64>().ok())
@@ -423,14 +462,20 @@ pub(super) async fn inspect_draft(
         return Err(err("Could not verify cache draft identity"));
     }
     match pr["state"].as_str() {
-        Some("closed") => Ok(Some((false, found_url))),
+        Some("closed") => Ok(Some((DraftStatus::Closed, found_url))),
         Some("open") => {
             // Recover the notification if the initial PR response was lost.
             // Existing confirmed drafts already have scheduled dispatch.
             if url.is_none() {
                 git.notify_dispatcher(&found_url).await;
             }
-            Ok(Some((true, found_url)))
+            let head = id(&pr["head"], "sha")?;
+            let status = if publish_failed(runs, number, &head) {
+                DraftStatus::Failed
+            } else {
+                DraftStatus::Open
+            };
+            Ok(Some((status, found_url)))
         }
         _ => Err(err("Unknown cache draft state")),
     }
@@ -669,5 +714,49 @@ mod tests {
         run(Scenario::Stale).await;
         run(Scenario::Race).await;
         run(Scenario::Redirect).await;
+    }
+}
+
+#[cfg(test)]
+mod validation_status_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn validator_results_are_read_without_the_submission_token() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with(&format!("GET /{RUNS_PATH} ")));
+            assert!(!request.to_ascii_lowercase().contains("authorization:"));
+            let body = r#"{"workflow_runs":[]}"#;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        });
+        let git = GitHub::new(&origin, "test-only-token", Duration::ZERO, reqwest::Client::builder().no_proxy()).unwrap();
+        assert_eq!(git.get(RUNS_PATH).await.unwrap()["workflow_runs"], json!([]));
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn only_failed_exact_publish_attempt_is_retryable() {
+        let head = "a".repeat(40);
+        let make = |number: u64, sha: &str, mode: &str, status: &str, conclusion: &str, id: u64| json!({
+            "display_title": format!("Cache proposal #{number} @{sha} ({mode})"),
+            "event": "workflow_dispatch", "head_branch": "main",
+            "status": status, "conclusion": conclusion, "id": id,
+        });
+        let failed = make(10, &head, "publish", "completed", "failure", 1);
+        assert!(publish_failed(&[failed.clone()], 10, &head));
+        assert!(!publish_failed(&[failed.clone()], 11, &head));
+        assert!(!publish_failed(&[failed.clone()], 10, &"b".repeat(40)));
+        assert!(!publish_failed(&[make(10, &head, "validate", "completed", "failure", 2)], 10, &head));
+        assert!(!publish_failed(&[failed.clone(), make(10, &head, "publish", "in_progress", "", 3)], 10, &head));
+        assert!(!publish_failed(&[failed, make(10, &head, "publish", "completed", "success", 4)], 10, &head));
     }
 }

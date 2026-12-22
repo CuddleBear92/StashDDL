@@ -24,6 +24,8 @@ struct SiteResult {
     #[serde(default)]
     failed: bool,
     url: Option<String>,
+    #[serde(default)]
+    proposal_digest: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -159,6 +161,19 @@ pub(crate) fn configure_contribution_queue(
     pause(core, false)
 }
 
+/// Retry just a terminal failed site without changing the saved selection.
+pub(crate) fn retry_contribution_site(core: &Core, site: String) -> Result<()> {
+    let _guard = RUN.try_lock()
+        .map_err(|_| Error::other("Wait for the active contribution step to finish."))?;
+    let mut state = load(core)?;
+    if !contribution_token_saved(&core.db)? {
+        return Err(Error::other("Add the cache submission token before sharing."));
+    }
+    state.retry_site(site)?;
+    save(core, &state)?;
+    pause(core, false)
+}
+
 pub(crate) fn set_contribution_queue_paused(core: &Core, value: bool) -> Result<()> {
     // Pausing during preparation lets that local step finish but prevents the
     // next upload. An already-started request cannot be undone here.
@@ -207,6 +222,19 @@ fn due(last: Option<&SiteResult>, posts: u64, at: i64) -> bool {
 }
 
 impl Queue {
+    fn retry_site(&mut self, site: String) -> Result<()> {
+        if !valid_site(&site) || self.pending.is_some() || !self.remaining.is_empty()
+            || self.awaiting.contains_key(&site)
+            || !self.results.get(&site).is_some_and(|r| r.failed)
+        {
+            return Err(Error::other("Only a failed contribution can be retried after local uploads finish."));
+        }
+        self.remaining.push_back(site);
+        self.error = None;
+        self.update_phase();
+        Ok(())
+    }
+
     fn recover_pending(&mut self) {
         if let Some(receipt) = self.pending.take() {
             self.record_submission(receipt);
@@ -245,6 +273,7 @@ fn finish(state: &mut Queue, site: String, posts: u64, message: &str, url: Optio
             message: message.into(),
             failed: false,
             url,
+            proposal_digest: None,
         },
     );
     state.update_phase();
@@ -282,6 +311,19 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
     }
     if !state.awaiting.is_empty() {
         if let Ok((published, _)) = contribution_base(&core.http).await {
+            // Fetch the public workflow list once for this batch, not once per PR.
+            // If GitHub rate-limits it, the existing manifest/PR checks still work.
+            let mut runs = None;
+            if state.awaiting.values().any(|p| !p.published(&published.manifest)
+                && now().saturating_sub(p.started_at.max(p.last_checked_at)) >= PR_CHECK_INTERVAL)
+            {
+                if let (Ok(Some(token)), Ok(mut lease), Ok(builder)) =
+                    (contribution_token(&core.db), core.http.network.enter(), core.http.builder())
+                {
+                    runs = lease.run(contribution_upload::publish_runs(&token, builder)).await
+                        .ok().and_then(|r| r.ok());
+                }
+            }
             for (site, pending) in state.awaiting.clone() {
                 if pending.published(&published.manifest) {
                     if let Err(e) = dirty::confirm(&core.db, &site, &published.manifest) {
@@ -296,9 +338,10 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
                         checked_at: now(), posts: pending.posts,
                         message: "Publication unconfirmed; checking the draft".into(),
                         failed: true, url: pending.url.clone(),
+                        proposal_digest: pending.digest.clone(),
                     };
-                    // Only retry this site once GitHub positively confirms
-                    // that the previous proposal is closed or never opened.
+                    // Retry only after GitHub confirms the exact publish run failed,
+                    // the proposal is closed, or it was never opened.
                     // A credential or connectivity failure here must not
                     // prevent the rest of the site's queue from progressing.
                     let mut still_open = true;
@@ -306,16 +349,23 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
                         (contribution_token(&core.db), core.http.network.enter(), core.http.builder())
                     {
                         if let Ok(Ok(found)) = lease.run(contribution_upload::inspect_draft(
-                            &token, &site, pending.digest.as_deref(), pending.url.as_deref(), builder,
+                            &token, &site, pending.digest.as_deref(), pending.url.as_deref(), runs.as_deref().unwrap_or(&[]), builder,
                         )).await {
                             match found {
-                                Some((true, url)) => {
+                                Some((contribution_upload::DraftStatus::Open, url)) => {
                                     result.url = Some(url.clone());
                                     state.awaiting.get_mut(&site).unwrap().url = Some(url);
                                 }
                                 other => {
+                                    let failed = other.as_ref().is_some_and(|(status, _)|
+                                        *status == contribution_upload::DraftStatus::Failed);
+                                    if other.is_none() { result.proposal_digest = None; }
                                     result.url = other.map(|(_, url)| url);
-                                    result.message = "Draft not published; eligible to retry".into();
+                                    result.message = if failed {
+                                        "Validation or publication failed; eligible to retry"
+                                    } else {
+                                        "Draft not published; eligible to retry"
+                                    }.into();
                                     state.awaiting.remove(&site);
                                     still_open = false;
                                 }
@@ -453,6 +503,22 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         state.phase = "Waiting to retry preparation".into();
         return save(core, &state);
     }
+    let digest = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(&raw))
+    };
+    // An unchanged rejected proposal would just reopen the same exact receipt;
+    // the dispatcher deliberately never retries an attempted head automatically.
+    if let Some(previous) = state.results.get_mut(&site).filter(|r|
+        r.failed && r.proposal_digest.as_deref() == Some(digest.as_str()))
+    {
+        release_ticket(&id);
+        previous.message = "Same proposal already failed; review or rerun its GitHub validation".into();
+        previous.checked_at = now();
+        state.remaining.retain(|key| key != &site);
+        state.update_phase();
+        return save(core, &state);
+    }
     let archives = proposal
         .archives
         .iter()
@@ -471,10 +537,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         replace: proposal.replace,
         posts,
         url: None,
-        digest: Some({
-            use sha2::{Digest, Sha256};
-            hex::encode(Sha256::digest(&raw))
-        }),
+        digest: Some(digest),
         last_checked_at: 0,
     });
     state.phase = "Submitting draft".into();
@@ -530,6 +593,28 @@ pub(super) fn spawn(core: Arc<Core>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_only_failed_site_preserves_config_and_other_receipts() {
+        let mut queue = Queue {
+            sites: vec!["atfbooru".into(), "danbooru".into()],
+            automatic: true,
+            ..Default::default()
+        };
+        queue.results.insert("atfbooru".into(), SiteResult { failed: true, ..Default::default() });
+        queue.results.insert("danbooru".into(), SiteResult::default());
+        queue.awaiting.insert("e621".into(), Pending {
+            site: "e621".into(), started_at: 1, archives: vec![], replace: vec![],
+            posts: 0, url: Some("pr".into()), digest: None, last_checked_at: 0,
+        });
+        assert!(queue.retry_site("danbooru".into()).is_err());
+        queue.retry_site("atfbooru".into()).unwrap();
+        assert_eq!(queue.remaining, VecDeque::from(["atfbooru".to_owned()]));
+        assert_eq!(queue.sites, vec!["atfbooru", "danbooru"]);
+        assert!(queue.automatic);
+        assert!(queue.awaiting.contains_key("e621"));
+        assert!(queue.retry_site("atfbooru".into()).is_err());
+    }
 
     #[test]
     fn growth_or_week_is_due_and_exact_publication_is_required() {
