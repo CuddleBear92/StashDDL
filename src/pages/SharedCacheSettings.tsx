@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type Settings } from "../lib/api";
-import { BooruShare } from "../components/BooruShare";
+import { BooruShare, CacheRepositoryLink } from "../components/BooruShare";
 import { BooruCacheFillCard, useBoorus } from "../components/Boorus";
 import { SavedCredentialField } from "../components/SavedCredential";
 import { notify } from "../components/Toasts";
@@ -53,6 +53,7 @@ function CacheSubmissionTokenCard() {
         void openUrl(CACHE_TOKEN_URL).catch(() => notify("Could not open GitHub's token creation page.", "err"))}>
         Create GitHub token
       </button>
+      <CacheRepositoryLink />
       <span className="small muted">Opens GitHub with permissions and a 365-day expiration prefilled, subject to organization policy.</span>
     </div>
     <p className="small">
