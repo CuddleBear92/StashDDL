@@ -44,6 +44,8 @@ struct Pending {
     digest: Option<String>,
     #[serde(default)]
     last_checked_at: i64,
+    #[serde(default)]
+    growth_baseline: Option<GrowthBaseline>,
 }
 
 impl Pending {
@@ -68,6 +70,16 @@ impl Pending {
     }
 }
 
+/// Local live counts captured immediately before an upload begins. A rejected
+/// or unconfirmed submission never replaces the previous verified baseline.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GrowthBaseline {
+    at: i64,
+    total: Option<crate::booru_cache_stats::CacheCounts>,
+    site: Option<crate::booru_cache_stats::CacheCounts>,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Queue {
@@ -80,6 +92,7 @@ struct Queue {
     phase: String,
     error: Option<String>,
     last_schedule_check: i64,
+    growth_baselines: BTreeMap<String, GrowthBaseline>,
 }
 
 #[derive(Serialize)]
@@ -255,6 +268,14 @@ fn due(last: Option<&SiteResult>, posts: u64, at: i64) -> bool {
 }
 
 impl Queue {
+    fn confirm_growth(&mut self, receipt: &Pending) {
+        if let Some(baseline) = &receipt.growth_baseline {
+            if self.growth_baselines.get(&receipt.site).is_none_or(|old| old.at <= baseline.at) {
+                self.growth_baselines.insert(receipt.site.clone(), baseline.clone());
+            }
+        }
+    }
+
     fn enqueue_retries(&mut self, retries: &mut Vec<String>, site: Option<String>) -> Result<usize> {
         let all = site.is_none();
         let requested: Vec<_> = match site {
@@ -385,6 +406,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
                         log::warn!("Could not record cache publication for {site}: {e}");
                         continue;
                     }
+                    state.confirm_growth(&pending);
                     state.awaiting.remove(&site);
                     finish(&mut state, site, pending.posts, "Published and verified", pending.url);
                 } else if now().saturating_sub(pending.started_at.max(pending.last_checked_at)) >= PR_CHECK_INTERVAL {
@@ -585,15 +607,31 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     // Persist the exact receipt *before* opening a network write. After an
     // interrupted upload or restart, observe rather than submit a second PR.
+    let started_at = now();
+    // Existing live counters are cheap to read; never scan millions of posts
+    // here. If the user has not counted the cache, leave the baseline unknown.
+    let snapshot = match crate::booru_cache_stats::read(core) {
+        Ok(snapshot) => snapshot.filter(|snapshot| snapshot.live),
+        Err(error) => {
+            log::warn!("Could not capture cache growth baseline: {error}");
+            None
+        }
+    };
+    let growth_baseline = Some(GrowthBaseline {
+        at: started_at,
+        site: snapshot.as_ref().map(|s| s.sites.get(&site).cloned().unwrap_or_default()),
+        total: snapshot.map(|s| s.total),
+    });
     state.pending = Some(Pending {
         site,
-        started_at: now(),
+        started_at,
         archives,
         replace: proposal.replace,
         posts,
         url: None,
         digest: Some(digest),
         last_checked_at: 0,
+        growth_baseline,
     });
     state.phase = "Submitting draft".into();
     save(core, &state)?;
@@ -650,6 +688,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn growth_baseline_survives_restart_and_only_advances_for_verified_receipts() {
+        let mut queue = Queue::default();
+        let baseline = GrowthBaseline {
+            at: 10,
+            total: Some(crate::booru_cache_stats::CacheCounts { posts: 100, ..Default::default() }),
+            site: Some(crate::booru_cache_stats::CacheCounts { posts: 25, ..Default::default() }),
+        };
+        let mut receipt = Pending {
+            site: "danbooru".into(), started_at: 10, archives: vec![], replace: vec![],
+            posts: 25, url: Some("pr".into()), digest: None, last_checked_at: 0,
+            growth_baseline: Some(baseline.clone()),
+        };
+        queue.record_submission(receipt.clone());
+        assert!(queue.growth_baselines.is_empty());
+        let mut queue: Queue = serde_json::from_str(&serde_json::to_string(&queue).unwrap()).unwrap();
+        queue.confirm_growth(&queue.awaiting["danbooru"].clone());
+        assert_eq!(queue.growth_baselines["danbooru"], baseline);
+        receipt.growth_baseline.as_mut().unwrap().at = 5;
+        queue.confirm_growth(&receipt);
+        assert_eq!(queue.growth_baselines["danbooru"], baseline);
+        receipt.growth_baseline = Some(GrowthBaseline { at: 20, total: None, site: None });
+        queue.confirm_growth(&receipt);
+        assert_eq!(queue.growth_baselines["danbooru"].at, 20);
+        assert!(queue.growth_baselines["danbooru"].total.is_none());
+        // Older saved queues/receipts have no baseline, not a fabricated zero.
+        let legacy: Queue = serde_json::from_str("{}").unwrap();
+        assert!(legacy.growth_baselines.is_empty());
+    }
+
+    #[test]
     fn retry_only_failed_site_preserves_config_and_other_receipts() {
         let mut queue = Queue {
             sites: vec!["atfbooru".into(), "danbooru".into()],
@@ -662,7 +730,7 @@ mod tests {
         queue.results.insert("danbooru".into(), SiteResult::default());
         queue.awaiting.insert("e621".into(), Pending {
             site: "e621".into(), started_at: 1, archives: vec![], replace: vec![],
-            posts: 0, url: Some("pr".into()), digest: None, last_checked_at: 0,
+            posts: 0, url: Some("pr".into()), digest: None, last_checked_at: 0, growth_baseline: None,
         });
         assert!(queue.retry_site("danbooru".into()).is_err());
         queue.retry_site("atfbooru".into()).unwrap();
@@ -692,7 +760,7 @@ mod tests {
         queue.results.insert("gelbooru".into(), SiteResult::default());
         queue.awaiting.insert("e621".into(), Pending {
             site: "e621".into(), started_at: 1, archives: vec![], replace: vec![],
-            posts: 0, url: None, digest: None, last_checked_at: 0,
+            posts: 0, url: None, digest: None, last_checked_at: 0, growth_baseline: None,
         });
         let mut retries = vec![];
         assert_eq!(queue.enqueue_retries(&mut retries, Some("atfbooru".into())).unwrap(), 1);
@@ -724,6 +792,7 @@ mod tests {
             url: None,
             digest: None,
             last_checked_at: 0,
+            growth_baseline: None,
         };
         let file = |name: &str, hash: &str| PackFile {
             file: name.into(),

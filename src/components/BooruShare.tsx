@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, type BooruArchiveCleanup, type BooruKey, type BooruHashCounts, type BooruPackInfo, type BooruShareProgress, type BooruShareStatus, type ContributionQueueStatus } from "../lib/api";
+import { api, type BooruArchiveCleanup, type BooruKey, type BooruHashCounts, type BooruCacheCounts, type BooruCacheSnapshot, type BooruPackInfo, type BooruShareProgress, type BooruShareStatus, type ContributionQueueStatus } from "../lib/api";
 import { ask } from "../lib/ask";
 import { formatBytes, formatRelative } from "../lib/media";
 import { notify } from "./Toasts";
@@ -16,6 +16,16 @@ const statsKey = ["booruCacheStats"];
 
 function number(value?: number) {
   return value == null ? "—" : value.toLocaleString();
+}
+
+const emptyCounts: BooruCacheCounts = { posts: 0, hashes: { uniqueFiles: 0, postsWithoutMd5: 0 } };
+
+function GrowthCounts({ current, previous }: { current?: BooruCacheCounts; previous?: BooruCacheCounts | null }) {
+  if (!current || !previous) return <span className="muted" title="Available after the next verified upload with live local counts.">—</span>;
+  const change = (n: number) => `${n > 0 ? "+" : ""}${number(n)}`;
+  return <span title="Net growth in local cached posts and distinct advertised MD5s, including imports; deletions can reduce the count.">
+    {change(current.posts - previous.posts)} posts · {change(current.hashes.uniqueFiles - previous.hashes.uniqueFiles)} files
+  </span>;
 }
 
 function SummaryCard({ title, posts, hashes, children }: {
@@ -155,8 +165,8 @@ function queueCounts(queue: ContributionQueueStatus) {
   ].filter(Boolean).join(" · ");
 }
 
-function ContributionRows({ queue, label, onRetry, retryDisabled, retryPending }: {
-  queue: ContributionQueueStatus; label: (site: string) => string;
+function ContributionRows({ queue, local, label, onRetry, retryDisabled, retryPending }: {
+  queue: ContributionQueueStatus; local?: BooruCacheSnapshot | null; label: (site: string) => string;
   onRetry: (site: string) => void; retryDisabled: boolean; retryPending: string[];
 }) {
   const waiting = queue.awaiting ?? {};
@@ -164,7 +174,7 @@ function ContributionRows({ queue, label, onRetry, retryDisabled, retryPending }
   const sites = [...new Set([...(current ? [current] : []), ...Object.keys(waiting), ...queue.remaining, ...Object.keys(queue.results)])];
   return <div className="booru-cache-table-scroll">
     <table className="table small cache-contribution-table">
-      <thead><tr><th scope="col">Site</th><th scope="col">Status</th><th scope="col">Posts / checked</th><th scope="col">PR</th></tr></thead>
+      <thead><tr><th scope="col">Site</th><th scope="col">Status</th><th scope="col">Posts / checked</th><th scope="col">Since last upload</th><th scope="col">PR</th></tr></thead>
       <tbody>{sites.map((site) => {
         const receipt = waiting[site];
         const result = queue.results[site];
@@ -177,6 +187,8 @@ function ContributionRows({ queue, label, onRetry, retryDisabled, retryPending }
           <th scope="row">{label(site)}</th>
           <td className={receipt ? receipt.url ? "muted" : "warn-text" : active ? "muted" : result?.failed ? "err-text" : "ok-text"}>{status}</td>
           <td className="muted">{!receipt && !active && result ? <>{number(result.posts)} · {formatRelative(result.checkedAt)}</> : "—"}</td>
+          <td className="small"><GrowthCounts current={local?.live ? local.sites[site] ?? emptyCounts : undefined}
+            previous={queue.growthBaselines?.[site]?.site} /></td>
           <td>
             {url && <button type="button" className="btn ghost small" onClick={() => void openUrl(url).catch(() => notify("Could not open the contribution pull request.", "err"))}>Open ↗</button>}
             {!receipt && !active && result?.failed && <button type="button" className="btn small" disabled={retryDisabled || retryPending.includes(site)}
@@ -400,6 +412,7 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
   const published = new Map(m?.packs.flatMap((p) => p.booru == null ? [] : [[p.booru, p] as const]));
   const shareSites = (s?.localSites ?? []).filter((site) => published.has(site) && /^[a-z0-9]{1,32}$/.test(site));
   const local = stats.data;
+  const lastUpload = Object.values(queued?.growthBaselines ?? {}).sort((a, b) => b.at - a.at)[0];
   const names = [...new Set([...published.keys(), ...(s?.localSites ?? []), ...Object.keys(local?.sites ?? {})])]
     .sort((a, b) => (published.get(a)?.label ?? label(a)).localeCompare(published.get(b)?.label ?? label(b)));
   const lastExportSite = s?.lastExportBooru ? m?.packs.find((p) => p.booru === s.lastExportBooru) : all;
@@ -411,6 +424,10 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
         <h2>Shared Booru cache</h2>
         <div className="booru-cache-stat-grid">
           <SummaryCard title="Your cache" posts={local?.total.posts} hashes={local?.total.hashes}>
+            <p className="small" title="Overall net growth since the most recent verified upload of any site. Files are deduplicated across all sites.">
+              <span className="muted">Since last upload: </span><GrowthCounts current={local?.live ? local.total : undefined} previous={lastUpload?.total} />
+              {lastUpload && <span className="muted"> · {formatRelative(lastUpload.at)}</span>}
+            </p>
             <div className="row gap wrap small">
               <button type="button" className="btn small" disabled={recount.isPending || busy || exporting}
                 onClick={() => recount.mutate()}>
@@ -514,7 +531,8 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
             {(queued.sites.length > 0 || Object.keys(queued.results).length > 0) &&
               <details className="cache-contribution-details" open={shareOpen} onToggle={(e) => setShareOpen(e.currentTarget.open)}>
                 <summary>Site-by-site contribution status</summary>
-                <ContributionRows queue={queued} label={(site) => published.get(site)?.label ?? label(site)}
+                <p className="small muted">Growth is measured from the start of each site’s last verified upload. Unknown until a new upload is verified.</p>
+                <ContributionRows queue={queued} local={local} label={(site) => published.get(site)?.label ?? label(site)}
                   retryDisabled={!submissionToken.data} retryPending={retryPending}
                   onRetry={async (site) => {
                     if (await ask(`Queue ${published.get(site)?.label ?? label(site)} for retry? The current selection and other submissions stay unchanged.`)) void requestRetry(site);

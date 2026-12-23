@@ -207,6 +207,12 @@ export type PeerBooruImport = {
   failures: { file: string; error: string }[];
 };
 
+export interface ContributionGrowthBaseline {
+  at: number;
+  total: BooruCacheCounts | null;
+  site: BooruCacheCounts | null;
+}
+
 export interface ContributionQueueStatus {
   sites: string[];
   automatic: boolean;
@@ -217,6 +223,7 @@ export interface ContributionQueueStatus {
   results: Record<string, { checkedAt: number; posts: number; message: string; url: string | null; failed: boolean }>;
   pending: { site: string; startedAt: number; url: string | null } | null;
   awaiting: Record<string, { site: string; startedAt: number; url: string | null }>;
+  growthBaselines?: Record<string, ContributionGrowthBaseline>;
 }
 
 export interface BooruShareProgress {
