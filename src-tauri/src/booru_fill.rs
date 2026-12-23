@@ -31,8 +31,7 @@ const ERROR_WAIT: Duration = Duration::from_secs(10 * 60);
 const WARMUP_PAGES: i64 = 3;
 const OPAQUE_CATCHUP_PAGES: i64 = 25;
 const GAP_OVERLAP_IDS: i64 = 2_048;
-const MAX_AUDITS_PER_SITE: i64 = 25;
-const MAX_AUDIT_IDS: i64 = 10_000;
+const MAX_AUDIT_BATCH: usize = 500;
 
 #[derive(Default)]
 struct Catchup {
@@ -284,16 +283,12 @@ struct CreatorWalk {
 }
 
 fn enqueue_audit(conn: &r2d2_sqlite::rusqlite::Connection, booru: &str, low: i64, high: i64, cursor: &str) -> Result<()> {
-    let (count, duplicate): (i64, bool) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(MAX(low_id=?2 AND high_id=?3), 0)
-         FROM booru_gap_audit_queue WHERE booru=?1",
-        params![booru, low, high], |r| Ok((r.get(0)?, r.get(1)?)),
+    let duplicate: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM booru_gap_audit_queue WHERE booru=?1 AND low_id<=?2 AND high_id>=?3)",
+        params![booru, low, high], |r| r.get(0),
     )?;
     if duplicate {
-        return Err(Error::other("this exact range is already queued"));
-    }
-    if count >= MAX_AUDITS_PER_SITE {
-        return Err(Error::other("this booru already has 25 range checks queued"));
+        return Err(Error::other("this range is already covered by the queue"));
     }
     insert_audit(conn, booru, low, high, cursor)
 }
@@ -323,13 +318,12 @@ pub struct GapAuditBatch {
 }
 
 fn valid_audit_range(low: i64, high: i64) -> bool {
-    low >= 1 && high >= low && high - low < MAX_AUDIT_IDS && high < (1i64 << 53) - 1
+    low >= 1 && high >= low && high < (1i64 << 53) - 1
 }
 
 fn enqueue_audits(conn: &r2d2_sqlite::rusqlite::Connection, b: Booru, ranges: &[GapAuditRange]) -> Result<GapAuditBatch> {
-    let max = MAX_AUDITS_PER_SITE as usize;
-    if ranges.len() > max {
-        return Err(Error::other("submit at most 25 ranges at a time"));
+    if ranges.len() > MAX_AUDIT_BATCH {
+        return Err(Error::other("submit at most 500 ranges at a time"));
     }
     let mut stmt = conn.prepare("SELECT low_id, high_id FROM booru_gap_audit_queue WHERE booru=?1")?;
     let mut covered = stmt.query_map([b.key()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
@@ -341,15 +335,13 @@ fn enqueue_audits(conn: &r2d2_sqlite::rusqlite::Connection, b: Booru, ranges: &[
             report.invalid += 1;
         } else if covered.iter().any(|&(a, z)| a <= low && high <= z) {
             report.already_queued += 1;
-        } else if covered.len() >= max {
-            report.queue_full += 1;
         } else {
             covered.push((low, high));
             selected.push((low, high));
         }
     }
     report.added = selected.len();
-    // The worker takes newest first. Insert in reverse so the first visible
+    // The worker takes newest first. Insert in reverse so the first loaded
     // eligible range in the batch runs first, without changing worker pacing.
     for (low, high) in selected.into_iter().rev() {
         insert_audit(conn, b.key(), low, high, &exclusive_cursor(b, high + 1))?;
@@ -417,10 +409,10 @@ fn audit_queue_prioritizes_new_ranges_without_overwriting_the_inflight_job() {
     assert_eq!(next_audit(&conn, "danbooru").unwrap().unwrap(), new);
     record_audit_page(&conn, new.0, None).unwrap();
     assert_eq!(next_audit(&conn, "danbooru").unwrap().unwrap(), (old.0, 1, 100, "b72".into()));
-    for i in 1..MAX_AUDITS_PER_SITE {
+    for i in 1..50 {
         enqueue_audit(&conn, "danbooru", 1000+i, 1000+i, "b2000").unwrap();
     }
-    assert!(enqueue_audit(&conn, "danbooru", 9000, 9000, "b9001").is_err());
+    enqueue_audit(&conn, "danbooru", 9000, 9000, "b9001").unwrap();
     enqueue_audit(&conn, "e621", 1, 100, "b101").unwrap();
     let mut sites = [Booru::parse("danbooru").unwrap(), Booru::parse("e621").unwrap()];
     let (danbooru, e621) = (sites[0], sites[1]);
@@ -434,12 +426,12 @@ fn audit_queue_prioritizes_new_ranges_without_overwriting_the_inflight_job() {
 
 #[cfg(test)]
 #[test]
-fn bulk_gap_enqueue_filters_ranges_caps_capacity_and_preserves_order() {
+fn bulk_gap_enqueue_filters_ranges_supports_more_than_25_and_preserves_order() {
     let mut conn = r2d2_sqlite::rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(include_str!("schema.sql")).unwrap();
     let b = Booru::parse("danbooru").unwrap();
     enqueue_audit(&conn, b.key(), 1, 10, "b11").unwrap();
-    for i in 0..22 {
+    for i in 0..50 {
         enqueue_audit(&conn, b.key(), 50 + i, 50 + i, "b100").unwrap();
     }
     enqueue_audit(&conn, "e621", 200, 300, "b301").unwrap();
@@ -447,19 +439,26 @@ fn bulk_gap_enqueue_filters_ranges_caps_capacity_and_preserves_order() {
     let tx = conn.transaction().unwrap();
     let report = enqueue_audits(&tx, b, &[
         range(2, 9), range(101, 111), range(102, 109), range(400, 500),
-        range(600, 700), range(1, 10001), range(i64::MIN, i64::MAX),
+        range(600, 70000), range(10, 1), range(i64::MIN, i64::MAX),
         range(1, (1i64 << 53) - 1),
     ]).unwrap();
-    assert_eq!((report.added, report.already_queued, report.invalid, report.queue_full), (2, 2, 3, 1));
+    assert_eq!((report.added, report.already_queued, report.invalid, report.queue_full), (3, 2, 3, 0));
     tx.commit().unwrap();
     let first = next_audit(&conn, b.key()).unwrap().unwrap();
     assert_eq!((first.1, first.2, first.3.as_str()), (101, 111, "b112"));
     record_audit_page(&conn, first.0, None).unwrap();
     let second = next_audit(&conn, b.key()).unwrap().unwrap();
     assert_eq!((second.1, second.2, second.3.as_str()), (400, 500, "b501"));
-    assert!(enqueue_audits(&conn, b, &[range(800, 900); 26]).is_err());
+    assert!(enqueue_audits(&conn, b, &[range(800, 900); MAX_AUDIT_BATCH + 1]).is_err());
     assert_eq!(next_audit(&conn, "e621").unwrap().unwrap().1, 200);
-    assert_eq!(conn.query_row("SELECT COUNT(*) FROM booru_gap_audit_queue WHERE booru=?1", [b.key()], |r| r.get::<_, i64>(0)).unwrap(), 24);
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM booru_gap_audit_queue WHERE booru=?1", [b.key()], |r| r.get::<_, i64>(0)).unwrap(), 53);
+    conn.execute("DELETE FROM booru_gap_audit_queue WHERE booru=?1", [b.key()]).unwrap();
+    enqueue_audit(&conn, b.key(), 400, 500, "b501").unwrap();
+    let requeued = next_audit(&conn, b.key()).unwrap().unwrap();
+    assert_ne!(second.0, requeued.0);
+    record_audit_page(&conn, second.0, None).unwrap();
+    assert_eq!(next_audit(&conn, b.key()).unwrap().unwrap(), requeued);
+    assert_eq!(next_audit(&conn, "e621").unwrap().unwrap().1, 200);
 }
 
 fn crawl_counts(
@@ -598,7 +597,7 @@ impl Core {
         let b = Booru::parse(booru).filter(|&b| id_paging(b))
             .ok_or_else(|| Error::other("this booru does not support a bounded ID check"))?;
         if !valid_audit_range(low_id, high_id) {
-            return Err(Error::other("choose a positive range of at most 10,000 post IDs"));
+            return Err(Error::other("choose a valid positive range of post IDs"));
         }
         if self.settings().boorus.cache_fill_account(b).is_none() {
             return Err(Error::other("enable background cache filling for this booru first"));
@@ -622,6 +621,19 @@ impl Core {
         let report = enqueue_audits(&tx, b, ranges)?;
         tx.commit()?;
         Ok(report)
+    }
+
+    pub fn clear_booru_gap_queue(&self, booru: &str) -> Result<usize> {
+        let b = Booru::parse(booru).ok_or_else(|| Error::other("Unknown Booru."))?;
+        let conn = self.db.conn()?;
+        if crate::booru_scan_windows::SITES.contains(&b.key()) {
+            // Keep existing coverage/cursors for a deliberate later resume.
+            Ok(conn.execute("UPDATE booru_scan_windows SET state='paused' WHERE booru=?1 AND state='queued'", [b.key()])?)
+        } else if id_paging(b) {
+            Ok(conn.execute("DELETE FROM booru_gap_audit_queue WHERE booru=?1", [b.key()])?)
+        } else {
+            Err(Error::other("This Booru does not support gap checks."))
+        }
     }
 
     async fn fill_audit_step(&self, b: Booru) -> Result<bool> {

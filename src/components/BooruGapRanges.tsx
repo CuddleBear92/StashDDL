@@ -3,14 +3,13 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { Link, useLocation, useNavigationType } from "react-router-dom";
 import { api, type BooruKey, type BooruGapQueueRange } from "../lib/api";
 import { booruGapKey } from "../lib/booruGaps";
-import { save } from "@tauri-apps/plugin-dialog";
+import { ask, save } from "@tauri-apps/plugin-dialog";
 import { copyText } from "../lib/clipboard";
 import { BooruScanWindows } from "./BooruScanWindows";
 
 const scanSites = ["sankaku", "idolcomplex"];
 
-const MAX_QUEUE_IDS = 10_000;
-const MAX_QUEUE_RANGES = 25;
+const MAX_QUEUE_BATCH = 500;
 
 function numericRange(startId: string, endId: string): BooruGapQueueRange | undefined {
   const lowId = Number(startId);
@@ -71,12 +70,27 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
     onError: () => qc.invalidateQueries({ queryKey: ["booruFill"] }),
   });
   const queueBatch = useMutation({
-    mutationFn: ({ booru, ranges }: { booru: string; ranges: BooruGapQueueRange[] }) =>
-      api.queueBooruGapChecks({ booru, ranges }),
+    mutationFn: async ({ booru, ranges }: { booru: string; ranges: BooruGapQueueRange[] }) => {
+      const total = { added: 0, alreadyQueued: 0, invalid: 0, queueFull: 0 };
+      // The latest submission runs first; submit batches from the end to
+      // preserve the loaded list's order while keeping IPC requests bounded.
+      for (let end = ranges.length; end > 0; end -= MAX_QUEUE_BATCH) {
+        const result = await api.queueBooruGapChecks({ booru, ranges: ranges.slice(Math.max(0, end - MAX_QUEUE_BATCH), end) });
+        total.added += result.added;
+        total.alreadyQueued += result.alreadyQueued;
+        total.invalid += result.invalid;
+        total.queueFull += result.queueFull;
+      }
+      return total;
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["booruFill"] }),
     onError: () => qc.invalidateQueries({ queryKey: ["booruFill"] }),
   });
-  const queuePending = queue.isPending || queueBatch.isPending;
+  const clearQueue = useMutation({
+    mutationFn: api.clearBooruGapQueue,
+    onSettled: () => qc.invalidateQueries({ queryKey: ["booruFill"] }),
+  });
+  const queuePending = queue.isPending || queueBatch.isPending || clearQueue.isPending;
   const sites = status.data ? [...(status.data.gapSites ?? []), ...scanSites] : [];
   const selected = sites.includes(site) ? site : sites[0];
   const scans = scanSites.includes(selected);
@@ -116,12 +130,24 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
   }, [gaps.data, open, selected, sites, status.data, scans]);
 
   const count = gaps.data?.pages[0]?.missingCount;
+  const coverage = gaps.data?.pages[0]?.coverage ?? [];
+  const totalCached = coverage.reduce((sum, span) => sum + BigInt(span.cachedCount), 0n);
+  const totalMissing = BigInt(count ?? "0");
+  const ratio = (cached: bigint, missing: bigint) =>
+    cached + missing === 0n ? 0 : Number(cached * 10000n / (cached + missing)) / 100;
+  const coverageBar = (cached: bigint, missing: bigint) => {
+    const percent = ratio(cached, missing);
+    return <div className="row gap" style={{ minWidth: 110 }}>
+      <progress aria-label={`${percent}% of IDs cached`} value={percent} max={100} style={{ width: 90, accentColor: "var(--accent)" }} />
+      <span className="muted">{percent.toLocaleString()}%</span>
+    </div>;
+  };
   const rows = gaps.data?.pages.flatMap((p) => p.ranges) ?? [];
   const eligible = rows.flatMap((r) => {
     const ids = numericRange(r.startId, r.endId);
-    return ids && ids.highId - ids.lowId < MAX_QUEUE_IDS && !covered(ids) ? [ids] : [];
+    return ids && !covered(ids) ? [ids] : [];
   });
-  const batchSize = Math.max(0, Math.min(eligible.length, MAX_QUEUE_RANGES - queued.length));
+  const batchSize = eligible.length;
   return (
     <>
       <button type="button" className="btn small" aria-haspopup="dialog" onClick={() => {
@@ -173,7 +199,30 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
             <button type="button" className="btn small" disabled={gaps.isFetching}
               onClick={() => void qc.resetQueries({ queryKey: booruGapKey(selected), exact: true })}>
               Refresh gaps
-            </button>
+            </button>{" "}
+            {queued.length > 0 && <button type="button" className="btn small" disabled={queuePending}
+              onClick={async () => {
+                if (await ask(`Clear ${queued.length.toLocaleString()} queued checks on ${label(selected)}? Cached posts and other sites are kept.`)) clearQueue.mutate(selected);
+              }}>Clear queue ({queued.length.toLocaleString()})</button>}
+            {clearQueue.variables === selected && clearQueue.isError && <p className="small err" role="alert">{String(clearQueue.error)}</p>}
+            {clearQueue.variables === selected && clearQueue.isSuccess && <p className="small ok" role="status">Cleared {clearQueue.data.toLocaleString()} queued checks.</p>}
+            {coverage.length > 0 && <details className="small">
+              <summary>Cache coverage · {ratio(totalCached, totalMissing).toLocaleString()}% of observed ID span cached</summary>
+              <p className="muted">Counts cover the lowest to highest numeric IDs observed in this cache, not the site's entire library. Missing IDs may be deleted, hidden or unassigned.</p>
+              <table className="table small">
+                <thead><tr><th>Post ID span</th><th>Cached</th><th>Missing IDs</th><th>Coverage</th></tr></thead>
+                <tbody>
+                  <tr><th>Everything ({BigInt(coverage[0].startId).toLocaleString()}–{BigInt(coverage.at(-1)!.endId).toLocaleString()})</th>
+                    <td>{totalCached.toLocaleString()}</td><td>{totalMissing.toLocaleString()}</td><td>{coverageBar(totalCached, totalMissing)}</td></tr>
+                  {coverage.map((span) => <tr key={span.startId}>
+                    <td>{BigInt(span.startId).toLocaleString()}–{BigInt(span.endId).toLocaleString()}</td>
+                    <td>{BigInt(span.cachedCount).toLocaleString()}</td>
+                    <td>{BigInt(span.missingCount).toLocaleString()}</td>
+                    <td>{coverageBar(BigInt(span.cachedCount), BigInt(span.missingCount))}</td>
+                  </tr>)}
+                </tbody>
+              </table>
+            </details>}
             {gaps.isPending ? (
               <p className="small muted" role="status">Checking the local cache…</p>
             ) : gaps.isError && !gaps.data ? (
@@ -206,13 +255,12 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
                 {canQueue && (
                   <p className="small">
                     <button type="button" className="btn small" disabled={!batchSize || queuePending}
-                      onClick={() => queueBatch.mutate({ booru: selected, ranges: eligible.slice(0, MAX_QUEUE_RANGES) })}>
-                      {queueBatch.isPending ? "Adding…" : "Queue visible gaps"}
+                      onClick={() => queueBatch.mutate({ booru: selected, ranges: eligible })}>
+                      {queueBatch.isPending ? "Adding…" : "Queue loaded gaps"}
                     </button>{" "}
                     <span className="muted">
-                      {!batchSize && queued.length >= MAX_QUEUE_RANGES ? "This site's queue is full (25 ranges)." :
-                        !batchSize ? "No eligible unqueued ranges in this list." :
-                        `${batchSize} of ${eligible.length} eligible visible ranges fit in the queue.`}
+                      {!batchSize ? "No eligible unqueued ranges in this list." :
+                        `${batchSize.toLocaleString()} eligible loaded ranges ready to queue.`}
                     </span>
                   </p>
                 )}
@@ -244,8 +292,6 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
                               <span className="muted">Not available</span>
                             ) : !ids ? (
                               <span className="muted">ID outside queue range</span>
-                            ) : highId - lowId >= MAX_QUEUE_IDS ? (
-                              <span className="muted" title="Use Check older ID range to enter a smaller range.">Queue up to 10,000 IDs at a time</span>
                             ) : (
                               <button type="button" className="btn small"
                                 aria-label={`Add ${range} to queue for ${label(selected)}`}

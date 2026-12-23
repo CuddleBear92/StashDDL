@@ -41,6 +41,40 @@ pub struct GapPage {
     ranges: Vec<GapRange>,
     next_after_id: Option<String>,
     missing_count: String,
+    coverage: Vec<CoverageSpan>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CoverageSpan {
+    start_id: String,
+    end_id: String,
+    cached_count: String,
+    missing_count: String,
+}
+
+fn coverage_spans(ids: &[u64]) -> Vec<CoverageSpan> {
+    let (Some(&first), Some(&last)) = (ids.first(), ids.last()) else { return vec![] };
+    // About 500k IDs per row for ordinary libraries; bounded even for
+    // sparse or very large (u64) IDs. Include empty interior spans.
+    let width = (last - first + 1).div_ceil(200).max(500_000);
+    let mut spans = Vec::new();
+    let mut low = first;
+    let mut offset = 0;
+    loop {
+        let high = low.saturating_add(width - 1).min(last);
+        let cached = ids[offset..].partition_point(|&id| id <= high);
+        offset += cached;
+        spans.push(CoverageSpan {
+            start_id: low.to_string(),
+            end_id: high.to_string(),
+            cached_count: cached.to_string(),
+            missing_count: (high - low + 1 - cached as u64).to_string(),
+        });
+        if high == last { break; }
+        low = high + 1;
+    }
+    spans
 }
 
 fn positive_id(value: &str) -> Option<u64> {
@@ -79,7 +113,12 @@ fn sorted_ids(conn: &Connection, key: &str, after: Option<u64>) -> Result<Vec<u6
 }
 
 fn scan_page(conn: &Connection, key: &str, after: Option<u64>) -> Result<GapPage> {
-    Ok(page_from_sorted(&sorted_ids(conn, key, after)?, PAGE_SIZE))
+    let ids = sorted_ids(conn, key, after)?;
+    let mut page = page_from_sorted(&ids, PAGE_SIZE);
+    if after.is_none() {
+        page.coverage = coverage_spans(&ids);
+    }
+    Ok(page)
 }
 
 fn missing_ranges(ids: &[u64]) -> impl Iterator<Item = (u64, u64)> + '_ {
@@ -98,6 +137,7 @@ fn page_from_sorted(ids: &[u64], limit: usize) -> GapPage {
         ranges: Vec::new(),
         next_after_id: None,
         missing_count: missing_count(ids).to_string(),
+        coverage: Vec::new(),
     };
     let mut last_upper = None;
     for (low, high) in missing_ranges(ids) {
@@ -273,6 +313,21 @@ mod tests {
             near_max.ranges,
             [g("18446744073709551613", "18446744073709551613")]
         );
+    }
+
+    #[test]
+    fn coverage_includes_empty_interior_spans_and_exact_counts() {
+        let spans = coverage_spans(&[1, 2, 1_000_001, 1_000_002]);
+        assert_eq!(spans.len(), 3);
+        assert_eq!((&*spans[0].start_id, &*spans[0].end_id, &*spans[0].cached_count, &*spans[0].missing_count),
+            ("1", "500000", "2", "499998"));
+        assert_eq!((&*spans[1].cached_count, &*spans[1].missing_count), ("0", "500000"));
+        assert_eq!((&*spans[2].cached_count, &*spans[2].missing_count), ("2", "0"));
+        let huge = coverage_spans(&[1, u64::MAX]);
+        assert!(huge.len() <= 200);
+        assert_eq!(huge.last().unwrap().end_id, u64::MAX.to_string());
+        assert_eq!(huge.iter().map(|s| s.cached_count.parse::<u64>().unwrap()).sum::<u64>(), 2);
+        assert!(coverage_spans(&[]).is_empty());
     }
 
     #[test]

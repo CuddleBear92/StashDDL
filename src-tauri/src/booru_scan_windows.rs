@@ -12,6 +12,12 @@ use crate::error::{Error, Result};
 const WIDTH: i64 = 500;
 const MAX_PAGES: i64 = 500;
 const MAX_QUEUED: usize = 500;
+// The API has returned UTC-day data in earlier checks, but its exact timezone
+// is not documented. Wait until noon UTC before treating yesterday as closed:
+// even UTC-12 has then reached midnight. Do not infer this from the PC's zone.
+fn scan_today(now: DateTime<Utc>) -> NaiveDate {
+    (now - chrono::Duration::hours(12)).date_naive()
+}
 
 pub(crate) const SITES: [&str; 2] = ["sankaku", "idolcomplex"];
 
@@ -46,7 +52,7 @@ impl Window {
                 let day = NaiveDate::parse_from_str(key, "%Y-%m-%d")
                     .ok()
                     .filter(|d| d.format("%Y-%m-%d").to_string() == key && *d < today)
-                    .ok_or_else(|| Error::other("Choose a completed upload day (UTC)."))?;
+                    .ok_or_else(|| Error::other("Choose an upload day past the safe completion cutoff."))?;
                 let start = day.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
                 Ok(Self::Day {
                     start,
@@ -203,6 +209,8 @@ pub(crate) struct ScanRow {
 pub(crate) struct ScanStatus {
     enabled: bool,
     windows: Vec<ScanRow>,
+    latest_completed_day: String,
+    next_day_cutoff: i64,
 }
 
 pub(crate) fn status(core: &Core, board: &str) -> Result<ScanStatus> {
@@ -210,7 +218,12 @@ pub(crate) fn status(core: &Core, board: &str) -> Result<ScanStatus> {
     let conn = core.db.conn()?;
     let windows = status_rows(&conn, board)?;
     let enabled = core.settings().boorus.cache_fill_account(b).is_some();
-    Ok(ScanStatus { enabled, windows })
+    let today = scan_today(Utc::now());
+    Ok(ScanStatus {
+        enabled, windows,
+        latest_completed_day: today.pred_opt().unwrap().to_string(),
+        next_day_cutoff: today.succ_opt().unwrap().and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp(),
+    })
 }
 
 fn status_rows(conn: &Connection, board: &str) -> Result<Vec<ScanRow>> {
@@ -253,7 +266,7 @@ pub(crate) fn mark_reviewed(core: &Core, board: &str, key: &str, reviewed: bool)
     board_for_scan(board)?;
     let conn = core.db.conn()?;
     set_manual_review(
-        &conn, board, key, reviewed, Utc::now().date_naive(), crate::db::now(),
+        &conn, board, key, reviewed, scan_today(Utc::now()), crate::db::now(),
     )
 }
 
@@ -281,13 +294,24 @@ fn board_for_scan(board: &str) -> Result<Booru> {
         .ok_or_else(|| Error::other("This site does not use cache scan windows."))
 }
 
-pub(crate) fn set_queued(core: &Core, board: &str, key: &str, queued: bool) -> Result<()> {
+pub(crate) fn set_queued(core: &Core, board: &str, key: &str, queued: bool, rescan: bool) -> Result<()> {
     let b = board_for_scan(board)?;
     if !queued {
         core.db.conn()?.execute(
             "UPDATE booru_scan_windows SET state='paused' WHERE booru=?1 AND window=?2 AND state='queued'",
             params![board, key],
         )?;
+        return Ok(());
+    }
+    if rescan {
+        Window::parse(board, key, scan_today(Utc::now()))?;
+        if core.settings().boorus.cache_fill_account(b).is_none() {
+            return Err(Error::other("Enable background cache filling for this Booru first."));
+        }
+        let mut conn = core.db.conn()?;
+        let tx = conn.write_transaction()?;
+        rescan_window(&tx, board, key, crate::db::now())?;
+        tx.commit()?;
         return Ok(());
     }
     enqueue_range(core, b, board, key, key).map(|_| ())
@@ -298,7 +322,7 @@ pub(crate) fn queue_range(core: &Core, board: &str, start: &str, end: &str) -> R
 }
 
 fn enqueue_range(core: &Core, b: Booru, board: &str, start: &str, end: &str) -> Result<usize> {
-    let keys = range_keys(board, start, end, Utc::now().date_naive())?;
+    let keys = range_keys(board, start, end, scan_today(Utc::now()))?;
     if core.settings().boorus.cache_fill_account(b).is_none() {
         return Err(Error::other(
             "Enable background cache filling for this Booru first.",
@@ -354,7 +378,7 @@ fn queue_keys(
     )?;
     let mut enqueue = tx.prepare_cached(
         "INSERT INTO booru_scan_windows(booru,window,queued_at) VALUES (?1,?2,?3)
-         ON CONFLICT(booru,window) DO UPDATE SET state='queued', problem=NULL, queued_at=excluded.queued_at
+         ON CONFLICT(booru,window) DO UPDATE SET state='queued', problem=NULL, queued_at=MAX(excluded.queued_at,queued_at+1)
          WHERE state NOT IN ('scanned','queued')",
     )?;
     let mut added = 0;
@@ -368,18 +392,47 @@ fn queue_keys(
     Ok(added)
 }
 
+// Reset only coverage receipts, never cached posts. A new queue timestamp also
+// invalidates an older in-flight request, even if it was on page one.
+fn rescan_window(tx: &rusqlite::Transaction<'_>, board: &str, key: &str, now: i64) -> Result<()> {
+    let active: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM booru_scan_windows WHERE booru=?1 AND window=?2 AND state='queued')",
+        params![board, key], |r| r.get(0),
+    )?;
+    if !active {
+        // Reuse the existing queue cap (including completed windows which
+        // ordinary bulk enqueue intentionally ignores).
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM booru_scan_windows WHERE booru=?1 AND state='queued'",
+            [board], |r| r.get(0),
+        )?;
+        if count >= MAX_QUEUED as i64 {
+            return Err(Error::other("This site's queue is full. Pause some windows first."));
+        }
+    }
+    tx.execute(
+        "INSERT INTO booru_scan_windows(booru,window,queued_at) VALUES (?1,?2,?3)
+         ON CONFLICT(booru,window) DO UPDATE SET state='queued', page=1, listed=0, floor=NULL,
+           cursor=NULL, problem=NULL, queued_at=MAX(excluded.queued_at,queued_at+1)",
+        params![board, key, now],
+    )?;
+    tx.execute("DELETE FROM booru_scan_posts WHERE booru=?1 AND window=?2", params![board,key])?;
+    Ok(())
+}
+
 struct Work {
     key: String,
     page: i64,
     listed: bool,
     floor: Option<i64>,
     cursor: Option<String>,
+    queued_at: i64,
 }
 
 fn same_step(conn: &Connection, b: Booru, work: &Work) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM booru_scan_windows WHERE booru=?1 AND window=?2 AND page=?3 AND state='queued')",
-        params![b.key(),work.key,work.page], |r| r.get(0),
+        "SELECT EXISTS(SELECT 1 FROM booru_scan_windows WHERE booru=?1 AND window=?2 AND page=?3 AND queued_at=?4 AND state='queued')",
+        params![b.key(),work.key,work.page,work.queued_at], |r| r.get(0),
     )?)
 }
 
@@ -476,8 +529,8 @@ async fn step(core: &Core, b: Booru, acct: &BooruAccount, work: &Work) -> Result
             core.db.conn()?.execute(
                 "UPDATE booru_scan_windows SET state=CASE
                   WHEN EXISTS(SELECT 1 FROM booru_scan_posts WHERE booru=?1 AND window=?2 AND post_id IS NULL) THEN 'partial'
-                  ELSE 'scanned' END WHERE booru=?1 AND window=?2 AND state='queued'",
-                params![b.key(),work.key],
+                  ELSE 'scanned' END WHERE booru=?1 AND window=?2 AND state='queued' AND queued_at=?3",
+                params![b.key(),work.key,work.queued_at],
             )?;
         }
         return Ok(());
@@ -487,7 +540,7 @@ async fn step(core: &Core, b: Booru, acct: &BooruAccount, work: &Work) -> Result
             "Stopped at the scan page limit. This window is not complete.",
         ));
     }
-    let window = Window::parse(b.key(), &work.key, Utc::now().date_naive())?;
+    let window = Window::parse(b.key(), &work.key, scan_today(Utc::now()))?;
     match window {
         Window::Ids { low, high } => {
             let value = boorus::complex_scan_page(
@@ -541,10 +594,10 @@ pub(crate) async fn fill_step(core: &Core, b: Booru) -> Result<bool> {
         .db
         .conn()?
         .query_row(
-            "SELECT window,page,listed,floor,cursor FROM booru_scan_windows
-         WHERE booru=?1 AND state='queued'
+            "SELECT window,page,listed,floor,cursor,queued_at FROM booru_scan_windows
+         WHERE booru=?1 AND state='queued' AND (?1!='idolcomplex' OR window<?2)
          ORDER BY queued_at DESC,length(window) DESC,window DESC LIMIT 1",
-            [b.key()],
+            params![b.key(),scan_today(Utc::now()).to_string()],
             |r| {
                 Ok(Work {
                     key: r.get(0)?,
@@ -552,6 +605,7 @@ pub(crate) async fn fill_step(core: &Core, b: Booru) -> Result<bool> {
                     listed: r.get(2)?,
                     floor: r.get(3)?,
                     cursor: r.get(4)?,
+                    queued_at: r.get(5)?,
                 })
             },
         )
@@ -562,8 +616,8 @@ pub(crate) async fn fill_step(core: &Core, b: Booru) -> Result<bool> {
             // Keep the last committed cursor. The user can resume explicitly.
             core.db.conn()?.execute(
                 "UPDATE booru_scan_windows SET state='partial',problem=?4
-                 WHERE booru=?1 AND window=?2 AND page=?3 AND state='queued'",
-                params![b.key(), work.key, work.page, error.to_string()],
+                 WHERE booru=?1 AND window=?2 AND page=?3 AND state='queued' AND queued_at=?5",
+                params![b.key(), work.key, work.page, error.to_string(), work.queued_at],
             )?;
         }
         return Err(error);
@@ -689,6 +743,44 @@ mod tests {
     }
 
     #[test]
+    fn rescan_restarts_coverage_without_deleting_cached_posts_or_accepting_stale_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("rescan.db")).unwrap();
+        let mut conn = db.conn().unwrap();
+        let b = Booru::parse("idolcomplex").unwrap();
+        conn.execute_batch("INSERT INTO booru_scan_windows(booru,window,queued_at,state,page,listed,cursor)
+          VALUES ('idolcomplex','2026-12-10',100,'scanned',8,1,'old-cursor');
+          INSERT INTO booru_scan_posts(booru,window,source_id,post_id,checked)
+          VALUES ('idolcomplex','2026-12-10','Abc1','Abc1',1);").unwrap();
+        let post = canonical(&json!({"id":"Abc1","created_at":{"s":1796918752}}), b).unwrap();
+        cache_if_needed(&conn, &post).unwrap();
+        let tx = conn.transaction().unwrap();
+        rescan_window(&tx, "idolcomplex", "2026-12-10", 100).unwrap();
+        tx.commit().unwrap();
+        let first = Work { key: "2026-12-10".into(), page: 1, listed: false, floor: None, cursor: None, queued_at: 101 };
+        assert!(same_step(&conn, b, &first).unwrap());
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM booru_scan_posts", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM booru_posts", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+        let tx = conn.transaction().unwrap();
+        rescan_window(&tx, "idolcomplex", "2026-12-10", 100).unwrap();
+        tx.commit().unwrap();
+        assert!(!same_step(&conn, b, &first).unwrap());
+    }
+
+    #[test]
+    fn upload_day_eligibility_uses_a_single_absolute_cutoff() {
+        for (instant, expected) in [
+            ("2026-12-23T11:59:59Z", "2026-12-22"),
+            ("2026-12-23T12:00:00Z", "2026-12-23"),
+            ("2026-12-23T13:00:00+01:00", "2026-12-23"),
+            ("2026-12-23T04:00:00-08:00", "2026-12-23"),
+        ] {
+            let now = DateTime::parse_from_rfc3339(instant).unwrap().with_timezone(&Utc);
+            assert_eq!(scan_today(now).to_string(), expected);
+        }
+    }
+
+    #[test]
     fn numeric_bounds_and_repeat_are_checked_before_advancing() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
         assert_eq!(
@@ -797,7 +889,7 @@ mod tests {
         let mut conn = db.conn().unwrap();
         conn.execute_batch("INSERT INTO booru_scan_windows(booru,window,queued_at) VALUES ('idolcomplex','2026-12-10',1);
             INSERT INTO booru_scan_posts(booru,window,source_id,post_id,checked) VALUES ('idolcomplex','2026-12-10','Abc1','Abc1',0);").unwrap();
-        let work = Work { key: "2026-12-10".into(), page: 1, listed: false, floor: None, cursor: None };
+        let work = Work { key: "2026-12-10".into(), page: 1, listed: false, floor: None, cursor: None, queued_at: 1 };
         let tx = conn.transaction().unwrap();
         ingest_day(&tx, b, &work, &[], None).unwrap();
         tx.commit().unwrap();
@@ -818,6 +910,7 @@ mod tests {
             listed: false,
             floor: None,
             cursor: None,
+            queued_at: 1,
         };
         let post = canonical(&json!({"id":"Abc1","created_at":{"s":1796918752}}), b).unwrap();
         let tx = conn.transaction().unwrap();

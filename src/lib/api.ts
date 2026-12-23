@@ -261,6 +261,7 @@ export interface BooruCachedGapRanges {
   ranges: { startId: string; endId: string }[];
   nextAfterId: string | null;
   missingCount: string;
+  coverage: { startId: string; endId: string; cachedCount: string; missingCount: string }[];
 }
 
 /** A Danbooru account's level and what it allows. */
@@ -2218,9 +2219,9 @@ export const api = {
   importBooruPacks: (paths: string[]) => invoke<PeerBooruImport>("import_booru_pack", { paths }),
   booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
   booruScanStatus: (booru: string) =>
-    invoke<{ enabled: boolean; windows: { key: string; state: string; page: number; seen: number; cached: number; problem?: string; manualReviewed: boolean }[] }>("booru_scan_status", { booru }),
-  setBooruScanQueued: (booru: string, key: string, queued: boolean) =>
-    invoke<void>("set_booru_scan_queued", { booru, key, queued }),
+    invoke<{ enabled: boolean; latestCompletedDay: string; nextDayCutoff: number; windows: { key: string; state: string; page: number; seen: number; cached: number; problem?: string; manualReviewed: boolean }[] }>("booru_scan_status", { booru }),
+  setBooruScanQueued: (booru: string, key: string, queued: boolean, rescan = false) =>
+    invoke<void>("set_booru_scan_queued", { booru, key, queued, rescan }),
   markBooruScanWindowReviewed: (booru: string, key: string, reviewed: boolean) =>
     invoke<void>("mark_booru_scan_window_reviewed", { booru, key, reviewed }),
   queueBooruScanRange: (booru: string, start: string, end: string) =>
@@ -2231,6 +2232,7 @@ export const api = {
     invoke<BooruCachedGapRanges>("booru_cached_gap_ranges", { booru, afterId }),
   exportBooruGaps: (booru: string, urls: boolean, expectedCount: string, path: string | null) =>
     invoke<string | null>("export_booru_gaps", { booru, urls, expectedCount, path }),
+  clearBooruGapQueue: (booru: string) => invoke<number>("clear_booru_gap_queue", { booru }),
   queueBooruGapCheck: (range: { booru: string; lowId: number; highId: number }) =>
     invoke<void>("queue_booru_gap_check", range),
   queueBooruGapChecks: (args: { booru: string; ranges: BooruGapQueueRange[] }) =>

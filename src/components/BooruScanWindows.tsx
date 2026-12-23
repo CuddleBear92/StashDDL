@@ -2,6 +2,7 @@ import { useState, type MouseEvent } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
+import { ask } from "@tauri-apps/plugin-dialog";
 
 type Window = Awaited<ReturnType<typeof api.booruScanStatus>>["windows"][number];
 const DAY_MS = 86_400_000;
@@ -58,8 +59,8 @@ function dateRangeLabel(start: string, end: string): string {
 
 export function BooruScanWindows({ booru, onBrowse }: { booru: string; onBrowse: (event: MouseEvent<HTMLAnchorElement>) => void }) {
   const numeric = booru === "sankaku";
-  const yesterday = new Date(Date.now() - DAY_MS).toISOString().slice(0, 10);
-  const [key, setKey] = useState(numeric ? "1" : yesterday);
+  const initialDay = new Date(Date.now() - DAY_MS - DAY_MS / 2).toISOString().slice(0, 10);
+  const [key, setKey] = useState(numeric ? "1" : initialDay);
   const [opened, setOpened] = useState("");
   const [rangeMode, setRangeMode] = useState<"range" | "year">("range");
   const [firstKey, setFirstKey] = useState("");
@@ -68,12 +69,17 @@ export function BooruScanWindows({ booru, onBrowse }: { booru: string; onBrowse:
   const qc = useQueryClient();
   const queryKey = ["booruScanStatus", booru];
   const status = useQuery({ queryKey, queryFn: () => api.booruScanStatus(booru), refetchInterval: 5_000 });
+  const yesterday = status.data?.latestCompletedDay ?? initialDay;
   const change = useMutation({
-    mutationFn: ({ key, queued }: { key: string; queued: boolean }) => api.setBooruScanQueued(booru, key, queued),
+    mutationFn: ({ key, queued, rescan }: { key: string; queued: boolean; rescan?: boolean }) => api.setBooruScanQueued(booru, key, queued, rescan),
     onSettled: () => qc.invalidateQueries({ queryKey }),
   });
   const bulk = useMutation({
     mutationFn: ({ start, end }: { start: string; end: string }) => api.queueBooruScanRange(booru, start, end),
+    onSettled: () => qc.invalidateQueries({ queryKey }),
+  });
+  const clearQueue = useMutation({
+    mutationFn: () => api.clearBooruGapQueue(booru),
     onSettled: () => qc.invalidateQueries({ queryKey }),
   });
   const review = useMutation({
@@ -90,7 +96,7 @@ export function BooruScanWindows({ booru, onBrowse }: { booru: string; onBrowse:
   const valid = windowStart(key, numeric) !== null && (numeric || key <= yesterday);
   const windows = status.data?.windows ?? [];
   const selected = windows.find((w) => w.key === key);
-  const mutating = change.isPending || review.isPending || bulk.isPending;
+  const mutating = change.isPending || review.isPending || bulk.isPending || clearQueue.isPending;
   const byYear = !numeric && rangeMode === "year";
   const fullYear = /^\d{4}$/.test(year);
   const start = byYear && fullYear ? `${year}-01-01` : byYear ? "" : firstKey;
@@ -123,13 +129,18 @@ export function BooruScanWindows({ booru, onBrowse }: { booru: string; onBrowse:
       <td>
         {w.state !== "scanned" && (
           <button className="btn small" type="button"
-            disabled={mutating || (w.state !== "queued" && !status.data?.enabled)}
+            disabled={mutating || (w.state !== "queued" && (!status.data?.enabled || (!numeric && w.key > yesterday)))}
             onClick={() => change.mutate({ key: w.key, queued: w.state !== "queued" })}>
             {w.state === "queued" ? "Pause" : w.state === "unscanned" ? "Queue scan" : "Resume"}
           </button>
         )}{" "}
+        {w.state !== "unscanned" && <button className="btn small" type="button"
+          disabled={mutating || !status.data?.enabled || (!numeric && w.key > yesterday)}
+          onClick={() => change.mutate({ key: w.key, queued: true, rescan: true })}>
+          Rescan
+        </button>}{" "}
         {(w.state !== "scanned" || w.manualReviewed) && <button className="btn small" type="button"
-          disabled={mutating} onClick={() => review.mutate({ key: w.key, reviewed: !w.manualReviewed })}>
+          disabled={mutating || (!numeric && w.key > yesterday)} onClick={() => review.mutate({ key: w.key, reviewed: !w.manualReviewed })}>
           {w.manualReviewed ? "Undo review" : "Mark reviewed"}
         </button>}{" "}
         {windowStart(w.key, numeric) !== null && browse(w.key)}{" "}
@@ -144,10 +155,13 @@ export function BooruScanWindows({ booru, onBrowse }: { booru: string; onBrowse:
   return (
     <div className="small">
       <p>Review coverage by {numeric ? "500 numeric IDs" : "upload day (UTC)"}. A scanned window means the listing ended and every returned post was saved. It does not count deleted, hidden, or unassigned posts as gaps. Marking a window reviewed does not scan it or change its saved count.</p>
+      {!numeric && status.data && <p className="muted">
+        Latest eligible upload day: {yesterday}. Next day becomes eligible {new Date(status.data.nextDayCutoff * 1000).toLocaleString()} (local time; 12:00 UTC safety cutoff). The server’s timezone is not confirmed.
+      </p>}
       {numeric && <p className="muted">Sankaku lists legacy IDs here. Find uncached resolves them to current post IDs using the same paced lookup; a page can take time. Unmatched IDs are not guessed. Manual searches do not mark a window scanned.</p>}
       <form className="row gap wrap" onSubmit={(e) => {
         e.preventDefault();
-        if (valid && status.data?.enabled && !mutating) change.mutate({ key, queued: true });
+        if (valid && status.data?.enabled && !mutating) change.mutate({ key, queued: true, rescan: selected?.state === "scanned" });
       }}>
         <label>{numeric ? "First ID in window" : "Upload day"}{" "}
           {numeric
@@ -155,7 +169,7 @@ export function BooruScanWindows({ booru, onBrowse }: { booru: string; onBrowse:
             : <input type="date" value={key} max={yesterday} onChange={(e) => setKey(e.target.value)} required />}
         </label>
         {numeric && valid && <span className="muted">{title(key)}</span>}
-        <button className="btn small" disabled={!valid || !status.data?.enabled || mutating}>Queue scan</button>
+        <button className="btn small" disabled={!valid || !status.data?.enabled || mutating}>{selected?.state === "scanned" ? "Rescan" : "Queue scan"}</button>
         {valid && browse(key)}
         {(selected?.state !== "scanned" || selected.manualReviewed) && (
           <button className="btn small" type="button" disabled={!valid || !status.isSuccess || mutating}
@@ -195,7 +209,7 @@ export function BooruScanWindows({ booru, onBrowse }: { booru: string; onBrowse:
             {bulk.isPending ? "Queuing…" : "Queue range"}
           </button>
         </form>
-        <p className="muted">{numeric ? "Enter the aligned starts of both 500-ID windows." : "Both days are included. The current UTC day cannot be queued."} Scans use the usual background pace.</p>
+        <p className="muted">{numeric ? "Enter the aligned starts of both 500-ID windows." : "Both days are included. Only days past the safe cutoff can be queued."} Scans use the usual background pace.</p>
         {count > MAX_BULK_WINDOWS && <p className="muted">Choose at most {MAX_BULK_WINDOWS} windows per request.</p>}
         {bulk.isSuccess && <p role="status">{bulk.data.toLocaleString()} windows newly queued.</p>}
         {bulk.isError && <p className="err" role="alert">{String(bulk.error)}</p>}
@@ -205,6 +219,12 @@ export function BooruScanWindows({ booru, onBrowse }: { booru: string; onBrowse:
       {change.isError && <p className="err" role="alert">{String(change.error)}</p>}
       {review.isError && <p className="err" role="alert">{String(review.error)}</p>}
       {windows.length >= 1_000 && <p className="muted">Showing up to 1,000 windows, including queued scans.</p>}
+      {windows.some((w) => w.state === "queued") && <button className="btn small" type="button"
+        disabled={mutating} onClick={async () => {
+          if (await ask("Clear the active scan queue for this site? Pending scans will be paused so you can resume them later. Cached posts are kept.")) clearQueue.mutate();
+        }}>Clear queue</button>}
+      {clearQueue.isError && <p className="err" role="alert">{String(clearQueue.error)}</p>}
+      {clearQueue.isSuccess && <p role="status">Paused {clearQueue.data.toLocaleString()} queued windows.</p>}
       <table className="table small booru-gap-table">
         {headers}
         <tbody>{groupWindows(windows, numeric).map((group) => {

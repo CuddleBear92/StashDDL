@@ -2468,9 +2468,9 @@ pub async fn booru_scan_status(core: S<'_>, booru: String) -> Result<crate::boor
 }
 
 #[tauri::command]
-pub async fn set_booru_scan_queued(core: S<'_>, booru: String, key: String, queued: bool) -> Result<()> {
+pub async fn set_booru_scan_queued(core: S<'_>, booru: String, key: String, queued: bool, rescan: Option<bool>) -> Result<()> {
     let core = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || crate::booru_scan_windows::set_queued(&core,&booru,&key,queued))
+    tauri::async_runtime::spawn_blocking(move || crate::booru_scan_windows::set_queued(&core,&booru,&key,queued,rescan.unwrap_or(false)))
         .await.map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
@@ -2534,6 +2534,13 @@ pub async fn queue_booru_gap_checks(
     tauri::async_runtime::spawn_blocking(move || core.queue_booru_gap_checks(&booru, &ranges))
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn clear_booru_gap_queue(core: S<'_>, booru: String) -> Result<usize> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.clear_booru_gap_queue(&booru))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
 #[tauri::command]
