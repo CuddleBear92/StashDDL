@@ -1443,7 +1443,7 @@ video.kept-version {
   letter-spacing: -.025em; font-variant-numeric: tabular-nums;
 }
 .booru-cache-stat p { margin: 6px 0; }
-.booru-cache-stat .row { margin-top: 8px; }
+.booru-cache-stat > .row { margin-top: 8px; }
 .booru-cache-table-scroll { max-width: 100%; overflow-x: auto; }
 .booru-cache-table .figure { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .booru-cache-table thead th[scope="colgroup"] { text-align: center; }
