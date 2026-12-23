@@ -29,7 +29,7 @@ export function BoorusPage() {
   const location = useLocation();
   // Each search is a page of its own: Backspace goes back to the one before.
   const setQ = (v: string) => {
-    if (v === q) {
+    if (v === q && !direct) {
       if (booruCacheSearch(q).cache) void qc.resetQueries({ queryKey: postsKey, exact: true });
       return;
     }
@@ -42,11 +42,12 @@ export function BoorusPage() {
   const [text, setText] = useState(q);
   useEffect(() => setText(q), [q]);
   const { cache, terms } = booruCacheSearch(q);
+  const direct = !!only && !cache && /^id:[a-zA-Z0-9]+$/.test(terms);
   const queueName = cache ? terms || "Booru cache search" : q;
   // A live uncached search is classified just before each page is persisted.
   // Don't refetch earlier pages automatically after those rows become cached.
   const gapSearch = cache === "cache:no";
-  const postsKey = ["booruBrowse", q, only, ...(gapSearch ? [location.key] : [])];
+  const postsKey = ["booruBrowse", q, only, ...((gapSearch || direct) ? [location.key] : [])];
   const posts = useInfiniteQuery({
     queryKey: postsKey,
     queryFn: async ({ pageParam }) => {
@@ -77,16 +78,28 @@ export function BoorusPage() {
       <div className="toolbar booru-toolbar">
         <form
           className="row gap"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
-            setQ(text.trim());
+            const value = text.trim();
+            if (/^https?:\/\//i.test(value)) {
+              try {
+                const link = await api.booruLink(value);
+                if (link) {
+                  navigate(`/boorus?${new URLSearchParams({ q: link[1], booru: link[0] })}`, { state: { back: true } });
+                  return;
+                }
+                notify("That is not a recognized Booru post or search URL.", "err");
+              } catch (error) { notify(String(error), "err"); }
+              return;
+            }
+            setQ(value);
           }}
         >
           <TagInput
             value={text}
             onChange={setText}
             booru={only}
-            placeholder="Tags (as on the boorus, e.g. some_artist rating:safe)…"
+            placeholder="Tags, post URL, or id:123…"
             autoFocus
             cacheFilters
           />
@@ -95,7 +108,7 @@ export function BoorusPage() {
             Search
           </button>
         </form>
-        {listed.length > 0 && (
+        {!direct && listed.length > 0 && (
           <button
             className="btn small"
             onClick={async () => {
@@ -133,7 +146,7 @@ export function BoorusPage() {
         </div>
       )}
       {q.trim() && (
-        <BooruPostGrid postsKey={postsKey} posts={posts} keepLiveCachePages={gapSearch} queue={(ps) => api.queueBooruBrowse(queueName, ps)} />
+        <BooruPostGrid postsKey={postsKey} posts={posts} keepLiveCachePages={gapSearch} directPost={direct} queue={(ps) => api.queueBooruBrowse(queueName, ps)} />
       )}
     </div>
   );

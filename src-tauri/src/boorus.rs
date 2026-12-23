@@ -1225,6 +1225,43 @@ pub(crate) async fn post_by_id(
         .into_iter().find(|p| p.id == id))
 }
 
+/// Resolve a single explicit Browse post with no gallery request where the
+/// provider has its own post endpoint. Other boards keep their exact-ID
+/// adapter; all answers are checked against the requested ID.
+async fn browse_exact_post(http: &crate::http::Http, b: Booru, acct: &BooruAccount, id: &str) -> Result<Option<BooruPost>> {
+    if !b.valid_post_id(id) { return Err(Error::other("Invalid post ID for this Booru.")); }
+    let base = b.api_base();
+    let p = match b.family() {
+        Family::Danbooru if b.key() == "danbooru" => {
+            let v = get(http, b, acct, &format!("{base}/posts/{id}.json"), &[]).await?;
+            Some(parse_danbooru(b, &v).ok_or_else(|| Error::other("The site did not return a valid post."))?)
+        }
+        Family::E621 => {
+            let v = get(http, b, acct, &format!("{base}/posts/{id}.json"), &[]).await?;
+            Some(parse_e621(b, &v, &HashMap::new()).ok_or_else(|| Error::other("The site did not return a valid post."))?)
+        }
+        Family::Shimmie => {
+            let v = get(http, b, acct, &b.post_url(id), &[]).await?;
+            if v.is_null() { return Ok(None); }
+            Some(v.as_str().and_then(|html| parse_shimmie_view(b, html))
+                .ok_or_else(|| Error::other("The site did not return a valid post page."))?)
+        }
+        _ => {
+            let (posts, next) = search_posts(http, b, acct, &format!("id:{id}"), None).await?;
+            let empty = posts.is_empty() && next.is_none();
+            let found = posts.into_iter().find(|p| p.id == id);
+            if found.is_none() && !empty {
+                return Err(Error::other("The site did not return the requested post ID."));
+            }
+            found
+        }
+    };
+    if p.as_ref().is_some_and(|p| p.id != id) {
+        return Err(Error::other("The site returned a different post ID."));
+    }
+    Ok(p)
+}
+
 /// Wait for the booru's turn.
 async fn turn(b: Booru) {
     loop {
@@ -2895,8 +2932,8 @@ pub async fn search_posts(
     let v = get(http, b, acct, &url, &q).await?;
     let list = match v.get("posts").or_else(|| v.get("post")).unwrap_or(&v).as_array() {
         Some(list) => list.as_slice(),
-        None if page_size > 100 => return Err(Error::other(format!("{} returned no JSON posts array", b.host()))),
-        None => &[],
+        None if b.family() == Family::Gelbooru && v.get("@attributes").and_then(|a| int(a,"count")) == Some(0) => &[],
+        None => return Err(Error::other(format!("{} returned no JSON posts array", b.host()))),
     };
     let none = HashMap::new();
     let posts: Vec<BooruPost> = list
@@ -2912,6 +2949,9 @@ pub async fn search_posts(
             }
         })
         .collect();
+    if posts.len() != list.len() {
+        return Err(Error::other(format!("{} returned an incomplete post listing", b.host())));
+    }
     let next = match numbered {
         Some(n) => next_numbered_listing_page(n, page_size, list.len()),
         None if exact_id.is_none() && (list.len() >= page_size || (page_size > 100 && !list.is_empty())) => {
@@ -3622,7 +3662,17 @@ impl Core {
                     if resting(b) {
                         return Err(Error::other(resting_text(b)));
                     }
-                    search_posts(&self.http, b, &acct, search, at.as_deref()).await.map_err(|error| {
+                    let exact = search.strip_prefix("id:").filter(|id| b.valid_post_id(id) && only.is_some());
+                    let response = if let Some(id) = exact {
+                        if at.is_some() {
+                            Ok((Vec::new(), None))
+                        } else {
+                            browse_exact_post(&self.http, b, &acct, id).await.map(|p| (p.into_iter().collect(), None))
+                        }
+                    } else {
+                        search_posts(&self.http, b, &acct, search, at.as_deref()).await
+                    };
+                    response.map_err(|error| {
                         if mode == BrowseCache::Missing && matches!(error, Error::Unreachable(_) | Error::Http(_)) {
                             Error::other(format!("Searching for uncached posts requires the site. {error}"))
                         } else {
@@ -3636,7 +3686,14 @@ impl Core {
                     let (posts, next) = if cached {
                         cached_browse_posts(&conn, b, &search, at.as_deref())?
                     } else {
-                        (save_browse_page(&mut conn, posts, mode == BrowseCache::Missing)?, next)
+                        let checked = (only.is_some() && at.is_none()).then(|| search.strip_prefix("id:"))
+                            .flatten().and_then(|id| id.parse::<i64>().ok()).filter(|&id| id > 0);
+                        let empty = posts.is_empty();
+                        let posts = save_browse_page(&mut conn, posts, mode == BrowseCache::Missing)?;
+                        if let Some(id) = checked {
+                            crate::booru_fill::record_completed_gap_check(&conn, b.key(), id, id, empty, crate::db::now())?;
+                        }
+                        (posts, next)
                     };
                     Ok::<_, Error>((list_posts(&conn, posts, &tags)?, next))
                 })

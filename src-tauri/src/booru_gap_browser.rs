@@ -33,6 +33,9 @@ pub fn sites() -> Vec<String> {
 pub struct GapRange {
     start_id: String,
     end_id: String,
+    checks: i64,
+    empty_checks: i64,
+    last_checked: Option<i64>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -118,6 +121,16 @@ fn scan_page(conn: &Connection, key: &str, after: Option<u64>) -> Result<GapPage
     if after.is_none() {
         page.coverage = coverage_spans(&ids);
     }
+    // Some test/legacy IDs exceed SQLite's signed numeric range. Such IDs
+    // cannot have a queued audit; do not coerce them or invent history.
+    let mut history = conn.prepare("SELECT COALESCE(SUM(checks),0),COALESCE(SUM(empty_checks),0),MAX(last_checked)
+        FROM booru_gap_audit_history WHERE booru=?1 AND low_id<=?2 AND high_id>=?3")?;
+    for gap in &mut page.ranges {
+        if let (Ok(lo), Ok(hi)) = (gap.start_id.parse::<i64>(),gap.end_id.parse::<i64>()) {
+            (gap.checks,gap.empty_checks,gap.last_checked) = history.query_row(r2d2_sqlite::rusqlite::params![key,lo,hi],
+                |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        }
+    }
     Ok(page)
 }
 
@@ -148,6 +161,7 @@ fn page_from_sorted(ids: &[u64], limit: usize) -> GapPage {
         page.ranges.push(GapRange {
             start_id: low.to_string(),
             end_id: high.to_string(),
+            checks: 0, empty_checks: 0, last_checked: None,
         });
         // The next scan starts at this known post, retaining a real left
         // boundary. Never infer a gap at a fabricated or now-deleted cursor.
@@ -285,6 +299,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE booru_posts(booru TEXT, post_id TEXT, PRIMARY KEY(booru, post_id));
+            CREATE TABLE booru_gap_audit_history(booru TEXT, low_id INTEGER, high_id INTEGER, checks INTEGER, empty_checks INTEGER, last_checked INTEGER);
             INSERT INTO booru_posts VALUES
                 ('x','3'),('x','4'),('x','10'),('x','12'),('x','0'),('x','009'),
                 ('x','6x'),('x','+6'),('y','9'),('high','9007199254740992'),
@@ -294,6 +309,7 @@ mod tests {
         let g = |start: &str, end: &str| GapRange {
             start_id: start.into(),
             end_id: end.into(),
+            checks: 0, empty_checks: 0, last_checked: None,
         };
         assert_eq!(
             scan_page(&conn, "x", None).unwrap().ranges,

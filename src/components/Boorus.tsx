@@ -1417,6 +1417,7 @@ export function BooruPostGrid({
   postsKey,
   posts,
   keepLiveCachePages = false,
+  directPost = false,
 }: {
   site?: SiteId;
   service?: string;
@@ -1430,6 +1431,7 @@ export function BooruPostGrid({
   posts: UseInfiniteQueryResult<InfiniteData<BooruPage>>;
   /** Live cache misses are classified and then stored; do not replay old pages. */
   keepLiveCachePages?: boolean;
+  directPost?: boolean;
 }) {
   const manualPage = keepLiveCachePages && !posts.data?.pages.at(-1)?.items.length;
   const searchId = JSON.stringify(postsKey);
@@ -1565,6 +1567,7 @@ export function BooruPostGrid({
     return c?.followed ? c : undefined;
   };
   const items = listed.filter((p) => {
+    if (directPost) return true;
     if (!filtering) {
       if (creatorDownloads === "downloaded") return p.downloaded;
       if (creatorDownloads === "queued") return !p.downloaded && p.queued;
@@ -1609,6 +1612,14 @@ export function BooruPostGrid({
   // A new search (a tag clicked in the viewer): the viewer closes.
   const searchKey = JSON.stringify(postsKey);
   useEffect(() => setViewing(null), [searchKey]);
+  const openedDirect = useRef<string | null>(null);
+  useEffect(() => {
+    if (!directPost) { openedDirect.current = null; return; }
+    if (viewable.length && openedDirect.current !== searchKey) {
+      openedDirect.current = searchKey;
+      setViewing(0);
+    }
+  }, [directPost, searchKey, viewable.length]);
   // Ctrl-click picks posts, Shift-click picks a run of them.
   const keyOf = (p: BooruListed) => `${p.booru}:${p.id}`;
   const [selected, setSelected] = useStickySelection(JSON.stringify(postsKey.slice(0, 4)));
@@ -1658,6 +1669,16 @@ export function BooruPostGrid({
   };
   return (
     <>
+      {directPost && viewing == null && posts.isSuccess && (
+        <div className="row gap pad">
+          {viewable.length > 0
+            ? <button className="btn" onClick={() => setViewing(0)}>Open post in viewer</button>
+            : listed.length > 0
+              ? <><span className="muted">The site did not provide a viewable file.</span><button className="btn small" onClick={() => void openUrl(listed[0].url)}>Open on site</button></>
+              : <span className="muted">No matching post was returned.</span>}
+        </div>
+      )}
+      {!directPost && <>
       {picked.length > 0 && (
         <div className="toolbar booru-selection">
           <b>{picked.length.toLocaleString()} selected</b>
@@ -1849,6 +1870,7 @@ export function BooruPostGrid({
           <span className="spinner" /> Loading more…
         </div>
       )}
+      </>}
       {viewing != null && viewerItems[viewing] && (
         <MediaViewer
           key={searchKey}

@@ -295,7 +295,7 @@ fn enqueue_audit(conn: &r2d2_sqlite::rusqlite::Connection, booru: &str, low: i64
 
 fn insert_audit(conn: &r2d2_sqlite::rusqlite::Connection, booru: &str, low: i64, high: i64, cursor: &str) -> Result<()> {
     conn.execute(
-        "INSERT INTO booru_gap_audit_queue(booru, low_id, high_id, cursor) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO booru_gap_audit_queue(booru, low_id, high_id, cursor, matched) VALUES (?1, ?2, ?3, ?4, 0)",
         params![booru, low, high, cursor],
     )?;
     Ok(())
@@ -362,6 +362,38 @@ fn record_audit_page(conn: &r2d2_sqlite::rusqlite::Connection, id: i64, next: Op
     } else {
         conn.execute("DELETE FROM booru_gap_audit_queue WHERE id=?1", [id])?;
     }
+    Ok(())
+}
+
+// Only a complete, successfully parsed traversal is counted. If a legacy
+// in-flight queue item predates matched tracking, its empty result is unknown.
+// The old job ID also prevents cleared or replaced work from being counted.
+fn finish_audit_page(conn: &r2d2_sqlite::rusqlite::Connection, id: i64, next: Option<&str>, matched: bool, checked_at: i64) -> Result<()> {
+    if matched {
+        conn.execute("UPDATE booru_gap_audit_queue SET matched=1 WHERE id=?1", [id])?;
+    }
+    if next.is_none() {
+        let job: Option<(String,i64,i64,Option<bool>)> = conn.query_row(
+            "SELECT booru,low_id,high_id,matched FROM booru_gap_audit_queue WHERE id=?1",
+            [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+        ).optional()?;
+        if let Some((booru,lo,hi,found)) = job {
+            record_completed_gap_check(conn,&booru,lo,hi,found == Some(false),checked_at)?;
+        }
+    }
+    record_audit_page(conn, id, next)
+}
+
+pub(crate) fn record_completed_gap_check(
+    conn: &r2d2_sqlite::rusqlite::Connection, booru: &str, low: i64, high: i64, empty: bool, checked_at: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO booru_gap_audit_history(booru,low_id,high_id,checks,empty_checks,last_checked)
+         VALUES (?1,?2,?3,1,?4,?5)
+         ON CONFLICT(booru,low_id,high_id) DO UPDATE SET checks=checks+1,
+            empty_checks=empty_checks+excluded.empty_checks,last_checked=excluded.last_checked",
+        params![booru,low,high,empty,checked_at],
+    )?;
     Ok(())
 }
 
@@ -459,6 +491,29 @@ fn bulk_gap_enqueue_filters_ranges_supports_more_than_25_and_preserves_order() {
     record_audit_page(&conn, second.0, None).unwrap();
     assert_eq!(next_audit(&conn, b.key()).unwrap().unwrap(), requeued);
     assert_eq!(next_audit(&conn, "e621").unwrap().unwrap().1, 200);
+}
+
+#[cfg(test)]
+#[test]
+fn only_completed_gap_audits_count_and_empty_is_preserved_across_pages() {
+    let conn = r2d2_sqlite::rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("schema.sql")).unwrap();
+    let b = "danbooru";
+    enqueue_audit(&conn,b,1,100,"b101").unwrap();
+    let id = next_audit(&conn,b).unwrap().unwrap().0;
+    finish_audit_page(&conn,id,Some("b50"),true,1).unwrap();
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM booru_gap_audit_history",[],|r| r.get::<_,i64>(0)).unwrap(),0);
+    finish_audit_page(&conn,id,None,false,2).unwrap();
+    enqueue_audit(&conn,b,1,100,"b101").unwrap();
+    let id2 = next_audit(&conn,b).unwrap().unwrap().0;
+    finish_audit_page(&conn,id2,None,false,3).unwrap();
+    finish_audit_page(&conn,id2,None,false,4).unwrap();
+    assert_eq!(conn.query_row("SELECT checks,empty_checks,last_checked FROM booru_gap_audit_history",[],|r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).unwrap(),(2,1,3));
+    enqueue_audit(&conn,b,1,100,"b101").unwrap();
+    let cleared = next_audit(&conn,b).unwrap().unwrap().0;
+    conn.execute("DELETE FROM booru_gap_audit_queue WHERE id=?1",[cleared]).unwrap();
+    finish_audit_page(&conn,cleared,None,false,5).unwrap();
+    assert_eq!(conn.query_row("SELECT checks FROM booru_gap_audit_history",[],|r| r.get::<_,i64>(0)).unwrap(),2);
 }
 
 fn crawl_counts(
@@ -663,7 +718,8 @@ impl Core {
         // An adapter can receive a short page at its own per-request limit.
         // Continue from the observed floor, rather than treating short as done.
         let next = lowest.filter(|&floor| floor > low).map(|floor| exclusive_cursor(b, floor));
-        record_audit_page(&tx, id, next.as_deref())?;
+        let matched = posts.iter().any(|p| p.id.parse::<i64>().is_ok_and(|id| (low..=high).contains(&id)));
+        finish_audit_page(&tx, id, next.as_deref(), matched, now())?;
         tx.commit()?;
         Ok(true)
     }

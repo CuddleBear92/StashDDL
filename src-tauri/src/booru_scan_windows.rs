@@ -202,6 +202,8 @@ pub(crate) struct ScanRow {
     cached: i64,
     problem: Option<String>,
     manual_reviewed: bool,
+    checks: i64,
+    empty_checks: i64,
 }
 
 #[derive(Serialize)]
@@ -240,7 +242,7 @@ fn status_rows(conn: &Connection, board: &str) -> Result<Vec<ScanRow>> {
          SELECT r.window, COALESCE(w.state,'unscanned'), COALESCE(w.page,1),
                 (SELECT COUNT(*) FROM booru_scan_posts p WHERE p.booru=?1 AND p.window=r.window),
                 (SELECT COUNT(*) FROM booru_scan_posts p WHERE p.booru=?1 AND p.window=r.window AND p.post_id IS NOT NULL),
-                w.problem, m.window IS NOT NULL
+                w.problem, m.window IS NOT NULL, COALESCE(w.checks,0), COALESCE(w.empty_checks,0)
          FROM recent r
          LEFT JOIN booru_scan_windows w ON w.booru=?1 AND w.window=r.window
          LEFT JOIN booru_scan_manual_reviews m ON m.booru=?1 AND m.window=r.window
@@ -256,6 +258,8 @@ fn status_rows(conn: &Connection, board: &str) -> Result<Vec<ScanRow>> {
                 cached: r.get(4)?,
                 problem: r.get(5)?,
                 manual_reviewed: r.get(6)?,
+                checks: r.get(7)?,
+                empty_checks: r.get(8)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -484,6 +488,8 @@ fn ingest_day(conn: &Connection, b: Booru, work: &Work, posts: &[BooruPost], nex
     conn.execute(
         "UPDATE booru_scan_windows SET page=page+1, listed=?3, cursor=?4,
            state=CASE WHEN ?5 THEN 'partial' WHEN ?3 THEN 'scanned' ELSE state END,
+           checks=checks+CASE WHEN ?3 THEN 1 ELSE 0 END,
+           empty_checks=empty_checks+CASE WHEN ?3 AND NOT EXISTS(SELECT 1 FROM booru_scan_posts WHERE booru=?1 AND window=?2) THEN 1 ELSE 0 END,
            problem=CASE WHEN ?5 THEN 'The new listing omitted previously seen posts; review this day manually or resume.' ELSE NULL END
            WHERE booru=?1 AND window=?2",
         params![b.key(), work.key, next.is_none() && !omitted, next, omitted],
@@ -529,7 +535,10 @@ async fn step(core: &Core, b: Booru, acct: &BooruAccount, work: &Work) -> Result
             core.db.conn()?.execute(
                 "UPDATE booru_scan_windows SET state=CASE
                   WHEN EXISTS(SELECT 1 FROM booru_scan_posts WHERE booru=?1 AND window=?2 AND post_id IS NULL) THEN 'partial'
-                  ELSE 'scanned' END WHERE booru=?1 AND window=?2 AND state='queued' AND queued_at=?3",
+                  ELSE 'scanned' END,
+                  checks=checks+CASE WHEN NOT EXISTS(SELECT 1 FROM booru_scan_posts WHERE booru=?1 AND window=?2 AND post_id IS NULL) THEN 1 ELSE 0 END,
+                  empty_checks=empty_checks+CASE WHEN NOT EXISTS(SELECT 1 FROM booru_scan_posts WHERE booru=?1 AND window=?2) THEN 1 ELSE 0 END
+                  WHERE booru=?1 AND window=?2 AND state='queued' AND queued_at=?3",
                 params![b.key(),work.key,work.queued_at],
             )?;
         }

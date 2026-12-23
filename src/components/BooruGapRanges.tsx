@@ -266,7 +266,7 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
                 )}
                 <table className="table small booru-gap-table">
                   <thead>
-                    <tr><th scope="col">Not cached</th><th scope="col">Background check</th><th scope="col">Search this site</th></tr>
+                    <tr><th scope="col">Not cached</th><th scope="col">Background check</th><th scope="col">Completed / empty</th><th scope="col">Search this site</th></tr>
                   </thead>
                   <tbody>
                     {rows.map((r) => {
@@ -301,6 +301,9 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
                               </button>
                             )}
                           </td>
+                          <td title={r.lastChecked ? `Last completed ${new Date(r.lastChecked * 1000).toLocaleString()}` : "No completed checks recorded yet"}>
+                            {r.checks.toLocaleString()} / {r.emptyChecks.toLocaleString()}
+                          </td>
                           <td>
                             {below || rangeSearchSites.has(selected) || (single && singleIdSearchSites.has(selected)) ? (
                               <Link className="btn small"
@@ -323,7 +326,7 @@ export function BooruGapRanges({ label }: { label: (site: BooruKey) => string })
                   </tbody>
                 </table>
                 {canQueue ? (
-                  <p className="small muted">New ranges go to the front of this site's background checks. Requests still use the regular crawl pace.</p>
+                  <p className="small muted">New ranges go to the front of the background queue at the usual pace. Completed / empty counts record successful whole background checks (and exact-ID lookups) covering this gap from this version onward; errors and interrupted scans do not count. Refresh gaps to update the counts.</p>
                 ) : (
                   <p className="small muted">Queueing requires a supported site selected for background cache fill.</p>
                 )}

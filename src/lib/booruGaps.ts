@@ -31,10 +31,10 @@ export async function applyBooruSearchToGaps(qc: QueryClient, posts: BooruListed
         const remaining = [];
         while (i < ids.length && ids[i] <= end) {
           const id = ids[i++];
-          if (start < id) remaining.push({ startId: start.toString(), endId: (id - 1n).toString() });
+          if (start < id) remaining.push({ ...range, startId: start.toString(), endId: (id - 1n).toString() });
           start = id + 1n;
         }
-        if (start <= end) remaining.push({ startId: start.toString(), endId: range.endId });
+        if (start <= end) remaining.push({ ...range, startId: start.toString(), endId: range.endId });
         return remaining;
       });
       hit ||= changed;

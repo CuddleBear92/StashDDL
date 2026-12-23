@@ -38,7 +38,7 @@ export function TagInput({
   const cachePrefix = (s: string) => cacheFilters && s.length >= 2 && (s.startsWith("cache:") || "cache".startsWith(s));
   const cacheHints = open && cachePrefix(word.toLowerCase());
   const localOnly = cacheFilters && booruCacheSearch(value).cache === "cache:yes";
-  const enabled = open && !(cacheFilters && asked.toLowerCase().startsWith("cache:")) && asked.replace(/^[-~]/, "").length >= 2 && !asked.endsWith(":");
+  const enabled = open && !/^(?:https?:\/\/|id:)/i.test(word) && !(cacheFilters && asked.toLowerCase().startsWith("cache:")) && asked.replace(/^[-~]/, "").length >= 2 && !asked.endsWith(":");
   const tags = useQuery({
     queryKey: ["booruTags", asked.toLowerCase(), booru, localOnly],
     queryFn: () => api.booruTagSuggestions(asked, booru || null, localOnly),

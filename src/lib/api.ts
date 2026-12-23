@@ -258,7 +258,7 @@ export interface BooruGapQueueBatch {
 }
 
 export interface BooruCachedGapRanges {
-  ranges: { startId: string; endId: string }[];
+  ranges: { startId: string; endId: string; checks: number; emptyChecks: number; lastChecked: number | null }[];
   nextAfterId: string | null;
   missingCount: string;
   coverage: { startId: string; endId: string; cachedCount: string; missingCount: string }[];
@@ -2219,7 +2219,7 @@ export const api = {
   importBooruPacks: (paths: string[]) => invoke<PeerBooruImport>("import_booru_pack", { paths }),
   booruFillStatus: () => invoke<FillStatus>("booru_fill_status"),
   booruScanStatus: (booru: string) =>
-    invoke<{ enabled: boolean; latestCompletedDay: string; nextDayCutoff: number; windows: { key: string; state: string; page: number; seen: number; cached: number; problem?: string; manualReviewed: boolean }[] }>("booru_scan_status", { booru }),
+    invoke<{ enabled: boolean; latestCompletedDay: string; nextDayCutoff: number; windows: { key: string; state: string; page: number; seen: number; cached: number; problem?: string; manualReviewed: boolean; checks: number; emptyChecks: number }[] }>("booru_scan_status", { booru }),
   setBooruScanQueued: (booru: string, key: string, queued: boolean, rescan = false) =>
     invoke<void>("set_booru_scan_queued", { booru, key, queued, rescan }),
   markBooruScanWindowReviewed: (booru: string, key: string, reviewed: boolean) =>

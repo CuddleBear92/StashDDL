@@ -126,6 +126,7 @@ export function BooruScanWindows({ booru, onBrowse }: { booru: string; onBrowse:
         {w.state === "partial" && !w.problem && <p className="muted">Some returned IDs could not be matched.</p>}
       </td>
       <td>{w.cached.toLocaleString()} / {w.seen.toLocaleString()}</td>
+      <td>{w.checks.toLocaleString()} / {w.emptyChecks.toLocaleString()}</td>
       <td>
         {w.state !== "scanned" && (
           <button className="btn small" type="button"
@@ -151,10 +152,10 @@ export function BooruScanWindows({ booru, onBrowse }: { booru: string; onBrowse:
       </td>
     </tr>
   );
-  const headers = <thead><tr><th>Window</th><th>Status</th><th>Saved / returned</th><th>Actions</th></tr></thead>;
+  const headers = <thead><tr><th>Window</th><th>Status</th><th>Saved / returned</th><th>Completed / empty</th><th>Actions</th></tr></thead>;
   return (
     <div className="small">
-      <p>Review coverage by {numeric ? "500 numeric IDs" : "upload day (UTC)"}. A scanned window means the listing ended and every returned post was saved. It does not count deleted, hidden, or unassigned posts as gaps. Marking a window reviewed does not scan it or change its saved count.</p>
+      <p>Review coverage by {numeric ? "500 numeric IDs" : "upload day (UTC)"}. A scanned window means the listing ended and every returned post was saved. It does not count deleted, hidden, or unassigned posts as gaps. Marking a window reviewed does not scan it or change its saved count. Completed / empty counts exclude errors and interrupted scans.</p>
       {!numeric && status.data && <p className="muted">
         Latest eligible upload day: {yesterday}. Next day becomes eligible {new Date(status.data.nextDayCutoff * 1000).toLocaleString()} (local time; 12:00 UTC safety cutoff). The server’s timezone is not confirmed.
       </p>}
@@ -234,7 +235,7 @@ export function BooruScanWindows({ booru, onBrowse }: { booru: string; onBrowse:
           const manual = group.length - scanned;
           const coverage = scanned && manual ? `${scanned} scanned, ${manual} manually reviewed`
             : scanned ? "Scanned" : "Manually reviewed";
-          return <tr key={first.key}><td colSpan={4}>
+          return <tr key={first.key}><td colSpan={5}>
             <details>
               <summary>{title(first.key, group.at(-1)!.key)} · {coverage} · {group.length} windows</summary>
               <table className="table small">{headers}<tbody>{group.map(row)}</tbody></table>

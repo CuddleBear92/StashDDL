@@ -819,8 +819,18 @@ CREATE TABLE IF NOT EXISTS booru_gap_audit_queue (
     low_id INTEGER NOT NULL,
     high_id INTEGER NOT NULL,
     cursor TEXT NOT NULL,
+    matched INTEGER,
     UNIQUE (booru, low_id, high_id)
 );
+CREATE TABLE IF NOT EXISTS booru_gap_audit_history (
+    booru TEXT NOT NULL,
+    low_id INTEGER NOT NULL,
+    high_id INTEGER NOT NULL,
+    checks INTEGER NOT NULL DEFAULT 0,
+    empty_checks INTEGER NOT NULL DEFAULT 0,
+    last_checked INTEGER NOT NULL,
+    PRIMARY KEY(booru, low_id, high_id)
+) WITHOUT ROWID;
 -- Coverage for explicitly selected numeric or date windows on opaque-ID boards.
 CREATE TABLE IF NOT EXISTS booru_scan_windows (
     booru TEXT NOT NULL,
@@ -832,6 +842,8 @@ CREATE TABLE IF NOT EXISTS booru_scan_windows (
     floor INTEGER,
     cursor TEXT,
     problem TEXT,
+    checks INTEGER NOT NULL DEFAULT 0,
+    empty_checks INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(booru, window)
 ) WITHOUT ROWID;
 
