@@ -46,7 +46,7 @@ mod contribution_queue;
 #[path = "booru_share/dirty.rs"]
 mod dirty;
 pub(crate) use dirty::install as install_contribution_tracking;
-pub(crate) use contribution_queue::{ContributionQueueStatus, configure_contribution_queue, contribution_queue_status, retry_contribution_site, set_contribution_queue_paused, stop_contribution_queue};
+pub(crate) use contribution_queue::{clear_local_booru_cache, ContributionQueueStatus, configure_contribution_queue, contribution_queue_status, retry_contribution_site, set_contribution_queue_paused, stop_contribution_queue};
 
 // A prepared ticket is valid only while this app process is running. The
 // JSON and archive names are frozen before the UI can approve the transfer.
@@ -926,6 +926,8 @@ struct ExportReceipt {
     hashes: HashSet<String>,
     #[serde(default)]
     booru: Option<String>,
+    #[serde(default)]
+    cleared_sites: HashSet<String>,
 }
 
 impl ExportReceipt {
@@ -940,6 +942,7 @@ impl ExportReceipt {
                 .map(|f| f.sha256.clone())
                 .collect(),
             booru: booru.map(str::to_owned),
+            cleared_sites: HashSet::new(),
         }
     }
 
@@ -956,7 +959,35 @@ impl ExportReceipt {
 
     fn matches(&self, f: &PackFile) -> bool {
         self.hashes.contains(&f.sha256)
+            && !self.cleared_sites.iter().any(|site| f.file.starts_with(&format!("v2-{site}-")))
     }
+}
+
+/// All effects are local and scoped to one exact board. Shared dictionaries,
+/// library files, downloads, user blocks and other sites' rows are untouched.
+fn clear_site_rows(tx: &r2d2_sqlite::rusqlite::Connection, site: &str) -> Result<usize> {
+    for table in ["booru_checks", "booru_hash_checks", "booru_creator_posts",
+        "booru_fill", "booru_catchup", "booru_gap_audit", "booru_gap_audit_queue",
+        "booru_gap_audit_history", "booru_scan_windows", "booru_scan_manual_reviews", "booru_scan_posts"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE booru=?1"), [site])?;
+    }
+    // Preserve manually configured creator searches, but invalidate cached lists.
+    tx.execute("UPDATE booru_creators SET indexed_at=NULL WHERE booru=?1", [site])?;
+    tx.execute("DELETE FROM settings WHERE key=?1 OR key GLOB ?2",
+        params![format!("{FOLLOW_PREFIX}{site}"), format!("booru_pack:v2-{site}-*.7z")])?;
+    if let Some(mut receipt) = ExportReceipt::load(tx)? {
+        receipt.cleared_sites.insert(site.to_owned());
+        tx.execute("UPDATE settings SET value=?1 WHERE key=?2",
+            params![serde_json::to_string(&receipt)?, EXPORT_RECEIPT])?;
+    }
+    // A matching publication must not promote a pre-deletion snapshot.
+    tx.execute("DELETE FROM booru_contribution_tracking WHERE site=?1", [site])?;
+    tx.execute("DELETE FROM booru_contribution_generations WHERE site=?1", [site])?;
+    let removed = tx.execute("DELETE FROM booru_posts WHERE booru=?1", [site])?;
+    // Live counts use the existing row-delete triggers. Discard only the
+    // potentially stale fallback snapshot; never manufacture new totals.
+    tx.execute("DELETE FROM settings WHERE key='booru_cache_stats_v1'", [])?;
+    Ok(removed)
 }
 
 fn archive_is_present(
@@ -1648,14 +1679,12 @@ impl Core {
             let Some(pack) = m.packs.iter().find(|p| p.booru.as_ref() == Some(&site)) else {
                 continue;
             };
-            let pending = self.pending_pack_files(pack)?;
-            if pending.is_empty() {
-                self.apply_pack_cursors(m, Some(&site)).await?;
-                continue;
-            }
             let Some(job) = ImportJob::try_start(Some(site.clone())) else {
                 break;
             };
+            if self.db.get_setting(&format!("{FOLLOW_PREFIX}{site}"))?.as_deref() != Some("1") {
+                continue;
+            }
             if let Err(e) = self
                 .import_published_pack(&published, Some(&site), pack, &job, true)
                 .await
@@ -1975,6 +2004,53 @@ mod tests {
         base.packs.iter_mut().for_each(|p| p.files[0].content = Some("f".repeat(64)));
         repacked.packs.iter_mut().for_each(|p| p.files[0].content = Some("f".repeat(64)));
         assert!(proposal_for(&base, &repacked, "danbooru", String::new()).unwrap().is_none());
+    }
+
+    #[test]
+    fn clearing_one_site_preserves_shared_hashes_library_and_other_receipts() {
+        let root = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&root.path().join("cache.db")).unwrap();
+        let mut c = db.conn().unwrap();
+        let md5 = "a".repeat(32);
+        let hash = "b".repeat(64);
+        for (site, id) in [("danbooru", "1"), ("e621", "2"), ("borg-allgirl", "3")] {
+            c.execute("INSERT INTO booru_posts(booru,post_id,md5,url,fetched_at,sha256) VALUES (?1,?2,?3,'fixture',1,?4)", params![site,id,md5,hash]).unwrap();
+            c.execute("INSERT INTO booru_checks(md5,booru,checked_at,post_id) VALUES (?1,?2,1,?3)", params![md5,site,id]).unwrap();
+            c.execute("INSERT INTO booru_fill(booru,search,updated_at) VALUES (?1,'',1)", [site]).unwrap();
+        }
+        c.execute("INSERT INTO library_files(site,service,creator_id,post_id,url,dest,name,sha256,md5,completed_at) VALUES ('booru','fixture','1','1','url','keep','keep',?1,?2,1)", params![hash,md5]).unwrap();
+        c.execute("INSERT INTO booru_blocked(booru,post_id,blocked_at,md5) VALUES ('danbooru','1',1,?1)", [&md5]).unwrap();
+        let mut published = proposal_manifest(&['a']).packs.remove(1);
+        let file = published.files[0].clone();
+        let mut other = file.clone();
+        other.file = format!("v2-e621-{}.7z", file.sha256);
+        record_archive_presence(&c, &archive_key(&file.file), &file.sha256).unwrap();
+        record_archive_presence(&c, &archive_key(&other.file), &other.sha256).unwrap();
+        let mut receipt = ExportReceipt::from_manifest(&proposal_manifest(&['a']), None);
+        receipt.hashes.insert(other.sha256.clone());
+        c.execute("INSERT INTO settings(key,value) VALUES (?1,?2)", params![EXPORT_RECEIPT,serde_json::to_string(&receipt).unwrap()]).unwrap();
+        c.execute("INSERT INTO settings(key,value) VALUES ('booru_pack_follow:danbooru','1'),('booru_pack_follow:e621','1')", []).unwrap();
+
+        {
+            let tx = c.write_transaction().unwrap();
+            assert_eq!(clear_site_rows(&tx, "danbooru").unwrap(), 1);
+            tx.commit().unwrap();
+        }
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM booru_posts WHERE md5=?1", [&md5], |r| r.get::<_,i64>(0)).unwrap(), 2);
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM library_files WHERE sha256=?1", [&hash], |r| r.get::<_,i64>(0)).unwrap(), 1);
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM booru_blocked", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM booru_checks", [], |r| r.get::<_,i64>(0)).unwrap(), 2);
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM booru_fill", [], |r| r.get::<_,i64>(0)).unwrap(), 2);
+        assert_eq!(followed(&c).unwrap(), ["e621"]);
+        assert_eq!(pending_pack_files_in(&c, &published).unwrap().len(), 1);
+        published.files = vec![other];
+        assert!(pending_pack_files_in(&c, &published).unwrap().is_empty());
+        {
+            let tx = c.write_transaction().unwrap();
+            assert_eq!(clear_site_rows(&tx, "borg-allgirl").unwrap(), 1);
+            tx.commit().unwrap();
+        }
+        assert_eq!(c.query_row("SELECT booru FROM booru_posts", [], |r| r.get::<_,String>(0)).unwrap(), "e621");
     }
 
     #[test]

@@ -511,6 +511,7 @@ pub fn run() {
             commands::booru_share_status,
             commands::booru_share_progress,
             commands::set_booru_pack_followed,
+            commands::clear_local_booru_cache,
             commands::download_booru_pack,
             commands::approve_gif_suggestion,
             commands::dismiss_gif_suggestion,

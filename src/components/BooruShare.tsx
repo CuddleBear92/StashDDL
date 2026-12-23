@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -358,8 +359,43 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
     }),
     onError: (e) => notify(String(e), "err"),
   });
-  const busy = progress != null || dl.isPending || offline.isPending;
-  const showing = progress && progress.phase !== "local" ? progress.booru : dl.isPending ? dl.variables : undefined;
+  const [cacheMenu, setCacheMenu] = useState<{ key: string; name: string; x: number; y: number } | null>(null);
+  const [clearTarget, setClearTarget] = useState<{ key: string; name: string } | null>(null);
+  const clearDialog = useRef<HTMLDialogElement>(null);
+  const menuBox = useRef<HTMLDivElement>(null);
+  const confirmTitle = useId();
+  useEffect(() => {
+    if (!cacheMenu) return;
+    const close = (e: Event) => { if (!menuBox.current?.contains(e.target as Node)) setCacheMenu(null); };
+    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") setCacheMenu(null); };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("contextmenu", close, true);
+    window.addEventListener("keydown", escape);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("contextmenu", close, true);
+      window.removeEventListener("keydown", escape);
+      window.removeEventListener("resize", close);
+    };
+  }, [cacheMenu]);
+  useEffect(() => {
+    if (clearTarget && !clearDialog.current?.open) clearDialog.current?.showModal();
+  }, [clearTarget]);
+  const clearSite = useMutation({
+    mutationFn: api.clearLocalBooruCache,
+    onSuccess: async (n) => {
+      clearDialog.current?.close();
+      setClearTarget(null);
+      setSelectedContributions(null);
+      notify(`Removed ${n.toLocaleString()} local cached posts. Downloaded files were not touched.`);
+      await Promise.all([refresh(qc), qc.invalidateQueries({ queryKey: statsKey }), queue.refetch(),
+        qc.invalidateQueries({ queryKey: ["booruCachedGapRanges"] }), qc.invalidateQueries({ queryKey: ["booruScanStatus"] }), qc.invalidateQueries({ queryKey: ["booruScanPosts"] })]);
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
+  const busy = progress != null || dl.isPending || offline.isPending || clearSite.isPending;
+  const showing = progress && (progress.phase === "downloading" || progress.phase === "importing") ? progress.booru : dl.isPending ? dl.variables : undefined;
   const exporting = useIsMutating({ mutationKey: exportKey }) > 0;
   const snapshot = useStatusSnapshot(exporting || sharing || recount.isPending).data;
   const countJob = recount.isPending ? snapshot?.jobs.find((j) => j.kind === "booru-cache-stats") : undefined;
@@ -435,6 +471,28 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
   const estimatedDbBytes = all ? estimatePendingDatabaseBytes(all, installed) : 0;
   return (
     <>
+      {cacheMenu && createPortal(<div ref={menuBox} className="context-menu" style={{left: cacheMenu.x, top: cacheMenu.y}}
+        onContextMenu={(e) => e.preventDefault()}>
+        <button type="button" className="danger" disabled={busy || sharing || exporting || recount.isPending}
+          onClick={() => { clearSite.reset(); setClearTarget(cacheMenu); setCacheMenu(null); }}>Clear local cache…</button>
+      </div>, document.body)}
+      <dialog ref={clearDialog} className="optimization-confirm" aria-labelledby={confirmTitle}
+        onCancel={(e) => { if (clearSite.isPending) e.preventDefault(); }}
+        onClose={() => setClearTarget(null)}>
+        {clearTarget && <>
+          <span className="optimization-confirm-kicker">Local cache maintenance</span>
+          <h2 id={confirmTitle}>Clear {clearTarget.name} cache?</h2>
+          <p>Remove this site's cached posts, tags, lookup results and scan history from this device. Other sites' cached posts and shared MD5s, downloaded files, and the published cache are not deleted.</p>
+          <ul><li>Stop following this site's published cache and remove it from automatic contributions.</li>
+            <li>Background Cache Fill must be off for this site. Browsing it or looking up files on it again can rebuild its local cache.</li></ul>
+          <p className="muted small">This cannot be undone locally. Database space becomes reusable; the database file may not immediately shrink.</p>
+          {clearSite.isError && <p className="err" role="alert">{String(clearSite.error)}</p>}
+          <footer className="row gap" style={{justifyContent:"flex-end"}}>
+            <button type="button" className="btn" autoFocus disabled={clearSite.isPending} onClick={() => clearDialog.current?.close()}>Cancel</button>
+            <button type="button" className="btn danger" disabled={clearSite.isPending} onClick={() => clearSite.mutate(clearTarget.key)}>{clearSite.isPending ? "Clearing…" : "Clear local cache"}</button>
+          </footer>
+        </>}
+      </dialog>
       <section className="card booru-share">
         <h2>Shared Booru cache</h2>
         <div className="booru-cache-stat-grid">
@@ -568,7 +626,7 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
         {(local || all || names.length > 0) && (
           <details open={perBooruOpen} onToggle={(e) => setPerBooruOpen(e.currentTarget.open)}>
             <summary>Per-site breakdown</summary>
-            <p className="small muted">Unique counts use advertised MD5s, not downloaded bytes. A local file shared across sites is counted once in your overall total.</p>
+            <p className="small muted">Unique counts use advertised MD5s, not downloaded bytes. A local file shared across sites is counted once in your overall total. Right-click a site to clear its local cache.</p>
             <div className="booru-cache-table-scroll">
               <table className="table small booru-share-table booru-cache-table">
                 <thead>
@@ -598,8 +656,15 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
                     const name = p?.label ?? label(key);
                     const hasPartial = !!p?.files.some((f) => installed.has(f.file));
                     return (
-                      <tr key={key}>
-                        <th scope="row">{name}</th>
+                      <tr key={key} onContextMenu={(e) => {
+                        if (!(ours?.posts || (s?.localSites ?? []).includes(key))) return;
+                        e.preventDefault();
+                        setCacheMenu({ key, name, x: Math.max(0, Math.min(e.clientX, window.innerWidth - 245)), y: Math.max(0, Math.min(e.clientY, window.innerHeight - 55)) });
+                      }}>
+                        <th scope="row">{name}{(ours?.posts || (s?.localSites ?? []).includes(key)) ? <button type="button" className="btn ghost small" aria-label={`Actions for ${name}`} onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setCacheMenu({ key, name, x: Math.max(0, Math.min(rect.left, window.innerWidth - 245)), y: Math.max(0, Math.min(rect.bottom, window.innerHeight - 55)) });
+                        }}>⋯</button> : null}</th>
                         <td className="figure">{number(local ? ours?.posts ?? 0 : undefined)}</td>
                         <td className="figure">
                           {number(local ? ours?.hashes.uniqueFiles ?? 0 : undefined)}

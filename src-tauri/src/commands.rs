@@ -2437,6 +2437,14 @@ pub async fn set_booru_pack_followed(core: S<'_>, booru: String, followed: bool)
         .map_err(|e| crate::error::Error::other(e.to_string()))?
 }
 
+#[tauri::command]
+pub async fn clear_local_booru_cache(core: S<'_>, booru: String) -> Result<usize> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::booru_share::clear_local_booru_cache(&core, &booru))
+        .await
+        .map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
 /// Download and import a published booru cache pack (a booru, or all).
 #[tauri::command]
 pub async fn download_booru_pack(core: S<'_>, booru: Option<String>) -> Result<usize> {

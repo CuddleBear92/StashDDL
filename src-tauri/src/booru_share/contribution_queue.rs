@@ -244,6 +244,49 @@ pub(crate) fn stop_contribution_queue(core: &Core) -> Result<()> {
     save(core, &state)
 }
 
+/// Delete a site's cache without allowing a queued import/export to race it.
+pub(crate) fn clear_local_booru_cache(core: &Core, site: &str) -> Result<usize> {
+    let board = Booru::parse(site).filter(|b| b.key() == site)
+        .ok_or_else(|| Error::other("Unknown Booru."))?;
+    if core.settings().boorus.cache_fill_account(board).is_some() {
+        return Err(Error::other("Turn off Background Cache Fill for this site first, then save Settings."));
+    }
+    let _work = core.update_gate.begin_work().ok_or_else(|| Error::other("An update is waiting."))?;
+    let _run = RUN.try_lock().map_err(|_| Error::other("Wait for the current contribution step to finish."))?;
+    let _retry = RETRIES.lock().unwrap();
+    let _import = ImportJob::try_start(Some(site.to_owned()))
+        .ok_or_else(|| Error::other("Wait for the current cache import to finish."))?;
+    _import.report("clearing", 0, 0, "");
+    let job = crate::activity::start("booru-cache-clear", "Clearing local Booru cache");
+    job.detail(site);
+    let _export = EXPORT.try_lock().map_err(|_| Error::other("Wait for the cache export to finish."))?;
+    let _fill = crate::booru_fill::pause_for_recount();
+    if core.settings().boorus.cache_fill_account(board).is_some() {
+        return Err(Error::other("Turn off Background Cache Fill for this site first, then save Settings."));
+    }
+    let mut state = load(core)?;
+    if state.pending.as_ref().is_some_and(|p| p.site == site) || state.awaiting.contains_key(site) {
+        return Err(Error::other("Wait until this site's submitted contribution is resolved."));
+    }
+    let mut retries = read_retries(core)?;
+    retries.retain(|key| key != site);
+    state.sites.retain(|key| key != site);
+    state.remaining.retain(|key| key != site);
+    state.results.remove(site);
+    state.growth_baselines.remove(site);
+    if state.sites.is_empty() { state.automatic = false; }
+    state.update_phase();
+    let mut conn = core.db.conn()?;
+    let tx = conn.write_transaction()?;
+    let removed = clear_site_rows(&tx, site)?;
+    for (key, value) in [(KEY, serde_json::to_string(&state)?), (RETRY_KEY, serde_json::to_string(&retries)?)] {
+        tx.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])?;
+    }
+    tx.commit()?;
+    WAKE.notify_one();
+    Ok(removed)
+}
+
 fn count_site(core: &Core, site: &str) -> Result<u64> {
     Ok(core.db.conn()?.query_row(
         "SELECT COUNT(*) FROM booru_posts WHERE booru = ?1 AND via_hydrus = 0",

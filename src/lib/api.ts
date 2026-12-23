@@ -228,7 +228,7 @@ export interface ContributionQueueStatus {
 
 export interface BooruShareProgress {
   booru: string | null;
-  phase: "downloading" | "importing" | "local";
+  phase: "downloading" | "importing" | "local" | "clearing";
   done: number;
   total: number;
   file: string;
@@ -2204,6 +2204,7 @@ export const api = {
   booruShareProgress: () => invoke<BooruShareProgress | null>("booru_share_progress"),
   setBooruPackFollowed: (booru: string, followed: boolean) =>
     invoke<void>("set_booru_pack_followed", { booru, followed }),
+  clearLocalBooruCache: (booru: string) => invoke<number>("clear_local_booru_cache", { booru }),
   downloadBooruPack: (booru: string | null) => invoke<number>("download_booru_pack", { booru }),
   exportBooruCache: (dir: string, booru: string | null = null) => invoke<BooruManifest>("export_booru_cache", { dir, booru }),
   contributionQueueStatus: () => invoke<ContributionQueueStatus>("contribution_queue_status"),
