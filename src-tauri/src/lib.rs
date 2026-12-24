@@ -553,6 +553,7 @@ pub fn run() {
             commands::open_extracted_folder,
             commands::list_extracted,
             commands::extracted_file_details,
+            commands::remove_extracted_member,
             commands::extracted_video_still,
             commands::download_sources,
             commands::download_holds,

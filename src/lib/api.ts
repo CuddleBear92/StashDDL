@@ -1900,6 +1900,7 @@ export const api = {
   openLocalFolder: (id: number) => invoke<void>("open_local_folder", { id }),
   openExtractedFolder: (id: number) => invoke<void>("open_extracted_folder", { id }),
   listExtracted: (id: number) => invoke<ExtractedListing>("list_extracted", { id }),
+  removeExtractedMember: (id: number, rel: string, blacklist: boolean) => invoke<void>("remove_extracted_member", { id, rel, blacklist }),
   extractedFileDetails: (id: number, rel: string) => invoke<ExtractedDetails>("extracted_file_details", { id, rel }),
   downloadSources: () => invoke<SourceInfo[]>("download_sources"),
   downloadHolds: () => invoke<HoldState>("download_holds"),

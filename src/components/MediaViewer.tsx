@@ -3,10 +3,11 @@ import type React from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FileBooruTags } from "./BooruTags";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, BLOCKED_FILE, BLOCKED_POST, externalHost, type MediaKind, type SiteId } from "../lib/api";
+import { ExtractedFileMenu, removeExtractedFile } from "./ExtractedFileMenu";
 import { FileBlockMenu, confirmNeverDownload, type FileBlockMenuState } from "./FileBlockMenu";
 import { SITE_LABELS } from "../lib/site";
 import { Thumb } from "./Thumb";
@@ -188,6 +189,11 @@ export function MediaViewer(props: Props) {
     return <Viewer items={members} index={memberIndex}
       onIndex={(i) => { setEntryImage(undefined); setMemberIndex(i); }}
       entryImage={entryImage}
+      onDeleted={() => {
+        setEntryImage(undefined);
+        if (members.length <= 1) leave();
+        else setMemberIndex(Math.min(memberIndex, members.length - 2));
+      }}
       onClose={leave} onArchiveExit={(step) => step === 1 ? advance() : leave()} />;
   }
   const archiveNote = entering
@@ -227,6 +233,8 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
   });
   const f = item && booruFile && fileName.data ? { ...item, kind: kindFromName(fileName.data) } : item;
   const [blockMenu, setBlockMenu] = useState<FileBlockMenuState | null>(null);
+  const [memberMenu, setMemberMenu] = useState<{ x: number; y: number } | null>(null);
+  const qc = useQueryClient();
   const open = !!f;
   // Card videos behind the viewer pause so the open file plays smoothly.
   useEffect(() => (open ? holdLoopVideos() : undefined), [open]);
@@ -564,10 +572,10 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
     ...(upcoming ?? []).slice(0, AHEAD - ahead.length),
     ...behind.map((i) => items[i]),
   ].filter((it) => preloadable(it) && it.src !== f?.src);
-  const removable = !!f && !f.hydrusOnly && !f.unreachable && f.archiveFolder == null && !f.extracted;
-  const canDelete = removable && f?.localId != null && !!onDeleted;
+  const removable = !!f && !f.hydrusOnly && !f.unreachable && f.archiveFolder == null;
+  const canDelete = removable && (f?.localId != null || !!f?.extracted) && !!onDeleted;
   const remoteSkip = f?.details?.file.skipReason;
-  const canBlock = removable && f?.localId == null && !!(
+  const canBlock = removable && !f?.extracted && f?.localId == null && !!(
     f?.neverDownload || (f?.details && onBlocked
       && remoteSkip !== BLOCKED_FILE && remoteSkip !== BLOCKED_POST && remoteSkip !== "deleted by you")
   );
@@ -576,7 +584,9 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
     if (!f || removing.current || (!canDelete && (!blacklist || !canBlock))) return;
     removing.current = true;
     try {
-      if (f.localId != null && onDeleted) {
+      if (f.extracted && onDeleted) {
+        if (await removeExtractedFile(qc, f.extracted, blacklist)) onDeleted(f, blacklist);
+      } else if (f.localId != null && onDeleted) {
         if (await removeSavedFile(f.localId, f.name, blacklist)) onDeleted(f, blacklist);
       } else if (await confirmNeverDownload(f.name)) {
         if (f.neverDownload) {
@@ -596,6 +606,7 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (memberMenu && e.key === "Escape") { e.preventDefault(); setMemberMenu(null); return; }
       if (e.defaultPrevented || e.isComposing || (e.key === "Escape" && tagMenuOpen)) return;
       const act = (fn: () => void) => {
         e.preventDefault();
@@ -619,13 +630,13 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
         const control = (e.key === "Enter" || e.key === " ") && e.composedPath().some((node) =>
           node instanceof Element && node.matches("button, a[href], [role=button], [role=menuitem], summary"),
         );
-        if (blockMenu || document.querySelector('dialog[open], [role="dialog"]')) return;
+        if (blockMenu || memberMenu || document.querySelector('dialog[open], [role="dialog"]')) return;
         if (control && !e.repeat) return;
         return act(() => { if (!e.repeat) onDownload(index); });
       }
       const deleteOnly = isKey(e, keys["viewer.deleteLocal"]);
       if ((deleteOnly && canDelete) || (isKey(e, keys["viewer.delete"]) && (canDelete || canBlock))) {
-        if (blockMenu || document.querySelector('dialog[open], [role="dialog"]')) return;
+        if (blockMenu || memberMenu || document.querySelector('dialog[open], [role="dialog"]')) return;
         return act(() => { if (!e.repeat) void remove(!deleteOnly); });
       }
       if (f?.kind === "image") {
@@ -651,6 +662,8 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
   return createPortal(
     <div className={`viewer${isFull ? " full" : ""}`} onClick={close}
       onPointerMove={trackDetailsPointer} onPointerLeave={() => setDetailsHover(false)}>
+      {memberMenu && f.extracted && <ExtractedFileMenu {...memberMenu} name={f.name} onClose={() => setMemberMenu(null)}
+        onRemove={(blacklist) => void remove(blacklist)} />}
       {blockMenu && f.details && (
         <FileBlockMenu
           at={blockMenu}
@@ -677,6 +690,11 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
         tabIndex={-1}
         onContextMenu={(e) => {
           // Block the file (and delete it, if downloaded) from here.
+          if (f.extracted && canDelete) {
+            e.preventDefault(); e.stopPropagation();
+            setMemberMenu({ x: e.clientX, y: e.clientY });
+            return;
+          }
           const d = f.details;
           if (!d || f.hydrusOnly || f.archiveFolder != null) return;
           e.preventDefault();
@@ -888,10 +906,10 @@ function Viewer({ items, index, onIndex, onClose, onTagSearch, onPrevPost, onNex
           : f.dest && <button onClick={() => revealItemInDir(f.dest!)}>Show in folder</button>}
         {(canDelete || canBlock) && (
           <button className="danger" title={canDelete ? "Delete from disk and blacklist" : "Blacklist without downloading"} onClick={() => void remove()}>
-            {canDelete ? (f.booru ? "Delete and blacklist" : "Delete") : "Never download"}
+            {canDelete ? (f.booru || f.extracted ? "Delete and blacklist" : "Delete") : "Never download"}
           </button>
         )}
-        {canDelete && f.booru && (
+        {canDelete && (f.booru || f.extracted) && (
           <button title="Remove the local copy without blacklisting it" onClick={() => void remove(false)}>
             Delete local copy only
           </button>

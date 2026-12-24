@@ -10,12 +10,13 @@ use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 
-/// Relative path -> (bytes written, SHA-256). Kept only after a successful attempt.
-pub type MemberHashes = HashMap<String, (u64, String)>;
+/// Relative path -> (bytes written, SHA-256, MD5). Kept only after a successful attempt.
+pub type MemberHashes = HashMap<String, (u64, String, String)>;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -357,7 +358,7 @@ fn zip_extract(
             std::fs::create_dir_all(parent)?;
         }
         let mut f = std::fs::File::create(&out)?;
-        match copy_with_sha256(&mut entry, &mut f, |n| {
+        match copy_with_hashes(&mut entry, &mut f, |n| {
             written = written.saturating_add(n as u64);
             progress(written, total);
         }) {
@@ -374,16 +375,16 @@ fn zip_extract(
     Ok(Attempt::Ok(files, Some(hashes)))
 }
 
-fn copy_with_sha256(reader: &mut impl Read, writer: &mut impl Write, progress: impl FnMut(usize)) -> io::Result<(u64, String)> {
+fn copy_with_hashes(reader: &mut impl Read, writer: &mut impl Write, progress: impl FnMut(usize)) -> io::Result<(u64, String, String)> {
     struct HashWriter<'a, W, F> {
         writer: &'a mut W,
-        sha: Sha256,
+        hashes: crate::download::Hashes,
         progress: F,
     }
     impl<W: Write, F: FnMut(usize)> Write for HashWriter<'_, W, F> {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             let n = self.writer.write(bytes)?;
-            self.sha.update(&bytes[..n]);
+            self.hashes.update(&bytes[..n]);
             (self.progress)(n);
             Ok(n)
         }
@@ -391,9 +392,10 @@ fn copy_with_sha256(reader: &mut impl Read, writer: &mut impl Write, progress: i
             self.writer.flush()
         }
     }
-    let mut writer = HashWriter { writer, sha: Sha256::new(), progress };
+    let mut writer = HashWriter { writer, hashes: crate::download::Hashes::default(), progress };
     let n = io::copy(reader, &mut writer)?;
-    Ok((n, hex::encode(writer.sha.finalize())))
+    let (sha, md5) = writer.hashes.finish();
+    Ok((n, sha, md5))
 }
 
 fn sevenz_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt> {
@@ -590,7 +592,7 @@ mod tests {
                 assert_eq!(password.as_deref(), Some("feeltheglamourinpink"));
                 assert_eq!(files, 2);
                 assert_eq!(hashes.len(), 2);
-                assert_eq!(hashes["set/render 01.png"], (6, hex::encode(Sha256::digest(b"pixels"))));
+                assert_eq!(hashes["set/render 01.png"], (6, hex::encode(Sha256::digest(b"pixels")), hex::encode(md5::Md5::digest(b"pixels"))));
                 let dest = PathBuf::from(dest);
                 assert_eq!(dest, d.join("TPATB_All_Dolled_Up"));
                 assert_eq!(
@@ -628,11 +630,11 @@ mod tests {
         }
         zip.start_file("empty.txt", opts).unwrap();
         zip.finish().unwrap();
-        let Outcome::Done { files, member_hashes: Some(hashes), .. } = extract(&archive, &[]).unwrap() else {
+        let Outcome::Done { dest, files, member_hashes: Some(hashes), .. } = extract(&archive, &[]).unwrap() else {
             panic!("ZIP did not produce hashes");
         };
         assert_eq!(files, 2);
-        assert_eq!(hashes["large.bin"], (24 * chunk.len() as u64, hex::encode(expected.finalize())));
+        assert_eq!(hashes["large.bin"], (24 * chunk.len() as u64, hex::encode(expected.finalize()), crate::download::hashes_of(&PathBuf::from(&dest).join("large.bin")).unwrap().1));
         assert_eq!(hashes["empty.txt"].0, 0);
     }
 

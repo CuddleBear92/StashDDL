@@ -729,6 +729,11 @@ pub async fn list_extracted(core: S<'_>, id: i64) -> Result<crate::archives::Ext
 }
 
 #[tauri::command]
+pub async fn remove_extracted_member(core: S<'_>, id: i64, rel: String, blacklist: bool) -> Result<()> {
+    blocking(core, move |core| crate::archives::remove_member(core, id, &rel, blacklist)).await
+}
+
+#[tauri::command]
 pub async fn extracted_file_details(core: S<'_>, id: i64, rel: String) -> Result<crate::archives::ExtractedDetails> {
     blocking(core, move |core| crate::archives::extracted_details(core, id, &rel)).await
 }

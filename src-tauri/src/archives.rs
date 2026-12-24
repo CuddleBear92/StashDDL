@@ -13,7 +13,11 @@ use r2d2_sqlite::rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
 use crate::core::Core;
-use crate::error::Result;
+use crate::error::{Error, Result};
+
+// Serialise index replacement and individual member removal. No lock is held
+// while the archive is unpacking.
+static MEMBER_INDEX: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 /// The archive (by library id), the post it is in, and the post's title.
 #[derive(Debug, Clone, Serialize)]
@@ -94,17 +98,18 @@ pub fn extracted_details(core: &Core, archive_id: i64, rel: &str) -> Result<Extr
     let media = crate::fileinfo::media_info(&resolved).unwrap_or_default();
     let path = path.to_string_lossy().into_owned();
     let conn = core.db.conn()?;
-    let sha256: Option<String> = conn.query_row(
-        "SELECT sha256 FROM archive_files WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3 AND mtime_ns = ?4",
-        params![archive_id, rel, size as i64, member_mtime(&meta)], |r| r.get(0),
+    let hashes: Option<(String, Option<String>)> = conn.query_row(
+        "SELECT sha256, md5 FROM archive_files WHERE archive_id = ?1 AND rel_path = ?2 AND size = ?3 AND mtime_ns = ?4",
+        params![archive_id, rel, size as i64, member_mtime(&meta)], |r| Ok((r.get(0)?, r.get(1)?)),
     ).optional()?;
+    let (sha256, member_md5) = hashes.map_or((None, None), |(sha, md5)| (Some(sha), md5));
     let (md5, matching_files) = if let Some(sha) = sha256.as_deref() {
         let (md5, count): (Option<String>, i64) = conn.query_row(
             "SELECT CASE WHEN COUNT(DISTINCT lower(md5)) = 1 THEN MIN(lower(md5)) END, COUNT(DISTINCT dest) FROM library_files
              WHERE sha256 IN (?1, upper(?1)) AND missing_at IS NULL AND extracted_to IS NULL AND dest NOT IN (?2, ?3)",
             params![sha, path, resolved.to_string_lossy()], |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        (md5, Some(count))
+        (member_md5.or(md5), Some(count))
     } else {
         (None, None)
     };
@@ -138,18 +143,98 @@ pub fn list_extracted(core: &Core, archive_id: i64) -> Result<ExtractedListing> 
 fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
-        if p.is_dir() {
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
             walk(&p, base, out);
-        } else if let Ok(rel) = p.strip_prefix(base) {
-            out.push((rel.to_string_lossy().replace('\\', "/"), p));
+        } else if kind.is_file() {
+            if let Ok(rel) = p.strip_prefix(base) {
+                out.push((rel.to_string_lossy().replace('\\', "/"), p));
+            }
         }
     }
+}
+
+/// Mutation targets must be real members, not an absolute path, traversal or
+/// a symbolic link to another file (even within the archive).
+fn member_for_removal(folder: &Path, rel: &str) -> Result<PathBuf> {
+    let relative = Path::new(rel);
+    if relative.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err(Error::NotFound);
+    }
+    let (path, resolved) = crate::media::checked_member_paths(folder, rel).ok_or(Error::NotFound)?;
+    let mut cursor = folder.to_path_buf();
+    for component in relative.components() {
+        cursor.push(component);
+        if std::fs::symlink_metadata(&cursor)?.file_type().is_symlink() {
+            return Err(Error::NotFound);
+        }
+    }
+    if resolved != folder.canonicalize()?.join(relative) || !std::fs::symlink_metadata(&path)?.is_file() {
+        return Err(Error::NotFound);
+    }
+    Ok(resolved)
+}
+
+pub fn remove_member(core: &Core, id: i64, rel: &str, blacklist: bool) -> Result<()> {
+    let _index = MEMBER_INDEX.lock();
+    if crate::activity::archive_busy(id) {
+        return Err(Error::other("Wait for the archive extraction to finish"));
+    }
+    let folder = crate::media::extracted_folder_of(core, id).ok_or(Error::NotFound)?;
+    let path = member_for_removal(&folder, rel)?;
+    let meta = std::fs::metadata(&path)?;
+    let mut conn = core.db.conn()?;
+    let hashes = if blacklist {
+        let cached: Option<(String, String)> = conn.query_row(
+            "SELECT sha256, md5 FROM archive_files WHERE archive_id=?1 AND rel_path=?2
+             AND size=?3 AND mtime_ns=?4 AND md5 IS NOT NULL",
+            params![id, rel, meta.len() as i64, member_mtime(&meta)], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        Some(match cached {
+            Some(h) => h,
+            None => crate::download::hashes_of(&path)?,
+        })
+    } else { None };
+    // Reject a member that changed during hashing, and never delete the archive
+    // or use its download URL as the member's blacklist identity.
+    let current = std::fs::metadata(&path)?;
+    if current.len() != meta.len() || current.modified()? != meta.modified()? {
+        return Err(Error::other("The extracted file changed; reopen it and try again"));
+    }
+    let tx = conn.write_transaction()?;
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM library_files WHERE id=?1 AND extracted_to=?2)",
+        params![id, folder.to_string_lossy()], |r| r.get::<_, bool>(0))? {
+        return Err(Error::other("The archive folder changed; reopen it and try again"));
+    }
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM library_files WHERE dest=?1 COLLATE NOCASE AND id<>?2)",
+        params![folder.join(rel).to_string_lossy(), id], |r| r.get::<_, bool>(0))? {
+        return Err(Error::other("This member is also a saved library file; remove that copy from the library instead"));
+    }
+    if let Some((sha, md5)) = hashes {
+        tx.execute(
+            "INSERT INTO blocked_files(sha256, name, site, service, creator_id, post_id, source, added_at, md5)
+             SELECT ?2, ?3, site, service, creator_id, post_id, 'you', ?4, ?5 FROM library_files WHERE id=?1
+             ON CONFLICT(sha256) DO UPDATE SET source='you', md5=excluded.md5",
+            params![id, sha, rel, crate::db::now(), md5],
+        )?;
+        tx.execute("DELETE FROM downloads WHERE status IN ('queued','failed','paused')
+                    AND (sha256=?1 COLLATE NOCASE OR md5=?2 COLLATE NOCASE)", params![sha, md5])?;
+    }
+    std::fs::remove_file(member_for_removal(&folder, rel)?)?;
+    tx.execute("DELETE FROM archive_files WHERE rel_path=?2 AND (archive_id=?1
+                 OR archive_id IN (SELECT id FROM library_files WHERE extracted_to=?3))",
+        params![id, rel, folder.to_string_lossy()])?;
+    tx.commit()?;
+    drop(conn);
+    use tauri::Emitter;
+    let _ = core.app.emit("downloads-changed", ());
+    Ok(())
 }
 
 /// Hash every file in `folder` (the extracted archive `archive_id`) and
 /// record them, then hash the creator's files that could match. Blocking.
 pub fn index(core: &Core, archive_id: i64, folder: &Path) -> Result<usize> {
-    index_members(core, archive_id, folder, None)
+    index_members(core, archive_id, folder, None, false).map(|(kept, _)| kept)
 }
 
 fn index_members(
@@ -157,37 +242,73 @@ fn index_members(
     archive_id: i64,
     folder: &Path,
     member_hashes: Option<crate::extract::MemberHashes>,
-) -> Result<usize> {
+    fresh: bool,
+) -> Result<(usize, usize)> {
+    let _index = MEMBER_INDEX.lock();
     let mut files = Vec::new();
     walk(folder, folder, &mut files);
-    // Compare paths, not bytes. If the filesystem normalized or aliased a
-    // name, fall back to hashing the final files instead of guessing.
-    let rows = matched_member_rows(&files, member_hashes).unwrap_or_else(|| {
-        files.into_iter().filter_map(|(rel, path)| {
-            let meta = std::fs::metadata(&path).ok()?;
-            if meta.len() == 0 { return None; }
-            Some((rel, meta.len() as i64, crate::download::sha256_of(&path).ok()?, member_mtime(&meta)))
-        }).collect()
-    });
+    // Reuse hashes calculated while ZIP members were written. Other formats
+    // need the existing indexing read; calculate both hashes in that pass.
+    let mut rows = if let Some(rows) = matched_member_rows(&files, member_hashes) {
+        rows
+    } else {
+        let mut rows = Vec::with_capacity(files.len());
+        for (rel, path) in files {
+            let row = (|| -> Result<_> {
+                let meta = std::fs::metadata(&path)?;
+                let (sha, md5) = crate::download::hashes_of(&path)?;
+                Ok((rel, meta.len() as i64, sha, md5, member_mtime(&meta)))
+            })();
+            match row {
+                Ok(row) => rows.push(row),
+                Err(e) if fresh => return Err(e),
+                Err(_) => {}
+            }
+        }
+        rows
+    };
     let mut conn = core.db.conn()?;
+    let mut blocked = 0;
+    if fresh {
+        let (site, service, creator): (String, String, String) = conn.query_row(
+            "SELECT site, service, creator_id FROM library_files WHERE id=?1",
+            [archive_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        // Only prune a newly extracted, app-owned folder. Merely opening an
+        // old archive to build its index must never delete existing files.
+        let mut kept = Vec::with_capacity(rows.len());
+        for row in rows {
+            let (rel, size, sha, md5, mtime) = &row;
+            if core.blocked_download_on(&conn, Some(sha), Some(md5), rel, (&site, &service, &creator)).is_some() {
+                let path = member_for_removal(folder, rel)?;
+                let meta = std::fs::metadata(&path)?;
+                if meta.len() as i64 != *size || member_mtime(&meta) != *mtime {
+                    return Err(Error::other("An extracted member changed during indexing; kept the archive"));
+                }
+                std::fs::remove_file(path)?;
+                blocked += 1;
+            } else {
+                kept.push(row);
+            }
+        }
+        rows = kept;
+    }
     let tx = conn.transaction()?;
-    tx.execute(
-        "DELETE FROM archive_files WHERE archive_id = ?1",
-        [archive_id],
-    )?;
+    tx.execute("DELETE FROM archive_files WHERE archive_id = ?1", [archive_id])?;
     {
         let mut st = tx.prepare(
-            "INSERT OR REPLACE INTO archive_files (archive_id, rel_path, size, sha256, mtime_ns)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO archive_files (archive_id, rel_path, size, sha256, md5, mtime_ns)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )?;
-        for (rel, size, sha, mtime) in &rows {
-            st.execute(params![archive_id, rel, size, sha, mtime])?;
+        for (rel, size, sha, md5, mtime) in &rows {
+            if *size > 0 { st.execute(params![archive_id, rel, size, sha, md5, mtime])?; }
         }
     }
+    let indexed = rows.iter().filter(|r| r.1 > 0).count();
     tx.commit()?;
     drop(conn);
     hash_candidates(core, archive_id, None)?;
-    Ok(rows.len())
+    Ok((indexed, blocked))
 }
 
 pub(crate) fn member_mtime(meta: &std::fs::Metadata) -> Option<i64> {
@@ -197,15 +318,15 @@ pub(crate) fn member_mtime(meta: &std::fs::Metadata) -> Option<i64> {
 fn matched_member_rows(
     files: &[(String, std::path::PathBuf)],
     member_hashes: Option<crate::extract::MemberHashes>,
-) -> Option<Vec<(String, i64, String, Option<i64>)>> {
+) -> Option<Vec<(String, i64, String, String, Option<i64>)>> {
     let mut hashes = member_hashes?;
     if files.len() != hashes.len() { return None; }
     let mut rows = Vec::with_capacity(files.len());
     for (rel, path) in files {
-        let (size, sha) = hashes.remove(rel)?;
+        let (size, sha, md5) = hashes.remove(rel)?;
         let meta = std::fs::metadata(path).ok()?;
         if size != meta.len() { return None; }
-        if size > 0 { rows.push((rel.clone(), size as i64, sha, member_mtime(&meta))); }
+        rows.push((rel.clone(), size as i64, sha, md5, member_mtime(&meta)));
     }
     Some(rows)
 }
@@ -427,15 +548,17 @@ fn extract_and_index(
         job.archive_bytes(done, total, speed as u64);
     })?;
     // Match loose copies using the hashes the ZIP writer already computed.
-    if let crate::extract::Outcome::Done { dest, member_hashes, .. } = &mut outcome {
+    if let crate::extract::Outcome::Done { dest, member_hashes, files, .. } = &mut outcome {
         job.archive_phase(name, "Indexing");
-        match index_members(core, id, Path::new(dest), member_hashes.take()) {
-            Ok(0) if require_index => {
+        match index_members(core, id, Path::new(dest), member_hashes.take(), true) {
+            Ok((0, 0)) if require_index => {
                 return Err(crate::error::Error::other("No extracted files were indexed; kept the archive"));
             }
-            Ok(_) => {}
-            Err(e) if require_index => return Err(e),
-            Err(e) => log::warn!("indexing extracted archive {id}: {e}"),
+            Ok((_, blocked)) => {
+                *files = files.saturating_sub(blocked);
+                if blocked > 0 { log::info!("Skipped {blocked} blacklisted members in archive {id}"); }
+            }
+            Err(e) => return Err(e),
         }
     }
     Ok(outcome)
@@ -799,6 +922,64 @@ mod tests {
     use crate::db::Db;
     use crate::http::Http;
     use crate::settings::Settings;
+
+    #[test]
+    fn selected_members_can_be_removed_and_future_extractions_respect_hash_blocks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&root.join("t.db")).unwrap();
+        let core = Core::new(app.handle().clone(), db.clone(),
+            Arc::new(Http::new(db.clone()).unwrap()), Settings::default(),
+            crate::storage::Dirs::for_test(root));
+        let zip = root.join("pack.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        use std::io::Write;
+        for (name, bytes) in [("sub/a.txt", b"blocked".as_slice()), ("b.txt", b"keep".as_slice()), ("c.txt", b"booru-blocked".as_slice())] {
+            writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        let conn = db.conn().unwrap();
+        conn.execute("INSERT INTO library_files (id, site, service, creator_id, post_id, url, dest, name, completed_at)
+             VALUES (1,'pawchive','patreon','c','p','https://example.invalid/archive',?1,'pack.zip',0)", [zip.to_string_lossy()]).unwrap();
+        drop(conn);
+        let crate::extract::Outcome::Done { dest, member_hashes, .. } = crate::extract::extract(&zip, &[]).unwrap() else { panic!() };
+        let folder = std::path::Path::new(&dest);
+        assert_eq!(super::index_members(&core, 1, folder, member_hashes, true).unwrap(), (3, 0));
+        core.after_extract(1, &dest, false).unwrap();
+        let (sha, md5) = crate::download::hashes_of(&folder.join("sub/a.txt")).unwrap();
+        let (_, other_md5) = crate::download::hashes_of(&folder.join("c.txt")).unwrap();
+        let loose = root.join("loose-copy.txt");
+        std::fs::copy(folder.join("sub/a.txt"), &loose).unwrap();
+        assert!(super::remove_member(&core, 1, "../loose-copy.txt", true).is_err());
+        #[cfg(unix)] {
+            std::os::unix::fs::symlink(&loose, folder.join("link.txt")).unwrap();
+            assert!(super::remove_member(&core, 1, "link.txt", true).is_err());
+        }
+        super::remove_member(&core, 1, "sub/a.txt", true).unwrap();
+        assert!(!folder.join("sub/a.txt").exists());
+        assert!(zip.exists() && loose.exists() && folder.join("b.txt").exists());
+        super::remove_member(&core, 1, "b.txt", false).unwrap();
+        let conn = db.conn().unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM archive_files WHERE archive_id=1", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT md5 FROM blocked_files WHERE sha256=?1 AND url IS NULL AND source='you'", [&sha], |r| r.get::<_,String>(0)).unwrap(), md5);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM blocked_files", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+        conn.execute("INSERT INTO booru_blocked(booru,post_id,blocked_at,md5) VALUES ('danbooru','1',0,?1)", [&other_md5]).unwrap();
+        drop(conn);
+        let crate::extract::Outcome::Done { dest: next, member_hashes, .. } = crate::extract::extract(&zip, &[]).unwrap() else { panic!() };
+        let next = std::path::Path::new(&next);
+        assert_eq!(super::index_members(&core, 1, next, member_hashes, true).unwrap(), (1, 2));
+        assert!(!next.join("sub/a.txt").exists() && !next.join("c.txt").exists());
+        assert!(next.join("b.txt").exists() && folder.join("c.txt").exists());
+        // Unblocking allows the exact member to be extracted again.
+        core.unblock_file(&sha).unwrap();
+        let crate::extract::Outcome::Done { dest: third, member_hashes, .. } = crate::extract::extract(&zip, &[]).unwrap() else { panic!() };
+        let third = std::path::Path::new(&third);
+        assert_eq!(super::index_members(&core, 1, third, member_hashes, true).unwrap(), (2, 1));
+        assert!(third.join("sub/a.txt").exists());
+        assert!(zip.exists() && loose.exists());
+    }
 
     #[test]
     fn loose_files_link_to_the_archive_that_bundles_them() {

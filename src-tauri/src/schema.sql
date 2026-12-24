@@ -226,6 +226,7 @@ CREATE TABLE IF NOT EXISTS archive_files (
     size       INTEGER NOT NULL,
     sha256     TEXT NOT NULL,
     mtime_ns   INTEGER,
+    md5        TEXT,
     PRIMARY KEY (archive_id, rel_path)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS archive_files_sha ON archive_files (sha256);

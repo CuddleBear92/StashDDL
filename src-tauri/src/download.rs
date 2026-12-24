@@ -1169,19 +1169,19 @@ pub(crate) fn part_path(dest: &Path) -> PathBuf {
 
 /// A file's SHA-256 and MD5, worked out as it downloads.
 #[derive(Clone, Default)]
-struct Hashes {
+pub(crate) struct Hashes {
     sha: Sha256,
     md5: md5::Md5,
 }
 
 impl Hashes {
-    fn update(&mut self, b: &[u8]) {
+    pub(crate) fn update(&mut self, b: &[u8]) {
         self.sha.update(b);
         self.md5.update(b);
     }
 
     /// (SHA-256, MD5) as lower-case hex.
-    fn finish(self) -> (String, String) {
+    pub(crate) fn finish(self) -> (String, String) {
         (
             hex::encode(self.sha.finalize()),
             hex::encode(self.md5.finalize()),

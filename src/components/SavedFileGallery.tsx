@@ -10,6 +10,7 @@ import { appPostPath, useLinkState } from "../lib/nav";
 import { useSites } from "../lib/site";
 import { InfiniteSentinel } from "./InfiniteSentinel";
 import { refreshLibrary } from "./CreatorMenu";
+import { ExtractedFileMenu, removeExtractedFile } from "./ExtractedFileMenu";
 import { MediaViewer, type ViewerItem } from "./MediaViewer";
 import { FileIcon } from "./FileIcon";
 import { Thumb } from "./Thumb";
@@ -155,6 +156,7 @@ export function SavedFileGrid({ files, columns, gallery }: { files: SavedGallery
   const qc = useQueryClient();
   const linkState = useLinkState();
   const [postMenu, setPostMenu] = useState<{ x: number; y: number; sources: SavedGallerySource[] }>();
+  const [memberMenu, setMemberMenu] = useState<{ x: number; y: number; file: SavedGalleryFile }>();
   const [selected, setSelected] = useState<string>();
   const [snapshot, setSnapshot] = useState<SavedGalleryFile[]>();
   const items = (snapshot ?? files).filter(viewable);
@@ -172,6 +174,7 @@ export function SavedFileGrid({ files, columns, gallery }: { files: SavedGallery
   };
   const open = (f: SavedGalleryFile) => {
     setPostMenu(undefined);
+    setMemberMenu(undefined);
     if (viewable(f)) {
       if (columns) setSnapshot(files);
       setSelected(fileKey(f));
@@ -188,6 +191,13 @@ export function SavedFileGrid({ files, columns, gallery }: { files: SavedGallery
           <article className="saved-file-card" key={fileKey(f)}>
             <button className="saved-file-tile" type="button" title={f.name} onClick={() => open(f)}
               onContextMenu={(e) => {
+                if (f.member) {
+                  e.preventDefault();
+                  setPostMenu(undefined);
+                  setMemberMenu({ x: e.clientX, y: e.clientY, file: f });
+                  return;
+                }
+                setMemberMenu(undefined);
                 if (!f.sources.length) { setPostMenu(undefined); return; }
                 e.preventDefault();
                 const rect = e.currentTarget.getBoundingClientRect();
@@ -206,12 +216,22 @@ export function SavedFileGrid({ files, columns, gallery }: { files: SavedGallery
           </article>
       ))}
     </div>
+    {memberMenu && <ExtractedFileMenu x={memberMenu.x} y={memberMenu.y} name={memberMenu.file.name}
+      onClose={() => setMemberMenu(undefined)} onRemove={(blacklist) => {
+        const f = memberMenu.file;
+        if (f.member) void removeExtractedFile(qc, { archiveId: f.id, relPath: f.member }, blacklist).catch((e) => notify(String(e), "err"));
+      }}>
+      {memberMenu.file.sources.map((source) => <button key={sourceKey(source)} type="button" onClick={() => { setMemberMenu(undefined); openPost(source); }}>
+        {memberMenu.file.sources.length === 1 ? "Open post" : label(source)}
+      </button>)}
+    </ExtractedFileMenu>}
     {postMenu && <SavedPostMenu {...postMenu} onOpen={openPost} onClose={() => setPostMenu(undefined)} />}
     {index >= 0 && <MediaViewer
       items={items.map(viewerItem)} index={index} onIndex={(i) => setSelected(items[i] && fileKey(items[i]))}
       onClose={() => { setSelected(undefined); setSnapshot(undefined); }} gallery={gallery}
-      onDeleted={columns ? undefined : () => {
+      onDeleted={columns && !items[index]?.member ? undefined : () => {
         setSelected(undefined);
+        setSnapshot(undefined);
         refreshLibrary(qc);
       }}
       postLinks={(i) => items[i]?.sources.map((s) => s.booruUrl

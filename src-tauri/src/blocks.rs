@@ -318,10 +318,14 @@ impl Core {
         of: (&str, &str, &str),
     ) -> Option<String> {
         let conn = self.db.conn().ok()?;
+        self.blocked_download_on(&conn, sha, md5, name, of)
+    }
+
+    pub(crate) fn blocked_download_on(&self, conn: &crate::db::Conn, sha: Option<&str>, md5: Option<&str>, name: &str, of: (&str, &str, &str)) -> Option<String> {
         let sha = sha.map(str::to_ascii_lowercase);
         let md5 = md5.map(str::to_ascii_lowercase);
         if let Some(h) = &sha {
-            if self.blocked_for(&conn, h, of) {
+            if self.blocked_for(conn, h, of) {
                 if let Some(m) = &md5 {
                     let _ = conn.execute(
                         "UPDATE blocked_files SET md5 = ?2 WHERE sha256 = ?1 COLLATE NOCASE AND md5 IS NULL",
@@ -334,15 +338,17 @@ impl Core {
         let m = md5.as_deref()?;
         // Blocked by MD5: on the list by another copy, or a booru post.
         let listed: Option<String> = conn
-            .query_row("SELECT sha256 FROM blocked_files WHERE md5 = ?1 COLLATE NOCASE LIMIT 1", [m], |r| r.get(0))
+            .prepare_cached("SELECT sha256 FROM blocked_files WHERE md5 = ?1 COLLATE NOCASE LIMIT 1").ok()?
+            .query_row([m], |r| r.get(0))
             .optional()
             .ok()
             .flatten();
         let source = match listed {
-            Some(h) if self.blocked_for(&conn, &h, of) => "file".to_string(),
+            Some(h) if self.blocked_for(conn, &h, of) => "file".to_string(),
             Some(_) => return None,
             None => conn
-                .query_row("SELECT 'booru' FROM booru_blocked WHERE md5 = ?1 COLLATE NOCASE LIMIT 1", [m], |r| r.get(0))
+                .prepare_cached("SELECT 'booru' FROM booru_blocked WHERE md5 = ?1 COLLATE NOCASE LIMIT 1").ok()?
+                .query_row([m], |r| r.get(0))
                 .optional()
                 .ok()
                 .flatten()?,
@@ -365,11 +371,11 @@ impl Core {
     /// downloads when the kept one fails for good).
     fn blocked_for(&self, conn: &crate::db::Conn, sha: &str, of: (&str, &str, &str)) -> bool {
         let row: Option<(String, Option<String>, Option<String>, Option<String>)> = conn
-            .query_row(
-                "SELECT source, site, service, creator_id FROM blocked_files WHERE sha256 = ?1 COLLATE NOCASE",
+            .prepare_cached("SELECT source, site, service, creator_id FROM blocked_files WHERE sha256 = ?1 COLLATE NOCASE")
+            .and_then(|mut st| st.query_row(
                 [sha],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
+            ))
             .optional()
             .ok()
             .flatten();

@@ -53,7 +53,7 @@ impl Drop for Conn {
 const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 27;
+const SCHEMA_VERSION: i64 = 28;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -409,6 +409,9 @@ impl Db {
         }
         if version < 22 {
             add_typed_column_if_missing(&conn, "archive_files", "mtime_ns", "INTEGER")?;
+        }
+        if version < 28 {
+            add_column_if_missing(&conn, "archive_files", "md5")?;
         }
         if version < 24 {
             add_typed_column_if_missing(&conn, "library_files", "extracted_missing_at", "INTEGER")?;
