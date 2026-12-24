@@ -3460,7 +3460,7 @@ impl Core {
     /// `by_user`: deleted by the user (goes to Hydrus's trash too, when
     /// that's on), not a smaller copy cleaned up.
     fn delete_library_file_as(&self, id: i64, by_user: bool, remember: bool, blacklist_hash: bool) -> Result<String> {
-        if crate::activity::archive_busy(id) {
+        if crate::activity::archive_busy(id) || crate::archives::split_leader(self, id).is_some_and(crate::activity::archive_busy) {
             return Err(crate::error::Error::other("Wait for the archive extraction to finish"));
         }
         let mut conn = self.db.conn()?;
@@ -4100,7 +4100,9 @@ impl Core {
                     continue;
                 }
                 // Only new standalone originals get an extraction request.
-                let mut extract_after = extract_archives && !preview && crate::extract::automatic_archive(&f.name);
+                let mut extract_after = extract_archives && !preview && crate::extract::automatic_archive(&f.name)
+                    && !crate::extract::spanned_zip_stem(&f.name).is_some_and(|stem| post.files.iter().any(|other|
+                        crate::extract::spanned_zip_part(&other.name).is_some_and(|(base,_)| base.eq_ignore_ascii_case(stem))));
                 if skip.iter().any(|x| x.url == f.url) {
                     continue; // a lower resolution of another file, or a preview GIF
                 }

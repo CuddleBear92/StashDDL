@@ -15,7 +15,7 @@ import { FollowButton } from "../components/FollowButton";
 import { CreatorSites } from "../components/CreatorSites";
 import { CreatorBooruTagsPanel } from "../components/BooruTags";
 import { BooruFollowButton, BooruGallery, BooruLibraryCard, CreatorBooruCircles, MergedBooruGallery, useCreatorBoorus } from "../components/Boorus";
-import { usePageLink } from "../lib/clipboard";
+import { appPageLink, usePageLink } from "../lib/clipboard";
 import { notify } from "../components/Toasts";
 import { usePostStates } from "./usePostStates";
 import { refreshCreatorState, useCreatorMenu } from "../components/CreatorMenu";
@@ -34,8 +34,7 @@ export function CreatorPage() {
   const creatorId = params.id!;
   const r = ref(site, service, creatorId);
   const info = useSite(site);
-  // Ctrl+C (nothing selected) copies this page's link on the site.
-  usePageLink(info ? siteUrl(info, creatorPath(site, service, creatorId)) : null);
+  usePageLink(appPageLink(site, service, creatorId), info ? siteUrl(info, creatorPath(site, service, creatorId)) : null);
   // Search and filters live in the URL, so going back here restores them.
   const [search, setSearch] = useUrlState("q");
   const [q, setQ] = useState(search);
@@ -434,7 +433,7 @@ export function CreatorPage() {
             <button
               className="btn ghost"
               title="More actions: open on site, copy link, open folder…"
-              onClick={(e) => menu({ site, service, id: creatorId, name: c?.displayName || c?.name || creatorId, copyLink: !merged }, e)}
+              onClick={(e) => menu({ site, service, id: creatorId, name: c?.displayName || c?.name || creatorId, copyLink: true }, e)}
             >
               ⋯
             </button>

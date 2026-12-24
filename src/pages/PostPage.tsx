@@ -1,3 +1,4 @@
+import { groupSplitParts, splitPart } from "../lib/multipart";
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { usePersistent } from "../lib/usePersistent";
 import { ask } from "../lib/ask";
@@ -27,7 +28,8 @@ import { MediaViewer, type ViewerItem } from "../components/MediaViewer";
 import { ShareDrag } from "../components/ShareDrag";
 import { PostBody } from "../components/PostBody";
 import { EarlierVersions } from "../components/EarlierVersions";
-import { copyText, usePageLink } from "../lib/clipboard";
+import { appPageLink, usePageLink } from "../lib/clipboard";
+import { PageCopyButtons } from "../components/PageCopyButtons";
 import { notify } from "../components/Toasts";
 import { blockPost, deletePostFiles } from "../components/PostMenu";
 import { canDownloadAndExtract, FileBlockMenu, type FileBlockMenuState } from "../components/FileBlockMenu";
@@ -94,6 +96,7 @@ interface FileGroup {
   local?: LocalFile;
   /** Set when every source is skipped. */
   skipReason?: string;
+  multipart?: { parts: FileGroup[]; total: number; downloaded: number };
 }
 
 // Encrypted share URLs need the downloader; the viewer can't stream them.
@@ -128,7 +131,7 @@ function pairVersions(
   for (const v of pairs) {
     const a = groupOf.get(v.url);
     const b = groupOf.get(v.twin);
-    if (!a || !b || a === b || used.has(a) || used.has(b)) continue;
+    if (!a || !b || a === b || a.multipart || b.multipart || used.has(a) || used.has(b)) continue;
     // The kept one is the main version; with both kept (or both skipped),
     // the one without the line's word.
     const aMain = !!b.skipReason && !a.skipReason;
@@ -171,7 +174,7 @@ const byName = (a: FileGroup, b: FileGroup) =>
  * place (a copy found to be identical by size and hash), or with the same
  * SHA-256. Wanted files come first, by name; skipped ones after, by name
  * (archives last in each). */
-function groupFiles(
+function groupFileCopies(
   files: MediaFile[],
   localByUrl: Map<string, LocalFile>,
   skipped: Map<string, string>,
@@ -229,6 +232,37 @@ function groupFiles(
     skippedGroups: groups.filter((g) => g.skipReason).sort(byName),
   };
 }
+/** A split archive is one tile, not multiple mirror copies. Retain each
+ * volume's real source, local record and skip status for downloads. */
+function groupFiles(files: MediaFile[], localByUrl: Map<string, LocalFile>, skipped: Map<string, string>, twins: Map<string, string> = new Map()) {
+  const { plain, groups } = groupSplitParts(files, (f) => f.name);
+  const result = groupFileCopies(plain, localByUrl, skipped, twins);
+  for (const { stem, ext, parts } of groups.values()) {
+    const entries = [...parts.entries()].sort(([a], [b]) => a - b).map(([, copies]) => {
+      const grouped = groupFileCopies(copies, localByUrl, skipped);
+      return grouped.wanted.find((g) => g.local) ?? grouped.wanted[0] ?? grouped.skippedGroups[0];
+    });
+    const total = Math.max(...parts.keys());
+    const downloaded = entries.filter((g) => g.local && !g.local.unreachable && !g.local.hydrusOnly).length;
+    const first = entries[0];
+    const local = entries.find((g) => g.local?.extractedTo)?.local
+      ?? (downloaded === total ? first.local : undefined);
+    const skipReason = entries.every((g) => g.skipReason) ? first.skipReason : undefined;
+    const group: FileGroup = {
+      file: { ...first.file, name: `${stem}.${ext === "z" ? "zip" : ext}`, size: entries.reduce((sum, g) => sum + (g.file.size ?? 0), 0) },
+      sources: first.sources, local, skipReason, multipart: { parts: entries, total, downloaded }
+    };
+    (skipReason ? result.skippedGroups : result.wanted).push(group);
+  }
+  result.wanted.sort(byName);
+  result.skippedGroups.sort(byName);
+  return result;
+}
+
+const missingGroupUrls = (g: FileGroup) => g.multipart
+  ? g.multipart.parts.filter((part) => !part.local && !part.skipReason).map((part) => part.file.url)
+  : !g.local && !g.skipReason ? [g.file.url] : [];
+
 /** After a tile switched versions: seek its new video (once it's there)
  * to `time`, so the two versions swap at the same frame. */
 function carryTime(key: string, time: number, paused: boolean) {
@@ -306,8 +340,11 @@ export function PostPage() {
   const r = ref(site, service, creatorId);
   const sites = useSites().data;
   const info = sites?.find((s) => s.id === site);
-  // Ctrl+C (nothing selected) copies this page's link on the site.
-  usePageLink(info ? siteUrl(info, postPath(site, service, creatorId, postId)) : null);
+  const pageLinks = {
+    app: appPageLink(site, service, creatorId, postId),
+    site: info ? siteUrl(info, postPath(site, service, creatorId, postId)) : null,
+  };
+  usePageLink(pageLinks.app, pageLinks.site);
   const nav = useNavigate();
   const [viewing, setViewing] = useState<number | null>(null);
   const previewRoot = useRef<HTMLDivElement>(null);
@@ -611,7 +648,7 @@ export function PostPage() {
         && (f.sha256 ? f.sha256.toLowerCase() === saved.sha256?.toLowerCase() : f.url === saved.url)));
   const downloaded = st?.state === "complete" && !needsOriginal;
   const hasExtractableArchives = grouped.wanted.some((g) =>
-    !g.local && g.sources.some((f) => !skipped.has(f.url) && canDownloadAndExtract(f)));
+    !g.multipart && !g.local && g.sources.some((f) => !skipped.has(f.url) && canDownloadAndExtract(f)));
   // Versions of a file (file rules' twin and pair lines): one tile each,
   // the kept version showing, unless shown apart.
   const [versionsTogether, setVersionsTogether] = usePersistent("postVersionsTogether", true);
@@ -687,6 +724,11 @@ export function PostPage() {
   // A file tile: pictures, videos and audio open in the viewer; anything
   // else (archives, documents) opens with its own app once downloaded.
   const openTile = (g: FileGroup, i: number) => {
+    if (g.multipart) {
+      if (g.multipart.downloaded === g.multipart.total) document.getElementById("post-archives")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      else notify("Download all parts before extracting this archive.");
+      return;
+    }
     if (needsDownload(g)) {
       notify(g.skipReason ? "This file isn't available to view." : "Download this file first. Right-click for download options.");
       return;
@@ -700,7 +742,7 @@ export function PostPage() {
       notify(`${g.file.name} isn't downloaded yet; it opens with its own app once it is`);
     }
   };
-  const canQueue = (g: FileGroup) => !g.local && !g.skipReason;
+  const canQueue = (g: FileGroup) => missingGroupUrls(g).length > 0;
   const viewerQueued = (f: MediaFile) => viewerQueue.data?.some(([url, sha]) =>
     url === f.url || (!!f.sha256 && f.sha256.toLowerCase() === sha?.toLowerCase()),
   );
@@ -747,8 +789,8 @@ export function PostPage() {
     const url = g.file.url;
     const inSelection = selected.has(url);
     const downloadUrls = !canQueue(g) ? [] : inSelection
-      ? ordered.filter((entry) => canQueue(entry) && selected.has(entry.file.url)).map((entry) => entry.file.url)
-      : [url];
+      ? ordered.filter((entry) => canQueue(entry) && selected.has(entry.file.url)).flatMap(missingGroupUrls)
+      : missingGroupUrls(g);
     if (!inSelection) {
       setSelected(new Set());
       selectionAnchor.current = null;
@@ -756,7 +798,8 @@ export function PostPage() {
     setFileMenu({
       x: e.clientX,
       y: e.clientY,
-      files: g.sources,
+      files: g.multipart ? g.multipart.parts.flatMap((part) => part.sources) : g.sources,
+      multipart: g.multipart ? g.file.name : undefined,
       blocked: !g.local && isDeleted(g),
       localId: g.local?.id,
       localPath: g.local?.dest,
@@ -793,7 +836,9 @@ export function PostPage() {
   // Where the file comes from: a Merged pill with every source's icon, or
   // the file host's badge.
   const sourceBadge = (g: FileGroup) =>
-    g.sources.length > 1 ? (
+    g.multipart ? (
+      <span className="badge accent host-badge" title="Downloaded volumes / known parts">{g.multipart.downloaded}/{g.multipart.total} parts</span>
+    ) : g.sources.length > 1 ? (
       <span
         className="badge merged-badge host-badge"
         title={`The same file from ${g.sources.length} sources (matched by size and hash):\n${pillOrder(g)
@@ -1022,7 +1067,7 @@ export function PostPage() {
           <div className="thumb">
             <span className="file-icon file-glyph archive">
               <FolderGlyph size={60} />
-              <span className="file-ext">{deleted ? "EXTRACTED" : "EXTRACTED · ZIP KEPT"}</span>
+              <span className="file-ext">{deleted ? "EXTRACTED" : "EXTRACTED · ARCHIVE KEPT"}</span>
             </span>
           </div>
           {sourceBadge(g)}
@@ -1071,7 +1116,7 @@ export function PostPage() {
           <span className="ellipsis" title={f.name}>
             {f.name}
           </span>
-          {isDeleted(g) && !g.local && (
+          {isDeleted(g) && !g.local && !g.multipart && (
             <span
               role="button"
               className="restore-link small"
@@ -1273,13 +1318,8 @@ export function PostPage() {
               >
                 Open on site ↗
               </button>
-              <button
-                className="btn ghost"
-                title="Copy the link on the site (Ctrl+C)"
-                onClick={() => void copyText(siteUrl(info, postPath(site, service, creatorId, postId))).then(() => notify("Link copied"))}
-              >
-                ⧉ Copy link
-              </button>
+              <PageCopyButtons links={pageLinks} preferSite={settings.data?.copySiteLinks ?? false}
+                shortcut={showBinding(keys["app.copyPage"])} alternativeShortcut={showBinding(keys["app.copyOtherPage"])} />
               {local.data && local.data.length > 0 && (
                 <button className="btn ghost" title={local.data[0].dest} onClick={() => api.openLocalFolder(local.data![0].id)}>
                   Open folder
@@ -1502,6 +1542,7 @@ export function PostPage() {
           )}
           <Archives
             files={(local.data ?? []).filter((l) => isArchiveName(l.name))}
+            postFiles={p.files}
             overlap={archiveLinks.data?.archives ?? []}
             postLink={postLink}
             onDeleted={refreshFiles}
@@ -1701,6 +1742,7 @@ function EmbedCard({ embed }: { embed: PostEmbed }) {
 /** Downloaded archives of a post, with Extract (using the post's passwords). */
 function Archives({
   files,
+  postFiles,
   overlap,
   postLink,
   onDeleted,
@@ -1708,6 +1750,7 @@ function Archives({
   onBrowse,
 }: {
   files: LocalFile[];
+  postFiles: MediaFile[];
   overlap: ArchiveOverlap[];
   postLink: (id: string) => string;
   onDeleted: () => void;
@@ -1731,8 +1774,19 @@ function Archives({
     }
   });
   if (!files.length) return null;
+  const { plain, groups } = groupSplitParts(files, (f) => f.name, [...postFiles.map((f) => f.name), ...files.map((f) => f.name)]);
+  const expected = groupSplitParts(postFiles, (f) => f.name).groups;
+  const rows = plain.map((f) => ({ f, members: [f], name: f.name, total: 1, downloaded: 1, ready: true, spanned: false, grouped: false }));
+  for (const [key, { stem, ext, parts }] of groups) {
+    const members = [...parts.entries()].sort(([a], [b]) => a - b).flatMap(([, copies]) => copies);
+    const f = members.find((m) => m.extractedTo) ?? members[0];
+    const total = Math.max(...parts.keys(), ...(expected.get(key)?.parts.keys() ?? []));
+    const raw = members.filter((m) => !m.unreachable && !m.hydrusOnly && m.dest !== m.extractedTo);
+    const ready = ext !== "z" && raw.length === total && new Set(raw.map((m) => splitPart(m.name)?.number)).size === total;
+    rows.push({ f, members, name: `${stem}.${ext === "z" ? "zip" : ext}`, total, downloaded: parts.size, ready, spanned: ext === "z", grouped: true });
+  }
   const checking = snapshot.isFetching && !snapshot.isFetchedAfterMount;
-  const run = async (f: LocalFile, password?: string) => {
+  const run = async (f: LocalFile, password?: string, name = f.name) => {
     setBusy((ids) => ids.includes(f.id) ? ids : [...ids, f.id]);
     try {
       const r = await api.extractArchive(f.id, password);
@@ -1744,10 +1798,10 @@ function Archives({
       } else {
         const pw = window.prompt(
           r.tried
-            ? `None of the ${r.tried} password(s) in the post opened ${f.name}. Enter the password:`
-            : `${f.name} is password-protected. Enter the password:`,
+            ? `None of the ${r.tried} password(s) in the post opened ${name}. Enter the password:`
+            : `${name} is password-protected. Enter the password:`,
         );
-        if (pw) await run(f, pw);
+        if (pw) await run(f, pw, name);
       }
     } catch (e) {
       if (mounted.current) notify(String(e), "err");
@@ -1759,16 +1813,17 @@ function Archives({
     }
   };
   return (
-    <div className="card archives">
+    <div className="card archives" id="post-archives">
       <h3>Archives</h3>
-      {files.map((f) => {
-        const o = overlap.find((x) => x.archiveId === f.id);
-        const progress = snapshot.data?.jobs.find((j) => j.archive?.libraryId === f.id);
+      {rows.map(({ f, members, name, total, downloaded, ready, spanned, grouped }) => {
+        const o = overlap.find((x) => members.some((m) => m.id === x.archiveId) && x.members > 0);
+        const progress = snapshot.data?.jobs.find((j) => members.some((m) => j.archive?.libraryId === m.id));
         const archiveJob = progress?.archive;
-        const working = !!archiveJob || busy.includes(f.id);
+        const working = !!archiveJob || members.some((m) => busy.includes(m.id));
         const folder = f.extractedTo ?? done[f.id] ?? null;
         // Deleted after extracting: only its folder is left.
-        const gone = !!f.extractedTo && f.dest === f.extractedTo;
+        const gone = members.every((m) => !!m.extractedTo && m.dest === m.extractedTo);
+        const size = members.reduce((sum, m) => sum + (m.size ?? 0), 0);
         return (
         <div key={f.id} className="archive-entry">
         <div className="row between gap archive-row">
@@ -1777,13 +1832,14 @@ function Archives({
               <ArchiveGlyph />
             </span>{" "}
             {f.extractedTo && !working ? (
-              <button className="link-btn" title="Show the extracted files" onClick={() => onBrowse(f.id, f.name)}>
-                {f.name}
+              <button className="link-btn" title="Show the extracted files" onClick={() => onBrowse(f.id, name)}>
+                {name}
               </button>
             ) : (
-              f.name
+              name
             )}{" "}
-            {f.size ? <span className="muted small">· {formatBytes(f.size)}</span> : null}
+            {grouped && <span className="muted small">· {downloaded}/{total} parts</span>}
+            {size ? <span className="muted small">· {formatBytes(size)}</span> : null}
             {gone && <span className="muted small"> · deleted after extracting</span>}
           </span>
           <span className="row gap">
@@ -1793,10 +1849,10 @@ function Archives({
               title="Delete from disk and never download it again"
               disabled={checking || working}
               onClick={async () => {
-                if (!(await ask(`Delete “${f.name}” from disk?\n\nIt won't be downloaded again by post or bulk downloads.`))) return;
+                if (!(await ask(`Delete “${name}” from disk?\n\nIt won't be downloaded again by post or bulk downloads.`))) return;
                 try {
-                  await api.deleteLibraryFile(f.id);
-                  notify(`Deleted ${f.name}`);
+                  for (const member of members.filter((m) => m.dest !== m.extractedTo)) await api.deleteLibraryFile(member.id);
+                  notify(`Deleted ${name}`);
                   onDeleted();
                 } catch (e) {
                   notify(String(e), "err");
@@ -1817,12 +1873,12 @@ function Archives({
               </button>
             )}
             {!gone && (
-            <button className="btn small" disabled={checking || working} onClick={() => run(f)}>
+            <button className="btn small" disabled={checking || working || !ready} onClick={() => run(f, undefined, name)}>
               {working ? (
                 <>
                   <span className="spinner" /> {archiveJob?.phase ?? "Preparing"}…
                 </>
-              ) : checking ? "Checking…" : folder ? "Extract again" : "Extract"}
+              ) : checking ? "Checking…" : spanned ? "Spanned ZIP unsupported" : !ready ? "Missing parts" : folder ? "Extract again" : "Extract"}
             </button>
             )}
           </span>

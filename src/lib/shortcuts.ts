@@ -22,6 +22,8 @@ export type ShortcutGroup = (typeof SHORTCUT_GROUPS)[number];
 
 export const SHORTCUTS: ShortcutDef[] = [
   { id: "app.back", group: "Everywhere", label: "Go back a page", default: "Backspace", input: "key" },
+  { id: "app.copyPage", group: "Everywhere", label: "Copy page link (default)", default: "Ctrl+C | Meta+C", input: "key", hint: "On post and creator pages, when no text is selected" },
+  { id: "app.copyOtherPage", group: "Everywhere", label: "Copy page link (alternative)", default: "Ctrl+Shift+C | Shift+Meta+C", input: "key", hint: "Copies the other kind of page link" },
 
   { id: "post.newer", group: "Post pages", label: "Newer post", default: "ArrowLeft", input: "key" },
   { id: "post.older", group: "Post pages", label: "Older post", default: "ArrowRight", input: "key" },

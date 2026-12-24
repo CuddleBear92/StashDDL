@@ -82,9 +82,9 @@ enum Kind {
 
 fn kind_of(path: &Path) -> Option<Kind> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
-    if name.ends_with(".zip") {
+    if name.ends_with(".zip") || spanned_zip_part(&name).is_some() || split_part(&name).is_some_and(|(_, ext, _)| ext == "zip") {
         Some(Kind::Zip)
-    } else if name.ends_with(".7z") || name.contains(".7z.0") {
+    } else if name.ends_with(".7z") || split_part(&name).is_some_and(|(_, ext, _)| ext == "7z") {
         Some(Kind::SevenZ)
     } else if name.ends_with(".rar") || is_old_rar_volume(&name) {
         Some(Kind::Rar)
@@ -98,6 +98,52 @@ fn is_old_rar_volume(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
         ext.len() == 3 && ext.starts_with('r') && ext[1..].chars().all(|c| c.is_ascii_digit())
     })
+}
+
+/// Original multipart RAR name, independent of the saved filename.
+pub(crate) fn rar_part(name: &str) -> Option<(&str, u32)> {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".rar")?;
+    let (base, digits) = stem.rsplit_once(".part")?;
+    let number = digits.parse::<u32>().ok()?;
+    if base.is_empty() || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || number == 0 {
+        return None;
+    }
+    Some((&name[..base.len()], number))
+}
+
+/// PKZIP's older disk-spanning layout, unlike byte-split .zip.001.
+pub(crate) fn spanned_zip_part(name: &str) -> Option<(&str, u32)> {
+    let lower = name.to_ascii_lowercase();
+    let (stem, ext) = lower.rsplit_once('.')?;
+    if stem.is_empty() || ext.len() != 3 || !ext.starts_with('z') || !ext[1..].bytes().all(|b| b.is_ascii_digit()) { return None; }
+    Some((&name[..stem.len()], ext[1..].parse::<u32>().ok().filter(|n| *n > 0)?))
+}
+
+pub(crate) fn spanned_zip_stem(name: &str) -> Option<&str> {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".zip")?.len();
+    Some(&name[..stem])
+}
+
+/// Numbered byte-split ZIP/7z volumes and new-style RAR volumes.
+pub(crate) fn split_part(name: &str) -> Option<(&str, &'static str, u32)> {
+    if let Some((stem, n)) = rar_part(name) { return Some((stem, "rar", n)); }
+    let lower = name.to_ascii_lowercase();
+    let (base, number) = lower.rsplit_once('.')?;
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    let n = number.parse::<u32>().ok().filter(|n| *n > 0)?;
+    for ext in ["zip", "7z"] {
+        if let Some(stem) = base.strip_suffix(&format!(".{ext}")).filter(|s| !s.is_empty()) {
+            return Some((&name[..stem.len()], ext, n));
+        }
+    }
+    None
+}
+
+pub(crate) fn volume_name(stem: &str, ext: &str, n: u32) -> String {
+    if ext == "rar" { format!("{stem}.part{n}.rar") }
+    else { format!("{stem}.{ext}.{n:03}") }
 }
 
 /// The volume to open for a multi-part RAR set (`x.part01.rar`, or `x.rar`
@@ -173,10 +219,7 @@ pub fn is_later_volume(path: &Path) -> bool {
     let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
         return false;
     };
-    if let Some(i) = name.rfind(".7z.") {
-        return name[i + 4..].parse::<u32>().is_ok_and(|n| n > 1);
-    }
-    first_volume(path) != path
+    split_part(&name).is_some_and(|(_, _, n)| n > 1) || is_old_rar_volume(&name)
 }
 
 /// Whether `path` is an archive this module can extract.
@@ -260,15 +303,30 @@ pub fn extract(archive: &Path, passwords: &[String]) -> Result<Outcome> {
 }
 
 pub fn extract_with_progress(
-    archive: &Path, passwords: &[String], automatic: bool, mut progress: impl FnMut(u64, u64),
+    archive: &Path, passwords: &[String], automatic: bool, progress: impl FnMut(u64, u64),
+) -> Result<Outcome> {
+    extract_with_progress_at(archive, &first_volume(archive), passwords, automatic, progress)
+}
+
+/// The input may live in a temporary volume set; output belongs next to the
+/// original download, using its logical name.
+pub(crate) fn extract_with_progress_at(
+    archive: &Path, output_archive: &Path, passwords: &[String], automatic: bool, mut progress: impl FnMut(u64, u64),
 ) -> Result<Outcome> {
     let kind = kind_of(archive).ok_or_else(|| Error::other("not a zip, 7z or rar archive"))?;
+    if archive.file_name().and_then(|n| n.to_str()).and_then(split_part).is_some_and(|(_, ext, _)| ext != "rar") {
+        return Err(Error::other("Open the complete split archive from its library listing"));
+    }
+    let original = archive;
     let archive = if kind == Kind::Rar {
         first_volume(archive)
     } else {
         archive.to_path_buf()
     };
-    let dest = dest_for(&archive, true);
+    if kind == Kind::Rar && is_later_volume(&archive) {
+        return Err(Error::other("Missing the first RAR volume; download the whole set before extracting"));
+    }
+    let dest = dest_for(if output_archive == archive.as_path() || output_archive == original { &archive } else { output_archive }, true);
     let parent = dest.parent().unwrap_or(Path::new("."));
     let pretty: String = dest.file_name().and_then(|n| n.to_str()).unwrap_or("Archive").chars().take(32).collect();
     let prefix = if automatic { format!("{pretty} (extracted)-") } else { ".extracting-".into() };
@@ -417,7 +475,10 @@ fn sevenz_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attem
 
 fn rar_extract(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Attempt> {
     use unrar::error::Code;
-    let bad = |c: &Code| matches!(c, Code::BadPassword | Code::MissingPassword | Code::BadData);
+    let multipart = archive.file_name().and_then(|n| n.to_str()).is_some_and(|n| rar_part(n).is_some());
+    // Missing/corrupt volume data is not evidence that a split archive is encrypted.
+    let bad = |c: &Code| matches!(c, Code::BadPassword | Code::MissingPassword)
+        || (!multipart && matches!(c, Code::BadData));
     let opened = match pw {
         Some(p) => unrar::Archive::with_password(archive, p.as_bytes()).open_for_processing(),
         None => unrar::Archive::new(archive).open_for_processing(),
@@ -704,6 +765,12 @@ mod tests {
 
     #[test]
     fn names_and_volumes() {
+        assert_eq!(split_part("03 MARCH.part02.RAR"), Some(("03 MARCH", "rar", 2)));
+        assert_eq!(split_part("03 MARCH.zip.001"), Some(("03 MARCH", "zip", 1)));
+        assert_eq!(split_part("03 MARCH.7z.012"), Some(("03 MARCH", "7z", 12)));
+        assert_eq!(spanned_zip_part("03 MARCH.z02"), Some(("03 MARCH", 2)));
+        assert_eq!(split_part("not-a-volume.rar"), None);
+        assert_eq!(split_part("not-a-volume.part0.rar"), None);
         let temp = tempfile::tempdir().unwrap();
         let d = temp.path().to_path_buf();
         for n in ["Set.part01.rar", "Set.part02.rar", "Old.rar", "Old.r00"] {

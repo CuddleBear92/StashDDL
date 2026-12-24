@@ -723,6 +723,14 @@ export function SettingsPage() {
             <SettingsGroup id="display" searching={searching}>
             <section className="card">
               <h2>User Interface</h2>
+              <label>
+                Default page link to copy
+                <select value={s.copySiteLinks ? "site" : "app"} onChange={(e) => set("copySiteLinks", e.target.value === "site")}>
+                  <option value="app">Argonaut app link</option>
+                  <option value="site">Original site's URL</option>
+                </select>
+              </label>
+              <p className="muted small">Copy the default link with Ctrl+C, or the other link with Ctrl+Shift+C (when no text is selected). Both shortcuts can be changed. If a chat app doesn't open app links, paste one into Argonaut.</p>
               <label className="check">
                 <input type="checkbox" checked={s.rememberLastPage ?? false} onChange={(e) => set("rememberLastPage", e.target.checked)} />
                 Remember last page

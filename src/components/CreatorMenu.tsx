@@ -1,4 +1,4 @@
-import { copyText } from "../lib/clipboard";
+import { appPageLink, copyText } from "../lib/clipboard";
 import { createContext, useContext, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -14,7 +14,7 @@ export interface MenuCreator {
   service: string;
   id: string;
   name: string;
-  /** Offer "Copy link" (a single site's creator page, not the merged one). */
+  /** Offer both shareable creator links. */
   copyLink?: boolean;
 }
 
@@ -102,7 +102,7 @@ function CreatorMenu({ state, onClose, onLinks }: { state: MenuState; onClose: (
 
   // Keep the menu on screen.
   const x = Math.min(state.x, window.innerWidth - 250);
-  const y = Math.min(state.y, window.innerHeight - 380);
+  const y = Math.max(0, Math.min(state.y, window.innerHeight - (c.copyLink ? 440 : 380)));
 
   return (
     <div className="context-menu" style={{ left: x, top: y }} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
@@ -136,9 +136,10 @@ function CreatorMenu({ state, onClose, onLinks }: { state: MenuState; onClose: (
       </button>
       <hr />
       <button onClick={run(() => openUrl(siteUrl(info, creatorPath(c.site, c.service, c.id))))}>Open on site ↗</button>
-      {c.copyLink && (
-        <button onClick={run(() => copyText(siteUrl(info, creatorPath(c.site, c.service, c.id))), "Link copied")}>Copy link</button>
-      )}
+      {c.copyLink && <>
+        <button onClick={run(() => copyText(appPageLink(c.site, c.service, c.id)), "Argonaut link copied")}>Copy Argonaut link</button>
+        <button disabled={!info} onClick={run(() => copyText(siteUrl(info, creatorPath(c.site, c.service, c.id))), "Site link copied")}>Copy site link</button>
+      </>}
       <button disabled={!folder.data} title={folder.data ?? "Nothing downloaded yet"} onClick={run(() => api.openCreatorFolder(r))}>
         Open download folder
       </button>

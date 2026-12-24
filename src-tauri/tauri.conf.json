@@ -63,6 +63,7 @@
     "deep-link": {
       "desktop": {
         "schemes": [
+          "argonaut",
           "stashddl"
         ]
       }

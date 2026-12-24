@@ -298,7 +298,7 @@ pub fn run() {
                 // the portable build and moved installs need it at runtime).
                 #[cfg(any(windows, target_os = "linux"))]
                 if let Err(e) = app.deep_link().register_all() {
-                    log::warn!("could not register stashddl:// links: {e}");
+                    log::warn!("could not register Argonaut app links: {e}");
                 }
                 let handle = app.handle().clone();
                 app.deep_link().on_open_url(move |ev| {

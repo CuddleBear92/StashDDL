@@ -203,6 +203,40 @@ pub fn file_name(
     index: usize,
     count: usize,
 ) -> String {
+    // The older .z01 + .zip layout shares a name too, but its central
+    // directory refers to separate disk offsets; do not treat as byte slices.
+    let spanned = crate::extract::spanned_zip_part(&file.name).or_else(|| {
+        let stem = crate::extract::spanned_zip_stem(&file.name)?;
+        post.files.iter().any(|f| crate::extract::spanned_zip_part(&f.name)
+            .is_some_and(|(base, _)| base.eq_ignore_ascii_case(stem))).then_some((stem, 0))
+    });
+    if let Some((stem, part)) = spanned {
+        let first = post.files.iter().position(|f| crate::extract::spanned_zip_part(&f.name)
+            .is_some_and(|(base, _)| base.eq_ignore_ascii_case(stem))).unwrap_or(index);
+        let width = count.to_string().len().max(2);
+        let mut base = format!("{:0width$} {}", first + 1, sanitize(stem));
+        if s.post_template.trim().is_empty() { base = format!("{} {base}", sanitize(&post.id)); }
+        let suffix = if part == 0 { ".zip".into() } else { format!(".z{part:02}") };
+        truncate_bytes(&mut base, MAX_COMPONENT_BYTES - suffix.len());
+        return format!("{base}{suffix}");
+    }
+    if let Some((stem, ext, part)) = crate::extract::split_part(&file.name) {
+        // Every volume must have the same prefix, even when a file template
+        // contains the per-file index or hash. Keep the original archive stem
+        // and a single index from the first listed volume of this set.
+        let first = post.files.iter().position(|f| crate::extract::split_part(&f.name)
+            .is_some_and(|(base, format, _)| format == ext && base.eq_ignore_ascii_case(stem))).unwrap_or(index);
+        let width = count.to_string().len().max(2);
+        let mut base = if s.file_template.is_empty() || s.file_template.contains("{index}") {
+            format!("{:0width$} {}", first + 1, sanitize(stem))
+        } else { sanitize(stem) };
+        if s.post_template.trim().is_empty() {
+            base = format!("{} {base}", sanitize(&post.id));
+        }
+        let suffix = crate::extract::volume_name("", ext, part);
+        truncate_bytes(&mut base, MAX_COMPONENT_BYTES - suffix.len());
+        return format!("{}{suffix}", base.trim_end_matches(['.', ' ']));
+    }
     let (date, _, _) = date_parts(post.published);
     let (stem, ext) = match file.name.rsplit_once('.') {
         Some((st, ex)) if !st.is_empty()
@@ -320,6 +354,16 @@ pub(crate) mod tests {
             duration_ms: None,
         };
         assert_eq!(file_name(&s, &post(), &f, 0, 3), "01 image.PNG");
+        let mut pp = post();
+        for ext in ["rar", "zip", "7z"] {
+            let mut first = f.clone();
+            first.name = crate::extract::volume_name("03 MARCH", ext, 1);
+            let mut second = f.clone();
+            second.name = crate::extract::volume_name("03 MARCH", ext, 2);
+            pp.files = vec![first.clone(), second.clone()];
+            assert_eq!(file_name(&s, &pp, &first, 0, 2), format!("01 {}", first.name));
+            assert_eq!(file_name(&s, &pp, &second, 1, 2), format!("01 {}", second.name));
+        }
         let mut unusual = f.clone();
         unusual.name = format!("{}.PNG", "あ".repeat(200));
         let name = file_name(&s, &post(), &unusual, 0, 3);

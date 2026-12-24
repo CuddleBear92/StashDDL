@@ -267,6 +267,9 @@ impl crate::core::Core {
         url: &str,
         prefer: Option<SiteId>,
     ) -> crate::error::Result<Option<OpenTarget>> {
+        if let Some(target) = crate::deeplink::target(url) {
+            return Ok(Some(target));
+        }
         let host = |s| self.http.host(s);
         let settings = self.settings();
         let mut order: Vec<SiteId> = SiteId::ALL.iter().copied().filter(|s| settings.site_enabled(*s)).collect();

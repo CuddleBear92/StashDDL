@@ -745,7 +745,7 @@ export interface ExtractedDetails {
   matchingFiles: number | null;
 }
 
-export const isArchiveName = (name: string) => /\.(zip|7z|rar)$|\.7z\.\d+$|\.r\d\d$/i.test(name);
+export const isArchiveName = (name: string) => /\.(zip|7z|rar)$|\.(?:7z|zip)\.\d+$|\.[rz]\d\d$/i.test(name);
 
 export type ExtractOutcome =
   | { status: "done"; dest: string; files: number; password: string | null; archiveDeleted: boolean }
@@ -910,6 +910,7 @@ export interface Settings {
   boorus: BooruSettings;
   dateFormat: DateFormat;
   rememberLastPage: boolean;
+  copySiteLinks: boolean;
   keepBackgroundAnimations: boolean;
   maxConcurrentDownloads: number;
   paused: boolean;

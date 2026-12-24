@@ -86,6 +86,8 @@ pub struct Settings {
     pub date_format: String,
     /// Reopen the last internal page at launch instead of Home.
     pub remember_last_page: bool,
+    /// Prefer the original site's URL instead of a shareable Argonaut app link.
+    pub copy_site_links: bool,
     /// Animate decorative UI in a visible window even when it loses focus.
     pub keep_background_animations: bool,
     pub max_concurrent_downloads: usize,
@@ -317,6 +319,7 @@ impl Default for Settings {
             boorus: Default::default(),
             date_format: "system".into(),
             remember_last_page: false,
+            copy_site_links: false,
             keep_background_animations: false,
             max_concurrent_downloads: 3,
             paused: false,

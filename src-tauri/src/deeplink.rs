@@ -45,38 +45,40 @@ pub fn creator_link(site: SiteId, service: &str, creator_id: &str) -> String {
     )
 }
 
-/// The app route (React Router path) for a `stashddl://` link.
-pub fn route(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix(&format!("{SCHEME}:"))?
-        .trim_start_matches('/');
-    let rest = rest.split(['?', '#']).next()?.trim_end_matches('/');
+/// Decode either the current share link or a legacy StashDDL link. A share link
+/// carries only the page identity and does not require a site lookup.
+pub fn target(url: &str) -> Option<crate::links::OpenTarget> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("argonaut") && !scheme.eq_ignore_ascii_case(SCHEME) {
+        return None;
+    }
+    let rest = rest.trim_start_matches('/').split(['?', '#']).next()?.trim_end_matches('/');
     let parts: Vec<String> = rest
         .split('/')
-        .map(|p| {
-            urlencoding::decode(p)
-                .map(|c| c.into_owned())
-                .unwrap_or_else(|_| p.to_string())
-        })
-        .collect();
-    let valid = |p: &[String]| p.iter().all(|x| !x.is_empty()) && SiteId::parse(&p[0]).is_ok();
-    // Route segments are encoded again for the router.
-    match parts.first().map(String::as_str) {
-        Some("post") if parts.len() == 5 && valid(&parts[1..]) => Some(format!(
-            "/p/{}/{}/{}/{}",
-            parts[1],
-            enc(&parts[2]),
-            enc(&parts[3]),
-            enc(&parts[4])
-        )),
-        Some("creator") if parts.len() == 4 && valid(&parts[1..]) => Some(format!(
-            "/c/{}/{}/{}",
-            parts[1],
-            enc(&parts[2]),
-            enc(&parts[3])
-        )),
-        _ => None,
+        .map(|p| urlencoding::decode(p).map(|c| c.into_owned()).ok())
+        .collect::<Option<_>>()?;
+    let kind = parts.first()?.as_str();
+    if !matches!((kind, parts.len()), ("post", 5) | ("creator", 4))
+        || parts[1..].iter().any(|p| p.is_empty() || p.chars().any(char::is_control))
+    {
+        return None;
     }
+    Some(crate::links::OpenTarget {
+        site: SiteId::parse(&parts[1]).ok()?,
+        service: parts[2].clone(),
+        creator_id: parts[3].clone(),
+        post_id: parts.get(4).cloned(),
+    })
+}
+
+/// The app route (React Router path) for either app link scheme.
+pub fn route(url: &str) -> Option<String> {
+    let t = target(url)?;
+    let identity = format!("{}/{}/{}", t.site.as_str(), enc(&t.service), enc(&t.creator_id));
+    Some(match t.post_id {
+        Some(post) => format!("/p/{identity}/{}", enc(&post)),
+        None => format!("/c/{identity}"),
+    })
 }
 
 // ---- the http stand-in ---------------------------------------------------------
@@ -307,6 +309,16 @@ mod tests {
         assert_eq!(route("stashddl://post/nosuchsite/a/b/c"), None);
         assert_eq!(route("stashddl://post/kemono/a/b"), None);
         assert_eq!(route("https://kemono.cr/patreon/user/1"), None);
+        assert_eq!(
+            route("argonaut://post/pawchive/patreon/some%20name/a%2Fb").as_deref(),
+            Some("/p/pawchive/patreon/some%20name/a%2Fb")
+        );
+        let target = target("argonaut://creator/pawchive/patreon/123/").unwrap();
+        assert_eq!(target.site, SiteId::Pawchive);
+        assert_eq!(target.creator_id, "123");
+        assert_eq!(target.post_id, None);
+        assert_eq!(route("argonaut://post/pawchive/patreon/123"), None);
+        assert_eq!(route("argonaut://post/pawchive/patreon/123/%00"), None);
     }
 
     #[test]

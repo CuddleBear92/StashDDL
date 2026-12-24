@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { appPageLink, copyText } from "../lib/clipboard";
 import { api, postDisplayTitle, type Post, type PostDownloadState } from "../lib/api";
 import { postPath, siteUrl, useSites } from "../lib/site";
 import { formatBytes } from "../lib/media";
@@ -69,7 +70,7 @@ export function PostMenu({
   const title = postDisplayTitle(post);
   const onDisk = (state?.done ?? 0) > 0;
   const x = Math.min(at.x, window.innerWidth - 250);
-  const y = Math.min(at.y, window.innerHeight - 200);
+  const y = Math.max(0, Math.min(at.y, window.innerHeight - 270));
 
   return createPortal(
     <div className="context-menu" style={{ left: x, top: y }} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
@@ -78,6 +79,8 @@ export function PostMenu({
       <button onClick={run(() => openUrl(siteUrl(info, postPath(post.site, post.service, post.creatorId, post.id))))}>
         Open in web browser ↗
       </button>
+      <button onClick={run(async () => { await copyText(appPageLink(post.site, post.service, post.creatorId, post.id)); notify("Argonaut link copied"); })}>Copy Argonaut link</button>
+      <button disabled={!info} onClick={run(async () => { await copyText(siteUrl(info, postPath(post.site, post.service, post.creatorId, post.id))); notify("Site link copied"); })}>Copy site link</button>
       {onDownload && post.files.length > 0 && <button onClick={run(async () => onDownload(post))}>Download post</button>}
       <hr />
       <button

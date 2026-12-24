@@ -408,7 +408,8 @@ pub fn post_links(
         .collect::<std::result::Result<_, _>>()?;
     let archives: Vec<(i64, String)> = post_files
         .iter()
-        .filter(|(_, n, _)| crate::extract::is_archive(Path::new(n)))
+        .filter(|(_, n, _)| crate::extract::is_archive(Path::new(n))
+            && !crate::extract::split_part(n).is_some_and(|(_, _, part)| part > 1))
         .map(|(id, _, d)| (*id, d.clone()))
         .collect();
     drop(conn);
@@ -514,10 +515,173 @@ pub fn post_links(
 
 static EXTRACT_QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[derive(Clone)]
+struct SplitVolume {
+    id: i64,
+    number: u32,
+    name: String,
+    dest: PathBuf,
+    sha: Option<String>,
+}
+
+/// Split parts are identified by the *original* attachment name and exact
+/// post/revision, never by a numeric prefix invented by the download template.
+fn split_members(core: &Core, id: i64) -> Result<Option<(String, &'static str, Vec<SplitVolume>, u32)>> {
+    let conn = core.db.conn()?;
+    let (name, site, service, creator, post, revision, quality): (String, String, String, String, String, Option<String>, Option<String>) =
+        conn.query_row("SELECT name,site,service,creator_id,post_id,revision,quality FROM library_files WHERE id=?1",
+            [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
+    let split_zip_notice = || Error::other("This is a disk-spanned ZIP (.z01 + .zip). Its volumes are grouped, but extraction requires a multi-disk ZIP reader.");
+    if crate::extract::spanned_zip_part(&name).is_some() { return Err(split_zip_notice()); }
+    if let Some(stem) = crate::extract::spanned_zip_stem(&name) {
+        let mut query = conn.prepare("SELECT name FROM library_files WHERE site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4 AND revision IS ?5")?;
+        let rows = query.query_map(params![site,service,creator,post,revision], |r| r.get::<_,String>(0))?;
+        for row in rows {
+            if crate::extract::spanned_zip_part(&row?).is_some_and(|(base,_)| base.eq_ignore_ascii_case(stem)) { return Err(split_zip_notice()); }
+        }
+        if revision.is_none() {
+            if let Ok(site) = crate::sites::SiteId::parse(&site) {
+                if let Some(p) = Core::cached_post_on(&conn, site, &service, &creator, &post)? {
+                    if p.files.iter().any(|f| crate::extract::spanned_zip_part(&f.name).is_some_and(|(base,_)| base.eq_ignore_ascii_case(stem))) {
+                        return Err(split_zip_notice());
+                    }
+                }
+            }
+        }
+    }
+    let Some((stem, ext, _)) = crate::extract::split_part(&name) else { return Ok(None) };
+    let mut st = conn.prepare("SELECT id,name,dest,sha256 FROM library_files
+       WHERE site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4 AND revision IS ?5 AND quality IS ?6")?;
+    let rows = st.query_map(params![site,service,creator,post,revision,quality], |r|
+        Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?)))?;
+    let mut members = Vec::new();
+    for row in rows {
+        let (id, name, dest, sha) = row?;
+        if let Some((base, format, number)) = crate::extract::split_part(&name) {
+            if format == ext && base.eq_ignore_ascii_case(stem) {
+                members.push(SplitVolume { id, number, name, dest: PathBuf::from(dest), sha });
+            }
+        }
+    }
+    members.sort_by_key(|m| m.number);
+    let mut expected = members.last().map_or(1, |m| m.number);
+    if revision.is_none() {
+        if let Ok(site) = crate::sites::SiteId::parse(&site) {
+            if let Some(p) = Core::cached_post_on(&conn, site, &service, &creator, &post)? {
+                for f in p.files {
+                    if let Some((base, format, n)) = crate::extract::split_part(&f.name) {
+                        if format == ext && base.eq_ignore_ascii_case(stem) { expected = expected.max(n); }
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some((stem.to_owned(), ext, members, expected)))
+}
+
+/// Reserve one job for the first part. A missing or duplicate number must
+/// not result in either a partial extraction or a spurious password prompt.
+fn complete_split_members(core: &Core, id: i64) -> Result<Option<(String, &'static str, Vec<SplitVolume>)>> {
+    let Some((stem, ext, members, expected)) = split_members(core, id)? else { return Ok(None) };
+    if members.len() != expected as usize || members.iter().enumerate().any(|(i,m)| m.number as usize != i+1) {
+        return Err(Error::other(format!("Incomplete or ambiguous archive set ({}/{} parts); download every part first", members.len(), expected)));
+    }
+    Ok(Some((stem, ext, members)))
+}
+
+pub(crate) fn split_leader(core: &Core, id: i64) -> Option<i64> {
+    let (_, _, members, _) = split_members(core, id).ok()??;
+    members.first().map(|m| m.id)
+}
+
+struct SplitInput {
+    // Temporary, correctly named links to the original downloads. Dropping
+    // this directory removes links only; the saved files are never renamed.
+    _stage: tempfile::TempDir,
+    path: PathBuf,
+    output: PathBuf,
+    members: Vec<(SplitVolume, PathBuf, std::fs::Metadata)>,
+}
+
+fn prepare_split(stem: &str, ext: &str, members: Vec<SplitVolume>) -> Result<SplitInput> {
+    let parent = members[0].dest.parent().ok_or(Error::NotFound)?.to_path_buf();
+    let base = crate::paths::sanitize(stem);
+    let physical_stem = members[0].dest.file_name().and_then(|n| n.to_str())
+        .and_then(crate::extract::split_part).map(|(s,_,_)| s.to_owned());
+    let stage = tempfile::Builder::new().prefix(".archive-volumes-").tempdir_in(&parent)?;
+    let mut resolved = Vec::with_capacity(members.len());
+    let joined_path = stage.path().join(format!("set.{ext}"));
+    let mut joined = if ext == "rar" { None } else { Some(std::fs::File::create(&joined_path)?) };
+    for m in members {
+        let mut path = m.dest.clone();
+        if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            // Recover a manually corrected filename only if its contents
+            // match the recorded hash; never borrow an unrelated file.
+            let candidates = [parent.join(crate::extract::volume_name(&base, ext, m.number)),
+                parent.join(crate::extract::volume_name(physical_stem.as_deref().unwrap_or(&base), ext, m.number))];
+            path = candidates.into_iter().find(|p| {
+                std::fs::symlink_metadata(p).is_ok_and(|meta| meta.is_file()) &&
+                m.sha.as_deref().is_some_and(|h| crate::download::sha256_of(p).is_ok_and(|actual| actual.eq_ignore_ascii_case(h)))
+            }).ok_or_else(|| Error::other(format!("Missing archive volume {}: {}", m.number, m.name)))?;
+        }
+        if path.parent() != Some(parent.as_path()) {
+            return Err(Error::other("Archive volumes are not in the same download folder"));
+        }
+        let meta = std::fs::symlink_metadata(&path)?;
+        if let Some(out) = joined.as_mut() {
+            // Numbered ZIP and 7z volumes are byte slices of one archive.
+            std::io::copy(&mut std::fs::File::open(&path)?, out)?;
+        } else {
+            let staged = stage.path().join(crate::extract::volume_name("set", ext, m.number));
+            if std::fs::hard_link(&path, &staged).is_err() {
+                // Some network filesystems do not support hard links.
+                std::fs::copy(&path, &staged)?;
+            }
+        }
+        resolved.push((m, path, meta));
+    }
+    drop(joined);
+    Ok(SplitInput { path: if ext == "rar" { stage.path().join("set.part1.rar") } else { joined_path }, output: parent.join(format!("{base}.{ext}")),
+        _stage: stage, members: resolved })
+}
+
+fn finish_split(core: &Core, input: &SplitInput, folder: &str, delete: bool) -> Result<bool> {
+    let mut conn = core.db.conn()?;
+    let tx = conn.write_transaction()?;
+    // Only the tracked, unchanged volumes may be removed. In particular do
+    // not delete a different copy from another post by matching its name.
+    let mut remove = delete && Path::new(folder).is_dir();
+    for (m, path, meta) in &input.members {
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM library_files WHERE id=?1 AND dest=?2)",
+            params![m.id,m.dest.to_string_lossy()], |r| r.get::<_,bool>(0))? {
+            return Err(Error::other("The archive library changed during extraction; kept the volumes"));
+        }
+        let shared = tx.query_row("SELECT EXISTS(SELECT 1 FROM library_files WHERE dest=?1 COLLATE NOCASE AND id<>?2)",
+            params![path.to_string_lossy(),m.id], |r| r.get::<_,bool>(0))?;
+        remove &= !shared && std::fs::symlink_metadata(path).is_ok_and(|now|
+            now.is_file() && now.len()==meta.len() && now.modified().ok()==meta.modified().ok());
+    }
+    let mut all_removed = remove;
+    for (m, path, _) in &input.members {
+        let removed = remove && std::fs::remove_file(path).is_ok();
+        all_removed &= removed;
+        tx.execute("UPDATE library_files SET extracted_to=?2, extracted_missing_at=NULL, missing_at=NULL,
+            dest=?3, size=CASE WHEN ?4 THEN NULL ELSE size END WHERE id=?1",
+            params![m.id,folder,if removed { folder.into() } else { path.to_string_lossy() },removed])?;
+        if !removed && path != &m.dest {
+            tx.execute("UPDATE downloads SET dest=?2 WHERE dest=?1 AND status='done' AND url=(SELECT url FROM library_files WHERE id=?3)",
+                params![m.dest.to_string_lossy(),path.to_string_lossy(),m.id])?;
+        }
+    }
+    tx.commit()?;
+    Ok(all_removed)
+}
+
 fn extract_and_index(
     core: &Core,
     id: i64,
     path: &Path,
+    output: &Path,
     passwords: &[String],
     job: &crate::activity::Running,
     name: &str,
@@ -528,7 +692,7 @@ fn extract_and_index(
     let mut reported_at = std::time::Instant::now();
     let mut reported_bytes = 0;
     let mut speed = 0f64;
-    let mut outcome = crate::extract::extract_with_progress(path, passwords, automatic, |done, total| {
+    let mut outcome = crate::extract::extract_with_progress_at(path, output, passwords, automatic, |done, total| {
         if done == 0 {
             reported_at = std::time::Instant::now();
             reported_bytes = 0;
@@ -667,11 +831,14 @@ fn finish_automatic_extract(core: &Core, id: i64, folder: &str, expected: &Verif
 async fn extract_file_mode(
     core: &std::sync::Arc<Core>, id: i64, password: Option<String>, delete: Option<bool>, automatic: Option<VerifiedArchive>,
 ) -> Result<crate::extract::Outcome> {
+    let group = complete_split_members(core, id)?;
+    let id = group.as_ref().map_or(id, |(_, _, members)| members[0].id);
     let dest = crate::media::dest_for_id(core, id).ok_or(crate::error::Error::NotFound)?;
     let name = std::path::Path::new(&dest)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let name = group.as_ref().map_or(name, |(stem, ext, _)| format!("{stem}.{ext}"));
     let job = crate::activity::start_archive(id, &name)
         .ok_or_else(|| crate::error::Error::other("This archive is already queued or extracting"))?;
     let owner = core.clone();
@@ -808,6 +975,12 @@ async fn extract_inner(
             return Err(crate::error::Error::other("The archive changed on disk after downloading"));
         }
     }
+    let rar = if let Some((stem, ext, members)) = complete_split_members(core, id)? {
+        Some(tokio::task::spawn_blocking(move || prepare_split(&stem, ext, members)).await
+            .map_err(|e| Error::other(e.to_string()))??)
+    } else { None };
+    let input = rar.as_ref().map_or_else(|| PathBuf::from(&dest), |r| r.path.clone());
+    let output = rar.as_ref().map_or_else(|| PathBuf::from(&dest), |r| r.output.clone());
     let mut passwords: Vec<String> = password
         .into_iter()
         .map(|p| p.trim().to_string())
@@ -832,12 +1005,13 @@ async fn extract_inner(
             passwords.push(p);
         }
     }
-    let path = std::path::PathBuf::from(&dest);
+    let path = input.clone();
+    let target = output.clone();
     let core2 = core.clone();
     let tries = passwords.clone();
     let work = job.clone();
     let title = name.to_owned();
-    let result = tokio::task::spawn_blocking(move || extract_and_index(&core2, id, &path, &tries, &work, &title, automatic_output, automatic_delete))
+    let result = tokio::task::spawn_blocking(move || extract_and_index(&core2, id, &path, &target, &tries, &work, &title, automatic_output, automatic_delete))
         .await
         .map_err(|e| crate::error::Error::other(e.to_string()))?;
     let result = match result {
@@ -845,12 +1019,13 @@ async fn extract_inner(
             job.archive_phase(name, "Preparing");
             match core.site_archive_password(id).await {
                 Some(p) if !passwords.contains(&p) => {
-                    let path = std::path::PathBuf::from(&dest);
+                    let path = input.clone();
+                    let target = output.clone();
                     let core2 = core.clone();
                     let work = job.clone();
                     let title = name.to_owned();
                     tokio::task::spawn_blocking(move || {
-                        extract_and_index(&core2, id, &path, &[p], &work, &title, automatic_output, automatic_delete).map(|o| match o {
+                        extract_and_index(&core2, id, &path, &target, &[p], &work, &title, automatic_output, automatic_delete).map(|o| match o {
                             crate::extract::Outcome::NeedsPassword { tried: t } => {
                                 crate::extract::Outcome::NeedsPassword { tried: tried + t }
                             }
@@ -880,6 +1055,8 @@ async fn extract_inner(
                 tokio::task::spawn_blocking(move || finish_automatic_extract(&owner, id, &folder, &expected))
                     .await
                     .map_err(|e| crate::error::Error::other(e.to_string()))?
+            } else if let Some(input) = rar.as_ref() {
+                Ok(finish_split(core, input, &dest, delete)?)
             } else {
                 core.after_extract(id, &dest, delete && !automatic_output)
             }.unwrap_or_else(|e| {
@@ -922,6 +1099,30 @@ mod tests {
     use crate::db::Db;
     use crate::http::Http;
     use crate::settings::Settings;
+
+    #[test]
+    fn split_names_and_temporary_input_preserve_originals() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for ext in ["rar", "zip", "7z"] {
+            let members: Vec<_> = (1..=2).map(|n| {
+                let name = crate::extract::volume_name("03 MARCH", ext, n);
+                let dest = root.join(format!("0{n} {name}"));
+                std::fs::write(&dest, [n as u8; 5]).unwrap();
+                SplitVolume { id: n as i64, number: n, name, dest, sha: None }
+            }).collect();
+            let input = prepare_split("03 MARCH", ext, members.clone()).unwrap();
+            assert_eq!(input.output, root.join(format!("03 MARCH.{ext}")));
+            if ext == "rar" {
+                assert_eq!(std::fs::read(&input.path).unwrap(), [1; 5]);
+                assert_eq!(std::fs::read(input.path.with_file_name("set.part2.rar")).unwrap(), [2; 5]);
+            } else {
+                assert_eq!(std::fs::read(&input.path).unwrap(), [1,1,1,1,1,2,2,2,2,2]);
+            }
+            drop(input);
+            assert!(members.iter().all(|m| m.dest.is_file()));
+        }
+    }
 
     #[test]
     fn selected_members_can_be_removed_and_future_extractions_respect_hash_blocks() {

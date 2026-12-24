@@ -2459,6 +2459,9 @@ async fn send_archive(
     row: &Row,
 ) -> Result<(&'static str, Option<String>)> {
     let skipped = |why: String| Ok(("skipped", Some(why)));
+    if crate::extract::split_part(&row.name).is_some_and(|(_, _, part)| part > 1) || crate::extract::spanned_zip_part(&row.name).is_some() {
+        return skipped("part of a split archive (sent with its first part)".into());
+    }
     let path = Path::new(&row.dest);
     // The archive whose extracted files are sent: this one, or the same
     // archive elsewhere when this copy wasn't downloaded (Hydrus had

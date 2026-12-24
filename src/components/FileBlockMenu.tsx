@@ -26,6 +26,7 @@ export interface FileBlockMenuState {
   localPath?: string;
   sha256?: string | null;
   downloadUrls?: string[];
+  multipart?: string;
 }
 
 /** Right-click menu for a post attachment. */
@@ -65,7 +66,7 @@ export function FileBlockMenu({
   const f = at.files[0];
   const urls = at.downloadUrls ?? [];
   const multi = urls.length > 1;
-  const archive = urls.length === 1 && at.localId == null && !at.blocked
+  const archive = !at.multipart && urls.length === 1 && at.localId == null && !at.blocked
     && at.files.find((file) => file.url === urls[0] && canDownloadAndExtract(file));
   const block = async () => {
     onClose();
@@ -92,10 +93,10 @@ export function FileBlockMenu({
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div className="context-title ellipsis">{multi ? `${urls.length} files selected` : f.name}</div>
+      <div className="context-title ellipsis">{at.multipart ?? (multi ? `${urls.length} files selected` : f.name)}</div>
       {onDownload && urls.length > 0 && (
         <button onClick={() => { onClose(); onDownload(urls); }}>
-          {multi ? `Download ${urls.length} selected files` : "Download this file"}
+          {at.multipart ? `Download ${urls.length} missing part${urls.length === 1 ? "" : "s"}` : multi ? `Download ${urls.length} selected files` : "Download this file"}
         </button>
       )}
       {archive && onDownloadAndExtract && (
@@ -109,7 +110,7 @@ export function FileBlockMenu({
           revealItemInDir(at.localPath!).catch((e) => notify(String(e), "err"));
         }}>Show in folder</button>
       )}
-      {!multi && (at.blocked ? (
+      {!at.multipart && !multi && (at.blocked ? (
         <button
           onClick={() => {
             onClose();

@@ -10,7 +10,7 @@ import { CurrentSiteContext, isSiteId, isSource, useCurrentSite, useEnabledSites
 import { useTauriEvent } from "./lib/events";
 import { BooruCheckOverlay, BooruCheckWaiting } from "./components/BooruCheckWaiting";
 import { Notifier, Toasts, notify } from "./components/Toasts";
-import { currentPageLink, urlIn } from "./lib/clipboard";
+import { copyText, currentPageLink, urlIn } from "./lib/clipboard";
 import { LoginStatusRing, refreshHostAccount, useLoginStatuses, type LoginStatuses } from "./components/LoginStatus";
 import { HomePage } from "./pages/HomePage";
 import { BrowsePage } from "./pages/BrowsePage";
@@ -37,7 +37,7 @@ import { usePersistent } from "./lib/usePersistent";
 import { appCreatorPath, appPostPath, place, reopen } from "./lib/nav";
 import { rememberPage, routeSite } from "./lib/lastPage";
 import { canGoBack, useBackspace } from "./lib/useBackspace";
-import { boundAnywhere, mouseBinding, useShortcuts } from "./lib/shortcuts";
+import { boundAnywhere, isKey, mouseBinding, resolve, useShortcuts } from "./lib/shortcuts";
 import { useSuggestionCount } from "./components/VersionSuggestionsView";
 
 function ThumbnailMigrationBanner() {
@@ -150,26 +150,46 @@ function BackKey() {
 }
 
 /**
- * Ctrl+C with nothing selected copies the open post's or creator's link on
- * its site; Ctrl+V outside text fields opens a pasted link (a post or
+ * Ctrl+C with nothing selected copies the open post's or creator's preferred
+ * page link; Ctrl+Shift+C copies the other kind. Ctrl+V outside text fields
+ * opens a pasted link (a post or
  * creator on one of the sites, or on Patreon, Fanbox, OnlyFans and the
  * other services; a booru post or search) in the app.
  */
 function ClipboardLinks() {
   const navigate = useNavigate();
   const { site, setSite } = useCurrentSite();
+  const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Infinity });
   useEffect(() => {
+    const keys = resolve(settings?.shortcuts);
+    const preferSite = settings?.copySiteLinks ?? false;
     const inField = (t: EventTarget | null) => {
       const el = t as HTMLElement | null;
       return !!el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
     };
     const onCopy = (e: ClipboardEvent) => {
       if (inField(e.target) || (window.getSelection()?.toString() ?? "") !== "") return;
-      const url = currentPageLink();
+      const url = currentPageLink(preferSite);
       if (!url || !e.clipboardData) return;
       e.preventDefault();
       e.clipboardData.setData("text/plain", url);
-      notify("Link copied");
+      notify(preferSite ? "Site link copied" : "Argonaut link copied");
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat || inField(e.target) || (window.getSelection()?.toString() ?? "") !== "") return;
+      const alternate = isKey(e, keys["app.copyOtherPage"]);
+      if (!alternate && !isKey(e, keys["app.copyPage"])) {
+        // A remapped/disabled shortcut must not fall through to the native
+        // copy event and still copy a page link. Real selected text is untouched.
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c" && currentPageLink(false)) e.preventDefault();
+        return;
+      }
+      const other = alternate ? !preferSite : preferSite;
+      const url = currentPageLink(other);
+      if (!url) return;
+      e.preventDefault();
+      void copyText(url).then(() => notify(other ? "Site link copied" : "Argonaut link copied"))
+        .catch(err => notify(String(err), "err"));
     };
     const onPaste = async (e: ClipboardEvent) => {
       if (inField(e.target)) return;
@@ -178,7 +198,7 @@ function ClipboardLinks() {
       e.preventDefault();
       notify("Opening the pasted link…");
       try {
-        const b = await api.booruLink(url);
+        const b = /^(?:argonaut|stashddl):/i.test(url) ? null : await api.booruLink(url);
         if (b) {
           navigate(`/boorus?${new URLSearchParams({ q: b[1], booru: b[0] })}`);
           return;
@@ -195,13 +215,15 @@ function ClipboardLinks() {
       }
     };
     const paste = (e: ClipboardEvent) => void onPaste(e);
+    document.addEventListener("keydown", onKey);
     document.addEventListener("copy", onCopy);
     document.addEventListener("paste", paste);
     return () => {
+      document.removeEventListener("keydown", onKey);
       document.removeEventListener("copy", onCopy);
       document.removeEventListener("paste", paste);
     };
-  }, [navigate, site, setSite]);
+  }, [navigate, site, setSite, settings]);
   return null;
 }
 
