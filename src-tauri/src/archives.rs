@@ -1109,9 +1109,9 @@ mod tests {
                 let name = crate::extract::volume_name("03 MARCH", ext, n);
                 let dest = root.join(format!("0{n} {name}"));
                 std::fs::write(&dest, [n as u8; 5]).unwrap();
-                SplitVolume { id: n as i64, number: n, name, dest, sha: None }
+                super::SplitVolume { id: n as i64, number: n, name, dest, sha: None }
             }).collect();
-            let input = prepare_split("03 MARCH", ext, members.clone()).unwrap();
+            let input = super::prepare_split("03 MARCH", ext, members.clone()).unwrap();
             assert_eq!(input.output, root.join(format!("03 MARCH.{ext}")));
             if ext == "rar" {
                 assert_eq!(std::fs::read(&input.path).unwrap(), [1; 5]);

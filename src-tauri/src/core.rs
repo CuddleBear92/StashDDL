@@ -1498,6 +1498,9 @@ impl Core {
         self.keep_revisions(&mut p);
         self.store_posts(std::slice::from_ref(&p))?;
         self.cache_site_links(&p);
+        if let Err(e)=self.queue_preview_upgrade(&p) {
+            log::warn!("queueing unlocked preview post {post_id}: {e}");
+        }
         Ok(())
     }
 
@@ -1572,6 +1575,9 @@ impl Core {
             }
         };
         self.store_posts(&page.items)?;
+        if let Err(e)=Box::pin(self.recheck_changed_previews(&page.items)).await {
+            log::warn!("re-checking changed preview posts: {e}");
+        }
         // The site's search only knows title/text words; an ID, a date or a
         // pasted folder name finds nothing there, so look in the stored posts.
         let term = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty());
@@ -1751,6 +1757,9 @@ impl Core {
                 self.keep_revisions(&mut p);
                 self.store_posts(std::slice::from_ref(&p))?;
                 self.cache_site_links(&p);
+                if let Err(e)=self.queue_preview_upgrade(&p) {
+                    log::warn!("queueing unlocked preview post {post_id}: {e}");
+                }
                 p
             }
             Err(e) => self
@@ -3866,6 +3875,26 @@ impl Core {
     /// number of files (re)queued.
     pub fn enqueue_post(&self, post: &Post, creator_name: &str, priority: i64) -> Result<usize> {
         self.enqueue_post_files(post, creator_name, priority, None)
+    }
+
+    /// A preview unlock adds originals, not retries of previously requested
+    /// full-quality jobs. The existing queue handles library/other-site dedup,
+    /// creator rules, skipped files, blocked hashes and external attachments.
+    pub(crate) fn enqueue_preview_originals(&self, post: &Post, creator_name: &str) -> Result<usize> {
+        let conn=self.db.conn()?;
+        let mut p=post.clone();
+        merge_external_files(&mut p, Self::external_attachments_on(&conn, post, &self.settings())?.files);
+        let known: Vec<(String,Option<String>)> = conn.prepare("SELECT url,sha256 FROM downloads
+            WHERE site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4 AND quality IS NULL AND revision IS NULL")?
+            .query_map(params![p.site.as_str(),p.service,p.creator_id,p.id], |r|Ok((r.get(0)?,r.get(1)?)))?
+            .collect::<std::result::Result<_,_>>()?;
+        let only:Vec<String>=p.files.iter().filter(|f| !p.is_preview_attachment(f) &&
+            !known.iter().any(|(url,hash)| match (hash.as_deref(),f.sha256.as_deref()) {
+                (Some(a),Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => url.split('?').next()==f.url.split('?').next(),
+            })).map(|f|f.url.clone()).collect();
+        drop(conn);
+        self.enqueue_post_mode(&p,creator_name,0,Some(&only),true,false)
     }
 
     /// `enqueue_post`, limited to the files in `only` when given.
@@ -6976,6 +7005,11 @@ impl Core {
                 return Ok((posts, name.clone(), Some(files)));
             }
             let new_posts = self.new_posts_of(site, service, creator_id).await?;
+            if auto_download {
+                if let Err(e)=Box::pin(self.recheck_followed_previews(site,service,creator_id)).await {
+                    log::warn!("checking older preview posts of {creator_id}: {e}");
+                }
+            }
             let fresh_name = self.creator_name(site, service, creator_id).await;
             if auto_download {
                 // Small batches get full post text for post.json; big backfills
@@ -8005,6 +8039,76 @@ mod favorites_tests {
         core.store_posts(std::slice::from_ref(&paw)).unwrap();
         assert!(core.preview_of(SiteId::Pawchive, svc, cid, "33827989").is_none());
         assert_eq!(core.preview_posts(10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn followed_preview_unlock_queues_only_missing_originals() {
+        use crate::sites::{MediaFile, MediaKind, PreviewOnly};
+        let temp=tempfile::tempdir().unwrap();
+        let root=temp.path();
+        let app=tauri::test::mock_app();
+        let db=Db::open(&root.join("t.db")).unwrap();
+        let core=Core::new(app.handle().clone(),db.clone(),Arc::new(Http::new(db.clone()).unwrap()),
+            Settings { download_root:root.join("downloads").to_string_lossy().into_owned(),
+                write_metadata:false, write_link_files:false, share_download_load:false, ..Settings::default() },
+            crate::storage::Dirs::for_test(root));
+        let file=|name:&str,hash:char| MediaFile {
+            url:format!("https://example.invalid/{name}"),name:name.into(),kind:MediaKind::Image,
+            sha256:Some(hash.to_string().repeat(64)),preview_only:false,alternates:vec![],
+            thumb_url:None,thumbhash:None,md5:None,uploaded:None,size:Some(123),width:None,height:None,duration_ms:None,
+        };
+        let preview=|id:&str| {
+            let mut p=post(id,"Preview fixture",1);
+            p.is_detail=true;
+            p.preview=Some(PreviewOnly{state:Some("pending".into()),same_as:None,since:0});
+            p
+        };
+        let conn=db.conn().unwrap();
+        conn.execute("INSERT INTO subscriptions(site,service,creator_id,name,created_at) VALUES('pawchive','patreon','12116330','Fixture',0)",[]).unwrap();
+        let mut p=preview("unlock");
+        core.store_posts(std::slice::from_ref(&p)).unwrap();
+        core.mark_handled(std::slice::from_ref(&p)).unwrap();
+        let mut list=p.clone();
+        list.is_detail=false; list.preview=None; list.files=vec![file("new.png",'a')];
+        core.store_posts(std::slice::from_ref(&list)).unwrap();
+        assert!(core.preview_of(p.site,&p.service,&p.creator_id,&p.id).is_some());
+        p.preview=None;
+        core.store_posts(std::slice::from_ref(&p)).unwrap(); // empty detail: still pending
+        assert!(core.preview_of(p.site,&p.service,&p.creator_id,&p.id).is_some());
+        p.files=vec![file("new.png",'a'),file("paused.png",'b'),file("blocked.png",'c')];
+        conn.execute("INSERT INTO downloads(site,service,creator_id,creator_name,post_id,url,dest,name,sha256,status,created_at,updated_at)
+            VALUES('pawchive','patreon','12116330','Fixture','unlock',?1,?2,'paused.png',?3,'paused',0,0)",
+            params![p.files[1].url,root.join("paused.png").to_string_lossy(),p.files[1].sha256]).unwrap();
+        conn.execute("INSERT INTO blocked_files(sha256,name,source,added_at) VALUES(?1,'blocked.png','you',0)",
+            params![p.files[2].sha256]).unwrap();
+        core.store_posts(std::slice::from_ref(&p)).unwrap();
+        assert!(core.preview_of(p.site,&p.service,&p.creator_id,&p.id).is_none());
+        assert_eq!(conn.query_row("SELECT download_pending FROM preview_posts WHERE post_id='unlock'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(core.queue_preview_upgrade(&p).unwrap(),1);
+        assert_eq!(core.queue_preview_upgrade(&p).unwrap(),0);
+        assert_eq!(conn.query_row("SELECT status FROM downloads WHERE post_id='unlock' AND name='new.png'",[],|r|r.get::<_,String>(0)).unwrap(),"queued");
+        assert_eq!(conn.query_row("SELECT status FROM downloads WHERE post_id='unlock' AND name='paused.png'",[],|r|r.get::<_,String>(0)).unwrap(),"paused");
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM downloads WHERE post_id='unlock' AND name='blocked.png'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(conn.query_row("SELECT download_pending FROM preview_posts WHERE post_id='unlock'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+
+        // A paused follow keeps its pending upgrade without starting it.
+        conn.execute("UPDATE subscriptions SET enabled=0",[]).unwrap();
+        let mut paused=preview("paused-follow");
+        core.store_posts(std::slice::from_ref(&paused)).unwrap();
+        paused.preview=None; paused.files=vec![file("later.png",'d')];
+        core.store_posts(std::slice::from_ref(&paused)).unwrap();
+        assert_eq!(core.queue_preview_upgrade(&paused).unwrap(),0);
+        conn.execute("UPDATE subscriptions SET enabled=1",[]).unwrap();
+        assert_eq!(core.queue_preview_upgrade(&paused).unwrap(),1);
+
+        // A notifications-only follow does not queue originals retroactively.
+        conn.execute("UPDATE subscriptions SET auto_download=0",[]).unwrap();
+        let mut manual=preview("manual-follow");
+        core.store_posts(std::slice::from_ref(&manual)).unwrap();
+        manual.preview=None; manual.files=vec![file("manual.png",'e')];
+        core.store_posts(std::slice::from_ref(&manual)).unwrap();
+        conn.execute("UPDATE subscriptions SET auto_download=1",[]).unwrap();
+        assert_eq!(core.queue_preview_upgrade(&manual).unwrap(),0);
     }
 
     #[test]

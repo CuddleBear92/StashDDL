@@ -53,7 +53,7 @@ impl Drop for Conn {
 const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 28;
+const SCHEMA_VERSION: i64 = 29;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -413,6 +413,18 @@ impl Db {
         if version < 28 {
             add_column_if_missing(&conn, "archive_files", "md5")?;
         }
+        if version < 29 {
+            add_typed_column_if_missing(&conn, "preview_posts", "download_pending", "INTEGER NOT NULL DEFAULT 0")?;
+            // Recover previously missed upgrades only for posts already requested
+            // while this download-enabled follow existed, never the whole archive.
+            conn.execute_batch("UPDATE preview_posts AS v SET download_pending=1
+                WHERE v.origin='site' AND v.resolved_at IS NOT NULL
+                  AND EXISTS(SELECT 1 FROM subscriptions s WHERE s.site=v.site AND s.service=v.service
+                    AND s.creator_id=v.creator_id AND s.auto_download=1 AND s.created_at<=v.resolved_at)
+                  AND EXISTS(SELECT 1 FROM library_posts l WHERE l.site=v.site AND l.service=v.service
+                    AND l.creator_id=v.creator_id AND l.post_id=v.post_id)")?;
+        }
+
         if version < 24 {
             add_typed_column_if_missing(&conn, "library_files", "extracted_missing_at", "INTEGER")?;
         }

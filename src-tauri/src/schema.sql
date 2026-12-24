@@ -724,6 +724,7 @@ CREATE TABLE IF NOT EXISTS preview_posts (
     first_seen  INTEGER NOT NULL,
     checked_at  INTEGER NOT NULL,
     resolved_at INTEGER,
+    download_pending INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (site, service, creator_id, post_id)
 );
 CREATE INDEX IF NOT EXISTS preview_posts_post ON preview_posts (service, post_id);

@@ -8,7 +8,7 @@
 //! when reporting broken posts is on. Flagged Pawchive posts are read again
 //! once a day, and the flag is lifted when the full files are there.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +20,11 @@ use crate::db::now;
 use crate::error::{Error, Result};
 use crate::reports::Problem;
 use crate::sites::{Post, PreviewOnly, SiteId};
+
+// A fresh post refresh and the retry worker may see the same transition.
+// Queue admission is short and synchronous; keep it serialized, not the reads.
+static UPGRADE_QUEUE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 
 /// A flagged post, for the list in Settings.
 #[derive(Debug, Serialize)]
@@ -82,8 +87,10 @@ impl Core {
                  VALUES (?1, ?2, ?3, ?4, 'site', ?5, ?6, ?7, ?7)
                  ON CONFLICT(site, service, creator_id, post_id) DO UPDATE SET
                    origin = 'site', state = excluded.state, hashes = excluded.hashes,
-                   checked_at = excluded.checked_at, resolved_at = NULL, same_as = NULL",
-                params![site, p.service, p.creator_id, p.id, pv.state, serde_json::to_string(&hashes)?, t],
+                   checked_at = CASE WHEN ?8 OR preview_posts.resolved_at IS NOT NULL
+                        THEN excluded.checked_at ELSE preview_posts.checked_at END,
+                   resolved_at = NULL, same_as = NULL, download_pending = 0",
+                params![site, p.service, p.creator_id, p.id, pv.state, serde_json::to_string(&hashes)?, t, p.is_detail],
             )?;
             let new = !matches!(&row, Some((o, None, _)) if o == "site");
             if new {
@@ -109,10 +116,23 @@ impl Core {
         }
         // The site's full post no longer says so: it has the files now.
         if let Some((origin, None, _)) = &row {
+            if origin == "site" && !p.is_detail {
+                return Ok(()); // Lists do not establish the full post's state.
+            }
             if origin == "site" && p.is_detail {
+                // A transient empty response is not proof of newly available originals.
+                if !p.files.iter().any(|f| !p.is_preview_attachment(f)) {
+                    conn.execute("UPDATE preview_posts SET checked_at=?5 WHERE site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4",
+                        params![site,p.service,p.creator_id,p.id,t])?;
+                    return Ok(());
+                }
                 conn.execute(
-                    "UPDATE preview_posts SET resolved_at = ?5, checked_at = ?5
-                     WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
+                    "UPDATE preview_posts SET resolved_at = ?5, checked_at = ?5,
+                       download_pending = EXISTS(SELECT 1 FROM subscriptions s
+                         WHERE s.site=?1 AND s.service=?2 AND s.creator_id=?3
+                           AND s.auto_download=1 AND s.created_at<=?5)
+                     WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4
+                       AND origin='site' AND resolved_at IS NULL",
                     params![site, p.service, p.creator_id, p.id, t],
                 )?;
                 log::info!("{} has the full files of post {}/{} now ({})", p.site.label(), p.service, p.id, p.title);
@@ -153,6 +173,118 @@ impl Core {
             _ => {}
         }
         Ok(())
+    }
+
+    /// A confirmed detail transition is durable until queue admission succeeds.
+    /// A paused follow can resume it, but an unfollow/refollow must not revive
+    /// a transition from the previous subscription.
+    pub(crate) fn queue_preview_upgrade(&self, p: &Post) -> Result<usize> {
+        if !p.is_detail || p.preview.is_some() || !p.files.iter().any(|f| !p.is_preview_attachment(f)) { return Ok(0); }
+        let _queue = UPGRADE_QUEUE.lock();
+        let conn = self.db.conn()?;
+        let row: Option<(String, i64)> = conn.query_row(
+            "SELECT s.name, v.resolved_at FROM preview_posts v JOIN subscriptions s
+             ON s.site=v.site AND s.service=v.service AND s.creator_id=v.creator_id
+             WHERE v.site=?1 AND v.service=?2 AND v.creator_id=?3 AND v.post_id=?4
+               AND v.origin='site' AND v.download_pending=1 AND v.resolved_at IS NOT NULL
+               AND s.enabled=1 AND s.auto_download=1 AND s.created_at<=v.resolved_at",
+            params![p.site.as_str(),p.service,p.creator_id,p.id],
+            |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
+        drop(conn);
+        let Some((name, resolved)) = row else { return Ok(0) };
+        // Existing post/file block rules and the normal queue own all decisions.
+        let added = if self.is_blacklisted(p.site, &p.service, &p.creator_id) || self.post_blocked(&p.service, &p.id) {
+            0
+        } else {
+            self.enqueue_preview_originals(p, &name)?
+        };
+        self.db.conn()?.execute("UPDATE preview_posts SET download_pending=0
+             WHERE site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4 AND resolved_at=?5",
+            params![p.site.as_str(),p.service,p.creator_id,p.id,resolved])?;
+        if added>0 {
+            log::info!("{} unlocked post {}/{}: queued {added} newly available files",p.site.label(),p.service,p.id);
+        }
+        Ok(added)
+    }
+
+    /// A refreshed creator listing may show different attachments for an
+    /// older preview-only post. Verify it with the site's detail endpoint,
+    /// even if the ordinary new-post cursor considers that ID handled.
+    pub(crate) async fn recheck_changed_previews(&self, posts: &[Post]) -> Result<()> {
+        let Some(first) = posts.first() else { return Ok(()) };
+        let old: HashMap<String, String> = {
+            let conn=self.db.conn()?;
+            let mut st=conn.prepare("SELECT v.post_id, v.hashes FROM preview_posts v JOIN subscriptions s
+                ON s.site=v.site AND s.service=v.service AND s.creator_id=v.creator_id
+                WHERE v.site=?1 AND v.service=?2 AND v.creator_id=?3 AND v.origin='site'
+                  AND v.resolved_at IS NULL AND s.enabled=1 AND s.auto_download=1")?;
+            let rows=st.query_map(params![first.site.as_str(),first.service,first.creator_id],
+                |r| Ok((r.get(0)?,r.get(1)?)))?.collect::<std::result::Result<_,_>>()?;
+            rows
+        };
+        let mut count=0;
+        for p in posts {
+            if count>=4 || self.http.network.is_paused() { break; }
+            if p.preview.is_some() || p.is_detail || !p.files.iter().any(|f| !p.is_preview_attachment(f) && crate::external::detect(&f.url).is_none()) {
+                continue;
+            }
+            let Some(previous)=old.get(&p.id) else { continue };
+            let hashes:Vec<String>=serde_json::from_str(previous).unwrap_or_default();
+            let current=hashes_of(p);
+            if !current.is_empty() && current.iter().all(|h| hashes.contains(h)) && p.files.len() <= hashes.len() { continue; }
+            // The list can omit the preview marker. Debounce detail rechecks;
+            // only the authoritative detail can lift it.
+            if !self.claim_preview_check(p.site,&p.service,&p.creator_id,&p.id,60)? { continue; }
+            count+=1;
+            if let Err(e)=Box::pin(self.fetch_post_detail(p.site,&p.service,&p.creator_id,&p.id)).await {
+                log::info!("re-checking changed preview post {}/{}: {e}",p.service,p.id);
+            }
+        }
+        Ok(())
+    }
+
+    fn claim_preview_check(&self, site: SiteId, service: &str, creator: &str, post: &str, age: i64) -> Result<bool> {
+        Ok(self.db.conn()?.execute("UPDATE preview_posts SET checked_at=?5
+            WHERE site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4
+            AND origin='site' AND resolved_at IS NULL AND checked_at<=?5-?6",
+            params![site.as_str(),service,creator,post,now(),age])? == 1)
+    }
+
+    /// Checking a followed creator should also cover older preview IDs even
+    /// if the creator's newest-post timestamp or the handled cursor is unchanged.
+    pub(crate) async fn recheck_followed_previews(&self, site: SiteId, service: &str, creator: &str) -> Result<()> {
+        const AGE: i64 = 3 * 3600;
+        let due: Vec<String> = {
+            let conn=self.db.conn()?;
+            let mut st=conn.prepare("SELECT v.post_id FROM preview_posts v JOIN subscriptions s
+                ON s.site=v.site AND s.service=v.service AND s.creator_id=v.creator_id
+              WHERE v.site=?1 AND v.service=?2 AND v.creator_id=?3 AND v.origin='site'
+                AND v.resolved_at IS NULL AND s.enabled=1 AND s.auto_download=1 AND v.checked_at<=?4
+              ORDER BY v.checked_at LIMIT 3")?;
+            let rows=st.query_map(params![site.as_str(),service,creator,now()-AGE],|r|r.get(0))?
+                .collect::<std::result::Result<_,_>>()?;
+            rows
+        };
+        for id in due {
+            if self.http.network.is_paused() { break; }
+            if !self.claim_preview_check(site,service,creator,&id,AGE)? { continue; }
+            if let Err(e)=Box::pin(self.fetch_post_detail(site,service,creator,&id)).await {
+                log::info!("re-checking older followed preview post {id}: {e}");
+            }
+        }
+        Ok(())
+    }
+
+    fn pending_preview_upgrades(&self, limit: usize) -> Result<Vec<(SiteId,String,String,String)>> {
+        let conn=self.db.conn()?;
+        let mut st=conn.prepare("SELECT v.site,v.service,v.creator_id,v.post_id FROM preview_posts v JOIN subscriptions s
+           ON s.site=v.site AND s.service=v.service AND s.creator_id=v.creator_id
+           WHERE v.origin='site' AND v.download_pending=1 AND v.resolved_at IS NOT NULL
+             AND s.enabled=1 AND s.auto_download=1 AND s.created_at<=v.resolved_at
+           ORDER BY v.resolved_at LIMIT ?1")?;
+        let rows=st.query_map([limit as i64],|r|Ok((r.get::<_,String>(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?
+            .filter_map(|r|r.ok()).filter_map(|(s,a,b,c)|Some((SiteId::parse(&s).ok()?,a,b,c))).collect();
+        Ok(rows)
     }
 
     /// The other sites' stored copies of a post `site` has only previews of:
@@ -208,7 +340,7 @@ impl Core {
                  VALUES (?1, ?2, ?3, ?4, 'same-files', ?5, ?6, ?7, ?7)
                  ON CONFLICT(site, service, creator_id, post_id) DO UPDATE SET
                    origin = 'same-files', same_as = excluded.same_as, hashes = excluded.hashes,
-                   checked_at = excluded.checked_at, resolved_at = NULL",
+                   checked_at = excluded.checked_at, resolved_at = NULL, download_pending = 0",
                 params![site.as_str(), service, creator_id, post_id, same_as.as_str(), serde_json::to_string(hashes)?, t],
             )?;
             !matches!(was, Some(None))
@@ -316,21 +448,36 @@ pub fn spawn(core: Arc<Core>) {
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 continue;
             }
+            match core.pending_preview_upgrades(40) {
+                Ok(list) => for (site,service,creator_id,post_id) in list {
+                    if core.http.network.is_paused() { break; }
+                    let result=match core.cached_post(site,&service,&creator_id,&post_id) {
+                        Ok(Some(p)) if p.is_detail && p.preview.is_none() && p.files.iter().any(|f| !p.is_preview_attachment(f)) =>
+                            core.queue_preview_upgrade(&p).map(|_|()),
+                        Ok(_) => {
+                            let r=core.fetch_post_detail(site,&service,&creator_id,&post_id).await;
+                            tokio::time::sleep(Duration::from_secs(15)).await;
+                            r
+                        },
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e)=result { log::warn!("retrying unlocked preview post {post_id}: {e}"); }
+                },
+                Err(e) => log::warn!("pending preview downloads: {e}"),
+            }
             match core.previews_to_recheck(40) {
                 Ok(list) => {
                     for (site, service, creator_id, post_id) in list {
                         if core.http.network.is_paused() { break; }
+                        match core.claim_preview_check(site,&service,&creator_id,&post_id,86_400) {
+                            Ok(true) => {},
+                            Ok(false) => continue,
+                            Err(e) => { log::warn!("claiming preview check {post_id}: {e}"); continue; }
+                        }
                         if let Err(e) = core.fetch_post_detail(site, &service, &creator_id, &post_id).await {
                             if matches!(&e, Error::NetworkPaused) { break; }
                             log::info!("re-reading preview-only post {}/{post_id}: {e}", site.as_str());
-                            // Try again tomorrow.
-                            if let Ok(conn) = core.db.conn() {
-                                let _ = conn.execute(
-                                    "UPDATE preview_posts SET checked_at = ?5
-                                     WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
-                                    params![site.as_str(), service, creator_id, post_id, now()],
-                                );
-                            }
+                            // The claimed timestamp backs off failed checks too.
                         }
                         tokio::time::sleep(Duration::from_secs(15)).await;
                     }
