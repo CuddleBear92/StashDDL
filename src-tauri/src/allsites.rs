@@ -20,7 +20,7 @@ use serde::Serialize;
 
 use crate::core::{Core, CREATOR_COLS};
 use crate::error::Result;
-use crate::sites::{Creator, CreatorQuery, Page, Post, PostQuery, SiteId};
+use crate::sites::{Creator, CreatorQuery, Page, Post, PostQuery, SiteId, TagCount};
 
 /// A creator across sites: the copy to open, with the merged figures.
 #[derive(Debug, Clone, Serialize)]
@@ -215,6 +215,27 @@ fn merge_feeds(pages: Vec<(SiteId, i64, Page<Post>)>, next: &mut FeedCursor) -> 
         }
     }
     items
+}
+
+// Match the official label, not a guessed slug: mirrors may assign different
+// query IDs to the same creator tag.
+fn mirror_tag(tags: &[TagCount], label: &str) -> Option<TagCount> {
+    tags.iter().find(|t| t.label == label)
+        .or_else(|| tags.iter().find(|t| t.label.eq_ignore_ascii_case(label)))
+        .cloned()
+}
+
+// Only annotate actual matches. A mirror that ignores its filter must not
+// turn an unrelated post into a match. These aliases are for the merged view,
+// not stored back into the source post.
+fn alias_matching_tags(page: &mut Page<Post>, local: &TagCount, selected: &TagCount) {
+    for post in &mut page.items {
+        if post.tags.iter().any(|t| t.eq_ignore_ascii_case(&local.tag) || t.eq_ignore_ascii_case(&local.label))
+            && !post.tags.iter().any(|t| t.eq_ignore_ascii_case(&selected.label))
+        {
+            post.tags.push(selected.label.clone());
+        }
+    }
 }
 
 /// Merge one creator's post pages from its copies on several sites, newest
@@ -552,6 +573,14 @@ impl Core {
         let copies = self.creator_copies(site, service, creator_id);
         let order: Vec<SiteId> = copies.iter().map(|(s, _)| *s).collect();
         let cursor = cursor.unwrap_or_else(|| copies.iter().map(|(s, _)| (*s, 0)).collect());
+        let selected = if let Some(tag) = q.tag.as_deref().filter(|t| !t.trim().is_empty()) {
+            let tags = self.creator_tags(site, service, creator_id).await?;
+            Some(tags.iter().find(|t| t.tag.eq_ignore_ascii_case(tag)).cloned()
+                .or_else(|| mirror_tag(&tags, tag))
+                .unwrap_or_else(|| TagCount { tag: tag.into(), label: tag.into(), count: 0 }))
+        } else {
+            None
+        };
         let fetches = copies.iter().filter_map(|(s, cid)| {
             let offset = *cursor.get(s)?;
             // Sites only page in whole steps of 50: fetch the page the
@@ -565,14 +594,31 @@ impl Core {
                 sq.media_type = None;
             }
             let (s, cid) = (*s, cid.clone());
+            let selected = selected.as_ref();
             Some(async move {
-                let r = self
-                    .creator_posts(s, service, &cid, &sq, Some(Duration::from_secs(120)))
-                    .await
-                    .map(|mut p| {
-                        p.items.drain(..(skip as usize).min(p.items.len()));
-                        p
-                    });
+                let r: Result<Option<Page<Post>>> = async {
+                    let local = if let Some(selected) = selected {
+                        let local = if s == site {
+                            selected.clone()
+                        } else {
+                            let tags = self.creator_tags(s, service, &cid).await?;
+                            let Some(local) = mirror_tag(&tags, &selected.label) else {
+                                return Ok(None);
+                            };
+                            local
+                        };
+                        sq.tag = Some(local.tag.clone());
+                        Some(local)
+                    } else {
+                        None
+                    };
+                    let mut page = self.creator_posts(s, service, &cid, &sq, Some(Duration::from_secs(120))).await?;
+                    page.items.drain(..(skip as usize).min(page.items.len()));
+                    if let (Some(local), Some(selected)) = (local.as_ref(), selected) {
+                        alias_matching_tags(&mut page, local, selected);
+                    }
+                    Ok(Some(page))
+                }.await;
                 (s, offset, r)
             })
         });
@@ -582,7 +628,8 @@ impl Core {
         let mut pages = Vec::new();
         for (s, offset, r) in results {
             match r {
-                Ok(p) => pages.push((s, offset, p)),
+                Ok(Some(p)) => pages.push((s, offset, p)),
+                Ok(None) => {},
                 Err(e) => {
                     errors.push(format!("{}: {e}", s.label()));
                     // The site whose page this is fails loudly; the others
@@ -1357,6 +1404,86 @@ mod tests {
             total: None,
             has_more,
         }
+    }
+
+    #[test]
+    fn creator_tag_mapping_uses_official_mirror_ids_and_only_aliases_matches() {
+        let paw = TagCount { tag: "Example Tag".into(), label: "Example Tag".into(), count: 36 };
+        let cum = TagCount { tag: "example-tag".into(), label: "Example Tag".into(), count: 51 };
+        let other = TagCount { tag: "example-tag-2".into(), label: "Example Tag 2".into(), count: 11 };
+        assert_eq!(mirror_tag(&[other.clone(), cum.clone()], &paw.label).unwrap().tag, "example-tag");
+        assert_eq!(mirror_tag(&[paw.clone()], &cum.label).unwrap().tag, "Example Tag");
+        assert!(mirror_tag(&[other.clone()], &paw.label).is_none());
+        let mut matching = post(SiteId::Cumst, "1", 0, 1);
+        matching.tags = vec![cum.tag.clone()];
+        let mut unrelated = post(SiteId::Cumst, "2", 0, 1);
+        unrelated.tags = vec![other.tag];
+        let mut p = page(vec![matching, unrelated], 0, true);
+        alias_matching_tags(&mut p, &cum, &paw);
+        assert_eq!(p.items[0].tags, vec!["example-tag", "Example Tag"]);
+        assert_eq!(p.items[1].tags, vec!["example-tag-2"]);
+        assert_eq!(p.next_offset, 2);
+        assert!(p.has_more);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn merged_creator_tag_queries_use_each_mirrors_id() {
+        use crate::{db::Db, http::Http, settings::{Settings, SiteLimits}};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let requests = seen.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                let path = String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1).unwrap().to_owned();
+                requests.lock().unwrap().push(path.clone());
+                let body = if path.contains("/user/paw/") {
+                    if path.ends_with("/tags") {
+                        serde_json::json!([{"tag":"Example Tag","post_count":1}])
+                    } else {
+                        serde_json::json!([{"id":"1","user":"paw","service":"patreon","published":3,"tags":["Example Tag"]}])
+                    }
+                } else if path.ends_with("/tags") {
+                    serde_json::json!({"tags":[{"slug":"example-tag","label":"Example Tag","count":1}]})
+                } else {
+                    serde_json::json!({"total":2,"posts":[
+                        {"id":"2","creatorId":"cum","service":"patreon","published":2,"tags":["example-tag"]},
+                        {"id":"3","creatorId":"cum","service":"patreon","published":1,"tags":["example-tag-2"]}
+                    ]})
+                }.to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&temp.path().join("test.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let mut settings = Settings::default();
+        for site in [SiteId::Pawchive, SiteId::Cumst] {
+            settings.base_urls.insert(site.as_str().into(), base.clone());
+            settings.site_limits.insert(site.as_str().into(), SiteLimits { max_files: 1, file_gap_ms: 50, api_gap_ms: 50 });
+        }
+        settings.disabled_sites.retain(|s| s != "pawchive" && s != "cumst");
+        http.apply_settings(&settings);
+        let core = Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(temp.path()));
+        db.conn().unwrap().execute("INSERT INTO creator_links (site,service,creator_id,other_site,other_id,checked_at) VALUES
+            ('pawchive','patreon','paw','cumst','cum',0),('cumst','patreon','cum','pawchive','paw',0)", []).unwrap();
+        for (site, id, tag) in [(SiteId::Pawchive, "paw", "Example Tag"), (SiteId::Cumst, "cum", "example-tag")] {
+            let q = PostQuery { tag: Some(tag.into()), ..Default::default() };
+            let result = core.merged_creator_posts(site, "patreon", id, &q, None).await.unwrap();
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+            let ids: Vec<_> = result.items.iter().filter(|p| p.post.tags.iter().any(|t| t == "Example Tag")).map(|p| p.post.id.as_str()).collect();
+            assert_eq!(ids, vec!["1", "2"]);
+        }
+        let paths = seen.lock().unwrap();
+        assert!(paths.iter().any(|p| p.contains("/user/paw/posts?o=0&tag=Example%20Tag")), "{paths:?}");
+        assert!(paths.iter().any(|p| p.contains("/user/cum/posts?o=0&n=50&tag=example-tag")), "{paths:?}");
+        assert!(paths.iter().filter(|p| p.contains("/posts?")).all(|p| p.ends_with("tag=Example%20Tag") || p.ends_with("tag=example-tag")), "{paths:?}");
+        server.abort();
     }
 
     #[test]
