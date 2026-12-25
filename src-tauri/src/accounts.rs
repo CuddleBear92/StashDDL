@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use r2d2_sqlite::rusqlite::{params, OptionalExtension};
 use serde::Serialize;
+use tauri::Emitter;
 
 use crate::core::Core;
 use crate::error::{Error, Result};
