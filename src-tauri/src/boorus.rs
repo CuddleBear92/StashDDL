@@ -3388,9 +3388,9 @@ impl Core {
                     _ => {
                         let mut found = (None, "none");
                         for t in others.iter().chain(guesses.iter()) {
-                            if crate::creator_profiles::query_blocked(&self.db.conn()?,service,creator_id,b.key(),t)? { continue; }
+                            if crate::creator_profiles::query_blocked(&*self.db.conn()?,service,creator_id,b.key(),t)? { continue; }
                             if let Some(a) = artist_tag(&self.http, b, &acct, t).await? {
-                                if crate::creator_profiles::query_blocked(&self.db.conn()?,service,creator_id,b.key(),&a)? { continue; }
+                                if crate::creator_profiles::query_blocked(&*self.db.conn()?,service,creator_id,b.key(),&a)? { continue; }
                                 found = (Some(a), if others.contains(t) { "other" } else { "name" });
                                 break;
                             }
@@ -3464,9 +3464,9 @@ impl Core {
             Some(async move {
                 let mut hit = None;
                 for q in &names {
-                    if crate::creator_profiles::query_blocked(&self.db.conn()?,service,creator_id,b.key(),q)? { continue; }
+                    if crate::creator_profiles::query_blocked(&*self.db.conn()?,service,creator_id,b.key(),q)? { continue; }
                     if let Some(a) = artist_tag(&self.http, b, &acct, q).await? {
-                        if crate::creator_profiles::query_blocked(&self.db.conn()?,service,creator_id,b.key(),&a)? { continue; }
+                        if crate::creator_profiles::query_blocked(&*self.db.conn()?,service,creator_id,b.key(),&a)? { continue; }
                         hit = Some(a);
                         break;
                     }

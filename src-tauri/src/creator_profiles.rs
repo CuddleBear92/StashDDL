@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use r2d2_sqlite::rusqlite::{params, Connection, OptionalExtension};
+use r2d2_sqlite::rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, State};
 
@@ -591,6 +591,7 @@ pub async fn export_creator_profiles(core: State<'_,Arc<Core>>,path:String) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use r2d2_sqlite::rusqlite::OptionalExtension;
 
     fn core() -> (Core,tempfile::TempDir) {
         let tmp=tempfile::tempdir().unwrap();
