@@ -131,6 +131,13 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .post-page .post-source-tags { margin-top: 0; }
 .page-head { margin-bottom: 16px; display: flex; flex-direction: column; gap: 10px; }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.creator-tag-trigger { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 240px; min-width: 130px; padding: 7px 10px; }
+.creator-tag-popover { left: 0; right: auto; width: min(320px, 70vw); padding: 8px; gap: 6px; }
+.creator-tag-popover input { width: 100%; min-width: 0; }
+.creator-tag-options { max-height: min(320px, 42vh); overflow-y: auto; }
+.creator-tag-option { display: flex; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 5px; cursor: pointer; }
+.creator-tag-option.highlighted { background: var(--accent); color: white; }
+.creator-tag-option.highlighted .ok { color: white; }
 .search { min-width: 280px; flex: 1; max-width: 520px; }
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
 .tabs button { background: none; border: none; padding: 8px 14px; cursor: pointer; color: var(--muted); border-bottom: 2px solid transparent; }

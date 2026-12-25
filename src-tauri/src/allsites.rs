@@ -266,11 +266,20 @@ fn merge_creator_pages(
                     (false, true) => false,
                     _ => rank(site) < rank(m.post.site),
                 };
-                if better {
+                let other_tags = if better {
                     let old = std::mem::replace(&mut m.post, p);
                     m.also_on.push(old.site);
-                } else if !m.also_on.contains(&site) && m.post.site != site {
-                    m.also_on.push(site);
+                    old.tags
+                } else {
+                    if !m.also_on.contains(&site) && m.post.site != site {
+                        m.also_on.push(site);
+                    }
+                    p.tags
+                };
+                for tag in other_tags {
+                    if !m.post.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+                        m.post.tags.push(tag);
+                    }
                 }
             }
             None => {
@@ -1354,8 +1363,10 @@ mod tests {
     fn creator_copies_merge_by_site_order() {
         let mut a = post(SiteId::Cumst, "1", 300, 2);
         a.published = 300;
+        a.tags = vec!["Matching tag".into()];
         let mut b = post(SiteId::Pawchive, "1", 900, 5);
         b.published = 300;
+        b.tags = vec!["Preferred tag".into()];
         let mut c = post(SiteId::Pawchive, "2", 100, 1);
         c.published = 200;
         let mut d = post(SiteId::Cumst, "3", 100, 1);
@@ -1382,6 +1393,7 @@ mod tests {
             ]
         );
         assert_eq!(next.get(&SiteId::Cumst), Some(&2));
+        assert_eq!(items[0].post.tags, vec!["Preferred tag", "Matching tag"]);
     }
 
     #[test]

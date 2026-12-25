@@ -14,6 +14,7 @@ import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { FollowButton } from "../components/FollowButton";
 import { CreatorSites } from "../components/CreatorSites";
+import { CreatorTagPicker } from "../components/CreatorTagPicker";
 import { CreatorBooruTagsPanel } from "../components/BooruTags";
 import { BooruFollowButton, BooruGallery, BooruLibraryCard, CreatorBooruCircles, MergedBooruGallery, useCreatorBoorus } from "../components/Boorus";
 import { appPageLink, usePageLink } from "../lib/clipboard";
@@ -135,7 +136,7 @@ export function CreatorPage() {
   const downloadedOnly = dlParam === "1";
   const notDownloaded = dlParam === "0";
   const providerText = site === "cumst" && !merged && !downloadedOnly && mediaType === "text";
-  const postQuery = { q: search || undefined, dms, tag: tag || undefined };
+  const postQuery = { q: search || undefined, dms, tag: !dms && tag ? tag : undefined };
   const posts = useInfiniteQuery({
     queryKey: ["creatorPosts", site, service, creatorId, search, providerText, kind, tag],
     queryFn: ({ pageParam }) => api.creatorPosts(r, { offset: pageParam, ...postQuery, mediaType: providerText ? "text" : undefined }),
@@ -181,9 +182,20 @@ export function CreatorPage() {
   const libItems = libPosts.data?.pages.flatMap((p) => p.items) ?? [];
   // Booru downloads: shown as their file and booru post.
   const booruCards = new Map(libItems.filter((lp) => lp.booru).map((lp) => [lp.post.id, lp as typeof lp & { booru: NonNullable<typeof lp.booru> }]));
-  const onlineItems: Post[] = merged
-    ? uniquePages(mergedPosts.data?.pages, (p) => p.id)
-    : uniquePages(posts.data?.pages, (p) => p.id);
+  const tags = useQuery({
+    queryKey: ["creatorTags", site, service, creatorId],
+    queryFn: () => api.creatorTags(r),
+    enabled: !dms,
+    staleTime: 3600_000,
+  });
+  const tagInfo = tags.data?.find((t) => t.tag === tag);
+  // Some mirrors ignore tag queries. Verify the official source tags in
+  // each returned page before deduplicating, without changing its cursor.
+  const onlinePages = merged ? mergedPosts.data?.pages : posts.data?.pages;
+  const matchingPages = tag && !dms ? onlinePages?.map((page) => ({
+    items: page.items.filter((p) => hasTag(p, tagInfo ?? tag)),
+  })) : onlinePages;
+  const onlineItems: Post[] = uniquePages<Post>(matchingPages, (p) => p.id);
   // Which sites a listed post is on (merged list): the shown copy first.
   // A post met again on a later page (its dates differ by site) adds its
   // sites to the first listing.
@@ -207,13 +219,6 @@ export function CreatorPage() {
   });
   const lowerMap = new Map(versionRule.data ? (lower.data ?? []).map((l) => [l.postId, l]) : []);
   const [hideText, setHideText] = usePersistent("hideTextOnly", false);
-  const tags = useQuery({
-    queryKey: ["creatorTags", site, service, creatorId],
-    queryFn: () => api.creatorTags(r),
-    enabled: !dms,
-    staleTime: 3600_000,
-  });
-  const tagInfo = tags.data?.find((t) => t.tag === tag);
   const localSearch = search.trim().toLowerCase();
   const shown = downloadedOnly
     ? libItems
@@ -223,7 +228,7 @@ export function CreatorPage() {
         .map((lp) => lp.post)
         .filter((p) => !info?.hasDms || isDm(p.id) === dms)
         // The site filters the online list; downloaded posts are filtered here.
-        .filter((p) => !tag || hasTag(p, tagInfo ?? tag))
+        .filter((p) => dms || !tag || hasTag(p, tagInfo ?? tag))
         .filter((p) => !localSearch || [p.id, p.title, p.text, ...p.tags].some((s) => s.toLowerCase().includes(localSearch)))
     : onlineItems;
   // Each feed page gets its own local metadata query. Scrolling should
@@ -508,20 +513,7 @@ export function CreatorPage() {
           </span>
         </form>
         {!dms && (tags.data?.length || tag) ? (
-          <select
-            className={tag ? "active-filter" : ""}
-            value={tag}
-            onChange={(e) => setTag(e.target.value)}
-            title="Only posts with this tag (the creator's own tags)"
-          >
-            <option value="">All tags</option>
-            {tag && !tagInfo && <option value={tag}>{tag}</option>}
-            {tags.data?.map((t) => (
-              <option key={t.tag} value={t.tag}>
-                {t.label} ({t.count})
-              </option>
-            ))}
-          </select>
+          <CreatorTagPicker key={`${site}:${service}:${creatorId}`} tags={tags.data ?? []} value={tag} onChange={setTag} />
         ) : null}
         <select aria-label="File type" className={mediaType ? "active-filter" : ""} value={mediaType} onChange={(e) => setMediaType(e.target.value)}>
           <option value="">All files</option>
@@ -646,12 +638,12 @@ export function CreatorPage() {
               ? "Everything here is downloaded."
               : notDownloaded
                 ? "Looking for posts that aren't downloaded…"
-                : "No posts."}
+                : tag && active.hasNextPage ? "Looking for posts with this tag…" : tag ? "No posts with this tag." : "No posts."}
         </div>
       )}
       <InfiniteSentinel
         onVisible={() => active.hasNextPage && !active.isFetchingNextPage && active.fetchNextPage()}
-        disabled={!active.hasNextPage || waitingForTypes || filterFailed}
+        disabled={!active.hasNextPage || waitingForTypes || filterFailed || (!!tag && !dms && tags.isLoading)}
         // A page that adds nothing visible (filtered out) looks again, so
         // the list keeps filling while the end of it is on screen.
         version={active.data?.pages.length}

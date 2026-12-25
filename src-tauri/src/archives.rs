@@ -1126,6 +1126,8 @@ mod tests {
 
     #[test]
     fn selected_members_can_be_removed_and_future_extractions_respect_hash_blocks() {
+        // The job registry is process-global: other parallel archive tests use ID 1.
+        const ARCHIVE_ID: i64 = 996_417;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let app = tauri::test::mock_app();
@@ -1143,41 +1145,41 @@ mod tests {
         writer.finish().unwrap();
         let conn = db.conn().unwrap();
         conn.execute("INSERT INTO library_files (id, site, service, creator_id, post_id, url, dest, name, completed_at)
-             VALUES (1,'pawchive','patreon','c','p','https://example.invalid/archive',?1,'pack.zip',0)", [zip.to_string_lossy()]).unwrap();
+             VALUES (?1,'pawchive','patreon','c','p','https://example.invalid/archive',?2,'pack.zip',0)", r2d2_sqlite::rusqlite::params![ARCHIVE_ID, zip.to_string_lossy()]).unwrap();
         drop(conn);
         let crate::extract::Outcome::Done { dest, member_hashes, .. } = crate::extract::extract(&zip, &[]).unwrap() else { panic!() };
         let folder = std::path::Path::new(&dest);
-        assert_eq!(super::index_members(&core, 1, folder, member_hashes, true).unwrap(), (3, 0));
-        core.after_extract(1, &dest, false).unwrap();
+        assert_eq!(super::index_members(&core, ARCHIVE_ID, folder, member_hashes, true).unwrap(), (3, 0));
+        core.after_extract(ARCHIVE_ID, &dest, false).unwrap();
         let (sha, md5) = crate::download::hashes_of(&folder.join("sub/a.txt")).unwrap();
         let (_, other_md5) = crate::download::hashes_of(&folder.join("c.txt")).unwrap();
         let loose = root.join("loose-copy.txt");
         std::fs::copy(folder.join("sub/a.txt"), &loose).unwrap();
-        assert!(super::remove_member(&core, 1, "../loose-copy.txt", true).is_err());
+        assert!(super::remove_member(&core, ARCHIVE_ID, "../loose-copy.txt", true).is_err());
         #[cfg(unix)] {
             std::os::unix::fs::symlink(&loose, folder.join("link.txt")).unwrap();
-            assert!(super::remove_member(&core, 1, "link.txt", true).is_err());
+            assert!(super::remove_member(&core, ARCHIVE_ID, "link.txt", true).is_err());
         }
-        super::remove_member(&core, 1, "sub/a.txt", true).unwrap();
+        super::remove_member(&core, ARCHIVE_ID, "sub/a.txt", true).unwrap();
         assert!(!folder.join("sub/a.txt").exists());
         assert!(zip.exists() && loose.exists() && folder.join("b.txt").exists());
-        super::remove_member(&core, 1, "b.txt", false).unwrap();
+        super::remove_member(&core, ARCHIVE_ID, "b.txt", false).unwrap();
         let conn = db.conn().unwrap();
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM archive_files WHERE archive_id=1", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM archive_files WHERE archive_id=?1", [ARCHIVE_ID], |r| r.get::<_,i64>(0)).unwrap(), 1);
         assert_eq!(conn.query_row("SELECT md5 FROM blocked_files WHERE sha256=?1 AND url IS NULL AND source='you'", [&sha], |r| r.get::<_,String>(0)).unwrap(), md5);
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM blocked_files", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
         conn.execute("INSERT INTO booru_blocked(booru,post_id,blocked_at,md5) VALUES ('danbooru','1',0,?1)", [&other_md5]).unwrap();
         drop(conn);
         let crate::extract::Outcome::Done { dest: next, member_hashes, .. } = crate::extract::extract(&zip, &[]).unwrap() else { panic!() };
         let next = std::path::Path::new(&next);
-        assert_eq!(super::index_members(&core, 1, next, member_hashes, true).unwrap(), (1, 2));
+        assert_eq!(super::index_members(&core, ARCHIVE_ID, next, member_hashes, true).unwrap(), (1, 2));
         assert!(!next.join("sub/a.txt").exists() && !next.join("c.txt").exists());
         assert!(next.join("b.txt").exists() && folder.join("c.txt").exists());
         // Unblocking allows the exact member to be extracted again.
         core.unblock_file(&sha).unwrap();
         let crate::extract::Outcome::Done { dest: third, member_hashes, .. } = crate::extract::extract(&zip, &[]).unwrap() else { panic!() };
         let third = std::path::Path::new(&third);
-        assert_eq!(super::index_members(&core, 1, third, member_hashes, true).unwrap(), (2, 1));
+        assert_eq!(super::index_members(&core, ARCHIVE_ID, third, member_hashes, true).unwrap(), (2, 1));
         assert!(third.join("sub/a.txt").exists());
         assert!(zip.exists() && loose.exists());
     }
