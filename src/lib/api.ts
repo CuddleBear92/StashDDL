@@ -1866,9 +1866,34 @@ export interface JobEvent {
   done: boolean;
 }
 
+/** Stable creator identities in user-owned shareable lists. */
+export interface ListCreator {
+  site: SiteId;
+  service: string;
+  id: string;
+  name: string;
+}
+export interface CreatorList {
+  id: number;
+  name: string;
+  creators: ListCreator[];
+  hasCover: boolean;
+}
+export type CreatorListEdit =
+  | { action: "create"; name: string }
+  | { action: "rename"; id: number; name: string }
+  | { action: "delete"; id: number }
+  | { action: "add" | "remove"; id: number; creator: ListCreator }
+  | { action: "cover"; id: number; path: string | null };
+
 type Ref = { siteId: SiteId; service: string; creatorId: string };
 
 export const api = {
+  creatorLists: () => invoke<CreatorList[]>("creator_lists"),
+  editCreatorList: (edit: CreatorListEdit) => invoke<number>("edit_creator_list", { edit }),
+  creatorListCover: (id: number) => invoke<string | null>("creator_list_cover", { id }),
+  exportCreatorList: (id: number, path: string, png: boolean) => invoke<void>("export_creator_list", { id, path, png }),
+  importCreatorList: (path: string) => invoke<number>("import_creator_list", { path }),
   browseFileIndex: (posts: { site: SiteId; service: string; creatorId: string; postId: string }[]) =>
     invoke<BrowseFileIndex[]>("browse_file_index", { posts }),
   sites: () => invoke<SiteInfo[]>("get_sites"),

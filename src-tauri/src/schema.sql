@@ -969,3 +969,11 @@ CREATE TABLE IF NOT EXISTS hydrus_to_trash (
     added_at  INTEGER NOT NULL,
     PRIMARY KEY (client_id, sha256)
 );
+
+-- User-created shareable lists contain only stable creator identities.
+CREATE TABLE IF NOT EXISTS creator_lists (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    name      TEXT NOT NULL,
+    creators  TEXT NOT NULL,
+    cover_png BLOB
+);

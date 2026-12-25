@@ -1547,3 +1547,20 @@ video.kept-version {
 @media (max-width: 760px) {
   .cache-contribution-progress { grid-template-columns: 1fr; }
 }
+
+/* User-created lists. */
+.creator-lists-layout { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); align-items: start; gap: 12px; }
+.creator-lists-sidebar, .creator-list-detail { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.creator-list-select { display: flex; justify-content: space-between; gap: 10px; text-align: left; }
+.creator-list-heading { display: flex; gap: 14px; align-items: flex-start; }
+.creator-list-cover { width: 124px; height: 124px; object-fit: contain; background: var(--bg-2); border-radius: var(--radius); flex: none; }
+.creator-list-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 7px; }
+.creator-list-main h2 { overflow-wrap: anywhere; margin: 0; }
+.creator-list-entry { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.creator-list-entry:last-child { border-bottom: 0; }
+.creator-list-member-name { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+@media (max-width: 850px) {
+  .creator-lists-layout { grid-template-columns: 1fr; }
+  .creator-lists-sidebar { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .creator-list-cover { width: 88px; height: 88px; }
+}

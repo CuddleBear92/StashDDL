@@ -8,6 +8,7 @@ import { notify } from "./Toasts";
 import { ask } from "../lib/ask";
 import { formatBytes } from "../lib/media";
 import { LinkedAccountsDialog } from "./LinkedAccountsDialog";
+import { AddCreatorToLists } from "./AddCreatorToLists";
 
 export interface MenuCreator {
   site: SiteId;
@@ -34,6 +35,7 @@ export function useCreatorMenu() {
 export function CreatorMenuProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<MenuState | null>(null);
   const [links, setLinks] = useState<MenuCreator | null>(null);
+  const [lists, setLists] = useState<MenuCreator | null>(null);
   const open = (creator: MenuCreator, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -42,8 +44,9 @@ export function CreatorMenuProvider({ children }: { children: React.ReactNode })
   return (
     <Ctx.Provider value={open}>
       {children}
-      {state && <CreatorMenu state={state} onClose={() => setState(null)} onLinks={setLinks} />}
+      {state && <CreatorMenu state={state} onClose={() => setState(null)} onLinks={setLinks} onLists={setLists} />}
       {links && <LinkedAccountsDialog creator={links} onClose={() => setLinks(null)} />}
+      {lists && <AddCreatorToLists creator={lists} onClose={() => setLists(null)} />}
     </Ctx.Provider>
   );
 }
@@ -62,7 +65,7 @@ export function refreshLibrary(qc: ReturnType<typeof useQueryClient>) {
   }
 }
 
-function CreatorMenu({ state, onClose, onLinks }: { state: MenuState; onClose: () => void; onLinks: (c: MenuCreator) => void }) {
+function CreatorMenu({ state, onClose, onLinks, onLists }: { state: MenuState; onClose: () => void; onLinks: (c: MenuCreator) => void; onLists: (c: MenuCreator) => void }) {
   const { creator: c } = state;
   const r = ref(c.site, c.service, c.id);
   const qc = useQueryClient();
@@ -102,7 +105,7 @@ function CreatorMenu({ state, onClose, onLinks }: { state: MenuState; onClose: (
 
   // Keep the menu on screen.
   const x = Math.min(state.x, window.innerWidth - 250);
-  const y = Math.max(0, Math.min(state.y, window.innerHeight - (c.copyLink ? 440 : 380)));
+  const y = Math.max(0, Math.min(state.y, window.innerHeight - (c.copyLink ? 472 : 412)));
 
   return (
     <div className="context-menu" style={{ left: x, top: y }} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
@@ -119,6 +122,7 @@ function CreatorMenu({ state, onClose, onLinks }: { state: MenuState; onClose: (
           </button>
         </>
       )}
+      <button onClick={() => { onClose(); onLists(c); }}>Add to creator lists…</button>
       <hr />
       <button onClick={run(() => api.downloadCreator(r), `Queueing everything from ${c.name} that isn't downloaded yet…`)}>
         Download all (missing files)

@@ -18,6 +18,7 @@ import { FeedPage } from "./pages/FeedPage";
 import { CreatorPage } from "./pages/CreatorPage";
 import { PostPage } from "./pages/PostPage";
 import { FollowingPage } from "./pages/FollowingPage";
+import { CreatorListsPage } from "./pages/CreatorListsPage";
 import { DownloadsPage } from "./pages/DownloadsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { BlacklistPage } from "./pages/BlacklistPage";
@@ -287,6 +288,7 @@ export function App() {
               <Route path="/c/:site/:service/:id" element={<CreatorPage />} />
               <Route path="/p/:site/:service/:creatorId/:postId" element={<PostPage />} />
               <Route path="/following" element={<FollowingPage />} />
+              <Route path="/creator-lists" element={<CreatorListsPage />} />
               <Route path="/downloads" element={<DownloadsPage />} />
               <Route path="/accounts" element={<Navigate to="/settings#accounts" replace />} />
               <Route path="/settings" element={<SettingsPage />} />
@@ -419,6 +421,7 @@ function Sidebar({ signIns }: { signIns?: LoginStatuses }) {
           </span>
         )}
       </MemLink>
+      <NavLink to="/creator-lists">Creator lists</NavLink>
       <NavLink to="/downloads">
         Downloads
         {pending > 0 && <span className="count">{pending}</span>}

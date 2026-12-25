@@ -27,6 +27,7 @@ mod credential_vault;
 mod legacy_credentials;
 mod creator_search;
 mod creator_post_files;
+mod creator_lists;
 mod browse_files;
 mod crosssite;
 mod db;
@@ -393,6 +394,11 @@ pub fn run() {
             commands::set_network_status,
             commands::save_settings,
             commands::search_creators,
+            creator_lists::creator_lists,
+            creator_lists::edit_creator_list,
+            creator_lists::creator_list_cover,
+            creator_lists::export_creator_list,
+            creator_lists::import_creator_list,
             commands::get_creator,
             commands::get_creator_posts,
             commands::get_posts,
