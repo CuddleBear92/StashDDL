@@ -1569,23 +1569,19 @@ impl Core {
         }
         let mut posts = HashSet::new();
         for (lib, post, dest, size) in gone {
-            match std::fs::remove_file(&dest) {
-                Ok(()) => {
-                    out.files += 1;
-                    out.bytes += size.unwrap_or(0);
-                    posts.insert(post);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    log::warn!("could not delete {dest}: {e}");
-                    continue;
+            let existed = std::path::Path::new(&dest).is_file();
+            if let Err(e) = self.delete_library_copy(lib) {
+                log::warn!("could not remove {dest}: {e}");
+                continue;
+            }
+            posts.insert(post);
+            if existed && !std::path::Path::new(&dest).exists() {
+                out.files += 1;
+                out.bytes += size.unwrap_or(0);
+                if let Some(d) = std::path::Path::new(&dest).parent() {
+                    dirs.insert(d.to_path_buf());
                 }
             }
-            if let Some(d) = std::path::Path::new(&dest).parent() {
-                dirs.insert(d.to_path_buf());
-            }
-            conn.execute("DELETE FROM library_files WHERE id = ?1", [lib])?;
-            conn.execute("DELETE FROM downloads WHERE dest = ?1", [&dest])?;
         }
         out.posts = posts.len();
         drop(conn);

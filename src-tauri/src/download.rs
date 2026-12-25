@@ -326,9 +326,55 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
             let id = job.id;
             let mut job = job;
             let result = run(&core, &mut job, &cancel, &slot).await;
+            // Publish the verified bytes and record their library reference
+            // before another finishing transfer can choose its destination.
+            let save = core.content_commit.lock().await;
+            let result = match result {
+                Ok(Some(staged)) if !cancel.load(Ordering::Relaxed) =>
+                    finalize(&core, &mut job, staged).await.map(|()| true),
+                Ok(Some(_)) => Err(Error::other("cancelled")),
+                Ok(None) => {
+                    let recorded = core.db.conn().and_then(|c| Ok(c.query_row(
+                        "SELECT sha256,md5 FROM downloads WHERE id=?1", [id],
+                        |r| Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<String>>(1)?)),
+                    )?));
+                    match recorded {
+                        Ok((Some(sha), md5)) => {
+                            let root = core.download_root();
+                            let path = job.dest.clone();
+                            let valid = tokio::task::spawn_blocking(move || managed_file(&root,&path)
+                                && matching_hashes(&path,Some(&sha),md5.as_deref()).is_some()).await.unwrap_or(false);
+                            if valid { Ok(false) } else { Err(Error::other("The destination changed before its saved entry could be recorded")) }
+                        }
+                        _ => Err(Error::other("Could not verify the saved destination")),
+                    }
+                }
+                Err(Error::Duplicate(existing)) => {
+                    let recorded = core.db.conn().and_then(|c| Ok(c.query_row(
+                        "SELECT sha256,md5 FROM downloads WHERE id=?1", [id],
+                        |r| Ok((r.get::<_, Option<String>>(0)?,r.get::<_, Option<String>>(1)?)),
+                    )?));
+                    match recorded {
+                        Ok((Some(sha), md5)) => {
+                            let root = core.download_root();
+                            let candidate = existing.clone();
+                            let valid = tokio::task::spawn_blocking(move || {
+                                let path = Path::new(&candidate);
+                                managed_file(&root, path) &&
+                                    matching_hashes(path, Some(&sha), md5.as_deref()).is_some()
+                            }).await.unwrap_or(false);
+                            if valid { Err(Error::Duplicate(existing)) }
+                            else { Err(Error::other("The shared file changed before it could be linked")) }
+                        }
+                        _ => Err(Error::other("Could not verify the shared file")),
+                    }
+                }
+                Err(e) => Err(e),
+            };
             if let Err(e) = finish(&core, &job, result, cancel.load(Ordering::Relaxed)) {
                 log::error!("download {id}: could not record result: {e}");
             }
+            drop(save);
             // Saved: note its details and update the post's post.json.
             let row = core.db.conn().and_then(|c| {
                 Ok(c.query_row("SELECT status = 'done' FROM downloads WHERE id = ?1", [id], |r| r.get::<_, bool>(0)).optional()?)
@@ -666,8 +712,10 @@ fn emit_status(core: &Core, id: i64) {
 
 fn finish(core: &Arc<Core>, job: &Job, result: Result<bool>, cancelled: bool) -> Result<()> {
     // A blocked file whose hash was only known once downloaded.
+    let saved_new = matches!(&result, Ok(true));
     let result = match result {
         Ok(saved) => blocked_after(core, job.id).map_or(Ok(saved), |sha| Err(Error::Blocked(sha))),
+        Err(Error::Duplicate(path)) => blocked_after(core, job.id).map_or(Err(Error::Duplicate(path)), |sha| Err(Error::Blocked(sha))),
         other => other,
     };
     let mut conn = core.db.conn()?;
@@ -751,7 +799,13 @@ fn finish(core: &Arc<Core>, job: &Job, result: Result<bool>, cancelled: bool) ->
             conn.execute("DELETE FROM downloads WHERE id = ?1", [job.id])?;
             drop(conn);
             if !job.extract_after {
-                let _ = std::fs::remove_file(&job.dest);
+                // Preflight reuse and blocked candidates never authorize
+                // deleting a previously saved or untracked destination.
+                if saved_new && !core.db.conn()?.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM library_files WHERE dest=?1)", [job.dest.to_string_lossy()], |r| r.get::<_,bool>(0),
+                )? {
+                    let _ = std::fs::remove_file(&job.dest);
+                }
                 let _ = std::fs::remove_file(job.part());
             }
             log::info!("download {}: {} is a file you blocked; skipped", job.id, job.name);
@@ -782,6 +836,7 @@ fn finish(core: &Arc<Core>, job: &Job, result: Result<bool>, cancelled: bool) ->
                 job.name
             );
             core.record_kept_larger(job.id, &existing)?;
+            let _ = std::fs::remove_file(job.part());
         }
         // Another host's copy of a file the post already has.
         Err(Error::Duplicate(existing)) => {
@@ -791,6 +846,8 @@ fn finish(core: &Arc<Core>, job: &Job, result: Result<bool>, cancelled: bool) ->
                 job.id
             );
             core.record_duplicate(job.id, &existing)?;
+            // Retain a completed transfer until its new reference is durable.
+            let _ = std::fs::remove_file(job.part());
             discard_replaced_previews(core, job)?;
         }
         Err(Error::NetworkPaused) => {
@@ -1481,36 +1538,39 @@ pub(crate) fn sha_in_path(url: &str) -> Option<String> {
         .then(|| stem.to_ascii_lowercase())
 }
 
-/// A file on disk in the library with the job's known SHA-256 or MD5 (from
-/// any post, site or booru), other than the job's own place.
-fn known_copy(core: &Core, job: &Job) -> Option<(String, String, String)> {
-    let sha = job.sha256.clone().or_else(|| sha_in_path(&job.url)).map(|h| h.to_ascii_lowercase());
-    let md5 = job.md5.as_ref().map(|h| h.to_ascii_lowercase());
-    if sha.is_none() && md5.is_none() {
-        return None;
-    }
-    let own = job.dest.to_string_lossy().into_owned();
-    let conn = core.db.conn().ok()?;
-    let mut st = conn
-        .prepare_cached(
-            "SELECT dest FROM library_files
-             WHERE ((?1 IS NOT NULL AND sha256 = ?1 COLLATE NOCASE) OR (?2 IS NOT NULL AND md5 = ?2 COLLATE NOCASE))
-               AND missing_at IS NULL AND extracted_to IS NULL AND dest != ?3
-             ORDER BY id LIMIT 5",
-        )
-        .ok()?;
-    let found: Vec<String> = st
-        .query_map(params![sha, md5, own], |r| r.get::<_, String>(0))
-        .ok()?
-        .filter_map(|r| r.ok())
-        .collect();
-    drop(st);
+/// A reuse candidate must be a regular managed file, not a symlink or
+/// a path from an external/Hydrus library.
+pub(crate) fn managed_file(root: &Path, path: &Path) -> bool {
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) { return false; }
+    root.canonicalize().ok().zip(path.canonicalize().ok())
+        .is_some_and(|(root,path)| path != root && path.starts_with(root))
+}
+
+/// The cached hash is only a candidate selector; verify the actual bytes.
+/// A missing/stale first candidate must not hide good later candidates.
+fn verified_library_copy(core: &Core, sha: Option<&str>, md5: Option<&str>, except: Option<&Path>)
+    -> Result<Option<(String, String, String)>> {
+    if sha.is_none() && md5.is_none() { return Ok(None); }
+    let conn = core.db.conn()?;
+    let paths: Vec<String> = conn.prepare_cached(
+        "SELECT dest FROM library_files
+         WHERE (sha256 IN (lower(?1),upper(?1)) OR md5 IN (lower(?2),upper(?2)))
+            AND missing_at IS NULL AND (extracted_to IS NULL OR dest<>extracted_to)
+         GROUP BY dest ORDER BY MIN(id)",
+    )?.query_map(params![sha, md5], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     drop(conn);
-    found.into_iter().find_map(|d| {
-        let (actual_sha, actual_md5) =
-            matching_hashes(Path::new(&d), sha.as_deref(), md5.as_deref())?;
+    let root = core.download_root();
+    Ok(paths.into_iter().find_map(|d| {
+        let path = Path::new(&d);
+        if except == Some(path) || !managed_file(&root, path) { return None; }
+        let (actual_sha, actual_md5) = matching_hashes(path, sha, md5)?;
         Some((d, actual_sha, actual_md5))
-    })
+    }))
+}
+
+fn known_copy(core: &Core, job: &Job) -> Option<(String, String, String)> {
+    let sha = job.sha256.clone().or_else(|| sha_in_path(&job.url));
+    verified_library_copy(core, sha.as_deref(), job.md5.as_deref(), Some(&job.dest)).ok().flatten()
 }
 
 /// A file that gets less than `SLOW_BYTES` in `SLOW_WINDOW` (a server that
@@ -1591,11 +1651,28 @@ async fn booru_post_first(core: &Arc<Core>, job: &mut Job) -> Result<()> {
     Ok(())
 }
 
+/// The separate legacy same-post quality preference applies only to a
+/// uniquely tracked file from another mirror, never to a shared path or
+/// an untracked/user-owned file.
+fn replaceable_mirror_destination(conn: &rusqlite::Connection, job: &Job, root: &Path) -> Result<bool> {
+    if job.preserve_existing || job.extract_after || crate::extract::is_archive(&job.dest)
+        || !managed_file(root, &job.dest) {
+        return Ok(false);
+    }
+    let wanted: bool = conn.query_row(
+        "SELECT COUNT(*)=1 AND COALESCE(MAX(site<>?2 AND service=?3 AND post_id=?4
+             AND lower(trim(name))=lower(trim(?5)) AND missing_at IS NULL AND extracted_to IS NULL),0)
+         FROM library_files WHERE dest=?1",
+        params![job.dest.to_string_lossy(),job.site,job.service,job.post_id,job.name], |r| r.get(0),
+    )?;
+    Ok(wanted)
+}
+
 /// Reconnects in a row without receiving any new bytes before giving up on
 /// this attempt (progress resets the count).
 const RECONNECTS: u32 = 5;
 
-async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<String>) -> Result<bool> {
+async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<String>) -> Result<Option<CompletedTransfer>> {
     let mut network = core.http.network.enter()?;
     if let Some(dir) = job.dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
@@ -1607,21 +1684,24 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             Err(e) => return Err(e.into()),
         }
     }
-    if tokio::fs::metadata(&job.dest).await.is_ok_and(|m| m.len() > 0) {
-        let sha = job.sha256.clone();
+    if tokio::fs::symlink_metadata(&job.dest).await.is_ok() {
+        let sha = job.sha256.clone().or_else(|| sha_in_path(&job.url));
         let md5 = job.md5.clone();
-        if sha.is_some() || md5.is_some() {
+        if (sha.is_some() || md5.is_some()) && managed_file(&core.download_root(), &job.dest) {
             let dest = job.dest.clone();
             let checked = tokio::task::spawn_blocking(move || {
                 matching_hashes(&dest, sha.as_deref(), md5.as_deref())
             }).await.map_err(|e| Error::other(e.to_string()))?;
             if let Some((sha, md5)) = checked {
                 remember_checked_copy(core, job, &sha, &md5, job.sha256.is_some(), "reused destination file")?;
-                return Ok(false);
+                return Ok(None);
             }
-            // Not our verified file. Leave its bytes and any library
-            // references untouched, and download the original beside it.
-            let conn = core.db.conn()?;
+        }
+        // Unknown or different bytes aren't a verified prior download.
+        // Keep that file and its references untouched, except for the
+        // existing same-post larger-copy preference, rechecked at save.
+        let conn = core.db.conn()?;
+        if !replaceable_mirror_destination(&conn, job, &core.download_root())? {
             let dest = verified_sibling(&conn, &job.dest)?;
             let n = conn.execute(
                 "UPDATE downloads SET dest = ?2, done_bytes = 0, preserve_existing = 1 WHERE id = ?1 AND status = 'active'",
@@ -1630,12 +1710,10 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             if n == 0 { return Err(Error::other("Download is no longer active")); }
             job.dest = dest;
             job.preserve_existing = true;
-        } else if !network.run(other_sites_copy(core, job)).await? {
-            return Ok(false); // no advertised checksum; legacy path
         }
     }
     // A database hash is a candidate, not proof of the bytes on disk.
-    if !job.preserve_existing && (job.sha256.is_some() || job.md5.is_some() || sha_in_path(&job.url).is_some()) {
+    if !job.dest.exists() && !job.preserve_existing && !job.extract_after && !crate::extract::is_archive(&job.dest) && (job.sha256.is_some() || job.md5.is_some() || sha_in_path(&job.url).is_some()) {
         let (owner, candidate) = (Arc::clone(core), job.clone());
         if let Some((existing, sha, md5)) = tokio::task::spawn_blocking(move || known_copy(&owner, &candidate))
             .await.map_err(|e| Error::other(e.to_string()))?
@@ -1681,8 +1759,8 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
     // out). Asked only now, once Hydrus and the library haven't got it.
     network.run(booru_post_first(core, job)).await??;
     match crate::external::detect(&job.url) {
-        Some(crate::external::Host::Filen) => return run_filen(core, job, cancel, &mut network).await.map(|()| true),
-        Some(_) => return run_external(core, job, cancel, &mut network).await.map(|()| true),
+        Some(crate::external::Host::Filen) => return run_filen(core, job, cancel, &mut network).await.map(Some),
+        Some(_) => return run_external(core, job, cancel, &mut network).await.map(Some),
         None => {}
     }
     let part = job.part();
@@ -1782,7 +1860,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
                     hasher = Hashes::default();
                     hash_file(&part, &mut hasher).await?;
                 }
-                return finalize(core, job, &part, hasher).await.map(|()| true);
+                return Ok(Some(CompletedTransfer { part, hashes: hasher.finish() }));
             }
             log::info!(
                 "download {}: server can't resume, starting the file over",
@@ -1899,7 +1977,7 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
             ));
         }
         let Some(reason) = dropped else {
-            return finalize(core, job, &part, hasher).await.map(|()| true);
+            return Ok(Some(CompletedTransfer { part, hashes: hasher.finish() }));
         };
         // The server says the file is there but never sends a byte of it
         // (cum.st has files stored empty): not an outage. Use another
@@ -2025,7 +2103,7 @@ fn protected_mega_passwords(core: &Core, job: &Job) -> Result<Vec<String>> {
 
 /// Filen URLs on queued files contain identity only. Pull the original
 /// share key from the local listing cache, not from an exported job URL.
-async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut crate::network_gate::Lease<'_>) -> Result<()> {
+async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut crate::network_gate::Lease<'_>) -> Result<CompletedTransfer> {
     let (prefix, child) = crate::filen::selection(&job.url)
         .ok_or_else(|| Error::other("invalid Filen file selection"))?;
     let original: String = core.db.conn()?.query_row(
@@ -2067,19 +2145,19 @@ async fn run_filen(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut cr
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::other("cancelled"));
     }
-    finish_external(core, job, &part).await
+    completed_external(&part).await
 }
 
 /// A file on an external host (MEGA, Google Drive, ...): ask the host for a
 /// fresh direct link, then stream it like any other file, resuming where the
 /// .part file ends. MEGA data is decrypted on the way in.
-async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut crate::network_gate::Lease<'_>) -> Result<()> {
+async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut crate::network_gate::Lease<'_>) -> Result<CompletedTransfer> {
     let part = job.part();
     // Downloaded by the user in the link's Gofile window: already here.
     if let Some(staged) = crate::gofile_browser::staged_for(core, &job.url) {
         crate::gofile_browser::move_staged(&staged, &part).await?;
         crate::gofile_browser::taken(core, &job.url);
-        return finish_external(core, job, &part).await;
+        return completed_external(&part).await;
     }
     let protected = crate::external::mega_is_protected(&job.url);
     let passwords = if protected { protected_mega_passwords(core, job)? } else { Vec::new() };
@@ -2096,7 +2174,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut
             .map(|m| m.len())
             .unwrap_or(0);
         if src.size.is_some_and(|s| s > 0 && start >= s) {
-            return finish_external(core, job, &part).await;
+            return completed_external(&part).await;
         }
         let resp = match network.run(src.request(&core.http, start).send()).await?
             .map_err(|e| if protected { e.without_url() } else { e }) {
@@ -2119,7 +2197,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut
         }
         if status.as_u16() == 416 && start > 0 {
             if src.size == Some(start) {
-                return finish_external(core, job, &part).await;
+                return completed_external(&part).await;
             }
             let _ = tokio::fs::remove_file(&part).await;
             continue;
@@ -2161,49 +2239,6 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut
         record_stream_start(core, job.id, total, start as i64)?;
         let mut decrypt = src.mega.as_ref().map(|k| k.at(start));
         let mut stream = resp.bytes_stream();
-        // A fresh download the same size as a file the post already has
-        // (the same upload on another host): compare the start of both and
-        // stop early when they match.
-        let mut prefix: Vec<u8> = Vec::new();
-        let mut dropped: Option<String> = None;
-        if let (0, Some(t)) = (start, total.filter(|t| *t > 0)) {
-            let dest = job.dest.to_string_lossy();
-            let same = core.same_size_in_post(
-                &job.site,
-                &job.service,
-                &job.creator_id,
-                &job.post_id,
-                t,
-                &dest,
-            )?;
-            if !same.is_empty() {
-                let want = (t as usize).min(PREFIX_CHECK);
-                while prefix.len() < want {
-                    match network.run(stream.next()).await? {
-                        Some(Ok(chunk)) => {
-                            core.throttle.take(chunk.len()).await;
-                            let mut buf = chunk.to_vec();
-                            if let Some(d) = decrypt.as_mut() {
-                                crate::external::decrypt(d, &mut buf);
-                            }
-                            prefix.extend_from_slice(&buf);
-                        }
-                        Some(Err(e)) => {
-                            dropped = Some(if protected { e.without_url() } else { e }.to_string());
-                            break;
-                        }
-                        None => break,
-                    }
-                }
-                if prefix.len() >= want {
-                    for other in &same {
-                        if file_starts_with(Path::new(&other.dest), &prefix[..want]).await {
-                            return Err(Error::Duplicate(other.dest.clone()));
-                        }
-                    }
-                }
-            }
-        }
         let file = tokio::fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -2212,8 +2247,8 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut
             .open(&part)
             .await?;
         let mut out = tokio::io::BufWriter::with_capacity(1 << 20, file);
-        out.write_all(&prefix).await?;
-        let mut done = start as i64 + prefix.len() as i64;
+        let mut done = start as i64;
+        let mut dropped: Option<String> = None;
         let (mut last_emit, mut last_save) = (Instant::now(), Instant::now());
         let mut window = (Instant::now(), done);
         while dropped.is_none() {
@@ -2267,7 +2302,7 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut
             ));
         }
         let Some(reason) = dropped else {
-            return finish_external(core, job, &part).await;
+            return completed_external(&part).await;
         };
         stalls = if done as u64 > start { 0 } else { stalls + 1 };
         log::info!(
@@ -2281,17 +2316,6 @@ async fn run_external(core: &Core, job: &Job, cancel: &AtomicBool, network: &mut
         }
         tokio::time::sleep(Duration::from_secs(1 + stalls as u64)).await;
     }
-}
-
-/// How much of a same-size file is compared before downloading the rest.
-const PREFIX_CHECK: usize = 1 << 20;
-
-async fn file_starts_with(path: &Path, bytes: &[u8]) -> bool {
-    let Ok(mut f) = tokio::fs::File::open(path).await else {
-        return false;
-    };
-    let mut buf = vec![0u8; bytes.len()];
-    f.read_exact(&mut buf).await.is_ok() && buf == bytes
 }
 
 pub(crate) fn sha256_of(path: &Path) -> std::io::Result<String> {
@@ -2435,105 +2459,34 @@ async fn promote_verified(part: &Path, dest: &Path, preserve_existing: bool) -> 
     }
     let (part, dest) = (part.to_path_buf(), dest.to_path_buf());
     tokio::task::spawn_blocking(move || {
-        tempfile::TempPath::try_from_path(part)?.persist_noclobber(dest).map_err(|e| e.error)
+        match tempfile::TempPath::try_from_path(part)?.persist_noclobber(dest) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let error = e.error;
+                let _ = e.path.keep();
+                Err(error)
+            }
+        }
     }).await.map_err(|e| Error::other(e.to_string()))??;
     Ok(())
 }
 
-/// An external file is complete: keep its hash (hosts don't give one), and
-/// drop it if the post already has the same file from another host.
-async fn finish_external(core: &Core, job: &Job, part: &Path) -> Result<()> {
+struct CompletedTransfer {
+    part: PathBuf,
+    hashes: (String, String),
+}
+
+async fn completed_external(part: &Path) -> Result<CompletedTransfer> {
     let staged = part.to_path_buf();
-    let (sha, md5) = tokio::task::spawn_blocking(move || hashes_of(&staged))
-        .await
-        .map_err(|e| Error::other(e.to_string()))??;
-    // The host told us the file's hash: the download must match it.
-    if let Err(e) = check_hashes(job, &sha, &md5, "staged external download") {
-        let _ = tokio::fs::remove_file(part).await;
-        return Err(e);
-    }
-    check_auto_archive_block(core, job, part, &sha, &md5).await?;
-    promote_verified(part, &job.dest, job.preserve_existing).await?;
-    {
-        let conn = core.db.conn()?;
-        conn.execute(
-            "UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
-            params![job.id, sha, md5],
-        )?;
-        save_job_hash_check(&conn, job, &sha, &md5);
-    }
-    if job.preserve_existing {
-        return Ok(());
-    }
-    let size = std::fs::metadata(&job.dest).map(|m| m.len() as i64)?;
-    let dest = job.dest.to_string_lossy().into_owned();
-    for other in core.same_size_in_post(
-        &job.site,
-        &job.service,
-        &job.creator_id,
-        &job.post_id,
-        size,
-        &dest,
-    )? {
-        let theirs = match other.sha256.clone() {
-            Some(h) => h,
-            None => {
-                let p = PathBuf::from(&other.dest);
-                match tokio::task::spawn_blocking(move || sha256_of(&p)).await {
-                    Ok(Ok(h)) => h,
-                    _ => continue,
-                }
-            }
-        };
-        if theirs.eq_ignore_ascii_case(&sha) {
-            let _ = tokio::fs::remove_file(&job.dest).await;
-            return Err(Error::Duplicate(other.dest));
-        }
-    }
-    Ok(())
+    let hashes = tokio::task::spawn_blocking(move || hashes_of(&staged))
+        .await.map_err(|e| Error::other(e.to_string()))??;
+    Ok(CompletedTransfer { part: part.to_path_buf(), hashes })
 }
 
-/// The file at the job's place is another site's copy of it (the same
-/// post's file of the same name) that may not be the same file: it isn't
-/// this file's download, so this one is fetched and the larger kept.
-async fn other_sites_copy(core: &Core, job: &Job) -> bool {
-    let dest = job.dest.to_string_lossy().into_owned();
-    let Ok(conn) = core.db.conn() else { return false };
-    let theirs: Vec<Option<String>> = conn
-        .prepare_cached("SELECT sha256 FROM library_files WHERE dest = ?1 AND site != ?2 AND missing_at IS NULL")
-        .and_then(|mut st| {
-            st.query_map(params![dest, job.site], |r| r.get::<_, Option<String>>(0))?
-                .collect::<std::result::Result<Vec<_>, _>>()
-        })
-        .unwrap_or_default();
-    drop(conn);
-    if theirs.is_empty() {
-        return false;
-    }
-    // Known to be the same file: nothing to fetch.
-    match &job.sha256 {
-        Some(h) => !theirs.iter().flatten().any(|t| t.eq_ignore_ascii_case(h)),
-        None => true,
-    }
-}
-
-async fn check_auto_archive_block(core: &Core, job: &Job, part: &Path, sha: &str, md5: &str) -> Result<()> {
-    if job.extract_after {
-        if let Some(blocked) = core.blocked_download(Some(sha), Some(md5), &job.name,
-            (&job.site, &job.service, &job.creator_id)) {
-            let _ = tokio::fs::remove_file(part).await;
-            return Err(Error::Blocked(blocked));
-        }
-    }
-    Ok(())
-}
-
-async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result<()> {
-    let (sha, md5) = hasher.finish();
-    // Sankaku's banner in place of the file: it wants us to slow down. The
-    // file isn't kept, and the whole source waits (longer each time).
+async fn finalize(core: &Arc<Core>, job: &mut Job, completed: CompletedTransfer) -> Result<()> {
+    let CompletedTransfer { part, hashes: (sha, md5) } = completed;
     if crate::boorus::is_sankaku_banner(&md5) {
-        let _ = tokio::fs::remove_file(part).await;
+        let _ = tokio::fs::remove_file(&part).await;
         let label = crate::boorus::Booru::from_source(&job.source()).map_or("The site", |b| b.label());
         return Err(Error::SourceLimit {
             wait: None,
@@ -2541,149 +2494,107 @@ async fn finalize(core: &Core, job: &Job, part: &Path, hasher: Hashes) -> Result
         });
     }
     if let Err(e) = check_hashes(job, &sha, &md5, "download stream") {
-        let _ = tokio::fs::remove_file(part).await;
+        let _ = tokio::fs::remove_file(&part).await;
         return Err(e);
     }
+    if let Some(blocked) = core.blocked_download(Some(&sha), Some(&md5), &job.name,
+        (&job.site, &job.service, &job.creator_id)) {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(Error::Blocked(blocked));
+    }
     note_booru_md5(core, job, &md5);
-    if crate::boorus::is_booru_post(&job.post_id) {
-        let result = finalize_booru(core, job, part, &sha, &md5).await;
-        if matches!(&result, Ok(()) | Err(Error::Duplicate(_))) {
-            if let Ok(conn) = core.db.conn() {
-                save_job_hash_check(&conn, job, &sha, &md5);
-            }
-        }
-        return result;
-    }
-    if job.preserve_existing {
-        check_auto_archive_block(core, job, part, &sha, &md5).await?;
-        promote_verified(part, &job.dest, true).await?;
-        let conn = core.db.conn()?;
-        conn.execute(
-            "UPDATE downloads SET md5 = ?2, sha256 = ?3 WHERE id = ?1",
-            params![job.id, md5, sha],
-        )?;
-        save_job_hash_check(&conn, job, &sha, &md5);
-        return Ok(());
-    }
-    // Another site's copy is in its place: the larger one stays.
-    if let Ok(old) = tokio::fs::metadata(&job.dest).await {
-        if old.len() > 0 {
-            let dest_s = job.dest.to_string_lossy().into_owned();
-            let new_len = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
-            let p = job.dest.clone();
-            let same = tokio::task::spawn_blocking(move || sha256_of(&p))
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .is_some_and(|h| h.eq_ignore_ascii_case(&sha));
-            if same {
-                let _ = tokio::fs::remove_file(part).await;
-                let conn = core.db.conn()?;
-                conn.execute("UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
-                    params![job.id, sha, md5])?;
-                save_job_hash_check(&conn, job, &sha, &md5);
-                return Err(Error::Duplicate(dest_s));
-            }
-            if new_len <= old.len() {
-                let _ = tokio::fs::remove_file(part).await;
-                return Err(Error::Smaller(dest_s));
-            }
-            log::info!(
-                "download {}: {} is larger than the other site's copy ({new_len} > {} bytes); replacing it",
-                job.id,
-                job.name,
-                old.len()
-            );
-            // The other sites' records were of the old file.
-            core.db.conn()?.execute(
-                "DELETE FROM library_files WHERE dest = ?1 AND site != ?2",
-                params![dest_s, job.site],
-            )?;
-        }
-    }
-    tokio::fs::rename(part, &job.dest).await?;
-    // Both hashes are kept for every file (a site's own SHA-256 was
-    // checked above, so it's the same).
-    let conn = core.db.conn()?;
-    conn.execute(
-        "UPDATE downloads SET md5 = ?2, sha256 = COALESCE(sha256, ?3) WHERE id = ?1",
-        params![job.id, md5, sha],
-    )?;
-    save_job_hash_check(&conn, job, &sha, &md5);
-    Ok(())
-}
-
-/// A booru file: kept once, by its SHA-256, in the shared booru folder. A
-/// file the library already has (from a site, or another booru post) isn't
-/// kept again: the booru post points at that one instead.
-async fn finalize_booru(core: &Core, job: &Job, part: &Path, sha: &str, md5: &str) -> Result<()> {
-    // The booru post's file is known by its SHA-256 from now on.
     if let Some((b, id)) = crate::boorus::parse_queue_post_id(&job.post_id) {
         let _ = core.db.conn()?.execute(
             "UPDATE booru_posts SET sha256 = ?3, md5 = COALESCE(md5, ?4) WHERE booru = ?1 AND post_id = ?2",
-            params![b.key(), id, sha.to_ascii_lowercase(), md5.to_ascii_lowercase()],
+            params![b.key(), id, sha, md5],
         );
     }
-    let have: Option<String> = core
-        .db
-        .conn()?
-        .query_row(
-            "SELECT dest FROM library_files WHERE (sha256 = ?1 COLLATE NOCASE OR md5 = ?2 COLLATE NOCASE)
-               AND missing_at IS NULL AND extracted_to IS NULL ORDER BY id LIMIT 1",
-            params![sha, md5],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(existing) = have {
-        let (path, expected) = (PathBuf::from(&existing), sha.to_owned());
-        if tokio::task::spawn_blocking(move || verify_existing(&path, Some(&expected), None))
-            .await.map_err(|e| Error::other(e.to_string()))?
-        {
-            // Keep the computed hashes when returning through record_duplicate.
-            core.db.conn()?.execute("UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
-                params![job.id, sha, md5])?;
-            let _ = tokio::fs::remove_file(part).await;
+    {
+        let conn = core.db.conn()?;
+        conn.execute("UPDATE downloads SET sha256=?2, md5=?3 WHERE id=?1", params![job.id, sha, md5])?;
+        save_job_hash_check(&conn, job, &sha, &md5);
+    }
+    // Multipart/archive operations and verified repair deliberately retain
+    // their own named destination. General exact matches share the first
+    // verified reachable path, irrespective of mirror/Booru arrival order.
+    let share = !job.extract_after && !crate::extract::is_archive(&job.dest) && !job.preserve_existing;
+    let root = core.download_root();
+    let quality_choice = {
+        let conn = core.db.conn()?;
+        !crate::boorus::is_booru_post(&job.post_id)
+            && replaceable_mirror_destination(&conn, job, &root)?
+    };
+    if quality_choice {
+        let (path, expected) = (job.dest.clone(), sha.clone());
+        if tokio::task::spawn_blocking(move || sha256_of(&path).is_ok_and(|h| h == expected))
+            .await.unwrap_or(false) {
+            return Err(Error::Duplicate(job.dest.to_string_lossy().into_owned()));
+        }
+        let mut conn = core.db.conn()?;
+        let tx = conn.write_transaction()?;
+        if replaceable_mirror_destination(&tx, job, &root)?
+            && std::fs::metadata(&job.dest)?.len() >= std::fs::metadata(&part)?.len() {
+            return Err(Error::Smaller(job.dest.to_string_lossy().into_owned()));
+        }
+    }
+    if share {
+        let owner = Arc::clone(core);
+        let (s, m) = (sha.clone(), md5.clone());
+        if let Some((existing, _, _)) = tokio::task::spawn_blocking(move ||
+            verified_library_copy(&owner, Some(&s), Some(&m), None)
+        ).await.map_err(|e| Error::other(e.to_string()))?? {
             return Err(Error::Duplicate(existing));
         }
     }
-    let root = crate::storage::absolute_root(&core.dirs, &core.settings().download_root)
-        .to_string_lossy()
-        .into_owned();
-    let ext = job
-        .dest
-        .extension()
-        .map(|e| e.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_else(|| "bin".into());
-    let mut dest = crate::boorus::booru_file_path(&root, sha, &ext);
-    let occupied = std::fs::symlink_metadata(&dest).is_ok();
-    if occupied {
-        let (path, expected) = (dest.clone(), sha.to_owned());
-        if tokio::task::spawn_blocking(move || verify_existing(&path, Some(&expected), None))
-            .await.map_err(|e| Error::other(e.to_string()))?
-        {
-            core.db.conn()?.execute("UPDATE downloads SET sha256 = ?2, md5 = ?3 WHERE id = ?1",
-                params![job.id, sha, md5])?;
-            let _ = tokio::fs::remove_file(part).await;
+    let mut dest = if crate::boorus::is_booru_post(&job.post_id) {
+        let ext = job.dest.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_else(|| "bin".into());
+        crate::boorus::booru_file_path(&core.download_root().to_string_lossy(), &sha, &ext)
+    } else { job.dest.clone() };
+    if quality_choice && dest == job.dest {
+        let mut conn = core.db.conn()?;
+        let tx = conn.write_transaction()?;
+        if replaceable_mirror_destination(&tx, job, &root)? {
+            if std::fs::metadata(&job.dest)?.len() >= std::fs::metadata(&part)?.len() {
+                return Err(Error::Smaller(job.dest.to_string_lossy().into_owned()));
+            }
+            // Only this existing same-post mirror row is replaced. The DB
+            // write lock prevents a second reference attaching mid-replace.
+            std::fs::rename(&part, &dest)?;
+            tx.execute("DELETE FROM library_files WHERE dest=?1 AND site<>?2", params![dest.to_string_lossy(),job.site])?;
+            tx.commit()?;
+            return Ok(());
+        }
+    }
+    if std::fs::symlink_metadata(&dest).is_ok() {
+        let (path, expected, root) = (dest.clone(), sha.clone(), core.download_root());
+        if share && tokio::task::spawn_blocking(move || managed_file(&root, &path)
+            && sha256_of(&path).is_ok_and(|h| h == expected)).await.unwrap_or(false) {
             return Err(Error::Duplicate(dest.to_string_lossy().into_owned()));
         }
         let conn = core.db.conn()?;
         dest = verified_sibling(&conn, &dest)?;
+        // A different file unexpectedly occupying the intended destination
+        // must survive all later quality cleanup.
+        job.preserve_existing = true;
+        conn.execute("UPDATE downloads SET preserve_existing=1 WHERE id=?1", [job.id])?;
     }
-    let dest_s = dest.to_string_lossy().into_owned();
-    if let Some(dir) = dest.parent() {
-        tokio::fs::create_dir_all(dir).await?;
+    {
+        let conn = core.db.conn()?;
+        let reserved: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM downloads WHERE dest=?1 AND id<>?2 AND status<>'done')",
+            params![dest.to_string_lossy(),job.id], |r| r.get(0),
+        )?;
+        if reserved { dest = verified_sibling(&conn, &dest)?; }
     }
-    promote_verified(part, &dest, occupied || job.preserve_existing).await?;
+    if let Some(dir) = dest.parent() { tokio::fs::create_dir_all(dir).await?; }
+    promote_verified(&part, &dest, true).await?;
     let conn = core.db.conn()?;
-    // An old finished entry for a file that's since gone holds the name.
-    conn.execute(
-        "DELETE FROM downloads WHERE dest = ?1 AND id != ?2 AND status = 'done'",
-        params![dest_s, job.id],
-    )?;
-    conn.execute(
-        "UPDATE downloads SET dest = ?2, md5 = ?3, sha256 = ?4 WHERE id = ?1",
-        params![job.id, dest_s, md5, sha],
-    )?;
+    let dest_s = dest.to_string_lossy().into_owned();
+    if crate::boorus::is_booru_post(&job.post_id) {
+        conn.execute("DELETE FROM downloads WHERE dest=?1 AND id<>?2 AND status='done'", params![dest_s, job.id])?;
+    }
+    conn.execute("UPDATE downloads SET dest=?2 WHERE id=?1", params![job.id, dest_s])?;
+    job.dest = dest;
     Ok(())
 }
 
@@ -2791,9 +2702,9 @@ fn mark_bad_copy(core: &Core, job: &Job) {
 
 // ---- queue management used by commands -----------------------------------------
 
-const ROW_COLS: &str = "d.id, d.site, d.service, d.creator_id, d.creator_name, d.post_id, d.post_title, d.url, d.dest, d.name,
+const ROW_COLS: &str = "d.id, d.site, d.service, d.creator_id, d.creator_name, d.post_id, d.post_title, d.url, COALESCE((SELECT l.dest FROM library_files l WHERE l.site=d.site AND l.service=d.service AND l.creator_id=d.creator_id AND l.post_id=d.post_id AND l.url=d.url), d.dest), d.name,
                         d.total_bytes, d.done_bytes, d.status, d.error, d.attempts, d.created_at, d.updated_at,
-                        (SELECT l.id FROM library_files l WHERE l.dest = d.dest LIMIT 1), d.quality, d.via";
+                        (SELECT l.id FROM library_files l WHERE l.site=d.site AND l.service=d.service AND l.creator_id=d.creator_id AND l.post_id=d.post_id AND l.url=d.url), d.quality, d.via";
 
 pub fn list(
     core: &Core,
@@ -2984,7 +2895,9 @@ pub fn remove(core: &Core, id: i64, delete_file: bool) -> Result<()> {
         } else {
             let _ = std::fs::remove_file(part_path(&dest));
         }
-        if delete_file && !extract_after {
+        if delete_file && !extract_after && !core.db.conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM library_files WHERE dest=?1)", [dest.to_string_lossy()], |r| r.get::<_,bool>(0),
+        )? {
             let _ = std::fs::remove_file(&dest);
         }
     }
@@ -3544,7 +3457,8 @@ mod library_tests {
                     if req.lines().next().unwrap_or("").contains("slow") {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                     }
-                    let body = vec![42u8; 200 * 1024];
+                    let b = if req.lines().next().unwrap_or("").contains("different-content") { 43 } else { 42 };
+                    let body = vec![b; 200 * 1024];
                     let _ = sock
                         .write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes())
                         .await;
@@ -3619,6 +3533,118 @@ mod library_tests {
             settings,
             crate::storage::Dirs::for_test(tmp),
         ))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn exact_downloads_share_first_verified_path_in_both_orders_and_concurrently() {
+        use r2d2_sqlite::rusqlite::params;
+        use sha2::Digest;
+        let port = server().await;
+        let root = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        // Test both arrival orders and overlapping unknown-checksum transfers.
+        for (case, first, simultaneous) in [("mirror", false, false), ("booru", true, false), ("parallel", false, true)] {
+            let tmp = root.path().join(case);
+            std::fs::create_dir_all(&tmp).unwrap();
+            let core = core_for(&tmp, &app);
+            let dir = core.download_root();
+            std::fs::create_dir_all(&dir).unwrap();
+            let bytes = vec![42u8; 200*1024];
+            let expected = hex::encode(sha2::Sha256::digest(&bytes));
+            // Candidate metadata is not proof: missing, mismatched and an
+            // external path all claim the right hash, but none may be reused.
+            let stale = dir.join("stale.bin");
+            let missing = dir.join("missing.bin");
+            let outside = tmp.join("other.bin");
+            std::fs::write(&stale, vec![9u8; bytes.len()]).unwrap();
+            std::fs::write(&outside, &bytes).unwrap();
+            {
+                let conn = core.db.conn().unwrap();
+                for (i,p) in [missing,stale.clone(),outside.clone()].iter().enumerate() {
+                    conn.execute("INSERT INTO library_files(site,service,creator_id,post_id,url,dest,name,sha256,size,completed_at)
+                        VALUES('pawchive','patreon','fixture',?1,?1,?2,'candidate.bin',?3,?4,0)",
+                        params![format!("candidate{i}"),p.to_string_lossy(),expected,bytes.len() as i64]).unwrap();
+                }
+            }
+            let enqueue = |booru: bool| {
+                let conn = core.db.conn().unwrap();
+                let (site,service,postid,name) = if booru {
+                    ("kemono","booru","booru-danbooru-555","555.png")
+                } else {
+                    ("cumst","onlyfans","mirror-post","original.png")
+                };
+                conn.execute("INSERT INTO downloads(site,service,creator_id,creator_name,post_id,url,dest,name,created_at,updated_at)
+                    VALUES(?1,?2,'fixture','Fixture',?3,?4,?5,?6,0,0)",
+                    params![site,service,postid,format!("http://127.0.0.1:{port}/slow-{postid}"),dir.join(name).to_string_lossy(),name]).unwrap();
+            };
+            let wait_done = |n: i64| {
+                let core = core.clone();
+                async move {
+                    let begin = Instant::now();
+                    loop {
+                        let done: i64 = core.db.conn().unwrap().query_row(
+                            "SELECT COUNT(*) FROM library_files WHERE post_id IN ('mirror-post','booru-danbooru-555')",[],|r|r.get(0)).unwrap();
+                        if done >= n { break; }
+                        super::fill_slots(&core).unwrap();
+                        assert!(begin.elapsed()<Duration::from_secs(20),"downloads did not finish");
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                }
+            };
+            enqueue(first);
+            if simultaneous { enqueue(!first); }
+            super::fill_slots(&core).unwrap();
+            if !simultaneous {
+                wait_done(1).await;
+                enqueue(!first);
+                super::fill_slots(&core).unwrap();
+            }
+            wait_done(2).await;
+            let rows: Vec<(i64,String,String,String)> = core.db.conn().unwrap().prepare(
+                "SELECT id,dest,name,sha256 FROM library_files WHERE post_id IN ('mirror-post','booru-danbooru-555') ORDER BY id").unwrap()
+                .query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap()
+                .collect::<r2d2_sqlite::rusqlite::Result<_>>().unwrap();
+            assert_eq!(rows[0].1,rows[1].1,"{case}");
+            assert_eq!(std::fs::read(&rows[0].1).unwrap(),bytes);
+            assert_eq!(rows[0].3,expected);
+            assert_eq!(rows[1].3,expected);
+            assert_ne!(rows[0].2,rows[1].2);
+            assert_ne!(rows[0].1,outside.to_string_lossy());
+            assert_ne!(rows[0].1,stale.to_string_lossy());
+            let queue = super::list(&core,None,10,0).unwrap();
+            assert_eq!(queue.len(),2);
+            assert!(queue.iter().all(|r|r.dest==rows[0].1 && r.library_id.is_some()));
+            // Equal length is not identity: another real SHA-256 gets a
+            // separate file even though a byte-prefix/size heuristic guesses.
+            core.db.conn().unwrap().execute("INSERT INTO downloads(site,service,creator_id,creator_name,post_id,url,dest,name,created_at,updated_at)
+                VALUES('cumst','onlyfans','fixture','Fixture','different',?1,?2,'different.png',0,0)",
+                params![format!("http://127.0.0.1:{port}/different-content"),dir.join("different.png").to_string_lossy()]).unwrap();
+            let begin = Instant::now();
+            let (variant_path,variant_hash): (String,String) = loop {
+                let result = core.db.conn().unwrap().query_row("SELECT dest,sha256 FROM library_files WHERE post_id='different'",[],
+                    |r| Ok((r.get(0)?,r.get(1)?)));
+                if let Ok(row) = result { break row; }
+                super::fill_slots(&core).unwrap();
+                assert!(begin.elapsed()<Duration::from_secs(20));
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            };
+            assert_ne!(variant_hash,expected);
+            assert_ne!(variant_path,rows[0].1);
+            assert_eq!(std::fs::read(&variant_path).unwrap(),vec![43u8;bytes.len()]);
+            // Let workers finish before a user removes a completed mapping.
+            let t = Instant::now();
+            while !core.active.lock().is_empty() {
+                assert!(t.elapsed()<Duration::from_secs(10));
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let first_path=rows[0].1.clone();
+            core.delete_library_copy(rows[0].0).unwrap();
+            assert_eq!(std::fs::read(&first_path).unwrap(),bytes);
+            core.delete_library_copy(rows[1].0).unwrap();
+            assert!(!std::path::Path::new(&first_path).exists());
+            assert_eq!(std::fs::read(outside).unwrap(),bytes);
+            assert!(stale.exists());
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

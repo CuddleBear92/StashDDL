@@ -105,10 +105,18 @@ impl Core {
         let mut out = DeleteResult::default();
         let mut posts = HashSet::new();
         let mut dirs = HashSet::new();
-        let conn = self.db.conn()?;
+        let mut conn = self.db.conn()?;
         for d in rows {
+            let tx = conn.write_transaction()?;
+            // A kept reference from another post, including a Booru, owns
+            // the path just as much as this row does. Evaluate inside the
+            // write transaction so a concurrently linked copy is protected.
+            let shared: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM library_files WHERE dest=?1 AND id<>?2)",
+                params![d.dest, d.id], |r| r.get(0),
+            )?;
             let path = PathBuf::from(&d.dest);
-            if d.on_disk {
+            if d.on_disk && !shared {
                 let removed = if path.is_dir() {
                     // An archive deleted after extracting: its folder.
                     if inside(&path) {
@@ -131,7 +139,11 @@ impl Core {
                     }
                 }
                 if let Some(x) = d.extracted_to.as_deref().map(Path::new) {
-                    if x != path && x.is_dir() && inside(x) {
+                    let folder_shared: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM library_files WHERE id<>?1 AND (dest=?2 OR extracted_to=?2))",
+                        params![d.id, x.to_string_lossy()], |r| r.get(0),
+                    )?;
+                    if !folder_shared && x != path && x.is_dir() && inside(x) {
                         let _ = std::fs::remove_dir_all(x);
                     }
                 }
@@ -139,12 +151,18 @@ impl Core {
                     dirs.insert(parent.to_path_buf());
                 }
             }
+            let mut trash = None;
             if remember {
                 let sha = d.sha256.clone().or_else(|| crate::download::sha_in_path(&d.url));
-                if let Some(h) = &sha {
-                    self.queue_hydrus_trash(std::slice::from_ref(h));
-                }
-                conn.execute(
+                // Trash only when no remaining library reference needs this hash.
+                trash = if let Some(h) = &sha {
+                    let retained: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM library_files WHERE id<>?1 AND sha256 IN (lower(?2),upper(?2)))",
+                        params![d.id,h], |r| r.get(0),
+                    )?;
+                    (!retained).then_some(h.clone())
+                } else { None };
+                tx.execute(
                     "INSERT OR REPLACE INTO deleted_files
                        (site, service, creator_id, post_id, url, name, sha256, deleted_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -152,17 +170,21 @@ impl Core {
                 )?;
                 // The post is complete with one file fewer (as when one
                 // file is deleted).
-                conn.execute(
+                tx.execute(
                     "UPDATE library_posts SET file_count = MAX(0, file_count - 1)
                      WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
                     params![d.site, service, d.creator_id, d.post_id],
                 )?;
             }
-            conn.execute("DELETE FROM library_files WHERE id = ?1", [d.id])?;
-            conn.execute(
-                "DELETE FROM downloads WHERE dest = ?1 AND status = 'done'",
-                [&d.dest],
+            tx.execute(
+                "DELETE FROM downloads WHERE status='done' AND EXISTS (SELECT 1 FROM library_files l
+                    WHERE l.id=?1 AND l.site=downloads.site AND l.service=downloads.service
+                      AND l.creator_id=downloads.creator_id AND l.post_id=downloads.post_id AND l.url=downloads.url)",
+                [d.id],
             )?;
+            tx.execute("DELETE FROM library_files WHERE id = ?1", [d.id])?;
+            tx.commit()?;
+            if let Some(h) = trash { self.queue_hydrus_trash(std::slice::from_ref(&h)); }
             posts.insert((d.site, d.creator_id, d.post_id));
         }
         drop(conn);

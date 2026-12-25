@@ -114,6 +114,8 @@ pub struct Core {
     pub dirs: Dirs,
     /// Download ids currently running -> cancel flag.
     pub active: Mutex<HashMap<i64, Arc<AtomicBool>>>,
+    /// Serialize verified file promotion through the library record, not network transfer.
+    pub(crate) content_commit: tokio::sync::Mutex<()>,
     /// Sources the user paused for this session, independent of rate holds.
     pub paused_download_sources: Mutex<HashSet<String>>,
     /// Per-site download slots: (files running, earliest next start).
@@ -609,6 +611,7 @@ impl Core {
             thumbs_dir: dirs.thumbs.clone(),
             dirs,
             active: Mutex::new(HashMap::new()),
+            content_commit: tokio::sync::Mutex::new(()),
             paused_download_sources: Mutex::new(HashSet::new()),
             site_slots: Mutex::new(HashMap::new()),
             group_stats_kept: Mutex::new(HashMap::new()),
@@ -2179,6 +2182,12 @@ impl Core {
         }
         for vol in crate::extract::volumes(std::path::Path::new(&dest)) {
             let v = vol.to_string_lossy().into_owned();
+            let shared: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM library_files WHERE dest=?1 AND NOT
+                    (site=?2 AND service=?3 AND creator_id=?4 AND post_id=?5))",
+                params![v,site,service,creator_id,post_id], |r| r.get(0),
+            )?;
+            if shared { continue; }
             match std::fs::remove_file(&vol) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -2841,141 +2850,44 @@ impl Core {
         Ok(out)
     }
 
-    /// Files of a post on disk with exactly this size, other than `except`.
-    pub fn same_size_in_post(
-        &self,
-        site: &str,
-        service: &str,
-        creator_id: &str,
-        post_id: &str,
-        size: i64,
-        except: &str,
-    ) -> Result<Vec<LocalFile>> {
-        let Ok(site) = SiteId::parse(site) else {
-            return Ok(vec![]);
-        };
-        let conn = self.db.conn()?;
-        Ok(self
-            .library_for_post(&conn, site, service, creator_id, post_id)?
-            .into_iter()
-            .filter(|l| {
-                // The library's size, else the file's.
-                l.dest != except
-                    && !l.hydrus_only
-                    && match l.size {
-                        Some(sz) if sz > 0 => sz == size,
-                        _ => std::fs::metadata(&l.dest).is_ok_and(|m| m.len() as i64 == size),
-                    }
-            })
-            .collect())
-    }
-
-    /// A download that turned out to be a file the post already has: mark
-    /// it done and point its library entry at the existing file.
+    /// Keep every post's independent metadata and point at the first
+    /// verified copy, without moving or renaming that copy.
     pub fn record_duplicate(&self, download_id: i64, existing: &str) -> Result<()> {
-        let conn = self.db.conn()?;
-        let size = std::fs::metadata(existing).map(|m| m.len() as i64).ok();
-        let shown = std::path::Path::new(existing)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| existing.to_string());
-        let (post_id, saved_name): (String, String) = conn.query_row(
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
+        let meta = std::fs::symlink_metadata(existing)?;
+        if !meta.is_file() { return Err(Error::other("The shared file is no longer available")); }
+        let size = meta.len() as i64;
+        let shown = std::path::Path::new(existing).file_name()
+            .map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| existing.to_string());
+        let (post_id, saved_name): (String, String) = tx.query_row(
             "SELECT post_id, name FROM downloads WHERE id = ?1",
-            [download_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            [download_id], |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let corrected_name = crate::boorus::resolved_saved_name(&post_id, &saved_name, existing);
-        conn.execute(
-            "UPDATE downloads SET status = 'done', error = ?2, total_bytes = COALESCE(?3, total_bytes),
-               done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?4, name = COALESCE(?5, name)
-             WHERE id = ?1",
-            params![
-                download_id,
-                if crate::boorus::is_booru_post(&post_id) {
-                    format!("Same file as “{shown}”, already downloaded; the booru post now points at it.")
-                } else {
-                    format!("Same file as “{shown}”, already downloaded; linked to it, not kept twice.")
-                },
-                size,
-                now(),
-                corrected_name.as_deref()
-            ],
+        tx.execute(
+            "UPDATE downloads SET status='done', error=?2, total_bytes=?3, done_bytes=?3,
+                updated_at=?4, name=COALESCE(?5,name) WHERE id=?1",
+            params![download_id, format!("Same file as “{shown}”, already downloaded; linked to it, not kept twice."),
+                size, now(), corrected_name.as_deref()],
         )?;
-        conn.execute(
-            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size, completed_at, md5, uploaded)
-             SELECT site, service, creator_id, post_id, url, ?2, name, sha256, ?3, ?4, md5, uploaded FROM downloads WHERE id = ?1
+        tx.execute(
+            "INSERT INTO library_files (site, service, creator_id, post_id, url, dest, name, sha256, size,
+                completed_at, md5, uploaded, quality, original_url, revision)
+             SELECT site, service, creator_id, post_id, url, ?2, name, sha256, ?3, ?4,
+                md5, uploaded, quality, original_url, revision FROM downloads WHERE id=?1
              ON CONFLICT(site, service, creator_id, post_id, url) DO UPDATE SET
-               dest = excluded.dest, sha256 = excluded.sha256, size = excluded.size, completed_at = excluded.completed_at,
-               md5 = COALESCE(excluded.md5, md5), uploaded = COALESCE(excluded.uploaded, uploaded),
-               missing_at = NULL, checked_at = excluded.completed_at,
-               name = CASE WHEN library_files.name = ?6 THEN COALESCE(?5, library_files.name) ELSE library_files.name END",
-            params![download_id, existing, size, now(), corrected_name.as_deref(), saved_name],
+                dest=excluded.dest, sha256=excluded.sha256, size=excluded.size, completed_at=excluded.completed_at,
+                md5=excluded.md5, uploaded=excluded.uploaded, quality=excluded.quality,
+                original_url=excluded.original_url, revision=excluded.revision,
+                missing_at=NULL, checked_at=excluded.completed_at, name=excluded.name,
+                width=CASE WHEN library_files.dest!=excluded.dest THEN NULL ELSE width END,
+                height=CASE WHEN library_files.dest!=excluded.dest THEN NULL ELSE height END,
+                duration_ms=CASE WHEN library_files.dest!=excluded.dest THEN NULL ELSE duration_ms END",
+            params![download_id, existing, size, now()],
         )?;
-        drop(conn);
-        // A corrected placeholder still isn't an original filename to
-        // adopt for the copy other posts already share.
-        if corrected_name.is_none() {
-            if let Err(e) = self.adopt_real_name(download_id, existing) {
-                log::warn!("could not rename {existing}: {e}");
-            }
-        }
-        Ok(())
-    }
-
-    /// The kept copy of a file came from a host that makes up names
-    /// (catbox) and the duplicate has the real one: rename the file on disk
-    /// and in the library to the real name.
-    fn adopt_real_name(&self, download_id: i64, existing: &str) -> Result<()> {
-        let conn = self.db.conn()?;
-        let (dup_url, real): (String, String) = conn.query_row(
-            "SELECT url, name FROM downloads WHERE id = ?1",
-            [download_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let made_up = |u: &str| crate::external::detect(u).is_some_and(|h| h.generated_names());
-        if made_up(&dup_url) {
-            return Ok(());
-        }
-        let kept: Option<(i64, String, String)> = conn
-            .query_row(
-                "SELECT id, url, name FROM library_files WHERE dest = ?1 AND url != ?2 ORDER BY id LIMIT 1",
-                params![existing, dup_url],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((kept_id, kept_url, kept_name)) = kept else {
-            return Ok(());
-        };
-        if !made_up(&kept_url) || kept_name == real {
-            return Ok(());
-        }
-        let old = std::path::Path::new(existing);
-        let Some(base) = old.file_name().map(|b| b.to_string_lossy().into_owned()) else {
-            return Ok(());
-        };
-        let made_up_part = paths::sanitize(&kept_name);
-        if !base.contains(&made_up_part) {
-            return Ok(());
-        }
-        let new = old.with_file_name(base.replacen(&made_up_part, &paths::sanitize(&real), 1));
-        if new.exists() {
-            return Ok(());
-        }
-        std::fs::rename(old, &new)?;
-        let new_s = new.to_string_lossy().into_owned();
-        conn.execute(
-            "UPDATE library_files SET dest = ?2 WHERE dest = ?1",
-            params![existing, new_s],
-        )?;
-        conn.execute(
-            "UPDATE library_files SET name = ?2 WHERE id = ?1",
-            params![kept_id, real],
-        )?;
-        conn.execute(
-            "UPDATE OR IGNORE downloads SET dest = ?2, name = ?3 WHERE dest = ?1",
-            params![existing, new_s, real],
-        )?;
-        log::info!("renamed {existing} to {new_s} (the name it has on another host)");
+        tx.commit()?;
+        self.hydrus.push_wake.notify_one();
         Ok(())
     }
 
@@ -5141,12 +5053,18 @@ impl Core {
                 })?
                 .collect::<std::result::Result<_, _>>()?;
             for (id, dest) in old {
-                let _ = std::fs::remove_file(&dest);
-                conn.execute("DELETE FROM library_files WHERE id = ?1", [id])?;
-                conn.execute(
-                    "DELETE FROM downloads WHERE dest = ?1 AND status = 'done'",
-                    [&dest],
+                let shared: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM library_files WHERE dest=?1 AND id<>?2)",
+                    params![dest,id], |r| r.get(0),
                 )?;
+                if !shared { let _ = std::fs::remove_file(&dest); }
+                conn.execute(
+                    "DELETE FROM downloads WHERE status='done' AND EXISTS (SELECT 1 FROM library_files l
+                        WHERE l.id=?1 AND l.site=downloads.site AND l.service=downloads.service
+                          AND l.creator_id=downloads.creator_id AND l.post_id=downloads.post_id AND l.url=downloads.url)",
+                    [id],
+                )?;
+                conn.execute("DELETE FROM library_files WHERE id = ?1", [id])?;
                 log::info!("replaced lower-quality {dest} with the original");
             }
         }
@@ -5218,7 +5136,7 @@ impl Core {
         let conn = self.db.conn()?;
         let size = std::fs::metadata(existing).map(|m| m.len() as i64).ok();
         conn.execute(
-            "UPDATE downloads SET status = 'done', error = ?2, total_bytes = COALESCE(?3, total_bytes),
+            "UPDATE downloads SET status = 'done', error = ?2, sha256=NULL, md5=NULL, total_bytes = COALESCE(?3, total_bytes),
                done_bytes = COALESCE(?3, total_bytes, done_bytes), updated_at = ?4 WHERE id = ?1",
             params![download_id, "Another site's copy of this file is larger; kept that one.", size, now()],
         )?;

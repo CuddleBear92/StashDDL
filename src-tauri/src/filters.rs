@@ -1096,19 +1096,16 @@ impl Core {
             else {
                 continue;
             };
-            match std::fs::remove_file(&dest) {
-                Ok(()) => {
-                    out.files += 1;
-                    out.bytes += size.unwrap_or(0);
+            let existed = std::path::Path::new(&dest).is_file();
+            match self.delete_library_copy(lib) {
+                Ok(_) => {
+                    if existed && !std::path::Path::new(&dest).exists() {
+                        out.files += 1;
+                        out.bytes += size.unwrap_or(0);
+                    }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    log::warn!("could not delete {dest}: {e}");
-                    continue;
-                }
+                Err(e) => log::warn!("could not remove {dest}: {e}"),
             }
-            conn.execute("DELETE FROM library_files WHERE id = ?1", [lib])?;
-            conn.execute("DELETE FROM downloads WHERE dest = ?1", [&dest])?;
         }
         log::info!("deleted {} files ({} bytes) skipped by the file rules", out.files, out.bytes);
         Ok(out)
