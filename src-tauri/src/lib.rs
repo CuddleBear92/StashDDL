@@ -158,20 +158,26 @@ fn start_background_workers(core: Arc<Core>) {
         let core = core.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let mut retry_after = 0;
             loop {
-                let delay = if core.settings().sync_shared_creator_links && !core.http.network.is_paused() {
+                if core.settings().sync_shared_creator_links && !core.http.network.is_paused() {
                     let now = crate::db::now();
-                    let last = core.db.get_setting("shared_links_checked").ok().flatten().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
-                    if now-last < 86400 {
-                        (86400 - (now-last)).clamp(300,86400) as u64
-                    } else {
+                    let setting_time = |key| core.db.get_setting(key).ok().flatten()
+                        .and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
+                    let last = setting_time("shared_links_checked");
+                    // Anonymous conditional requests: normally hourly; during
+                    // the hour after submitting a draft, check every five minutes.
+                    // The follow-up deadline survives restarts, and sync opt-out
+                    // and network pause remain authoritative.
+                    let interval = if now < setting_time("shared_profiles_followup_until") { 300 } else { 3600 };
+                    if now >= retry_after && now.saturating_sub(last) >= interval {
                         match core.sync_shared_links().await {
-                            Ok(_) => { let _ = core.db.set_setting("shared_links_checked",&now.to_string()); 86400 }
-                            Err(e) => { log::warn!("shared creator links: {e}"); 4 * 3600 }
+                            Ok(_) => { let _ = core.db.set_setting("shared_links_checked", &now.to_string()); }
+                            Err(e) => { log::warn!("shared creator links: {e}"); retry_after = now + 900; }
                         }
                     }
-                } else { 300 };
-                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(300)).await;
             }
         });
     }

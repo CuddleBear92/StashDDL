@@ -133,6 +133,14 @@ pub async fn submit_creator_profile_upload(core: State<'_, Arc<Core>>, sha256: S
     job.detail("Submitting the reviewed public profile proposal");
     let receipt = lease.run(submit_with(&github, raw)).await??;
     *REVIEWED.lock().unwrap() = None;
+    if receipt.status != "closed" {
+        // The draft is durable, even if GitHub's optional notification or
+        // local follow-up bookkeeping fails. The scheduled dispatcher retries.
+        let now = crate::db::now();
+        let _ = core.db.set_setting("shared_links_checked", &now.to_string());
+        let _ = core.db.set_setting("shared_profiles_followup_until", &(now + 3600).to_string());
+        let _ = lease.run(github.notify_dispatcher(&receipt.pr_url)).await;
+    }
     Ok(receipt)
 }
 
@@ -149,7 +157,7 @@ fn receipt(p: &Value, branch: &str, sha: &str, title: &str, fresh: bool) -> Resu
         return Err(err("GitHub did not confirm the expected creator profile proposal."));
     }
     let (status, detail) = match p["state"].as_str() {
-        Some("open") if p["draft"] == true => ("draft", "The draft is awaiting repository review, not yet published."),
+        Some("open") if p["draft"] == true => ("draft", "The draft is awaiting validation and publication."),
         Some("open") => ("open", "The pull request is open for review, not yet published."),
         Some("closed") => ("closed", "An earlier proposal was closed. Check the repository's publication receipt."),
         _ => return Err(err("GitHub returned an unknown creator profile proposal state.")),

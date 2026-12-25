@@ -195,6 +195,7 @@ export function CreatorProfilesSettings({ autoSync, onAutoSync }: { autoSync: bo
     <h2>Shared creator profiles</h2>
     <p className="muted small">One creator profile groups platform IDs, Booru search queries, selected display names and their blacklists. Queries and links sync locally; opening the table does not visit creators' sites.</p>
     <label className="check"><input type="checkbox" checked={autoSync} onChange={e => onAutoSync(e.target.checked)} />Download shared creator profiles automatically</label>
+    <p className="muted small">Checks hourly, or every five minutes for the hour after you submit a contribution.</p>
     <div className="row gap wrap">
       <button type="button" className="btn" disabled={!!busy} onClick={() => void run("sync", async () => {
         const r = await api.syncSharedCreatorLinks();
@@ -224,7 +225,7 @@ export function CreatorProfilesSettings({ autoSync, onAutoSync }: { autoSync: bo
       })}>Export local account backup…</button>
     </div>
     <h3>Contribute to Argonaut-Cache</h3>
-    <p className="muted small">Sync with the published cache first, review the public contribution, then explicitly submit it. Only mapped platform IDs, queries, blacklists and chosen display-name preferences are shared; local follow history, local names, and credentials are excluded. Nothing is uploaded automatically.</p>
+    <p className="muted small">Sync with the published cache first, review the public contribution, then explicitly submit it. Only mapped platform IDs, queries, blacklists and chosen display-name preferences are shared; local follow history, local names, and credentials are excluded. Nothing is uploaded without your confirmation. Approved cache writers’ contributions publish after validation; other drafts await owner review.</p>
     <div className="row gap wrap">
       <button type="button" className="btn primary" disabled={!!busy} onClick={() => void run("preview", async () => {
         setPreview(null); setReceipt(null);

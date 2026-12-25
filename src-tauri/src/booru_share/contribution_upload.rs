@@ -269,7 +269,7 @@ impl GitHub {
         Ok(())
     }
 
-    async fn notify_dispatcher(&self, url: &str) {
+    pub(super) async fn notify_dispatcher(&self, url: &str) {
         // A valid draft is already durable. Failure to signal the optional
         // event must not lose its receipt; scheduled dispatch is the fallback.
         let number = url.rsplit('/').next().and_then(|value| value.parse::<u64>().ok());
