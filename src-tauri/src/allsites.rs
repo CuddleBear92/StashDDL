@@ -19,7 +19,7 @@ use r2d2_sqlite::rusqlite::{params, params_from_iter};
 use serde::Serialize;
 
 use crate::core::{Core, CREATOR_COLS};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::sites::{Creator, CreatorQuery, Page, Post, PostQuery, SiteId, TagCount};
 
 /// A creator across sites: the copy to open, with the merged figures.
