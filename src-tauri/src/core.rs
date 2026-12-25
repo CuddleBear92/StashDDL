@@ -2887,6 +2887,7 @@ impl Core {
             params![download_id, existing, size, now()],
         )?;
         tx.commit()?;
+        Self::retire_lower_quality(&conn, download_id)?;
         self.hydrus.push_wake.notify_one();
         Ok(())
     }
@@ -5033,6 +5034,15 @@ impl Core {
             // mismatched copy or other potentially related files.
             return Ok(());
         }
+        Self::retire_lower_quality(&conn, download_id)?;
+        drop(conn);
+        self.keep_larger_copy(download_id)?;
+        Ok(())
+    }
+
+    /// A deduplicated original completes the same quality upgrade as a
+    /// newly stored original. Retain any lower-quality bytes still referenced.
+    fn retire_lower_quality(conn: &rusqlite::Connection, download_id: i64) -> Result<()> {
         let row: Option<(String, String, String, String, String, Option<String>)> = conn
             .query_row(
                 "SELECT site, service, creator_id, post_id, url, quality FROM downloads WHERE id = ?1",
@@ -5068,8 +5078,6 @@ impl Core {
                 log::info!("replaced lower-quality {dest} with the original");
             }
         }
-        drop(conn);
-        self.keep_larger_copy(download_id)?;
         Ok(())
     }
 

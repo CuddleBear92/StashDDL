@@ -1696,8 +1696,22 @@ async fn run(core: &Arc<Core>, job: &mut Job, cancel: &AtomicBool, slot: &Mutex<
         }
     }
     if tokio::fs::symlink_metadata(&job.dest).await.is_ok() {
-        let sha = job.sha256.clone().or_else(|| sha_in_path(&job.url));
+        let mut sha = job.sha256.clone().or_else(|| sha_in_path(&job.url));
         let md5 = job.md5.clone();
+        // Retrying an unavailable original can select the very same fallback
+        // again. Verify its recorded bytes instead of orphaning an identical
+        // copy at a new sibling path. Never trust a filename alone.
+        if sha.is_none() && md5.is_none() && !job.preserve_existing {
+            sha = core.db.conn()?.query_row(
+                "SELECT l.sha256 FROM downloads d JOIN library_files l
+                   ON l.site=d.site AND l.service=d.service AND l.creator_id=d.creator_id
+                   AND l.post_id=d.post_id AND l.url=d.url
+                 WHERE d.id=?1 AND d.quality IS NOT NULL AND l.quality=d.quality
+                   AND l.original_url=d.original_url AND l.dest=d.dest
+                   AND l.missing_at IS NULL AND l.sha256 IS NOT NULL",
+                [job.id], |r| r.get::<_, String>(0),
+            ).optional()?;
+        }
         if (sha.is_some() || md5.is_some()) && managed_file(&core.download_root(), &job.dest) {
             let dest = job.dest.clone();
             let checked = tokio::task::spawn_blocking(move || {
@@ -3494,7 +3508,16 @@ mod library_tests {
                     if req.lines().next().unwrap_or("").contains("slow") {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                     }
-                    let b = if req.lines().next().unwrap_or("").contains("different-content") { 43 } else { 42 };
+                    // Ordinary library/deletion fixtures represent distinct
+                    // attachments. Explicit dedup fixtures retain equal bytes.
+                    let path = req.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("");
+                    let b = match path {
+                        "/a1" => 44,
+                        "/a2" => 45,
+                        "/b1" => 46,
+                        "/different-content" => 43,
+                        _ => 42,
+                    };
                     let body = vec![b; 200 * 1024];
                     let _ = sock
                         .write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes())
@@ -4602,6 +4625,11 @@ mod fallback_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn lower_quality_fallback_and_upgrade() {
+        fallback_and_upgrade(false).await;
+        fallback_and_upgrade(true).await;
+    }
+
+    async fn fallback_and_upgrade(reuse_original: bool) {
         let orig_ok = Arc::new(AtomicBool::new(false));
         let port = server(orig_ok.clone()).await;
         let temp = tempfile::tempdir().unwrap();
@@ -4711,8 +4739,20 @@ mod fallback_tests {
         settle(&core).await;
         assert!(std::path::Path::new(&lowq_path).is_file());
         assert_eq!(state(&core).state, "lowq");
+        assert_eq!(core.local_files(SiteId::Cumst, "onlyfans", "c1", "p1").unwrap()[0].dest, lowq_path);
 
-        // 3. Original available: it downloads and replaces the 720p copy.
+        // 3. Original available: it downloads and replaces the 720p copy,
+        // including when the exact original bytes are already in the library.
+        let shared = core.download_root().join("already-saved.mp4");
+        if reuse_original {
+            std::fs::write(&shared, vec![1u8; 50 * 1024]).unwrap();
+            let (sha, md5) = super::hashes_of(&shared).unwrap();
+            core.db.conn().unwrap().execute(
+                "INSERT INTO library_files(site,service,creator_id,post_id,url,dest,name,sha256,md5,size,completed_at)
+                 VALUES('cumst','onlyfans','c1','other','fixture/original',?1,'already-saved.mp4',?2,?3,?4,0)",
+                r2d2_sqlite::rusqlite::params![shared.to_string_lossy(), sha, md5, 50 * 1024],
+            ).unwrap();
+        }
         orig_ok.store(true, Ordering::SeqCst);
         assert_eq!(core.enqueue_post(&post, "Tester", 0).unwrap(), 1);
         settle(&core).await;
@@ -4727,6 +4767,10 @@ mod fallback_tests {
             .unwrap();
         assert_eq!(local.len(), 1);
         assert!(local[0].quality.is_none());
+        if reuse_original {
+            assert_eq!(local[0].dest, shared.to_string_lossy());
+            assert!(shared.is_file());
+        }
         assert_eq!(
             std::fs::read(&local[0].dest).unwrap()[0],
             1u8,
