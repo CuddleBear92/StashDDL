@@ -1941,7 +1941,7 @@ export const api = {
   downloads: (status?: DownloadStatus, limit = 300, offset = 0) =>
     invoke<DownloadRow[]>("list_downloads", { status: status ?? null, limit, offset }),
   downloadSummary: () => invoke<QueueSummary>("download_summary"),
-  downloadQueueSources: () => invoke<{ key: string; label: string; paused: boolean }[]>("download_queue_sources"),
+  downloadQueueSources: () => invoke<{ key: string; label: string; paused: boolean; work: number; total: number }[]>("download_queue_sources"),
   setDownloadSourcePaused: (source: string, paused: boolean) => invoke<void>("set_download_source_paused", { source, paused }),
   downloadHistory: (metric: DownloadHistoryMetric, range: DownloadHistoryRange, end: number | null) =>
     invoke<DownloadHistoryData>("download_history", { metric, range, end }),
@@ -1951,7 +1951,7 @@ export const api = {
   removeDownload: (id: number, deleteFile = false) => invoke<void>("remove_download", { id, deleteFile }),
   retryFailed: () => invoke<number>("retry_failed_downloads"),
   /** Remove list entries. "all" also stops running downloads and deletes their partial files; finished files stay on disk. */
-  clearDownloads: (scope: "finished" | "failed" | "all") => invoke<number>("clear_downloads", { scope }),
+  clearDownloads: (scope: "finished" | "failed" | "all", source?: string) => invoke<number>("clear_downloads", { scope, source: source ?? null }),
   setPaused: (paused: boolean) => invoke<Settings>("set_paused", { paused }),
 
   subscriptions: () => invoke<Subscription[]>("list_subscriptions"),
@@ -2075,6 +2075,7 @@ export const api = {
   updateHoldingQueue: () => invoke<boolean>("update_holding_queue"),
   creatorStats: (r: Ref, merged = false) => invoke<CreatorStats>("creator_stats", { ...r, merged }),
   refreshCreatorPosts: (r: Ref) => invoke<void>("refresh_creator_posts", r),
+  forceRefreshCreatorPosts: (r: Ref, merged: boolean) => invoke<void>("force_refresh_creator_posts", { ...r, merged }),
   checkSite: (siteId: SiteId) => invoke<SiteCheck>("check_site", { siteId }),
   siteHealth: () => invoke<SiteHealth[]>("site_health"),
   libraryCreators: (siteId: SiteId | "all", q: string, sort: string) =>

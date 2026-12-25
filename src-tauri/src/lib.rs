@@ -616,6 +616,7 @@ pub fn run() {
             commands::download_merged_post,
             commands::creator_copies,
             commands::refresh_creator_posts,
+            commands::force_refresh_creator_posts,
             commands::install_update,
             commands::update_install_now,
             commands::update_skip_backup,

@@ -1489,10 +1489,21 @@ impl Core {
         creator_id: &str,
         post_id: &str,
     ) -> Result<()> {
+        self.fetch_post_detail_with_ttl(site, service, creator_id, post_id, Some(Duration::from_secs(3600))).await
+    }
+
+    async fn fetch_post_detail_with_ttl(
+        &self,
+        site: SiteId,
+        service: &str,
+        creator_id: &str,
+        post_id: &str,
+        ttl: Option<Duration>,
+    ) -> Result<()> {
         let mut p = match site.family() {
-            Family::Kemono => kemono::post(&self.http, site, service, creator_id, post_id).await?,
+            Family::Kemono => kemono::post_with_ttl(&self.http, site, service, creator_id, post_id, ttl).await?,
             Family::OnlyHaven => {
-                onlyhaven::post(&self.http, site, service, creator_id, post_id).await?
+                onlyhaven::post_with_ttl(&self.http, site, service, creator_id, post_id, ttl).await?
             }
         };
         self.keep_revisions(&mut p);
@@ -1934,9 +1945,7 @@ impl Core {
                 .map(|c| c.name);
         }
         self.add_post_extras(&mut p).await;
-        if let Some(v) = self.preview_of(site, service, creator_id, post_id) {
-            p.preview = Some(v);
-        }
+        self.classify_preview_copy(&mut p)?;
         if p.preview.is_some() || p.files.iter().any(|f| f.preview_only) {
             self.note_preview_downloads(&p)?;
         }
@@ -3790,22 +3799,21 @@ impl Core {
             return Ok(false);
         }
         merge_external_files(&mut post, external.files);
-        let missing_external: Vec<_> = post
-            .files
-            .iter()
-            .filter(|f| {
-                crate::external::detect(&f.url).is_some() && !Self::file_in_library(&local, f)
-            })
-            .collect();
-        if missing_external.is_empty() {
+        // The stored wanted count is only a hint: a refreshed post can gain
+        // a new hosted attachment or a new hash with the same filename.
+        let elsewhere = self.post_files_elsewhere(&conn, &post)?;
+        let missing: Vec<_> = post.files.iter().filter(|f| {
+            !Self::file_in_library(&local, f)
+                && !f.sha256.as_ref().is_some_and(|h| elsewhere.contains(h))
+                && !(crate::external::detect(&f.url).is_some() && elsewhere.contains(&f.url))
+        }).collect();
+        if missing.is_empty() {
             return Ok(true);
         }
-        // Even a stale count of one must not confuse a saved GIF with the
-        // needed external video. Real skips still count as intentional.
+        // A saved preview/GIF cannot stand in for its newly listed original.
+        // Real skips still count as intentional, including manual blocks.
         let skip = self.skip_list(&post);
-        Ok(missing_external
-            .iter()
-            .all(|f| skip.iter().any(|x| x.url == f.url)))
+        Ok(missing.iter().all(|f| skip.iter().any(|x| x.url == f.url)))
     }
 
     /// True when every file of the post is downloaded and on disk.
@@ -4015,6 +4023,10 @@ impl Core {
             merge_external_files(&mut listed, external.files);
             &listed
         };
+        let source_post = post;
+        let mut classified = source_post.clone();
+        let fresh_source = !self.classify_preview_copy(&mut classified)?;
+        let post = &classified;
         let skip = self.skip_list(post);
         // Preview metadata already loaded for this source must override old
         // "full" bookkeeping, without deleting or inspecting the file.
@@ -4035,7 +4047,7 @@ impl Core {
                         .any(|x| x.url == f.url && x.reason.starts_with(crate::versions::LOWER_VERSION))
                 }))
         {
-            self.store_posts(std::slice::from_ref(post))?;
+            if fresh_source { self.store_posts(std::slice::from_ref(source_post))?; }
             self.mark_handled(std::slice::from_ref(post))?;
             return Ok(0);
         }
@@ -4050,7 +4062,7 @@ impl Core {
         }
         // Keep the post's data (title, files, dates) for the Library page,
         // independent of the download queue.
-        self.store_posts(std::slice::from_ref(post))?;
+        if fresh_source { self.store_posts(std::slice::from_ref(source_post))?; }
         // Files in their place that are another site's copy, not this one.
         self.release_borrowed_files(post)?;
         // Files already in the folder go in the library, not the queue.
@@ -6636,6 +6648,91 @@ impl Core {
         });
     }
 
+    /// Re-read every listed post's detail, even if already cached/handled.
+    /// A merged view covers the same enabled mirrors as Download all.
+    pub fn force_refresh_creator_posts(
+        self: &Arc<Self>,
+        site: SiteId,
+        service: String,
+        creator_id: String,
+        merged: bool,
+    ) -> Result<()> {
+        if self.http.network.is_paused() {
+            return Err(Error::NetworkPaused);
+        }
+        let copies = if merged {
+            self.creator_copies(site, &service, &creator_id)
+        } else {
+            vec![(site, creator_id.clone())]
+        };
+        let keys: Vec<String> = copies.iter().map(|(s, id)| format!("{}:{}:{}", s.as_str(), service, id)).collect();
+        // Reserve all targets together, so starting from a different mirror
+        // cannot launch a second walk over an already-running group.
+        {
+            let mut jobs = self.creator_jobs.lock();
+            if keys.iter().any(|k| jobs.contains(k)) {
+                return Err(Error::other("This creator is already being refreshed or queued"));
+            }
+            jobs.extend(keys.iter().cloned());
+        }
+        let me = self.clone();
+        let name = me.local_creator(site, &service, &creator_id).ok().flatten()
+            .map_or(creator_id, |c| c.name);
+        let key = crate::activity::new_job_key("force-refresh");
+        me.emit_job("force-refresh", key.clone(), format!("{name}: force refreshing posts…"), false);
+        tauri::async_runtime::spawn(async move {
+            let mut refreshed = 0usize;
+            let mut failed = 0usize;
+            let mut list_failed = 0usize;
+            let result = match me.http.network.enter() {
+                Ok(mut lease) => lease.run(Box::pin(async {
+                    for (n, (s, id)) in copies.iter().enumerate() {
+                        let label = format!("{name} · {} ({}/{})", s.label(), n + 1, copies.len());
+                        let posts = match me.all_creator_posts(*s, &service, id, Some(0), |count| {
+                            me.emit_job("force-refresh", key.clone(), format!("{label}: reading post list ({count})…"), false)
+                        }).await {
+                            Ok(posts) => posts,
+                            Err(e) => {
+                                if matches!(e, Error::NetworkPaused) { return Err(e); }
+                                log::warn!("Force refreshing {label}: could not list posts: {e}");
+                                list_failed += 1;
+                                continue;
+                            }
+                        };
+                        let mut seen = HashSet::new();
+                        let ids: Vec<_> = posts.into_iter().map(|p| p.id).filter(|id| seen.insert(id.clone())).collect();
+                        let total = ids.len();
+                        for (i, post_id) in ids.iter().enumerate() {
+                            me.emit_job("force-refresh", key.clone(),
+                                format!("{label}: refreshing post {}/{total}…", i + 1), false);
+                            match Box::pin(me.fetch_post_detail_with_ttl(*s, &service, id, post_id, None)).await {
+                                Ok(()) => refreshed += 1,
+                                Err(e) => {
+                                    if matches!(e, Error::NetworkPaused) { return Err(e); }
+                                    failed += 1;
+                                    log::warn!("Force refreshing {label}, post {post_id}: {e}");
+                                }
+                            }
+                        }
+                    }
+                    Ok::<(), Error>(())
+                })).await.unwrap_or(Err(Error::NetworkPaused)),
+                Err(_) => Err(Error::NetworkPaused),
+            };
+            {
+                let mut jobs = me.creator_jobs.lock();
+                for k in keys { jobs.remove(&k); }
+            }
+            let summary = format!("{name}: {refreshed} post details refreshed, {failed} failed, {list_failed} mirror lists failed");
+            me.emit_job("force-refresh", key, match result {
+                Ok(()) => summary,
+                Err(e) => format!("{summary}; stopped: {e}"),
+            }, true);
+            let _ = me.app.emit("subscriptions-changed", ());
+        });
+        Ok(())
+    }
+
     // ---- subscriptions ----------------------------------------------------------
 
     pub fn subscriptions(&self) -> Result<Vec<Subscription>> {
@@ -8029,10 +8126,42 @@ mod favorites_tests {
         cumst.files = vec![file("bb22")];
         core.store_posts(std::slice::from_ref(&cumst)).unwrap();
         assert!(core.preview_of(SiteId::Cumst, svc, cid, "33827989").is_some());
-        // cum.st gets the real files: its flag goes.
-        cumst.files = vec![file("cc33")];
+        // A list with changed files is not authoritative; the detailed
+        // response confirms the mixed copy and lifts the global flag.
+        cumst.files = vec![file("bb22"), file("cc33")];
+        core.store_posts(std::slice::from_ref(&cumst)).unwrap();
+        assert!(core.preview_of(SiteId::Cumst, svc, cid, "33827989").is_some());
+        let mut mixed = cumst.clone();
+        core.classify_preview_copy(&mut mixed).unwrap();
+        assert!(mixed.preview.is_none());
+        assert!(mixed.files[0].preview_only);
+        assert!(!mixed.files[1].preview_only);
+        cumst.is_detail = true;
+        // Include an original archive rather than a second preview image.
+        cumst.files[0].preview_only = true;
+        cumst.files[1].name = "original.jpg".into();
+        let mut zip = file("dd55");
+        zip.name = "original.zip".into();
+        zip.kind = MediaKind::Archive;
+        cumst.files.push(zip);
         core.store_posts(std::slice::from_ref(&cumst)).unwrap();
         assert!(core.preview_of(SiteId::Cumst, svc, cid, "33827989").is_none());
+        core.classify_preview_copy(&mut cumst).unwrap();
+        assert!(cumst.preview.is_none());
+        assert_eq!(cumst.files.iter().map(|f| f.preview_only).collect::<Vec<_>>(), vec![true,false,false]);
+        // A different site's broad preview declaration may be stale. Respect
+        // the mixed copy's explicit per-file metadata.
+        paw.files = vec![file("aa11"), file("bb22"), file("cc33"), file("dd55")];
+        core.store_posts(std::slice::from_ref(&paw)).unwrap();
+        core.classify_preview_copy(&mut cumst).unwrap();
+        assert!(cumst.preview.is_none());
+        assert!(!cumst.files[1].preview_only && !cumst.files[2].preview_only);
+        assert!(core.preview_of(SiteId::Cumst, svc, cid, "33827989").is_none());
+        // Do not overwrite another site's own declaration when matching hashes.
+        kemono.preview = Some(PreviewOnly { state: Some("its-own".into()), same_as: None, since: 0 });
+        core.store_posts(std::slice::from_ref(&kemono)).unwrap();
+        core.store_posts(std::slice::from_ref(&paw)).unwrap();
+        assert_eq!(core.preview_of(SiteId::Kemono, svc, cid, "33827989").unwrap().state.as_deref(), Some("its-own"));
         // Pawchive's full post without the flag lifts its own.
         paw.preview = None;
         paw.files = vec![file("dd44")];
@@ -8109,6 +8238,141 @@ mod favorites_tests {
         core.store_posts(std::slice::from_ref(&manual)).unwrap();
         conn.execute("UPDATE subscriptions SET auto_download=1",[]).unwrap();
         assert_eq!(core.queue_preview_upgrade(&manual).unwrap(),0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn force_refresh_reads_cached_details_on_selected_and_merged_mirrors() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&temp.path().join("test.db")).unwrap();
+        let http = Arc::new(Http::new(db.clone()).unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let requests = seen.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                let request = String::from_utf8_lossy(&buf[..n]);
+                let path = request.split_whitespace().nth(1).unwrap().to_owned();
+                requests.lock().push(path.clone());
+                // Keep the job active long enough to exercise its overlap guard.
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                let body = if path.contains("/user/paw/") {
+                    if path.ends_with("/profile") {
+                        serde_json::json!({"id":"paw","name":"Fixture","service":"patreon","updated":500})
+                    } else if path.contains("/posts?") {
+                        serde_json::json!([{"id":"10","user":"paw","service":"patreon","title":"list","published":500}])
+                    } else {
+                        serde_json::json!({"post":{"id":"10","user":"paw","service":"patreon","title":"fresh paw","published":500}})
+                    }
+                } else if path.contains("/user/cum/") {
+                    if path.contains("/posts?") {
+                        serde_json::json!({"posts":[{"id":"10","creatorId":"cum","service":"patreon","title":"list"}]})
+                    } else if path.contains("/dms?") {
+                        serde_json::json!({"dms":[]})
+                    } else {
+                        serde_json::json!({"id":"10","creatorId":"cum","service":"patreon","title":"fresh cum"})
+                    }
+                } else {
+                    panic!("unexpected request: {path}")
+                }.to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let mut settings = Settings::default();
+        for site in [SiteId::Pawchive, SiteId::Cumst] {
+            settings.base_urls.insert(site.as_str().into(), base.clone());
+            settings.site_limits.insert(site.as_str().into(), crate::settings::SiteLimits { max_files: 1, file_gap_ms: 50, api_gap_ms: 50 });
+        }
+        settings.disabled_sites.retain(|s| s != "pawchive" && s != "cumst");
+        http.apply_settings(&settings);
+        let core = Arc::new(Core::new(app.handle().clone(), db.clone(), http, settings, crate::storage::Dirs::for_test(temp.path())));
+        db.conn().unwrap().execute("INSERT INTO creator_links (site,service,creator_id,other_site,other_id,checked_at) VALUES
+            ('pawchive','patreon','paw','cumst','cum',0),('cumst','patreon','cum','pawchive','paw',0)", []).unwrap();
+        for (site, id, body) in [
+            (SiteId::Pawchive, "paw", r#"{"post":{"id":"10","user":"paw","service":"patreon","title":"stale"}}"#),
+            (SiteId::Cumst, "cum", r#"{"id":"10","creatorId":"cum","service":"patreon","title":"stale"}"#),
+        ] {
+            let mut p = post("10", "stale", 500);
+            p.site = site;
+            p.creator_id = id.into();
+            p.is_detail = true;
+            core.store_posts(std::slice::from_ref(&p)).unwrap();
+            core.mark_handled(std::slice::from_ref(&p)).unwrap();
+            core.mark_synced(site, "patreon", id, 500, true).unwrap();
+            db.cache_put(&format!("{}|0|{base}/api/v1/patreon/user/{id}/post/10", site.as_str()), body.as_bytes()).unwrap();
+        }
+        // A single-site action must not read its linked mirror.
+        let wait = || async {
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                while !core.creator_jobs.lock().is_empty() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+        };
+        core.force_refresh_creator_posts(SiteId::Pawchive, "patreon".into(), "paw".into(), false).unwrap();
+        assert!(core.force_refresh_creator_posts(SiteId::Pawchive, "patreon".into(), "paw".into(), false).is_err());
+        wait().await;
+        assert_eq!(core.cached_post(SiteId::Pawchive, "patreon", "paw", "10").unwrap().unwrap().title, "fresh paw");
+        assert_eq!(core.cached_post(SiteId::Cumst, "patreon", "cum", "10").unwrap().unwrap().title, "stale");
+        assert!(!seen.lock().iter().any(|p| p.contains("/user/cum/")));
+
+        // A merged action reserves both copies, even when started from the other mirror.
+        core.force_refresh_creator_posts(SiteId::Pawchive, "patreon".into(), "paw".into(), true).unwrap();
+        assert!(core.force_refresh_creator_posts(SiteId::Cumst, "patreon".into(), "cum".into(), false).is_err());
+        wait().await;
+        assert_eq!(core.cached_post(SiteId::Cumst, "patreon", "cum", "10").unwrap().unwrap().title, "fresh cum");
+        assert_eq!(seen.lock().iter().filter(|p| p.ends_with("/user/paw/post/10")).count(), 2);
+        assert_eq!(seen.lock().iter().filter(|p| p.ends_with("/user/cum/post/10")).count(), 1);
+        let before = seen.lock().len();
+        // Ordinary detail navigation now sees the new cached response, not the stale one.
+        assert_eq!(crate::sites::kemono::post(&core.http, SiteId::Pawchive, "patreon", "paw", "10").await.unwrap().title, "fresh paw");
+        assert_eq!(crate::sites::onlyhaven::post(&core.http, SiteId::Cumst, "patreon", "cum", "10").await.unwrap().title, "fresh cum");
+        assert_eq!(seen.lock().len(), before);
+        assert_eq!(db.conn().unwrap().query_row("SELECT COUNT(*) FROM downloads", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        // An explicit pause prevents admission, with no leaked reservation.
+        core.http.network.set_paused(true);
+        assert!(matches!(core.force_refresh_creator_posts(SiteId::Pawchive, "patreon".into(), "paw".into(), true), Err(crate::error::Error::NetworkPaused)));
+        assert!(core.creator_jobs.lock().is_empty());
+        server.abort();
+    }
+
+    #[test]
+    fn cached_library_count_does_not_hide_new_hosted_attachments() {
+        use crate::sites::{MediaFile, MediaKind};
+        let temp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&temp.path().join("test.db")).unwrap();
+        let core = Core::new(app.handle().clone(), db.clone(), Arc::new(Http::new(db.clone()).unwrap()),
+            Settings::default(), crate::storage::Dirs::for_test(temp.path()));
+        let mut p = post("10", "fixture", 500);
+        p.is_detail = true;
+        let file = |name: &str, sha: &str| MediaFile {
+            url: format!("https://example.invalid/{name}"), name: name.into(), kind: MediaKind::Image,
+            sha256: Some(sha.repeat(64)), size: Some(4), preview_only: false, alternates: vec![],
+            thumb_url: None, thumbhash: None, md5: None, uploaded: None, width: None, height: None, duration_ms: None,
+        };
+        p.files = vec![file("saved.png", "a")];
+        core.store_posts(std::slice::from_ref(&p)).unwrap();
+        let dest = temp.path().join("saved.png");
+        std::fs::write(&dest, b"keep").unwrap();
+        let conn = db.conn().unwrap();
+        conn.execute("INSERT INTO library_posts (site,service,creator_id,post_id,file_count,updated_at)
+            VALUES (?1,?2,?3,?4,1,0)", params![p.site.as_str(),p.service,p.creator_id,p.id]).unwrap();
+        conn.execute("INSERT INTO library_files (site,service,creator_id,post_id,url,dest,name,sha256,size,completed_at)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,4,0)", params![p.site.as_str(),p.service,p.creator_id,p.id,p.files[0].url,dest.to_string_lossy(),p.files[0].name,p.files[0].sha256]).unwrap();
+        drop(conn);
+        assert!(core.library_says_complete(p.site,&p.service,&p.creator_id,&p.id).unwrap());
+        p.files.push(file("new.png","b"));
+        core.store_posts(std::slice::from_ref(&p)).unwrap();
+        assert!(!core.library_says_complete(p.site,&p.service,&p.creator_id,&p.id).unwrap());
+        db.conn().unwrap().execute("INSERT INTO blocked_files (sha256,name,source,added_at) VALUES (?1,'new.png','you',0)", [&p.files[1].sha256]).unwrap();
+        assert!(core.library_says_complete(p.site,&p.service,&p.creator_id,&p.id).unwrap());
     }
 
     #[test]

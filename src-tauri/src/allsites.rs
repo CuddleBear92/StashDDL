@@ -626,6 +626,11 @@ impl Core {
                 }
             }
         }
+        // Concurrent mirror reads can discover preview evidence after another
+        // copy finished loading. Classify all copies against the latest facts.
+        for (_, _, p) in &mut found {
+            self.classify_preview_copy(p)?;
+        }
         let preferred = self.preferred_site(site, service, creator_id);
         let Some(mut m) = merge_post_copies(site, preferred, found) else {
             return Err(first_err.unwrap_or_else(|| crate::error::Error::NotFound));
@@ -663,6 +668,9 @@ impl Core {
                     }
                 }
             }
+        }
+        for (_, _, p) in &mut posts {
+            self.classify_preview_copy(p)?;
         }
         // Pictures another copy has as named files come from that copy.
         let twins = text_picture_twins(&posts.iter().map(|(_, _, p)| p).collect::<Vec<_>>());

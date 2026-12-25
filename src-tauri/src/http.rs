@@ -614,6 +614,16 @@ impl Http {
         }
     }
 
+    /// Explicit detail refresh: never serve stale data, and replace the
+    /// normal HTTP cache so subsequent navigation cannot undo the refresh.
+    pub async fn get_json_fresh(&self, site: SiteId, url: &str) -> Result<Value> {
+        let key = format!("{}|{}|{}", site.as_str(), self.has_session(site) as u8, url);
+        let bytes = self.fetch_bytes(site, url).await?;
+        let value = serde_json::from_slice(&bytes)?;
+        self.db.cache_put(&key, &bytes)?;
+        Ok(value)
+    }
+
     /// GET a page as text (HTML), cached like `get_json`.
     pub async fn get_text(&self, site: SiteId, url: &str, ttl: Duration) -> Result<String> {
         let key = format!("{}|{}|{}", site.as_str(), self.has_session(site) as u8, url);

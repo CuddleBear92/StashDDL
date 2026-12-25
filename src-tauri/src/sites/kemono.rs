@@ -692,7 +692,10 @@ pub async fn post_with_ttl(
             enc(post_id)
         ),
     );
-    let v = http.get_json(site, &url, ttl).await?;
+    let v = match ttl {
+        None => http.get_json_fresh(site, &url).await?,
+        Some(_) => http.get_json(site, &url, ttl).await?,
+    };
     let p = v.get("post").unwrap_or(&v);
     let mut post = parse_post(http, site, p, true).ok_or(Error::NotFound)?;
     post.revisions = parse_revisions(http, site, &v, &post);

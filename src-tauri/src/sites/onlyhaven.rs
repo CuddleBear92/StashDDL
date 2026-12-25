@@ -463,6 +463,17 @@ pub async fn post(
     creator_id: &str,
     post_id: &str,
 ) -> Result<Post> {
+    post_with_ttl(http, site, service, creator_id, post_id, Some(Duration::from_secs(3600))).await
+}
+
+pub async fn post_with_ttl(
+    http: &Http,
+    site: SiteId,
+    service: &str,
+    creator_id: &str,
+    post_id: &str,
+    ttl: Option<Duration>,
+) -> Result<Post> {
     let (kind, raw, dm) = match post_id.strip_prefix(super::DM_PREFIX) {
         Some(uuid) => ("dm", uuid, true),
         None => ("post", post_id, false),
@@ -472,9 +483,10 @@ pub async fn post(
         site,
         &format!("/{}/user/{}/{kind}/{}", service, enc(creator_id), enc(raw)),
     );
-    let v = http
-        .get_json(site, &url, Some(Duration::from_secs(3600)))
-        .await?;
+    let v = match ttl {
+        None => http.get_json_fresh(site, &url).await?,
+        Some(_) => http.get_json(site, &url, ttl).await?,
+    };
     parse_post(http, site, &v, Some(creator_id), true, dm).ok_or(Error::NotFound)
 }
 

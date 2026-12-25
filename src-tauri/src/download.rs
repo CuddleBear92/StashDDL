@@ -2870,31 +2870,39 @@ pub fn summary(core: &Core) -> Result<QueueSummary> {
     Ok(s)
 }
 
+// Keep the pause menu and scoped clear operation on the same source key.
+// Active rows may be downloading another site's copy; other rows use the
+// queued URL's provider (including external hosts and boorus).
+const QUEUE_SOURCE_SQL: &str = "CASE WHEN status = 'active' AND via IS NOT NULL THEN via ELSE dl_source(url, site) END";
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueSource {
     pub key: String,
     pub label: String,
     pub paused: bool,
+    pub work: i64,
+    pub total: i64,
 }
 
 pub fn queue_sources(core: &Core) -> Result<Vec<QueueSource>> {
     let paused = core.paused_download_sources.lock().clone();
-    let mut keys = paused.clone();
+    let mut sources: Vec<QueueSource> = Vec::new();
     let conn = core.db.conn()?;
-    let mut stmt = conn.prepare_cached(
-        "SELECT DISTINCT CASE WHEN status = 'active' AND via IS NOT NULL THEN via
-                              ELSE dl_source(url, site) END
-         FROM downloads WHERE status IN ('active', 'queued', 'paused')",
-    )?;
-    for key in stmt.query_map([], |r| r.get::<_, String>(0))? {
-        keys.insert(key?);
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {QUEUE_SOURCE_SQL} AS source, SUM(status IN ('active','queued','paused')), COUNT(*)
+         FROM downloads GROUP BY source"
+    ))?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
+        let (key, work, total) = row?;
+        sources.push(QueueSource { label: crate::sources::label(&key), paused: paused.contains(&key), key, work, total });
     }
-    let mut sources: Vec<_> = keys.into_iter().map(|key| QueueSource {
-        label: crate::sources::label(&key),
-        paused: paused.contains(&key),
-        key,
-    }).collect();
+    // A paused source must remain resumable even if its queue is empty.
+    for key in paused {
+        if !sources.iter().any(|s| s.key == key) {
+            sources.push(QueueSource { label: crate::sources::label(&key), key, paused: true, work: 0, total: 0 });
+        }
+    }
     sources.sort_unstable_by(|a, b| a.label.cmp(&b.label).then_with(|| a.key.cmp(&b.key)));
     Ok(sources)
 }
@@ -2992,16 +3000,16 @@ pub fn clear_finished(core: &Core) -> Result<usize> {
 }
 
 pub fn clear_failed(core: &Core) -> Result<usize> {
-    clear_where(core, "status = 'failed'")
+    clear_where(core, "status = 'failed'", None)
 }
 
-/// Empty the whole list: running downloads are stopped and their partial
-/// files removed. Finished files on disk are never touched.
-pub fn clear_all(core: &Core) -> Result<usize> {
-    for flag in core.active.lock().values() {
-        flag.store(true, Ordering::Relaxed);
+/// Empty the whole list, or one download source. Running downloads in
+/// the selected scope are stopped; finished files on disk are never touched.
+pub fn clear_all(core: &Core, source: Option<&str>) -> Result<usize> {
+    if source.is_some_and(|key| !crate::sources::all().iter().any(|s| s.key == key)) {
+        return Err(Error::other("Unknown download source"));
     }
-    clear_where(core, "1 = 1")
+    clear_where(core, "1 = 1", source)
 }
 
 fn remember_dismissed_booru(
@@ -3017,25 +3025,31 @@ fn remember_dismissed_booru(
     Ok(())
 }
 
-fn clear_where(core: &Core, cond: &str) -> Result<usize> {
+fn clear_where(core: &Core, cond: &str, source: Option<&str>) -> Result<usize> {
+    // Serialize selection, deletion and cancellation with worker claims.
+    // Only unfinished rows in the selected scope have partial files to clean.
+    let dispatch = core.paused_download_sources.lock();
     let mut conn = core.db.conn()?;
     let tx = conn.write_transaction()?;
-    let parts: Vec<(String, bool, Option<String>)> = tx.prepare(&format!(
-        "SELECT d.dest, a.download_id IS NOT NULL, a.staging
+    let cond = format!("({cond}) AND (?1 IS NULL OR ({QUEUE_SOURCE_SQL}) = ?1)");
+    let parts: Vec<(i64, String, bool, Option<String>)> = tx.prepare(&format!(
+        "SELECT d.id, d.dest, a.download_id IS NOT NULL, a.staging
            FROM downloads d LEFT JOIN archive_download_requests a ON a.download_id = d.id
           WHERE ({cond}) AND d.status != 'done'"
-    ))?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    ))?.query_map([source], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<std::result::Result<_, _>>()?;
-    remember_dismissed_booru(&tx, cond, [])?;
-    let n = tx.execute(&format!("DELETE FROM downloads WHERE {cond}"), [])?;
+    remember_dismissed_booru(&tx, &cond, [source])?;
+    let n = tx.execute(&format!("DELETE FROM downloads WHERE {cond}"), [source])?;
     tx.commit()?;
-    for (dest, extract_after, stage) in parts {
+    for (id, dest, extract_after, stage) in parts {
+        cancel_active(core, id);
         if extract_after {
             if let Some(stage) = stage { clear_archive_stage(Path::new(&stage)); }
         } else {
             let _ = std::fs::remove_file(part_path(Path::new(&dest)));
         }
     }
+    drop(dispatch);
     let _ = core.app.emit("downloads-changed", ());
     Ok(n)
 }
@@ -3683,6 +3697,62 @@ mod library_tests {
         }
     }
 
+    #[test]
+    fn clear_one_source_keeps_other_jobs_and_finished_files() {
+        use super::{clear_all, part_path, queue_sources, set_source_paused};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use r2d2_sqlite::rusqlite::params;
+
+        let temp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let core = core_for(temp.path(), &app);
+        let conn = core.db.conn().unwrap();
+        let add = |id: i64, site: &str, status: &str, via: Option<&str>, url: &str| {
+            let dest = temp.path().join(format!("{id}.bin"));
+            conn.execute(
+                "INSERT INTO downloads(id,site,service,creator_id,creator_name,post_id,url,dest,name,status,via,created_at,updated_at)
+                 VALUES(?1,?2,'patreon','fixture','fixture','fixture',?3,?4,'fixture',?5,?6,0,0)",
+                params![id, site, url, dest.to_string_lossy(), status, via],
+            ).unwrap();
+            std::fs::write(if status == "done" { dest.clone() } else { part_path(&dest) }, b"fixture").unwrap();
+            dest
+        };
+        let active = add(1, "cumst", "active", None, "https://example.invalid/1");
+        let other = add(2, "pawchive", "active", None, "https://example.invalid/2");
+        let finished = add(3, "cumst", "done", None, "https://example.invalid/3");
+        let via = add(4, "pawchive", "active", Some("cumst"), "https://example.invalid/4");
+        let failed = add(5, "cumst", "failed", None, "https://example.invalid/5");
+        let external = add(6, "cumst", "queued", None, "https://mega.nz/file/abcdefgh#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let only_done = add(7, "coomer", "done", None, "https://example.invalid/7");
+        conn.execute("INSERT INTO library_files(site,service,creator_id,post_id,url,dest,name,completed_at)
+                      VALUES('cumst','patreon','fixture','fixture','https://example.invalid/3',?1,'fixture',0)",
+                     [finished.to_string_lossy().as_ref()]).unwrap();
+        let flags: Vec<_> = [1, 2, 4].into_iter().map(|id| {
+            let flag = Arc::new(AtomicBool::new(false));
+            core.active.lock().insert(id, flag.clone());
+            flag
+        }).collect();
+        set_source_paused(&core, "kemono".into(), true).unwrap();
+        let sources = queue_sources(&core).unwrap();
+        assert!(sources.iter().any(|s| s.key == "cumst" && s.total == 4 && s.work == 2));
+        assert!(sources.iter().any(|s| s.key == "coomer" && s.total == 1 && s.work == 0));
+        assert!(sources.iter().any(|s| s.key == "kemono" && s.paused && s.total == 0));
+        assert!(clear_all(&core, Some("unknown")).is_err());
+        assert_eq!(clear_all(&core, Some("cumst")).unwrap(), 4);
+        assert!(flags[0].load(Ordering::Relaxed) && flags[2].load(Ordering::Relaxed));
+        assert!(!flags[1].load(Ordering::Relaxed));
+        assert!(!part_path(&active).exists() && !part_path(&via).exists() && !part_path(&failed).exists());
+        assert!(part_path(&other).exists() && part_path(&external).exists());
+        assert!(finished.exists() && only_done.exists());
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM library_files WHERE dest=?1", [finished.to_string_lossy().as_ref()], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM downloads", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+        assert_eq!(clear_all(&core, Some("coomer")).unwrap(), 1);
+        assert!(only_done.exists());
+        assert_eq!(clear_all(&core, None).unwrap(), 2);
+        assert!(!part_path(&other).exists() && !part_path(&external).exists());
+        assert!(finished.exists() && only_done.exists());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn resumed_download_waits_for_its_previous_worker() {
         use super::{fill_slots, list, pause, resume};
@@ -4095,7 +4165,7 @@ mod library_tests {
                 assert!(t.elapsed() < Duration::from_secs(30), "{s:?}");
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            crate::download::clear_all(&core).unwrap();
+            crate::download::clear_all(&core, None).unwrap();
             assert!(crate::download::list(&core, None, 10, 0)
                 .unwrap()
                 .is_empty());

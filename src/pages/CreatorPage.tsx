@@ -6,7 +6,8 @@ import { CreatorHydrusPicker, CreatorHydrusTags } from "../components/HydrusPick
 import { useInfiniteQuery, useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import { api, hasTag, isDm, isTextOnly, ref, uniquePages, type CreatorMediaFilter, type CreatorPostFiles, type FeedCursor, type JobEvent, type Post, type PostNav } from "../lib/api";
 import { usePersistent } from "../lib/usePersistent";
-import { creatorPath, isSiteId, siteUrl, useSite } from "../lib/site";
+import { creatorPath, isSiteId, SITE_LABELS, siteUrl, useSite } from "../lib/site";
+import { ask } from "../lib/ask";
 import { formatBytes, formatDate, formatRelative } from "../lib/media";
 import { Thumb } from "../components/Thumb";
 import { PostCard } from "../components/PostCard";
@@ -308,6 +309,14 @@ export function CreatorPage() {
     onSuccess: () => notify("Queueing all posts. Watch Downloads for progress."),
     onError: (e) => notify(String(e), "err"),
   });
+  const forceRefresh = useMutation({
+    mutationFn: async () => {
+      const scope = merged ? copies.data!.map(([s]) => SITE_LABELS[s]).join(", ") : SITE_LABELS[site];
+      if (!(await ask(`Force refresh all posts for ${cr?.displayName || cr?.name || creatorId} on ${scope}?\n\nThe app will read the complete post list and then request each individual post again (including DMs where supported), even if already cached. This can take a long time. The normal site rate limits still apply. You can keep using the app; progress is shown in background jobs.`))) return;
+      await api.forceRefreshCreatorPosts(r, merged);
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
   const dlPost = useMutation({
     mutationFn: (p: Post) => api.downloadPost(r, p.id),
     onSuccess: (n) => notify(n > 0 ? `Queued ${n} file${n === 1 ? "" : "s"}` : "Nothing to download: everything is on disk or already in the queue"),
@@ -402,6 +411,12 @@ export function CreatorPage() {
             <button className="btn" onClick={() => dlAll.mutate()} disabled={dlAll.isPending}>
               ⤓ Download all
             </button>
+            {!booruAll && !booruRow && (
+              <button className="btn" onClick={() => forceRefresh.mutate()} disabled={!copies.isSuccess || forceRefresh.isPending}
+                title="Read the complete list and refresh every post's detail on the selected mirror(s)">
+                ↻ Force refresh all posts…
+              </button>
+            )}
             <SkipMenu
               builtIn={(prefs.data?.skipPreviewGifs ? 1 : 0) + (prefs.data?.skipRedgifsCopies ? 1 : 0)}
               filter={savedFilter.data?.length ? savedFilter.data.map((x) => `${x.keep ? "keep" : "skip"} ${x.text}`).join(", ") : null}

@@ -463,7 +463,7 @@ mod kemono_outage {
             assert!(start.elapsed() < Duration::from_secs(240), "{rows:?}");
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        assert_eq!(crate::download::clear_all(&core).unwrap(), n);
+        assert_eq!(crate::download::clear_all(&core, None).unwrap(), n);
         assert!(crate::download::list(&core, None, 10, 0)
             .unwrap()
             .is_empty());

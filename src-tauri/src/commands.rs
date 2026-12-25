@@ -1299,11 +1299,14 @@ pub async fn retry_failed_downloads(core: S<'_>) -> Result<usize> {
 
 /// scope: "finished" | "failed" | "all"
 #[tauri::command]
-pub async fn clear_downloads(core: S<'_>, scope: String) -> Result<usize> {
+pub async fn clear_downloads(core: S<'_>, scope: String, source: Option<String>) -> Result<usize> {
+    if source.is_some() && scope != "all" {
+        return Err(crate::error::Error::other("Site selection is only supported for clearing all entries"));
+    }
     match scope.as_str() {
         "finished" => download::clear_finished(&core),
         "failed" => download::clear_failed(&core),
-        "all" => download::clear_all(&core),
+        "all" => download::clear_all(&core, source.as_deref()),
         _ => Err(crate::error::Error::other("unknown scope")),
     }
 }
@@ -1855,6 +1858,17 @@ pub async fn refresh_creator_posts(
     core.inner()
         .refresh_creator_posts(site(&site_id)?, service, creator_id);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn force_refresh_creator_posts(
+    core: S<'_>,
+    site_id: String,
+    service: String,
+    creator_id: String,
+    merged: bool,
+) -> Result<()> {
+    core.inner().force_refresh_creator_posts(site(&site_id)?, service, creator_id, merged)
 }
 
 /// Ping a site: API, a thumbnail and a real file download.

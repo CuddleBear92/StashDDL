@@ -56,6 +56,45 @@ fn hashes_of(p: &Post) -> Vec<String> {
         .collect()
 }
 
+// An unknown hash or another hosted attachment is not proof that the
+// whole copy is a preview. Explicitly marked files are always previews.
+fn matches_preview_hash(f: &crate::sites::MediaFile, hashes: &[String]) -> bool {
+    crate::external::detect(&f.url).is_none() && f.sha256.as_ref().is_some_and(|h|
+        hashes.iter().any(|known| h.eq_ignore_ascii_case(known)))
+}
+
+// A source that supplies per-file flags in a mixed post already tells us
+// which files are previews. Don't let another mirror's stale global flag
+// turn that source's unmarked original attachments into previews.
+fn has_attachment_flags(p: &Post) -> bool {
+    p.site == SiteId::Cumst && p.files.iter().any(|f| f.preview_only)
+}
+
+fn same_preview_files(p: &Post, hashes: &[String]) -> bool {
+    let explicit = has_attachment_flags(p);
+    p.files.iter().any(|f| matches_preview_hash(f, hashes))
+        && p.files.iter().filter(|f| crate::external::detect(&f.url).is_none())
+            .all(|f| f.preview_only || (!explicit && matches_preview_hash(f, hashes)))
+}
+
+fn has_original(p: &Post, known: &[(SiteId, Vec<String>)]) -> bool {
+    let explicit = has_attachment_flags(p);
+    p.files.iter().any(|f| !f.preview_only && (explicit ||
+        !known.iter().any(|(_, hashes)| matches_preview_hash(f, hashes))))
+}
+
+fn known_previews(conn: &crate::db::Conn, p: &Post) -> Result<Vec<(SiteId, Vec<String>)>> {
+    let mut st = conn.prepare_cached(
+        "SELECT site, hashes FROM preview_posts
+         WHERE service=?1 AND post_id=?2 AND site!=?3 AND origin='site' AND resolved_at IS NULL")?;
+    let rows = st.query_map(params![p.service,p.id,p.site.as_str()], |r| {
+        Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))
+    })?.collect::<std::result::Result<Vec<_>,_>>()?;
+    Ok(rows.into_iter().filter_map(|(site,hashes)| Some((
+        SiteId::parse(&site).ok()?, serde_json::from_str(&hashes).ok()?
+    ))).collect())
+}
+
 impl Core {
     /// Look at posts as they are stored: flag the ones that are only
     /// previews, lift flags that no longer hold.
@@ -80,7 +119,7 @@ impl Core {
             )
             .optional()?;
         let t = now();
-        if let Some(pv) = &p.preview {
+        if let Some(pv) = p.preview.as_ref().filter(|pv| pv.same_as.is_none()) {
             // The site says it has only previews.
             conn.execute(
                 "INSERT INTO preview_posts (site, service, creator_id, post_id, origin, state, hashes, first_seen, checked_at)
@@ -121,7 +160,8 @@ impl Core {
             }
             if origin == "site" && p.is_detail {
                 // A transient empty response is not proof of newly available originals.
-                if !p.files.iter().any(|f| !p.is_preview_attachment(f)) {
+                let known = known_previews(&conn, p)?;
+                if !has_original(p, &known) {
                     conn.execute("UPDATE preview_posts SET checked_at=?5 WHERE site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4",
                         params![site,p.service,p.creator_id,p.id,t])?;
                     return Ok(());
@@ -139,59 +179,109 @@ impl Core {
                 return Ok(());
             }
         }
-        // Another site said its copy is only previews: is this one the same?
-        if hashes.is_empty() {
-            return Ok(());
-        }
-        let flagged: Vec<(String, String)> = conn
-            .prepare_cached(
-                "SELECT site, hashes FROM preview_posts
-                 WHERE service = ?1 AND post_id = ?2 AND site != ?3 AND origin = 'site' AND resolved_at IS NULL",
-            )?
-            .query_map(params![p.service, p.id, site], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<std::result::Result<_, _>>()?;
-        let same = flagged.into_iter().find_map(|(other, h)| {
-            let theirs: Vec<String> = serde_json::from_str(&h).unwrap_or_default();
-            hashes.iter().any(|x| theirs.contains(x)).then(|| other)
-        });
+        // A copy is preview-only only if every hosted file is a known
+        // preview. Matching one hash never hides its other attachments.
+        let known = known_previews(&conn, p)?;
+        let same = known.iter().find(|(_, hashes)| same_preview_files(p, hashes));
         match (same, &row) {
-            (Some(other), _) => {
+            (Some((other, _)), _) => {
                 drop(conn);
-                if let Ok(other) = SiteId::parse(&other) {
-                    self.flag_copy(p.site, &p.service, &p.creator_id, &p.id, other, &hashes)?;
-                }
+                self.flag_copy(p.site, &p.service, &p.creator_id, &p.id, *other, &hashes)?;
             }
             (None, Some((origin, None, _))) if origin == "same-files" => {
-                // Its files changed: no longer the previews.
-                conn.execute(
-                    "UPDATE preview_posts SET resolved_at = ?5, checked_at = ?5
-                     WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND post_id = ?4",
-                    params![site, p.service, p.creator_id, p.id, t],
-                )?;
-                log::info!("{}'s copy of post {}/{} has other files now", p.site.label(), p.service, p.id);
+                // Only a detailed response can confirm new originals.
+                if p.is_detail && has_original(p, &known) {
+                    conn.execute(
+                        "UPDATE preview_posts AS v SET resolved_at=?5, checked_at=?5,
+                         download_pending=EXISTS(SELECT 1 FROM subscriptions s
+                            JOIN library_posts l ON l.site=s.site AND l.service=s.service
+                              AND l.creator_id=s.creator_id AND l.post_id=v.post_id
+                            WHERE s.site=v.site AND s.service=v.service AND s.creator_id=v.creator_id
+                              AND s.auto_download=1 AND s.created_at<=?5)
+                         WHERE site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4
+                           AND origin='same-files' AND resolved_at IS NULL",
+                        params![site,p.service,p.creator_id,p.id,t],
+                    )?;
+                }
             }
             _ => {}
         }
         Ok(())
     }
 
+    /// The detailed source copy is stored before decoration. Reuse it when
+    /// the queue/display copy has the same hosted attachments (or a subset)
+    /// so inferred preview flags cannot masquerade as a new API declaration.
+    fn preview_source_snapshot(&self, p: &Post) -> Result<Option<Post>> {
+        let same = |a: &crate::sites::MediaFile, b: &crate::sites::MediaFile|
+            a.url == b.url && a.sha256 == b.sha256;
+        if !p.is_detail { return Ok(None); }
+        Ok(self.cached_post(p.site, &p.service, &p.creator_id, &p.id)?
+            .filter(|raw| raw.is_detail && p.files.iter()
+                .filter(|f| crate::external::detect(&f.url).is_none())
+                .all(|f| raw.files.iter().any(|r| same(f, r)))))
+    }
+
+    /// Apply locally known preview evidence to a returned/queued copy,
+    /// without storing inferred flags as new site declarations.
+    pub(crate) fn classify_preview_copy(&self, p: &mut Post) -> Result<bool> {
+        let raw = self.preview_source_snapshot(p)?;
+        let had_raw = raw.is_some();
+        if let Some(raw) = raw {
+            p.preview = raw.preview;
+            for f in &mut p.files {
+                if let Some(r) = raw.files.iter().find(|r| r.url == f.url && r.sha256 == f.sha256) {
+                    f.preview_only = r.preview_only;
+                }
+            }
+        }
+        let known = known_previews(&self.db.conn()?, p)?;
+        let declared = p.preview.as_ref().is_some_and(|v| v.same_as.is_none());
+        let stored = self.preview_of(p.site, &p.service, &p.creator_id, &p.id);
+        // A direct record produced by an older version can actually be a
+        // misclassified mirror copy. Fresh detail wins when it has originals.
+        let pending_direct = stored.as_ref().is_some_and(|v| v.same_as.is_none())
+            && (!p.is_detail || !has_original(p, &known));
+        if declared || pending_direct {
+            p.preview = stored.filter(|v| v.same_as.is_none()).or_else(|| p.preview.clone());
+            return Ok(had_raw);
+        }
+        // Recompute old inference from actual attachments; a stale all-preview
+        // row must not turn the original JPG or ZIP into low-quality files.
+        p.preview = known.iter().find(|(_, hashes)| same_preview_files(p, hashes))
+            .map(|(site, _)| PreviewOnly { same_as: Some(*site), state: None,
+                since: stored.as_ref().map_or(0, |v| v.since) });
+        if !has_attachment_flags(p) {
+            for f in &mut p.files {
+                if known.iter().any(|(_, hashes)| matches_preview_hash(f, hashes)) {
+                    f.preview_only = true;
+                }
+            }
+        }
+        Ok(had_raw)
+    }
+
     /// A confirmed detail transition is durable until queue admission succeeds.
     /// A paused follow can resume it, but an unfollow/refollow must not revive
     /// a transition from the previous subscription.
     pub(crate) fn queue_preview_upgrade(&self, p: &Post) -> Result<usize> {
-        if !p.is_detail || p.preview.is_some() || !p.files.iter().any(|f| !p.is_preview_attachment(f)) { return Ok(0); }
+        if !p.is_detail { return Ok(0); }
         let _queue = UPGRADE_QUEUE.lock();
         let conn = self.db.conn()?;
         let row: Option<(String, i64)> = conn.query_row(
             "SELECT s.name, v.resolved_at FROM preview_posts v JOIN subscriptions s
              ON s.site=v.site AND s.service=v.service AND s.creator_id=v.creator_id
              WHERE v.site=?1 AND v.service=?2 AND v.creator_id=?3 AND v.post_id=?4
-               AND v.origin='site' AND v.download_pending=1 AND v.resolved_at IS NOT NULL
+               AND v.download_pending=1 AND v.resolved_at IS NOT NULL
                AND s.enabled=1 AND s.auto_download=1 AND s.created_at<=v.resolved_at",
             params![p.site.as_str(),p.service,p.creator_id,p.id],
             |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
         drop(conn);
         let Some((name, resolved)) = row else { return Ok(0) };
+        let mut classified = p.clone();
+        self.classify_preview_copy(&mut classified)?;
+        let p = &classified;
+        if p.preview.is_some() || !p.files.iter().any(|f| !p.is_preview_attachment(f)) { return Ok(0); }
         // Existing post/file block rules and the normal queue own all decisions.
         let added = if self.is_blacklisted(p.site, &p.service, &p.creator_id) || self.post_blocked(&p.service, &p.id) {
             0
@@ -216,7 +306,7 @@ impl Core {
             let conn=self.db.conn()?;
             let mut st=conn.prepare("SELECT v.post_id, v.hashes FROM preview_posts v JOIN subscriptions s
                 ON s.site=v.site AND s.service=v.service AND s.creator_id=v.creator_id
-                WHERE v.site=?1 AND v.service=?2 AND v.creator_id=?3 AND v.origin='site'
+                WHERE v.site=?1 AND v.service=?2 AND v.creator_id=?3
                   AND v.resolved_at IS NULL AND s.enabled=1 AND s.auto_download=1")?;
             let rows=st.query_map(params![first.site.as_str(),first.service,first.creator_id],
                 |r| Ok((r.get(0)?,r.get(1)?)))?.collect::<std::result::Result<_,_>>()?;
@@ -246,7 +336,7 @@ impl Core {
     fn claim_preview_check(&self, site: SiteId, service: &str, creator: &str, post: &str, age: i64) -> Result<bool> {
         Ok(self.db.conn()?.execute("UPDATE preview_posts SET checked_at=?5
             WHERE site=?1 AND service=?2 AND creator_id=?3 AND post_id=?4
-            AND origin='site' AND resolved_at IS NULL AND checked_at<=?5-?6",
+            AND resolved_at IS NULL AND checked_at<=?5-?6",
             params![site.as_str(),service,creator,post,now(),age])? == 1)
     }
 
@@ -258,7 +348,7 @@ impl Core {
             let conn=self.db.conn()?;
             let mut st=conn.prepare("SELECT v.post_id FROM preview_posts v JOIN subscriptions s
                 ON s.site=v.site AND s.service=v.service AND s.creator_id=v.creator_id
-              WHERE v.site=?1 AND v.service=?2 AND v.creator_id=?3 AND v.origin='site'
+              WHERE v.site=?1 AND v.service=?2 AND v.creator_id=?3
                 AND v.resolved_at IS NULL AND s.enabled=1 AND s.auto_download=1 AND v.checked_at<=?4
               ORDER BY v.checked_at LIMIT 3")?;
             let rows=st.query_map(params![site.as_str(),service,creator,now()-AGE],|r|r.get(0))?
@@ -279,7 +369,7 @@ impl Core {
         let conn=self.db.conn()?;
         let mut st=conn.prepare("SELECT v.site,v.service,v.creator_id,v.post_id FROM preview_posts v JOIN subscriptions s
            ON s.site=v.site AND s.service=v.service AND s.creator_id=v.creator_id
-           WHERE v.origin='site' AND v.download_pending=1 AND v.resolved_at IS NOT NULL
+           WHERE v.download_pending=1 AND v.resolved_at IS NOT NULL
              AND s.enabled=1 AND s.auto_download=1 AND s.created_at<=v.resolved_at
            ORDER BY v.resolved_at LIMIT ?1")?;
         let rows=st.query_map([limit as i64],|r|Ok((r.get::<_,String>(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?
@@ -307,7 +397,7 @@ impl Core {
             let Ok(other) = SiteId::parse(&other) else { continue };
             let Ok(copy) = serde_json::from_str::<Post>(&data) else { continue };
             let theirs = hashes_of(&copy);
-            if theirs.iter().any(|h| hashes.contains(h)) {
+            if same_preview_files(&copy, hashes) {
                 self.flag_copy(other, service, &creator_id, post_id, site, &theirs)?;
             }
         }
@@ -335,15 +425,16 @@ impl Core {
                     |r| r.get(0),
                 )
                 .optional()?;
-            conn.execute(
+            let changed = conn.execute(
                 "INSERT INTO preview_posts (site, service, creator_id, post_id, origin, same_as, hashes, first_seen, checked_at)
                  VALUES (?1, ?2, ?3, ?4, 'same-files', ?5, ?6, ?7, ?7)
                  ON CONFLICT(site, service, creator_id, post_id) DO UPDATE SET
                    origin = 'same-files', same_as = excluded.same_as, hashes = excluded.hashes,
-                   checked_at = excluded.checked_at, resolved_at = NULL, download_pending = 0",
+                   checked_at = excluded.checked_at, resolved_at = NULL, download_pending = 0
+                   WHERE preview_posts.origin != 'site'",
                 params![site.as_str(), service, creator_id, post_id, same_as.as_str(), serde_json::to_string(hashes)?, t],
             )?;
-            !matches!(was, Some(None))
+            changed > 0 && !matches!(was, Some(None))
         };
         if inserted {
             log::info!(

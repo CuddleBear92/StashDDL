@@ -1,6 +1,6 @@
 import { appCreatorPath, appPostPath } from "../lib/nav";
 import { NetworkPauseNotice } from "../components/NetworkPause";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { SpeedGraph } from "../components/SpeedGraph";
 import { formatRate, useStatusSnapshot } from "../lib/status";
 import { ask } from "../lib/ask";
@@ -43,29 +43,67 @@ function untilText(unix: number): string {
   return `${time} (in ${left})`;
 }
 
+/** Keep the all-sites action directly clickable, with a compact separate
+ * chevron for scoped actions. Native details supports keyboard activation. */
+function DownloadSplit({ label, action, children, onOpenChange, closeOnSelect = false }: {
+  label: string;
+  action: ReactNode;
+  children: ReactNode;
+  onOpenChange: (open: boolean) => void;
+  closeOnSelect?: boolean;
+}) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  const summary = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const dismiss = (e: PointerEvent) => {
+      if (menu.current?.open && e.target instanceof Node && !menu.current.contains(e.target)) menu.current.open = false;
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    return () => document.removeEventListener("pointerdown", dismiss, true);
+  }, []);
+  return (
+    <div className="dl-split">
+      {action}
+      <details
+        ref={menu}
+        className="popover-anchor dl-source-dropdown"
+        onToggle={(e) => onOpenChange(e.currentTarget.open)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && e.currentTarget.open) {
+            e.currentTarget.open = false;
+            summary.current?.focus();
+          }
+        }}
+      >
+        <summary className="btn" ref={summary} aria-label={label} title={label}>▾</summary>
+        <div className="popover dl-source-popover" onClick={(e) => {
+          if (closeOnSelect && e.target instanceof Element && e.target.closest("button:not(:disabled)")) {
+            if (menu.current) menu.current.open = false;
+            summary.current?.focus();
+          }
+        }}>
+          {children}
+        </div>
+      </details>
+    </div>
+  );
+}
+
 export function DownloadsPage() {
   const qc = useQueryClient();
   const [tab, setTab] = useState<DownloadStatus | undefined>(undefined);
   const [progress, setProgress] = useState<Record<number, Progress>>({});
   const [viewing, setViewing] = useState<number | null>(null);
-  const [siteMenuOpen, setSiteMenuOpen] = useState(false);
-  const sourceSummary = useRef<HTMLElement>(null);
-  const sourceMenu = useRef<HTMLDetailsElement>(null);
-  useEffect(() => {
-    const menu = sourceMenu.current;
-    if (!siteMenuOpen || !menu) return;
-    const dismiss = (e: PointerEvent) => {
-      if (e.target instanceof Node && !menu.contains(e.target)) menu.open = false;
-    };
-    document.addEventListener("pointerdown", dismiss, true);
-    return () => document.removeEventListener("pointerdown", dismiss, true);
-  }, [siteMenuOpen]);
+  const [openMenu, setOpenMenu] = useState<"pause" | "clear" | null>(null);
+  const menuChanged = (which: "pause" | "clear", open: boolean) => {
+    setOpenMenu((prev) => open ? which : prev === which ? null : prev);
+  };
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const queueSources = useQuery({
     queryKey: ["downloadQueueSources"],
     queryFn: api.downloadQueueSources,
-    enabled: siteMenuOpen,
-    refetchInterval: siteMenuOpen ? 4000 : false,
+    enabled: openMenu !== null,
+    refetchInterval: openMenu !== null ? 4000 : false,
   });
   const holding = useQuery({ queryKey: ["updateHolding"], queryFn: api.updateHoldingQueue, refetchInterval: 2000 });
   const summary = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, refetchInterval: 3000 });
@@ -88,6 +126,17 @@ export function DownloadsPage() {
   useTauriEvent("downloads-changed", refresh);
 
   const act = useMutation({ mutationFn: (f: () => Promise<unknown>) => f(), onSettled: refresh });
+  const clearAll = async (source?: { key: string; label: string }) => {
+    const message = source ? `Clear all downloads from ${source.label}?` : "Clear the whole download list?";
+    if (await ask(
+      message + "\n\nDownloads in progress or waiting are cancelled and their partial files deleted. " +
+      "Files that already finished stay on disk.\n\nPosts from followed creators that were cancelled this way won't be queued again by the automatic check; use “Download all” on the creator to get them back."
+    )) {
+      act.mutate(() => api.clearDownloads("all", source?.key), {
+        onError: (e) => notify(`Couldn't clear downloads: ${e}`, "err"),
+      });
+    }
+  };
   const paused = settings.data?.paused;
   const togglePause = useMutation({
     mutationFn: () => api.setPaused(!paused),
@@ -99,6 +148,10 @@ export function DownloadsPage() {
     onSettled: refresh,
     onError: (e) => notify(`Couldn't change the site's queue: ${e}`, "err"),
   });
+  const pausableSources = queueSources.data?.filter((source) => source.work > 0 || source.paused) ?? [];
+  const clearableSources = queueSources.data?.filter((source) => source.total > 0) ?? [];
+  const siteLoading = queueSources.isPending ? <p>Loading sites…</p> :
+    queueSources.isError ? <p className="err">Couldn’t load the queue’s sites.</p> : null;
   const list = rows.data ?? [];
   const parent = useRef<HTMLDivElement>(null);
   const virt = useVirtualizer({ count: list.length, getScrollElement: () => parent.current, estimateSize: () => 58, overscan: 12 });
@@ -143,64 +196,62 @@ export function DownloadsPage() {
             </div>
           </div>
           <div className="row gap wrap dl-hero-bar">
-            <button className={`btn ${paused ? "primary" : ""}`} onClick={() => togglePause.mutate()}>
-              {paused ? "▶ Resume all" : "❚❚ Pause all"}
-            </button>
-            <details
-              ref={sourceMenu}
-              className="popover-anchor dl-source-dropdown"
-              onToggle={(e) => setSiteMenuOpen(e.currentTarget.open)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && e.currentTarget.open) {
-                  e.currentTarget.open = false;
-                  sourceSummary.current?.focus();
-                }
-              }}
+            <DownloadSplit
+              label="Pause or resume by site"
+              onOpenChange={(open) => menuChanged("pause", open)}
+              action={<button className={`btn ${paused ? "primary" : ""}`} onClick={() => togglePause.mutate()} disabled={togglePause.isPending}>
+                {paused ? "▶ Resume all" : "❚❚ Pause all"}
+              </button>}
             >
-              <summary className="btn" ref={sourceSummary}>Pause by site ▾</summary>
-              <div className="popover dl-source-popover">
-                <p className="small muted">
-                  Pausing a site stops new downloads there for this session. Running downloads finish.
-                </p>
-                {queueSources.isPending ? <p>Loading sites…</p> :
-                  queueSources.isError ? <p className="err">Couldn’t load the queue’s sites.</p> :
-                  !queueSources.data?.length ? <p className="muted">No sites with queued work.</p> :
-                  queueSources.data.map((source) => (
-                    <button
-                      key={source.key}
-                      className={`btn row gap ${source.paused ? "primary" : ""}`}
-                      disabled={toggleSource.isPending}
-                      onClick={() => toggleSource.mutate(source)}
-                      aria-label={`${source.paused ? "Resume" : "Pause"} ${source.label} downloads`}
-                    >
-                      <span aria-hidden="true">{source.paused ? "▶" : "❚❚"}</span>
-                      {source.label}
-                      {source.paused && <span className="small">· Paused</span>}
-                    </button>
-                  ))}
-              </div>
-            </details>
+              <p className="small muted">
+                Pausing a site stops new downloads there for this session. Running downloads finish.
+              </p>
+              {siteLoading ?? (!pausableSources.length ? <p className="muted">No sites with queued work.</p> :
+                pausableSources.map((source) => (
+                  <button
+                    key={source.key}
+                    className={`btn row gap ${source.paused ? "primary" : ""}`}
+                    disabled={toggleSource.isPending}
+                    onClick={() => toggleSource.mutate(source)}
+                    aria-label={`${source.paused ? "Resume" : "Pause"} ${source.label} downloads`}
+                  >
+                    <span aria-hidden="true">{source.paused ? "▶" : "❚❚"}</span>
+                    {source.label}
+                    {source.paused && <span className="small">· Paused</span>}
+                  </button>
+                )))}
+            </DownloadSplit>
             <button className="btn" onClick={() => act.mutate(api.retryFailed)} disabled={!s?.failed}>
               Retry failed
             </button>
             <button className="btn ghost" onClick={() => act.mutate(() => api.clearDownloads("finished"))} disabled={!s?.done}>
-              Clear finished
+              <span className="ok" aria-hidden="true">✓</span> Clear finished
             </button>
             <button className="btn ghost" onClick={() => act.mutate(() => api.clearDownloads("failed"))} disabled={!s?.failed}>
-              Clear failed
+              <span className="err" aria-hidden="true">✕</span> Clear failed
             </button>
-            <button
-              className="btn ghost danger"
-              disabled={!allCount}
-              onClick={async () =>
-                await ask(
-                  "Clear the whole download list?\n\nDownloads in progress or waiting are cancelled and their partial files deleted. " +
-                    "Files that already finished stay on disk.\n\nPosts from followed creators that were cancelled this way won't be queued again by the automatic check; use “Download all” on the creator to get them back.",
-                ) && act.mutate(() => api.clearDownloads("all"))
-              }
+            <DownloadSplit
+              label="Clear downloads by site"
+              onOpenChange={(open) => menuChanged("clear", open)}
+              closeOnSelect
+              action={<button className="btn ghost danger" disabled={!allCount || act.isPending} onClick={() => void clearAll()}>
+                Clear all…
+              </button>}
             >
-              Clear all…
-            </button>
+              <p className="small muted">Clear a site's download list, including finished and failed entries. Finished files stay on disk.</p>
+              {siteLoading ?? (!clearableSources.length ? <p className="muted">No sites with downloads.</p> :
+                clearableSources.map((source) => (
+                  <button
+                    key={source.key}
+                    className="btn row gap dl-clear-source"
+                    disabled={act.isPending}
+                    onClick={() => void clearAll(source)}
+                    aria-label={`Clear all ${source.label} downloads`}
+                  >
+                    <span>{source.label}</span><span className="small muted">{source.total.toLocaleString()}</span>
+                  </button>
+                )))}
+            </DownloadSplit>
             {s && (
               <span className="muted small">
                 {s.active} active · {s.queued} queued · {s.failed} failed · {s.done} done ({formatBytes(s.bytesDone)})

@@ -1412,10 +1412,10 @@ export function PostPage() {
 
           {(p.preview || p.files.some((f) => f.previewOnly)) && (
             <div className="preview-only-bar small">
-              <b>{p.preview ? "Previews only." : "Includes preview attachments."}</b>{" "}
+              <b>{grouped.wanted.some((g) => g.sources.some((f) => !f.previewOnly)) ? "Includes preview attachments." : "Previews only."}</b>{" "}
               {p.preview?.sameAs
                 ? `These match the previews on ${SITE_LABELS[p.preview.sameAs]}.`
-                : "The source marks these attachments as previews."}{" "}
+                : "These attachments are marked as previews or match known preview files."}{" "}
               Full attachments and supported linked files are tried first. Previews do not count as originals.
             </div>
           )}

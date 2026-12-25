@@ -19,6 +19,12 @@ export function Toasts({ resumeNetwork }: ToastActions) {
     setToasts((ts) => [...ts.filter((t) => t.key !== ev.key), { ...ev, at: Date.now() }].slice(-6));
     if (ev.done) {
       if (ev.kind === "index") qc.invalidateQueries({ queryKey: ["creators"] });
+      if (ev.kind === "force-refresh") {
+        // The user may have navigated elsewhere before the background walk ended.
+        for (const k of ["creatorPosts", "mergedCreatorPosts", "post", "mergedPost", "postStates", "creatorStats", "creatorPostFiles", "creatorLibraryPosts", "versionSuggestion"]) {
+          void qc.invalidateQueries({ queryKey: [k] });
+        }
+      }
       qc.invalidateQueries({ queryKey: ["indexStatus"] });
       setTimeout(() => setToasts((ts) => ts.filter((t) => !(t.key === ev.key && t.done))), 6000);
     }
