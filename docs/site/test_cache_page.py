@@ -32,14 +32,34 @@ class CachePageTests(unittest.TestCase):
         self.assertEqual(snapshot[1][1:3], (1, 0))
         self.assertNotIn("Not published", render(snapshot))
 
-    def test_mixed_does_not_infer_global_hash_totals(self):
+    def test_mixed_sums_missing_posts_but_not_distinct_hashes(self):
         source = fixture()
         source["packs"][1]["hashCounts"] = {"uniqueFiles": 1, "postsWithoutMd5": 0}
         snapshot = manifest_stats(source)
-        self.assertEqual(snapshot[1][1:3], (None, None))
+        self.assertEqual(snapshot[1][1:3], (None, 0))
         self.assertEqual(snapshot[2][0][1][1:3], (1, 0))
         row = render(snapshot).split('<tbody class="cache-total">')[1].split("</tbody>")[0]
-        self.assertEqual(row.count("Not published"), 2)
+        self.assertEqual(row.count("Not published"), 1)
+
+    def test_complete_site_media_counts_are_additive_but_incomplete_stay_unknown(self):
+        source = fixture()
+        total, first = source["packs"]
+        first["hashCounts"] = {"uniqueFiles": 1, "postsWithoutMd5": 1}
+        second = deepcopy(first)
+        second["booru"], second["label"] = "second", "Second"
+        second["files"][0]["file"] = "other.7z"
+        source["packs"].append(second)
+        total["files"] = first["files"] + second["files"]
+        total["posts"] = 4
+        del total["mediaCounts"]
+        stats = manifest_stats(source)[1]
+        self.assertEqual(stats[1:3], (None, 2))
+        self.assertEqual(stats[5:], (2, 0, 0, 2))
+        del second["mediaCounts"]
+        del second["hashCounts"]
+        stats = manifest_stats(source)[1]
+        self.assertEqual(stats[1:3], (None, None))
+        self.assertEqual(stats[5:], (None, None, None, None))
 
     def test_everything_is_first_and_uses_published_global_distinct(self):
         source = fixture()

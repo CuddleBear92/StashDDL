@@ -60,7 +60,15 @@ def manifest_stats(manifest):
             raise ValueError("duplicate or invalid site")
     if total is None or all_files != archives:
         raise ValueError("aggregate must reference exactly the same archives as the site packs")
-    return published, total, sorted(sites.values(), key=lambda site: site[0].casefold())
+    # Sites partition the post rows. Missing-MD5 and media post counts are
+    # additive when every site's field is known. Distinct MD5 files are not:
+    # they may overlap across sites and require the exact published recount.
+    total = list(total)
+    rows = [row for _, row in sites.values()]
+    for column in (2, 5, 6, 7, 8):
+        if total[column] is None and rows and all(row[column] is not None for row in rows):
+            total[column] = sum(row[column] for row in rows)
+    return published, tuple(total), sorted(sites.values(), key=lambda site: site[0].casefold())
 
 
 def read_snapshot(path=None):
