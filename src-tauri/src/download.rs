@@ -3063,7 +3063,7 @@ mod tests {
             let sql = format!("EXPLAIN QUERY PLAN UPDATE booru_posts SET {column}=NULL WHERE {column} GLOB ?1 AND {column}=?2 COLLATE NOCASE");
             let details = c.prepare(&sql).unwrap().query_map(params![format!("{prefix}*"), hash], |r| r.get::<_,String>(3)).unwrap()
                 .collect::<rusqlite::Result<Vec<_>>>().unwrap();
-            assert!(details.iter().any(|d| d.contains("SEARCH booru_posts USING INDEX")), "{details:?}");
+            assert!(details.iter().any(|d| d.contains("SEARCH booru_posts USING ") && d.contains(&format!("INDEX booru_posts_{column}"))), "{details:?}");
         }
         drop(c);
         assert_eq!(clear_sankaku_banners(&core).unwrap(), 0);
