@@ -2865,8 +2865,25 @@ pub async fn export_linked_accounts(core: S<'_>, path: String) -> Result<(usize,
 /// Add linked accounts from an export; returns (new links, creators read).
 #[tauri::command]
 pub async fn import_linked_accounts(core: S<'_>, path: String) -> Result<(usize, usize)> {
-    let bytes = std::fs::read(&path)?;
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)?.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
     core.import_linked_accounts(&bytes)
+}
+
+/// Export a privacy-minimized canonical JSON contribution for manual review.
+#[tauri::command]
+pub async fn export_shared_creator_links(core: S<'_>, path: String) -> Result<(usize, usize)> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.export_shared_links(std::path::Path::new(&path)))
+        .await.map_err(|e| crate::error::Error::other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn sync_shared_creator_links(core: S<'_>) -> Result<crate::accounts::SharedLinkSync> {
+    let result = core.inner().sync_shared_links().await?;
+    core.db.set_setting("shared_links_checked", &crate::db::now().to_string())?;
+    Ok(result)
 }
 
 /// A platform's small icon (Kemono's), for rows of services.

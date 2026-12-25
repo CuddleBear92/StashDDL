@@ -10,7 +10,7 @@
 //! creator's linked accounts not followed yet, and creators with the same
 //! name on another platform or under another ID ("possibly the same").
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use r2d2_sqlite::rusqlite::{params, OptionalExtension};
@@ -22,6 +22,69 @@ use crate::sites::{Family, SiteId};
 
 /// Marks an export of linked accounts.
 const LINKS_FORMAT: &str = "stashddl-linked-accounts";
+const SHARED_FORMAT: &str = "argonaut-creator-links";
+const SHARED_URL: &str = "https://raw.githubusercontent.com/The-Nautilus-Society/Argonaut-Cache/main/creator-links/linked_accounts.json";
+const MAX_LINK_BYTES: usize = 32 * 1024 * 1024;
+const MAX_LINK_EDGES: usize = 250_000;
+type AccountKey = (String, String);
+type Edge = (AccountKey, AccountKey);
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharedLinks {
+    format: String,
+    version: u32,
+    links: Vec<[String; 4]>,
+    blacklist: Vec<[String; 4]>,
+}
+
+fn edge(a: AccountKey, b: AccountKey) -> Edge {
+    if a < b { (a, b) } else { (b, a) }
+}
+
+fn valid_key(service: &str, id: &str) -> bool {
+    !service.is_empty() && service.len() <= 32
+        && service.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        && !id.is_empty() && id.len() <= 256
+        && id.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '@' | '+' | '~'))
+}
+
+fn validate_rows(rows: Vec<[String; 4]>) -> Result<BTreeSet<Edge>> {
+    rows.into_iter().map(|[a,b,c,d]| {
+        if !valid_key(&a, &b) || !valid_key(&c, &d) || (&a, &b) == (&c, &d) {
+            return Err(Error::other("Invalid creator link ID in the shared map"));
+        }
+        Ok(edge((a,b), (c,d)))
+    }).collect()
+}
+
+fn edge_row(((a,b),(c,d)): Edge) -> [String; 4] { [a,b,c,d] }
+
+fn blocked(conn: &r2d2_sqlite::rusqlite::Connection, a: &AccountKey, b: &AccountKey) -> Result<bool> {
+    Ok(conn.prepare_cached(
+        "SELECT 1 FROM removed_links WHERE (service = ?1 AND creator_id = ?2 AND other_service = ?3 AND other_id = ?4)
+          OR (service = ?3 AND creator_id = ?4 AND other_service = ?1 AND other_id = ?2)"
+    )?.exists(params![a.0, a.1, b.0, b.1])?)
+}
+
+fn block_edge(conn: &r2d2_sqlite::rusqlite::Connection, a: &AccountKey, b: &AccountKey) -> Result<()> {
+    for (a,b) in [(a,b),(b,a)] {
+        conn.execute("INSERT OR IGNORE INTO removed_links VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![a.0,a.1,b.0,b.1,crate::db::now()])?;
+        conn.execute("DELETE FROM linked_accounts WHERE service=?1 AND creator_id=?2 AND other_service=?3 AND other_id=?4",
+            params![a.0,a.1,b.0,b.1])?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedLinkSync {
+    pub added: usize,
+    pub blacklisted: usize,
+    pub unchanged: bool,
+}
+
 
 /// How long a site's list of a creator's linked accounts is trusted.
 const RECHECK: i64 = 30 * 24 * 3600;
@@ -176,9 +239,9 @@ impl Core {
                    other_name = COALESCE(NULLIF(excluded.other_name, ''), other_name)",
             )?;
             let mut removed = tx.prepare_cached(
-                "SELECT 1 FROM removed_links WHERE service = ?1 AND creator_id = ?2 AND other_service = ?3 AND other_id = ?4",
+                "SELECT 1 FROM removed_links WHERE (service = ?1 AND creator_id = ?2 AND other_service = ?3 AND other_id = ?4) OR (service = ?3 AND creator_id = ?4 AND other_service = ?1 AND other_id = ?2)",
             )?;
-            let mut touched: Vec<(String, String)> = vec![(service.to_string(), creator_id.to_string())];
+            let mut touched: Vec<(String, String)> = group.iter().map(|(s,i,_)| (s.clone(),i.clone())).collect();
             if fresh {
                 // Links this site gave for the creator that it no longer lists.
                 let gone: Vec<(String, String)> = {
@@ -217,10 +280,10 @@ impl Core {
             )?;
             if !list.is_empty() || touched.len() > 1 {
                 rebuild_groups(&tx, &touched)?;
-                links_changed();
             }
         }
         tx.commit()?;
+        links_changed();
         Ok(())
     }
 
@@ -228,12 +291,9 @@ impl Core {
     /// and the group's other accounts goes, and stays gone when a site lists
     /// it again.
     pub fn remove_linked_account(&self, service: &str, creator_id: &str, other_service: &str, other_id: &str) -> Result<()> {
-        let mut members = self.account_group(service, creator_id)?;
-        if members.is_empty() {
-            members.push((service.to_string(), creator_id.to_string()));
-        }
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.write_transaction()?;
+        let mut members = self_group(&tx, service, creator_id)?;
         {
             let now = crate::db::now();
             let mut del = tx.prepare_cached(
@@ -257,7 +317,7 @@ impl Core {
         Ok(())
     }
 
-    /// Link another account to this creator by hand (and undo a removal of it).
+    /// Link another account by hand, unless either group's blacklist forbids it.
     pub fn add_linked_account(
         &self,
         service: &str,
@@ -271,8 +331,17 @@ impl Core {
         }
         let own_name: String = self.where_is(service, creator_id)?.2.unwrap_or_default();
         let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.write_transaction()?;
         {
+            let mut a = self_group(&tx, service, creator_id)?;
+            let b = self_group(&tx, other_service, other_id)?;
+            for m in &a {
+                for n in &b {
+                    if blocked(&tx, m, n)? {
+                        return Err(Error::other("These accounts are blacklisted and cannot be linked."));
+                    }
+                }
+            }
             let mut ins = tx.prepare_cached(
                 "INSERT INTO linked_accounts (service, creator_id, other_service, other_id, other_name, source)
                  VALUES (?1, ?2, ?3, ?4, NULLIF(?5, ''), 'manual')
@@ -280,18 +349,6 @@ impl Core {
             )?;
             ins.execute(params![service, creator_id, other_service, other_id, other_name])?;
             ins.execute(params![other_service, other_id, service, creator_id, own_name])?;
-            // Removals between the two groups are undone.
-            let mut a = self_group(&tx, service, creator_id)?;
-            let b = self_group(&tx, other_service, other_id)?;
-            for (s1, i1) in &a {
-                for (s2, i2) in &b {
-                    tx.execute(
-                        "DELETE FROM removed_links WHERE (service = ?1 AND creator_id = ?2 AND other_service = ?3 AND other_id = ?4)
-                           OR (service = ?3 AND creator_id = ?4 AND other_service = ?1 AND other_id = ?2)",
-                        params![s1, i1, s2, i2],
-                    )?;
-                }
-            }
             a.extend(b);
             rebuild_groups(&tx, &a)?;
         }
@@ -300,7 +357,7 @@ impl Core {
         Ok(())
     }
 
-    /// Accounts removed from this creator's group, to put back.
+    /// Accounts blacklisted against this creator's group.
     pub fn removed_linked_accounts(&self, service: &str, creator_id: &str) -> Result<Vec<LinkedAccount>> {
         let mut members = self.account_group(service, creator_id)?;
         if members.is_empty() {
@@ -310,7 +367,8 @@ impl Core {
         {
             let conn = self.db.conn()?;
             let mut st = conn.prepare_cached(
-                "SELECT other_service, other_id FROM removed_links WHERE service = ?1 AND creator_id = ?2",
+                "SELECT other_service, other_id FROM removed_links WHERE service = ?1 AND creator_id = ?2
+                 UNION SELECT service, creator_id FROM removed_links WHERE other_service = ?1 AND other_id = ?2",
             )?;
             for (s, i) in &members {
                 for r in st.query_map(params![s, i], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
@@ -420,32 +478,18 @@ impl Core {
 
     /// Group every linked account (once, when the groups were never made).
     pub fn ensure_account_groups(&self) -> Result<()> {
+        let repaired = self.db.get_setting("blacklist_group_version")?.as_deref() == Some("1");
         let mut conn = self.db.conn()?;
         let missing: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM linked_accounts)
-                    AND NOT EXISTS(SELECT 1 FROM account_groups)",
-            [],
-            |r| r.get(0),
-        )?;
-        if !missing {
-            return Ok(());
-        }
+            "SELECT EXISTS(SELECT 1 FROM linked_accounts) AND NOT EXISTS(SELECT 1 FROM account_groups)",
+            [], |r| r.get(0))?;
+        if repaired && !missing { return Ok(()); }
         let tx = conn.write_transaction()?;
-        let starts: Vec<(String, String)> = {
-            let mut st = tx.prepare("SELECT DISTINCT service, creator_id FROM linked_accounts")?;
-            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
-            rows
-        };
-        let mut done = HashSet::new();
-        for (svc, id) in starts {
-            if done.contains(&(svc.clone(), id.clone())) {
-                continue;
-            }
-            for m in regroup(&tx, &svc, &id)? {
-                done.insert(m);
-            }
-        }
+        rebuild_all_groups(&tx)?;
         tx.commit()?;
+        drop(conn);
+        self.db.set_setting("blacklist_group_version", "1")?;
+        links_changed();
         Ok(())
     }
 
@@ -487,8 +531,10 @@ impl Core {
         let rows: Vec<(String, String, Option<String>, String)> = {
             let conn = self.db.conn()?;
             let mut st = conn.prepare_cached(
-                "SELECT other_service, other_id, other_name, source FROM linked_accounts
-                 WHERE service = ?1 AND creator_id = ?2 ORDER BY other_service, other_id",
+                "SELECT l.other_service, l.other_id, l.other_name, l.source FROM linked_accounts l
+                 JOIN account_groups g ON g.service = l.service AND g.creator_id = l.creator_id
+                 JOIN account_groups h ON h.service = l.other_service AND h.creator_id = l.other_id AND h.grp = g.grp
+                 WHERE l.service = ?1 AND l.creator_id = ?2 ORDER BY l.other_service, l.other_id",
             )?;
             let mut rows: Vec<(String, String, Option<String>, String)> = st
                 .query_map(params![service, creator_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -768,23 +814,35 @@ impl Core {
         Ok((links.len(), checked.len()))
     }
 
-    /// Add linked accounts from an export (a zip, or its JSON): nothing is
-    /// removed, and a creator read here more recently keeps its date.
+    /// Add linked accounts from a local backup (zip or JSON), preserving
+    /// newer check dates; blacklist entries override all positive links.
     /// Returns (new links, creators read).
     pub fn import_linked_accounts(&self, bytes: &[u8]) -> Result<(usize, usize)> {
+        if bytes.len() > MAX_LINK_BYTES {
+            return Err(Error::other("Linked accounts export exceeds the allowed size"));
+        }
         let json: Vec<u8> = if bytes.starts_with(b"PK") {
             let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| Error::Other(e.to_string()))?;
             let mut f = zip.by_name("linked_accounts.json").map_err(|_| {
                 Error::Other("not a linked accounts export (no linked_accounts.json in it)".into())
             })?;
             let mut out = Vec::new();
-            std::io::Read::read_to_end(&mut f, &mut out)?;
+            std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, (MAX_LINK_BYTES+1) as u64), &mut out)?;
+            if out.len() > MAX_LINK_BYTES {
+                return Err(Error::other("Linked accounts export exceeds the allowed size"));
+            }
             out
         } else {
             bytes.to_vec()
         };
         let doc: serde_json::Value = serde_json::from_slice(&json)?;
-        if doc.get("format").and_then(|f| f.as_str()) != Some(LINKS_FORMAT) {
+        if doc.get("format").and_then(|f| f.as_str()) == Some(SHARED_FORMAT) {
+            let result = self.import_shared_links(&json)?;
+            return Ok((result.added, 0));
+        }
+        if doc.get("format").and_then(|f| f.as_str()) != Some(LINKS_FORMAT)
+            || doc.get("version").and_then(|v| v.as_u64()) != Some(1)
+        {
             return Err(Error::Other("not a linked accounts export".into()));
         }
         let text = |v: &serde_json::Value, i: usize| v.get(i).and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -802,30 +860,17 @@ impl Core {
             let mut exists = tx.prepare(
                 "SELECT 1 FROM linked_accounts WHERE service = ?1 AND creator_id = ?2 AND other_service = ?3 AND other_id = ?4",
             )?;
-            // Removals first: links someone took out stay out (the removed
-            // link is dropped here too, unless it was linked by hand here).
-            let mut tomb = tx.prepare(
-                "INSERT OR IGNORE INTO removed_links (service, creator_id, other_service, other_id, removed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?;
-            let mut drop = tx.prepare(
-                "DELETE FROM linked_accounts WHERE service = ?1 AND creator_id = ?2 AND other_service = ?3 AND other_id = ?4
-                   AND source <> 'manual'",
-            )?;
-            let mut manual = tx.prepare(
-                "SELECT 1 FROM linked_accounts WHERE service = ?1 AND creator_id = ?2 AND other_service = ?3 AND other_id = ?4
-                   AND source = 'manual'",
-            )?;
+            // Blacklists override positive links even if manually added here.
             for r in doc.get("removed").and_then(|x| x.as_array()).into_iter().flatten() {
-                let (a, b, c, d) = (text(r, 0), text(r, 1), text(r, 2), text(r, 3));
-                if a.is_empty() || b.is_empty() || c.is_empty() || d.is_empty() || manual.exists(params![a, b, c, d])? {
+                let a = (text(r, 0), text(r, 1));
+                let b = (text(r, 2), text(r, 3));
+                if a == b || a.0.is_empty() || a.1.is_empty() || b.0.is_empty() || b.1.is_empty() {
                     continue;
                 }
-                tomb.execute(params![a, b, c, d, crate::db::now()])?;
-                drop.execute(params![a, b, c, d])?;
+                block_edge(&tx, &a, &b)?;
             }
             let mut removed = tx.prepare(
-                "SELECT 1 FROM removed_links WHERE service = ?1 AND creator_id = ?2 AND other_service = ?3 AND other_id = ?4",
+                "SELECT 1 FROM removed_links WHERE (service = ?1 AND creator_id = ?2 AND other_service = ?3 AND other_id = ?4) OR (service = ?3 AND creator_id = ?4 AND other_service = ?1 AND other_id = ?2)",
             )?;
             for l in doc.get("links").and_then(|x| x.as_array()).into_iter().flatten() {
                 let (a, b, c, d) = (text(l, 0), text(l, 1), text(l, 2), text(l, 3));
@@ -852,14 +897,117 @@ impl Core {
                 ck.execute(params![text(c, 0), text(c, 1), text(c, 2), at])?;
                 read += 1;
             }
-            // Groups made again from all the links.
-            tx.execute("DELETE FROM account_groups", [])?;
+            rebuild_all_groups(&tx)?;
         }
         tx.commit()?;
-        drop(conn);
-        self.ensure_account_groups()?;
         links_changed();
         Ok((added, read))
+    }
+
+    /// Export only platform identities, never names, follows, check history or tokens.
+    pub fn export_shared_links(&self, path: &std::path::Path) -> Result<(usize, usize)> {
+        let conn = self.db.conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let read = |table| -> Result<BTreeSet<Edge>> {
+            let sql = format!("SELECT service, creator_id, other_service, other_id FROM {table}");
+            let mut st = tx.prepare(&sql)?;
+            let rows = st.query_map([], |r| Ok(((r.get::<_, String>(0)?, r.get::<_, String>(1)?),
+                                               (r.get::<_, String>(2)?, r.get::<_, String>(3)?))))?;
+            let mut out = BTreeSet::new();
+            for row in rows {
+                let (a,b) = row?;
+                if a != b && valid_key(&a.0, &a.1) && valid_key(&b.0, &b.1) {
+                    out.insert(edge(a,b));
+                }
+            }
+            Ok(out)
+        };
+        let black = read("removed_links")?;
+        let links: Vec<_> = read("linked_accounts")?.difference(&black).cloned().map(edge_row).collect();
+        let blacklist: Vec<_> = black.into_iter().map(edge_row).collect();
+        let doc = SharedLinks { format: SHARED_FORMAT.into(), version: 1, links, blacklist };
+        tx.commit()?;
+        drop(conn);
+        if doc.links.len() + doc.blacklist.len() > MAX_LINK_EDGES {
+            return Err(Error::other("Shared linked accounts map has too many entries"));
+        }
+        let bytes = serde_json::to_vec(&doc)?;
+        if bytes.len() > MAX_LINK_BYTES { return Err(Error::other("Shared linked accounts map exceeds the allowed size")); }
+        // Never truncate an existing export if the write fails.
+        use std::io::Write;
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.write_all(&bytes)?;
+        temp.as_file().sync_all()?;
+        temp.persist(path).map_err(|e| e.error)?;
+        Ok((doc.links.len(), doc.blacklist.len()))
+    }
+
+    pub fn import_shared_links(&self, bytes: &[u8]) -> Result<SharedLinkSync> {
+        if bytes.len() > MAX_LINK_BYTES { return Err(Error::other("Shared linked accounts map exceeds the allowed size")); }
+        let doc: SharedLinks = serde_json::from_slice(bytes)?;
+        if doc.format != SHARED_FORMAT || doc.version != 1 || doc.links.len()+doc.blacklist.len() > MAX_LINK_EDGES {
+            return Err(Error::other("Unsupported or oversized shared linked accounts map"));
+        }
+        let blacklist = validate_rows(doc.blacklist)?;
+        let links = validate_rows(doc.links)?;
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
+        for (a,b) in &blacklist { block_edge(&tx,a,b)?; }
+        let mut added = 0;
+        {
+            let mut insert = tx.prepare_cached("INSERT OR IGNORE INTO linked_accounts
+                (service,creator_id,other_service,other_id,source) VALUES (?1,?2,?3,?4,'shared')")?;
+            for (a,b) in links.difference(&blacklist) {
+                if !blocked(&tx,a,b)? {
+                    let n = insert.execute(params![a.0,a.1,b.0,b.1])?;
+                    let m = insert.execute(params![b.0,b.1,a.0,a.1])?;
+                    if n+m > 0 { added += 1; }
+                }
+            }
+        }
+        rebuild_all_groups(&tx)?;
+        tx.commit()?;
+        links_changed();
+        let _ = self.app.emit("creator-links-changed", ());
+        Ok(SharedLinkSync { added, blacklisted: blacklist.len(), unchanged: false })
+    }
+
+    /// Download the reviewed public snapshot anonymously, bounded; don't
+    /// rewrite the database when its contents are unchanged.
+    pub async fn sync_shared_links(self: &Arc<Self>) -> Result<SharedLinkSync> {
+        use sha2::Digest;
+        static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering;
+        if RUNNING.swap(true, Ordering::AcqRel) {
+            return Err(Error::other("Creator link cache sync is already running"));
+        }
+        struct Done;
+        impl Drop for Done { fn drop(&mut self) { RUNNING.store(false, Ordering::Release); } }
+        let _done = Done;
+        let mut req = self.http.client().get(SHARED_URL);
+        if let Some(etag) = self.db.get_setting("shared_links_etag")?.filter(|t| !t.is_empty()) {
+            req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        let response = self.http.send(req).await?;
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(SharedLinkSync { unchanged: true, ..Default::default() });
+        }
+        let response = response.error_for_status()?;
+        let etag = response.headers().get(reqwest::header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let bytes = response.bounded_bytes(MAX_LINK_BYTES).await?;
+        let hash = hex::encode(sha2::Sha256::digest(&bytes));
+        if self.db.get_setting("shared_links_hash")?.as_deref() == Some(hash.as_str()) {
+            self.db.set_setting("shared_links_etag", etag.as_deref().unwrap_or(""))?;
+            return Ok(SharedLinkSync { unchanged: true, ..Default::default() });
+        }
+        let core = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let result = core.import_shared_links(&bytes)?;
+            core.db.set_setting("shared_links_hash", &hash)?;
+            core.db.set_setting("shared_links_etag", etag.as_deref().unwrap_or(""))?;
+            Ok(result)
+        }).await.map_err(|e| Error::other(e.to_string()))?
     }
 
     /// Import the mapping that ships with the app, once per version of it.
@@ -1002,7 +1150,11 @@ impl Core {
                 continue;
             }
             let key = format!("name:{fsvc}:{fid}>{svc}:{id}");
-            if dismissed.contains(&key) {
+            let is_blocked = {
+                let conn = self.db.conn()?;
+                blocked(&conn, &(fsvc.clone(), fid.clone()), &(svc.clone(), id.clone()))?
+            };
+            if is_blocked || dismissed.contains(&key) {
                 continue;
             }
             let (osite, known, _) = self.where_is(&svc, &id)?;
@@ -1072,41 +1224,72 @@ fn rebuild_groups(conn: &r2d2_sqlite::rusqlite::Connection, accounts: &[(String,
     Ok(())
 }
 
-/// Join the accounts linked (directly or not) to this one into one group:
-/// its id is the group's first "service:id". Returns the group's accounts.
-fn regroup(conn: &r2d2_sqlite::rusqlite::Connection, service: &str, creator_id: &str) -> Result<Vec<(String, String)>> {
-    let mut seen: HashSet<(String, String)> = HashSet::new();
+/// Rebuild all components in one transaction; no observer sees a half-rebuilt map.
+fn rebuild_all_groups(conn: &r2d2_sqlite::rusqlite::Connection) -> Result<()> {
+    conn.execute("DELETE FROM linked_accounts AS l WHERE EXISTS (
+        SELECT 1 FROM removed_links b WHERE
+        (b.service=l.service AND b.creator_id=l.creator_id AND b.other_service=l.other_service AND b.other_id=l.other_id)
+        OR (b.service=l.other_service AND b.creator_id=l.other_id AND b.other_service=l.service AND b.other_id=l.creator_id))", [])?;
+    conn.execute("DELETE FROM account_groups", [])?;
+    let mut st = conn.prepare("SELECT service, creator_id FROM linked_accounts UNION SELECT other_service, other_id FROM linked_accounts ORDER BY 1,2")?;
+    let starts: Vec<AccountKey> = st.query_map([], |r| Ok((r.get(0)?,r.get(1)?)))?.collect::<std::result::Result<_,_>>()?;
+    let mut done = HashSet::new();
+    for (s,i) in starts {
+        if done.contains(&(s.clone(),i.clone())) { continue; }
+        done.extend(regroup(conn,&s,&i)?);
+    }
+    Ok(())
+}
+
+/// Build a deterministic partition of one positive component. A forbidden
+/// pair can never be joined even through a third account. Keep unrelated
+/// positive evidence for review rather than deleting it permanently.
+fn regroup(conn: &r2d2_sqlite::rusqlite::Connection, service: &str, creator_id: &str) -> Result<Vec<AccountKey>> {
+    let mut seen = HashSet::new();
     let mut todo = vec![(service.to_string(), creator_id.to_string())];
-    {
-        let mut st = conn.prepare_cached(
-            "SELECT other_service, other_id FROM linked_accounts WHERE service = ?1 AND creator_id = ?2",
-        )?;
-        while let Some(at) = todo.pop() {
-            if !seen.insert(at.clone()) || seen.len() > 200 {
-                continue;
-            }
-            let next: Vec<(String, String)> = st
-                .query_map(params![at.0, at.1], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<std::result::Result<_, _>>()?;
-            todo.extend(next.into_iter().filter(|n| !seen.contains(n)));
+    let mut edges = BTreeSet::new();
+    let mut forbidden = HashSet::new();
+    let mut neighbors = conn.prepare_cached(
+        "SELECT other_service, other_id, source FROM linked_accounts WHERE service=?1 AND creator_id=?2
+         UNION SELECT service, creator_id, source FROM linked_accounts WHERE other_service=?1 AND other_id=?2"
+    )?;
+    let mut blacklist = conn.prepare_cached(
+        "SELECT other_service, other_id FROM removed_links WHERE service=?1 AND creator_id=?2
+         UNION SELECT service, creator_id FROM removed_links WHERE other_service=?1 AND other_id=?2"
+    )?;
+    while let Some(at) = todo.pop() {
+        if !seen.insert(at.clone()) { continue; }
+        for row in neighbors.query_map(params![at.0,at.1], |r| Ok(((r.get::<_,String>(0)?,r.get::<_,String>(1)?),r.get::<_,String>(2)?)))? {
+            let (next,source) = row?;
+            // Prefer manual evidence among acceptable links, but blacklist wins.
+            edges.insert((source != "manual", edge(at.clone(),next.clone())));
+            if !seen.contains(&next) { todo.push(next); }
+        }
+        for row in blacklist.query_map(params![at.0,at.1], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))? {
+            forbidden.insert(edge(at.clone(),row?));
         }
     }
-    let mut members: Vec<(String, String)> = seen.into_iter().collect();
+    let mut members: Vec<_> = seen.into_iter().collect();
     members.sort();
-    if members.len() < 2 {
-        conn.execute(
-            "DELETE FROM account_groups WHERE service = ?1 AND creator_id = ?2",
-            params![service, creator_id],
-        )?;
-        return Ok(members);
+    let mut index: HashMap<AccountKey,usize> = members.iter().cloned().enumerate().map(|(i,m)|(m,i)).collect();
+    let mut groups: Vec<Vec<AccountKey>> = members.iter().cloned().map(|m| vec![m]).collect();
+    for (_, (a,b)) in edges {
+        let (mut x,mut y) = (index[&a],index[&b]);
+        if x==y || groups[x].len()+groups[y].len()>200 { continue; }
+        if !forbidden.is_empty() && groups[x].iter().any(|a| groups[y].iter().any(|b| forbidden.contains(&edge(a.clone(),b.clone())))) { continue; }
+        if groups[x].len() < groups[y].len() { std::mem::swap(&mut x,&mut y); }
+        for m in std::mem::take(&mut groups[y]) {
+            index.insert(m.clone(),x);
+            groups[x].push(m);
+        }
     }
-    let grp = members.first().map(|(s, i)| format!("{s}:{i}")).unwrap_or_default();
-    let mut st = conn.prepare_cached(
-        "INSERT INTO account_groups (service, creator_id, grp) VALUES (?1, ?2, ?3)
-         ON CONFLICT(service, creator_id) DO UPDATE SET grp = excluded.grp",
-    )?;
-    for (s, i) in &members {
-        st.execute(params![s, i, grp])?;
+    let mut del = conn.prepare_cached("DELETE FROM account_groups WHERE service=?1 AND creator_id=?2")?;
+    let mut ins = conn.prepare_cached("INSERT INTO account_groups (service,creator_id,grp) VALUES (?1,?2,?3)")?;
+    for m in &members { del.execute(params![m.0,m.1])?; }
+    for group in groups.iter_mut().filter(|g|g.len()>1) {
+        group.sort();
+        let grp = format!("{}:{}",group[0].0,group[0].1);
+        for m in group { ins.execute(params![m.0,m.1,grp])?; }
     }
     Ok(members)
 }
@@ -1165,7 +1348,7 @@ mod tests {
     }
 
     #[test]
-    fn removed_links_stay_out_and_can_be_added_back() {
+    fn removed_links_stay_out_even_when_added_manually() {
         let (a, tmp) = core("rm");
         let list = |v: &[(&str, &str)]| -> Vec<(String, String, String)> {
             v.iter().map(|(s, i)| (s.to_string(), i.to_string(), String::new())).collect()
@@ -1188,20 +1371,65 @@ mod tests {
         b.store_linked_accounts(SiteId::Kemono, "patreon", "2", &list(&[("gumroad", "3")]), true).unwrap();
         b.import_linked_accounts(&std::fs::read(&zip).unwrap()).unwrap();
         assert!(b.account_group("gumroad", "3").unwrap().is_empty());
-        // Added back by hand.
-        a.add_linked_account("patreon", "2", "gumroad", "3", "G").unwrap();
-        assert_eq!(a.account_group("fanbox", "1").unwrap().len(), 3);
-        assert!(a.removed_linked_accounts("fanbox", "1").unwrap().is_empty());
-        assert_eq!(a.linked_accounts("fanbox", "1").unwrap().len(), 2);
-        // A site that no longer lists a link drops it.
-        a.store_linked_accounts(SiteId::Kemono, "fanbox", "1", &list(&[("patreon", "2")]), true).unwrap();
-        assert!(a.linked_accounts("fanbox", "1").unwrap().iter().any(|l| l.id == "3" && l.source.is_empty()));
+        // Manual links cannot override the blacklist.
+        assert!(a.add_linked_account("patreon", "2", "gumroad", "3", "G").is_err());
+        assert!(a.account_group("gumroad", "3").unwrap().is_empty());
+        assert_eq!(a.removed_linked_accounts("fanbox", "1").unwrap().len(), 1);
         // Finding accounts by link or key.
         let f = a.find_accounts("https://kemono.cr/patreon/user/77?o=50").unwrap();
         assert_eq!((f[0].service.as_str(), f[0].id.as_str()), ("patreon", "77"));
         assert_eq!(a.find_accounts("Fanbox:42").unwrap()[0].service, "fanbox");
         let _ = std::fs::remove_dir_all(&tmp);
         let _ = std::fs::remove_dir_all(&tmp_b);
+    }
+
+    #[test]
+    fn shared_blacklist_wins_over_manual_and_transitive_links() {
+        let (core, tmp) = core("shared");
+        core.add_linked_account("patreon","1","fanbox","2","private name").unwrap();
+        core.add_linked_account("fanbox","2","gumroad","3","another name").unwrap();
+        assert_eq!(core.account_group("patreon","1").unwrap().len(),3);
+        let map = serde_json::json!({
+            "format":SHARED_FORMAT,"version":1,
+            "links":[["fanbox","2","patreon","1"],["patreon","1","gumroad","3"],["gumroad","3","fanbox","2"]],
+            "blacklist":[["gumroad","3","patreon","1"],["patreon","1","fanbox","2"]]
+        });
+        let bytes = serde_json::to_vec(&map).unwrap();
+        let sync = core.import_shared_links(&bytes).unwrap();
+        assert_eq!(sync.blacklisted,2);
+        assert!(core.linked_accounts("patreon","1").unwrap().is_empty());
+        assert!(core.add_linked_account("patreon","1","fanbox","2","").is_err());
+        assert!(core.add_linked_account("patreon","1","gumroad","3","").is_err());
+        assert_eq!(core.linked_accounts("fanbox","2").unwrap().len(),1);
+        assert_eq!(core.import_shared_links(&bytes).unwrap().added,0);
+        let output = tmp.join("shared.json");
+        let counts = core.export_shared_links(&output).unwrap();
+        assert_eq!(counts,(1,2));
+        let out: SharedLinks = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+        assert_eq!(out.links, vec![["fanbox","2","gumroad","3"].map(str::to_string)]);
+        assert!(!String::from_utf8(std::fs::read(&output).unwrap()).unwrap().contains("private name"));
+        let bad = serde_json::json!({"format":SHARED_FORMAT,"version":1,"links":[["fanbox","https://secret.invalid","patreon","99"]],"blacklist":[]});
+        assert!(core.import_shared_links(&serde_json::to_vec(&bad).unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn shared_blacklist_cannot_be_joined_through_a_third_account() {
+        let (core,tmp) = core("shared-cycle");
+        let doc = serde_json::json!({
+            "format":SHARED_FORMAT,"version":1,
+            "links":[["patreon","1","fanbox","2"],["fanbox","2","gumroad","3"]],
+            "blacklist":[["patreon","1","gumroad","3"]]
+        });
+        core.import_shared_links(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(!core.account_group("patreon","1").unwrap().contains(&("gumroad".into(),"3".into())));
+        assert!(!core.linked_accounts("patreon","1").unwrap().iter().any(|a| a.id=="3"));
+        assert!(!core.linked_accounts("gumroad","3").unwrap().iter().any(|a| a.id=="1"));
+        assert!(core.add_linked_account("patreon","1","gumroad","3","").is_err());
+        core.store_linked_accounts(SiteId::Kemono, "fanbox", "2", &[("patreon".into(),"1".into(),String::new()),("gumroad".into(),"3".into(),String::new())], true).unwrap();
+        assert!(!core.account_group("patreon","1").unwrap().contains(&("gumroad".into(),"3".into())));
+        assert!(core.removed_linked_accounts("patreon","1").unwrap().iter().any(|a| a.id=="3"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

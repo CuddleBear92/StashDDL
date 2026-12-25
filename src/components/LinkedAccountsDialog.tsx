@@ -15,7 +15,7 @@ export interface DialogCreator {
 }
 
 const sourceLabel = (s: string) =>
-  s === "manual" ? "added by you" : s === "" ? "through another account" : `listed on ${SITE_LABELS[s as SiteId] ?? s}`;
+  s === "manual" ? "added by you" : s === "shared" ? "shared cache" : s === "" ? "through another account" : `listed on ${SITE_LABELS[s as SiteId] ?? s}`;
 
 /** Refresh everything that shows linked accounts or grouped listings. */
 function refreshLinks(qc: ReturnType<typeof useQueryClient>) {
@@ -25,8 +25,8 @@ function refreshLinks(qc: ReturnType<typeof useQueryClient>) {
 }
 
 /**
- * The creator's mappings: the accounts it's linked with (and why), to take
- * out or add by hand, and the ones taken out, to put back.
+ * The creator's mappings: the accounts it's linked with (and why), to
+ * blacklist or add by hand.
  */
 export function LinkedAccountsDialog({ creator: c, onClose }: { creator: DialogCreator; onClose: () => void }) {
   const qc = useQueryClient();
@@ -107,7 +107,7 @@ export function LinkedAccountsDialog({ creator: c, onClose }: { creator: DialogC
         </div>
         <p className="muted small">
           The same person on other platforms. Their posts are listed together under All sites, and following one follows
-          the others when that setting is on. Taking an account out keeps it out, even when a site lists the link again.
+          the others when that setting is on. Blacklisting a link keeps it out, even when a site lists it again or it is manually linked.
         </p>
 
         <div className="link-section-head">
@@ -124,9 +124,9 @@ export function LinkedAccountsDialog({ creator: c, onClose }: { creator: DialogC
             <button
               className="btn small danger"
               disabled={busy}
-              onClick={() => act(() => api.removeLinkedAccount(c.site, c.service, c.id, a.service, a.id), `Took ${a.name} (${a.service}) out`)}
+              onClick={() => act(() => api.removeLinkedAccount(c.site, c.service, c.id, a.service, a.id), `Blacklisted ${a.name} (${a.service})`)}
             >
-              Remove
+              Blacklist link
             </button>,
             sourceLabel(a.source),
           ),
@@ -161,18 +161,12 @@ export function LinkedAccountsDialog({ creator: c, onClose }: { creator: DialogC
 
         {!!removed.data?.length && (
           <>
-            <h4>Taken out ({removed.data.length})</h4>
+            <h4>Blacklisted links ({removed.data.length})</h4>
             {removed.data.map((a) =>
               row(
                 a,
-                <button
-                  className="btn small"
-                  disabled={busy}
-                  onClick={() => act(() => api.addLinkedAccount(c.site, c.service, c.id, a.service, a.id, a.name), `Put ${a.name} (${a.service}) back`)}
-                >
-                  Put back
-                </button>,
-                "",
+                <span className="muted small">Blocked</span>,
+                "blacklisted",
               ),
             )}
           </>

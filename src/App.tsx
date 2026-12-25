@@ -351,6 +351,11 @@ function Sidebar({ signIns }: { signIns?: LoginStatuses }) {
   const qc = useQueryClient();
   const summary = useQuery({ queryKey: ["dlSummary"], queryFn: api.downloadSummary, refetchInterval: 5000 });
   useTauriEvent("downloads-changed", () => qc.invalidateQueries({ queryKey: ["dlSummary"] }));
+  useTauriEvent("creator-links-changed", () => {
+    for (const key of ["linkMapStatus", "linkedAccounts", "removedLinks", "accountSuggestions", "allCreators", "mergedCreatorPosts", "creatorCopies", "managedCreators"]) {
+      void qc.invalidateQueries({ queryKey: [key] });
+    }
+  });
   const s = summary.data;
   const pending = s ? s.active + s.queued : 0;
   const suggested = useSuggestionCount();

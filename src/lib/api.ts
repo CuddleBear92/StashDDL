@@ -930,6 +930,7 @@ export interface Settings {
   followLinkedAccounts: boolean;
   /** Read every known creator's linked accounts slowly in the background. */
   mapLinkedAccounts: boolean;
+  syncSharedCreatorLinks: boolean;
   baseUrls: Record<string, string>;
   autoCheckUpdates: boolean;
   autoInstallUpdates: boolean;
@@ -2211,12 +2212,15 @@ export const api = {
   linkMapStatus: () => invoke<{ done: number; total: number; grouped: number }>("link_map_status"),
   /** Save the linked accounts found so far to a zip; [links, creators read]. */
   exportLinkedAccounts: (path: string) => invoke<[number, number]>("export_linked_accounts", { path }),
+  /** Export only public platform IDs and blacklist entries as JSON. */
+  exportSharedCreatorLinks: (path: string) => invoke<[number, number]>("export_shared_creator_links", { path }),
+  syncSharedCreatorLinks: () => invoke<{ added: number; blacklisted: number; unchanged: boolean }>("sync_shared_creator_links"),
   /** Add linked accounts from an export; [new links, creators read]. */
   importLinkedAccounts: (path: string) => invoke<[number, number]>("import_linked_accounts", { path }),
   /** Take an account out of the creator's group (it stays out when sites list it again). */
   removeLinkedAccount: (siteId: SiteId, service: string, creatorId: string, otherService: string, otherId: string) =>
     invoke<void>("remove_linked_account", { siteId, service, creatorId, otherService, otherId }),
-  /** Link an account to the creator by hand (undoes a removal). */
+  /** Link an account to the creator by hand; the blacklist always wins. */
   addLinkedAccount: (siteId: SiteId, service: string, creatorId: string, otherService: string, otherId: string, otherName?: string) =>
     invoke<void>("add_linked_account", { siteId, service, creatorId, otherService, otherId, otherName }),
   /** Accounts taken out of the creator's group. */

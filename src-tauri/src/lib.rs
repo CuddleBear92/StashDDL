@@ -94,6 +94,11 @@ use crate::core::Core;
 
 fn start_background_workers(core: Arc<Core>) {
     core.db.spawn_checkpoints();
+    // Repair the old account grouping once before any worker uses it.
+    if let Err(e) = core.ensure_account_groups() {
+        log::warn!("account groups: {e}");
+    }
+
     {
         let core = core.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -143,6 +148,29 @@ fn start_background_workers(core: Arc<Core>) {
                     }
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
+            }
+        });
+    }
+
+    // Independent of Booru sharing: anonymous public creator map download only.
+    {
+        let core = core.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            loop {
+                let delay = if core.settings().sync_shared_creator_links && !core.http.network.is_paused() {
+                    let now = crate::db::now();
+                    let last = core.db.get_setting("shared_links_checked").ok().flatten().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
+                    if now-last < 86400 {
+                        (86400 - (now-last)).clamp(300,86400) as u64
+                    } else {
+                        match core.sync_shared_links().await {
+                            Ok(_) => { let _ = core.db.set_setting("shared_links_checked",&now.to_string()); 86400 }
+                            Err(e) => { log::warn!("shared creator links: {e}"); 4 * 3600 }
+                        }
+                    }
+                } else { 300 };
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
             }
         });
     }
@@ -613,6 +641,8 @@ pub fn run() {
             commands::check_followed_links,
             commands::link_map_status,
             commands::export_linked_accounts,
+            commands::export_shared_creator_links,
+            commands::sync_shared_creator_links,
             commands::import_linked_accounts,
             commands::service_icon,
             commands::remove_linked_account,

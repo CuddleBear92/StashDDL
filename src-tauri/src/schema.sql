@@ -662,6 +662,7 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
     source TEXT NOT NULL,
     PRIMARY KEY (service, creator_id, other_service, other_id)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS linked_accounts_reverse ON linked_accounts (other_service, other_id);
 -- When a site's list of a creator's linked accounts was last read.
 CREATE TABLE IF NOT EXISTS linked_accounts_checked (
     site TEXT NOT NULL,
@@ -692,6 +693,8 @@ CREATE TABLE IF NOT EXISTS removed_links (
     removed_at INTEGER NOT NULL,
     PRIMARY KEY (service, creator_id, other_service, other_id)
 ) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS removed_links_reverse ON removed_links (other_service, other_id);
 
 -- Broken posts reported to their site for re-import (one per post per site).
 CREATE TABLE IF NOT EXISTS post_reports (

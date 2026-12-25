@@ -124,6 +124,9 @@ pub struct Settings {
     /// (followed creators' are read regardless).
     #[serde(default = "yes")]
     pub map_linked_accounts: bool,
+    /// Download reviewed creator links and blacklists from Argonaut-Cache.
+    #[serde(default = "yes")]
+    pub sync_shared_creator_links: bool,
     /// Domain overrides, e.g. {"kemono": "https://kemono.cr"}. These sites move
     /// domains every so often, so this is user-editable.
     pub base_urls: HashMap<String, String>,
@@ -333,6 +336,7 @@ impl Default for Settings {
             post_recheck_days: default_post_recheck_days(),
             follow_linked_accounts: true,
             map_linked_accounts: true,
+            sync_shared_creator_links: true,
             base_urls: HashMap::new(),
             auto_check_updates: true,
             auto_install_updates: false,

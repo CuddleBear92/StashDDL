@@ -643,6 +643,8 @@ export function SettingsPage() {
               map={s.mapLinkedAccounts}
               onFollow={(v) => set("followLinkedAccounts", v)}
               onMap={(v) => set("mapLinkedAccounts", v)}
+              shared={s.syncSharedCreatorLinks ?? true}
+              onShared={(v) => set("syncSharedCreatorLinks", v)}
             />
             </SettingsGroup>
           )}
@@ -1851,13 +1853,40 @@ function LinkedAccountsCard({
   map,
   onFollow,
   onMap,
+  shared,
+  onShared,
 }: {
   follow: boolean;
   map: boolean;
   onFollow: (v: boolean) => void;
   onMap: (v: boolean) => void;
+  shared: boolean;
+  onShared: (v: boolean) => void;
 }) {
   const qc = useQueryClient();
+  const [syncing, setSyncing] = useState(false);
+  const refresh = () => {
+    for (const key of ["linkMapStatus", "linkedAccounts", "removedLinks", "accountSuggestions", "allCreators", "mergedCreatorPosts", "creatorCopies"]) {
+      void qc.invalidateQueries({ queryKey: [key] });
+    }
+  };
+  const sync = async () => {
+    setSyncing(true);
+    try {
+      const r = await api.syncSharedCreatorLinks();
+      notify(r.unchanged ? "Creator link cache is up to date" : `Imported ${r.added.toLocaleString()} links · ${r.blacklisted.toLocaleString()} blacklisted pairs`);
+      refresh();
+    } catch (e) { notify(String(e), "err"); }
+    finally { setSyncing(false); }
+  };
+  const exportShared = async () => {
+    const path = await saveDialog({ defaultPath: "linked_accounts.json", filters: [{ name: "JSON", extensions: ["json"] }] });
+    if (!path) return;
+    try {
+      const [links, blacklist] = await api.exportSharedCreatorLinks(path);
+      notify(`Saved ${links.toLocaleString()} link pairs · ${blacklist.toLocaleString()} blacklist pairs`);
+    } catch (e) { notify(String(e), "err"); }
+  };
   const status = useQuery({ queryKey: ["linkMapStatus"], queryFn: api.linkMapStatus, refetchInterval: 30_000 });
   const exportIt = async () => {
     const path = await saveDialog({ defaultPath: "stashddl_linked_accounts.zip", filters: [{ name: "Zip", extensions: ["zip"] }] });
@@ -1874,11 +1903,8 @@ function LinkedAccountsCard({
     if (!path || Array.isArray(path)) return;
     try {
       const [added, read] = await api.importLinkedAccounts(path);
-      notify(`Imported ${added.toLocaleString()} new links (${read.toLocaleString()} creators read)`);
-      void status.refetch();
-      void qc.invalidateQueries({ queryKey: ["linkedAccounts"] });
-      void qc.invalidateQueries({ queryKey: ["accountSuggestions"] });
-      void qc.invalidateQueries({ queryKey: ["allCreators"] });
+      notify(`Imported ${added.toLocaleString()} new links${read ? ` (${read.toLocaleString()} creators read)` : ""}; blacklist applied`);
+      refresh();
     } catch (e) {
       notify(String(e), "err");
     }
@@ -1900,6 +1926,10 @@ function LinkedAccountsCard({
         Map every creator's linked accounts in the background (one creator every few seconds, most favorited first;
         followed creators' are always read)
       </label>
+      <label className="check">
+        <input type="checkbox" checked={shared} onChange={(e) => onShared(e.target.checked)} />
+        Download the shared creator links and blacklist from Argonaut-Cache automatically
+      </label>
       {st && (
         <div className="usage">
           <UsageBar total={Math.max(st.total, 1)} parts={[{ label: "read", bytes: st.done, tone: "accent" }]} />
@@ -1912,16 +1942,17 @@ function LinkedAccountsCard({
       {!st && status.isLoading && <div className="muted small">Counting the creators mapped so far…</div>}
       {status.isError && <div className="small warn-text">Couldn't read the mapping progress: {String(status.error)}</div>}
       <div className="row gap">
-        <button className="btn ghost" onClick={exportIt}>
-          Export…
-        </button>
+        <button className="btn" onClick={sync} disabled={syncing}>{syncing ? "Syncing…" : "Sync shared links now"}</button>
+        <button className="btn ghost" onClick={exportShared}>Export shared JSON…</button>
+        <button className="btn ghost" onClick={exportIt}>Export local backup…</button>
         <button className="btn ghost" onClick={importIt}>
           Import…
         </button>
       </div>
       <p className="muted small">
-        Mapping everyone takes days, so it can be shared: an export holds every link found and which creators were read,
-        and an import adds them (nothing is removed). The app also ships with a mapping, added on its first start.
+        Shared JSON contains only platform IDs, link pairs and blacklist pairs. Review the file before contributing it
+        to Argonaut-Cache; nothing is uploaded automatically. Blacklisted links always win over positive links,
+        including manually added links. Local backups also keep mapping progress. The bundled map works offline.
       </p>
     </section>
   );
