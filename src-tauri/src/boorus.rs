@@ -3124,6 +3124,33 @@ fn save_browse_page(
     Ok(fresh)
 }
 
+/// A regular live page is useful even if its recoverable cache write
+/// briefly loses to another writer. Missing-only browsing remains atomic.
+fn save_live_browse_page(
+    conn: &mut r2d2_sqlite::rusqlite::Connection, b: Booru, posts: Vec<BooruPost>, checked: Option<i64>,
+) -> Result<Vec<BooruPost>> {
+    let empty = posts.is_empty();
+    conn.busy_timeout(std::time::Duration::from_millis(500))?;
+    let saved = save_browse_page(conn, posts.clone(), false);
+    let result = match saved {
+        Ok(saved) => {
+            if let Some(id) = checked {
+                if let Err(e) = crate::booru_fill::record_completed_gap_check(conn, b.key(), id, id, empty, crate::db::now()) {
+                    log::debug!("could not record this gap check: {e}");
+                }
+            }
+            Ok(saved)
+        }
+        Err(Error::Db(ref e)) if crate::db::is_busy(e) => {
+            log::debug!("database busy; showing live Booru results without a cache update");
+            Ok(posts)
+        }
+        Err(e) => Err(e),
+    };
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    result
+}
+
 #[cfg(test)]
 mod browse_cache_tests {
     use super::*;
@@ -3137,6 +3164,25 @@ mod browse_cache_tests {
             preview_url: None, sample_url: None, hidden: None,
             created: None, file_type: None, page_file: false,
         }
+    }
+
+    #[test]
+    fn live_browse_stays_usable_during_a_writer_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&root.path().join("cache.db")).unwrap();
+        let mut writer = db.conn().unwrap();
+        let mut reader = db.conn().unwrap();
+        let b = Booru::parse("danbooru").unwrap();
+        let tx = writer.write_transaction().unwrap();
+        tx.execute("INSERT INTO settings(key,value) VALUES ('fixture-lock','1')", []).unwrap();
+        let page = save_live_browse_page(&mut reader, b, vec![fixture(b, 15, &["artist"])], Some(15)).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(reader.query_row("SELECT COUNT(*) FROM booru_posts", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        assert_eq!(reader.query_row("PRAGMA busy_timeout", [], |r| r.get::<_,i64>(0)).unwrap(), 10000);
+        tx.commit().unwrap();
+        let saved = save_live_browse_page(&mut reader, b, page, Some(15)).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(reader.query_row("SELECT COUNT(*) FROM booru_posts", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
     }
 
     #[test]
@@ -3717,11 +3763,15 @@ impl Core {
                         let checked = (only.is_some() && at.is_none()).then(|| search.strip_prefix("id:"))
                             .flatten().and_then(|id| id.parse::<i64>().ok()).filter(|&id| id > 0);
                         let empty = posts.is_empty();
-                        let posts = save_browse_page(&mut conn, posts, mode == BrowseCache::Missing)?;
-                        if let Some(id) = checked {
-                            crate::booru_fill::record_completed_gap_check(&conn, b.key(), id, id, empty, crate::db::now())?;
+                        if mode == BrowseCache::Normal {
+                            (save_live_browse_page(&mut conn, b, posts, checked)?, next)
+                        } else {
+                            let posts = save_browse_page(&mut conn, posts, true)?;
+                            if let Some(id) = checked {
+                                crate::booru_fill::record_completed_gap_check(&conn, b.key(), id, id, empty, crate::db::now())?;
+                            }
+                            (posts, next)
                         }
-                        (posts, next)
                     };
                     Ok::<_, Error>((list_posts(&conn, posts, &tags)?, next))
                 })

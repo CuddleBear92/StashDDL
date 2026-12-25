@@ -27,7 +27,11 @@ pub(crate) fn install(conn: &Connection) -> Result<()> {
         let alias = format!("u{i}");
         let key = if i == 0 { "p.post_id" } else { "p.md5" };
         let expansion = expand_sql(&alias, key);
-        outputs.push(format!("COALESCE({expansion}, p.{col}) AS {col}"));
+        let fallback = if *col == "preview_url" {
+            ", CASE WHEN p.booru = 'paheal' AND length(p.md5) = 32 THEN
+                'https://r34t.paheal.net/' || substr(p.md5, 1, 2) || '/' || substr(p.md5, 3, 2) || '/' || p.md5 END"
+        } else { "" };
+        outputs.push(format!("COALESCE({expansion}, p.{col}{fallback}) AS {col}"));
         joins.push(format!(
             "LEFT JOIN booru_url_patterns {alias}
             ON typeof(p.{col}) = 'blob' AND {alias}.id = CAST(p.{col} AS INTEGER)"

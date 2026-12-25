@@ -53,7 +53,7 @@ impl Drop for Conn {
 const POOL_SIZE: u32 = 32;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 32;
+const SCHEMA_VERSION: i64 = 33;
 
 const PRAGMAS: &str = "
     PRAGMA journal_mode = WAL;
@@ -162,11 +162,11 @@ impl Db {
         let db = self.clone();
         std::thread::spawn(move || {
             loop {
-                std::thread::sleep(std::time::Duration::from_secs(300));
                 match db.checkpoint(false, 0) {
                     Ok((log, done)) => log::debug!("database checkpoint: {done}/{log} pages"),
                     Err(e) => log::info!("database checkpoint: {e}"),
                 }
+                std::thread::sleep(std::time::Duration::from_secs(60));
             }
         });
     }
@@ -189,12 +189,6 @@ impl Db {
             tx.commit()?;
         }
 
-        // Paheal videos read from their own page had no thumbnail; it's on
-        // the thumbnail server under the MD5.
-        conn.execute_batch(
-            "UPDATE booru_posts SET preview_url = 'https://r34t.paheal.net/' || substr(md5, 1, 2) || '/' || substr(md5, 3, 2) || '/' || md5
-             WHERE booru = 'paheal' AND preview_url IS NULL AND length(md5) = 32",
-        )?;
         if version < 2 {
             // v2: build the library from downloads that already finished, so
             // nothing downloaded before the library existed is forgotten.
@@ -351,6 +345,11 @@ impl Db {
         // Whether the booru's MD5 matched its file once downloaded (1), or not (0).
         add_column_if_missing(&conn, "booru_posts", "md5_ok")?;
         conn.execute_batch(crate::mirror_store::SCHEMA)?;
+        if version < 33 {
+            // Derive missing Paheal thumbnails when reading instead of
+            // scanning and updating every Paheal post on every launch.
+            conn.execute_batch("DROP VIEW IF EXISTS booru_posts_read;")?;
+        }
         crate::booru_url_store::install(&conn)?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS booru_posts_hash_mismatches ON booru_posts (md5)
@@ -615,6 +614,10 @@ fn add_typed_column_if_missing(conn: &Conn, table: &str, column: &str, ty: &str)
     Ok(())
 }
 
+pub(crate) fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
+}
+
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
@@ -666,6 +669,31 @@ mod tests {
             c.execute(save, [r#"["shared","new"]"#]).unwrap();
             assert_eq!(read_tags(), r#"["shared","new"]"#);
         }
+    }
+
+    #[test]
+    fn paheal_thumbnail_fallback_does_not_rewrite_cached_posts_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let md5 = "0123456789abcdef0123456789abcdef";
+        {
+            let db = Db::open(&path).unwrap();
+            let c = db.conn().unwrap();
+            c.execute("INSERT INTO booru_posts(booru,post_id,md5,url,fetched_at) VALUES ('paheal','1',?1,'fixture',1),('danbooru','2',?1,'fixture',1)", [md5]).unwrap();
+            c.execute_batch("DROP VIEW booru_posts_read;
+                CREATE VIEW booru_posts_read AS SELECT * FROM booru_posts;
+                PRAGMA user_version=32;
+                CREATE TABLE changed_posts(n INTEGER);
+                CREATE TRIGGER changed_preview AFTER UPDATE OF preview_url ON booru_posts BEGIN INSERT INTO changed_posts VALUES(1); END;").unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let c = db.conn().unwrap();
+        let preview = |id: &str| c.query_row("SELECT preview_url FROM booru_posts_read WHERE post_id=?1", [id], |r| r.get::<_,Option<String>>(0)).unwrap();
+        assert_eq!(preview("1"), Some(format!("https://r34t.paheal.net/01/23/{md5}")));
+        assert_eq!(preview("2"), None);
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM changed_posts", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        c.execute("UPDATE booru_posts SET preview_url='existing' WHERE post_id='1'", []).unwrap();
+        assert_eq!(preview("1").as_deref(), Some("existing"));
     }
 
     /// Upgrading a v1 database copies finished downloads into the library.

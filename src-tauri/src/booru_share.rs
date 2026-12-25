@@ -737,7 +737,31 @@ fn import_pack(
     installed: Option<(&str, &str)>,
 ) -> Result<ImportResult> {
     let (meta, rows) = read_pack(path)?;
-    import_rows(db, meta, rows.into_iter().map(Ok), installed)
+    let Some(receipt) = installed else {
+        return import_rows(db, meta, rows.into_iter().map(Ok), None);
+    };
+    // Published archives are verified and fully decoded before importing.
+    // A 500k-post shard must not monopolize SQLite's single writer.
+    // Upserts are idempotent; a crash between batches leaves no receipt,
+    // so the next sync safely repeats the archive and finishes it.
+    let mut batch_meta = meta.clone();
+    batch_meta.fill.clear();
+    batch_meta.urls.clear();
+    let mut rows = rows.into_iter();
+    let mut added = 0;
+    let mut complete = meta.booru.as_deref().is_none_or(|b| Booru::parse(b).is_some());
+    loop {
+        let batch: Vec<_> = rows.by_ref().take(1000).collect();
+        if batch.is_empty() { break; }
+        let result = import_rows(db, batch_meta.clone(), batch.into_iter().map(Ok), None)?;
+        added += result.added;
+        complete &= result.complete;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Fill progress and the exact archive receipt are recorded only after
+    // every batch commits. Unknown sites still prevent marking installed.
+    let result = import_rows(db, meta, std::iter::empty(), complete.then_some(receipt))?;
+    Ok(ImportResult { added, complete: complete && result.complete })
 }
 
 fn import_rows(
@@ -2387,6 +2411,35 @@ mod tests {
             db.get_setting(marker).unwrap().as_deref(),
             Some("known-hash")
         );
+    }
+
+    #[test]
+    fn published_archive_receipt_waits_for_every_batch_and_retry_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("batch.7z");
+        let db = crate::db::Db::open(&dir.path().join("source.db")).unwrap();
+        let mut m = meta(PACK_V2);
+        m.fill = vec![("danbooru".into(), "".into(), Some("b9".into()), None)];
+        let rows: Vec<_> = (1..=1001).map(|n| row(&n.to_string(), String::new())).collect();
+        write_archive(&path, encode_pack(&m, &rows).unwrap().1).unwrap();
+        let c = db.conn().unwrap();
+        c.execute_batch("CREATE TRIGGER interrupt_import BEFORE INSERT ON booru_posts WHEN NEW.post_id='1001' BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END;").unwrap();
+        drop(c);
+        let marker = "booru_pack:batch.7z";
+        assert!(import_pack(&db, &path, Some((marker, "hash"))).is_err());
+        assert_eq!(db.get_setting(marker).unwrap(), None);
+        let c = db.conn().unwrap();
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM booru_posts", [], |r| r.get::<_,i64>(0)).unwrap(), 1000);
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM booru_fill", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        c.execute_batch("DROP TRIGGER interrupt_import;").unwrap();
+        drop(c);
+        let result = import_pack(&db, &path, Some((marker, "hash"))).unwrap();
+        assert!(result.complete);
+        assert_eq!(result.added, 1);
+        assert_eq!(db.get_setting(marker).unwrap().as_deref(), Some("hash"));
+        let c = db.conn().unwrap();
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM booru_posts", [], |r| r.get::<_,i64>(0)).unwrap(), 1001);
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM booru_fill", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
     }
 
     #[test]

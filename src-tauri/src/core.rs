@@ -1290,6 +1290,12 @@ impl Core {
             return Ok(page);
         }
         self.ensure_index(site).await?;
+        let core = self.clone();
+        tauri::async_runtime::spawn_blocking(move || core.search_cached_creators(site, q))
+            .await.map_err(|e| Error::other(e.to_string()))?
+    }
+
+    fn search_cached_creators(&self, site: SiteId, q: CreatorQuery) -> Result<Page<Creator>> {
         let limit = if q.limit > 0 { q.limit.min(200) } else { 60 };
         let term = q.q.as_deref().map(str::trim).unwrap_or("");
         let order = match q.sort.as_deref() {
@@ -1873,42 +1879,59 @@ impl Core {
             return Ok((total, 0));
         }
         let mut over = (total - cap) as i64;
-        let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
-        let mut gone: Vec<(String, String, String, String)> = Vec::new();
-        {
-            let mut st = tx.prepare(
-                "SELECT site, service, creator_id, id, LENGTH(data) FROM posts
+        // Find candidates using a read snapshot, then release it before
+        // requesting the write lock. Never upgrade a stale WAL snapshot.
+        let gone = {
+            let conn = self.db.conn()?;
+            let mut st = conn.prepare(
+                "SELECT site, service, creator_id, id, LENGTH(data), fetched_at FROM posts
                  WHERE NOT EXISTS(SELECT 1 FROM library_posts l WHERE l.site = posts.site
                    AND l.service = posts.service AND l.creator_id = posts.creator_id AND l.post_id = posts.id)
+                   AND NOT EXISTS(SELECT 1 FROM downloads d WHERE d.site=posts.site AND d.service=posts.service
+                     AND d.creator_id=posts.creator_id AND d.post_id=posts.id AND d.status IN ('queued','active','paused'))
                  ORDER BY fetched_at",
             )?;
             let mut rows = st.query([])?;
+            let mut gone: Vec<(String, String, String, String, i64)> = Vec::new();
             while over > 0 {
                 let Some(r) = rows.next()? else { break };
                 over -= r.get::<_, i64>(4)?;
-                gone.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
+                gone.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(5)?));
             }
-        }
-        {
-            let mut del = tx.prepare(
-                "DELETE FROM posts WHERE site = ?1 AND service = ?2 AND creator_id = ?3 AND id = ?4",
-            )?;
-            let mut unsync = tx.prepare(
-                "DELETE FROM creator_sync WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
-            )?;
-            let mut done = HashSet::new();
-            for (site, service, cid, id) in &gone {
-                del.execute(params![site, service, cid, id])?;
-                posts_changed(&tx, site, service, cid)?;
-                if done.insert((site.clone(), service.clone(), cid.clone())) {
-                    unsync.execute(params![site, service, cid])?;
+            gone
+        };
+        let mut removed = 0;
+        for batch in gone.chunks(128) {
+            let mut conn = self.db.conn()?;
+            let tx = conn.write_transaction()?;
+            {
+                // Recheck in the write transaction: a refresh, download or
+                // existing library reference may have arrived during the scan.
+                let mut del = tx.prepare_cached(
+                    "DELETE FROM posts WHERE site=?1 AND service=?2 AND creator_id=?3 AND id=?4 AND fetched_at=?5
+                     AND NOT EXISTS(SELECT 1 FROM library_posts l WHERE l.site=posts.site AND l.service=posts.service
+                       AND l.creator_id=posts.creator_id AND l.post_id=posts.id)
+                     AND NOT EXISTS(SELECT 1 FROM downloads d WHERE d.site=posts.site AND d.service=posts.service
+                       AND d.creator_id=posts.creator_id AND d.post_id=posts.id AND d.status IN ('queued','active','paused'))",
+                )?;
+                let mut unsync = tx.prepare_cached(
+                    "DELETE FROM creator_sync WHERE site = ?1 AND service = ?2 AND creator_id = ?3",
+                )?;
+                let mut done = HashSet::new();
+                for (site, service, cid, id, fetched_at) in batch {
+                    if del.execute(params![site, service, cid, id, fetched_at])? == 0 { continue; }
+                    removed += 1;
+                    posts_changed(&tx, site, service, cid)?;
+                    if done.insert((site, service, cid)) {
+                        unsync.execute(params![site, service, cid])?;
+                    }
                 }
             }
+            tx.commit()?;
+            drop(conn);
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        tx.commit()?;
-        drop(conn);
-        Ok((self.post_cache_bytes()?.0, gone.len()))
+        Ok((self.post_cache_bytes()?.0, removed))
     }
 
     /// Upgrade old indexes that counted an explicitly marked preview as full.
@@ -6283,7 +6306,10 @@ impl Core {
             return Ok(st);
         }
         let st = self.group_stats_fresh(&conn, service, members)?;
-        conn.execute(
+        // These stats are already computed; don't make a page wait ten
+        // seconds to save a disposable memo while another writer is active.
+        conn.busy_timeout(std::time::Duration::ZERO)?;
+        let saved = conn.execute(
             "INSERT INTO group_stats (service, members, sig, stats, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT DO UPDATE SET sig = excluded.sig, stats = excluded.stats, updated_at = excluded.updated_at",
             params![
@@ -6293,7 +6319,13 @@ impl Core {
                 serde_json::to_string(&st).unwrap_or_default(),
                 crate::db::now()
             ],
-        )?;
+        );
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        if let Err(e) = saved {
+            if !crate::db::is_busy(&e) {
+                log::warn!("could not save calculated creator stats: {e}");
+            }
+        }
         let mut kept = self.group_stats_kept.lock();
         if kept.len() > 4096 {
             kept.clear();
@@ -8326,12 +8358,17 @@ mod favorites_tests {
             params![site.as_str(), svc, cid],
         )
         .unwrap();
+        conn.execute("INSERT INTO downloads(site,service,creator_id,creator_name,post_id,url,dest,name,status,created_at,updated_at)
+                      VALUES (?1,?2,?3,'fixture','1001','queued-url','queued-file','queued-file','queued',0,0)",
+                     params![site.as_str(),svc,cid]).unwrap();
+        drop(conn);
         let (before, kept) = core.post_cache_bytes().unwrap();
         assert!(before > 2 * 1024 * 1024 && kept > 0 && kept < before);
         let (after, removed) = core.prune_post_cache(1).unwrap();
         assert!(after <= 1024 * 1024 && removed > 0);
         assert!(core.cached_post(site, svc, cid, "1000").unwrap().is_some());
-        assert!(core.cached_post(site, svc, cid, "1001").unwrap().is_none());
+        assert!(core.cached_post(site, svc, cid, "1001").unwrap().is_some());
+        assert!(core.cached_post(site, svc, cid, "1002").unwrap().is_none());
         assert!(core.cached_post(site, svc, cid, "1039").unwrap().is_some());
         // The stored list isn't whole any more: read it in full again.
         assert!(core.creator_sync(site, svc, cid).unwrap().is_none());

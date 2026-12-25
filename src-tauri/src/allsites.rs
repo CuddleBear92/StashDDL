@@ -856,25 +856,28 @@ impl Core {
                 has_more: false,
             });
         }
-        let groups = self.grouped(&sites, &term, service.as_deref(), q.sort.as_deref())?;
-        let limit = if q.limit > 0 { q.limit.min(200) } else { 60 } as usize;
-        let start = (q.offset.max(0) as usize).min(groups.len());
-        let end = (start + limit).min(groups.len());
-        let conn = self.db.conn()?;
-        let mut items = Vec::with_capacity(end - start);
-        for rowids in &groups[start..end] {
-            let copies = self.group_copies(&conn, &sites, rowids)?;
-            if let Some(m) = merge_copies(copies) {
-                items.push(m);
+        let core = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let groups = core.grouped(&sites, &term, service.as_deref(), q.sort.as_deref())?;
+            let limit = if q.limit > 0 { q.limit.min(200) } else { 60 } as usize;
+            let start = (q.offset.max(0) as usize).min(groups.len());
+            let end = (start + limit).min(groups.len());
+            let conn = core.db.conn()?;
+            let mut items = Vec::with_capacity(end - start);
+            for rowids in &groups[start..end] {
+                let copies = core.group_copies(&conn, &sites, rowids)?;
+                if let Some(m) = merge_copies(copies) {
+                    items.push(m);
+                }
             }
-        }
-        Ok(Page {
-            items,
-            offset: q.offset,
-            next_offset: end as i64,
-            total: Some(groups.len() as i64),
-            has_more: end < groups.len(),
-        })
+            Ok(Page {
+                items,
+                offset: q.offset,
+                next_offset: end as i64,
+                total: Some(groups.len() as i64),
+                has_more: end < groups.len(),
+            })
+        }).await.map_err(|e| Error::other(e.to_string()))?
     }
 
     /// The search's groups in order, from the cache when nothing changed.

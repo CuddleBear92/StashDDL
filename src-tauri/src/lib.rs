@@ -231,33 +231,37 @@ fn start_background_workers(core: Arc<Core>) {
         }
     });
 
-    // Housekeeping off the main thread.
+    // Large cache scans compete with foreground reads on startup. Give
+    // navigation and the download queue time to settle before housekeeping.
     let hk = core.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let cap = hk.settings().thumb_cache_mb;
-        match thumbs::prune(&hk.thumbs_dir, cap) {
-            Ok((bytes, removed)) => {
-                log::info!("thumb cache: {} MB, pruned {removed}", bytes / 1_048_576)
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let cap = hk.settings().thumb_cache_mb;
+            match thumbs::prune(&hk.thumbs_dir, cap) {
+                Ok((bytes, removed)) => {
+                    log::info!("thumb cache: {} MB, pruned {removed}", bytes / 1_048_576)
+                }
+                Err(e) => log::warn!("thumb cache prune failed: {e}"),
             }
-            Err(e) => log::warn!("thumb cache prune failed: {e}"),
-        }
-        match media::prune_library_thumbs(&hk) {
-            0 => {}
-            n => log::info!("library thumbnails: removed {n} of files no longer there"),
-        }
-        match hk.prune_post_cache(hk.settings().post_cache_mb) {
-            Ok((_, 0)) => {}
-            Ok((bytes, n)) => {
-                log::info!("post cache: {} MB, pruned {n} posts", bytes / 1_048_576)
+            match media::prune_library_thumbs(&hk) {
+                0 => {}
+                n => log::info!("library thumbnails: removed {n} of files no longer there"),
             }
-            Err(e) => log::warn!("post cache prune failed: {e}"),
-        }
-        let _ = hk.db.cache_prune(14 * 24 * 3600);
-        match hk.backfill_link_files() {
-            Ok(0) => {}
-            Ok(n) => log::info!("wrote link files for {n} downloaded posts"),
-            Err(e) => log::warn!("link file backfill failed: {e}"),
-        }
+            match hk.prune_post_cache(hk.settings().post_cache_mb) {
+                Ok((_, 0)) => {}
+                Ok((bytes, n)) => {
+                    log::info!("post cache: {} MB, pruned {n} posts", bytes / 1_048_576)
+                }
+                Err(e) => log::warn!("post cache prune failed: {e}"),
+            }
+            let _ = hk.db.cache_prune(14 * 24 * 3600);
+            match hk.backfill_link_files() {
+                Ok(0) => {}
+                Ok(n) => log::info!("wrote link files for {n} downloaded posts"),
+                Err(e) => log::warn!("link file backfill failed: {e}"),
+            }
+        }).await;
     });
 }
 
@@ -375,10 +379,8 @@ pub fn run() {
             core.load_blacklist()?;
             updates::cleanup_old_exe();
             app.manage(core.clone());
-            // Empty a log left full by an earlier run, then keep it small.
-            if let Err(e) = core.db.checkpoint(true, 2000) {
-                log::info!("database checkpoint at start: {e}");
-            }
+            // The checkpoint worker handles leftover WAL pages off the
+            // window's setup thread; the log is trimmed on clean exit.
             download_history::start(core.db.clone());
             activity::spawn_sampler();
 
@@ -390,7 +392,7 @@ pub fn run() {
             // resuming queued transfers or starting automated scans.
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                start_background_workers(core);
+                let _ = tauri::async_runtime::spawn_blocking(move || start_background_workers(core)).await;
             });
             Ok(())
         })

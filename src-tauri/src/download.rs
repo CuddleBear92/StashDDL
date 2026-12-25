@@ -119,16 +119,23 @@ pub struct QueueSummary {
 
 pub fn spawn_supervisor(core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
-        match clear_sankaku_banners(&core) {
-            Ok(0) => {}
-            Ok(n) => log::info!("{n} Sankaku banner downloads queued again"),
-            Err(e) => log::warn!("looking for Sankaku banners: {e}"),
+        let owner = core.clone();
+        match tauri::async_runtime::spawn_blocking(move || clear_sankaku_banners(&owner)).await {
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => log::info!("{n} Sankaku banner downloads queued again"),
+            Ok(Err(e)) => log::warn!("looking for Sankaku banners: {e}"),
+            Err(e) => log::warn!("Sankaku banner cleanup worker: {e}"),
         }
         loop {
-            let wait = match fill_slots(&core) {
-                Ok(w) => w,
-                Err(e) => {
+            let owner = core.clone();
+            let wait = match tauri::async_runtime::spawn_blocking(move || fill_slots(&owner)).await {
+                Ok(Ok(w)) => w,
+                Ok(Err(e)) => {
                     log::error!("download supervisor: {e}");
+                    None
+                }
+                Err(e) => {
+                    log::error!("download supervisor worker: {e}");
                     None
                 }
             };
@@ -202,10 +209,18 @@ const MAX_RUNNING: usize = 48;
 fn clear_sankaku_banners(core: &Core) -> Result<usize> {
     use crate::boorus::{Family, SANKAKU_BANNER_MD5 as B, SANKAKU_BANNER_SHA256 as S, SANKAKU_BANNER_SIZE};
     let conn = core.db.conn()?;
-    // Posts that were given the banner as their file.
+    // The existing hash indexes use BINARY collation. An unqualified
+    // NOCASE lookup scans the entire multi-million-row cache (including
+    // while writing). Narrow it with indexed GLOB prefixes first; retain
+    // the exact case-insensitive comparison for legacy mixed-case hashes.
+    let sha_prefix = format!("{}*", &S[..10]);
+    let sha_upper = sha_prefix.to_ascii_uppercase();
+    let md5_prefix = format!("{}*", &B[..3]);
     let posts: std::collections::HashSet<(String, String)> = conn
-        .prepare("SELECT booru, post_id FROM booru_posts WHERE sha256 = ?1 COLLATE NOCASE OR md5 = ?2 COLLATE NOCASE")?
-        .query_map(params![S, B], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .prepare("SELECT booru, post_id FROM booru_posts WHERE sha256 GLOB ?1 AND sha256 = ?2 COLLATE NOCASE
+                  UNION ALL SELECT booru, post_id FROM booru_posts WHERE sha256 GLOB ?3 AND sha256 = ?2 COLLATE NOCASE
+                  UNION ALL SELECT booru, post_id FROM booru_posts WHERE md5 GLOB ?4 AND md5 = ?5 COLLATE NOCASE")?
+        .query_map(params![sha_prefix, S, sha_upper, md5_prefix, B], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<std::result::Result<_, _>>()?;
     let rows: Vec<(i64, String, Option<String>, Option<String>)> = conn
         .prepare(
@@ -236,8 +251,10 @@ fn clear_sankaku_banners(core: &Core) -> Result<usize> {
     }
     // The posts lose the banner's hashes (their own MD5 comes back when
     // they're read again), so their tags no longer show on the banner.
-    conn.execute("UPDATE booru_posts SET sha256 = NULL, md5_ok = NULL WHERE sha256 = ?1 COLLATE NOCASE", [S])?;
-    conn.execute("UPDATE booru_posts SET md5 = NULL, md5_ok = NULL WHERE md5 = ?1 COLLATE NOCASE", [B])?;
+    for prefix in [&sha_prefix, &sha_upper] {
+        conn.execute("UPDATE booru_posts SET sha256 = NULL, md5_ok = NULL WHERE sha256 GLOB ?1 AND sha256 = ?2 COLLATE NOCASE", params![prefix, S])?;
+    }
+    conn.execute("UPDATE booru_posts SET md5 = NULL, md5_ok = NULL WHERE md5 GLOB ?1 AND md5 = ?2 COLLATE NOCASE", params![md5_prefix, B])?;
     conn.execute("DELETE FROM booru_checks WHERE md5 = ?1 COLLATE NOCASE", [B])?;
     // The banner file itself.
     let files: Vec<(i64, String)> = conn
@@ -3022,6 +3039,38 @@ fn clear_where(core: &Core, cond: &str, source: Option<&str>) -> Result<usize> {
 mod tests {
     use super::{host_of, sha256_of};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn banner_cleanup_uses_hash_indexes_and_preserves_unrelated_rows() {
+        use super::*;
+        use crate::boorus::{SANKAKU_BANNER_MD5 as B, SANKAKU_BANNER_SHA256 as S};
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_app();
+        let db = crate::db::Db::open(&tmp.path().join("test.db")).unwrap();
+        let http = Arc::new(crate::http::Http::new(db.clone()).unwrap());
+        let core = Core::new(app.handle().clone(), db, http, crate::settings::Settings::default(), crate::storage::Dirs::for_test(tmp.path()));
+        let c = core.db.conn().unwrap();
+        let mixed = |h: &str| format!("{}{}", h[..12].to_ascii_uppercase(), &h[12..]);
+        for (id, md5, sha) in [
+            ("1", B.to_string(), S.to_string()),
+            ("2", mixed(B), mixed(S)),
+            ("3", format!("{}8", &B[..31]), format!("{}7", &S[..63])),
+        ] {
+            c.execute("INSERT INTO booru_posts(booru,post_id,md5,sha256,url,fetched_at,md5_ok) VALUES ('sankaku',?1,?2,?3,'fixture',1,1)",
+                      params![id,md5,sha]).unwrap();
+        }
+        for (column, hash, prefix) in [("md5", B, &B[..3]), ("sha256", S, &S[..10])] {
+            let sql = format!("EXPLAIN QUERY PLAN UPDATE booru_posts SET {column}=NULL WHERE {column} GLOB ?1 AND {column}=?2 COLLATE NOCASE");
+            let details = c.prepare(&sql).unwrap().query_map(params![format!("{prefix}*"), hash], |r| r.get::<_,String>(3)).unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert!(details.iter().any(|d| d.contains("SEARCH booru_posts USING INDEX")), "{details:?}");
+        }
+        drop(c);
+        assert_eq!(clear_sankaku_banners(&core).unwrap(), 0);
+        let c = core.db.conn().unwrap();
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM booru_posts WHERE md5 IS NULL AND sha256 IS NULL AND md5_ok IS NULL", [], |r| r.get::<_,i64>(0)).unwrap(), 2);
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM booru_posts WHERE post_id='3' AND md5 IS NOT NULL AND sha256 IS NOT NULL AND md5_ok=1", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn full_booru_can_hand_off_without_bypassing_holds_or_limits() {

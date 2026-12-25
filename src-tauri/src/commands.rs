@@ -260,7 +260,8 @@ pub async fn get_post_download_states(
     creator_id: String,
     post_ids: Vec<String>,
 ) -> Result<Vec<PostDownloadState>> {
-    core.post_download_states(site(&site_id)?, &service, &creator_id, &post_ids)
+    let site = site(&site_id)?;
+    blocking(core, move |c| c.post_download_states(site, &service, &creator_id, &post_ids)).await
 }
 
 #[tauri::command]
@@ -292,7 +293,8 @@ pub async fn get_local_files(
     creator_id: String,
     post_id: String,
 ) -> Result<Vec<LocalFile>> {
-    core.local_files(site(&site_id)?, &service, &creator_id, &post_id)
+    let site = site(&site_id)?;
+    blocking(core, move |c| c.local_files(site, &service, &creator_id, &post_id)).await
 }
 
 /// Open a finished download in the system's default app.
@@ -1173,7 +1175,7 @@ pub async fn library_thumbnail_migration(core: S<'_>, choice: Option<bool>) -> R
 
 #[tauri::command]
 pub async fn get_index_status(core: S<'_>) -> Result<Vec<IndexStatus>> {
-    core.index_status()
+    blocking(core, Core::index_status).await
 }
 
 #[tauri::command]
@@ -1254,37 +1256,34 @@ pub async fn list_downloads(
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> Result<Vec<DownloadRow>> {
-    download::list(
-        &core,
-        status.as_deref(),
-        limit.unwrap_or(200).min(2000),
-        offset.unwrap_or(0),
-    )
+    blocking(core, move |c| download::list(
+        c, status.as_deref(), limit.unwrap_or(200).min(2000), offset.unwrap_or(0),
+    )).await
 }
 
 #[tauri::command]
 pub async fn download_summary(core: S<'_>) -> Result<QueueSummary> {
-    download::summary(&core)
+    blocking(core, download::summary).await
 }
 
 #[tauri::command]
 pub async fn download_queue_sources(core: S<'_>) -> Result<Vec<download::QueueSource>> {
-    download::queue_sources(&core)
+    blocking(core, download::queue_sources).await
 }
 
 #[tauri::command]
 pub async fn set_download_source_paused(core: S<'_>, source: String, paused: bool) -> Result<()> {
-    download::set_source_paused(&core, source, paused)
+    blocking(core, move |c| download::set_source_paused(c, source, paused)).await
 }
 
 #[tauri::command]
 pub async fn pause_download(core: S<'_>, id: i64) -> Result<()> {
-    download::pause(&core, id)
+    blocking(core, move |c| download::pause(c, id)).await
 }
 
 #[tauri::command]
 pub async fn resume_download(core: S<'_>, id: i64) -> Result<()> {
-    download::resume(&core, id)
+    blocking(core, move |c| download::resume(c, id)).await
 }
 
 #[tauri::command]
