@@ -25,8 +25,11 @@ export function useMirrorIcon(site: SiteId, enabled = true) {
   return local ?? cached(remote.data);
 }
 
+/** Bundled icon only; listing profiles must not fetch remote icons per row. */
+export const platformIcon = (service: string) => favicon("services", service);
+
 export function usePlatformIcon(service: string) {
-  const local = favicon("services", service);
+  const local = platformIcon(service);
   const remote = useQuery({
     queryKey: ["serviceIcon", service],
     queryFn: () => api.serviceIcon(service),

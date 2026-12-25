@@ -14,7 +14,7 @@ pub(super) const STALE_TIP: &str = "Cache main changed during upload. Retry with
 
 const REPO: &str = "The-Nautilus-Society/Argonaut-Cache";
 const OWNER: &str = "The-Nautilus-Society";
-const API: &str = "https://api.github.com/repos/The-Nautilus-Society/Argonaut-Cache";
+pub(super) const API: &str = "https://api.github.com/repos/The-Nautilus-Society/Argonaut-Cache";
 const WEB: &str = "https://github.com/The-Nautilus-Society/Argonaut-Cache/pull/";
 const RUNS_PATH: &str = "actions/workflows/validate-contribution.yml/runs?event=workflow_dispatch&branch=main&per_page=100";
 const META_MAX: usize = 8 * 1024 * 1024;
@@ -30,16 +30,16 @@ fn err(message: impl Into<String>) -> Error {
     Error::other(message.into())
 }
 
-fn hex_id(value: &str, len: usize) -> bool {
+pub(super) fn hex_id(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn id(value: &Value, key: &str) -> Result<String> {
+pub(super) fn id(value: &Value, key: &str) -> Result<String> {
     value[key].as_str().filter(|x| hex_id(x, 40)).map(str::to_owned)
         .ok_or_else(|| err("GitHub returned an invalid cache repository object ID"))
 }
 
-fn hash(data: &[u8]) -> String {
+pub(super) fn hash(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
@@ -125,7 +125,7 @@ async fn preflight(dir: &Path, expected_proposal: &[u8]) -> Result<(Vec<u8>, Pro
     Ok((raw, p))
 }
 
-struct GitHub {
+pub(super) struct GitHub {
     client: reqwest::Client,
     origin: String,
     auth: header::HeaderValue,
@@ -133,7 +133,7 @@ struct GitHub {
 }
 
 impl GitHub {
-    fn new(origin: &str, token: &str, delay: Duration, builder: reqwest::ClientBuilder) -> Result<Self> {
+    pub(super) fn new(origin: &str, token: &str, delay: Duration, builder: reqwest::ClientBuilder) -> Result<Self> {
         if token.is_empty() || token.bytes().any(|b| b.is_ascii_whitespace()) {
             return Err(err("The cache upload token is missing or invalid"));
         }
@@ -147,7 +147,7 @@ impl GitHub {
         Ok(Self { client, origin: origin.to_owned(), auth, delay })
     }
 
-    async fn send(&self, method: Method, path: &str, accept: &str, body: Option<Value>) -> Result<Response> {
+    pub(super) async fn send(&self, method: Method, path: &str, accept: &str, body: Option<Value>) -> Result<Response> {
         let write = method == Method::POST;
         let read_runs = method == Method::GET && path == RUNS_PATH;
         // Reads and content-addressed Git objects can be repeated after a lost
@@ -189,6 +189,10 @@ impl GitHub {
     }
 
     async fn bytes(&self, response: Response) -> Result<Vec<u8>> {
+        self.bytes_limited(response, META_MAX).await
+    }
+
+    pub(super) async fn bytes_limited(&self, response: Response, limit: usize) -> Result<Vec<u8>> {
         let status = response.status();
         if matches!(status, StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
             return Err(err("GitHub denied or rate-limited cache upload. Check access and wait before retrying."));
@@ -200,7 +204,7 @@ impl GitHub {
         let mut response = response;
         let mut result = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| err("Incomplete GitHub cache response"))? {
-            if result.len() + chunk.len() > META_MAX {
+            if result.len() + chunk.len() > limit {
                 return Err(err("GitHub cache response exceeded the size limit"));
             }
             result.extend_from_slice(&chunk);
@@ -208,7 +212,7 @@ impl GitHub {
         Ok(result)
     }
 
-    async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Option<Value>> {
+    pub(super) async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Option<Value>> {
         let res = self.send(method.clone(), path, "application/vnd.github+json", body).await?;
         if method == Method::GET && res.status() == StatusCode::NOT_FOUND {
             return Ok(None);
@@ -217,17 +221,17 @@ impl GitHub {
         serde_json::from_slice(&data).map(Some).map_err(|_| err("GitHub cache response was invalid"))
     }
 
-    async fn get(&self, path: &str) -> Result<Value> {
+    pub(super) async fn get(&self, path: &str) -> Result<Value> {
         self.request(Method::GET, path, None).await?
             .ok_or_else(|| err("Could not read the cache repository with this token"))
     }
 
-    async fn post(&self, path: &str, value: Value) -> Result<Value> {
+    pub(super) async fn post(&self, path: &str, value: Value) -> Result<Value> {
         self.request(Method::POST, path, Some(value)).await?
             .ok_or_else(|| err("GitHub did not accept the cache proposal"))
     }
 
-    async fn tip(&self) -> Result<String> {
+    pub(super) async fn tip(&self) -> Result<String> {
         id(&self.get("git/ref/heads/main").await?["object"], "sha")
     }
 
@@ -290,7 +294,7 @@ impl GitHub {
         pr_url(&rows[0], branch, sha).map(Some)
     }
 
-    async fn blob(&self, bytes: Vec<u8>) -> Result<String> {
+    pub(super) async fn blob(&self, bytes: Vec<u8>) -> Result<String> {
         let body = STANDARD.encode(&bytes);
         drop(bytes);
         id(&self.post("git/blobs", json!({"encoding":"base64","content":body})).await?, "sha")

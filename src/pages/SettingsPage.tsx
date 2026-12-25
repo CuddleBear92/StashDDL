@@ -40,7 +40,7 @@ const TABS = [
   { id: "tags", label: "Tag rules" },
   { id: "hydrus", label: "Hydrus Network", icon: hydrusLogo },
   { id: "boorus", label: "Boorus" },
-  { id: "shared-cache", label: "Shared Cache" },
+  { id: "shared-cache", label: "Shared repository" },
   { id: "display", label: "User Interface" },
   { id: "shortcuts", label: "Shortcuts" },
   { id: "storage", label: "Storage & cache" },
@@ -643,8 +643,6 @@ export function SettingsPage() {
               map={s.mapLinkedAccounts}
               onFollow={(v) => set("followLinkedAccounts", v)}
               onMap={(v) => set("mapLinkedAccounts", v)}
-              shared={s.syncSharedCreatorLinks ?? true}
-              onShared={(v) => set("syncSharedCreatorLinks", v)}
             />
             </SettingsGroup>
           )}
@@ -1853,62 +1851,13 @@ function LinkedAccountsCard({
   map,
   onFollow,
   onMap,
-  shared,
-  onShared,
 }: {
   follow: boolean;
   map: boolean;
   onFollow: (v: boolean) => void;
   onMap: (v: boolean) => void;
-  shared: boolean;
-  onShared: (v: boolean) => void;
 }) {
-  const qc = useQueryClient();
-  const [syncing, setSyncing] = useState(false);
-  const refresh = () => {
-    for (const key of ["linkMapStatus", "linkedAccounts", "removedLinks", "accountSuggestions", "allCreators", "mergedCreatorPosts", "creatorCopies"]) {
-      void qc.invalidateQueries({ queryKey: [key] });
-    }
-  };
-  const sync = async () => {
-    setSyncing(true);
-    try {
-      const r = await api.syncSharedCreatorLinks();
-      notify(r.unchanged ? "Creator link cache is up to date" : `Imported ${r.added.toLocaleString()} links · ${r.blacklisted.toLocaleString()} blacklisted pairs`);
-      refresh();
-    } catch (e) { notify(String(e), "err"); }
-    finally { setSyncing(false); }
-  };
-  const exportShared = async () => {
-    const path = await saveDialog({ defaultPath: "linked_accounts.json", filters: [{ name: "JSON", extensions: ["json"] }] });
-    if (!path) return;
-    try {
-      const [links, blacklist] = await api.exportSharedCreatorLinks(path);
-      notify(`Saved ${links.toLocaleString()} link pairs · ${blacklist.toLocaleString()} blacklist pairs`);
-    } catch (e) { notify(String(e), "err"); }
-  };
   const status = useQuery({ queryKey: ["linkMapStatus"], queryFn: api.linkMapStatus, refetchInterval: 30_000 });
-  const exportIt = async () => {
-    const path = await saveDialog({ defaultPath: "stashddl_linked_accounts.zip", filters: [{ name: "Zip", extensions: ["zip"] }] });
-    if (!path) return;
-    try {
-      const [links, read] = await api.exportLinkedAccounts(path);
-      notify(`Saved ${links.toLocaleString()} links (${read.toLocaleString()} creators read)`);
-    } catch (e) {
-      notify(String(e), "err");
-    }
-  };
-  const importIt = async () => {
-    const path = await open({ multiple: false, filters: [{ name: "Linked accounts", extensions: ["zip", "json"] }] });
-    if (!path || Array.isArray(path)) return;
-    try {
-      const [added, read] = await api.importLinkedAccounts(path);
-      notify(`Imported ${added.toLocaleString()} new links${read ? ` (${read.toLocaleString()} creators read)` : ""}; blacklist applied`);
-      refresh();
-    } catch (e) {
-      notify(String(e), "err");
-    }
-  };
   const st = status.data;
   return (
     <section className="card">
@@ -1926,10 +1875,6 @@ function LinkedAccountsCard({
         Map every creator's linked accounts in the background (one creator every few seconds, most favorited first;
         followed creators' are always read)
       </label>
-      <label className="check">
-        <input type="checkbox" checked={shared} onChange={(e) => onShared(e.target.checked)} />
-        Download the shared creator links and blacklist from Argonaut-Cache automatically
-      </label>
       {st && (
         <div className="usage">
           <UsageBar total={Math.max(st.total, 1)} parts={[{ label: "read", bytes: st.done, tone: "accent" }]} />
@@ -1941,19 +1886,7 @@ function LinkedAccountsCard({
       )}
       {!st && status.isLoading && <div className="muted small">Counting the creators mapped so far…</div>}
       {status.isError && <div className="small warn-text">Couldn't read the mapping progress: {String(status.error)}</div>}
-      <div className="row gap">
-        <button className="btn" onClick={sync} disabled={syncing}>{syncing ? "Syncing…" : "Sync shared links now"}</button>
-        <button className="btn ghost" onClick={exportShared}>Export shared JSON…</button>
-        <button className="btn ghost" onClick={exportIt}>Export local backup…</button>
-        <button className="btn ghost" onClick={importIt}>
-          Import…
-        </button>
-      </div>
-      <p className="muted small">
-        Shared JSON contains only platform IDs, link pairs and blacklist pairs. Review the file before contributing it
-        to Argonaut-Cache; nothing is uploaded automatically. Blacklisted links always win over positive links,
-        including manually added links. Local backups also keep mapping progress. The bundled map works offline.
-      </p>
+      <p className="muted small">Open Settings → Shared repository for creator profiles, synced links, blacklists, imports, exports and community contributions.</p>
     </section>
   );
 }

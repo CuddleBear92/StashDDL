@@ -3198,6 +3198,7 @@ mod browse_cache_tests {
 
 impl Core {
     fn creator_booru_rows(&self, service: &str, creator_id: &str) -> Result<HashMap<Booru, CreatorBooru>> {
+        crate::creator_profiles::ensure_creator_profile_alias(self,service,creator_id)?;
         let conn = self.db.conn()?;
         let mut st = conn.prepare_cached(
             // A booru that gives no count (rule34.xyz): the posts listed, once
@@ -3223,31 +3224,35 @@ impl Core {
     }
 
     fn save_creator_booru(&self, service: &str, creator_id: &str, r: &CreatorBooru) -> Result<()> {
-        let conn = self.db.conn()?;
-        let old: Option<(Option<String>, Option<i64>)> = conn
-            .query_row(
-                "SELECT search, indexed_at FROM booru_creators WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
-                params![service, creator_id, r.booru.key()],
-                |x| Ok((x.get(0)?, x.get(1)?)),
-            )
-            .optional()?;
-        // Another search finds other posts: list them again.
-        let indexed_at = match old {
-            Some((search, at)) if search == r.search => at,
+        let mut conn = self.db.conn()?;
+        let tx = conn.write_transaction()?;
+        if let Some(q)=r.search.as_deref() {
+            if crate::creator_profiles::query_blocked(&tx,service,creator_id,r.booru.key(),q)? {
+                if r.source=="user" { return Err(crate::error::Error::other("This creator query is blacklisted")); }
+                return Ok(());
+            }
+        }
+        let old: Option<(Option<String>, Option<i64>,String)> = tx.query_row(
+            "SELECT search,indexed_at,source FROM booru_creators WHERE service=?1 AND creator_id=?2 AND booru=?3",
+            params![service,creator_id,r.booru.key()],|x|Ok((x.get(0)?,x.get(1)?,x.get(2)?))
+        ).optional()?;
+        // A background heuristic started before a sync or edit must not
+        // overwrite a reviewed mapping or newer local explicit choice.
+        if old.as_ref().is_some_and(|(q,_,src)|
+            matches!(src.as_str(),"user"|"shared") && (q!=&r.search || src!=&r.source)) { return Ok(()); }
+        let indexed_at=match old {
+            Some((search,at,_)) if search==r.search => at,
             Some(_) => {
-                conn.execute(
-                    "DELETE FROM booru_creator_posts WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
-                    params![service, creator_id, r.booru.key()],
-                )?;
+                tx.execute("DELETE FROM booru_creator_posts WHERE service=?1 AND creator_id=?2 AND booru=?3",
+                    params![service,creator_id,r.booru.key()])?;
                 None
             }
             None => None,
         };
-        conn.execute(
-            "INSERT OR REPLACE INTO booru_creators (service, creator_id, booru, search, source, count, checked_at, indexed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![service, creator_id, r.booru.key(), r.search, r.source, r.count, r.checked_at, indexed_at],
-        )?;
+        tx.execute("INSERT OR REPLACE INTO booru_creators(service,creator_id,booru,search,source,count,checked_at,indexed_at)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![service,creator_id,r.booru.key(),r.search,r.source,r.count,r.checked_at,indexed_at])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -3372,17 +3377,20 @@ impl Core {
                 let kept = old.as_ref().map(|o| o.source.as_str());
                 let fresh = old.as_ref().is_some_and(|o| o.checked_at > now() - CREATOR_RECHECK_SECS);
                 // Their files found there say better than a guess.
-                let better = own.is_some() && !matches!(kept, Some("user" | "files"));
+                let better = own.is_some() && !matches!(kept, Some("user" | "files" | "shared"));
                 if (fresh && !force && !better) || resting(b) {
                     return Ok(());
                 }
                 let (search, source) = match (&old, own) {
                     (Some(o), _) if o.source == "user" => (o.search.clone(), "user"),
+                    (Some(o), _) if o.source == "shared" => (o.search.clone(), "shared"),
                     (_, Some(t)) => (Some(t), "files"),
                     _ => {
                         let mut found = (None, "none");
                         for t in others.iter().chain(guesses.iter()) {
+                            if crate::creator_profiles::query_blocked(&self.db.conn()?,service,creator_id,b.key(),t)? { continue; }
                             if let Some(a) = artist_tag(&self.http, b, &acct, t).await? {
+                                if crate::creator_profiles::query_blocked(&self.db.conn()?,service,creator_id,b.key(),&a)? { continue; }
                                 found = (Some(a), if others.contains(t) { "other" } else { "name" });
                                 break;
                             }
@@ -3440,7 +3448,7 @@ impl Core {
         found.sort_by(|a, b| b.1.cmp(&a.1));
         let jobs = s.active().into_iter().filter_map(|b| {
             let row = rows.get(&b)?;
-            if row.search.is_some() || row.source == "user" || resting(b) {
+            if row.search.is_some() || matches!(row.source.as_str(),"user"|"shared") || resting(b) {
                 return None;
             }
             // Only names found since this booru was last asked.
@@ -3456,7 +3464,9 @@ impl Core {
             Some(async move {
                 let mut hit = None;
                 for q in &names {
+                    if crate::creator_profiles::query_blocked(&self.db.conn()?,service,creator_id,b.key(),q)? { continue; }
                     if let Some(a) = artist_tag(&self.http, b, &acct, q).await? {
+                        if crate::creator_profiles::query_blocked(&self.db.conn()?,service,creator_id,b.key(),&a)? { continue; }
                         hit = Some(a);
                         break;
                     }
@@ -3505,18 +3515,36 @@ impl Core {
         names: &[String],
     ) -> Result<Vec<CreatorBooru>> {
         let search = search.map(|q| q.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|q| !q.is_empty());
-        match search {
-            Some(q) => self.save_creator_booru(
-                service,
-                creator_id,
-                &CreatorBooru { booru: b, url: None, search: Some(q), source: "user".into(), count: None, checked_at: 0, progress: None },
-            )?,
-            None => {
-                self.db.conn()?.execute(
-                    "DELETE FROM booru_creators WHERE service = ?1 AND creator_id = ?2 AND booru = ?3",
-                    params![service, creator_id, b.key()],
-                )?;
+        // An explicit replacement/removal is authoritative negative
+        // feedback for the previous query. Do it atomically, then let the
+        // normal refresh count the new query or find a different one.
+        {
+            let mut conn=self.db.conn()?;
+            let tx=conn.write_transaction()?;
+            if let Some(q)=search.as_deref() {
+                if crate::creator_profiles::query_blocked(&tx,service,creator_id,b.key(),q)? {
+                    return Err(crate::error::Error::other("This creator query is blacklisted"));
+                }
             }
+            let old:Option<String>=tx.query_row("SELECT search FROM booru_creators
+                WHERE service=?1 AND creator_id=?2 AND booru=?3",
+                params![service,creator_id,b.key()],|r|r.get::<_,Option<String>>(0)).optional()?.flatten();
+            if let Some(old)=old.as_ref().filter(|q|Some(q.as_str())!=search.as_deref()) {
+                crate::creator_profiles::remember_local_block(&tx,service,creator_id,b.key(),old)?;
+            }
+            if old!=search || search.is_none() {
+                tx.execute("DELETE FROM booru_creator_posts WHERE service=?1 AND creator_id=?2 AND booru=?3",
+                    params![service,creator_id,b.key()])?;
+                tx.execute("DELETE FROM booru_creators WHERE service=?1 AND creator_id=?2 AND booru=?3",
+                    params![service,creator_id,b.key()])?;
+            }
+            if let Some(q)=search.as_deref() {
+                tx.execute("INSERT INTO booru_creators(service,creator_id,booru,search,source,checked_at)
+                    VALUES(?1,?2,?3,?4,'user',0) ON CONFLICT(service,creator_id,booru)
+                    DO UPDATE SET search=excluded.search,source='user',checked_at=0",params![service,creator_id,b.key(),q])?;
+            }
+            crate::creator_profiles::reconcile_accounts(&tx,&[(service.into(),creator_id.into())])?;
+            tx.commit()?;
         }
         self.creator_boorus_refresh(service, creator_id, names, false).await
     }

@@ -23,27 +23,27 @@ use crate::sites::{Family, SiteId};
 
 /// Marks an export of linked accounts.
 const LINKS_FORMAT: &str = "stashddl-linked-accounts";
-const SHARED_FORMAT: &str = "argonaut-creator-links";
+pub(crate) const SHARED_FORMAT: &str = "argonaut-creator-links";
 const SHARED_URL: &str = "https://raw.githubusercontent.com/The-Nautilus-Society/Argonaut-Cache/main/creator-links/linked_accounts.json";
-const MAX_LINK_BYTES: usize = 32 * 1024 * 1024;
-const MAX_LINK_EDGES: usize = 250_000;
+pub(crate) const MAX_LINK_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_LINK_EDGES: usize = 250_000;
 type AccountKey = (String, String);
 type Edge = (AccountKey, AccountKey);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SharedLinks {
-    format: String,
-    version: u32,
-    links: Vec<[String; 4]>,
-    blacklist: Vec<[String; 4]>,
+pub(crate) struct SharedLinks {
+    pub(crate) format: String,
+    pub(crate) version: u32,
+    pub(crate) links: Vec<[String; 4]>,
+    pub(crate) blacklist: Vec<[String; 4]>,
 }
 
 fn edge(a: AccountKey, b: AccountKey) -> Edge {
     if a < b { (a, b) } else { (b, a) }
 }
 
-fn valid_key(service: &str, id: &str) -> bool {
+pub(crate) fn valid_key(service: &str, id: &str) -> bool {
     !service.is_empty() && service.len() <= 32
         && service.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
         && !id.is_empty() && id.len() <= 256
@@ -84,6 +84,8 @@ pub struct SharedLinkSync {
     pub added: usize,
     pub blacklisted: usize,
     pub unchanged: bool,
+    pub queries_added: usize,
+    pub queries_blacklisted: usize,
 }
 
 
@@ -93,7 +95,7 @@ const RECHECK: i64 = 30 * 24 * 3600;
 /// Goes up whenever links change (for caches of grouped listings).
 pub static LINKS_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn links_changed() {
+pub(crate) fn links_changed() {
     LINKS_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -837,6 +839,10 @@ impl Core {
             bytes.to_vec()
         };
         let doc: serde_json::Value = serde_json::from_slice(&json)?;
+        if doc.get("format").and_then(|f| f.as_str()) == Some(crate::creator_profiles::PROFILE_FORMAT) {
+            let result = self.import_creator_profiles(&json)?;
+            return Ok((result.added, 0));
+        }
         if doc.get("format").and_then(|f| f.as_str()) == Some(SHARED_FORMAT) {
             let result = self.import_shared_links(&json)?;
             return Ok((result.added, 0));
@@ -909,24 +915,7 @@ impl Core {
     pub fn export_shared_links(&self, path: &std::path::Path) -> Result<(usize, usize)> {
         let conn = self.db.conn()?;
         let tx = conn.unchecked_transaction()?;
-        let read = |table| -> Result<BTreeSet<Edge>> {
-            let sql = format!("SELECT service, creator_id, other_service, other_id FROM {table}");
-            let mut st = tx.prepare(&sql)?;
-            let rows = st.query_map([], |r| Ok(((r.get::<_, String>(0)?, r.get::<_, String>(1)?),
-                                               (r.get::<_, String>(2)?, r.get::<_, String>(3)?))))?;
-            let mut out = BTreeSet::new();
-            for row in rows {
-                let (a,b) = row?;
-                if a != b && valid_key(&a.0, &a.1) && valid_key(&b.0, &b.1) {
-                    out.insert(edge(a,b));
-                }
-            }
-            Ok(out)
-        };
-        let black = read("removed_links")?;
-        let links: Vec<_> = read("linked_accounts")?.difference(&black).cloned().map(edge_row).collect();
-        let blacklist: Vec<_> = black.into_iter().map(edge_row).collect();
-        let doc = SharedLinks { format: SHARED_FORMAT.into(), version: 1, links, blacklist };
+        let doc = read_shared_links(&tx)?;
         tx.commit()?;
         drop(conn);
         if doc.links.len() + doc.blacklist.len() > MAX_LINK_EDGES {
@@ -950,33 +939,28 @@ impl Core {
         if doc.format != SHARED_FORMAT || doc.version != 1 || doc.links.len()+doc.blacklist.len() > MAX_LINK_EDGES {
             return Err(Error::other("Unsupported or oversized shared linked accounts map"));
         }
-        let blacklist = validate_rows(doc.blacklist)?;
-        let links = validate_rows(doc.links)?;
         let mut conn = self.db.conn()?;
         let tx = conn.write_transaction()?;
-        for (a,b) in &blacklist { block_edge(&tx,a,b)?; }
-        let mut added = 0;
-        {
-            let mut insert = tx.prepare_cached("INSERT OR IGNORE INTO linked_accounts
-                (service,creator_id,other_service,other_id,source) VALUES (?1,?2,?3,?4,'shared')")?;
-            for (a,b) in links.difference(&blacklist) {
-                if !blocked(&tx,a,b)? {
-                    let n = insert.execute(params![a.0,a.1,b.0,b.1])?;
-                    let m = insert.execute(params![b.0,b.1,a.0,a.1])?;
-                    if n+m > 0 { added += 1; }
-                }
-            }
-        }
-        rebuild_all_groups(&tx)?;
+        let result = apply_shared_links(&tx, doc)?;
         tx.commit()?;
         links_changed();
         let _ = self.app.emit("creator-links-changed", ());
-        Ok(SharedLinkSync { added, blacklisted: blacklist.len(), unchanged: false })
+        Ok(result)
     }
 
     /// Download the reviewed public snapshot anonymously, bounded; don't
     /// rewrite the database when its contents are unchanged.
     pub async fn sync_shared_links(self: &Arc<Self>) -> Result<SharedLinkSync> {
+        self.sync_profile_feed(true).await
+    }
+
+    /// Contribution previews must verify the current profile JSON; an old
+    /// link-only feed is not enough to confirm a contribution.
+    pub async fn sync_creator_profiles(self: &Arc<Self>) -> Result<SharedLinkSync> {
+        self.sync_profile_feed(false).await
+    }
+
+    async fn sync_profile_feed(self: &Arc<Self>, allow_legacy: bool) -> Result<SharedLinkSync> {
         use sha2::Digest;
         static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         use std::sync::atomic::Ordering;
@@ -986,11 +970,26 @@ impl Core {
         struct Done;
         impl Drop for Done { fn drop(&mut self) { RUNNING.store(false, Ordering::Release); } }
         let _done = Done;
-        let mut req = self.http.client().get(SHARED_URL);
-        if let Some(etag) = self.db.get_setting("shared_links_etag")?.filter(|t| !t.is_empty()) {
+        let mut profile = true;
+        let mut etag_key = "shared_profiles_etag";
+        let mut hash_key = "shared_profiles_hash";
+        let mut req = self.http.client().get(crate::creator_profiles::PROFILE_URL);
+        if let Some(etag) = self.db.get_setting(etag_key)?.filter(|t| !t.is_empty()) {
             req = req.header(reqwest::header::IF_NONE_MATCH, etag);
         }
-        let response = self.http.send(req).await?;
+        let mut response = self.http.send(req).await?;
+        // Older cache deployments remain usable, but malformed v2 data must
+        // never silently fall back and be considered successfully synced.
+        if allow_legacy && response.status() == reqwest::StatusCode::NOT_FOUND {
+            profile = false;
+            etag_key = "shared_links_etag";
+            hash_key = "shared_links_hash";
+            let mut req = self.http.client().get(SHARED_URL);
+            if let Some(etag) = self.db.get_setting(etag_key)?.filter(|t| !t.is_empty()) {
+                req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+            }
+            response = self.http.send(req).await?;
+        }
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
             return Ok(SharedLinkSync { unchanged: true, ..Default::default() });
         }
@@ -998,15 +997,15 @@ impl Core {
         let etag = response.headers().get(reqwest::header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let bytes = response.bounded_bytes(MAX_LINK_BYTES).await?;
         let hash = hex::encode(sha2::Sha256::digest(&bytes));
-        if self.db.get_setting("shared_links_hash")?.as_deref() == Some(hash.as_str()) {
-            self.db.set_setting("shared_links_etag", etag.as_deref().unwrap_or(""))?;
+        if self.db.get_setting(hash_key)?.as_deref() == Some(hash.as_str()) {
+            self.db.set_setting(etag_key, etag.as_deref().unwrap_or(""))?;
             return Ok(SharedLinkSync { unchanged: true, ..Default::default() });
         }
         let core = self.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let result = core.import_shared_links(&bytes)?;
-            core.db.set_setting("shared_links_hash", &hash)?;
-            core.db.set_setting("shared_links_etag", etag.as_deref().unwrap_or(""))?;
+            let result = if profile { core.import_creator_profiles(&bytes)? } else { core.import_shared_links(&bytes)? };
+            core.db.set_setting(hash_key, &hash)?;
+            core.db.set_setting(etag_key, etag.as_deref().unwrap_or(""))?;
             Ok(result)
         }).await.map_err(|e| Error::other(e.to_string()))?
     }
@@ -1183,8 +1182,49 @@ impl Core {
     }
 }
 
+pub(crate) fn read_shared_links(conn: &r2d2_sqlite::rusqlite::Connection) -> Result<SharedLinks> {
+        let read = |table| -> Result<BTreeSet<Edge>> {
+            let sql = format!("SELECT service, creator_id, other_service, other_id FROM {table}");
+            let mut st = conn.prepare(&sql)?;
+            let rows = st.query_map([], |r| Ok(((r.get::<_, String>(0)?, r.get::<_, String>(1)?),
+                                               (r.get::<_, String>(2)?, r.get::<_, String>(3)?))))?;
+            let mut out = BTreeSet::new();
+            for row in rows {
+                let (a,b) = row?;
+                if a != b && valid_key(&a.0, &a.1) && valid_key(&b.0, &b.1) {
+                    out.insert(edge(a,b));
+                }
+            }
+            Ok(out)
+        };
+        let black = read("removed_links")?;
+        let links: Vec<_> = read("linked_accounts")?.difference(&black).cloned().map(edge_row).collect();
+        let blacklist: Vec<_> = black.into_iter().map(edge_row).collect();
+        Ok(SharedLinks { format: SHARED_FORMAT.into(), version: 1, links, blacklist })
+}
+
+pub(crate) fn apply_shared_links(conn: &r2d2_sqlite::rusqlite::Connection, doc: SharedLinks) -> Result<SharedLinkSync> {
+        let blacklist = validate_rows(doc.blacklist)?;
+        let links = validate_rows(doc.links)?;
+        for (a,b) in &blacklist { block_edge(conn,a,b)?; }
+        let mut added = 0;
+        {
+            let mut insert = conn.prepare_cached("INSERT OR IGNORE INTO linked_accounts
+                (service,creator_id,other_service,other_id,source) VALUES (?1,?2,?3,?4,'shared')")?;
+            for (a,b) in links.difference(&blacklist) {
+                if !blocked(conn,a,b)? {
+                    let n = insert.execute(params![a.0,a.1,b.0,b.1])?;
+                    let m = insert.execute(params![b.0,b.1,a.0,a.1])?;
+                    if n+m > 0 { added += 1; }
+                }
+            }
+        }
+        rebuild_all_groups(conn)?;
+    Ok(SharedLinkSync { added, blacklisted: blacklist.len(), ..Default::default() })
+}
+
 /// The accounts in this one's group (itself at least).
-fn self_group(conn: &r2d2_sqlite::rusqlite::Connection, service: &str, creator_id: &str) -> Result<Vec<(String, String)>> {
+pub(crate) fn self_group(conn: &r2d2_sqlite::rusqlite::Connection, service: &str, creator_id: &str) -> Result<Vec<(String, String)>> {
     let mut st = conn.prepare_cached(
         "SELECT service, creator_id FROM account_groups WHERE grp =
            (SELECT grp FROM account_groups WHERE service = ?1 AND creator_id = ?2)",
@@ -1222,6 +1262,7 @@ fn rebuild_groups(conn: &r2d2_sqlite::rusqlite::Connection, accounts: &[(String,
             done.insert(m);
         }
     }
+    crate::creator_profiles::reconcile_accounts(conn, &all)?;
     Ok(())
 }
 
@@ -1239,6 +1280,7 @@ fn rebuild_all_groups(conn: &r2d2_sqlite::rusqlite::Connection) -> Result<()> {
         if done.contains(&(s.clone(),i.clone())) { continue; }
         done.extend(regroup(conn,&s,&i)?);
     }
+    crate::creator_profiles::reconcile_all(conn)?;
     Ok(())
 }
 

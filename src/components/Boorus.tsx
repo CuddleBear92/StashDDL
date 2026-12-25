@@ -639,6 +639,7 @@ const FOUND_BY: Record<CreatorBooru["source"], string> = {
   files: "the artist tag of their files found there",
   other: "their artist tag on another booru",
   name: "their name is an artist there",
+  shared: "shared creator profile",
   none: "not found there",
   unchecked: "not looked for yet",
 };
@@ -1157,9 +1158,12 @@ export function BooruGallery({
       <div className="toolbar booru-toolbar">
         <form
           className="row gap"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
-            setSearch.mutate(text.trim() || null);
+            const query = text.trim().split(/\s+/).join(" ");
+            if (row.search && row.search !== query &&
+                !await ask(`Replace the mapped query on ${name}? The previous exact query will be blacklisted so it cannot return through automatic discovery or shared profiles.`)) return;
+            setSearch.mutate(query || null);
           }}
         >
           <TagInput
@@ -1179,13 +1183,15 @@ export function BooruGallery({
           {count != null ? `${count.toLocaleString()} post${count === 1 ? "" : "s"} · ` : row.search && "Post count unknown · "}
           {FOUND_BY[row.source]}
         </span>
-        {row.source === "user" && (
+        {(row.source === "user" || row.source === "shared") && row.search && (
           <button
             className="btn ghost small"
-            onClick={() => setSearch.mutate(null)}
-            title="Forget the search set by hand and look for the creator again"
+            onClick={async () => {
+              if (await ask(`Blacklist this mapped query on ${name} and look for the creator again? It won't be restored by automatic or shared mappings.`)) setSearch.mutate(null);
+            }}
+            title="Blacklist this exact mapped query and look for the creator again"
           >
-            Find automatically
+            Blacklist & find automatically
           </button>
         )}
         <button

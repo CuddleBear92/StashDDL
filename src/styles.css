@@ -1564,3 +1564,12 @@ video.kept-version {
   .creator-lists-sidebar { flex-direction: row; flex-wrap: wrap; align-items: center; }
   .creator-list-cover { width: 88px; height: 88px; }
 }
+
+/* Creator mappings load a short, local page only after explicit request. */
+.creator-profile-table { margin-top: 12px; }
+.creator-profile-table input[type="search"] { min-width: 200px; }
+.creator-profile-table td { vertical-align: top; overflow-wrap: anywhere; }
+.creator-profile-details { margin: 8px 0; padding: 12px; background: var(--bg-3); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
+.creator-profile-details h3 { margin: 12px 0 6px; }
+.creator-profile-details h3:first-child { margin-top: 0; }
+.creator-profile-details code { white-space: pre-wrap; }

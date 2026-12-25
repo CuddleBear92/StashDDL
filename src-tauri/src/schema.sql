@@ -369,6 +369,10 @@ CREATE TABLE IF NOT EXISTS creator_links (
     PRIMARY KEY (site, service, creator_id, other_site)
 ) WITHOUT ROWID;
 
+-- Profile mappings may be resolved by either cached platform identity.
+CREATE INDEX IF NOT EXISTS creator_links_profile_id ON creator_links (service, creator_id);
+CREATE INDEX IF NOT EXISTS creator_links_profile_other ON creator_links (service, other_id);
+
 -- The same post on another site (post IDs are the platform's own).
 CREATE INDEX IF NOT EXISTS library_files_by_post_id ON library_files (post_id, service);
 CREATE INDEX IF NOT EXISTS downloads_by_post_id ON downloads (post_id, service);
@@ -784,6 +788,23 @@ CREATE TABLE IF NOT EXISTS booru_creators (
     -- When every post of the search was last listed (booru_creator_posts).
     indexed_at INTEGER,
     PRIMARY KEY (service, creator_id, booru)
+) WITHOUT ROWID;
+-- Public creator profile mappings, separated from effective local queries.
+-- Imported candidates belong to the exact platform account they name.
+CREATE TABLE IF NOT EXISTS creator_profile_queries (
+    service TEXT NOT NULL, creator_id TEXT NOT NULL, booru TEXT NOT NULL, query TEXT NOT NULL,
+    PRIMARY KEY (service, creator_id, booru, query)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS creator_profile_query_blacklist (
+    service TEXT NOT NULL, creator_id TEXT NOT NULL, booru TEXT NOT NULL, query TEXT NOT NULL,
+    PRIMARY KEY (service, creator_id, booru, query)
+) WITHOUT ROWID;
+-- Explicit local preferences and reviewed shared preferences remain separate.
+CREATE TABLE IF NOT EXISTS creator_profile_names (
+    service TEXT NOT NULL, creator_id TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('user','shared')),
+    mode TEXT NOT NULL CHECK (mode IN ('text','account')), value TEXT NOT NULL,
+    PRIMARY KEY (service, creator_id, source)
 ) WITHOUT ROWID;
 -- The background booru cache fill (booru_fill.rs): per booru and search
 -- ('' for the whole gallery), where it got to ("id:<lowest id seen>" or

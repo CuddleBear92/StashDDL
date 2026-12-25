@@ -41,6 +41,8 @@ mod peer;
 
 #[path = "booru_share/contribution_upload.rs"]
 mod contribution_upload;
+#[path = "booru_share/creator_profile_upload.rs"]
+pub(crate) mod creator_profile_upload;
 #[path = "booru_share/contribution_queue.rs"]
 mod contribution_queue;
 #[path = "booru_share/dirty.rs"]

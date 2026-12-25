@@ -28,6 +28,7 @@ mod legacy_credentials;
 mod creator_search;
 mod creator_post_files;
 mod creator_lists;
+mod creator_profiles;
 mod browse_files;
 mod crosssite;
 mod db;
@@ -538,6 +539,8 @@ pub fn run() {
             commands::stop_contribution_queue,
             commands::prepare_booru_contribution,
             commands::submit_prepared_booru_contribution,
+            booru_share::creator_profile_upload::preview_creator_profile_upload,
+            booru_share::creator_profile_upload::submit_creator_profile_upload,
             commands::cache_submission_token_saved,
             commands::set_cache_submission_token,
             commands::clean_booru_export_archives,
@@ -644,6 +647,10 @@ pub fn run() {
             commands::export_linked_accounts,
             commands::export_shared_creator_links,
             commands::sync_shared_creator_links,
+            creator_profiles::creator_profiles_list,
+            creator_profiles::creator_profile_block_query,
+            creator_profiles::creator_profile_set_name,
+            creator_profiles::export_creator_profiles,
             commands::import_linked_accounts,
             commands::service_icon,
             commands::remove_linked_account,

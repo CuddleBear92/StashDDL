@@ -80,6 +80,56 @@ export interface PreviewOnly {
 /** A booru's key in src-tauri/data/boorus.json (e.g. "danbooru"). */
 export type BooruKey = string;
 
+export interface CreatorProfileAccount {
+  service: string;
+  id: string;
+  name: string;
+}
+
+export interface CreatorProfileQuery {
+  service: string;
+  creatorId: string;
+  booru: BooruKey;
+  query: string;
+}
+
+export interface CreatorProfile {
+  service: string;
+  creatorId: string;
+  name: string;
+  displayName?: { mode: "text" | "account"; value: string } | null;
+  accounts: CreatorProfileAccount[];
+  booruQueries: CreatorProfileQuery[];
+  blockedAccounts: CreatorProfileAccount[];
+  blockedQueries: CreatorProfileQuery[];
+}
+
+export interface CreatorProfilePage {
+  items: CreatorProfile[];
+  total: number;
+  hasMore: boolean;
+}
+
+export interface CreatorProfileCounts {
+  links: number;
+  blacklist: number;
+  booruQueries: number;
+  booruBlacklist: number;
+  displayNames: number;
+}
+
+export interface CreatorProfileUploadPreview extends CreatorProfileCounts {
+  sha256: string;
+  bytes: number;
+}
+
+export interface CreatorProfileUploadReceipt {
+  status: "draft" | "open" | "closed";
+  prUrl: string;
+  detail?: string;
+}
+
+
 /** A booru The Argonaut knows (src-tauri/data/boorus.json). */
 export interface BooruSite {
   key: BooruKey;
@@ -304,8 +354,9 @@ export interface CreatorBooru {
   search: string | null;
   /** user: set by hand; files: the artist tag of their files found there;
    * other: that tag, found on another booru; name: their name is an artist
-   * there; none: not found; unchecked: not asked yet. */
-  source: "user" | "files" | "other" | "name" | "none" | "unchecked";
+   * there; shared: a shared creator profile; none: not found;
+   * unchecked: not asked yet. */
+  source: "user" | "files" | "other" | "name" | "shared" | "none" | "unchecked";
   count: number | null;
   /** The booru's search page. */
   url: string | null;
@@ -2219,7 +2270,16 @@ export const api = {
   exportLinkedAccounts: (path: string) => invoke<[number, number]>("export_linked_accounts", { path }),
   /** Export only public platform IDs and blacklist entries as JSON. */
   exportSharedCreatorLinks: (path: string) => invoke<[number, number]>("export_shared_creator_links", { path }),
-  syncSharedCreatorLinks: () => invoke<{ added: number; blacklisted: number; unchanged: boolean }>("sync_shared_creator_links"),
+  syncSharedCreatorLinks: () => invoke<{ added: number; blacklisted: number; unchanged: boolean; queriesAdded?: number; queriesBlacklisted?: number }>("sync_shared_creator_links"),
+  creatorProfilesList: (query: string, offset: number, limit: number) =>
+    invoke<CreatorProfilePage>("creator_profiles_list", { query, offset, limit }),
+  creatorProfileSetName: (service: string, creatorId: string, mode: "text" | "account" | null, value: string | null) =>
+    invoke<void>("creator_profile_set_name", { service, creatorId, mode, value }),
+  creatorProfileBlockQuery: (service: string, creatorId: string, booru: BooruKey, query: string) =>
+    invoke<void>("creator_profile_block_query", { service, creatorId, booru, query }),
+  exportCreatorProfiles: (path: string) => invoke<CreatorProfileCounts>("export_creator_profiles", { path }),
+  previewCreatorProfileUpload: () => invoke<CreatorProfileUploadPreview>("preview_creator_profile_upload"),
+  submitCreatorProfileUpload: (sha256: string) => invoke<CreatorProfileUploadReceipt>("submit_creator_profile_upload", { sha256 }),
   /** Add linked accounts from an export; [new links, creators read]. */
   importLinkedAccounts: (path: string) => invoke<[number, number]>("import_linked_accounts", { path }),
   /** Take an account out of the creator's group (it stays out when sites list it again). */

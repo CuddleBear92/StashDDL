@@ -6,16 +6,25 @@ import { BooruShare, CacheRepositoryLink } from "../components/BooruShare";
 import { BooruCacheFillCard, useBoorus } from "../components/Boorus";
 import { SavedCredentialField } from "../components/SavedCredential";
 import { notify } from "../components/Toasts";
+import { CreatorProfilesSettings } from "./CreatorProfilesSettings";
 
 // GitHub documents owner, lifetime and permissions, not repository selection.
-const CACHE_TOKEN_URL = "https://github.com/settings/personal-access-tokens/new?name=Argonaut%20Cache%20Contributor&description=Submit%20verified%20Booru%20cache%20contributions&target_name=The-Nautilus-Society&expires_in=365&contents=write&pull_requests=write";
+const CACHE_TOKEN_URL = "https://github.com/settings/personal-access-tokens/new?name=Argonaut%20Cache%20Contributor&description=Submit%20verified%20Argonaut%20cache%20contributions&target_name=The-Nautilus-Society&expires_in=365&contents=write&pull_requests=write";
 
 export function SharedCacheSettings({ s, set }: {
   s: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 }) {
   const { label } = useBoorus();
-  return <BooruShare label={label} contributorAccess={<CacheSubmissionTokenCard />}
-    backgroundFill={<BooruCacheFillCard s={s} set={set} />} />;
+  return <>
+    <section className="card">
+      <div className="row between gap wrap"><h2>Shared repository</h2><CacheRepositoryLink /></div>
+      <p className="muted small">Shared Booru metadata and creator profiles are downloaded independently. One contributor credential works for both.</p>
+      <CacheSubmissionTokenCard />
+    </section>
+    <CreatorProfilesSettings autoSync={s.syncSharedCreatorLinks ?? true} onAutoSync={(v) => set("syncSharedCreatorLinks", v)} />
+    <BooruShare label={label} contributorAccess={null}
+      backgroundFill={<BooruCacheFillCard s={s} set={set} />} />
+  </>;
 }
 
 function CacheSubmissionTokenCard() {
