@@ -17,6 +17,8 @@ use crate::error::{Error, Result};
 pub(crate) const PROFILE_FORMAT: &str = "argonaut-creator-profiles";
 pub(crate) const PROFILE_URL: &str =
     "https://raw.githubusercontent.com/The-Nautilus-Society/Argonaut-Cache/main/creator-links/creator_profiles.json";
+pub(crate) const PROFILE_V3_URL: &str =
+    "https://raw.githubusercontent.com/The-Nautilus-Society/Argonaut-Cache/main/creator-links/creator_profiles_v3.json";
 pub(crate) const PROFILE_V2_URL: &str =
     "https://raw.githubusercontent.com/The-Nautilus-Society/Argonaut-Cache/main/creator-links/creator_profiles_v2.json";
 pub(crate) const SITE_REGISTRY_URL: &str =
@@ -36,6 +38,10 @@ struct ProfileDocument {
     booru_blacklist: Vec<Row>,
     #[serde(default)]
     display_names: Vec<Row>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    social_queries: Vec<Row>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    social_blacklist: Vec<Row>,
 }
 
 type CompactEdge = (u32, String, u32, String);
@@ -60,7 +66,7 @@ struct CompactProfileDocument {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum ProfileWire { V1(ProfileDocument), V2(CompactProfileDocument) }
+enum ProfileWire { V1(ProfileDocument), Compact(CompactProfileDocument) }
 
 fn site_registry_valid(sites: &[String]) -> bool {
     sites.len() <= MAX_SITES && sites.iter().collect::<BTreeSet<_>>().len() == sites.len()
@@ -98,7 +104,7 @@ fn site_key(sites: &[String], id: u32, prefix: &str) -> Result<String> {
 
 impl CompactProfileDocument {
     fn expand(self) -> Result<(ProfileDocument, Vec<String>)> {
-        if self.format != PROFILE_FORMAT || self.version != 2 || !site_registry_valid(&self.sites) {
+        if self.format != PROFILE_FORMAT || !matches!(self.version, 2 | 3) || !site_registry_valid(&self.sites) {
             return Err(Error::other("Invalid compact creator profile registry"));
         }
         let mut remaining = MAX_LINK_EDGES.checked_sub(self.links.len() + self.blacklist.len() + self.display_names.len())
@@ -106,13 +112,24 @@ impl CompactProfileDocument {
         let edges = |rows: &[CompactEdge]| -> Result<Vec<Row>> {
             rows.iter().map(|(s,i,t,j)| Ok([site_key(&self.sites,*s,"service:")?,i.clone(),site_key(&self.sites,*t,"service:")?,j.clone()])).collect()
         };
-        let mut queries = |rows: &[CompactQuery]| -> Result<Vec<Row>> {
+        let mut queries = |rows: &[CompactQuery]| -> Result<(Vec<Row>,Vec<Row>)> {
             let mut out = Vec::new();
+            let mut socials = Vec::new();
             for (s,i,q,boards) in rows {
                 if boards.is_empty() || boards.windows(2).any(|v| v[0] >= v[1]) { return Err(Error::other("Invalid compact query targets")); }
                 remaining = remaining.checked_sub(boards.len()).ok_or_else(|| Error::other("Too many expanded creator profile entries"))?;
                 let service = site_key(&self.sites,*s,"service:")?;
                 for board in boards {
+                    if self.version == 3 {
+                        if let Ok(target) = site_key(&self.sites,*board,"social:") {
+                            let row = [service.clone(),i.clone(),format!("social:{target}"),q.clone()];
+                            if social_row(row.clone()).as_ref() != Some(&row) {
+                                return Err(Error::other("Invalid public social identifier"));
+                            }
+                            socials.push(row);
+                            continue;
+                        }
+                    }
                     let row = [service.clone(),i.clone(),site_key(&self.sites,*board,"booru:")?,q.clone()];
                     // New valid Booru keys may be registered before this client
                     // supports them. Validate their public text, but don't apply
@@ -124,9 +141,9 @@ impl CompactProfileDocument {
                     out.push(row);
                 }
             }
-            out.sort();
-            out.dedup();
-            Ok(out)
+            out.sort(); out.dedup();
+            socials.sort(); socials.dedup();
+            Ok((out,socials))
         };
         let names = self.display_names.iter().map(|(s,i,mode,value)| {
             let value = match (mode.as_str(),value) {
@@ -138,9 +155,11 @@ impl CompactProfileDocument {
             if name_row(row.clone()).as_ref() != Some(&row) { return Err(Error::other("Invalid creator profile display name")); }
             Ok(row)
         }).collect::<Result<Vec<Row>>>()?;
+        let (booru_queries,social_queries) = queries(&self.queries)?;
+        let (booru_blacklist,social_blacklist) = queries(&self.query_blacklist)?;
         let mut doc = ProfileDocument { format: PROFILE_FORMAT.into(), version: 1,
             links: edges(&self.links)?, blacklist: edges(&self.blacklist)?,
-            booru_queries: queries(&self.queries)?, booru_blacklist: queries(&self.query_blacklist)?, display_names: names };
+            booru_queries, booru_blacklist, social_queries, social_blacklist, display_names: names };
         for rows in [&mut doc.links, &mut doc.blacklist] {
             for [s,i,t,j] in rows.iter_mut() {
                 if !accounts::valid_key(s,i) || !accounts::valid_key(t,j) || (&*s,&*i)==(&*t,&*j) { return Err(Error::other("Invalid compact creator account")); }
@@ -151,11 +170,12 @@ impl CompactProfileDocument {
         doc.display_names.sort();
         if doc.display_names.windows(2).any(|n| n[0][..2]==n[1][..2])
             || doc.links.iter().any(|r| doc.blacklist.binary_search(r).is_ok())
-            || doc.booru_queries.iter().any(|r| doc.booru_blacklist.binary_search(r).is_ok()) {
+            || doc.booru_queries.iter().any(|r| doc.booru_blacklist.binary_search(r).is_ok())
+            || doc.social_queries.iter().any(|r| doc.social_blacklist.binary_search(r).is_ok()) {
             return Err(Error::other("Conflicting compact creator profile entries"));
         }
         doc.check_size()?;
-        if doc.compact(&self.sites)? != self { return Err(Error::other("Non-canonical compact creator profiles")); }
+        if doc.compact_version(&self.sites,self.version)? != self { return Err(Error::other("Non-canonical compact creator profiles")); }
         Ok((doc,self.sites))
     }
 }
@@ -167,7 +187,7 @@ impl ProfileDocument {
         if bytes.len() > MAX_LINK_BYTES { return Err(Error::other("Creator profile cache is too large")); }
         match serde_json::from_slice::<ProfileWire>(bytes)? {
             ProfileWire::V1(doc) => { doc.check_size()?; Ok((doc, Vec::new(), 1)) }
-            ProfileWire::V2(doc) => { let (doc, sites) = doc.expand()?; Ok((doc, sites, 2)) }
+            ProfileWire::Compact(doc) => { let version=doc.version; let (doc, sites) = doc.expand()?; Ok((doc, sites, version)) }
         }
     }
 
@@ -175,6 +195,7 @@ impl ProfileDocument {
         let mut keys = BTreeSet::new();
         for [s,_,t,_] in self.links.iter().chain(&self.blacklist) { keys.insert(format!("service:{s}")); keys.insert(format!("service:{t}")); }
         for [s,_,b,_] in self.booru_queries.iter().chain(&self.booru_blacklist) { keys.insert(format!("service:{s}")); keys.insert(format!("booru:{b}")); }
+        for [s,_,target,_] in self.social_queries.iter().chain(&self.social_blacklist) { keys.insert(format!("service:{s}")); keys.insert(target.clone()); }
         for [s,_,mode,value] in &self.display_names {
             keys.insert(format!("service:{s}"));
             if mode == "account" { if let Some((s,_)) = account_ref(value) { keys.insert(format!("service:{s}")); } }
@@ -182,10 +203,12 @@ impl ProfileDocument {
         keys
     }
 
-    fn compact(&self, registry: &[String]) -> Result<CompactProfileDocument> {
+    fn compact_version(&self, registry: &[String], version:u32) -> Result<CompactProfileDocument> {
         let mut sites = registry.to_vec();
         let known: BTreeSet<_> = registry.iter().cloned().collect();
-        sites.extend(self.referenced_sites().difference(&known).cloned());
+        let mut referenced = self.referenced_sites();
+        if version==2 { referenced.retain(|key| !key.starts_with("social:")); }
+        sites.extend(referenced.difference(&known).cloned());
         if !site_registry_valid(&sites) { return Err(Error::other("Invalid or oversized creator profile site registry")); }
         let ids: BTreeMap<_,_> = sites.iter().enumerate().map(|(i,k)|(k.as_str(),i as u32 + 1)).collect();
         let id = |prefix: &str, value: &str| ids.get(format!("{prefix}{value}").as_str()).copied()
@@ -193,9 +216,12 @@ impl ProfileDocument {
         let edges = |rows: &[Row]| -> Result<Vec<CompactEdge>> {
             rows.iter().map(|[s,i,t,j]| Ok((id("service:",s)?,i.clone(),id("service:",t)?,j.clone()))).collect()
         };
-        let queries = |rows: &[Row]| -> Result<Vec<CompactQuery>> {
+        let queries = |rows: &[Row],social_rows: &[Row]| -> Result<Vec<CompactQuery>> {
             let mut groups = BTreeMap::<_,BTreeSet<_>>::new();
             for [s,i,b,q] in rows { groups.entry((s,i,q)).or_default().insert(id("booru:",b)?); }
+            if version==3 {
+                for [s,i,target,q] in social_rows { groups.entry((s,i,q)).or_default().insert(id("",target)?); }
+            }
             groups.into_iter().map(|((s,i,q),boards)| Ok((id("service:",s)?,i.clone(),q.clone(),boards.into_iter().collect()))).collect()
         };
         let names = self.display_names.iter().map(|[s,i,mode,value]| {
@@ -206,15 +232,15 @@ impl ProfileDocument {
             Ok((id("service:",s)?,i.clone(),mode.clone(),value))
         }).collect::<Result<Vec<CompactName>>>()?;
         let links = edges(&self.links)?; let blacklist = edges(&self.blacklist)?;
-        let query_blacklist = queries(&self.booru_blacklist)?;
-        let queries = queries(&self.booru_queries)?;
-        Ok(CompactProfileDocument { format: PROFILE_FORMAT.into(), version: 2, sites, links, blacklist, queries, query_blacklist, display_names: names })
+        let query_blacklist = queries(&self.booru_blacklist,&self.social_blacklist)?;
+        let queries = queries(&self.booru_queries,&self.social_queries)?;
+        Ok(CompactProfileDocument { format: PROFILE_FORMAT.into(), version, sites, links, blacklist, queries, query_blacklist, display_names: names })
     }
 
     fn retain_registered(&mut self, registry: &[String]) -> usize {
         let registered: BTreeSet<_> = registry.iter().map(String::as_str).collect();
         let has = |prefix: &str, key: &str| registered.contains(format!("{prefix}{key}").as_str());
-        let total = |doc: &Self| doc.links.len()+doc.blacklist.len()+doc.booru_queries.len()+doc.booru_blacklist.len()+doc.display_names.len();
+        let total = |doc: &Self| doc.links.len()+doc.blacklist.len()+doc.booru_queries.len()+doc.booru_blacklist.len()+doc.display_names.len()+doc.social_queries.len()+doc.social_blacklist.len();
         let before = total(self);
         for rows in [&mut self.links, &mut self.blacklist] {
             rows.retain(|[s,_,t,_]| has("service:",s) && has("service:",t));
@@ -222,15 +248,24 @@ impl ProfileDocument {
         for rows in [&mut self.booru_queries, &mut self.booru_blacklist] {
             rows.retain(|[s,_,b,_]| has("service:",s) && has("booru:",b));
         }
+        for rows in [&mut self.social_queries,&mut self.social_blacklist] {
+            rows.retain(|[s,_,target,_]| has("service:",s) && has("",target));
+        }
         self.display_names.retain(|[s,_,mode,v]| has("service:",s) && (mode != "account"
             || account_ref(v).is_some_and(|(s,_)|has("service:",s))));
         before - total(self)
     }
 
-    fn compact_bytes(&self, registry: &[String]) -> Result<Vec<u8>> {
-        let bytes = serde_json::to_vec(&self.compact(registry)?)?;
+    fn compact_bytes_version(&self, registry: &[String], version:u32) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(&self.compact_version(registry,version)?)?;
         if bytes.len() > MAX_LINK_BYTES { return Err(Error::other("Creator profile cache is too large")); }
         Ok(bytes)
+    }
+
+    fn compact_bytes(&self, registry: &[String]) -> Result<Vec<u8>> {
+        // Older local exports without a social mapping stay readable as v2.
+        let version=if self.social_queries.is_empty() && self.social_blacklist.is_empty() { 2 } else { 3 };
+        self.compact_bytes_version(registry,version)
     }
 
     // Compare the typed document, not raw JSON bytes (the repository adds a newline).
@@ -241,7 +276,7 @@ impl ProfileDocument {
     fn check_size(&self) -> Result<()> {
         if self.format != PROFILE_FORMAT || self.version != 1
             || self.links.len() + self.blacklist.len() + self.booru_queries.len()
-                + self.booru_blacklist.len() + self.display_names.len() > MAX_LINK_EDGES
+                + self.booru_blacklist.len() + self.display_names.len() + self.social_queries.len() + self.social_blacklist.len() > MAX_LINK_EDGES
         {
             return Err(Error::other("Unsupported or oversized creator profile cache"));
         }
@@ -253,6 +288,7 @@ impl ProfileDocument {
             links: self.links.len(), blacklist: self.blacklist.len(),
             booru_queries: self.booru_queries.len(), booru_blacklist: self.booru_blacklist.len(),
             display_names: self.display_names.len(),
+            social_queries: self.social_queries.len(), social_blacklist:self.social_blacklist.len(),
         }
     }
 }
@@ -265,6 +301,10 @@ pub struct ProfileCounts {
     pub(crate) booru_queries: usize,
     pub(crate) booru_blacklist: usize,
     pub(crate) display_names: usize,
+    #[serde(default)]
+    pub(crate) social_queries: usize,
+    #[serde(default)]
+    pub(crate) social_blacklist: usize,
 }
 
 pub(crate) fn profile_counts(bytes: &[u8]) -> Result<ProfileCounts> { Ok(ProfileDocument::parse(bytes)?.counts()) }
@@ -308,6 +348,35 @@ fn query_row(mut row: Row) -> Option<Row> {
     if !accounts::valid_key(&row[0], &row[1]) || !shared_board(&row[2]) { return None; }
     row[3] = normalize(&row[3], 512)?;
     Some(row)
+}
+
+pub(crate) const SOCIAL_TARGETS: [&str;5]=["social:x","social:bluesky","social:instagram","social:deviantart","social:pixiv"];
+
+// Only canonical public identifiers, never arbitrary URLs or inferred names.
+// Match profiles.py exactly, including the conservative DNS-style Bluesky shape.
+fn social_row(mut row: Row) -> Option<Row> {
+    if !accounts::valid_key(&row[0],&row[1]) || !row[3].is_ascii() { return None; }
+    row[3].make_ascii_lowercase();
+    let value=row[3].as_str();
+    let bytes=value.as_bytes();
+    let alnum=|b:u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let edge=|| bytes.first().is_some_and(|b|alnum(*b)) && bytes.last().is_some_and(|b|alnum(*b));
+    let valid=match row[2].as_str() {
+        "social:x" => (1..=15).contains(&bytes.len()) && bytes.iter().all(|b|alnum(*b)||*b==b'_'),
+        "social:bluesky" => {
+            let labels:Vec<_>=value.split('.').collect();
+            bytes.len()<=253 && labels.len()>=2
+                && labels.last().is_some_and(|v|v.as_bytes().first().is_some_and(u8::is_ascii_lowercase))
+                && labels.iter().all(|v| (1..=63).contains(&v.len()) && v.as_bytes().first().is_some_and(|b|alnum(*b))
+                    && v.as_bytes().last().is_some_and(|b|alnum(*b)) && v.bytes().all(|b|alnum(b)||b==b'-'))
+        },
+        "social:instagram" => (1..=30).contains(&bytes.len()) && !value.starts_with('.') && !value.ends_with('.') && !value.contains("..")
+            && bytes.iter().all(|b|alnum(*b)||matches!(*b,b'_'|b'.')),
+        "social:deviantart" => (1..=20).contains(&bytes.len()) && edge() && bytes.iter().all(|b|alnum(*b)||*b==b'-'),
+        "social:pixiv" => (1..=20).contains(&bytes.len()) && bytes[0]!=b'0' && bytes.iter().all(u8::is_ascii_digit),
+        _ => false,
+    };
+    valid.then_some(row)
 }
 
 fn account_ref(s: &str) -> Option<(&str, &str)> {
@@ -424,6 +493,34 @@ pub(crate) fn remember_local_block(conn:&Connection,service:&str,id:&str,booru:&
     Ok(())
 }
 
+fn remember_social_block(conn:&Connection,row:&Row) -> Result<()> {
+    let [s,i,target,identifier]=row;
+    conn.execute("INSERT OR IGNORE INTO creator_profile_social_blacklist VALUES (?1,?2,?3,?4)",params![s,i,target,identifier])?;
+    conn.execute("DELETE FROM creator_profile_social_queries WHERE service=?1 AND creator_id=?2 AND target=?3 AND identifier=?4",params![s,i,target,identifier])?;
+    Ok(())
+}
+
+fn social_rows_for(conn:&Connection,table:&str,members:&[Account]) -> Result<BTreeSet<Row>> {
+    let mut stmt=conn.prepare_cached(&format!("SELECT target,identifier FROM {table} WHERE service=?1 AND creator_id=?2"))?;
+    let mut out=BTreeSet::new();
+    for (s,i) in members {
+        for row in stmt.query_map(params![s,i],|r|Ok([s.clone(),i.clone(),r.get(0)?,r.get(1)?]))? {
+            if let Some(row)=social_row(row?) { out.insert(row); }
+        }
+    }
+    Ok(out)
+}
+
+fn effective_social_rows(conn:&Connection,service:&str,id:&str) -> Result<Vec<ProfileSocial>> {
+    let members=mapping_members(conn,service,id)?;
+    let blocked=social_rows_for(conn,"creator_profile_social_blacklist",&members)?;
+    let blocked:BTreeSet<_>=blocked.iter().map(|r|(&r[2],&r[3])).collect();
+    let mut seen=BTreeSet::new();
+    Ok(social_rows_for(conn,"creator_profile_social_queries",&members)?.into_iter()
+        .filter(|r| !blocked.contains(&(&r[2],&r[3])) && seen.insert((r[2].clone(),r[3].clone())))
+        .map(Into::into).collect())
+}
+
 /// Materialize one effective query per board, for the existing galleries,
 /// counts, tag links and follows. A local explicit distinct query wins; an
 /// exact blocked query never wins, even through another linked account.
@@ -509,11 +606,11 @@ impl Core {
         let mut publication = self.profile_publication()?
             .ok_or_else(|| Error::other("No published creator profile snapshot has been checked"))?;
         if let Some(registry) = registry {
-            if publication.version != 2 || !site_registry_valid(&registry) || !registry.starts_with(&publication.sites) {
+            if publication.version < 2 || !site_registry_valid(&registry) || !registry.starts_with(&publication.sites) {
                 return Err(Error::other("Published site IDs changed or registry is stale; sync again later"));
             }
             publication.sites = registry;
-        } else if publication.version == 2 {
+        } else if publication.version >= 2 {
             return Err(Error::other("Published creator site registry is unavailable"));
         }
         publication.checked_at = crate::db::now();
@@ -531,9 +628,9 @@ impl Core {
     pub(crate) fn sync_profile_document(&self, bytes: &[u8], already_imported: bool, expected_version: u32, registry: Option<Vec<String>>) -> Result<SharedLinkSync> {
         let (mut doc, embedded_sites, version) = ProfileDocument::parse_wire(bytes)?;
         if version != expected_version { return Err(Error::other("Unexpected creator profile feed version")); }
-        let sites = if version == 2 {
+        let sites = if version >= 2 {
             let registry = registry.ok_or_else(|| Error::other("Published creator site registry is unavailable"))?;
-            if !site_registry_valid(&registry) || !registry.starts_with(&embedded_sites) || self.profile_publication()?.is_some_and(|p| p.version==2 && !registry.starts_with(&p.sites)) {
+            if !site_registry_valid(&registry) || !registry.starts_with(&embedded_sites) || self.profile_publication()?.is_some_and(|p| p.version>=2 && !registry.starts_with(&p.sites)) {
                 return Err(Error::other("Published site IDs changed or registry is stale; sync again later"));
             }
             registry
@@ -544,7 +641,7 @@ impl Core {
         let result = if already_imported {
             SharedLinkSync { unchanged: true, ..Default::default() }
         } else {
-            if version == 2 {
+            if version >= 2 {
                 doc.booru_queries.retain(|r| shared_board(&r[2]));
                 doc.booru_blacklist.retain(|r| shared_board(&r[2]));
             }
@@ -564,7 +661,8 @@ impl Core {
         let registered: BTreeSet<_> = registry.iter().cloned().collect();
         let mut supported = doc.referenced_sites();
         supported.extend(Booru::all().iter().filter(|b| b.def().group.is_none()).map(|b| format!("booru:{}",b.key())));
-        let missing_site_ids = if published.as_ref().is_some_and(|p|p.version==2) { supported.difference(&registered).cloned().collect() } else { Vec::new() };
+        supported.extend(SOCIAL_TARGETS.iter().map(|s|s.to_string()));
+        let missing_site_ids = if published.as_ref().is_some_and(|p|p.version>=2) { supported.difference(&registered).cloned().collect() } else { Vec::new() };
         let local_bytes = doc.compact_bytes(registry)?.len();
         Ok(ProfileCacheStats { local: doc.counts(), published, matches_published, local_bytes, missing_site_ids })
     }
@@ -573,6 +671,8 @@ impl Core {
         let queries = checked_rows(doc.booru_queries,false)?;
         let blocked = checked_rows(doc.booru_blacklist,false)?;
         let names = checked_rows(doc.display_names,true)?;
+        let socials = doc.social_queries.into_iter().map(|r| social_row(r).ok_or_else(|| Error::other("Invalid social mapping"))).collect::<Result<BTreeSet<_>>>()?;
+        let social_blocks = doc.social_blacklist.into_iter().map(|r| social_row(r).ok_or_else(|| Error::other("Invalid social blacklist"))).collect::<Result<BTreeSet<_>>>()?;
         let mut anchors = BTreeSet::new();
         for r in &names {
             if !anchors.insert((&r[0],&r[1])) { return Err(Error::other("Conflicting profile display names")); }
@@ -587,6 +687,13 @@ impl Core {
                     SELECT 1 FROM creator_profile_query_blacklist WHERE service=?1 AND creator_id=?2 AND booru=?3 AND query=?4)",
                 params![s,i,b,q])?;
         }
+        for row in &social_blocks { remember_social_block(&tx,row)?; }
+        let mut social_added=0;
+        for [s,i,target,identifier] in socials.difference(&social_blocks) {
+            social_added += tx.execute("INSERT OR IGNORE INTO creator_profile_social_queries
+                SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM creator_profile_social_blacklist
+                    WHERE service=?1 AND creator_id=?2 AND target=?3 AND identifier=?4)",params![s,i,target,identifier])?;
+        }
         for [s,i,mode,value] in &names {
             tx.execute("INSERT INTO creator_profile_names VALUES(?1,?2,'shared',?3,?4)
                 ON CONFLICT(service,creator_id,source) DO UPDATE SET mode=excluded.mode,value=excluded.value",params![s,i,mode,value])?;
@@ -598,6 +705,8 @@ impl Core {
         })?;
         result.queries_added = queries_added;
         result.queries_blacklisted = blocked.len();
+        result.social_added = social_added;
+        result.social_blacklisted = social_blocks.len();
         tx.commit()?;
         accounts::links_changed();
         let _ = self.app.emit("creator-links-changed",());
@@ -623,6 +732,13 @@ impl Core {
             if let Some(row)=query_row(row) { candidates.insert(row); }
         }
         let query_rows = candidates.difference(&blocked).cloned().collect();
+        let read_social = |table:&str| -> Result<BTreeSet<Row>> {
+            let mut st=tx.prepare(&format!("SELECT service,creator_id,target,identifier FROM {table}"))?;
+            let rows=st.query_map([],|r| Ok([r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?]))?.collect::<rusqlite::Result<Vec<Row>>>()?;
+            Ok(rows.into_iter().filter_map(social_row).collect())
+        };
+        let social_blacklist = read_social("creator_profile_social_blacklist")?;
+        let social_queries = read_social("creator_profile_social_queries")?.difference(&social_blacklist).cloned().collect();
         let mut by_account = BTreeMap::new();
         {
             let mut stmt = tx.prepare("SELECT service,creator_id,mode,value FROM creator_profile_names
@@ -637,7 +753,7 @@ impl Core {
         let doc = ProfileDocument {
             format:PROFILE_FORMAT.into(),version:1,links:links.links,blacklist:links.blacklist,
             booru_queries:query_rows,booru_blacklist:blocked.into_iter().collect(),
-            display_names:by_account.into_values().collect(),
+            display_names:by_account.into_values().collect(), social_queries, social_blacklist:social_blacklist.into_iter().collect(),
         };
         doc.check_size()?;
         Ok(doc)
@@ -651,11 +767,16 @@ impl Core {
     }
 
     pub(crate) fn creator_profile_contribution_snapshot(&self) -> Result<(Vec<u8>, usize)> {
-        let registry = self.profile_publication()?.filter(|p| p.version == 2)
-            .ok_or_else(|| Error::other("Sync the published numeric site registry before sharing creator profiles"))?.sites;
+        let publication = self.profile_publication()?.filter(|p| p.version>=2)
+            .ok_or_else(|| Error::other("Sync the published numeric site registry before sharing creator profiles"))?;
         let mut doc = self.creator_profile_document()?;
-        let excluded = doc.retain_registered(&registry);
-        Ok((doc.compact_bytes(&registry)?, excluded))
+        let mut excluded = doc.retain_registered(&publication.sites);
+        if publication.version==2 {
+            // An old repository cannot receive v3 social rows; keep them local.
+            excluded += doc.social_queries.len()+doc.social_blacklist.len();
+            doc.social_queries.clear(); doc.social_blacklist.clear();
+        }
+        Ok((doc.compact_bytes_version(&publication.sites,publication.version)?, excluded))
     }
 
     fn block_profile_query(&self, service:&str,id:&str,booru:&str,query:&str) -> Result<()> {
@@ -669,6 +790,30 @@ impl Core {
         reconcile_accounts(&tx,&[(service.into(),id.into())])?;
         tx.commit()?;
         let _ = self.app.emit("creator-links-changed",());
+        Ok(())
+    }
+
+    fn set_profile_social(&self, service:&str,id:&str,target:&str,identifier:&str,block:bool) -> Result<()> {
+        let mut identifier=identifier.trim();
+        if target!="social:pixiv" { identifier=identifier.strip_prefix('@').unwrap_or(identifier); }
+        let row=social_row([service.into(),id.into(),target.into(),identifier.into()])
+            .ok_or_else(|| Error::other("Enter a valid public social handle or numeric Pixiv user ID (not a URL)"))?;
+        let mut conn=self.db.conn()?;
+        let tx=conn.write_transaction()?;
+        let [s,i,target,identifier]=row;
+        let canonical=canonical_id(&tx,&s,&i)?;
+        if block {
+            remember_social_block(&tx,&[s.clone(),i.clone(),target.clone(),identifier.clone()])?;
+            if canonical!=i { remember_social_block(&tx,&[s,canonical,target,identifier])?; }
+        } else {
+            let members=mapping_members(&tx,&s,&i)?;
+            if social_rows_for(&tx,"creator_profile_social_blacklist",&members)?.iter().any(|r|r[2]==target && r[3]==identifier) {
+                return Err(Error::other("This public social identifier was blacklisted for the creator"));
+            }
+            tx.execute("INSERT OR IGNORE INTO creator_profile_social_queries VALUES (?1,?2,?3,?4)",params![s,canonical,target,identifier])?;
+        }
+        tx.commit()?;
+        let _=self.app.emit("creator-links-changed",());
         Ok(())
     }
 
@@ -719,6 +864,18 @@ impl From<Row> for ProfileQuery {
     }
 }
 
+#[derive(Clone,Debug,Serialize,PartialEq,Eq,PartialOrd,Ord)]
+#[serde(rename_all="camelCase")]
+pub struct ProfileSocial {
+    service:String,
+    creator_id:String,
+    target:String,
+    identifier:String,
+}
+impl From<Row> for ProfileSocial {
+    fn from([service,creator_id,target,identifier]:Row) -> Self { Self{service,creator_id,target,identifier} }
+}
+
 #[derive(Clone,Debug,Serialize)]
 struct DisplayName {
     mode: String,
@@ -735,6 +892,8 @@ struct Profile {
     booru_queries: BTreeSet<ProfileQuery>,
     blocked_accounts: Vec<ProfileAccount>,
     blocked_queries: BTreeSet<ProfileQuery>,
+    social_queries: BTreeSet<ProfileSocial>,
+    blocked_socials: BTreeSet<ProfileSocial>,
     display_name: Option<DisplayName>,
 }
 
@@ -750,14 +909,17 @@ fn profile_matches(p: &Profile, token: &str) -> bool {
     let (negated,t) = token.strip_prefix('-').map_or((false,token),|t|(true,t));
     let link = |s:&str| p.accounts.iter().any(|a| a.service==s);
     let booru = |s:&str| p.booru_queries.iter().any(|q| q.booru==s);
+    let social = |s:&str| p.social_queries.iter().any(|q| q.target==s);
     let matched = match t.split_once(':') {
         Some(("link",s)) => link(s),
         Some(("booru",s)) => booru(s),
-        Some(("missing",s)) => !link(s) && !booru(s),
-        Some(("blocked",s)) => p.blocked_accounts.iter().any(|a| a.service==s) || p.blocked_queries.iter().any(|q| q.booru==s),
+        Some(("social",s)) => social(&format!("social:{s}")),
+        Some(("missing",s)) => !link(s) && !booru(s) && !social(s),
+        Some(("blocked",s)) => p.blocked_accounts.iter().any(|a| a.service==s) || p.blocked_queries.iter().any(|q| q.booru==s) || p.blocked_socials.iter().any(|q|q.target==s),
         _ => p.name.to_lowercase().contains(t) || p.accounts.iter().any(|a|
             a.name.to_lowercase().contains(t) || a.id.to_lowercase().contains(t) || a.service.contains(t))
-            || p.booru_queries.iter().any(|q| q.query.to_lowercase().contains(t)),
+            || p.booru_queries.iter().any(|q| q.query.to_lowercase().contains(t))
+            || p.social_queries.iter().any(|q|q.identifier.contains(t)),
     };
     matched != negated
 }
@@ -774,6 +936,8 @@ fn list_profiles(conn: &Connection, query: &str, offset: usize, limit: usize) ->
             UNION SELECT service,creator_id FROM creator_profile_queries
             UNION SELECT service,creator_id FROM creator_profile_query_blacklist
             UNION SELECT service,creator_id FROM creator_profile_names
+            UNION SELECT service,creator_id FROM creator_profile_social_queries
+            UNION SELECT service,creator_id FROM creator_profile_social_blacklist
         ) SELECT i.service,i.id,COALESCE(g.grp,i.service||':'||i.id),
             COALESCE((SELECT COALESCE(NULLIF(c.display_name,''),NULLIF(c.name,'')) FROM creators c
                  WHERE c.service=i.service AND c.id=i.id AND COALESCE(c.name,'')<>'' ORDER BY c.site LIMIT 1),
@@ -790,7 +954,7 @@ fn list_profiles(conn: &Connection, query: &str, offset: usize, limit: usize) ->
         account_map.insert((service.clone(),id.clone()),(group.clone(),a.clone()));
         groups.entry(group).or_insert_with(|| Profile {
             service,creator_id:id,name,accounts:vec![],booru_queries:BTreeSet::new(),
-            blocked_accounts:vec![],blocked_queries:BTreeSet::new(),display_name:None,
+            blocked_accounts:vec![],blocked_queries:BTreeSet::new(),social_queries:BTreeSet::new(),blocked_socials:BTreeSet::new(),display_name:None,
         }).accounts.push(a);
     }
     drop(stmt);
@@ -811,6 +975,18 @@ fn list_profiles(conn: &Connection, query: &str, offset: usize, limit: usize) ->
         }
     }
     drop(stmt);
+    for (table,blocked) in [("creator_profile_social_queries",false),("creator_profile_social_blacklist",true)] {
+        let mut stmt=conn.prepare(&format!("SELECT service,creator_id,target,identifier FROM {table}"))?;
+        for row in stmt.query_map([],|r|Ok([r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?]))? {
+            let Some(row)=social_row(row?) else { continue; };
+            if let Some((g,_))=account_map.get(&(row[0].clone(),row[1].clone())) {
+                if let Some(p)=groups.get_mut(g) {
+                    if blocked { p.blocked_socials.insert(row.into()); }
+                    else { p.social_queries.insert(row.into()); }
+                }
+            }
+        }
+    }
     let mut stmt=conn.prepare("SELECT service,creator_id,other_service,other_id FROM removed_links
         UNION SELECT other_service,other_id,service,creator_id FROM removed_links")?;
     for row in stmt.query_map([],|r| Ok([r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?]))? {
@@ -849,6 +1025,10 @@ fn list_profiles(conn: &Connection, query: &str, offset: usize, limit: usize) ->
         // remains available for an explicit block.
         let mut seen=BTreeSet::new();
         p.booru_queries.retain(|q| seen.insert((q.booru.clone(),q.query.clone())));
+        let social_blocks:BTreeSet<_>=p.blocked_socials.iter().map(|q|(&q.target,&q.identifier)).collect();
+        let mut social_seen=BTreeSet::new();
+        p.social_queries.retain(|q| !social_blocks.contains(&(&q.target,&q.identifier))
+            && social_seen.insert((q.target.clone(),q.identifier.clone())));
         tokens.split_whitespace().all(|t|profile_matches(&p,t)).then_some(p)
     }).collect();
     matches.sort_by(|a,b|a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(||(&a.service,&a.creator_id).cmp(&(&b.service,&b.creator_id))));
@@ -872,6 +1052,20 @@ pub async fn creator_profiles_list(core: State<'_,Arc<Core>>, query: String, off
 #[tauri::command]
 pub async fn creator_profile_block_query(core: State<'_,Arc<Core>>, service:String,creator_id:String,booru:String,query:String) -> Result<()> {
     core.block_profile_query(&service,&creator_id,&booru,&query)
+}
+
+#[tauri::command]
+pub async fn creator_profile_set_social(core: State<'_,Arc<Core>>,service:String,creator_id:String,target:String,identifier:String,block:bool) -> Result<()> {
+    core.set_profile_social(&service,&creator_id,&target,&identifier,block)
+}
+
+#[tauri::command]
+pub async fn creator_profile_social_links(core: State<'_,Arc<Core>>,service:String,creator_id:String) -> Result<Vec<ProfileSocial>> {
+    let core=core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn=core.db.conn()?;
+        effective_social_rows(&conn,&service,&creator_id)
+    }).await.map_err(|e|Error::other(e.to_string()))?
 }
 
 #[tauri::command]
@@ -1035,6 +1229,78 @@ mod tests {
         assert_eq!(upload["display_names"],compact["display_names"]);
         assert!(core.profile_cache_stats().unwrap().missing_site_ids.contains(&"service:newservice".into()));
         assert!(String::from_utf8(core.creator_profile_snapshot().unwrap()).unwrap().contains("Local test"));
+    }
+
+    #[tokio::test]
+    async fn v3_social_mappings_are_typed_persistent_and_never_erased_by_v2() {
+        let (core,_tmp)=core();
+        let registry:Vec<String>=["service:patreon","service:fanbox","booru:danbooru","social:x",
+            "social:instagram","social:pixiv","social:bluesky","social:deviantart"].into_iter().map(str::to_owned).collect();
+        let raw=serde_json::to_vec(&serde_json::json!({
+            "format":"argonaut-creator-profiles","version":3,"sites":&registry,
+            "links":[[2,"f",1,"100"]],"blacklist":[],
+            "queries":[[1,"100","artist",[3,4,5]],[1,"100","123",[6]]],
+            "query_blacklist":[[1,"100","bad_account",[4]]],"display_names":[]
+        })).unwrap();
+        // Group ordering is by exact decoded query; the numeric string sorts first.
+        let mut wire:serde_json::Value=serde_json::from_slice(&raw).unwrap();
+        wire["queries"].as_array_mut().unwrap().swap(0,1);
+        let raw=serde_json::to_vec(&wire).unwrap();
+        let result=core.sync_profile_document(&raw,false,3,Some(registry.clone())).unwrap();
+        assert_eq!(result.social_added,3);
+        assert_eq!(result.social_blacklisted,1);
+        let stats=core.profile_cache_stats().unwrap();
+        assert_eq!(stats.local.social_queries,3);
+        assert_eq!(stats.published.as_ref().unwrap().counts.social_blacklist,1);
+        assert!(stats.matches_published);
+        assert_eq!(effective(&core,"patreon","100","danbooru").as_deref(),Some("artist"));
+        assert!(effective_social_rows(&core.db.conn().unwrap(),"fanbox","f").unwrap().iter().any(|r|r.target=="social:pixiv" && r.identifier=="123"));
+
+        // Remove only X's exact mapping; the same query text on Instagram and
+        // Danbooru remains valid. A repeated stale import cannot re-add X.
+        core.set_profile_social("patreon","100","social:x","Artist",true).unwrap();
+        core.import_creator_profiles(&raw).unwrap();
+        let retained=effective_social_rows(&core.db.conn().unwrap(),"fanbox","f").unwrap();
+        assert!(!retained.iter().any(|r|r.target=="social:x" && r.identifier=="artist"));
+        assert!(retained.iter().any(|r|r.target=="social:instagram" && r.identifier=="artist"));
+        assert_eq!(effective(&core,"patreon","100","danbooru").as_deref(),Some("artist"));
+        assert!(core.set_profile_social("fanbox","f","social:x","artist",false).is_err());
+        core.set_profile_social("fanbox","f","social:bluesky","Artist.Example.Com",false).unwrap();
+        assert!(core.set_profile_social("fanbox","f","social:x","https://example.invalid/",false).is_err());
+        assert!(!core.profile_cache_stats().unwrap().matches_published);
+        let doc=core.creator_profile_document().unwrap();
+        // No social data is sent to an old v2 feed, even when the standalone
+        // registry already contains social targets. V2 import is additive.
+        let v2=ProfileDocument::parse(&raw).unwrap().compact_bytes_version(&registry,2).unwrap();
+        core.sync_profile_document(&v2,false,2,Some(registry.clone())).unwrap();
+        assert_eq!(core.creator_profile_document().unwrap().digest().unwrap(),doc.digest().unwrap());
+        let (upload,excluded)=core.creator_profile_contribution_snapshot().unwrap();
+        let (projected,_,version)=ProfileDocument::parse_wire(&upload).unwrap();
+        assert_eq!(version,2);assert_eq!(projected.counts().social_queries,0);
+        assert_eq!(excluded,doc.counts().social_queries+doc.counts().social_blacklist);
+        let conn=core.db.conn().unwrap();
+        let page=list_profiles(&conn,"social:bluesky blocked:social:x",0,10).unwrap();
+        assert_eq!(page.total,1);
+        assert!(page.items[0].social_queries.iter().any(|r|r.identifier=="artist.example.com"));
+        assert_eq!(page.items[0].blocked_socials.len(),2);
+    }
+
+    #[test]
+    fn social_identifier_validation_and_canonical_v3_targets() {
+        for (target,identifier,valid) in [
+            ("social:x","Artist",true),("social:x","@artist",false),
+            ("social:bluesky","artist.example.com",true),("social:bluesky","artist..com",false),
+            ("social:instagram","name.part",true),("social:instagram","name..part",false),
+            ("social:deviantart","artist-name",true),("social:deviantart","artist-",false),
+            ("social:pixiv","123",true),("social:pixiv","001",false),
+            ("social:x","https://example.invalid",false),
+        ] {
+            assert_eq!(social_row(["patreon".into(),"1".into(),target.into(),identifier.into()]).is_some(),valid,"{target} {identifier}");
+        }
+        let invalid=br#"{"format":"argonaut-creator-profiles","version":2,"sites":["service:patreon","social:x"],"links":[],"blacklist":[],"queries":[[1,"1","artist",[2]]],"query_blacklist":[],"display_names":[]}"#;
+        assert!(ProfileDocument::parse(invalid).is_err());
+        let invalid=br#"{"format":"argonaut-creator-profiles","version":1,"links":[],"blacklist":[],"booru_queries":[],"booru_blacklist":[],"social_queries":[["patreon","1","social:x","artist"]]}"#;
+        assert!(ProfileDocument::parse(invalid).is_err());
     }
 
     #[test]

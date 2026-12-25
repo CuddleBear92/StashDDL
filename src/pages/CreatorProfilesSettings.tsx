@@ -4,7 +4,7 @@ import { appCreatorPath, useLinkState } from "../lib/nav";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, type CreatorProfile, type CreatorProfileAccount, type CreatorProfileQuery, type CreatorProfileCounts, type CreatorProfileUploadPreview, type CreatorProfileUploadReceipt, type LinkedAccount } from "../lib/api";
+import { api, type CreatorProfile, type CreatorProfileAccount, type CreatorProfileQuery, type CreatorProfileCounts, type CreatorProfileUploadPreview, type CreatorProfileUploadReceipt, type LinkedAccount, type SocialTarget } from "../lib/api";
 import { booruIcon, platformIcon } from "../lib/favicons";
 import { formatBytes } from "../lib/media";
 import { ask } from "../lib/ask";
@@ -12,6 +12,7 @@ import { useTauriEvent } from "../lib/events";
 import { useBoorus } from "../components/Boorus";
 import { useSites } from "../lib/site";
 import { notify } from "../components/Toasts";
+import { SOCIAL_SITES, SocialIcon, SocialIdentityLink } from "../components/CreatorSocialLinks";
 
 const profilesKey = ["creatorProfiles"];
 const PAGE_SIZE = 40;
@@ -32,7 +33,7 @@ function SiteMark({ site, board = false }: { site: string; board?: boolean }) {
 }
 
 function CountSummary({ value }: { value: CreatorProfileCounts }) {
-  return <span>{value.links.toLocaleString()} link pairs · {value.booruQueries.toLocaleString()} Booru queries · {(value.displayNames ?? 0).toLocaleString()} chosen display names · {(value.blacklist + value.booruBlacklist).toLocaleString()} blacklist entries</span>;
+  return <span>{value.links.toLocaleString()} link pairs · {value.booruQueries.toLocaleString()} Booru queries · {(value.socialQueries ?? 0).toLocaleString()} social identifiers · {(value.displayNames ?? 0).toLocaleString()} chosen display names · {(value.blacklist + value.booruBlacklist + (value.socialBlacklist ?? 0)).toLocaleString()} blacklist entries</span>;
 }
 
 function AccountLine({ a }: { a: CreatorProfileAccount }) {
@@ -56,6 +57,10 @@ function ProfileDetails({ profile: p, changed }: { profile: CreatorProfile; chan
   const [name, setName] = useState(p.displayName?.mode === "text" ? p.displayName.value : "");
   const [account, setAccount] = useState(p.displayName?.mode === "account" ? p.displayName.value : `${p.accounts[0]?.service ?? p.service}:${p.accounts[0]?.id ?? p.creatorId}`);
   const [busy, setBusy] = useState(false);
+  const [socialTarget, setSocialTarget] = useState<SocialTarget>("social:x");
+  const [socialIdentifier, setSocialIdentifier] = useState("");
+  const socials=p.socialQueries ?? [];
+  const blockedSocials=p.blockedSocials ?? [];
   async function run(work: () => Promise<void>, message: string) {
     setBusy(true);
     try { await work(); changed(); notify(message); }
@@ -88,10 +93,32 @@ function ProfileDetails({ profile: p, changed }: { profile: CreatorProfile; chan
         void run(() => api.creatorProfileBlockQuery(q.service, q.creatorId, q.booru, q.query), "Query blacklisted");
       }
     }} />)}
-    <h3>Blacklist ({p.blockedAccounts.length + p.blockedQueries.length})</h3>
-    {!p.blockedAccounts.length && !p.blockedQueries.length && <span className="muted small">No blacklisted accounts or queries for this profile.</span>}
+    <h3>Public social identifiers ({socials.length})</h3>
+    <p className="muted small">Add only a creator’s known public handle or Pixiv user ID, never a URL, private information, or guessed account. These explicit mappings are included in your next reviewed shared contribution.</p>
+    {socials.map(q => <div className="row gap-xs wrap" key={JSON.stringify([q.service,q.creatorId,q.target,q.identifier])}>
+      <SocialIdentityLink identity={q} />
+      <button type="button" className="btn ghost small" disabled={busy} onClick={async () => {
+        if (await ask(`Remove and blacklist this ${SOCIAL_SITES[q.target]?.label ?? q.target} public identifier for ${p.name || p.creatorId}? The exact mapping cannot be re-added by shared imports.`))
+          void run(() => api.creatorProfileSetSocial(q.service,q.creatorId,q.target,q.identifier,true), "Social identifier blacklisted");
+      }}>Remove &amp; blacklist</button>
+    </div>)}
+    {!socials.length && <span className="muted small">No public social identifiers mapped.</span>}
+    <div className="row gap wrap">
+      <select aria-label="Social platform" value={socialTarget} onChange={e=>setSocialTarget(e.target.value as SocialTarget)} disabled={busy}>
+        {Object.entries(SOCIAL_SITES).map(([target,info])=><option key={target} value={target}>{info.label}</option>)}
+      </select>
+      <input aria-label="Public social identifier" placeholder={socialTarget==="social:pixiv"?"Numeric user ID":socialTarget==="social:bluesky"?"handle.example.com":"Public handle"} value={socialIdentifier}
+        onChange={e=>setSocialIdentifier(e.target.value)} maxLength={253} spellCheck={false} disabled={busy}/>
+      <button type="button" className="btn small" disabled={busy || !socialIdentifier.trim()} onClick={() => void run(async () => {
+        await api.creatorProfileSetSocial(p.service,p.creatorId,socialTarget,socialIdentifier,false);
+        setSocialIdentifier("");
+      },"Public social identifier saved")}>Add social identifier</button>
+    </div>
+    <h3>Blacklist ({p.blockedAccounts.length + p.blockedQueries.length + blockedSocials.length})</h3>
+    {!p.blockedAccounts.length && !p.blockedQueries.length && !blockedSocials.length && <span className="muted small">No blacklisted accounts or queries for this profile.</span>}
     {p.blockedAccounts.map(a => <AccountLine key={`${a.service}:${a.id}`} a={a} />)}
     {p.blockedQueries.map(q => <QueryLine q={q} key={JSON.stringify([q.service, q.creatorId, q.booru, q.query])} />)}
+    {blockedSocials.map(q=><span className="row gap-xs" key={JSON.stringify([q.service,q.creatorId,q.target,q.identifier])}><SocialIcon target={q.target}/>{SOCIAL_SITES[q.target]?.label ?? q.target}: <code>{q.identifier}</code></span>)}
     <p className="muted small">Blacklist entries always win over positive mappings.</p>
   </div>;
 }
@@ -148,6 +175,7 @@ function ProfilesTable({ changed }: { changed: () => void }) {
   const options = useMemo(() => [...new Set([
     ...services.flatMap(s => [`link:${s}`, `missing:${s}`, `blocked:${s}`, `-link:${s}`]),
     ...boards.flatMap(b => [`booru:${b}`, `missing:${b}`, `blocked:${b}`, `-booru:${b}`]),
+    ...Object.keys(SOCIAL_SITES).flatMap(t=>[t,`missing:${t}`,`blocked:${t}`,`-${t}`]),
   ])], [services, boards]);
   // Native datalist autocompletes the last whitespace-delimited term while
   // preserving the rest of the freeform query. The backend applies filters.
@@ -191,10 +219,12 @@ function ProfilesTable({ changed }: { changed: () => void }) {
           <optgroup label="Boorus">{boards.map(b => <option key={b} value={`booru:${b}`}>{b}</option>)}</optgroup>
           <optgroup label="Missing links">{services.map(s => <option key={s} value={`missing:${s}`}>{s}</option>)}</optgroup>
           <optgroup label="Missing Booru queries">{boards.map(b => <option key={b} value={`missing:${b}`}>{b}</option>)}</optgroup>
+          <optgroup label="Public social identifiers">{Object.entries(SOCIAL_SITES).map(([t,info])=><option key={t} value={t}>{info.label}</option>)}</optgroup>
+          <optgroup label="Missing social mappings">{Object.entries(SOCIAL_SITES).map(([t,info])=><option key={t} value={`missing:${t}`}>{info.label}</option>)}</optgroup>
         </select>
         {raw && <button className="btn ghost small" type="button" onClick={() => setRaw("")}>Clear filter</button>}
       </div>
-      <p className="muted small">Search names or IDs, or combine terms: <code>link:patreon</code>, <code>booru:danbooru</code>, <code>missing:danbooru</code>, <code>blocked:patreon</code>. Use <code>-link:patreon</code> to exclude that platform.</p>
+      <p className="muted small">Search names or IDs, or combine terms: <code>link:patreon</code>, <code>booru:danbooru</code>, <code>missing:danbooru</code>, <code>blocked:patreon</code>, or <code>social:x</code>. Use <code>-link:patreon</code> to exclude that platform.</p>
       <div className="row between gap wrap">
         <span className="muted small" role="status">{filtering || pageQuery.isFetching ? "Reading local profiles…" : data ? `${data.total ? (page.offset + 1).toLocaleString() : 0}–${(page.offset + data.items.length).toLocaleString()} of ${data.total.toLocaleString()} profiles` : "No profiles loaded"}</span>
         <div className="row gap-xs">
@@ -206,15 +236,17 @@ function ProfilesTable({ changed }: { changed: () => void }) {
       {data?.items.length === 0 && <p className="muted small">No matching creator profiles.</p>}
       {!!data?.items.length && <div className="booru-cache-table-scroll">
         <table className="table small">
-          <thead><tr><th>Creator</th><th>Linked accounts</th><th>Booru queries</th><th>Profile</th></tr></thead>
+          <thead><tr><th>Creator</th><th>Linked accounts</th><th>Booru / social mappings</th><th>Profile</th></tr></thead>
           <tbody>{data.items.map(p => {
             const key = JSON.stringify([p.service, p.creatorId]);
-            const count = p.blockedAccounts.length + p.blockedQueries.length;
+            const count = p.blockedAccounts.length + p.blockedQueries.length + (p.blockedSocials?.length ?? 0);
             return <Fragment key={key}>
               <tr>
                 <td><strong>{p.name || p.creatorId}</strong><div className="muted">{p.service}:{p.creatorId}</div></td>
                 <td><div className="row gap-xs wrap">{p.accounts.slice(0, 5).map(a => <span key={`${a.service}:${a.id}`} className="row gap-xs" title={`${a.service}:${a.id}`}><SiteMark site={a.service} />{a.service}</span>)}{p.accounts.length > 5 && <span className="muted">+{p.accounts.length - 5}</span>}</div></td>
-                <td><div className="row gap-xs wrap">{[...new Set(p.booruQueries.map(q => q.booru))].slice(0, 5).map(b => <span key={b} className="row gap-xs"><SiteMark site={b} board />{b}</span>)}<span className="muted">{p.booruQueries.length} queries</span></div></td>
+                <td><div className="row gap-xs wrap">{[...new Set(p.booruQueries.map(q => q.booru))].slice(0, 5).map(b => <span key={b} className="row gap-xs"><SiteMark site={b} board />{b}</span>)}<span className="muted">{p.booruQueries.length} queries</span></div>
+                  {!!p.socialQueries?.length && <div className="row gap-xs wrap">{[...new Set(p.socialQueries.map(q=>q.target))].map(t=><SocialIcon key={t} target={t}/>)}<span className="muted">{p.socialQueries.length} socials</span></div>}
+                </td>
                 <td><div className="row gap-xs wrap">
                   <button type="button" className="btn small" disabled={opening !== null || (!!sites.data && !p.accounts.some(a => sites.data!.some(s => s.enabled && s.services.includes(a.service))))}
                     onClick={() => void openCreator(p, key)} title="Open creator in the app, with mirror copies merged where available">
@@ -244,7 +276,7 @@ export function CreatorProfilesSettings({ autoSync, onAutoSync, externalBusy = f
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
   function refresh(discardPreview = true) {
     if (discardPreview) setPreview(null);
-    for (const key of ["creatorProfileCacheStats", "creatorProfiles", "linkMapStatus", "linkedAccounts", "removedLinks", "accountSuggestions", "allCreators", "mergedCreatorPosts", "creatorCopies", "managedCreators", "creatorBoorus", "booruCreatorPosts"]) void qc.invalidateQueries({ queryKey: [key] });
+    for (const key of ["creatorProfileCacheStats", "creatorProfiles", "creatorProfileSocialLinks", "linkMapStatus", "linkedAccounts", "removedLinks", "accountSuggestions", "allCreators", "mergedCreatorPosts", "creatorCopies", "managedCreators", "creatorBoorus", "booruCreatorPosts"]) void qc.invalidateQueries({ queryKey: [key] });
   }
   // The backend validates the prepared digest again on submit. A late sync
   // event must not erase a preview prepared from that very sync.
@@ -257,7 +289,7 @@ export function CreatorProfilesSettings({ autoSync, onAutoSync, externalBusy = f
   }
   return <section className="card">
     <h2>Shared creator profiles</h2>
-    <p className="muted small">One creator profile groups platform IDs, Booru search queries, selected display names and their blacklists. Queries and links sync locally; opening the table does not visit creators' sites.</p>
+    <p className="muted small">One creator profile groups platform IDs, Booru search queries, public social identifiers, selected display names and their blacklists. Queries and links sync locally; opening the table does not visit creators' sites.</p>
     <label className="check"><input type="checkbox" checked={autoSync} onChange={e => onAutoSync(e.target.checked)} />Download shared creator profiles automatically</label>
     <p className="muted small">Checks hourly, or every five minutes for the hour after you submit a contribution.</p>
     <div className="row gap wrap">
@@ -265,7 +297,7 @@ export function CreatorProfilesSettings({ autoSync, onAutoSync, externalBusy = f
         const path = await save({ defaultPath: "creator_profiles.json", filters: [{ name: "JSON", extensions: ["json"] }] });
         if (path) {
           const c = await api.exportCreatorProfiles(path);
-          notify(`Saved ${c.links.toLocaleString()} link pairs and ${c.booruQueries.toLocaleString()} queries, including blacklists`);
+          notify(`Saved ${c.links.toLocaleString()} link pairs and ${c.booruQueries.toLocaleString()} queries and ${(c.socialQueries ?? 0).toLocaleString()} social identifiers, including blacklists`);
         }
       })}>Export shared JSON…</button>
       <button type="button" className="btn ghost" disabled={!!busy || externalBusy} onClick={() => void run("import", async () => {
@@ -284,7 +316,7 @@ export function CreatorProfilesSettings({ autoSync, onAutoSync, externalBusy = f
       })}>Export local account backup…</button>
     </div>
     <h3>Contribute to Argonaut-Cache</h3>
-    <p className="muted small">Sync with the published cache first, review the public contribution, then explicitly submit it. Only mapped platform IDs, queries, blacklists and chosen display-name preferences are shared; local follow history, local names, and credentials are excluded. Nothing is uploaded without your confirmation. Approved cache writers’ contributions publish after validation; other drafts await owner review.</p>
+    <p className="muted small">Sync with the published cache first, review the public contribution, then explicitly submit it. Only mapped platform IDs, queries, explicit public social identifiers, blacklists and chosen display-name preferences are shared; local follow history, local names, and credentials are excluded. Nothing is uploaded without your confirmation. Approved cache writers’ contributions publish after validation; other drafts await owner review.</p>
     <div className="row gap wrap">
       <button type="button" className="btn primary" disabled={!!busy || externalBusy} onClick={() => void run("preview", async () => {
         setPreview(null); setReceipt(null);

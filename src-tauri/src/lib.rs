@@ -658,6 +658,8 @@ pub fn run() {
             creator_profiles::creator_profile_cache_stats,
             creator_profiles::creator_profile_block_query,
             creator_profiles::creator_profile_set_name,
+            creator_profiles::creator_profile_set_social,
+            creator_profiles::creator_profile_social_links,
             creator_profiles::export_creator_profiles,
             commands::import_linked_accounts,
             commands::service_icon,

@@ -14,6 +14,7 @@ import { PostCard } from "../components/PostCard";
 import { InfiniteSentinel } from "../components/InfiniteSentinel";
 import { FollowButton } from "../components/FollowButton";
 import { CreatorSites } from "../components/CreatorSites";
+import { CreatorSocialLinks } from "../components/CreatorSocialLinks";
 import { CreatorTagPicker } from "../components/CreatorTagPicker";
 import { CreatorBooruTagsPanel } from "../components/BooruTags";
 import { BooruFollowButton, BooruGallery, BooruLibraryCard, CreatorBooruCircles, MergedBooruGallery, useCreatorBoorus } from "../components/Boorus";
@@ -394,6 +395,7 @@ export function CreatorPage() {
                 </span>
               )}
             </div>
+            <CreatorSocialLinks service={service} creatorId={creatorId} />
             {suggestion.data && !versionRule.data && !showVersions && (
               <div className="suggestion-pill" title={suggestion.data.examples[0]?.titles.map(([t, r]) => `${r === 0 ? "✓" : "✕"} ${t}`).join("\n")}>
                 <span>

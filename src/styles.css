@@ -1579,3 +1579,11 @@ video.kept-version {
 .creator-profile-details h3 { margin: 12px 0 6px; }
 .creator-profile-details h3:first-child { margin-top: 0; }
 .creator-profile-details code { white-space: pre-wrap; }
+
+/* Public social identifiers are local-only until a reviewed contribution. */
+.social-identity-icon { display: inline-flex; align-items:center; justify-content:center; width:18px; height:18px; border-radius:4px; font-size:12px; font-weight:750; color:#fff; background:#333; }
+.social-identity-icon[data-social="social:bluesky"] { background:#0878fa; }
+.social-identity-icon[data-social="social:instagram"] { background:#b83c91; }
+.social-identity-icon[data-social="social:deviantart"] { background:#137252; }
+.social-identity-icon[data-social="social:pixiv"] { background:#0077be; }
+.creator-social-links { margin-top:8px; }

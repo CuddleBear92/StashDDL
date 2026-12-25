@@ -799,6 +799,15 @@ CREATE TABLE IF NOT EXISTS creator_profile_query_blacklist (
     service TEXT NOT NULL, creator_id TEXT NOT NULL, booru TEXT NOT NULL, query TEXT NOT NULL,
     PRIMARY KEY (service, creator_id, booru, query)
 ) WITHOUT ROWID;
+-- Explicit public social mappings; no inferred names, private history or URLs.
+CREATE TABLE IF NOT EXISTS creator_profile_social_queries (
+    service TEXT NOT NULL, creator_id TEXT NOT NULL, target TEXT NOT NULL, identifier TEXT NOT NULL,
+    PRIMARY KEY (service, creator_id, target, identifier)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS creator_profile_social_blacklist (
+    service TEXT NOT NULL, creator_id TEXT NOT NULL, target TEXT NOT NULL, identifier TEXT NOT NULL,
+    PRIMARY KEY (service, creator_id, target, identifier)
+) WITHOUT ROWID;
 -- Explicit local preferences and reviewed shared preferences remain separate.
 CREATE TABLE IF NOT EXISTS creator_profile_names (
     service TEXT NOT NULL, creator_id TEXT NOT NULL,

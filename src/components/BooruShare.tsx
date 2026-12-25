@@ -69,7 +69,9 @@ function CreatorStatCounts({ counts }: { counts?: CreatorProfileCounts }) {
     <dl>
       <div><dt>Linked account pairs</dt><dd>{number(counts?.links)}</dd></div>
       <div><dt>Booru query mappings</dt><dd>{number(counts?.booruQueries)}</dd></div>
-      <div><dt>Blacklist entries</dt><dd>{number(counts ? counts.blacklist + counts.booruBlacklist : undefined)}</dd></div>
+      <div><dt>Social identifiers</dt><dd>{number(counts ? counts.socialQueries ?? 0 : undefined)}</dd></div>
+      <div><dt>Blacklist entries</dt><dd>{number(counts ? counts.blacklist + counts.booruBlacklist + (counts.socialBlacklist ?? 0) : undefined)}</dd></div>
+      <div><dt>Social blacklist entries</dt><dd>{number(counts ? counts.socialBlacklist ?? 0 : undefined)}</dd></div>
       <div><dt>Display names</dt><dd>{number(counts?.displayNames)}</dd></div>
     </dl>
   </div>;
@@ -254,7 +256,7 @@ export function BooruShare({ label, contributorAccess, backgroundFill, creatorPr
     mutationFn: api.syncSharedCreatorLinks,
     onSuccess: async (r) => {
       await Promise.all([qc.invalidateQueries({ queryKey: profileStatsKey }), qc.invalidateQueries({ queryKey: ["creatorProfiles"] })]);
-      notify(r.unchanged ? "Creator profiles are up to date" : `Imported ${r.added.toLocaleString()} links · ${(r.queriesAdded ?? 0).toLocaleString()} queries`);
+      notify(r.unchanged ? "Creator profiles are up to date" : `Imported ${r.added.toLocaleString()} links · ${(r.queriesAdded ?? 0).toLocaleString()} queries · ${(r.socialAdded ?? 0).toLocaleString()} social identifiers`);
     },
     onError: (e) => notify(String(e), "err"),
   });
@@ -504,8 +506,8 @@ export function BooruShare({ label, contributorAccess, backgroundFill, creatorPr
   const estimatedDbBytes = all ? estimatePendingDatabaseBytes(all, installed) : 0;
   const profiles = profileStats.data;
   const registry = profiles?.published?.sites ?? [];
-  const missingSiteIds = profiles?.published?.version === 2 ? [...new Set([
-    ...profiles.missingSiteIds,
+  const missingSiteIds = (profiles?.published?.version ?? 0) >= 2 ? [...new Set([
+    ...(profiles?.missingSiteIds ?? []),
     ...(mirrorSites.data?.flatMap(site => site.services.map(service => `service:${service}`)) ?? []).filter(site => !registry.includes(site)),
   ])].sort() : [];
   const canShareAll = !!submissionToken.data && !!queue.data && !sharing && !busy
@@ -521,7 +523,7 @@ export function BooruShare({ label, contributorAccess, backgroundFill, creatorPr
       const current = await api.creatorProfileCacheStats();
       qc.setQueryData(profileStatsKey, current);
       const noChanges = current.matchesPublished;
-      const summary = `${number(preview.links)} linked account pairs · ${number(preview.booruQueries)} Booru query mappings · ${number(preview.blacklist + preview.booruBlacklist)} blacklist entries · ${number(preview.displayNames)} display names`;
+      const summary = `${number(preview.links)} linked account pairs · ${number(preview.booruQueries)} Booru query mappings · ${number(preview.socialQueries ?? 0)} social identifiers · ${number(preview.blacklist + preview.booruBlacklist + (preview.socialBlacklist ?? 0))} blacklist entries · ${number(preview.displayNames)} display names`;
       const excluded = preview.excludedEntries ? ` ${number(preview.excludedEntries)} entries with missing site IDs stay local and will not be uploaded.` : "";
       setCombinedBusy("Review contribution…");
       if (!await ask(`Sync and share both public caches? Creator profiles first: ${noChanges ? "already matches the published snapshot; no new draft needed" : `${summary} (${formatBytes(preview.bytes)}, snapshot ${preview.sha256.slice(0, 12)}…)`}.${excluded} Then queue all ${sites.length} eligible Booru sites once. Your recurring site selection is unchanged.`)) return;
@@ -628,7 +630,7 @@ export function BooruShare({ label, contributorAccess, backgroundFill, creatorPr
             {(profileStats.isError || syncProfiles.isError) && <p className="small err" role="alert">{String(profileStats.error ?? syncProfiles.error)}</p>}
           </SummaryCard>
         </div>
-        {profiles?.published?.version === 2 && <details className="repository-registry">
+        {(profiles?.published?.version ?? 0) >= 2 && <details className="repository-registry">
           <summary>Numeric site registry · {registry.length.toLocaleString()} IDs {missingSiteIds.length ? `· ${missingSiteIds.length} missing` : "· All supported IDs registered"}</summary>
           {missingSiteIds.length ? <><p className="small warn-text">These sites have no published ID. Any affected creator mappings remain local until the registry is updated.</p><div className="row gap-xs wrap">{missingSiteIds.map(site => <code key={site}>{site}</code>)}</div></> : <p className="small muted">No supported site or local mapping is missing an ID in the last checked registry.</p>}
           <button className="btn ghost small" type="button" onClick={() => void openUrl("https://github.com/The-Nautilus-Society/Argonaut-Cache/blob/main/creator-links/site_ids.json").catch(e => notify(String(e),"err"))}>Open site_ids.json ↗</button>

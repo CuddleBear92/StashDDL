@@ -93,6 +93,15 @@ export interface CreatorProfileQuery {
   query: string;
 }
 
+export type SocialTarget = "social:x" | "social:bluesky" | "social:instagram" | "social:deviantart" | "social:pixiv";
+
+export interface CreatorProfileSocial {
+  service: string;
+  creatorId: string;
+  target: SocialTarget;
+  identifier: string;
+}
+
 export interface CreatorProfile {
   service: string;
   creatorId: string;
@@ -102,6 +111,8 @@ export interface CreatorProfile {
   booruQueries: CreatorProfileQuery[];
   blockedAccounts: CreatorProfileAccount[];
   blockedQueries: CreatorProfileQuery[];
+  socialQueries: CreatorProfileSocial[];
+  blockedSocials: CreatorProfileSocial[];
 }
 
 export interface CreatorProfilePage {
@@ -116,6 +127,8 @@ export interface CreatorProfileCounts {
   booruQueries: number;
   booruBlacklist: number;
   displayNames: number;
+  socialQueries: number;
+  socialBlacklist: number;
 }
 
 export interface CreatorProfileCacheStats {
@@ -2280,7 +2293,7 @@ export const api = {
   exportLinkedAccounts: (path: string) => invoke<[number, number]>("export_linked_accounts", { path }),
   /** Export only public platform IDs and blacklist entries as JSON. */
   exportSharedCreatorLinks: (path: string) => invoke<[number, number]>("export_shared_creator_links", { path }),
-  syncSharedCreatorLinks: () => invoke<{ added: number; blacklisted: number; unchanged: boolean; queriesAdded?: number; queriesBlacklisted?: number }>("sync_shared_creator_links"),
+  syncSharedCreatorLinks: () => invoke<{ added: number; blacklisted: number; unchanged: boolean; queriesAdded?: number; queriesBlacklisted?: number; socialAdded?: number; socialBlacklisted?: number }>("sync_shared_creator_links"),
   creatorProfileCacheStats: () => invoke<CreatorProfileCacheStats>("creator_profile_cache_stats"),
   creatorProfilesList: (query: string, offset: number, limit: number) =>
     invoke<CreatorProfilePage>("creator_profiles_list", { query, offset, limit }),
@@ -2288,6 +2301,10 @@ export const api = {
     invoke<void>("creator_profile_set_name", { service, creatorId, mode, value }),
   creatorProfileBlockQuery: (service: string, creatorId: string, booru: BooruKey, query: string) =>
     invoke<void>("creator_profile_block_query", { service, creatorId, booru, query }),
+  creatorProfileSetSocial: (service: string, creatorId: string, target: SocialTarget, identifier: string, block: boolean) =>
+    invoke<void>("creator_profile_set_social", { service, creatorId, target, identifier, block }),
+  creatorProfileSocialLinks: (service: string, creatorId: string) =>
+    invoke<CreatorProfileSocial[]>("creator_profile_social_links", { service, creatorId }),
   exportCreatorProfiles: (path: string) => invoke<CreatorProfileCounts>("export_creator_profiles", { path }),
   previewCreatorProfileUpload: () => invoke<CreatorProfileUploadPreview>("preview_creator_profile_upload"),
   submitCreatorProfileUpload: (sha256: string) => invoke<CreatorProfileUploadReceipt>("submit_creator_profile_upload", { sha256 }),
