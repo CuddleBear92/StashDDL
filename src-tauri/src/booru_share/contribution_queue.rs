@@ -84,6 +84,7 @@ struct GrowthBaseline {
 #[serde(rename_all = "camelCase", default)]
 struct Queue {
     sites: Vec<String>,
+    batch_sites: Option<Vec<String>>,
     automatic: bool,
     remaining: VecDeque<String>,
     results: BTreeMap<String, SiteResult>,
@@ -169,6 +170,7 @@ pub(crate) fn configure_contribution_queue(
     core: &Core,
     sites: Vec<String>,
     automatic: bool,
+    one_shot: bool,
 ) -> Result<()> {
     let _guard = RUN
         .try_lock()
@@ -188,14 +190,7 @@ pub(crate) fn configure_contribution_queue(
     {
         return Err(Error::other("Choose valid Booru sites to share."));
     }
-    let mut seen = HashSet::new();
-    state.sites = sites
-        .into_iter()
-        .filter(|site| seen.insert(site.clone()))
-        .collect();
-    state.automatic = automatic;
-    state.remaining = state.sites.iter().filter(|site| !state.awaiting.contains_key(*site)).cloned().collect();
-    state.update_phase();
+    state.configure_batch(sites, automatic, one_shot);
     state.error = None;
     state.last_schedule_check = now();
     save(core, &state)?;
@@ -271,6 +266,7 @@ pub(crate) fn clear_local_booru_cache(core: &Core, site: &str) -> Result<usize> 
     let mut retries = read_retries(core)?;
     retries.retain(|key| key != site);
     state.sites.retain(|key| key != site);
+    if let Some(batch) = &mut state.batch_sites { batch.retain(|key| key != site); }
     state.remaining.retain(|key| key != site);
     state.results.remove(site);
     state.growth_baselines.remove(site);
@@ -311,6 +307,16 @@ fn due(last: Option<&SiteResult>, posts: u64, at: i64) -> bool {
 }
 
 impl Queue {
+    fn configure_batch(&mut self, sites: Vec<String>, automatic: bool, one_shot: bool) {
+        let mut seen = HashSet::new();
+        let sites: Vec<_> = sites.into_iter().filter(|site| seen.insert(site.clone())).collect();
+        if one_shot { self.batch_sites = Some(sites); }
+        else { self.sites = sites; self.automatic = automatic; self.batch_sites = None; }
+        self.remaining = self.batch_sites.as_ref().unwrap_or(&self.sites).iter()
+            .filter(|site| !self.awaiting.contains_key(*site)).cloned().collect();
+        self.update_phase();
+    }
+
     fn confirm_growth(&mut self, receipt: &Pending) {
         if let Some(baseline) = &receipt.growth_baseline {
             if self.growth_baselines.get(&receipt.site).is_none_or(|old| old.at <= baseline.at) {
@@ -374,7 +380,7 @@ impl Queue {
             "Queued"
         } else if !self.awaiting.is_empty() {
             "Uploads finished; awaiting publication"
-        } else if self.sites.iter().any(|site| self.results.get(site).is_some_and(|r| r.failed)) {
+        } else if self.batch_sites.as_ref().unwrap_or(&self.sites).iter().any(|site| self.results.get(site).is_some_and(|r| r.failed)) {
             "Finished with issues"
         } else {
             "Up to date"
@@ -525,6 +531,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
                 state.remaining.push_back(site.clone());
             }
         }
+        if !state.remaining.is_empty() { state.batch_sites = None; }
         state.last_schedule_check = at;
         save(core, &state)?;
     }
@@ -729,6 +736,19 @@ pub(super) fn spawn(core: Arc<Core>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_shot_all_sites_retains_the_recurring_selection() {
+        let mut queue = Queue { sites: vec!["danbooru".into()], automatic: true, ..Default::default() };
+        queue.configure_batch(vec!["danbooru".into(),"e621".into(),"e621".into()], false, true);
+        assert_eq!(queue.sites, vec!["danbooru"]);
+        assert!(queue.automatic);
+        assert_eq!(queue.batch_sites.as_deref().unwrap(), ["danbooru","e621"]);
+        assert_eq!(queue.remaining, VecDeque::from(["danbooru".to_owned(),"e621".to_owned()]));
+        queue.configure_batch(vec!["gelbooru".into()], false, false);
+        assert_eq!(queue.sites, vec!["gelbooru"]);
+        assert!(!queue.automatic && queue.batch_sites.is_none());
+    }
 
     #[test]
     fn growth_baseline_survives_restart_and_only_advances_for_verified_receipts() {

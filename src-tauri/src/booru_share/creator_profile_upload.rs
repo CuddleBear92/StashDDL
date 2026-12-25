@@ -4,7 +4,7 @@
 use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use reqwest::Method;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::State;
 
@@ -20,30 +20,15 @@ const REVIEW_AGE: Duration = Duration::from_secs(15 * 60);
 
 static REVIEWED: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
-// Strict wire shape: a new field needs an explicit privacy review before it
-// can be included in a public upload. The backend snapshot validates values.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Snapshot {
-    format: String,
-    version: u32,
-    links: Vec<[String; 4]>,
-    blacklist: Vec<[String; 4]>,
-    booru_queries: Vec<[String; 4]>,
-    booru_blacklist: Vec<[String; 4]>,
-    display_names: Vec<[String; 4]>,
-}
-
+// Reuse the strict typed versioned wire schema and expanded-record counts.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UploadPreview {
     sha256: String,
     bytes: usize,
-    links: usize,
-    blacklist: usize,
-    booru_queries: usize,
-    booru_blacklist: usize,
-    display_names: usize,
+    #[serde(flatten)]
+    counts: crate::creator_profiles::ProfileCounts,
+    excluded_entries: usize,
 }
 
 #[derive(Serialize)]
@@ -62,25 +47,14 @@ fn preview(raw: &[u8]) -> Result<UploadPreview> {
     if raw.len() > MAX_BYTES {
         return Err(err("The creator profile snapshot exceeds the 32 MiB upload limit."));
     }
-    let value: Snapshot = serde_json::from_slice(raw)
+    let counts = crate::creator_profiles::profile_counts(raw)
         .map_err(|_| err("Unsupported public creator profile snapshot format."))?;
-    if value.format != "argonaut-creator-profiles" || value.version != 1 {
-        return Err(err("Unsupported public creator profile snapshot version."));
-    }
-    Ok(UploadPreview {
-        sha256: hash(raw),
-        bytes: raw.len(),
-        links: value.links.len(),
-        blacklist: value.blacklist.len(),
-        booru_queries: value.booru_queries.len(),
-        booru_blacklist: value.booru_blacklist.len(),
-        display_names: value.display_names.len(),
-    })
+    Ok(UploadPreview { sha256: hash(raw), bytes: raw.len(), counts, excluded_entries: 0 })
 }
 
-async fn snapshot(core: &Arc<Core>) -> Result<Vec<u8>> {
+async fn snapshot(core: &Arc<Core>) -> Result<(Vec<u8>,usize)> {
     let core = core.clone();
-    tauri::async_runtime::spawn_blocking(move || core.creator_profile_snapshot())
+    tauri::async_runtime::spawn_blocking(move || core.creator_profile_contribution_snapshot())
         .await.map_err(|_| err("Could not prepare the public creator profile export."))?
 }
 
@@ -98,8 +72,9 @@ pub async fn preview_creator_profile_upload(core: State<'_, Arc<Core>>) -> Resul
     // Fresh published sync is mandatory before review. A failed request must
     // not fall back to a stale local export.
     core.sync_creator_profiles().await?;
-    let raw = snapshot(&core).await?;
-    let result = preview(&raw)?;
+    let (raw, excluded_entries) = snapshot(&core).await?;
+    let mut result = preview(&raw)?;
+    result.excluded_entries = excluded_entries;
     *REVIEWED.lock().unwrap() = Some((result.sha256.clone(), Instant::now()));
     Ok(result)
 }
@@ -117,7 +92,7 @@ pub async fn submit_creator_profile_upload(core: State<'_, Arc<Core>>, sha256: S
     // Check the current publication once more. If it or any local edits add
     // data, require a fresh confirmation instead of silently expanding it.
     core.sync_creator_profiles().await?;
-    let raw = snapshot(&core).await?;
+    let (raw, _) = snapshot(&core).await?;
     if preview(&raw)?.sha256 != sha256 {
         *REVIEWED.lock().unwrap() = None;
         return Err(changed());
@@ -262,7 +237,7 @@ mod tests {
     fn preview_rejects_private_or_unknown_fields_and_counts_public_names() {
         let raw = fixture();
         let p = preview(&raw).unwrap();
-        assert_eq!((p.links,p.booru_queries,p.display_names), (1,1,1));
+        assert_eq!((p.counts.links,p.counts.booru_queries,p.counts.display_names), (1,1,1));
         assert_eq!(p.sha256, hash(&raw));
         let mut value: Value = serde_json::from_slice(&raw).unwrap();
         value["followed"] = json!(true);

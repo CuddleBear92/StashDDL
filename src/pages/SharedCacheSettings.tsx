@@ -16,13 +16,9 @@ export function SharedCacheSettings({ s, set }: {
 }) {
   const { label } = useBoorus();
   return <>
-    <section className="card">
-      <div className="row between gap wrap"><h2>Shared repository</h2><CacheRepositoryLink /></div>
-      <p className="muted small">Shared Booru metadata and creator profiles are downloaded independently. One contributor credential works for both.</p>
-      <CacheSubmissionTokenCard />
-    </section>
-    <CreatorProfilesSettings autoSync={s.syncSharedCreatorLinks ?? true} onAutoSync={(v) => set("syncSharedCreatorLinks", v)} />
-    <BooruShare label={label} contributorAccess={null}
+    <BooruShare label={label} contributorAccess={<CacheSubmissionTokenCard />}
+      creatorProfiles={(locked, onBusy) => <CreatorProfilesSettings autoSync={s.syncSharedCreatorLinks ?? true}
+        onAutoSync={(v) => set("syncSharedCreatorLinks", v)} externalBusy={locked} onBusyChange={onBusy} />}
       backgroundFill={<BooruCacheFillCard s={s} set={set} />} />
   </>;
 }

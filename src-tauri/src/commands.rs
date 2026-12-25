@@ -2385,8 +2385,8 @@ pub async fn contribution_queue_status(core: S<'_>) -> Result<crate::booru_share
 
 /// Start a confirmed single-site-at-a-time sharing queue with optional recurrence.
 #[tauri::command]
-pub async fn configure_contribution_queue(core: S<'_>, sites: Vec<String>, automatic: bool) -> Result<()> {
-    blocking(core, move |c| crate::booru_share::configure_contribution_queue(c, sites, automatic)).await
+pub async fn configure_contribution_queue(core: S<'_>, sites: Vec<String>, automatic: bool, one_shot: Option<bool>) -> Result<()> {
+    blocking(core, move |c| crate::booru_share::configure_contribution_queue(c, sites, automatic, one_shot.unwrap_or(false))).await
 }
 
 /// Queue one failed contribution, or all failed contributions when no site is supplied.

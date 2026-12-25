@@ -118,9 +118,18 @@ export interface CreatorProfileCounts {
   displayNames: number;
 }
 
+export interface CreatorProfileCacheStats {
+  local: CreatorProfileCounts;
+  published: { counts: CreatorProfileCounts; bytes: number; checkedAt: number; snapshotHash: string; version: number; sites: string[] } | null;
+  matchesPublished: boolean;
+  localBytes: number;
+  missingSiteIds: string[];
+}
+
 export interface CreatorProfileUploadPreview extends CreatorProfileCounts {
   sha256: string;
   bytes: number;
+  excludedEntries?: number;
 }
 
 export interface CreatorProfileUploadReceipt {
@@ -265,6 +274,7 @@ export interface ContributionGrowthBaseline {
 
 export interface ContributionQueueStatus {
   sites: string[];
+  batchSites?: string[] | null;
   automatic: boolean;
   remaining: string[];
   paused: boolean;
@@ -2271,6 +2281,7 @@ export const api = {
   /** Export only public platform IDs and blacklist entries as JSON. */
   exportSharedCreatorLinks: (path: string) => invoke<[number, number]>("export_shared_creator_links", { path }),
   syncSharedCreatorLinks: () => invoke<{ added: number; blacklisted: number; unchanged: boolean; queriesAdded?: number; queriesBlacklisted?: number }>("sync_shared_creator_links"),
+  creatorProfileCacheStats: () => invoke<CreatorProfileCacheStats>("creator_profile_cache_stats"),
   creatorProfilesList: (query: string, offset: number, limit: number) =>
     invoke<CreatorProfilePage>("creator_profiles_list", { query, offset, limit }),
   creatorProfileSetName: (service: string, creatorId: string, mode: "text" | "account" | null, value: string | null) =>
@@ -2305,7 +2316,7 @@ export const api = {
   downloadBooruPack: (booru: string | null) => invoke<number>("download_booru_pack", { booru }),
   exportBooruCache: (dir: string, booru: string | null = null) => invoke<BooruManifest>("export_booru_cache", { dir, booru }),
   contributionQueueStatus: () => invoke<ContributionQueueStatus>("contribution_queue_status"),
-  configureContributionQueue: (sites: string[], automatic: boolean) => invoke<void>("configure_contribution_queue", { sites, automatic }),
+  configureContributionQueue: (sites: string[], automatic: boolean, oneShot = false) => invoke<void>("configure_contribution_queue", { sites, automatic, oneShot }),
   retryContributionSite: (site: string | null) => invoke<number>("retry_contribution_site", { site }),
   setContributionQueuePaused: (paused: boolean) => invoke<void>("set_contribution_queue_paused", { paused }),
   stopContributionQueue: () => invoke<void>("stop_contribution_queue"),

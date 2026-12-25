@@ -24,7 +24,8 @@ import { HydrusTagRules } from "../components/HydrusTagRules";
 import { useTauriEvent } from "../lib/events";
 import { LibraryCheckRow } from "../components/LibraryCheckRow";
 import { LibraryVerifyCard } from "../components/LibraryVerifyCard";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigationType } from "react-router-dom";
+import type { NavState } from "../lib/nav";
 import hydrusLogo from "../assets/hydrus.svg";
 import { BoorusCard } from "../components/Boorus";
 import { AccountsSettings } from "./AccountsPage";
@@ -184,6 +185,7 @@ export function SettingsPage() {
   const [s, setS] = useState<Settings | null>(null);
   const [showLog, setShowLog] = useState(false);
   const location = useLocation();
+  const navigationType = useNavigationType();
   const [tab, setTab] = useState<Tab>(() => tabFromHash(location.hash) ?? storedTab());
   const [query, setQuery] = useState("");
   const [focusBooru, setFocusBooru] = useState<BooruKey | null>(null);
@@ -194,8 +196,10 @@ export function SettingsPage() {
     setQuery("");
     setFocusBooru(null);
     setTab(t);
-    document.querySelector("main.content")?.scrollTo({ top: 0 });
-  }, [location.hash, location.key]);
+    // On Back, the page's existing ScrollRestorer owns scroll restoration.
+    if (navigationType !== "POP" && !(location.state as NavState | null)?.restore)
+      document.querySelector("main.content")?.scrollTo({ top: 0 });
+  }, [location.hash, location.key, location.state, navigationType]);
   const searching = !!query.trim();
   const show = (t: Tab) => searching || tab === t;
   // Checking cache sizes can scan a large database and thumbnail directory.

@@ -3,17 +3,20 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, type BooruArchiveCleanup, type BooruKey, type BooruHashCounts, type BooruCacheCounts, type BooruCacheSnapshot, type BooruPackInfo, type BooruShareProgress, type BooruShareStatus, type ContributionQueueStatus } from "../lib/api";
+import { api, type BooruArchiveCleanup, type BooruKey, type BooruHashCounts, type BooruCacheCounts, type BooruCacheSnapshot, type BooruPackInfo, type BooruShareProgress, type BooruShareStatus, type ContributionQueueStatus, type CreatorProfileCounts, type CreatorProfileUploadReceipt } from "../lib/api";
 import { ask } from "../lib/ask";
 import { formatBytes, formatRelative } from "../lib/media";
 import { notify } from "./Toasts";
 import { useStatusSnapshot } from "../lib/status";
 import { usePersistent } from "../lib/usePersistent";
 import { StatusJobs } from "./StatusPanel";
+import { useTauriEvent } from "../lib/events";
+import { useSites } from "../lib/site";
 
 const exportKey = ["exportBooruCache"];
 const statusKey = ["booruShare"];
 const statsKey = ["booruCacheStats"];
+const profileStatsKey = ["creatorProfileCacheStats"];
 
 function number(value?: number) {
   return value == null ? "—" : value.toLocaleString();
@@ -50,6 +53,7 @@ function SummaryCard({ title, posts, hashes, children }: {
   return (
     <article className="booru-cache-stat">
       <h3>{title}</h3>
+      <h4 className="repository-stat-heading">Booru cache</h4>
       <dl>
         <div><dt>Cached posts</dt><dd>{number(posts)}</dd></div>
         <div><dt>Unique files <small>by MD5</small></dt><dd>{number(hashes?.uniqueFiles)}</dd></div>
@@ -59,6 +63,18 @@ function SummaryCard({ title, posts, hashes, children }: {
     </article>
   );
 }
+function CreatorStatCounts({ counts }: { counts?: CreatorProfileCounts }) {
+  return <div className="repository-profile-stats">
+    <h4 className="repository-stat-heading">Creator profiles</h4>
+    <dl>
+      <div><dt>Linked account pairs</dt><dd>{number(counts?.links)}</dd></div>
+      <div><dt>Booru query mappings</dt><dd>{number(counts?.booruQueries)}</dd></div>
+      <div><dt>Blacklist entries</dt><dd>{number(counts ? counts.blacklist + counts.booruBlacklist : undefined)}</dd></div>
+      <div><dt>Display names</dt><dd>{number(counts?.displayNames)}</dd></div>
+    </dl>
+  </div>;
+}
+
 const archiveReviewPreference = "booru-review-archives-after-export";
 type ArchiveCleanupMode = "off" | "review" | "auto";
 // Round up a measured fresh V2 import (~1 KB per post). This is a budget,
@@ -172,7 +188,7 @@ function ContributionSitePicker({ sites, selected, onChange, label, disabled }: 
 
 function queueCounts(queue: ContributionQueueStatus) {
   const waiting = Object.values(queue.awaiting ?? {});
-  const done = Object.entries(queue.results).filter(([site]) => queue.sites.includes(site) && !queue.awaiting?.[site] && !queue.remaining.includes(site));
+  const done = Object.entries(queue.results).filter(([site]) => (queue.batchSites ?? queue.sites).includes(site) && !queue.awaiting?.[site] && !queue.remaining.includes(site));
   const failed = done.filter(([, result]) => result.failed).length;
   return [
     `${done.length - failed} complete`, `${waiting.filter((receipt) => receipt.url).length} awaiting publication`,
@@ -222,10 +238,26 @@ function ContributionRows({ queue, local, label, onRetry, retryDisabled, retryPe
  * the repository's booru-cache folder; everyone else downloads the packs
  * here instead of paging through the boorus themselves.
  */
-export function BooruShare({ label, contributorAccess, backgroundFill }: {
+export function BooruShare({ label, contributorAccess, backgroundFill, creatorProfiles }: {
   label: (site: BooruKey) => string; contributorAccess: ReactNode; backgroundFill: ReactNode;
+  creatorProfiles: (locked: boolean, onBusy: (busy: boolean) => void) => ReactNode;
 }) {
   const qc = useQueryClient();
+  const [combinedBusy, setCombinedBusy] = useState("");
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [combinedReceipt, setCombinedReceipt] = useState<CreatorProfileUploadReceipt | null>(null);
+  const profileStats = useQuery({ queryKey: profileStatsKey, queryFn: api.creatorProfileCacheStats, staleTime: 30_000, refetchInterval: 60_000 });
+  const mirrorSites = useSites();
+  useTauriEvent("creator-links-changed", () => void qc.invalidateQueries({ queryKey: profileStatsKey }));
+  useTauriEvent("creator-profile-stats-changed", () => void qc.invalidateQueries({ queryKey: profileStatsKey }));
+  const syncProfiles = useMutation({
+    mutationFn: api.syncSharedCreatorLinks,
+    onSuccess: async (r) => {
+      await Promise.all([qc.invalidateQueries({ queryKey: profileStatsKey }), qc.invalidateQueries({ queryKey: ["creatorProfiles"] })]);
+      notify(r.unchanged ? "Creator profiles are up to date" : `Imported ${r.added.toLocaleString()} links · ${(r.queriesAdded ?? 0).toLocaleString()} queries`);
+    },
+    onError: (e) => notify(String(e), "err"),
+  });
   const [exportSite, setExportSite] = useState("");
   const [selectedContributions, setSelectedContributions] = useState<string[] | null>(null);
   const [automaticContributions, setAutomaticContributions] = useState<boolean | null>(null);
@@ -236,7 +268,8 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
   });
   const queued = queue.data;
   const contributionSites = selectedContributions ?? queued?.sites ?? [];
-  const processed = queued?.sites.filter((site) => !queued.remaining.includes(site) && (queued.awaiting?.[site] || queued.results[site])).length ?? 0;
+  const batchSites = queued?.batchSites ?? queued?.sites ?? [];
+  const processed = batchSites.filter((site) => !queued?.remaining.includes(site) && (queued?.awaiting?.[site] || queued?.results[site])).length;
   const automatic = automaticContributions ?? queued?.automatic ?? false;
   const sharing = !!queued && (!!queued.remaining.length || !!queued.pending);
   const [shareOpen, setShareOpen] = usePersistent("booru-share-contributions-open", false);
@@ -394,7 +427,7 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
     },
     onError: (e) => notify(String(e), "err"),
   });
-  const busy = progress != null || dl.isPending || offline.isPending || clearSite.isPending;
+  const busy = progress != null || dl.isPending || offline.isPending || clearSite.isPending || !!combinedBusy;
   const showing = progress && (progress.phase === "downloading" || progress.phase === "importing") ? progress.booru : dl.isPending ? dl.variables : undefined;
   const exporting = useIsMutating({ mutationKey: exportKey }) > 0;
   const snapshot = useStatusSnapshot(exporting || sharing || recount.isPending).data;
@@ -469,6 +502,52 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
   const lastExportSite = s?.lastExportBooru ? m?.packs.find((p) => p.booru === s.lastExportBooru) : all;
   const needsMerge = !!s?.lastExport && !manifestError && !!lastExportSite?.files.some((f) => !installed.has(f.file));
   const estimatedDbBytes = all ? estimatePendingDatabaseBytes(all, installed) : 0;
+  const profiles = profileStats.data;
+  const registry = profiles?.published?.sites ?? [];
+  const missingSiteIds = profiles?.published?.version === 2 ? [...new Set([
+    ...profiles.missingSiteIds,
+    ...(mirrorSites.data?.flatMap(site => site.services.map(service => `service:${service}`)) ?? []).filter(site => !registry.includes(site)),
+  ])].sort() : [];
+  const canShareAll = !!submissionToken.data && !!queue.data && !sharing && !busy
+    && !configure.isPending && !profileBusy && !syncProfiles.isPending && !exporting && !cleanup.isPending && !recount.isPending;
+  async function shareAll() {
+    if (!canShareAll) return;
+    const sites = [...shareSites];
+    setCombinedReceipt(null);
+    setCombinedBusy("Syncing creator profiles…");
+    let profileSubmitted = false;
+    try {
+      const preview = await api.previewCreatorProfileUpload();
+      const current = await api.creatorProfileCacheStats();
+      qc.setQueryData(profileStatsKey, current);
+      const noChanges = current.matchesPublished;
+      const summary = `${number(preview.links)} linked account pairs · ${number(preview.booruQueries)} Booru query mappings · ${number(preview.blacklist + preview.booruBlacklist)} blacklist entries · ${number(preview.displayNames)} display names`;
+      const excluded = preview.excludedEntries ? ` ${number(preview.excludedEntries)} entries with missing site IDs stay local and will not be uploaded.` : "";
+      setCombinedBusy("Review contribution…");
+      if (!await ask(`Sync and share both public caches? Creator profiles first: ${noChanges ? "already matches the published snapshot; no new draft needed" : `${summary} (${formatBytes(preview.bytes)}, snapshot ${preview.sha256.slice(0, 12)}…)`}.${excluded} Then queue all ${sites.length} eligible Booru sites once. Your recurring site selection is unchanged.`)) return;
+      const freshQueue = await api.contributionQueueStatus();
+      if (freshQueue.pending || freshQueue.remaining.length) throw new Error("A Booru contribution queue started in the meantime. Finish or stop it before sharing all.");
+      if (!noChanges) {
+        setCombinedBusy("Submitting creator profiles first…");
+        const receipt = await api.submitCreatorProfileUpload(preview.sha256);
+        setCombinedReceipt(receipt);
+        profileSubmitted = true;
+      }
+      if (sites.length) {
+        setCombinedBusy("Queuing every Booru site…");
+        await api.configureContributionQueue(sites, false, true);
+        await queue.refetch();
+        notify(noChanges ? "Creator profiles already match; Booru sharing queued." : "Creator profile draft submitted first; Booru sharing queued.");
+      } else notify(noChanges ? "Creator profiles already match; no eligible Booru sites." : "Creator profile draft submitted; no eligible Booru sites.");
+    } catch (e) {
+      notify(`${profileSubmitted ? "Creator proposal submitted; Booru sharing not started. " : ""}${String(e)}`, "err");
+    } finally {
+      setCombinedBusy("");
+      void qc.invalidateQueries({ queryKey: profileStatsKey });
+      void queue.refetch();
+    }
+  }
+
   return (
     <>
       {cacheMenu && createPortal(<div ref={menuBox} className="context-menu" style={{left: cacheMenu.x, top: cacheMenu.y}}
@@ -494,7 +573,8 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
         </>}
       </dialog>
       <section className="card booru-share">
-        <h2>Shared Booru cache</h2>
+        <div className="row between gap wrap"><h2>Shared repository overview</h2><CacheRepositoryLink /></div>
+        <p className="small muted">Your local metadata and the last checked public repository. Uploaded data is verified and published independently.</p>
         <div className="booru-cache-stat-grid">
           <SummaryCard title="Your cache" posts={local?.total.posts} hashes={local?.total.hashes}>
             <p className="small" title="Overall net growth since the most recent verified upload of any site. Files are deduplicated across all sites.">
@@ -520,8 +600,10 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
               </div>
             )}
             {(recount.isError || stats.isError) && <p className="small err" role="alert">{String(recount.error ?? stats.error)}</p>}
+            <CreatorStatCounts counts={profiles?.local} />
+            <p className="small muted">{profiles ? `${formatBytes(profiles.localBytes)} local compact JSON` : profileStats.isPending ? "Counting profiles…" : "Creator counts unavailable"}</p>
           </SummaryCard>
-          <SummaryCard title="Published shared cache" posts={all?.posts} hashes={all?.hashCounts}>
+          <SummaryCard title="Published repository" posts={all?.posts} hashes={all?.hashCounts}>
             <p className="small muted">{m && all
               ? `Published ${formatRelative(m.exported)} · ${published.size} sites · ${formatBytes(size(all))} compressed`
               : st.isLoading ? "Checking what’s published…" : "Published stats unavailable"}</p>
@@ -529,28 +611,47 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
             {all && <MediaCounts pack={all} />}
             <div className="row gap wrap small">
               <button type="button" className="btn small" onClick={() => st.refetch()} disabled={st.isFetching}>Check for updates</button>
-              <CacheRepositoryLink />
               {all && !manifestError && (showing === null ? <PackProgress label="Every booru" progress={progress ?? undefined} /> : have(all)
                 ? <InSync />
                 : <button type="button" className="btn small" disabled={busy || !all.files.length}
                     onClick={() => dl.mutate(null)}>Add every booru ({formatBytes(remaining(all))})</button>)}
             </div>
             {manifestError && <p className="small muted" role="status">{manifestError}</p>}
+            <CreatorStatCounts counts={profiles?.published?.counts} />
+            <p className="small muted" title={profiles?.published ? new Date(profiles.published.checkedAt * 1000).toLocaleString() : undefined}>
+              {profiles?.published ? `Last successful sync ${formatRelative(profiles.published.checkedAt)} · ${formatBytes(profiles.published.bytes)} JSON · v${profiles.published.version}` : "Published creator counts not checked yet"}
+            </p>
+            <div className="row gap wrap small">
+              <button type="button" className="btn small" disabled={busy || profileBusy || syncProfiles.isPending} onClick={() => syncProfiles.mutate()}>{syncProfiles.isPending ? "Syncing…" : "Sync profiles now"}</button>
+              {profiles?.published && <span className={profiles.matchesPublished ? "ok-text" : "muted"}>{profiles.matchesPublished ? "✓ Matches published snapshot" : "Local mappings differ"}</span>}
+            </div>
+            {(profileStats.isError || syncProfiles.isError) && <p className="small err" role="alert">{String(profileStats.error ?? syncProfiles.error)}</p>}
           </SummaryCard>
         </div>
+        {profiles?.published?.version === 2 && <details className="repository-registry">
+          <summary>Numeric site registry · {registry.length.toLocaleString()} IDs {missingSiteIds.length ? `· ${missingSiteIds.length} missing` : "· All supported IDs registered"}</summary>
+          {missingSiteIds.length ? <><p className="small warn-text">These sites have no published ID. Any affected creator mappings remain local until the registry is updated.</p><div className="row gap-xs wrap">{missingSiteIds.map(site => <code key={site}>{site}</code>)}</div></> : <p className="small muted">No supported site or local mapping is missing an ID in the last checked registry.</p>}
+          <button className="btn ghost small" type="button" onClick={() => void openUrl("https://github.com/The-Nautilus-Society/Argonaut-Cache/blob/main/creator-links/site_ids.json").catch(e => notify(String(e),"err"))}>Open site_ids.json ↗</button>
+        </details>}
+        <div className="row gap wrap">
+          <button type="button" className="btn primary" disabled={!canShareAll} onClick={() => void shareAll()}>{combinedBusy || "Sync & share all"}</button>
+          <span className="small muted">Creator profiles first, then every eligible Booru site once. Leaves automatic sharing settings unchanged.</span>
+        </div>
+        {combinedReceipt && <p className="small" role="status">Creator profile proposal: {combinedReceipt.detail} <a href={combinedReceipt.prUrl} onClick={e => {e.preventDefault();void openUrl(combinedReceipt.prUrl).catch(e => notify(String(e),"err"));}}>Open PR ↗</a></p>}
+        {contributorAccess}
       </section>
+      {creatorProfiles(!!combinedBusy || syncProfiles.isPending, setProfileBusy)}
       <section className="card cache-sharing-card">
         <div className="row between gap wrap">
           <h2>Share cache contributions</h2>
-          {contributorAccess}
         </div>
         <p className="small muted">Only changed archives are uploaded. All selected sites are submitted in turn while GitHub verifies and publishes each draft independently.</p>
         {!submissionToken.data && <p className="small muted" role="status">Contributor access is required to upload. Downloads, local exports and background cache fill remain available.</p>}
-        <fieldset className="cache-share-controls" disabled={!submissionToken.data || sharing || configure.isPending}>
+        <fieldset className="cache-share-controls" disabled={!submissionToken.data || sharing || configure.isPending || !!combinedBusy || profileBusy}>
           <div className="row gap wrap">
             <ContributionSitePicker
               sites={shareSites} selected={contributionSites} onChange={setSelectedContributions}
-              label={(site) => published.get(site)?.label ?? label(site)} disabled={!submissionToken.data || sharing || configure.isPending}
+              label={(site) => published.get(site)?.label ?? label(site)} disabled={!submissionToken.data || sharing || configure.isPending || !!combinedBusy || profileBusy}
             />
             <button type="button" className="btn small primary"
               disabled={!queue.data || busy || exporting || cleanup.isPending || !shareSites.length || !contributionSites.length}
@@ -595,14 +696,14 @@ export function BooruShare({ label, contributorAccess, backgroundFill }: {
                 {queued.error && <p className="small err">{queued.error}</p>}
               </div>
               <div className="cache-progress-meter">
-                {sharing && exportJobs.length > 0 ? <StatusJobs jobs={exportJobs} /> : queued.sites.length > 0 && <>
-                  <div className="small muted">{processed}/{queued.sites.length} sites processed locally</div>
-                  <progress aria-label="Contribution sites processed" max={queued.sites.length}
+                {sharing && exportJobs.length > 0 ? <StatusJobs jobs={exportJobs} /> : batchSites.length > 0 && <>
+                  <div className="small muted">{processed}/{batchSites.length} sites processed locally</div>
+                  <progress aria-label="Contribution sites processed" max={batchSites.length}
                     value={processed} />
                 </>}
               </div>
             </div>
-            {(queued.sites.length > 0 || Object.keys(queued.results).length > 0) &&
+            {(batchSites.length > 0 || Object.keys(queued.results).length > 0) &&
               <details className="cache-contribution-details" open={shareOpen} onToggle={(e) => setShareOpen(e.currentTarget.open)}>
                 <summary>Site-by-site contribution status</summary>
                 <p className="small muted">Growth is measured from the start of each site’s last verified upload. Unknown until a new upload is verified.</p>

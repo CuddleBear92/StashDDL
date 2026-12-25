@@ -1,8 +1,10 @@
-import { useEffect, useId, useMemo, useState, Fragment } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, Fragment } from "react";
+import { useNavigate } from "react-router-dom";
+import { appCreatorPath, useLinkState } from "../lib/nav";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, type CreatorProfile, type CreatorProfileAccount, type CreatorProfileQuery, type CreatorProfileCounts, type CreatorProfileUploadPreview, type CreatorProfileUploadReceipt } from "../lib/api";
+import { api, type CreatorProfile, type CreatorProfileAccount, type CreatorProfileQuery, type CreatorProfileCounts, type CreatorProfileUploadPreview, type CreatorProfileUploadReceipt, type LinkedAccount } from "../lib/api";
 import { booruIcon, platformIcon } from "../lib/favicons";
 import { formatBytes } from "../lib/media";
 import { ask } from "../lib/ask";
@@ -13,6 +15,15 @@ import { notify } from "../components/Toasts";
 
 const profilesKey = ["creatorProfiles"];
 const PAGE_SIZE = 40;
+
+// A settings visit may be interrupted by opening a creator. Preserve the
+// current listing for this app session; ScrollRestorer restores the main pane.
+const rememberedProfiles = {
+  loaded: false,
+  raw: "",
+  page: { query: "", offset: 0 },
+  opened: null as string | null,
+};
 
 function SiteMark({ site, board = false }: { site: string; board?: boolean }) {
   const icon = board ? booruIcon(site) : platformIcon(site);
@@ -86,10 +97,49 @@ function ProfileDetails({ profile: p, changed }: { profile: CreatorProfile; chan
 }
 
 function ProfilesTable({ changed }: { changed: () => void }) {
-  const [loaded, setLoaded] = useState(false);
-  const [raw, setRaw] = useState("");
-  const [page, setPage] = useState({ query: "", offset: 0 });
-  const [opened, setOpened] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(rememberedProfiles.loaded);
+  const [raw, setRaw] = useState(rememberedProfiles.raw);
+  const [page, setPage] = useState(rememberedProfiles.page);
+  const [opened, setOpened] = useState(rememberedProfiles.opened);
+  const [opening, setOpening] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const linkState = useLinkState();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useLayoutEffect(() => {
+    Object.assign(rememberedProfiles, { loaded, raw, page, opened });
+  }, [loaded, raw, page, opened]);
+
+  async function openCreator(p: CreatorProfile, key: string) {
+    setOpening(key);
+    try {
+      // An identity may have several linked platforms. Prefer a locally known
+      // mirror, not the first site's guessed name or unrelated search result.
+      // The exact service:id lookup is local-only and obeys enabled site order.
+      let fallback: LinkedAccount | undefined;
+      for (const account of p.accounts) {
+        const found = (await api.findAccounts(`${account.service}:${account.id}`))
+          .find(a => a.service === account.service && a.id === account.id && a.site);
+        if (!mounted.current) return;
+        if (!found) continue;
+        fallback ??= found;
+        if (found.known) { fallback = found; break; }
+      }
+      if (!fallback?.site) {
+        notify("No enabled mirror supports this profile's linked accounts.", "err");
+        return;
+      }
+      // No ?only=1: CreatorPage automatically merges known mirror copies.
+      navigate(appCreatorPath(fallback.site, fallback.service, fallback.id), { state: linkState });
+    } catch (e) {
+      if (mounted.current) notify(String(e), "err");
+    } finally {
+      if (mounted.current) setOpening(null);
+    }
+  }
   const datalistId = useId();
   const sites = useSites();
   const { sites: boorus } = useBoorus();
@@ -105,16 +155,20 @@ function ProfilesTable({ changed }: { changed: () => void }) {
   const prefix = raw.slice(0, raw.length - term.length);
   const suggestions = options.filter(o => o.startsWith(term.toLowerCase())).slice(0, 60);
   useEffect(() => {
+    const query = raw.trim();
+    if (page.query === query) return;
     const timer = window.setTimeout(() => {
-      setPage(p => p.query === raw.trim() ? p : { query: raw.trim(), offset: 0 });
+      setPage({ query, offset: 0 });
       setOpened(null);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [raw]);
+  }, [raw, page.query]);
   const pageQuery = useQuery({
     queryKey: [...profilesKey, page.query, page.offset],
     queryFn: () => api.creatorProfilesList(page.query, page.offset, PAGE_SIZE),
     enabled: loaded,
+    staleTime: Infinity,
+    gcTime: Infinity,
   });
   const data = pageQuery.data;
   const filtering = page.query !== raw.trim();
@@ -161,7 +215,13 @@ function ProfilesTable({ changed }: { changed: () => void }) {
                 <td><strong>{p.name || p.creatorId}</strong><div className="muted">{p.service}:{p.creatorId}</div></td>
                 <td><div className="row gap-xs wrap">{p.accounts.slice(0, 5).map(a => <span key={`${a.service}:${a.id}`} className="row gap-xs" title={`${a.service}:${a.id}`}><SiteMark site={a.service} />{a.service}</span>)}{p.accounts.length > 5 && <span className="muted">+{p.accounts.length - 5}</span>}</div></td>
                 <td><div className="row gap-xs wrap">{[...new Set(p.booruQueries.map(q => q.booru))].slice(0, 5).map(b => <span key={b} className="row gap-xs"><SiteMark site={b} board />{b}</span>)}<span className="muted">{p.booruQueries.length} queries</span></div></td>
-                <td><button type="button" className="btn small ghost" aria-expanded={opened === key} onClick={() => setOpened(v => v === key ? null : key)}>{opened === key ? "Close" : "Open"} · {count} blocked</button></td>
+                <td><div className="row gap-xs wrap">
+                  <button type="button" className="btn small" disabled={opening !== null || (!!sites.data && !p.accounts.some(a => sites.data!.some(s => s.enabled && s.services.includes(a.service))))}
+                    onClick={() => void openCreator(p, key)} title="Open creator in the app, with mirror copies merged where available">
+                    {opening === key ? "Opening…" : "Open creator ↗"}
+                  </button>
+                  <button type="button" className="btn small ghost" aria-expanded={opened === key} onClick={() => setOpened(v => v === key ? null : key)}>{opened === key ? "Close details" : "Details"} · {count} blocked</button>
+                </div></td>
               </tr>
               {opened === key && <tr><td colSpan={4}><ProfileDetails profile={p} changed={changed} /></td></tr>}
             </Fragment>;
@@ -172,15 +232,19 @@ function ProfilesTable({ changed }: { changed: () => void }) {
   </>;
 }
 
-export function CreatorProfilesSettings({ autoSync, onAutoSync }: { autoSync: boolean; onAutoSync: (v: boolean) => void }) {
+export function CreatorProfilesSettings({ autoSync, onAutoSync, externalBusy = false, onBusyChange }: {
+  autoSync: boolean; onAutoSync: (v: boolean) => void; externalBusy?: boolean; onBusyChange?: (busy: boolean) => void;
+}) {
   const qc = useQueryClient();
   const token = useQuery({ queryKey: ["cacheSubmissionTokenSaved"], queryFn: api.cacheSubmissionTokenSaved });
   const [busy, setBusy] = useState("");
   const [preview, setPreview] = useState<CreatorProfileUploadPreview | null>(null);
   const [receipt, setReceipt] = useState<CreatorProfileUploadReceipt | null>(null);
+  useEffect(() => { onBusyChange?.(!!busy || !!preview); }, [busy, preview, onBusyChange]);
+  useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
   function refresh(discardPreview = true) {
     if (discardPreview) setPreview(null);
-    for (const key of ["creatorProfiles", "linkMapStatus", "linkedAccounts", "removedLinks", "accountSuggestions", "allCreators", "mergedCreatorPosts", "creatorCopies", "managedCreators", "creatorBoorus", "booruCreatorPosts"]) void qc.invalidateQueries({ queryKey: [key] });
+    for (const key of ["creatorProfileCacheStats", "creatorProfiles", "linkMapStatus", "linkedAccounts", "removedLinks", "accountSuggestions", "allCreators", "mergedCreatorPosts", "creatorCopies", "managedCreators", "creatorBoorus", "booruCreatorPosts"]) void qc.invalidateQueries({ queryKey: [key] });
   }
   // The backend validates the prepared digest again on submit. A late sync
   // event must not erase a preview prepared from that very sync.
@@ -197,26 +261,21 @@ export function CreatorProfilesSettings({ autoSync, onAutoSync }: { autoSync: bo
     <label className="check"><input type="checkbox" checked={autoSync} onChange={e => onAutoSync(e.target.checked)} />Download shared creator profiles automatically</label>
     <p className="muted small">Checks hourly, or every five minutes for the hour after you submit a contribution.</p>
     <div className="row gap wrap">
-      <button type="button" className="btn" disabled={!!busy} onClick={() => void run("sync", async () => {
-        const r = await api.syncSharedCreatorLinks();
-        refresh();
-        notify(r.unchanged ? "Creator profiles are up to date" : `Imported ${r.added.toLocaleString()} links · ${(r.queriesAdded ?? 0).toLocaleString()} queries · ${(r.blacklisted + (r.queriesBlacklisted ?? 0)).toLocaleString()} blacklist entries`);
-      })}>{busy === "sync" ? "Syncing…" : "Sync profiles now"}</button>
-      <button type="button" className="btn ghost" disabled={!!busy} onClick={() => void run("export", async () => {
+      <button type="button" className="btn ghost" disabled={!!busy || externalBusy} onClick={() => void run("export", async () => {
         const path = await save({ defaultPath: "creator_profiles.json", filters: [{ name: "JSON", extensions: ["json"] }] });
         if (path) {
           const c = await api.exportCreatorProfiles(path);
           notify(`Saved ${c.links.toLocaleString()} link pairs and ${c.booruQueries.toLocaleString()} queries, including blacklists`);
         }
       })}>Export shared JSON…</button>
-      <button type="button" className="btn ghost" disabled={!!busy} onClick={() => void run("import", async () => {
+      <button type="button" className="btn ghost" disabled={!!busy || externalBusy} onClick={() => void run("import", async () => {
         const path = await open({ multiple: false, filters: [{ name: "Creator profiles or linked accounts", extensions: ["json", "zip"] }] });
         if (!path || Array.isArray(path)) return;
         await api.importLinkedAccounts(path);
         refresh();
         notify("Creator profile data imported; blacklist applied");
       })}>Import…</button>
-      <button type="button" className="btn ghost" disabled={!!busy} onClick={() => void run("backup", async () => {
+      <button type="button" className="btn ghost" disabled={!!busy || externalBusy} onClick={() => void run("backup", async () => {
         const path = await save({ defaultPath: "argonaut_linked_accounts.zip", filters: [{ name: "ZIP", extensions: ["zip"] }] });
         if (path) {
           const [links, read] = await api.exportLinkedAccounts(path);
@@ -227,7 +286,7 @@ export function CreatorProfilesSettings({ autoSync, onAutoSync }: { autoSync: bo
     <h3>Contribute to Argonaut-Cache</h3>
     <p className="muted small">Sync with the published cache first, review the public contribution, then explicitly submit it. Only mapped platform IDs, queries, blacklists and chosen display-name preferences are shared; local follow history, local names, and credentials are excluded. Nothing is uploaded without your confirmation. Approved cache writers’ contributions publish after validation; other drafts await owner review.</p>
     <div className="row gap wrap">
-      <button type="button" className="btn primary" disabled={!!busy} onClick={() => void run("preview", async () => {
+      <button type="button" className="btn primary" disabled={!!busy || externalBusy} onClick={() => void run("preview", async () => {
         setPreview(null); setReceipt(null);
         const p = await api.previewCreatorProfileUpload();
         refresh();
@@ -238,14 +297,15 @@ export function CreatorProfilesSettings({ autoSync, onAutoSync }: { autoSync: bo
     {preview && <div className="creator-profile-details">
       <strong>Review public creator-profile contribution</strong>
       <p className="small"><CountSummary value={preview} /> · {formatBytes(preview.bytes)}</p>
+      {!!preview.excludedEntries && <p className="small warn-text">{preview.excludedEntries.toLocaleString()} mappings with missing site IDs stay local and are excluded.</p>}
       <p className="muted small">Snapshot <code>{preview.sha256.slice(0, 12)}…</code>. The submitted snapshot must match this exact digest. If the local or published map changes, prepare a new contribution.</p>
       <div className="row gap wrap">
-        <button type="button" className="btn primary small" disabled={!token.data || !!busy} onClick={() => void run("upload", async () => {
+        <button type="button" className="btn primary small" disabled={!token.data || !!busy || externalBusy} onClick={() => void run("upload", async () => {
           if (!await ask("Submit the reviewed creator-profile snapshot to the public Argonaut-Cache repository? The pull request must pass validation before publication.")) return;
           const r = await api.submitCreatorProfileUpload(preview.sha256);
           setReceipt(r); setPreview(null);
         })}>{busy === "upload" ? "Submitting…" : "Submit reviewed contribution"}</button>
-        <button type="button" className="btn ghost small" disabled={!!busy} onClick={() => setPreview(null)}>Cancel</button>
+        <button type="button" className="btn ghost small" disabled={!!busy || externalBusy} onClick={() => setPreview(null)}>Cancel</button>
       </div>
     </div>}
     {receipt && <p className="small" role="status">{receipt.status === "closed" ? "Contribution pull request closed; check its result in GitHub." : "Contribution pull request submitted; awaiting publication."} {receipt.detail}

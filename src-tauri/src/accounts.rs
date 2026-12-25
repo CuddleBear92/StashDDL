@@ -970,15 +970,39 @@ impl Core {
         struct Done;
         impl Drop for Done { fn drop(&mut self) { RUNNING.store(false, Ordering::Release); } }
         let _done = Done;
+        let publication = self.profile_publication()?;
+        // A newly supported board may have been skipped by the older client,
+        // so an unchanged remote hash must be reimported once after support changes.
+        let mut supported: Vec<_> = crate::boorus::Booru::all().iter().filter(|b| b.def().group.is_none()).map(|b| b.key().to_owned()).collect();
+        supported.sort();
+        let supported = supported.join(",");
+        let same_support = self.db.get_setting("shared_profile_boorus")?.as_deref() == Some(supported.as_str());
         let mut profile = true;
-        let mut etag_key = "shared_profiles_etag";
-        let mut hash_key = "shared_profiles_hash";
-        let mut req = self.http.client().get(crate::creator_profiles::PROFILE_URL);
-        if let Some(etag) = self.db.get_setting(etag_key)?.filter(|t| !t.is_empty()) {
-            req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+        let mut version = 2;
+        let mut etag_key = "shared_profiles_v2_etag";
+        let mut hash_key = "shared_profiles_v2_hash";
+        let mut req = self.http.client().get(crate::creator_profiles::PROFILE_V2_URL);
+        // An ETag without matching published-count metadata cannot establish
+        // the repository stats. Read the full JSON once after upgrade.
+        if same_support && publication.as_ref().is_some_and(|p|p.version == version) {
+            if let Some(etag) = self.db.get_setting(etag_key)?.filter(|t| !t.is_empty()) {
+                req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+            }
         }
         let mut response = self.http.send(req).await?;
-        // Older cache deployments remain usable, but malformed v2 data must
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            version = 1;
+            etag_key = "shared_profiles_etag";
+            hash_key = "shared_profiles_hash";
+            let mut req = self.http.client().get(crate::creator_profiles::PROFILE_URL);
+            if same_support && publication.as_ref().is_some_and(|p|p.version == version) {
+                if let Some(etag) = self.db.get_setting(etag_key)?.filter(|t| !t.is_empty()) {
+                    req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+                }
+            }
+            response = self.http.send(req).await?;
+        }
+        // Older cache deployments remain usable, but malformed data must
         // never silently fall back and be considered successfully synced.
         if allow_legacy && response.status() == reqwest::StatusCode::NOT_FOUND {
             profile = false;
@@ -990,22 +1014,30 @@ impl Core {
             }
             response = self.http.send(req).await?;
         }
+        // The small append-only registry may be edited without rewriting the
+        // compact snapshot. Check both, even when the profile ETag is unchanged.
+        let registry = if profile && version == 2 && (response.status().is_success() || response.status() == reqwest::StatusCode::NOT_MODIFIED) {
+            let registry = self.http.send(self.http.client().get(crate::creator_profiles::SITE_REGISTRY_URL)).await?
+                .error_for_status()?.bounded_bytes(512 * 1024).await?;
+            Some(crate::creator_profiles::decode_site_registry(&registry)?)
+        } else { None };
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            if profile { self.touch_profile_publication(registry)?; }
             return Ok(SharedLinkSync { unchanged: true, ..Default::default() });
         }
         let response = response.error_for_status()?;
         let etag = response.headers().get(reqwest::header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let bytes = response.bounded_bytes(MAX_LINK_BYTES).await?;
         let hash = hex::encode(sha2::Sha256::digest(&bytes));
-        if self.db.get_setting(hash_key)?.as_deref() == Some(hash.as_str()) {
-            self.db.set_setting(etag_key, etag.as_deref().unwrap_or(""))?;
-            return Ok(SharedLinkSync { unchanged: true, ..Default::default() });
-        }
+        let already_imported = (!profile || same_support) && self.db.get_setting(hash_key)?.as_deref() == Some(hash.as_str());
         let core = self.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let result = if profile { core.import_creator_profiles(&bytes)? } else { core.import_shared_links(&bytes)? };
+            let result = if profile { core.sync_profile_document(&bytes, already_imported, version, registry)? }
+                else if already_imported { SharedLinkSync { unchanged: true, ..Default::default() } }
+                else { core.import_shared_links(&bytes)? };
             core.db.set_setting(hash_key, &hash)?;
             core.db.set_setting(etag_key, etag.as_deref().unwrap_or(""))?;
+            if profile { core.db.set_setting("shared_profile_boorus", &supported)?; }
             Ok(result)
         }).await.map_err(|e| Error::other(e.to_string()))?
     }

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use r2d2_sqlite::rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{Emitter, State};
 
 use crate::accounts::{self, SharedLinks, SharedLinkSync, MAX_LINK_BYTES, MAX_LINK_EDGES};
@@ -16,6 +17,11 @@ use crate::error::{Error, Result};
 pub(crate) const PROFILE_FORMAT: &str = "argonaut-creator-profiles";
 pub(crate) const PROFILE_URL: &str =
     "https://raw.githubusercontent.com/The-Nautilus-Society/Argonaut-Cache/main/creator-links/creator_profiles.json";
+pub(crate) const PROFILE_V2_URL: &str =
+    "https://raw.githubusercontent.com/The-Nautilus-Society/Argonaut-Cache/main/creator-links/creator_profiles_v2.json";
+pub(crate) const SITE_REGISTRY_URL: &str =
+    "https://raw.githubusercontent.com/The-Nautilus-Society/Argonaut-Cache/main/creator-links/site_ids.json";
+const MAX_SITES: usize = 4096;
 type Row = [String; 4];
 type Account = (String, String);
 
@@ -32,7 +38,206 @@ struct ProfileDocument {
     display_names: Vec<Row>,
 }
 
+type CompactEdge = (u32, String, u32, String);
+type CompactQuery = (u32, String, String, Vec<u32>);
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+enum CompactNameValue { Text(String), Account((u32, String)) }
+type CompactName = (u32, String, String, CompactNameValue);
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct CompactProfileDocument {
+    format: String,
+    version: u32,
+    sites: Vec<String>,
+    links: Vec<CompactEdge>,
+    blacklist: Vec<CompactEdge>,
+    queries: Vec<CompactQuery>,
+    query_blacklist: Vec<CompactQuery>,
+    display_names: Vec<CompactName>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ProfileWire { V1(ProfileDocument), V2(CompactProfileDocument) }
+
+fn site_registry_valid(sites: &[String]) -> bool {
+    sites.len() <= MAX_SITES && sites.iter().collect::<BTreeSet<_>>().len() == sites.len()
+        && sites.iter().all(|s| s.strip_prefix("service:").is_some_and(|s| accounts::valid_key(s, "1"))
+            || s.strip_prefix("booru:").is_some_and(valid_booru_key)
+            // A later registry can add social targets. V2 treats these as
+            // reserved, unused IDs; typed social rows belong to the newer feed.
+            || s.strip_prefix("social:").is_some_and(valid_booru_key))
+}
+
+fn valid_booru_key(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 32 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+pub(crate) fn decode_site_registry(bytes: &[u8]) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Registry { List(Vec<String>), Numbered(BTreeMap<String,String>) }
+    let sites = match serde_json::from_slice::<Registry>(bytes)? {
+        Registry::List(sites) => sites,
+        Registry::Numbered(mut map) => {
+            if map.len() > MAX_SITES { return Err(Error::other("Oversized creator site registry")); }
+            (1..=map.len()).map(|i| map.remove(&i.to_string())
+                .ok_or_else(|| Error::other("Creator site IDs must be contiguous positive numbers"))).collect::<Result<Vec<_>>>()?
+        }
+    };
+    if !site_registry_valid(&sites) { return Err(Error::other("Invalid published creator site registry")); }
+    Ok(sites)
+}
+
+fn site_key(sites: &[String], id: u32, prefix: &str) -> Result<String> {
+    id.checked_sub(1).and_then(|i| sites.get(i as usize)).and_then(|key| key.strip_prefix(prefix))
+        .map(str::to_owned).ok_or_else(|| Error::other("Invalid creator profile site ID or target type"))
+}
+
+impl CompactProfileDocument {
+    fn expand(self) -> Result<(ProfileDocument, Vec<String>)> {
+        if self.format != PROFILE_FORMAT || self.version != 2 || !site_registry_valid(&self.sites) {
+            return Err(Error::other("Invalid compact creator profile registry"));
+        }
+        let mut remaining = MAX_LINK_EDGES.checked_sub(self.links.len() + self.blacklist.len() + self.display_names.len())
+            .ok_or_else(|| Error::other("Too many creator profile entries"))?;
+        let edges = |rows: &[CompactEdge]| -> Result<Vec<Row>> {
+            rows.iter().map(|(s,i,t,j)| Ok([site_key(&self.sites,*s,"service:")?,i.clone(),site_key(&self.sites,*t,"service:")?,j.clone()])).collect()
+        };
+        let mut queries = |rows: &[CompactQuery]| -> Result<Vec<Row>> {
+            let mut out = Vec::new();
+            for (s,i,q,boards) in rows {
+                if boards.is_empty() || boards.windows(2).any(|v| v[0] >= v[1]) { return Err(Error::other("Invalid compact query targets")); }
+                remaining = remaining.checked_sub(boards.len()).ok_or_else(|| Error::other("Too many expanded creator profile entries"))?;
+                let service = site_key(&self.sites,*s,"service:")?;
+                for board in boards {
+                    let row = [service.clone(),i.clone(),site_key(&self.sites,*board,"booru:")?,q.clone()];
+                    // New valid Booru keys may be registered before this client
+                    // supports them. Validate their public text, but don't apply
+                    // unsupported target mappings during sync.
+                    if !accounts::valid_key(&row[0],&row[1]) || !valid_booru_key(&row[2])
+                        || normalize(&row[3],512).as_deref() != Some(row[3].as_str()) {
+                        return Err(Error::other("Invalid creator profile query"));
+                    }
+                    out.push(row);
+                }
+            }
+            out.sort();
+            out.dedup();
+            Ok(out)
+        };
+        let names = self.display_names.iter().map(|(s,i,mode,value)| {
+            let value = match (mode.as_str(),value) {
+                ("text",CompactNameValue::Text(v)) => v.clone(),
+                ("account",CompactNameValue::Account((site,id))) => format!("{}:{id}",site_key(&self.sites,*site,"service:")?),
+                _ => return Err(Error::other("Invalid compact creator display name")),
+            };
+            let row = [site_key(&self.sites,*s,"service:")?,i.clone(),mode.clone(),value];
+            if name_row(row.clone()).as_ref() != Some(&row) { return Err(Error::other("Invalid creator profile display name")); }
+            Ok(row)
+        }).collect::<Result<Vec<Row>>>()?;
+        let mut doc = ProfileDocument { format: PROFILE_FORMAT.into(), version: 1,
+            links: edges(&self.links)?, blacklist: edges(&self.blacklist)?,
+            booru_queries: queries(&self.queries)?, booru_blacklist: queries(&self.query_blacklist)?, display_names: names };
+        for rows in [&mut doc.links, &mut doc.blacklist] {
+            for [s,i,t,j] in rows.iter_mut() {
+                if !accounts::valid_key(s,i) || !accounts::valid_key(t,j) || (&*s,&*i)==(&*t,&*j) { return Err(Error::other("Invalid compact creator account")); }
+                if (&*s,&*i)>(&*t,&*j) { std::mem::swap(s,t); std::mem::swap(i,j); }
+            }
+            rows.sort(); rows.dedup();
+        }
+        doc.display_names.sort();
+        if doc.display_names.windows(2).any(|n| n[0][..2]==n[1][..2])
+            || doc.links.iter().any(|r| doc.blacklist.binary_search(r).is_ok())
+            || doc.booru_queries.iter().any(|r| doc.booru_blacklist.binary_search(r).is_ok()) {
+            return Err(Error::other("Conflicting compact creator profile entries"));
+        }
+        doc.check_size()?;
+        if doc.compact(&self.sites)? != self { return Err(Error::other("Non-canonical compact creator profiles")); }
+        Ok((doc,self.sites))
+    }
+}
+
 impl ProfileDocument {
+    fn parse(bytes: &[u8]) -> Result<Self> { Ok(Self::parse_wire(bytes)?.0) }
+
+    fn parse_wire(bytes: &[u8]) -> Result<(Self, Vec<String>, u32)> {
+        if bytes.len() > MAX_LINK_BYTES { return Err(Error::other("Creator profile cache is too large")); }
+        match serde_json::from_slice::<ProfileWire>(bytes)? {
+            ProfileWire::V1(doc) => { doc.check_size()?; Ok((doc, Vec::new(), 1)) }
+            ProfileWire::V2(doc) => { let (doc, sites) = doc.expand()?; Ok((doc, sites, 2)) }
+        }
+    }
+
+    fn referenced_sites(&self) -> BTreeSet<String> {
+        let mut keys = BTreeSet::new();
+        for [s,_,t,_] in self.links.iter().chain(&self.blacklist) { keys.insert(format!("service:{s}")); keys.insert(format!("service:{t}")); }
+        for [s,_,b,_] in self.booru_queries.iter().chain(&self.booru_blacklist) { keys.insert(format!("service:{s}")); keys.insert(format!("booru:{b}")); }
+        for [s,_,mode,value] in &self.display_names {
+            keys.insert(format!("service:{s}"));
+            if mode == "account" { if let Some((s,_)) = account_ref(value) { keys.insert(format!("service:{s}")); } }
+        }
+        keys
+    }
+
+    fn compact(&self, registry: &[String]) -> Result<CompactProfileDocument> {
+        let mut sites = registry.to_vec();
+        let known: BTreeSet<_> = registry.iter().cloned().collect();
+        sites.extend(self.referenced_sites().difference(&known).cloned());
+        if !site_registry_valid(&sites) { return Err(Error::other("Invalid or oversized creator profile site registry")); }
+        let ids: BTreeMap<_,_> = sites.iter().enumerate().map(|(i,k)|(k.as_str(),i as u32 + 1)).collect();
+        let id = |prefix: &str, value: &str| ids.get(format!("{prefix}{value}").as_str()).copied()
+            .ok_or_else(|| Error::other("Creator profile registry entry is missing"));
+        let edges = |rows: &[Row]| -> Result<Vec<CompactEdge>> {
+            rows.iter().map(|[s,i,t,j]| Ok((id("service:",s)?,i.clone(),id("service:",t)?,j.clone()))).collect()
+        };
+        let queries = |rows: &[Row]| -> Result<Vec<CompactQuery>> {
+            let mut groups = BTreeMap::<_,BTreeSet<_>>::new();
+            for [s,i,b,q] in rows { groups.entry((s,i,q)).or_default().insert(id("booru:",b)?); }
+            groups.into_iter().map(|((s,i,q),boards)| Ok((id("service:",s)?,i.clone(),q.clone(),boards.into_iter().collect()))).collect()
+        };
+        let names = self.display_names.iter().map(|[s,i,mode,value]| {
+            let value = if mode == "account" {
+                let (service,creator) = account_ref(value).ok_or_else(|| Error::other("Invalid creator display-name account"))?;
+                CompactNameValue::Account((id("service:",service)?,creator.to_owned()))
+            } else { CompactNameValue::Text(value.clone()) };
+            Ok((id("service:",s)?,i.clone(),mode.clone(),value))
+        }).collect::<Result<Vec<CompactName>>>()?;
+        let links = edges(&self.links)?; let blacklist = edges(&self.blacklist)?;
+        let query_blacklist = queries(&self.booru_blacklist)?;
+        let queries = queries(&self.booru_queries)?;
+        Ok(CompactProfileDocument { format: PROFILE_FORMAT.into(), version: 2, sites, links, blacklist, queries, query_blacklist, display_names: names })
+    }
+
+    fn retain_registered(&mut self, registry: &[String]) -> usize {
+        let registered: BTreeSet<_> = registry.iter().map(String::as_str).collect();
+        let has = |prefix: &str, key: &str| registered.contains(format!("{prefix}{key}").as_str());
+        let total = |doc: &Self| doc.links.len()+doc.blacklist.len()+doc.booru_queries.len()+doc.booru_blacklist.len()+doc.display_names.len();
+        let before = total(self);
+        for rows in [&mut self.links, &mut self.blacklist] {
+            rows.retain(|[s,_,t,_]| has("service:",s) && has("service:",t));
+        }
+        for rows in [&mut self.booru_queries, &mut self.booru_blacklist] {
+            rows.retain(|[s,_,b,_]| has("service:",s) && has("booru:",b));
+        }
+        self.display_names.retain(|[s,_,mode,v]| has("service:",s) && (mode != "account"
+            || account_ref(v).is_some_and(|(s,_)|has("service:",s))));
+        before - total(self)
+    }
+
+    fn compact_bytes(&self, registry: &[String]) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(&self.compact(registry)?)?;
+        if bytes.len() > MAX_LINK_BYTES { return Err(Error::other("Creator profile cache is too large")); }
+        Ok(bytes)
+    }
+
+    // Compare the typed document, not raw JSON bytes (the repository adds a newline).
+    fn digest(&self) -> Result<String> {
+        Ok(hex::encode(Sha256::digest(serde_json::to_vec(self)?)))
+    }
+
     fn check_size(&self) -> Result<()> {
         if self.format != PROFILE_FORMAT || self.version != 1
             || self.links.len() + self.blacklist.len() + self.booru_queries.len()
@@ -52,14 +257,39 @@ impl ProfileDocument {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileCounts {
-    links: usize,
-    blacklist: usize,
-    booru_queries: usize,
-    booru_blacklist: usize,
-    display_names: usize,
+    pub(crate) links: usize,
+    pub(crate) blacklist: usize,
+    pub(crate) booru_queries: usize,
+    pub(crate) booru_blacklist: usize,
+    pub(crate) display_names: usize,
+}
+
+pub(crate) fn profile_counts(bytes: &[u8]) -> Result<ProfileCounts> { Ok(ProfileDocument::parse(bytes)?.counts()) }
+
+const PUBLICATION_SETTING: &str = "shared_profiles_publication";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProfilePublication {
+    counts: ProfileCounts,
+    bytes: usize,
+    checked_at: i64,
+    snapshot_hash: String,
+    pub(crate) version: u32,
+    sites: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileCacheStats {
+    local: ProfileCounts,
+    published: Option<ProfilePublication>,
+    matches_published: bool,
+    local_bytes: usize,
+    missing_site_ids: Vec<String>,
 }
 
 fn normalize(s: &str, max: usize) -> Option<String> {
@@ -266,9 +496,80 @@ pub(crate) fn reconcile_all(conn: &Connection) -> Result<()> {
 
 impl Core {
     pub(crate) fn import_creator_profiles(&self, bytes: &[u8]) -> Result<SharedLinkSync> {
-        if bytes.len() > MAX_LINK_BYTES { return Err(Error::other("Creator profile cache is too large")); }
-        let doc: ProfileDocument = serde_json::from_slice(bytes)?;
-        doc.check_size()?;
+        self.import_profile_document(ProfileDocument::parse(bytes)?)
+    }
+
+    pub(crate) fn profile_publication(&self) -> Result<Option<ProfilePublication>> {
+        // Older clients never saved these counts. An invalid/missing record
+        // means the next successful download must read the full JSON.
+        Ok(self.db.get_setting(PUBLICATION_SETTING)?.and_then(|raw| serde_json::from_str(&raw).ok()))
+    }
+
+    pub(crate) fn touch_profile_publication(&self, registry: Option<Vec<String>>) -> Result<()> {
+        let mut publication = self.profile_publication()?
+            .ok_or_else(|| Error::other("No published creator profile snapshot has been checked"))?;
+        if let Some(registry) = registry {
+            if publication.version != 2 || !site_registry_valid(&registry) || !registry.starts_with(&publication.sites) {
+                return Err(Error::other("Published site IDs changed or registry is stale; sync again later"));
+            }
+            publication.sites = registry;
+        } else if publication.version == 2 {
+            return Err(Error::other("Published creator site registry is unavailable"));
+        }
+        publication.checked_at = crate::db::now();
+        self.save_profile_publication(&publication)
+    }
+
+    fn save_profile_publication(&self, publication: &ProfilePublication) -> Result<()> {
+        self.db.set_setting(PUBLICATION_SETTING, &serde_json::to_string(publication)?)?;
+        let _ = self.app.emit("creator-profile-stats-changed", ());
+        Ok(())
+    }
+
+    // Only the trusted downloaded feed may update published statistics.
+    // A local manual import never pretends to be the public repository.
+    pub(crate) fn sync_profile_document(&self, bytes: &[u8], already_imported: bool, expected_version: u32, registry: Option<Vec<String>>) -> Result<SharedLinkSync> {
+        let (mut doc, embedded_sites, version) = ProfileDocument::parse_wire(bytes)?;
+        if version != expected_version { return Err(Error::other("Unexpected creator profile feed version")); }
+        let sites = if version == 2 {
+            let registry = registry.ok_or_else(|| Error::other("Published creator site registry is unavailable"))?;
+            if !site_registry_valid(&registry) || !registry.starts_with(&embedded_sites) || self.profile_publication()?.is_some_and(|p| p.version==2 && !registry.starts_with(&p.sites)) {
+                return Err(Error::other("Published site IDs changed or registry is stale; sync again later"));
+            }
+            registry
+        } else { Vec::new() };
+        let mut publication = ProfilePublication {
+            counts: doc.counts(), bytes: bytes.len(), checked_at: 0, snapshot_hash: doc.digest()?, version, sites,
+        };
+        let result = if already_imported {
+            SharedLinkSync { unchanged: true, ..Default::default() }
+        } else {
+            if version == 2 {
+                doc.booru_queries.retain(|r| shared_board(&r[2]));
+                doc.booru_blacklist.retain(|r| shared_board(&r[2]));
+            }
+            self.import_profile_document(doc)?
+        };
+        publication.checked_at = crate::db::now();
+        self.save_profile_publication(&publication)?;
+        Ok(result)
+    }
+
+    fn profile_cache_stats(&self) -> Result<ProfileCacheStats> {
+        let doc = self.creator_profile_document()?;
+        let published = self.profile_publication()?;
+        let digest = doc.digest()?;
+        let matches_published = published.as_ref().is_some_and(|p| p.snapshot_hash == digest);
+        let registry = published.as_ref().map(|p|p.sites.as_slice()).unwrap_or(&[]);
+        let registered: BTreeSet<_> = registry.iter().cloned().collect();
+        let mut supported = doc.referenced_sites();
+        supported.extend(Booru::all().iter().filter(|b| b.def().group.is_none()).map(|b| format!("booru:{}",b.key())));
+        let missing_site_ids = if published.as_ref().is_some_and(|p|p.version==2) { supported.difference(&registered).cloned().collect() } else { Vec::new() };
+        let local_bytes = doc.compact_bytes(registry)?.len();
+        Ok(ProfileCacheStats { local: doc.counts(), published, matches_published, local_bytes, missing_site_ids })
+    }
+
+    fn import_profile_document(&self, doc: ProfileDocument) -> Result<SharedLinkSync> {
         let queries = checked_rows(doc.booru_queries,false)?;
         let blocked = checked_rows(doc.booru_blacklist,false)?;
         let names = checked_rows(doc.display_names,true)?;
@@ -342,11 +643,19 @@ impl Core {
         Ok(doc)
     }
 
-    pub(crate) fn creator_profile_snapshot(&self) -> Result<Vec<u8>> {
+    #[cfg(test)]
+    fn creator_profile_snapshot(&self) -> Result<Vec<u8>> {
         let doc = self.creator_profile_document()?;
-        let bytes = serde_json::to_vec(&doc)?;
-        if bytes.len() > MAX_LINK_BYTES { return Err(Error::other("Creator profile cache is too large")); }
-        Ok(bytes)
+        let publication = self.profile_publication()?;
+        doc.compact_bytes(publication.as_ref().map(|p|p.sites.as_slice()).unwrap_or(&[]))
+    }
+
+    pub(crate) fn creator_profile_contribution_snapshot(&self) -> Result<(Vec<u8>, usize)> {
+        let registry = self.profile_publication()?.filter(|p| p.version == 2)
+            .ok_or_else(|| Error::other("Sync the published numeric site registry before sharing creator profiles"))?.sites;
+        let mut doc = self.creator_profile_document()?;
+        let excluded = doc.retain_registered(&registry);
+        Ok((doc.compact_bytes(&registry)?, excluded))
     }
 
     fn block_profile_query(&self, service:&str,id:&str,booru:&str,query:&str) -> Result<()> {
@@ -571,13 +880,20 @@ pub async fn creator_profile_set_name(core: State<'_,Arc<Core>>, service:String,
 }
 
 #[tauri::command]
+pub async fn creator_profile_cache_stats(core: State<'_, Arc<Core>>) -> Result<ProfileCacheStats> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.profile_cache_stats())
+        .await.map_err(|e| Error::other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn export_creator_profiles(core: State<'_,Arc<Core>>,path:String) -> Result<ProfileCounts> {
     let core=core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         use std::io::Write;
         let doc=core.creator_profile_document()?;
-        let bytes=serde_json::to_vec(&doc)?;
-        if bytes.len()>MAX_LINK_BYTES { return Err(Error::other("Creator profile cache is too large")); }
+        let publication=core.profile_publication()?;
+        let bytes=doc.compact_bytes(publication.as_ref().map(|p|p.sites.as_slice()).unwrap_or(&[]))?;
         let path=std::path::Path::new(&path);
         let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||std::path::Path::new("."));
         let mut temp=tempfile::NamedTempFile::new_in(parent)?;
@@ -642,7 +958,7 @@ mod tests {
         let json=String::from_utf8(exported.clone()).unwrap();
         assert!(!json.contains("Local private name"));
         assert!(!json.contains("never-export-this-guess"));
-        let doc:ProfileDocument=serde_json::from_slice(&exported).unwrap();
+        let doc=ProfileDocument::parse(&exported).unwrap();
         assert!(doc.booru_queries.iter().all(|x|x[3]!="artist_a"));
         assert!(doc.booru_blacklist.iter().any(|x|x[1]=="100" && x[3]=="artist_a"));
         let conn=core.db.conn().unwrap();
@@ -657,6 +973,68 @@ mod tests {
            "booru_queries":[["patreon","100","danbooru","valid_name"]],"booru_blacklist":[]}"#;
         assert!(core.import_creator_profiles(malformed).is_err());
         assert_eq!(core.creator_profile_snapshot().unwrap(),before);
+    }
+
+    #[tokio::test]
+    async fn publication_stats_track_the_download_not_local_imports_or_counts_alone() {
+        let (core, _tmp) = core();
+        let bytes = b"{\"format\":\"argonaut-creator-profiles\",\"version\":1,\"links\":[],\"blacklist\":[],\"booru_queries\":[],\"booru_blacklist\":[],\"display_names\":[[\"patreon\",\"100\",\"text\",\"Original public name\"]]}\n";
+        // Manual import has local counts but cannot establish published status.
+        core.import_creator_profiles(bytes).unwrap();
+        assert!(core.profile_cache_stats().unwrap().published.is_none());
+        // An upgraded client already imported this hash but hadn't saved stats.
+        assert!(core.sync_profile_document(bytes, true, 1, None).unwrap().unchanged);
+        let stats = core.profile_cache_stats().unwrap();
+        assert!(stats.matches_published);
+        let published = stats.published.unwrap();
+        assert_eq!(published.counts.display_names, 1);
+        assert_eq!(published.bytes, bytes.len());
+        assert!(published.checked_at > 0);
+        core.touch_profile_publication(None).unwrap();
+        core.set_profile_name("patreon", "100", Some("text".into()), Some("Corrected public name".into())).unwrap();
+        let stats = core.profile_cache_stats().unwrap();
+        assert_eq!(stats.local.display_names, 1);
+        assert!(!stats.matches_published); // Equal counts alone don't prove equality.
+        assert!(core.sync_profile_document(b"invalid", false, 1, None).is_err());
+        assert_eq!(core.profile_publication().unwrap().unwrap().snapshot_hash, published.snapshot_hash);
+    }
+
+    #[tokio::test]
+    async fn compact_registry_groups_queries_and_excludes_unregistered_rows() {
+        let (core, _tmp) = core();
+        let registry: Vec<String> = ["service:patreon","booru:danbooru","service:fanbox","booru:e621"].into_iter().map(str::to_owned).collect();
+        assert_eq!(decode_site_registry(br#"{"1":"service:patreon","2":"booru:danbooru","3":"service:fanbox","4":"booru:e621"}"#).unwrap(), registry);
+        assert!(decode_site_registry(br#"{"1":"service:patreon","3":"booru:danbooru"}"#).is_err());
+        assert!(decode_site_registry(br#"{"01":"service:patreon"}"#).is_err());
+        let doc = ProfileDocument::parse(br#"{"format":"argonaut-creator-profiles","version":1,"links":[["fanbox","2","patreon","1"]],"blacklist":[],"booru_queries":[["patreon","1","danbooru","artist"],["patreon","1","e621","artist"]],"booru_blacklist":[["patreon","1","e621","wrong_artist"]],"display_names":[["patreon","1","account","fanbox:2"]]}"#).unwrap();
+        let raw = doc.compact_bytes(&registry).unwrap();
+        let compact: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(compact["links"], serde_json::json!([[3,"2",1,"1"]]));
+        assert_eq!(compact["queries"], serde_json::json!([[1,"1","artist",[2,4]]]));
+        assert_eq!(compact["query_blacklist"], serde_json::json!([[1,"1","wrong_artist",[4]]]));
+        assert_eq!(compact["display_names"], serde_json::json!([[1,"1","account",[3,"2"]]]));
+        assert_eq!(ProfileDocument::parse(&raw).unwrap().digest().unwrap(),doc.digest().unwrap());
+        let mut invalid = compact.clone(); invalid["queries"][0][3] = serde_json::json!([2,2]);
+        assert!(ProfileDocument::parse(&serde_json::to_vec(&invalid).unwrap()).is_err());
+        let mut invalid = compact.clone(); invalid["queries"][0][3] = serde_json::json!([1]);
+        assert!(ProfileDocument::parse(&serde_json::to_vec(&invalid).unwrap()).is_err());
+        let mut newer_registry = registry.clone(); newer_registry.push("service:gumroad".into());
+        core.sync_profile_document(&raw,false,2,Some(newer_registry.clone())).unwrap();
+        assert!(core.profile_cache_stats().unwrap().matches_published);
+        assert!(core.touch_profile_publication(Some(registry.clone())).is_err());
+        let mut latest = newer_registry.clone(); latest.push("booru:newsite".into()); latest.push("social:x".into());
+        core.touch_profile_publication(Some(latest.clone())).unwrap();
+        assert_eq!(core.profile_publication().unwrap().unwrap().sites,latest);
+        core.set_profile_name("newservice","1",Some("text".into()),Some("Local test".into())).unwrap();
+        let (contribution, excluded) = core.creator_profile_contribution_snapshot().unwrap();
+        assert_eq!(excluded,1);
+        let upload: serde_json::Value = serde_json::from_slice(&contribution).unwrap();
+        assert_eq!(upload["sites"], serde_json::json!(latest));
+        assert_eq!(upload["queries"],compact["queries"]);
+        assert!(ProfileDocument::parse(&contribution).is_ok());
+        assert_eq!(upload["display_names"],compact["display_names"]);
+        assert!(core.profile_cache_stats().unwrap().missing_site_ids.contains(&"service:newservice".into()));
+        assert!(String::from_utf8(core.creator_profile_snapshot().unwrap()).unwrap().contains("Local test"));
     }
 
     #[test]

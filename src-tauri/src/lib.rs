@@ -170,7 +170,8 @@ fn start_background_workers(core: Arc<Core>) {
                     // The follow-up deadline survives restarts, and sync opt-out
                     // and network pause remain authoritative.
                     let interval = if now < setting_time("shared_profiles_followup_until") { 300 } else { 3600 };
-                    if now >= retry_after && now.saturating_sub(last) >= interval {
+                    let first_profile_stats = core.profile_publication().ok().flatten().is_none();
+                    if now >= retry_after && (first_profile_stats || now.saturating_sub(last) >= interval) {
                         match core.sync_shared_links().await {
                             Ok(_) => { let _ = core.db.set_setting("shared_links_checked", &now.to_string()); }
                             Err(e) => { log::warn!("shared creator links: {e}"); retry_after = now + 900; }
@@ -654,6 +655,7 @@ pub fn run() {
             commands::export_shared_creator_links,
             commands::sync_shared_creator_links,
             creator_profiles::creator_profiles_list,
+            creator_profiles::creator_profile_cache_stats,
             creator_profiles::creator_profile_block_query,
             creator_profiles::creator_profile_set_name,
             creator_profiles::export_creator_profiles,
