@@ -83,6 +83,7 @@ mod sync;
 mod throttle;
 mod thumbs;
 mod tray;
+mod window_state;
 mod updates;
 mod variants;
 mod versions;
@@ -332,7 +333,7 @@ pub fn run() {
                 }
             };
             // The rest of setup (links it was opened with) may show the window.
-            tray::setup(app)?;
+            tray::setup(app, &dirs.data)?;
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 // Register the scheme for this exe (installers do it too, but
@@ -722,6 +723,7 @@ pub fn run() {
         .run(|app, event| {
             // A clean exit leaves the database whole and the log file empty.
             if let tauri::RunEvent::Exit = event {
+                window_state::flush(app);
                 booru_share::discard_prepared_contributions();
                 if let Some(core) = app.try_state::<std::sync::Arc<core::Core>>() {
                     if let Err(err) = download_history::flush(&core.db, true) {

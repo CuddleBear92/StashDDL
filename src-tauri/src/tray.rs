@@ -64,15 +64,20 @@ pub fn show_main(app: &AppHandle<Rt>) {
 
 /// Make the main window (hidden in the tray after a quiet update restart)
 /// and the tray icon.
-pub fn setup(app: &tauri::App<Rt>) -> tauri::Result<()> {
+pub fn setup(app: &tauri::App<Rt>, data: &std::path::Path) -> tauri::Result<()> {
     let quiet = take_quiet_start();
     if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main") {
-        let mut b = WebviewWindowBuilder::from_config(app.handle(), cfg)?;
+        // Restore inside the hidden window so it does not flash at the
+        // default size or on the wrong display, including quiet restarts.
+        let window = WebviewWindowBuilder::from_config(app.handle(), cfg)?
+            .visible(false).focused(false).build()?;
+        crate::window_state::attach(app.handle(), &window, data);
         if quiet {
             log::info!("restarted after an update: staying in the tray");
-            b = b.visible(false).focused(false);
+        } else {
+            window.show()?;
+            let _ = window.set_focus();
         }
-        b.build()?;
     }
     let open = MenuItem::with_id(app, "open", "Open The Argonaut", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;

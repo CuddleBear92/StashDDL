@@ -358,6 +358,7 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>, selected: Option<s
             wait_for_idle(app, core).await?;
             backup_before(app, core).await?;
             emit_state(app, "installing", 0);
+            crate::window_state::flush(app);
             // Decided again: the user may have come back while it waited.
             if !crate::tray::in_use(app) {
                 crate::tray::start_next_in_tray();
@@ -373,6 +374,7 @@ async fn install_inner(app: &AppHandle<Rt>, core: &Arc<Core>, selected: Option<s
             wait_for_idle(app, core).await?;
             backup_before(app, core).await?;
             emit_state(app, "installing", 0);
+            crate::window_state::flush(app);
             if !crate::tray::in_use(app) {
                 crate::tray::start_next_in_tray();
             }
