@@ -3,8 +3,8 @@
 //! Creators often post images one by one and later release them all again in
 //! a zip. When an archive is extracted, every file in it is hashed and kept in
 //! `archive_files`; any library file of the same creator with the same sha256
-//! is then known to be in that archive. Nothing is deleted or moved: the link
-//! only lives in the database and is shown on the post pages.
+//! is then known to be in that archive. Fresh extractions may store matching
+//! bytes using independent hard-linked paths; merely indexing old folders is read-only.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -237,6 +237,46 @@ pub fn index(core: &Core, archive_id: i64, folder: &Path) -> Result<usize> {
     index_members(core, archive_id, folder, None, false).map(|(kept, _)| kept)
 }
 
+/// A reachable indexed archive member can supply the same bytes for a
+/// future download. The stored hash selects candidates; verify full bytes.
+pub(crate) fn verified_member_copy(core: &Core, sha: &str, except: Option<&Path>) -> Result<Option<PathBuf>> {
+    let conn = core.db.conn()?;
+    let rows: Vec<(String, String)> = conn.prepare_cached(
+        "SELECT a.extracted_to,m.rel_path FROM archive_files m JOIN library_files a ON a.id=m.archive_id
+         WHERE m.sha256 IN (lower(?1),upper(?1)) AND a.extracted_to IS NOT NULL AND a.extracted_missing_at IS NULL",
+    )?.query_map([sha], |r| Ok((r.get(0)?,r.get(1)?)))?
+      .collect::<r2d2_sqlite::rusqlite::Result<_>>()?;
+    drop(conn);
+    let root = core.download_root();
+    Ok(rows.into_iter().find_map(|(folder,rel)| {
+        let path = member_for_removal(Path::new(&folder),&rel).ok()?;
+        (except != Some(path.as_path())
+            && crate::download::managed_file(&root,&path)
+            && crate::download::sha256_of(&path).is_ok_and(|h|h.eq_ignore_ascii_case(sha)))
+            .then_some(path)
+    }))
+}
+
+/// Preserve a fresh member's own pathname and independently removable link.
+/// Unsupported volumes, changed bytes or failed promotion leave the member
+/// intact. Never do this while indexing a previously extracted folder.
+fn link_member(core: &Core, source: &Path, destination: &Path, sha: &str, size: i64, mtime: Option<i64>) -> Option<Option<i64>> {
+    let root = core.download_root();
+    if !crate::download::managed_file(&root,destination) || !crate::download::managed_file(&root,source) {
+        return None;
+    }
+    let hold = tempfile::Builder::new().prefix(".argonaut-member-").tempdir_in(destination.parent()?).ok()?;
+    let link = hold.path().join("member");
+    std::fs::hard_link(source,&link).ok()?;
+    let meta = std::fs::symlink_metadata(destination).ok()?;
+    if !meta.is_file() || meta.len() as i64 != size || member_mtime(&meta) != mtime
+        || !crate::download::sha256_of(destination).is_ok_and(|h|h==sha)
+        || !crate::download::sha256_of(&link).is_ok_and(|h|h==sha) { return None; }
+    let linked_meta = std::fs::metadata(&link).ok()?;
+    std::fs::rename(&link,destination).ok()?;
+    Some(member_mtime(&linked_meta))
+}
+
 fn index_members(
     core: &Core,
     archive_id: i64,
@@ -267,6 +307,8 @@ fn index_members(
         }
         rows
     };
+    // Hash independent files before taking the commit lock.
+    let _save = fresh.then(|| core.content_commit.blocking_lock());
     let mut conn = core.db.conn()?;
     let mut blocked = 0;
     if fresh {
@@ -292,6 +334,23 @@ fn index_members(
             }
         }
         rows = kept;
+        // Fresh archive output is eligible for hard links to a verified
+        // loose file, earlier extraction, or earlier member. The library
+        // retains the full relative path and no existing file is moved.
+        drop(conn);
+        let mut local: HashMap<String,PathBuf> = HashMap::new();
+        for (rel,size,sha,md5,mtime) in &mut rows {
+            let Ok(path) = member_for_removal(folder,rel) else { continue };
+            let matched = local.get(sha).cloned()
+                .or_else(|| crate::download::verified_library_copy(core,Some(sha),Some(md5),Some(&path))
+                    .ok().flatten().map(|(d,_,_)|PathBuf::from(d)))
+                .or_else(|| verified_member_copy(core,sha,Some(&path)).ok().flatten());
+            if let Some(source) = matched {
+                if let Some(new_mtime) = link_member(core,&source,&path,sha,*size,*mtime) { *mtime = new_mtime; }
+            }
+            local.entry(sha.clone()).or_insert(path);
+        }
+        conn = core.db.conn()?;
     }
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM archive_files WHERE archive_id = ?1", [archive_id])?;
@@ -307,6 +366,7 @@ fn index_members(
     let indexed = rows.iter().filter(|r| r.1 > 0).count();
     tx.commit()?;
     drop(conn);
+    drop(_save);
     hash_candidates(core, archive_id, None)?;
     Ok((indexed, blocked))
 }
@@ -1121,6 +1181,80 @@ mod tests {
             }
             drop(input);
             assert!(members.iter().all(|m| m.dest.is_file()));
+        }
+    }
+
+    #[test]
+    fn fresh_archive_members_share_exact_bytes_but_old_indexing_is_read_only() {
+        use std::path::Path;
+        use r2d2_sqlite::rusqlite::params;
+        const ARCHIVE: i64 = 996_418;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("dl");
+        std::fs::create_dir_all(&root).unwrap();
+        let app = tauri::test::mock_app();
+        let db = Db::open(&tmp.path().join("test.db")).unwrap();
+        let settings = Settings { download_root: root.to_string_lossy().into_owned(), ..Default::default() };
+        let core = Core::new(app.handle().clone(),db.clone(),Arc::new(Http::new(db.clone()).unwrap()),settings,
+            crate::storage::Dirs::for_test(tmp.path()));
+        let loose = root.join("loose.bin");
+        let stale = root.join("stale.bin");
+        std::fs::write(&loose,b"same bytes").unwrap();
+        std::fs::write(&stale,b"other data").unwrap();
+        let (sha,md5) = crate::download::hashes_of(&loose).unwrap();
+        let zip = root.join("pack.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        use std::io::Write;
+        for (name,bytes) in [("sub/a.bin",b"same bytes".as_slice()),("b.bin",b"same bytes".as_slice()),("other.bin",b"other bytes".as_slice())] {
+            writer.start_file(name,zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        let conn = db.conn().unwrap();
+        conn.execute("INSERT INTO library_files(id,site,service,creator_id,post_id,url,dest,name,completed_at)
+                      VALUES(?1,'pawchive','patreon','c','archive','fixture/archive',?2,'pack.zip',0)",
+                      params![ARCHIVE,zip.to_string_lossy()]).unwrap();
+        for (i,path) in [stale.clone(),loose.clone()].iter().enumerate() {
+            conn.execute("INSERT INTO library_files(site,service,creator_id,post_id,url,dest,name,sha256,md5,completed_at)
+                VALUES('pawchive','patreon','c',?1,?1,?2,'loose.bin',?3,?4,0)",
+                params![format!("loose{i}"),path.to_string_lossy(),sha,md5]).unwrap();
+        }
+        drop(conn);
+        let crate::extract::Outcome::Done { dest, member_hashes, .. } = crate::extract::extract(&zip,&[]).unwrap() else { panic!() };
+        let folder = Path::new(&dest);
+        assert_eq!(super::index_members(&core,ARCHIVE,folder,member_hashes,true).unwrap(),(3,0));
+        core.after_extract(ARCHIVE,&dest,false).unwrap();
+        let member = folder.join("sub/a.bin");
+        assert_eq!(std::fs::read(&member).unwrap(),b"same bytes");
+        assert_eq!(std::fs::read(folder.join("other.bin")).unwrap(),b"other bytes");
+        assert_eq!(std::fs::read(&stale).unwrap(),b"other data");
+        #[cfg(unix)] {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&loose).unwrap().ino(),std::fs::metadata(&member).unwrap().ino());
+            assert_eq!(std::fs::metadata(&loose).unwrap().ino(),std::fs::metadata(folder.join("b.bin")).unwrap().ino());
+            assert_ne!(std::fs::metadata(&loose).unwrap().ino(),std::fs::metadata(folder.join("other.bin")).unwrap().ino());
+        }
+        let report = serde_json::to_value(crate::library_verify::preview_duplicates(&core).unwrap()).unwrap();
+        assert_eq!(report["verifiedGroups"],1);
+        assert_eq!(report["verifiedPaths"],3);
+        assert_eq!(report["additionalPaths"],2);
+        assert_eq!(report["unavailableOrChanged"],1);
+        assert_eq!(report["potentialBytes"],20);
+        let src = super::verified_member_copy(&core,&sha,None).unwrap().unwrap();
+        assert_eq!(std::fs::read(src).unwrap(),b"same bytes");
+        // Unlinking one member doesn't touch either the loose file or the sibling.
+        super::remove_member(&core,ARCHIVE,"sub/a.bin",false).unwrap();
+        assert!(!member.exists());
+        assert_eq!(std::fs::read(&loose).unwrap(),b"same bytes");
+        assert_eq!(std::fs::read(folder.join("b.bin")).unwrap(),b"same bytes");
+        let old = root.join("old");
+        std::fs::create_dir(&old).unwrap();
+        let old_member = old.join("old.bin");
+        std::fs::write(&old_member,b"same bytes").unwrap();
+        super::index(&core,ARCHIVE,&old).unwrap();
+        #[cfg(unix)] {
+            use std::os::unix::fs::MetadataExt;
+            assert_ne!(std::fs::metadata(&old_member).unwrap().ino(),std::fs::metadata(&loose).unwrap().ino());
         }
     }
 

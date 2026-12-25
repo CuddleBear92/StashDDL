@@ -2273,6 +2273,11 @@ pub fn cancel_library_verify() {
 }
 
 #[tauri::command]
+pub async fn preview_library_duplicates(core: S<'_>) -> Result<crate::library_verify::DuplicatePreview> {
+    blocking(core, crate::library_verify::preview_duplicates).await
+}
+
+#[tauri::command]
 pub async fn repair_library_mismatches(core: S<'_>, run_id: u64) -> Result<crate::library_verify::RepairResult> {
     blocking(core, move |c| crate::library_verify::queue_repairs(c, run_id)).await
 }

@@ -329,9 +329,13 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
             // Publish the verified bytes and record their library reference
             // before another finishing transfer can choose its destination.
             let save = core.content_commit.lock().await;
+            let mut linked_part = None;
             let result = match result {
                 Ok(Some(staged)) if !cancel.load(Ordering::Relaxed) =>
-                    finalize(&core, &mut job, staged).await.map(|()| true),
+                    finalize(&core, &mut job, staged).await.map(|part| {
+                        linked_part = part;
+                        true
+                    }),
                 Ok(Some(_)) => Err(Error::other("cancelled")),
                 Ok(None) => {
                     let recorded = core.db.conn().and_then(|c| Ok(c.query_row(
@@ -371,8 +375,15 @@ fn fill_slots(core: &Arc<Core>) -> Result<Option<Duration>> {
                 }
                 Err(e) => Err(e),
             };
-            if let Err(e) = finish(&core, &job, result, cancel.load(Ordering::Relaxed)) {
-                log::error!("download {id}: could not record result: {e}");
+            match finish(&core, &job, result, cancel.load(Ordering::Relaxed)) {
+                Ok(()) => {
+                    if let Some(part) = linked_part {
+                        // Don't discard the staged payload until the new
+                        // library reference is committed (or explicitly blocked).
+                        let _ = std::fs::remove_file(part);
+                    }
+                }
+                Err(e) => log::error!("download {id}: could not record result: {e}"),
             }
             drop(save);
             // Saved: note its details and update the post's post.json.
@@ -1548,7 +1559,7 @@ pub(crate) fn managed_file(root: &Path, path: &Path) -> bool {
 
 /// The cached hash is only a candidate selector; verify the actual bytes.
 /// A missing/stale first candidate must not hide good later candidates.
-fn verified_library_copy(core: &Core, sha: Option<&str>, md5: Option<&str>, except: Option<&Path>)
+pub(crate) fn verified_library_copy(core: &Core, sha: Option<&str>, md5: Option<&str>, except: Option<&Path>)
     -> Result<Option<(String, String, String)>> {
     if sha.is_none() && md5.is_none() { return Ok(None); }
     let conn = core.db.conn()?;
@@ -2483,7 +2494,7 @@ async fn completed_external(part: &Path) -> Result<CompletedTransfer> {
     Ok(CompletedTransfer { part: part.to_path_buf(), hashes })
 }
 
-async fn finalize(core: &Arc<Core>, job: &mut Job, completed: CompletedTransfer) -> Result<()> {
+async fn finalize(core: &Arc<Core>, job: &mut Job, completed: CompletedTransfer) -> Result<Option<PathBuf>> {
     let CompletedTransfer { part, hashes: (sha, md5) } = completed;
     if crate::boorus::is_sankaku_banner(&md5) {
         let _ = tokio::fs::remove_file(&part).await;
@@ -2537,13 +2548,24 @@ async fn finalize(core: &Arc<Core>, job: &mut Job, completed: CompletedTransfer)
             return Err(Error::Smaller(job.dest.to_string_lossy().into_owned()));
         }
     }
-    if share {
+    let mut link_source = None;
+    if !job.preserve_existing {
         let owner = Arc::clone(core);
-        let (s, m) = (sha.clone(), md5.clone());
-        if let Some((existing, _, _)) = tokio::task::spawn_blocking(move ||
-            verified_library_copy(&owner, Some(&s), Some(&m), None)
-        ).await.map_err(|e| Error::other(e.to_string()))?? {
-            return Err(Error::Duplicate(existing));
+        let (s,m) = (sha.clone(),md5.clone());
+        let found = tokio::task::spawn_blocking(move ||
+            verified_library_copy(&owner,Some(&s),Some(&m),None)
+        ).await.map_err(|e|Error::other(e.to_string()))??;
+        if let Some((existing,_,_)) = found {
+            if share { return Err(Error::Duplicate(existing)); }
+            link_source = Some(PathBuf::from(existing));
+        } else {
+            // Members of already extracted archives have their own
+            // pathname/lifecycle. A hard link keeps those independent.
+            let owner = Arc::clone(core);
+            let expected = sha.clone();
+            link_source = tokio::task::spawn_blocking(move ||
+                crate::archives::verified_member_copy(&owner,&expected,None)
+            ).await.map_err(|e|Error::other(e.to_string()))??;
         }
     }
     let mut dest = if crate::boorus::is_booru_post(&job.post_id) {
@@ -2562,7 +2584,7 @@ async fn finalize(core: &Arc<Core>, job: &mut Job, completed: CompletedTransfer)
             std::fs::rename(&part, &dest)?;
             tx.execute("DELETE FROM library_files WHERE dest=?1 AND site<>?2", params![dest.to_string_lossy(),job.site])?;
             tx.commit()?;
-            return Ok(());
+            return Ok(None);
         }
     }
     if std::fs::symlink_metadata(&dest).is_ok() {
@@ -2587,7 +2609,22 @@ async fn finalize(core: &Arc<Core>, job: &mut Job, completed: CompletedTransfer)
         if reserved { dest = verified_sibling(&conn, &dest)?; }
     }
     if let Some(dir) = dest.parent() { tokio::fs::create_dir_all(dir).await?; }
-    promote_verified(&part, &dest, true).await?;
+    let linked = if let Some(source) = link_source {
+        let (destination,expected,root) = (dest.clone(),sha.clone(),core.download_root());
+        tokio::task::spawn_blocking(move || {
+            let within = root.canonicalize().ok().zip(destination.parent().and_then(|p|p.canonicalize().ok()))
+                .is_some_and(|(root,parent)|parent.starts_with(root));
+            if !within || !managed_file(&root,&source) || std::fs::hard_link(&source,&destination).is_err() {
+                return false;
+            }
+            if sha256_of(&destination).is_ok_and(|h|h==expected) { return true; }
+            // A candidate changed before it was linked; discard only the
+            // newly-created pathname, leaving the source and transfer alone.
+            let _ = std::fs::remove_file(&destination);
+            false
+        }).await.map_err(|e| Error::other(e.to_string()))?
+    } else { false };
+    if !linked { promote_verified(&part,&dest,true).await?; }
     let conn = core.db.conn()?;
     let dest_s = dest.to_string_lossy().into_owned();
     if crate::boorus::is_booru_post(&job.post_id) {
@@ -2595,7 +2632,7 @@ async fn finalize(core: &Arc<Core>, job: &mut Job, completed: CompletedTransfer)
     }
     conn.execute("UPDATE downloads SET dest=?2 WHERE id=?1", params![job.id, dest_s])?;
     job.dest = dest;
-    Ok(())
+    Ok(linked.then_some(part))
 }
 
 /// The file against the hashes its site or host gave, if any.
@@ -3645,6 +3682,49 @@ mod library_tests {
             assert_eq!(std::fs::read(outside).unwrap(),bytes);
             assert!(stale.exists());
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn download_after_extracted_archive_preserves_independent_member_path() {
+        use r2d2_sqlite::rusqlite::params;
+        let port=server().await;
+        let tmp=tempfile::tempdir().unwrap();
+        let app=tauri::test::mock_app();
+        let core=core_for(tmp.path(),&app);
+        let folder=core.download_root().join("pack");
+        std::fs::create_dir_all(&folder).unwrap();
+        let member=folder.join("member.png");
+        let bytes=vec![42u8;200*1024];
+        std::fs::write(&member,&bytes).unwrap();
+        let (sha,md5)=super::hashes_of(&member).unwrap();
+        let conn=core.db.conn().unwrap();
+        const ID: i64 = 996_419;
+        conn.execute("INSERT INTO library_files(id,site,service,creator_id,post_id,url,dest,name,completed_at,extracted_to)
+            VALUES(?1,'cumst','onlyfans','c1','pack','fixture/archive',?2,'pack.zip',0,?2)",params![ID,folder.to_string_lossy()]).unwrap();
+        conn.execute("INSERT INTO archive_files(archive_id,rel_path,size,sha256,md5) VALUES(?1,'member.png',?2,?3,?4)",
+            params![ID,bytes.len() as i64,sha,md5]).unwrap();
+        drop(conn);
+        core.enqueue_post(&post(port,"loose", &["loose-fresh"]),"Tester",0).unwrap();
+        super::fill_slots(&core).unwrap();
+        let t=Instant::now();
+        let (id,dest): (i64,String) = loop {
+            if let Ok(row)=core.db.conn().unwrap().query_row("SELECT id,dest FROM library_files WHERE post_id='loose'",[],
+                |r|Ok((r.get(0)?,r.get(1)?))) { break row; }
+            assert!(t.elapsed()<Duration::from_secs(20),"download did not finish");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        assert_ne!(dest,member.to_string_lossy());
+        assert_eq!(std::fs::read(&dest).unwrap(),bytes);
+        #[cfg(unix)] {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&member).unwrap().ino(),std::fs::metadata(&dest).unwrap().ino());
+        }
+        while !core.active.lock().is_empty() {
+            assert!(t.elapsed()<Duration::from_secs(20));
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        core.delete_library_copy(id).unwrap();
+        assert_eq!(std::fs::read(&member).unwrap(),bytes);
     }
 
     #[tokio::test(flavor = "multi_thread")]

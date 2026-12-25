@@ -2062,6 +2062,11 @@ export const api = {
   libraryVerifyStatus: () => invoke<LibraryVerification>("library_verify_status"),
   startLibraryVerify: () => invoke<LibraryVerification>("start_library_verify"),
   cancelLibraryVerify: () => invoke<void>("cancel_library_verify"),
+  previewLibraryDuplicates: () => invoke<{
+    candidateGroups: number; verifiedGroups: number; verifiedPaths: number;
+    additionalPaths: number; potentialBytes: number; unavailableOrChanged: number;
+    examples: string[][];
+  }>("preview_library_duplicates"),
   repairLibraryMismatches: (runId: number) => invoke<{ queued: number; skipped: number; failed: number }>("repair_library_mismatches", { runId }),
   versionRule: (r: Ref) => invoke<VersionRule | null>("version_rule", r),
   setVersionRule: (r: Ref, rule: VersionRule | null) => invoke<VersionResult>("set_version_rule", { ...r, rule }),

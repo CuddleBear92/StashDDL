@@ -230,6 +230,95 @@ fn scan(core: &Core) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct DuplicatePreview {
+    candidate_groups: usize,
+    verified_groups: usize,
+    verified_paths: usize,
+    additional_paths: usize,
+    potential_bytes: u64,
+    unavailable_or_changed: usize,
+    examples: Vec<Vec<String>>,
+}
+
+/// Read-only audit of already indexed hashes, including archive members.
+/// Extra pathnames can already be hard links, so reported bytes are an
+/// upper bound on recoverable space, not a promise of physical savings.
+pub fn preview_duplicates(core: &Core) -> Result<DuplicatePreview> {
+    let root=download_root(core)?;
+    let work=crate::activity::start("duplicate-preview","Checking exact duplicate files");
+    let groups: Vec<String> = {
+        let conn=core.db.conn()?;
+        let mut q=conn.prepare(
+            "SELECT lower(sha) FROM (
+                 SELECT sha256 sha, COUNT(DISTINCT dest) n FROM library_files
+                   WHERE length(sha256)=64 AND missing_at IS NULL AND (extracted_to IS NULL OR dest<>extracted_to)
+                   GROUP BY sha256
+                 UNION ALL
+                 SELECT m.sha256 sha, COUNT(*) n FROM archive_files m JOIN library_files a ON a.id=m.archive_id
+                   WHERE length(m.sha256)=64 AND a.extracted_to IS NOT NULL AND a.extracted_missing_at IS NULL GROUP BY m.sha256
+             ) GROUP BY lower(sha) HAVING SUM(n)>1",
+        )?;
+        let rows=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<_>>()?;
+        rows
+    };
+    let mut out=DuplicatePreview { candidate_groups: groups.len(), ..Default::default() };
+    let mut buf=vec![0;256*1024];
+    let total=groups.len() as u64;
+    work.progress(0,total);
+    for (i,sha) in groups.into_iter().enumerate() {
+        if download_root(core)? != root { return Err(Error::other("The download folder changed; duplicate preview stopped")); }
+        let mut candidates=std::collections::HashSet::new();
+        {
+            let conn=core.db.conn()?;
+            let mut q=conn.prepare_cached("SELECT dest FROM library_files WHERE sha256 IN (?1,upper(?1))
+                AND missing_at IS NULL AND (extracted_to IS NULL OR dest<>extracted_to)")?;
+            for path in q.query_map([&sha],|r|r.get::<_,String>(0))? {
+                candidates.insert(PathBuf::from(path?));
+            }
+            let mut q=conn.prepare_cached("SELECT a.extracted_to,m.rel_path FROM archive_files m
+                JOIN library_files a ON a.id=m.archive_id WHERE m.sha256 IN (?1,upper(?1))
+                  AND a.extracted_to IS NOT NULL AND a.extracted_missing_at IS NULL")?;
+            for row in q.query_map([&sha],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))? {
+                let (folder,rel)=row?;
+                let rel=Path::new(&rel);
+                if !rel.as_os_str().is_empty() && rel.components().all(|c|matches!(c,Component::Normal(_))) {
+                    candidates.insert(PathBuf::from(folder).join(rel));
+                } else { out.unavailable_or_changed+=1; }
+            }
+        }
+        let mut unique=std::collections::HashSet::new();
+        let mut matched=Vec::<(PathBuf,u64)>::new();
+        for path in candidates {
+            if !crate::download::managed_file(&root,&path) {
+                out.unavailable_or_changed+=1;
+                continue;
+            }
+            let Ok(canonical)=path.canonicalize() else { out.unavailable_or_changed+=1;continue };
+            if !unique.insert(canonical) { continue; }
+            if inspect(&path,&root,Some(&sha),&mut buf,||false)!=Outcome::Matched {
+                out.unavailable_or_changed+=1;
+                continue;
+            }
+            if let Ok(meta)=fs::metadata(&path) { matched.push((path,meta.len())); }
+            else { out.unavailable_or_changed+=1; }
+        }
+        if matched.len()>1 {
+            matched.sort_by(|a,b|a.0.cmp(&b.0));
+            out.verified_groups+=1;
+            out.verified_paths+=matched.len();
+            out.additional_paths+=matched.len()-1;
+            out.potential_bytes=matched.iter().skip(1).fold(out.potential_bytes,|n,x|n.saturating_add(x.1));
+            if out.examples.len()<20 {
+                out.examples.push(matched.iter().take(8).map(|x|x.0.to_string_lossy().into_owned()).collect());
+            }
+        }
+        work.progress(i as u64+1,total);
+    }
+    Ok(out)
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepairResult { queued: usize, skipped: usize, failed: usize }

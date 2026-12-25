@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
+import { formatBytes } from "../lib/media";
 import { ask } from "../lib/ask";
 import { notify } from "./Toasts";
 
@@ -27,6 +28,11 @@ export function LibraryVerifyCard() {
     onError: (error) => notify(String(error), "err"),
     onSettled: () => qc.invalidateQueries({ queryKey: key }),
   });
+  const duplicates = useMutation({
+    mutationFn: api.previewLibraryDuplicates,
+    onError: (error) => notify(String(error), "err"),
+  });
+  const d = duplicates.data;
   const enqueue = async () => {
     if (v && await ask("Check " + v.repairable + " mismatched file records again and queue eligible replacements? The existing files are preserved.")) {
       repair.mutate(v.runId);
@@ -40,15 +46,35 @@ export function LibraryVerifyCard() {
         {v?.running ? (
           <button className="btn" disabled={stop.isPending} onClick={() => stop.mutate()}>Stop verification</button>
         ) : (
-          <button className="btn" disabled={start.isPending || repair.isPending || v?.repairing} onClick={() => start.mutate()}>
+          <button className="btn" disabled={start.isPending || repair.isPending || duplicates.isPending || v?.repairing} onClick={() => start.mutate()}>
             Verify file hashes
           </button>
         )}
         {v && v.repairable > 0 && !v.running && (
-          <button className="btn" disabled={repair.isPending || v.repairing || start.isPending} onClick={enqueue}>
+          <button className="btn" disabled={repair.isPending || v.repairing || start.isPending || duplicates.isPending} onClick={enqueue}>
             {repair.isPending || v.repairing ? "Checking before queueing…" : "Queue replacement downloads…"}
           </button>
         )}
+      </div>
+      <div className="col gap-s">
+        <h3>Exact duplicate preview</h3>
+        <p className="muted small">Check already hashed downloads and extracted archive members for identical SHA-256 bytes at different paths. This is read-only; nothing is removed or moved.</p>
+        <div className="row gap wrap">
+          <button className="btn" disabled={duplicates.isPending || v?.running || v?.repairing}
+            onClick={() => duplicates.mutate()}>
+            {duplicates.isPending ? "Checking duplicate paths…" : "Preview exact duplicates"}
+          </button>
+        </div>
+        {d && <div className="muted small">
+          <p>{d.verifiedGroups.toLocaleString()} matching groups, {d.verifiedPaths.toLocaleString()} verified paths, {d.additionalPaths.toLocaleString()} additional paths across {d.candidateGroups.toLocaleString()} candidate groups. {d.unavailableOrChanged.toLocaleString()} missing, unreadable or changed path(s) excluded.</p>
+          <p>At most {formatBytes(d.potentialBytes)} of repeated file bytes. Some may already share storage through hard links; physical space saved could be lower. Files without known hashes are not included. Editing a hard-linked file in place changes its other linked names too.</p>
+          {d.examples.length > 0 && <details>
+            <summary>Verified examples (up to 20 groups)</summary>
+            <ul>{d.examples.map((paths,i) => <li key={i}><ul>
+              {paths.map(path => <li key={path}><code style={{ overflowWrap: "anywhere" }}>{path}</code></li>)}
+            </ul></li>)}</ul>
+          </details>}
+        </div>}
       </div>
       {status.isError && <p className="error">Could not read verification status: {String(status.error)}</p>}
       {v && v.runId > 0 && (
